@@ -46,6 +46,7 @@ from .gate import compare as compare_files
 from .latency_proxy import proxy_for
 from .meter import Front, measure
 from .network import PROFILES
+from .report import build_report
 from .workloads import ALL_FRONTS, FRONTS
 
 ENV_LINUX_DIR = "VFS_BENCH_LINUX_DIR"
@@ -152,6 +153,15 @@ def compare(args: argparse.Namespace) -> int:
     return 1 if red and args.strict_gate else 0
 
 
+def report(args: argparse.Namespace) -> int:
+    """Write ``results.md`` from the named result files."""
+    results = [_load(path) for path in args.files]
+    out = pathlib.Path(args.out)
+    out.write_text(build_report(results), encoding="utf-8")
+    print(f"wrote {out} from {len(results)} result files")
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # Result metadata
 # ---------------------------------------------------------------------------
@@ -216,12 +226,18 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("current")
     p_cmp.add_argument("--strict-gate", action="store_true", help="exit non-zero on any regression")
 
+    p_report = sub.add_parser("report", help="write results.md from result files")
+    p_report.add_argument("files", nargs="+")
+    p_report.add_argument("--out", required=True, help="the Markdown file to write")
+
     args = parser.parse_args(argv)
     try:
         if args.cmd == "build":
             return asyncio.run(build(args))
         if args.cmd == "run":
             return asyncio.run(run(args))
+        if args.cmd == "report":
+            return report(args)
         return compare(args)
     except UsageError as exc:
         print(f"refused: {exc}", file=sys.stderr)

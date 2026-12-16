@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import pathlib
+import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -82,3 +86,18 @@ async def test_the_stats_port_reads_and_resets(proxy: Proxy) -> None:
     second = await asyncio.to_thread(query, proxy.stats_port, False)
     assert first["round_trips"] == 2
     assert second["round_trips"] == 0
+
+
+def test_a_child_proxy_exits_when_its_parent_goes_away() -> None:
+    child = subprocess.Popen(
+        [sys.executable, "-m", "bench.latency_proxy", "--upstream-port", "1", "--exit-on-stdin-eof"],
+        cwd=pathlib.Path(__file__).resolve().parents[2],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert child.stdout is not None and child.stdin is not None
+    assert "listen" in json.loads(child.stdout.readline())
+    child.stdin.close()
+    assert child.wait(timeout=10) == 0
+    child.stdout.close()

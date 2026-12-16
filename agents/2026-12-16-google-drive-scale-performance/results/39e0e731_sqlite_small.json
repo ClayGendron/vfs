@@ -1,0 +1,8255 @@
+{
+ "meta": {
+  "cpus": 4,
+  "engine": "sqlite",
+  "engine_version": "3.53.1",
+  "front_seconds": {
+   "fresh": 1.7,
+   "glob": 1.2,
+   "graph": 3.3,
+   "grep": 1.3,
+   "group": 3.8,
+   "hostile": 140.9,
+   "index": 15.6,
+   "ladder": 13.5,
+   "read": 0.5,
+   "rights": 17.4,
+   "search": 3.4,
+   "traverse": 0.8,
+   "vector": 10.6,
+   "wide": 1.2,
+   "write": 2.0
+  },
+  "harness_version": 2,
+  "kernel_commit": "db76e4b3b62c3466ba829ce49da26324be6ae1f2",
+  "memory_bytes": 16868511744,
+  "network_profiles": {
+   "cross-region": {
+    "megabits_per_second": 200,
+    "name": "cross-region",
+    "rtt_ms": 40.0,
+    "tls_round_trips": 2
+   },
+   "cross-zone": {
+    "megabits_per_second": 1000,
+    "name": "cross-zone",
+    "rtt_ms": 2.0,
+    "tls_round_trips": 2
+   },
+   "internet": {
+    "megabits_per_second": 50,
+    "name": "internet",
+    "rtt_ms": 80.0,
+    "tls_round_trips": 2
+   },
+   "same-zone": {
+    "megabits_per_second": 10000,
+    "name": "same-zone",
+    "rtt_ms": 0.5,
+    "tls_round_trips": 2
+   }
+  },
+  "python": "3.13.18",
+  "scale": "small",
+  "schema_version": 42,
+  "utc": "2026-12-16T20:57:49+00:00",
+  "vector_version": "0.1.9",
+  "vfs_code_commit": "39e0e7319dcceb36000c552d74cd91baa1a97af3",
+  "vfs_commit": "39e0e7319dcceb36000c552d74cd91baa1a97af3",
+  "vfs_dirty": false
+ },
+ "workloads": [
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_50",
+   "counts": {
+    "bytes_received": 4453,
+    "bytes_sent": 355,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 1700
+   },
+   "fingerprint": "bdff72580542c993ff3665d9bf9d1efc295bc99918d55c301e996fbf84a99d53",
+   "front": "rights",
+   "ms": {
+    "median": 2.891,
+    "min": 2.681,
+    "runs": [
+     2.993,
+     2.891,
+     2.681
+    ]
+   },
+   "name": "rights_cold_resolve_gdrive_50",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0001/arch/arm/00100_sun7i-a20-olimex-som204-evb-emmc.dts",
+    "last": "/users/u0001/arch/arm/00100_sun7i-a20-olimex-som204-evb-emmc.dts",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_250",
+   "counts": {
+    "bytes_received": 15997,
+    "bytes_sent": 447,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 3500
+   },
+   "fingerprint": "39791fb0c13fa48947ec86fcafce33e36123978749a2dbc3e40ffaecaae945e2",
+   "front": "rights",
+   "ms": {
+    "median": 4.67,
+    "min": 4.474,
+    "runs": [
+     4.754,
+     4.67,
+     4.474
+    ]
+   },
+   "name": "rights_cold_resolve_gdrive_250",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0002/include/linux/00200_task_work.h",
+    "last": "/users/u0002/include/linux/00200_task_work.h",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 60549,
+    "bytes_sent": 669,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 10900
+   },
+   "fingerprint": "351f013c04ebb7896e67057ccc2ecd950b6f6a9284ce1f44f25453e7cfb18d60",
+   "front": "rights",
+   "ms": {
+    "median": 9.149,
+    "min": 8.903,
+    "runs": [
+     10.024,
+     9.149,
+     8.903
+    ]
+   },
+   "name": "rights_cold_resolve_gdrive_1000",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0003/drivers/gpu/00300_rockchip-rk3399-fails.txt",
+    "last": "/users/u0003/drivers/gpu/00300_rockchip-rk3399-fails.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 4142,
+    "bytes_sent": 377,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 1100
+   },
+   "fingerprint": "351f013c04ebb7896e67057ccc2ecd950b6f6a9284ce1f44f25453e7cfb18d60",
+   "front": "rights",
+   "ms": {
+    "median": 2.135,
+    "min": 2.058,
+    "runs": [
+     2.213,
+     2.058,
+     2.135
+    ]
+   },
+   "name": "rights_warm_reval_gdrive_1000",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0003/drivers/gpu/00300_rockchip-rk3399-fails.txt",
+    "last": "/users/u0003/drivers/gpu/00300_rockchip-rk3399-fails.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "multi_1250",
+   "counts": {
+    "bytes_received": 457500,
+    "bytes_sent": 62500,
+    "rows": 0,
+    "statements": 6250,
+    "vm_steps": 872600
+   },
+   "fingerprint": "49ac4bf97993bf33516cc8141ccbe260cdf3acd76b59848b9395fa6a7fe66096",
+   "front": "rights",
+   "ms": {
+    "median": 2637.716,
+    "min": 2637.716,
+    "runs": [
+     2637.716
+    ]
+   },
+   "name": "rights_cache_thrash_1250_users",
+   "row": "Callers",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": null,
+    "last": null,
+    "rows": 0,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_50",
+   "counts": {
+    "bytes_received": 5313,
+    "bytes_sent": 712,
+    "rows": 32,
+    "statements": 6,
+    "vm_steps": 6400
+   },
+   "fingerprint": "6035070b2239af864dfda675f5a33d7c4e8401d38272d4bd3bc2d355cfa57a37",
+   "front": "rights",
+   "ms": {
+    "median": 8.905,
+    "min": 8.377,
+    "runs": [
+     8.905,
+     12.611,
+     8.377
+    ]
+   },
+   "name": "rights_ls_users_gdrive_50",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0001",
+    "last": "/users/u2259",
+    "rows": 32,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_250",
+   "counts": {
+    "bytes_received": 22897,
+    "bytes_sent": 764,
+    "rows": 144,
+    "statements": 6,
+    "vm_steps": 22900
+   },
+   "fingerprint": "6468b7ba2be15ad4d27a938e47d948f27fc1e245cba0b8e228abca5fe45202de",
+   "front": "rights",
+   "ms": {
+    "median": 11.205,
+    "min": 11.065,
+    "runs": [
+     11.205,
+     18.312,
+     11.065
+    ]
+   },
+   "name": "rights_ls_users_gdrive_250",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0002",
+    "last": "/users/u2454",
+    "rows": 144,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 84912,
+    "bytes_sent": 870,
+    "rows": 539,
+    "statements": 6,
+    "vm_steps": 80700
+   },
+   "fingerprint": "115cc4433d43601815cb27e03465843dc597bb556d99c0e44116859e551aa012",
+   "front": "rights",
+   "ms": {
+    "median": 16.737,
+    "min": 16.571,
+    "runs": [
+     21.94,
+     16.571,
+     16.737
+    ]
+   },
+   "name": "rights_ls_users_gdrive_1000",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0003",
+    "last": "/users/u2492",
+    "rows": 539,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "system",
+   "counts": {
+    "bytes_received": 4086,
+    "bytes_sent": 119,
+    "rows": 1,
+    "statements": 4,
+    "vm_steps": 700
+   },
+   "fingerprint": "351f013c04ebb7896e67057ccc2ecd950b6f6a9284ce1f44f25453e7cfb18d60",
+   "front": "read",
+   "ms": {
+    "median": 1.76,
+    "min": 1.719,
+    "runs": [
+     1.838,
+     1.76,
+     1.719
+    ]
+   },
+   "name": "read_single_system",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0003/drivers/gpu/00300_rockchip-rk3399-fails.txt",
+    "last": "/users/u0003/drivers/gpu/00300_rockchip-rk3399-fails.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 4142,
+    "bytes_sent": 377,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 1200
+   },
+   "fingerprint": "351f013c04ebb7896e67057ccc2ecd950b6f6a9284ce1f44f25453e7cfb18d60",
+   "front": "read",
+   "ms": {
+    "median": 2.16,
+    "min": 2.099,
+    "runs": [
+     2.305,
+     2.099,
+     2.16
+    ]
+   },
+   "name": "read_single_own_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0003/drivers/gpu/00300_rockchip-rk3399-fails.txt",
+    "last": "/users/u0003/drivers/gpu/00300_rockchip-rk3399-fails.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 79450,
+    "bytes_sent": 360,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 1000
+   },
+   "fingerprint": "65bb1c6ec8359f09224438c504d9c5bfbaf73e5405857afffb86627d767b581a",
+   "front": "read",
+   "ms": {
+    "median": 2.295,
+    "min": 2.275,
+    "runs": [
+     2.471,
+     2.275,
+     2.295
+    ]
+   },
+   "name": "read_single_shared_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/teams/team-026/fs/nfs/26024_nfs4trace.h",
+    "last": "/teams/team-026/fs/nfs/26024_nfs4trace.h",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 506684,
+    "bytes_sent": 6158,
+    "rows": 50,
+    "statements": 5,
+    "vm_steps": 9000
+   },
+   "fingerprint": "6135879456ea5b5e26a8af3f01b44542964cf2999959aaee522a90a03fc329f5",
+   "front": "read",
+   "ms": {
+    "median": 5.153,
+    "min": 5.105,
+    "runs": [
+     5.535,
+     5.105,
+     5.153
+    ]
+   },
+   "name": "read_batch_50_shared_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/teams/team-026/fs/nfs/26024_nfs4trace.h",
+    "last": "/users/u1846/drivers/vdpa/184600_mlx5_vdpa.h",
+    "rows": 50,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 5010,
+    "bytes_sent": 392,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 1100
+   },
+   "fingerprint": "4946199b32a68a883d20cf2dfe3b9f3ff7febead31cd995ac64d168d37b06beb",
+   "front": "read",
+   "ms": {
+    "median": 2.398,
+    "min": 2.397,
+    "runs": [
+     2.397,
+     2.398,
+     3.254
+    ]
+   },
+   "name": "read_range_4kb_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/teams/team-026/fs/nfs/26024_nfs4trace.h",
+    "last": "/teams/team-026/fs/nfs/26024_nfs4trace.h",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 52200,
+    "bytes_sent": 5592,
+    "rows": 4,
+    "statements": 8,
+    "vm_steps": 8000
+   },
+   "fingerprint": "2199115844689878d3b8ae62b192011e38c977db4b5865820a05e5d3ca1d7e47",
+   "front": "read",
+   "ms": {
+    "median": 6.35,
+    "min": 6.331,
+    "runs": [
+     6.42,
+     6.35,
+     6.331
+    ]
+   },
+   "name": "read_hidden_20_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.not_found",
+     "vfs.not_found",
+     "vfs.not_found",
+     "vfs.not_found",
+     "vfs.not_found"
+    ],
+    "first": "/users/u2403/arch/arm64/240300_k3-am67a-beagley-ai-csi1-imx219.dtso",
+    "last": "/users/u2415/drivers/net/241500_usb.c",
+    "rows": 4,
+    "success": false
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 17244,
+    "bytes_sent": 34230,
+    "rows": 1,
+    "statements": 22,
+    "vm_steps": 1500
+   },
+   "fingerprint": "f0ed6eb2c902fb07d8434ae6697fdf8abfb48783356af00679ad29eb7348fd14",
+   "front": "write",
+   "ms": {
+    "median": 10.542,
+    "min": 10.461,
+    "runs": [
+     10.542,
+     10.749,
+     10.461
+    ]
+   },
+   "name": "write_single_overwrite_gdrive_1000",
+   "row": "Organic change",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0003/drivers/gpu/00300_rockchip-rk3399-fails.txt",
+    "last": "/users/u0003/drivers/gpu/00300_rockchip-rk3399-fails.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 375,
+    "bytes_sent": 17735,
+    "rows": 1,
+    "statements": 25,
+    "vm_steps": 1500
+   },
+   "fingerprint": "4e862600070a0e9ee22908bf0da1f4f6d0795b4e5faea0d16a53a6267519a627",
+   "front": "write",
+   "ms": {
+    "median": 11.985,
+    "min": 11.958,
+    "runs": [
+     11.958,
+     11.985,
+     12.109
+    ]
+   },
+   "name": "write_single_create_gdrive_1000",
+   "row": "Organic change",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0003/bench_created_00013.c",
+    "last": "/users/u0003/bench_created_00013.c",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 36973,
+    "bytes_sent": 5412975,
+    "rows": 500,
+    "statements": 30,
+    "vm_steps": 237500
+   },
+   "fingerprint": "03b2d2ee1650a4d6ee1bc2320bb681f91cff7f774550adbaed1cac09a1fdc318",
+   "front": "write",
+   "ms": {
+    "median": 112.184,
+    "min": 112.184,
+    "runs": [
+     112.184
+    ]
+   },
+   "name": "write_batch_500_gdrive_1000",
+   "row": "Nightly batch",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/teams/team-003/batch_019/bulk_0000_power6-pmu.c",
+    "last": "/teams/team-003/batch_019/bulk_0499_sunxi-reference-design-tablet.dtsi",
+    "rows": 500,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "system",
+   "counts": {
+    "bytes_received": 66081,
+    "bytes_sent": 10059855,
+    "rows": 1000,
+    "statements": 26,
+    "vm_steps": 416300
+   },
+   "fingerprint": "305302ded3b4245e3203cd2257911d503ebfd765f1aa17c873c69cebcd00a0be",
+   "front": "write",
+   "ms": {
+    "median": 189.383,
+    "min": 189.383,
+    "runs": [
+     189.383
+    ]
+   },
+   "name": "write_batch_1000_system",
+   "row": "Nightly batch",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/public/ingest_023/bulk_0000_power6-pmu.c",
+    "last": "/public/ingest_023/bulk_0999_Makefile",
+    "rows": 1000,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "system",
+   "counts": {
+    "bytes_received": 6911203,
+    "bytes_sent": 8343714,
+    "rows": 0,
+    "statements": 131,
+    "vm_steps": 3452500
+   },
+   "fingerprint": "7451828d103273937678078581946bbbbb5c627659dc356462c0e72b28504193",
+   "front": "index",
+   "ms": {
+    "median": 578.791,
+    "min": 568.659,
+    "runs": [
+     568.659,
+     578.791,
+     611.596
+    ]
+   },
+   "name": "index_refresh_200_files",
+   "row": "Partial index pass",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": null,
+    "last": null,
+    "rows": 0,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "system",
+   "counts": {
+    "bytes_received": 70720454,
+    "bytes_sent": 90457956,
+    "rows": 0,
+    "statements": 480,
+    "vm_steps": 55710300
+   },
+   "fingerprint": "9359924951477043e352c5b1947405b6e0c806aaa4e7cb55cbfdd42f269db794",
+   "front": "index",
+   "ms": {
+    "median": 1311.59,
+    "min": 1311.59,
+    "runs": [
+     1311.59
+    ]
+   },
+   "name": "index_rebuild_full",
+   "row": "Full rebuild",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": null,
+    "last": null,
+    "rows": 0,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_50",
+   "counts": {
+    "bytes_received": 4680,
+    "bytes_sent": 668,
+    "rows": 32,
+    "statements": 5,
+    "vm_steps": 5700
+   },
+   "fingerprint": "2d19281267b2b6f3c2fd4953b9d217e915bb5610da7f2b0bc1ef5ca4a6139986",
+   "front": "glob",
+   "ms": {
+    "median": 9.673,
+    "min": 8.746,
+    "runs": [
+     9.673,
+     8.746,
+     13.445
+    ]
+   },
+   "name": "glob_users_root_gdrive_50",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0001",
+    "last": "/users/u2259",
+    "rows": 32,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_250",
+   "counts": {
+    "bytes_received": 21032,
+    "bytes_sent": 720,
+    "rows": 144,
+    "statements": 5,
+    "vm_steps": 17700
+   },
+   "fingerprint": "770e02dfffc71ce9571a0158f122846833a486a8abe544dfe83beb4c902b4a3c",
+   "front": "glob",
+   "ms": {
+    "median": 10.375,
+    "min": 9.271,
+    "runs": [
+     10.375,
+     9.271,
+     11.79
+    ]
+   },
+   "name": "glob_users_root_gdrive_250",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0002",
+    "last": "/users/u2454",
+    "rows": 144,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 78702,
+    "bytes_sent": 826,
+    "rows": 539,
+    "statements": 5,
+    "vm_steps": 62600
+   },
+   "fingerprint": "2436d1a713cfb27610478e7e39a745c7f1a9eb1e46197ee0101a3265c3b36d80",
+   "front": "glob",
+   "ms": {
+    "median": 17.174,
+    "min": 15.895,
+    "runs": [
+     17.727,
+     17.174,
+     15.895
+    ]
+   },
+   "name": "glob_users_root_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0003",
+    "last": "/users/u2492",
+    "rows": 539,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 57660,
+    "bytes_sent": 399,
+    "rows": 241,
+    "statements": 5,
+    "vm_steps": 159500
+   },
+   "fingerprint": "c9abb8e2f7a7ffe7853b2d2362dbd457d6d7fec73a730272a87db7156dc7a7b3",
+   "front": "glob",
+   "ms": {
+    "median": 9.965,
+    "min": 9.748,
+    "runs": [
+     9.748,
+     10.756,
+     9.965
+    ]
+   },
+   "name": "glob_users_c_files_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0003/overlay_0043_pcspkr.c",
+    "last": "/users/u2492/sound/soc/codecs/249200_pcm3168a-spi.c",
+    "rows": 241,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 12051,
+    "bytes_sent": 409,
+    "rows": 50,
+    "statements": 5,
+    "vm_steps": 190300
+   },
+   "fingerprint": "dfc24562979571082409e92e7d4bdbf6104131416f7576ebc49a376caac5cc09",
+   "front": "glob",
+   "ms": {
+    "median": 5.731,
+    "min": 5.69,
+    "runs": [
+     6.072,
+     5.731,
+     5.69
+    ]
+   },
+   "name": "glob_all_headers_paged_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/public/overlay/0000_route.h",
+    "last": "/teams/team-011/include/uapi/linux/11018_atm.h",
+    "rows": 50,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 158674,
+    "bytes_sent": 428,
+    "rows": 675,
+    "statements": 5,
+    "vm_steps": 468000
+   },
+   "fingerprint": "49376a4dfe499989af6d696136e434ad72ee23bdf9a0d3ee99da9fa7b857cd6f",
+   "front": "glob",
+   "ms": {
+    "median": 21.324,
+    "min": 20.91,
+    "runs": [
+     21.324,
+     23.292,
+     20.91
+    ]
+   },
+   "name": "glob_team_scoped_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/public/overlay/0004_rx.c",
+    "last": "/users/u2492/sound/soc/codecs/249200_pcm3168a-spi.c",
+    "rows": 675,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "system",
+   "counts": {
+    "bytes_received": 5983085,
+    "bytes_sent": 7155,
+    "rows": 201,
+    "statements": 11,
+    "vm_steps": 18300
+   },
+   "fingerprint": "0e3dbfdb85104e64c29ae329bb500b6c6110902226861b5f441ca769f60f7d09",
+   "front": "grep",
+   "ms": {
+    "median": 17.662,
+    "min": 17.284,
+    "runs": [
+     19.369,
+     17.662,
+     17.284
+    ]
+   },
+   "name": "grep_rare_symbol_system",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/public/Documentation/doc-guide/00125_kernel-doc.rst",
+    "last": "/users/u2490/net/dsa/249000_port.c",
+    "rows": 201,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_50",
+   "counts": {
+    "bytes_received": 386169,
+    "bytes_sent": 3135,
+    "rows": 9,
+    "statements": 12,
+    "vm_steps": 25600
+   },
+   "fingerprint": "03bf10e0a9ae6530849c0ec9f7671c24e436e32ee08e7991cb9cd951ebe8796e",
+   "front": "grep",
+   "ms": {
+    "median": 10.493,
+    "min": 9.91,
+    "runs": [
+     13.853,
+     9.91,
+     10.493
+    ]
+   },
+   "name": "grep_rare_symbol_gdrive_50",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/public/Documentation/doc-guide/00125_kernel-doc.rst",
+    "last": "/users/u1800/drivers/soc/qcom/180000_qcom-pbs.c",
+    "rows": 9,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_250",
+   "counts": {
+    "bytes_received": 650678,
+    "bytes_sent": 3331,
+    "rows": 14,
+    "statements": 12,
+    "vm_steps": 25700
+   },
+   "fingerprint": "cd657951904c48b486f5ef1f113a6796bb902edee8dd6998a93249d3a9e46725",
+   "front": "grep",
+   "ms": {
+    "median": 10.572,
+    "min": 10.24,
+    "runs": [
+     10.572,
+     10.596,
+     10.24
+    ]
+   },
+   "name": "grep_rare_symbol_gdrive_250",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/public/Documentation/doc-guide/00125_kernel-doc.rst",
+    "last": "/users/u2087/drivers/crypto/208700_iaa_crypto_main.c",
+    "rows": 14,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 1488373,
+    "bytes_sent": 4093,
+    "rows": 47,
+    "statements": 12,
+    "vm_steps": 26600
+   },
+   "fingerprint": "d874cf0f07930dc0d4f8918fd860fa06171ca922ca2c7381239e6d912b21b5c7",
+   "front": "grep",
+   "ms": {
+    "median": 13.459,
+    "min": 11.853,
+    "runs": [
+     13.459,
+     11.853,
+     13.509
+    ]
+   },
+   "name": "grep_rare_symbol_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/public/Documentation/doc-guide/00125_kernel-doc.rst",
+    "last": "/users/u2477/fs/lockd/247700_svcsubs.c",
+    "rows": 47,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 7981600,
+    "bytes_sent": 21701,
+    "rows": 432,
+    "statements": 12,
+    "vm_steps": 149200
+   },
+   "fingerprint": "ec6e35630f86cda8b982b4635c756326790460f60491ba853f1c3a57d6564fa2",
+   "front": "grep",
+   "ms": {
+    "median": 35.945,
+    "min": 33.772,
+    "runs": [
+     35.945,
+     33.772,
+     42.582
+    ]
+   },
+   "name": "grep_common_token_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/public/Documentation/accounting/00190_psi.rst",
+    "last": "/users/u2482/arch/x86/kernel/248200_dumpstack_32.c",
+    "rows": 432,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 193500,
+    "bytes_sent": 1215,
+    "rows": 18,
+    "statements": 14,
+    "vm_steps": 52700
+   },
+   "fingerprint": "2c505554fc61462e6ff2f5efb97c74436483afdc7b954675792555f1f6b0cd23",
+   "front": "grep",
+   "ms": {
+    "median": 13.232,
+    "min": 13.011,
+    "runs": [
+     13.011,
+     13.232,
+     15.283
+    ]
+   },
+   "name": "grep_scoped_team_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/teams/team-003/authored_u0003_1.c",
+    "last": "/teams/team-003/tools/testing/03024_ptrace_test.c",
+    "rows": 18,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "system",
+   "counts": {
+    "bytes_received": 1034749,
+    "bytes_sent": 11846,
+    "rows": 10,
+    "statements": 16,
+    "vm_steps": 1295200
+   },
+   "fingerprint": "9cc9ab197ba3a768eea16f75b58a5c917dfa5a0161c25b2590066d152b09571e",
+   "front": "search",
+   "ms": {
+    "median": 87.516,
+    "min": 80.489,
+    "runs": [
+     80.489,
+     87.516,
+     87.956
+    ]
+   },
+   "name": "search_hybrid_unscoped_system",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u1865/include/drm/186500_drm_pagemap.h",
+    "last": "/teams/team-010/drivers/scsi/csiostor/10005_csio_scsi.c",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_50",
+   "counts": {
+    "bytes_received": 572306,
+    "bytes_sent": 65524,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 407000
+   },
+   "fingerprint": "1b6f74b9561409d3d0fb359eca3eb032ef00ed5ff885521ff9414ad88f2f8fcd",
+   "front": "search",
+   "ms": {
+    "median": 49.728,
+    "min": 49.162,
+    "runs": [
+     60.72,
+     49.728,
+     49.162
+    ]
+   },
+   "name": "search_hybrid_unscoped_gdrive_50",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/teams/team-068/drivers/gpu/68015_amdgpu_vram_mgr.c",
+    "last": "/users/u0869/drivers/devfreq/86900_devfreq-event.c",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_250",
+   "counts": {
+    "bytes_received": 630761,
+    "bytes_sent": 66008,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 456000
+   },
+   "fingerprint": "52eff075d92018b326dd49e9880cd4e2de6ba84cfc0ae16881a6c680e02c9c63",
+   "front": "search",
+   "ms": {
+    "median": 60.453,
+    "min": 58.179,
+    "runs": [
+     68.384,
+     60.453,
+     58.179
+    ]
+   },
+   "name": "search_hybrid_unscoped_gdrive_250",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u2230/fs/erofs/223000_zutil.c",
+    "last": "/teams/team-049/drivers/hwmon/49004_w83792d.c",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 646616,
+    "bytes_sent": 66154,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 654800
+   },
+   "fingerprint": "036005c3e93d1d3263a3ac1d5c47d937370b146320931b32f5adbdd728121da5",
+   "front": "search",
+   "ms": {
+    "median": 66.774,
+    "min": 63.729,
+    "runs": [
+     68.257,
+     66.774,
+     63.729
+    ]
+   },
+   "name": "search_hybrid_unscoped_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/teams/team-068/drivers/gpu/68015_amdgpu_vram_mgr.c",
+    "last": "/teams/team-010/drivers/scsi/csiostor/10005_csio_scsi.c",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 233479,
+    "bytes_sent": 58660,
+    "rows": 10,
+    "statements": 18,
+    "vm_steps": 387800
+   },
+   "fingerprint": "19b15ec65a51a784a8dc0f55762e860062ce9313c322d39a1bfa6255617d791f",
+   "front": "search",
+   "ms": {
+    "median": 37.808,
+    "min": 34.628,
+    "runs": [
+     41.431,
+     37.808,
+     34.628
+    ]
+   },
+   "name": "search_scoped_narrow_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/teams/team-003/fs/fat/03001_namei_msdos.c",
+    "last": "/teams/team-003/arch/arm64/03021_compat_barrier.h",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 526608,
+    "bytes_sent": 65589,
+    "rows": 10,
+    "statements": 18,
+    "vm_steps": 777600
+   },
+   "fingerprint": "0d4a3844c340acc61687ee5a17193fd1e0d5019c9c5643242f0fc47ee8103383",
+   "front": "search",
+   "ms": {
+    "median": 67.561,
+    "min": 67.296,
+    "runs": [
+     67.561,
+     68.598,
+     67.296
+    ]
+   },
+   "name": "search_scoped_wide_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/teams/team-068/drivers/gpu/68015_amdgpu_vram_mgr.c",
+    "last": "/teams/team-038/include/net/38007_netdev_queues.h",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 595888,
+    "bytes_sent": 65550,
+    "rows": 10,
+    "statements": 16,
+    "vm_steps": 382100
+   },
+   "fingerprint": "47764f5854a6e828f9261caf8263ba46694093b1f8a1929b358710cf26cb9c1a",
+   "front": "search",
+   "ms": {
+    "median": 42.991,
+    "min": 42.116,
+    "runs": [
+     43.902,
+     42.991,
+     42.116
+    ]
+   },
+   "name": "search_lexical_only_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/teams/team-068/drivers/gpu/68015_amdgpu_vram_mgr.c",
+    "last": "/teams/team-000/drivers/infiniband/00000_usnic_ib_verbs.c",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_50",
+   "counts": {
+    "bytes_received": 12321,
+    "bytes_sent": 1348,
+    "rows": 40,
+    "statements": 10,
+    "vm_steps": 5100
+   },
+   "fingerprint": "4b3f61113be3beb28f2f8c7c211dad310dd8bdb2422f1c9d0432cd4b443dc7cc",
+   "front": "traverse",
+   "ms": {
+    "median": 8.157,
+    "min": 7.82,
+    "runs": [
+     9.419,
+     7.82,
+     8.157
+    ]
+   },
+   "name": "traverse_outbound_d3_gdrive_50",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0001/arch/arm/00100_sun7i-a20-olimex-som204-evb-emmc.dts",
+    "last": "/public/Documentation/userspace-api/00105_pixfmt-y8i.rst",
+    "rows": 40,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_250",
+   "counts": {
+    "bytes_received": 13608,
+    "bytes_sent": 1492,
+    "rows": 46,
+    "statements": 10,
+    "vm_steps": 5400
+   },
+   "fingerprint": "8729411c0bef6f4b97c8e05cc2472e62ff560259a52afd5a0b1eb277edec11a3",
+   "front": "traverse",
+   "ms": {
+    "median": 8.255,
+    "min": 8.117,
+    "runs": [
+     9.177,
+     8.117,
+     8.255
+    ]
+   },
+   "name": "traverse_outbound_d3_gdrive_250",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0002/include/linux/00200_task_work.h",
+    "last": "/public/Documentation/userspace-api/00564_libv4l-introduction.rst",
+    "rows": 46,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 12030,
+    "bytes_sent": 1578,
+    "rows": 41,
+    "statements": 10,
+    "vm_steps": 5700
+   },
+   "fingerprint": "608cd3205a3b9becc14bd256c28adafe8d196774dc05dee7762f64a616a44909",
+   "front": "traverse",
+   "ms": {
+    "median": 10.482,
+    "min": 10.034,
+    "runs": [
+     11.129,
+     10.482,
+     10.034
+    ]
+   },
+   "name": "traverse_outbound_d3_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0003/drivers/gpu/00300_rockchip-rk3399-fails.txt",
+    "last": "/teams/team-029/drivers/usb/29002_f_uac1_legacy.c",
+    "rows": 41,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 17898,
+    "bytes_sent": 2268,
+    "rows": 38,
+    "statements": 12,
+    "vm_steps": 7700
+   },
+   "fingerprint": "0284d0604b4ba63c8a145999a78107716ae582e3e0d97611bee8ef37f6fa5c7d",
+   "front": "traverse",
+   "ms": {
+    "median": 11.311,
+    "min": 10.848,
+    "runs": [
+     11.771,
+     11.311,
+     10.848
+    ]
+   },
+   "name": "traverse_neighborhood_d2_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/users/u0003/drivers/gpu/00300_rockchip-rk3399-fails.txt",
+    "last": "/users/u2406/arch/mips/240600_cs5536_vsm.h",
+    "rows": 38,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "gdrive_1000",
+   "counts": {
+    "bytes_received": 5386,
+    "bytes_sent": 898,
+    "rows": 2,
+    "statements": 8,
+    "vm_steps": 2500
+   },
+   "fingerprint": "b6c5490108f92794c493b7777b4d8d116bf4ad6667c50b5f5515af1659a7b4c5",
+   "front": "traverse",
+   "ms": {
+    "median": 6.609,
+    "min": 6.449,
+    "runs": [
+     6.609,
+     6.449,
+     8.037
+    ]
+   },
+   "name": "traverse_meet_gdrive_1000",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/teams/team-053/drivers/gpu/53021_driver.c",
+    "last": "/users/u0003/drivers/gpu/00300_rockchip-rk3399-fails.txt",
+    "rows": 2,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 20126,
+    "bytes_sent": 82,
+    "rows": 100,
+    "statements": 6,
+    "vm_steps": 3400
+   },
+   "fingerprint": "9682165c371d45683d16916130bff496ecc5a87882c98e2a428a9530a740e8d3",
+   "front": "wide",
+   "ms": {
+    "median": 5.365,
+    "min": 5.122,
+    "runs": [
+     6.07,
+     5.122,
+     5.365
+    ]
+   },
+   "name": "shapes_ls_page_wide",
+   "row": "Directories",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/wide/f00000.txt",
+    "last": "/shapes/wide/f00098.txt",
+    "rows": 100,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 1951516,
+    "bytes_sent": 533,
+    "rows": 5,
+    "statements": 13,
+    "vm_steps": 281800
+   },
+   "fingerprint": "0386579bb57ceb8abcfa2bdb518105d057e025480241454a83c6e79562146620",
+   "front": "wide",
+   "ms": {
+    "median": 69.193,
+    "min": 60.808,
+    "runs": [
+     198.874,
+     69.193,
+     60.808
+    ]
+   },
+   "name": "shapes_ls_page_wide_member",
+   "row": "Directories",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/wide/f00000_owned.txt",
+    "last": "/shapes/wide/f08000_owned.txt",
+    "rows": 5,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 1068,
+    "bytes_sent": 121,
+    "rows": 5,
+    "statements": 5,
+    "vm_steps": 60900
+   },
+   "fingerprint": "bb927ef62ee2788c36b53346aec5b69df11a4ccde554a3e8f08d40cebed5f03b",
+   "front": "wide",
+   "ms": {
+    "median": 4.637,
+    "min": 4.596,
+    "runs": [
+     4.596,
+     4.656,
+     4.637
+    ]
+   },
+   "name": "shapes_glob_prefix_wide",
+   "row": "Directories",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/wide/target_0.txt",
+    "last": "/shapes/wide/target_4.txt",
+    "rows": 5,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 20396,
+    "bytes_sent": 84,
+    "rows": 100,
+    "statements": 6,
+    "vm_steps": 3500
+   },
+   "fingerprint": "ea8c7b149e96431875c516120f2a0d101efb734ae6259f714d8733fcdfcf3661",
+   "front": "wide",
+   "ms": {
+    "median": 5.151,
+    "min": 5.053,
+    "runs": [
+     5.201,
+     5.151,
+     5.053
+    ]
+   },
+   "name": "shapes_ls_page_narrow",
+   "row": "Directories",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/narrow/f00000.txt",
+    "last": "/shapes/narrow/f00094.txt",
+    "rows": 100,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 21230,
+    "bytes_sent": 244,
+    "rows": 5,
+    "statements": 8,
+    "vm_steps": 14800
+   },
+   "fingerprint": "60aafaa6c448f53dba7f946b0290844d10e85e9d274a634e6af860582deb73c2",
+   "front": "wide",
+   "ms": {
+    "median": 6.663,
+    "min": 6.561,
+    "runs": [
+     7.407,
+     6.561,
+     6.663
+    ]
+   },
+   "name": "shapes_ls_page_narrow_member",
+   "row": "Directories",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/narrow/f00000_owned.txt",
+    "last": "/shapes/narrow/f00080_owned.txt",
+    "rows": 5,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 1078,
+    "bytes_sent": 125,
+    "rows": 5,
+    "statements": 5,
+    "vm_steps": 1400
+   },
+   "fingerprint": "272a9d0f9a489a2443820ea6b4f93f4e12a04050579cb7b7170e6f87b2beed7a",
+   "front": "wide",
+   "ms": {
+    "median": 3.463,
+    "min": 3.458,
+    "runs": [
+     3.458,
+     3.463,
+     3.54
+    ]
+   },
+   "name": "shapes_glob_prefix_narrow",
+   "row": "Directories",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/narrow/target_0.txt",
+    "last": "/shapes/narrow/target_4.txt",
+    "rows": 5,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 1170551,
+    "bytes_sent": 509,
+    "rows": 10,
+    "statements": 9,
+    "vm_steps": 220900
+   },
+   "fingerprint": "fe9a59d30bfad8d25883c6465d80db714e48842622223ced6542aff1f838e404",
+   "front": "graph",
+   "ms": {
+    "median": 69.723,
+    "min": 68.387,
+    "runs": [
+     69.723,
+     68.387,
+     145.709
+    ]
+   },
+   "name": "graph_neighborhood_d2_l10_hub",
+   "row": "Agent verb calls (traverse over derived edges)",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.budget_exhausted.truncated"
+    ],
+    "first": "/shapes/graph/hub.md",
+    "last": "/shapes/wide/f00008.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 1175153,
+    "bytes_sent": 4285,
+    "rows": 128,
+    "statements": 9,
+    "vm_steps": 225100
+   },
+   "fingerprint": "4edfedb43e60492a63633a65c720515c91b7073a811a8489e03e6f2ade4a9cb1",
+   "front": "graph",
+   "ms": {
+    "median": 70.698,
+    "min": 70.556,
+    "runs": [
+     70.698,
+     72.6,
+     70.556
+    ]
+   },
+   "name": "graph_neighborhood_d2_l128_hub",
+   "row": "Agent verb calls (traverse over derived edges)",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.budget_exhausted.truncated"
+    ],
+    "first": "/shapes/graph/hub.md",
+    "last": "/shapes/wide/f00126.txt",
+    "rows": 128,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 1170551,
+    "bytes_sent": 509,
+    "rows": 10,
+    "statements": 9,
+    "vm_steps": 220900
+   },
+   "fingerprint": "fe9a59d30bfad8d25883c6465d80db714e48842622223ced6542aff1f838e404",
+   "front": "graph",
+   "ms": {
+    "median": 70.911,
+    "min": 69.549,
+    "runs": [
+     70.987,
+     70.911,
+     69.549
+    ]
+   },
+   "name": "graph_neighborhood_d6_l10_hub",
+   "row": "Agent verb calls (traverse over derived edges)",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.budget_exhausted.truncated"
+    ],
+    "first": "/shapes/graph/hub.md",
+    "last": "/shapes/wide/f00008.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 1175153,
+    "bytes_sent": 4285,
+    "rows": 128,
+    "statements": 9,
+    "vm_steps": 225000
+   },
+   "fingerprint": "4edfedb43e60492a63633a65c720515c91b7073a811a8489e03e6f2ade4a9cb1",
+   "front": "graph",
+   "ms": {
+    "median": 71.018,
+    "min": 70.322,
+    "runs": [
+     71.256,
+     70.322,
+     71.018
+    ]
+   },
+   "name": "graph_neighborhood_d6_l128_hub",
+   "row": "Agent verb calls (traverse over derived edges)",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.budget_exhausted.truncated"
+    ],
+    "first": "/shapes/graph/hub.md",
+    "last": "/shapes/wide/f00126.txt",
+    "rows": 128,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 25976,
+    "bytes_sent": 518,
+    "rows": 10,
+    "statements": 9,
+    "vm_steps": 7600
+   },
+   "fingerprint": "f32ccbf309a3d4d1317f4f31291dbd53d45c0fad3329bee891d45b5bbfb22f87",
+   "front": "graph",
+   "ms": {
+    "median": 7.849,
+    "min": 7.604,
+    "runs": [
+     7.995,
+     7.604,
+     7.849
+    ]
+   },
+   "name": "graph_neighborhood_d2_l10_cluster",
+   "row": "Agent verb calls (traverse over derived edges)",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.budget_exhausted.truncated"
+    ],
+    "first": "/shapes/graph/cluster/c000.md",
+    "last": "/shapes/graph/cluster/c126.md",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 593237,
+    "bytes_sent": 4446,
+    "rows": 128,
+    "statements": 11,
+    "vm_steps": 130800
+   },
+   "fingerprint": "84f064069d567717f29f92d148b6b0c5a9a24e3ee270b501dd3ef55b1b1bcc82",
+   "front": "graph",
+   "ms": {
+    "median": 49.12,
+    "min": 48.886,
+    "runs": [
+     49.12,
+     48.886,
+     49.733
+    ]
+   },
+   "name": "graph_neighborhood_d2_l128_cluster",
+   "row": "Agent verb calls (traverse over derived edges)",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.budget_exhausted.truncated"
+    ],
+    "first": "/shapes/graph/cluster/c000.md",
+    "last": "/shapes/graph/cluster/c088.md",
+    "rows": 128,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 25976,
+    "bytes_sent": 518,
+    "rows": 10,
+    "statements": 9,
+    "vm_steps": 7700
+   },
+   "fingerprint": "f32ccbf309a3d4d1317f4f31291dbd53d45c0fad3329bee891d45b5bbfb22f87",
+   "front": "graph",
+   "ms": {
+    "median": 8.411,
+    "min": 8.306,
+    "runs": [
+     9.05,
+     8.411,
+     8.306
+    ]
+   },
+   "name": "graph_neighborhood_d6_l10_cluster",
+   "row": "Agent verb calls (traverse over derived edges)",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.budget_exhausted.truncated"
+    ],
+    "first": "/shapes/graph/cluster/c000.md",
+    "last": "/shapes/graph/cluster/c126.md",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 593237,
+    "bytes_sent": 4446,
+    "rows": 128,
+    "statements": 11,
+    "vm_steps": 131000
+   },
+   "fingerprint": "84f064069d567717f29f92d148b6b0c5a9a24e3ee270b501dd3ef55b1b1bcc82",
+   "front": "graph",
+   "ms": {
+    "median": 57.104,
+    "min": 55.66,
+    "runs": [
+     57.104,
+     55.66,
+     120.704
+    ]
+   },
+   "name": "graph_neighborhood_d6_l128_cluster",
+   "row": "Agent verb calls (traverse over derived edges)",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.budget_exhausted.truncated"
+    ],
+    "first": "/shapes/graph/cluster/c000.md",
+    "last": "/shapes/graph/cluster/c088.md",
+    "rows": 128,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 2912,
+    "bytes_sent": 510,
+    "rows": 10,
+    "statements": 9,
+    "vm_steps": 1400
+   },
+   "fingerprint": "9bfa6b9e5efbc5a664f8c7684b8d4c52f35e19524ebe05261ff2d0e9ea3e0511",
+   "front": "graph",
+   "ms": {
+    "median": 5.494,
+    "min": 5.264,
+    "runs": [
+     5.494,
+     5.264,
+     7.167
+    ]
+   },
+   "name": "graph_neighborhood_d2_l10_star",
+   "row": "Agent verb calls (traverse over derived edges)",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.budget_exhausted.truncated"
+    ],
+    "first": "/shapes/graph/star.md",
+    "last": "/shapes/narrow/f00008.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 44933,
+    "bytes_sent": 477,
+    "rows": 6,
+    "statements": 9,
+    "vm_steps": 9400
+   },
+   "fingerprint": "e8d34bbaf5e91653c33799e318d8c4d9c7faf81e94fc02fa7c04f80b8bca995d",
+   "front": "graph",
+   "ms": {
+    "median": 7.652,
+    "min": 7.576,
+    "runs": [
+     7.652,
+     7.912,
+     7.576
+    ]
+   },
+   "name": "graph_meet_4_seeds",
+   "row": "Agent verb calls (traverse over derived edges)",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/graph/cluster/c000.md",
+    "last": "/shapes/graph/cluster/c372.md",
+    "rows": 6,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 89177,
+    "bytes_sent": 849,
+    "rows": 14,
+    "statements": 9,
+    "vm_steps": 18400
+   },
+   "fingerprint": "63c3c2f0ad036f424980e39f839038f16064b08955e14dad3db10f9fc8597984",
+   "front": "graph",
+   "ms": {
+    "median": 10.952,
+    "min": 10.536,
+    "runs": [
+     10.952,
+     10.536,
+     12.018
+    ]
+   },
+   "name": "graph_meet_8_seeds",
+   "row": "Agent verb calls (traverse over derived edges)",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/graph/cluster/c000.md",
+    "last": "/shapes/graph/cluster/c372.md",
+    "rows": 14,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "reader",
+   "counts": {
+    "bytes_received": 3050,
+    "bytes_sent": 1161,
+    "rows": 13,
+    "statements": 18,
+    "vm_steps": 1400
+   },
+   "fingerprint": "5f427b58c7295bac12b7af621a0914427e25a7c3986696ccdd5bdf19ae12e894",
+   "front": "graph",
+   "ms": {
+    "median": 12.591,
+    "min": 12.472,
+    "runs": [
+     12.591,
+     12.472,
+     13.375
+    ]
+   },
+   "name": "graph_chain_walk_d12",
+   "row": "Agent verb calls (traverse over derived edges)",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/graph/chain/k00.md",
+    "last": "/shapes/graph/chain/k12.md",
+    "rows": 13,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 763,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 800
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 2.595,
+    "min": 2.595,
+    "runs": [
+     2.595
+    ]
+   },
+   "name": "ladder_stat_g00001_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 701,
+    "bytes_sent": 82,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 700
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 1.954,
+    "min": 1.954,
+    "runs": [
+     1.954
+    ]
+   },
+   "name": "ladder_stat_g00001_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 808,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 900
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 2.58,
+    "min": 2.58,
+    "runs": [
+     2.58
+    ]
+   },
+   "name": "ladder_read_g00001_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 746,
+    "bytes_sent": 82,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 700
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 2.148,
+    "min": 2.148,
+    "runs": [
+     2.148
+    ]
+   },
+   "name": "ladder_read_g00001_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 20755,
+    "bytes_sent": 268,
+    "rows": 1,
+    "statements": 8,
+    "vm_steps": 3400
+   },
+   "fingerprint": "77b4a286bee52e72d65da2eeb7c6a334d977e24d32ce86d2fb94151ed555060f",
+   "front": "ladder",
+   "ms": {
+    "median": 4.274,
+    "min": 4.274,
+    "runs": [
+     4.274
+    ]
+   },
+   "name": "ladder_ls_g00001_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 20693,
+    "bytes_sent": 131,
+    "rows": 1,
+    "statements": 7,
+    "vm_steps": 3300
+   },
+   "fingerprint": "77b4a286bee52e72d65da2eeb7c6a334d977e24d32ce86d2fb94151ed555060f",
+   "front": "ladder",
+   "ms": {
+    "median": 3.835,
+    "min": 3.835,
+    "runs": [
+     3.835
+    ]
+   },
+   "name": "ladder_ls_g00001_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 284,
+    "bytes_sent": 355,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 4100
+   },
+   "fingerprint": "4c028ac0c6949341b6cf56837c3bdac4be85825df14c81ba57bfbc27c7ccc926",
+   "front": "ladder",
+   "ms": {
+    "median": 3.492,
+    "min": 3.492,
+    "runs": [
+     3.492
+    ]
+   },
+   "name": "ladder_glob_g00001_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 222,
+    "bytes_sent": 218,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 4000
+   },
+   "fingerprint": "4c028ac0c6949341b6cf56837c3bdac4be85825df14c81ba57bfbc27c7ccc926",
+   "front": "ladder",
+   "ms": {
+    "median": 2.749,
+    "min": 2.749,
+    "runs": [
+     2.749
+    ]
+   },
+   "name": "ladder_glob_g00001_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 161161,
+    "bytes_sent": 1765,
+    "rows": 1,
+    "statements": 13,
+    "vm_steps": 7500
+   },
+   "fingerprint": "c5d2f859531ffa541f435167257b01a671e8f4d741ef261960c5762b1b974936",
+   "front": "ladder",
+   "ms": {
+    "median": 8.15,
+    "min": 8.15,
+    "runs": [
+     8.15
+    ]
+   },
+   "name": "ladder_grep_g00001_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 161099,
+    "bytes_sent": 1628,
+    "rows": 1,
+    "statements": 12,
+    "vm_steps": 7500
+   },
+   "fingerprint": "c5d2f859531ffa541f435167257b01a671e8f4d741ef261960c5762b1b974936",
+   "front": "ladder",
+   "ms": {
+    "median": 7.695,
+    "min": 7.695,
+    "runs": [
+     7.695
+    ]
+   },
+   "name": "ladder_grep_g00001_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 362196,
+    "bytes_sent": 81768,
+    "rows": 10,
+    "statements": 18,
+    "vm_steps": 359700
+   },
+   "fingerprint": "2ad45d92d428a77b2dacd265388fe643703539da9e974351cb609366519838cb",
+   "front": "ladder",
+   "ms": {
+    "median": 32.274,
+    "min": 32.274,
+    "runs": [
+     32.274
+    ]
+   },
+   "name": "ladder_search_vector_g00001_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/public/Documentation/devicetree/00596_qcom,gpucc.yaml",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 362134,
+    "bytes_sent": 81631,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 359600
+   },
+   "fingerprint": "2ad45d92d428a77b2dacd265388fe643703539da9e974351cb609366519838cb",
+   "front": "ladder",
+   "ms": {
+    "median": 32.36,
+    "min": 32.36,
+    "runs": [
+     32.36
+    ]
+   },
+   "name": "ladder_search_vector_g00001_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/public/Documentation/devicetree/00596_qcom,gpucc.yaml",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 335281,
+    "bytes_sent": 81206,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 265000
+   },
+   "fingerprint": "1f64979625e284a075bff229bdbe7a62cc9c9c0196fa2e135770a228c3906d54",
+   "front": "ladder",
+   "ms": {
+    "median": 27.779,
+    "min": 27.779,
+    "runs": [
+     27.779
+    ]
+   },
+   "name": "ladder_search_lexical_g00001_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/public/Documentation/RCU/00477_BigTreePreemptRCUBHdyntickCB.svg",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 335219,
+    "bytes_sent": 81069,
+    "rows": 10,
+    "statements": 16,
+    "vm_steps": 264900
+   },
+   "fingerprint": "1f64979625e284a075bff229bdbe7a62cc9c9c0196fa2e135770a228c3906d54",
+   "front": "ladder",
+   "ms": {
+    "median": 28.77,
+    "min": 28.77,
+    "runs": [
+     28.77
+    ]
+   },
+   "name": "ladder_search_lexical_g00001_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/public/Documentation/RCU/00477_BigTreePreemptRCUBHdyntickCB.svg",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 271,
+    "bytes_sent": 337,
+    "rows": 1,
+    "statements": 7,
+    "vm_steps": 700
+   },
+   "fingerprint": "21cfb83f74b455c8dca732c6bdf45a926132a734d589460133da3fa68b536c51",
+   "front": "ladder",
+   "ms": {
+    "median": 3.595,
+    "min": 3.595,
+    "runs": [
+     3.595
+    ]
+   },
+   "name": "ladder_traverse_g00001_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00001",
+   "counts": {
+    "bytes_received": 209,
+    "bytes_sent": 200,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 800
+   },
+   "fingerprint": "21cfb83f74b455c8dca732c6bdf45a926132a734d589460133da3fa68b536c51",
+   "front": "ladder",
+   "ms": {
+    "median": 3.169,
+    "min": 3.169,
+    "runs": [
+     3.169
+    ]
+   },
+   "name": "ladder_traverse_g00001_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 1085,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 800
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 2.45,
+    "min": 2.45,
+    "runs": [
+     2.45
+    ]
+   },
+   "name": "ladder_stat_g00008_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 701,
+    "bytes_sent": 82,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 700
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 1.954,
+    "min": 1.954,
+    "runs": [
+     1.954
+    ]
+   },
+   "name": "ladder_stat_g00008_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 1130,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 1100
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 2.505,
+    "min": 2.505,
+    "runs": [
+     2.505
+    ]
+   },
+   "name": "ladder_read_g00008_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 746,
+    "bytes_sent": 82,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 700
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 2.141,
+    "min": 2.141,
+    "runs": [
+     2.141
+    ]
+   },
+   "name": "ladder_read_g00008_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 21077,
+    "bytes_sent": 268,
+    "rows": 1,
+    "statements": 8,
+    "vm_steps": 3600
+   },
+   "fingerprint": "77b4a286bee52e72d65da2eeb7c6a334d977e24d32ce86d2fb94151ed555060f",
+   "front": "ladder",
+   "ms": {
+    "median": 4.391,
+    "min": 4.391,
+    "runs": [
+     4.391
+    ]
+   },
+   "name": "ladder_ls_g00008_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 20693,
+    "bytes_sent": 131,
+    "rows": 1,
+    "statements": 7,
+    "vm_steps": 3300
+   },
+   "fingerprint": "77b4a286bee52e72d65da2eeb7c6a334d977e24d32ce86d2fb94151ed555060f",
+   "front": "ladder",
+   "ms": {
+    "median": 3.831,
+    "min": 3.831,
+    "runs": [
+     3.831
+    ]
+   },
+   "name": "ladder_ls_g00008_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 606,
+    "bytes_sent": 1006,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 5600
+   },
+   "fingerprint": "4c028ac0c6949341b6cf56837c3bdac4be85825df14c81ba57bfbc27c7ccc926",
+   "front": "ladder",
+   "ms": {
+    "median": 4.022,
+    "min": 4.022,
+    "runs": [
+     4.022
+    ]
+   },
+   "name": "ladder_glob_g00008_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 222,
+    "bytes_sent": 869,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 5500
+   },
+   "fingerprint": "4c028ac0c6949341b6cf56837c3bdac4be85825df14c81ba57bfbc27c7ccc926",
+   "front": "ladder",
+   "ms": {
+    "median": 3.665,
+    "min": 3.665,
+    "runs": [
+     3.665
+    ]
+   },
+   "name": "ladder_glob_g00008_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 161762,
+    "bytes_sent": 3083,
+    "rows": 2,
+    "statements": 13,
+    "vm_steps": 11300
+   },
+   "fingerprint": "5945511f64c61fe49684f614d30ccd31a88b98d295d9b7cd07b9c82c7ea5de10",
+   "front": "ladder",
+   "ms": {
+    "median": 9.521,
+    "min": 9.521,
+    "runs": [
+     9.521
+    ]
+   },
+   "name": "ladder_grep_g00008_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d50/f05000.txt",
+    "rows": 2,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 161378,
+    "bytes_sent": 2946,
+    "rows": 2,
+    "statements": 12,
+    "vm_steps": 11500
+   },
+   "fingerprint": "5945511f64c61fe49684f614d30ccd31a88b98d295d9b7cd07b9c82c7ea5de10",
+   "front": "ladder",
+   "ms": {
+    "median": 8.94,
+    "min": 8.94,
+    "runs": [
+     8.94
+    ]
+   },
+   "name": "ladder_grep_g00008_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d50/f05000.txt",
+    "rows": 2,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 335686,
+    "bytes_sent": 85147,
+    "rows": 10,
+    "statements": 18,
+    "vm_steps": 362700
+   },
+   "fingerprint": "4b94044e115ed4e704a0fe158fd035d80affb5f6bacf267a6cf43636c791d248",
+   "front": "ladder",
+   "ms": {
+    "median": 34.52,
+    "min": 34.52,
+    "runs": [
+     34.52
+    ]
+   },
+   "name": "ladder_search_vector_g00008_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d12/f01250.txt",
+    "last": "/public/Documentation/livepatch/00789_reliable-stacktrace.rst",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 335302,
+    "bytes_sent": 85010,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 362600
+   },
+   "fingerprint": "4b94044e115ed4e704a0fe158fd035d80affb5f6bacf267a6cf43636c791d248",
+   "front": "ladder",
+   "ms": {
+    "median": 40.578,
+    "min": 40.578,
+    "runs": [
+     40.578
+    ]
+   },
+   "name": "ladder_search_vector_g00008_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d12/f01250.txt",
+    "last": "/public/Documentation/livepatch/00789_reliable-stacktrace.rst",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 304066,
+    "bytes_sent": 83197,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 267500
+   },
+   "fingerprint": "465f58478b1b5419c975ceb0080da86ccb087625668d535dce7bf449ff07c21c",
+   "front": "ladder",
+   "ms": {
+    "median": 29.323,
+    "min": 29.323,
+    "runs": [
+     29.323
+    ]
+   },
+   "name": "ladder_search_lexical_g00008_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/public/Documentation/trace/00677_events-nmi.rst",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 303682,
+    "bytes_sent": 83060,
+    "rows": 10,
+    "statements": 16,
+    "vm_steps": 267200
+   },
+   "fingerprint": "465f58478b1b5419c975ceb0080da86ccb087625668d535dce7bf449ff07c21c",
+   "front": "ladder",
+   "ms": {
+    "median": 31.554,
+    "min": 31.554,
+    "runs": [
+     31.554
+    ]
+   },
+   "name": "ladder_search_lexical_g00008_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/public/Documentation/trace/00677_events-nmi.rst",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 593,
+    "bytes_sent": 988,
+    "rows": 1,
+    "statements": 7,
+    "vm_steps": 900
+   },
+   "fingerprint": "21cfb83f74b455c8dca732c6bdf45a926132a734d589460133da3fa68b536c51",
+   "front": "ladder",
+   "ms": {
+    "median": 3.999,
+    "min": 3.999,
+    "runs": [
+     3.999
+    ]
+   },
+   "name": "ladder_traverse_g00008_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00008",
+   "counts": {
+    "bytes_received": 209,
+    "bytes_sent": 851,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 900
+   },
+   "fingerprint": "21cfb83f74b455c8dca732c6bdf45a926132a734d589460133da3fa68b536c51",
+   "front": "ladder",
+   "ms": {
+    "median": 3.713,
+    "min": 3.713,
+    "runs": [
+     3.713
+    ]
+   },
+   "name": "ladder_traverse_g00008_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 1131,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 900
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 2.495,
+    "min": 2.495,
+    "runs": [
+     2.495
+    ]
+   },
+   "name": "ladder_stat_g00009_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 701,
+    "bytes_sent": 82,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 700
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 2.016,
+    "min": 2.016,
+    "runs": [
+     2.016
+    ]
+   },
+   "name": "ladder_stat_g00009_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 1176,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 1000
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 3.28,
+    "min": 3.28,
+    "runs": [
+     3.28
+    ]
+   },
+   "name": "ladder_read_g00009_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 746,
+    "bytes_sent": 82,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 800
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 3.118,
+    "min": 3.118,
+    "runs": [
+     3.118
+    ]
+   },
+   "name": "ladder_read_g00009_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 21123,
+    "bytes_sent": 268,
+    "rows": 1,
+    "statements": 8,
+    "vm_steps": 3500
+   },
+   "fingerprint": "77b4a286bee52e72d65da2eeb7c6a334d977e24d32ce86d2fb94151ed555060f",
+   "front": "ladder",
+   "ms": {
+    "median": 4.549,
+    "min": 4.549,
+    "runs": [
+     4.549
+    ]
+   },
+   "name": "ladder_ls_g00009_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 20693,
+    "bytes_sent": 131,
+    "rows": 1,
+    "statements": 7,
+    "vm_steps": 3400
+   },
+   "fingerprint": "77b4a286bee52e72d65da2eeb7c6a334d977e24d32ce86d2fb94151ed555060f",
+   "front": "ladder",
+   "ms": {
+    "median": 3.872,
+    "min": 3.872,
+    "runs": [
+     3.872
+    ]
+   },
+   "name": "ladder_ls_g00009_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 652,
+    "bytes_sent": 856,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 16500
+   },
+   "fingerprint": "4c028ac0c6949341b6cf56837c3bdac4be85825df14c81ba57bfbc27c7ccc926",
+   "front": "ladder",
+   "ms": {
+    "median": 3.995,
+    "min": 3.995,
+    "runs": [
+     3.995
+    ]
+   },
+   "name": "ladder_glob_g00009_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 222,
+    "bytes_sent": 719,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 16300
+   },
+   "fingerprint": "4c028ac0c6949341b6cf56837c3bdac4be85825df14c81ba57bfbc27c7ccc926",
+   "front": "ladder",
+   "ms": {
+    "median": 4.292,
+    "min": 4.292,
+    "runs": [
+     4.292
+    ]
+   },
+   "name": "ladder_glob_g00009_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 161529,
+    "bytes_sent": 2767,
+    "rows": 1,
+    "statements": 13,
+    "vm_steps": 23700
+   },
+   "fingerprint": "c5d2f859531ffa541f435167257b01a671e8f4d741ef261960c5762b1b974936",
+   "front": "ladder",
+   "ms": {
+    "median": 10.291,
+    "min": 10.291,
+    "runs": [
+     10.291
+    ]
+   },
+   "name": "ladder_grep_g00009_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 161099,
+    "bytes_sent": 2630,
+    "rows": 1,
+    "statements": 12,
+    "vm_steps": 23600
+   },
+   "fingerprint": "c5d2f859531ffa541f435167257b01a671e8f4d741ef261960c5762b1b974936",
+   "front": "ladder",
+   "ms": {
+    "median": 14.772,
+    "min": 14.772,
+    "runs": [
+     14.772
+    ]
+   },
+   "name": "ladder_grep_g00009_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 330316,
+    "bytes_sent": 84895,
+    "rows": 10,
+    "statements": 18,
+    "vm_steps": 364900
+   },
+   "fingerprint": "2f40ea809ec6196f0dbbd5936152caf54743d1ef16ff4498770f3d3928909ebc",
+   "front": "ladder",
+   "ms": {
+    "median": 37.469,
+    "min": 37.469,
+    "runs": [
+     37.469
+    ]
+   },
+   "name": "ladder_search_vector_g00009_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d11/f01111.txt",
+    "last": "/public/Documentation/scsi/00168_scsi_mid_low_api.rst",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 329886,
+    "bytes_sent": 84758,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 364800
+   },
+   "fingerprint": "2f40ea809ec6196f0dbbd5936152caf54743d1ef16ff4498770f3d3928909ebc",
+   "front": "ladder",
+   "ms": {
+    "median": 36.821,
+    "min": 36.821,
+    "runs": [
+     36.821
+    ]
+   },
+   "name": "ladder_search_vector_g00009_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d11/f01111.txt",
+    "last": "/public/Documentation/scsi/00168_scsi_mid_low_api.rst",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 302811,
+    "bytes_sent": 83008,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 269400
+   },
+   "fingerprint": "70972a8b023c88a8270e752bff6a3d1eb84b0635ccae1cf4adea1e59405014e6",
+   "front": "ladder",
+   "ms": {
+    "median": 32.423,
+    "min": 32.423,
+    "runs": [
+     32.423
+    ]
+   },
+   "name": "ladder_search_lexical_g00009_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/public/Documentation/RCU/00879_TreeRCU-callback-registry.svg",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 302381,
+    "bytes_sent": 82871,
+    "rows": 10,
+    "statements": 16,
+    "vm_steps": 269500
+   },
+   "fingerprint": "70972a8b023c88a8270e752bff6a3d1eb84b0635ccae1cf4adea1e59405014e6",
+   "front": "ladder",
+   "ms": {
+    "median": 34.239,
+    "min": 34.239,
+    "runs": [
+     34.239
+    ]
+   },
+   "name": "ladder_search_lexical_g00009_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/public/Documentation/RCU/00879_TreeRCU-callback-registry.svg",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 639,
+    "bytes_sent": 838,
+    "rows": 1,
+    "statements": 7,
+    "vm_steps": 1100
+   },
+   "fingerprint": "21cfb83f74b455c8dca732c6bdf45a926132a734d589460133da3fa68b536c51",
+   "front": "ladder",
+   "ms": {
+    "median": 4.568,
+    "min": 4.568,
+    "runs": [
+     4.568
+    ]
+   },
+   "name": "ladder_traverse_g00009_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00009",
+   "counts": {
+    "bytes_received": 209,
+    "bytes_sent": 701,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 900
+   },
+   "fingerprint": "21cfb83f74b455c8dca732c6bdf45a926132a734d589460133da3fa68b536c51",
+   "front": "ladder",
+   "ms": {
+    "median": 3.897,
+    "min": 3.897,
+    "runs": [
+     3.897
+    ]
+   },
+   "name": "ladder_traverse_g00009_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 2189,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 1000
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 3.096,
+    "min": 3.096,
+    "runs": [
+     3.096
+    ]
+   },
+   "name": "ladder_stat_g00032_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 701,
+    "bytes_sent": 119,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 700
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 2.491,
+    "min": 2.491,
+    "runs": [
+     2.491
+    ]
+   },
+   "name": "ladder_stat_g00032_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 2234,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 1100
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 3.541,
+    "min": 3.541,
+    "runs": [
+     3.541
+    ]
+   },
+   "name": "ladder_read_g00032_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 746,
+    "bytes_sent": 119,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 900
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 2.361,
+    "min": 2.361,
+    "runs": [
+     2.361
+    ]
+   },
+   "name": "ladder_read_g00032_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 22184,
+    "bytes_sent": 268,
+    "rows": 1,
+    "statements": 7,
+    "vm_steps": 4200
+   },
+   "fingerprint": "77b4a286bee52e72d65da2eeb7c6a334d977e24d32ce86d2fb94151ed555060f",
+   "front": "ladder",
+   "ms": {
+    "median": 5.151,
+    "min": 5.151,
+    "runs": [
+     5.151
+    ]
+   },
+   "name": "ladder_ls_g00032_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 20696,
+    "bytes_sent": 168,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 4000
+   },
+   "fingerprint": "77b4a286bee52e72d65da2eeb7c6a334d977e24d32ce86d2fb94151ed555060f",
+   "front": "ladder",
+   "ms": {
+    "median": 4.298,
+    "min": 4.298,
+    "runs": [
+     4.298
+    ]
+   },
+   "name": "ladder_ls_g00032_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 1710,
+    "bytes_sent": 365,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 8500
+   },
+   "fingerprint": "4c028ac0c6949341b6cf56837c3bdac4be85825df14c81ba57bfbc27c7ccc926",
+   "front": "ladder",
+   "ms": {
+    "median": 4.627,
+    "min": 4.627,
+    "runs": [
+     4.627
+    ]
+   },
+   "name": "ladder_glob_g00032_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 222,
+    "bytes_sent": 265,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 8300
+   },
+   "fingerprint": "4c028ac0c6949341b6cf56837c3bdac4be85825df14c81ba57bfbc27c7ccc926",
+   "front": "ladder",
+   "ms": {
+    "median": 3.936,
+    "min": 3.936,
+    "runs": [
+     3.936
+    ]
+   },
+   "name": "ladder_glob_g00032_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 162587,
+    "bytes_sent": 1785,
+    "rows": 1,
+    "statements": 13,
+    "vm_steps": 13900
+   },
+   "fingerprint": "c5d2f859531ffa541f435167257b01a671e8f4d741ef261960c5762b1b974936",
+   "front": "ladder",
+   "ms": {
+    "median": 10.632,
+    "min": 10.632,
+    "runs": [
+     10.632
+    ]
+   },
+   "name": "ladder_grep_g00032_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 161099,
+    "bytes_sent": 1685,
+    "rows": 1,
+    "statements": 12,
+    "vm_steps": 13500
+   },
+   "fingerprint": "c5d2f859531ffa541f435167257b01a671e8f4d741ef261960c5762b1b974936",
+   "front": "ladder",
+   "ms": {
+    "median": 10.146,
+    "min": 10.146,
+    "runs": [
+     10.146
+    ]
+   },
+   "name": "ladder_grep_g00032_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 329346,
+    "bytes_sent": 81870,
+    "rows": 10,
+    "statements": 18,
+    "vm_steps": 367200
+   },
+   "fingerprint": "8cd1971a5dd0d460a6a2857b64546400cbbb499a721b52347d20af864cf6802d",
+   "front": "ladder",
+   "ms": {
+    "median": 44.895,
+    "min": 44.895,
+    "runs": [
+     44.895
+    ]
+   },
+   "name": "ladder_search_vector_g00032_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d53/f05304.txt",
+    "last": "/shapes/ladder/d24/f02496.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 327858,
+    "bytes_sent": 81770,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 367000
+   },
+   "fingerprint": "8cd1971a5dd0d460a6a2857b64546400cbbb499a721b52347d20af864cf6802d",
+   "front": "ladder",
+   "ms": {
+    "median": 39.347,
+    "min": 39.347,
+    "runs": [
+     39.347
+    ]
+   },
+   "name": "ladder_search_vector_g00032_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d53/f05304.txt",
+    "last": "/shapes/ladder/d24/f02496.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 303394,
+    "bytes_sent": 81338,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 270000
+   },
+   "fingerprint": "42500211fed4565428bb0933319f6ae856b1167d26b1ceb61999dcf9f6a9e62b",
+   "front": "ladder",
+   "ms": {
+    "median": 30.461,
+    "min": 30.461,
+    "runs": [
+     30.461
+    ]
+   },
+   "name": "ladder_search_lexical_g00032_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d21/f02184.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 301906,
+    "bytes_sent": 81238,
+    "rows": 10,
+    "statements": 16,
+    "vm_steps": 269700
+   },
+   "fingerprint": "42500211fed4565428bb0933319f6ae856b1167d26b1ceb61999dcf9f6a9e62b",
+   "front": "ladder",
+   "ms": {
+    "median": 33.721,
+    "min": 33.721,
+    "runs": [
+     33.721
+    ]
+   },
+   "name": "ladder_search_lexical_g00032_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d21/f02184.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 1697,
+    "bytes_sent": 347,
+    "rows": 1,
+    "statements": 7,
+    "vm_steps": 1200
+   },
+   "fingerprint": "21cfb83f74b455c8dca732c6bdf45a926132a734d589460133da3fa68b536c51",
+   "front": "ladder",
+   "ms": {
+    "median": 5.489,
+    "min": 5.489,
+    "runs": [
+     5.489
+    ]
+   },
+   "name": "ladder_traverse_g00032_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00032",
+   "counts": {
+    "bytes_received": 209,
+    "bytes_sent": 247,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 700
+   },
+   "fingerprint": "21cfb83f74b455c8dca732c6bdf45a926132a734d589460133da3fa68b536c51",
+   "front": "ladder",
+   "ms": {
+    "median": 4.49,
+    "min": 4.49,
+    "runs": [
+     4.49
+    ]
+   },
+   "name": "ladder_traverse_g00032_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 2235,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 1200
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 3.201,
+    "min": 3.201,
+    "runs": [
+     3.201
+    ]
+   },
+   "name": "ladder_stat_g00033_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 701,
+    "bytes_sent": 119,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 900
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 2.698,
+    "min": 2.698,
+    "runs": [
+     2.698
+    ]
+   },
+   "name": "ladder_stat_g00033_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 2280,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 1100
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 3.693,
+    "min": 3.693,
+    "runs": [
+     3.693
+    ]
+   },
+   "name": "ladder_read_g00033_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 746,
+    "bytes_sent": 119,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 800
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 2.438,
+    "min": 2.438,
+    "runs": [
+     2.438
+    ]
+   },
+   "name": "ladder_read_g00033_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 22230,
+    "bytes_sent": 268,
+    "rows": 1,
+    "statements": 7,
+    "vm_steps": 4100
+   },
+   "fingerprint": "77b4a286bee52e72d65da2eeb7c6a334d977e24d32ce86d2fb94151ed555060f",
+   "front": "ladder",
+   "ms": {
+    "median": 5.676,
+    "min": 5.676,
+    "runs": [
+     5.676
+    ]
+   },
+   "name": "ladder_ls_g00033_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 20696,
+    "bytes_sent": 168,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 3800
+   },
+   "fingerprint": "77b4a286bee52e72d65da2eeb7c6a334d977e24d32ce86d2fb94151ed555060f",
+   "front": "ladder",
+   "ms": {
+    "median": 4.289,
+    "min": 4.289,
+    "runs": [
+     4.289
+    ]
+   },
+   "name": "ladder_ls_g00033_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 1756,
+    "bytes_sent": 365,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 8600
+   },
+   "fingerprint": "4c028ac0c6949341b6cf56837c3bdac4be85825df14c81ba57bfbc27c7ccc926",
+   "front": "ladder",
+   "ms": {
+    "median": 5.012,
+    "min": 5.012,
+    "runs": [
+     5.012
+    ]
+   },
+   "name": "ladder_glob_g00033_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 222,
+    "bytes_sent": 265,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 8300
+   },
+   "fingerprint": "4c028ac0c6949341b6cf56837c3bdac4be85825df14c81ba57bfbc27c7ccc926",
+   "front": "ladder",
+   "ms": {
+    "median": 3.605,
+    "min": 3.605,
+    "runs": [
+     3.605
+    ]
+   },
+   "name": "ladder_glob_g00033_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 162633,
+    "bytes_sent": 1785,
+    "rows": 1,
+    "statements": 13,
+    "vm_steps": 14000
+   },
+   "fingerprint": "c5d2f859531ffa541f435167257b01a671e8f4d741ef261960c5762b1b974936",
+   "front": "ladder",
+   "ms": {
+    "median": 10.314,
+    "min": 10.314,
+    "runs": [
+     10.314
+    ]
+   },
+   "name": "ladder_grep_g00033_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 161099,
+    "bytes_sent": 1685,
+    "rows": 1,
+    "statements": 12,
+    "vm_steps": 13700
+   },
+   "fingerprint": "c5d2f859531ffa541f435167257b01a671e8f4d741ef261960c5762b1b974936",
+   "front": "ladder",
+   "ms": {
+    "median": 9.688,
+    "min": 9.688,
+    "runs": [
+     9.688
+    ]
+   },
+   "name": "ladder_grep_g00033_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 329688,
+    "bytes_sent": 81878,
+    "rows": 10,
+    "statements": 18,
+    "vm_steps": 367300
+   },
+   "fingerprint": "d5273da4213fa97d61744dc4dc04f1c98520a9bad46e0d427cad8765c8565e05",
+   "front": "ladder",
+   "ms": {
+    "median": 38.427,
+    "min": 38.427,
+    "runs": [
+     38.427
+    ]
+   },
+   "name": "ladder_search_vector_g00033_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d81/f08181.txt",
+    "last": "/shapes/ladder/d57/f05757.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 328154,
+    "bytes_sent": 81778,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 366800
+   },
+   "fingerprint": "d5273da4213fa97d61744dc4dc04f1c98520a9bad46e0d427cad8765c8565e05",
+   "front": "ladder",
+   "ms": {
+    "median": 36.547,
+    "min": 36.547,
+    "runs": [
+     36.547
+    ]
+   },
+   "name": "ladder_search_vector_g00033_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d81/f08181.txt",
+    "last": "/shapes/ladder/d57/f05757.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 303689,
+    "bytes_sent": 81346,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 270000
+   },
+   "fingerprint": "6a9827d51cf0c86bd4e0af8e3125d6f8adba5ee6159a7e355043623c7953b657",
+   "front": "ladder",
+   "ms": {
+    "median": 32.088,
+    "min": 32.088,
+    "runs": [
+     32.088
+    ]
+   },
+   "name": "ladder_search_lexical_g00033_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d33/f03333.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 302155,
+    "bytes_sent": 81246,
+    "rows": 10,
+    "statements": 16,
+    "vm_steps": 269800
+   },
+   "fingerprint": "6a9827d51cf0c86bd4e0af8e3125d6f8adba5ee6159a7e355043623c7953b657",
+   "front": "ladder",
+   "ms": {
+    "median": 34.983,
+    "min": 34.983,
+    "runs": [
+     34.983
+    ]
+   },
+   "name": "ladder_search_lexical_g00033_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d33/f03333.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 1743,
+    "bytes_sent": 347,
+    "rows": 1,
+    "statements": 7,
+    "vm_steps": 1100
+   },
+   "fingerprint": "21cfb83f74b455c8dca732c6bdf45a926132a734d589460133da3fa68b536c51",
+   "front": "ladder",
+   "ms": {
+    "median": 5.141,
+    "min": 5.141,
+    "runs": [
+     5.141
+    ]
+   },
+   "name": "ladder_traverse_g00033_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00033",
+   "counts": {
+    "bytes_received": 209,
+    "bytes_sent": 247,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 700
+   },
+   "fingerprint": "21cfb83f74b455c8dca732c6bdf45a926132a734d589460133da3fa68b536c51",
+   "front": "ladder",
+   "ms": {
+    "median": 4.354,
+    "min": 4.354,
+    "runs": [
+     4.354
+    ]
+   },
+   "name": "ladder_traverse_g00033_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 5317,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 1600
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 4.204,
+    "min": 4.204,
+    "runs": [
+     4.204
+    ]
+   },
+   "name": "ladder_stat_g00100_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 701,
+    "bytes_sent": 119,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 700
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 2.936,
+    "min": 2.936,
+    "runs": [
+     2.936
+    ]
+   },
+   "name": "ladder_stat_g00100_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 5362,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 1800
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 4.559,
+    "min": 4.559,
+    "runs": [
+     4.559
+    ]
+   },
+   "name": "ladder_read_g00100_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 746,
+    "bytes_sent": 119,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 800
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 2.841,
+    "min": 2.841,
+    "runs": [
+     2.841
+    ]
+   },
+   "name": "ladder_read_g00100_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 25312,
+    "bytes_sent": 268,
+    "rows": 1,
+    "statements": 7,
+    "vm_steps": 5500
+   },
+   "fingerprint": "77b4a286bee52e72d65da2eeb7c6a334d977e24d32ce86d2fb94151ed555060f",
+   "front": "ladder",
+   "ms": {
+    "median": 6.765,
+    "min": 6.765,
+    "runs": [
+     6.765
+    ]
+   },
+   "name": "ladder_ls_g00100_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 20696,
+    "bytes_sent": 168,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 4500
+   },
+   "fingerprint": "77b4a286bee52e72d65da2eeb7c6a334d977e24d32ce86d2fb94151ed555060f",
+   "front": "ladder",
+   "ms": {
+    "median": 6.543,
+    "min": 6.543,
+    "runs": [
+     6.543
+    ]
+   },
+   "name": "ladder_ls_g00100_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 4838,
+    "bytes_sent": 365,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 9100
+   },
+   "fingerprint": "4c028ac0c6949341b6cf56837c3bdac4be85825df14c81ba57bfbc27c7ccc926",
+   "front": "ladder",
+   "ms": {
+    "median": 5.234,
+    "min": 5.234,
+    "runs": [
+     5.234
+    ]
+   },
+   "name": "ladder_glob_g00100_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 222,
+    "bytes_sent": 265,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 8100
+   },
+   "fingerprint": "4c028ac0c6949341b6cf56837c3bdac4be85825df14c81ba57bfbc27c7ccc926",
+   "front": "ladder",
+   "ms": {
+    "median": 4.421,
+    "min": 4.421,
+    "runs": [
+     4.421
+    ]
+   },
+   "name": "ladder_glob_g00100_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 168229,
+    "bytes_sent": 1929,
+    "rows": 10,
+    "statements": 13,
+    "vm_steps": 14400
+   },
+   "fingerprint": "4ef805361617642891a7793485df45af222c1a5cf77e748f6ca3cd7464f45581",
+   "front": "ladder",
+   "ms": {
+    "median": 13.263,
+    "min": 13.263,
+    "runs": [
+     13.263
+    ]
+   },
+   "name": "ladder_grep_g00100_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d90/f09000.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 163613,
+    "bytes_sent": 1829,
+    "rows": 10,
+    "statements": 12,
+    "vm_steps": 13700
+   },
+   "fingerprint": "4ef805361617642891a7793485df45af222c1a5cf77e748f6ca3cd7464f45581",
+   "front": "ladder",
+   "ms": {
+    "median": 11.812,
+    "min": 11.812,
+    "runs": [
+     11.812
+    ]
+   },
+   "name": "ladder_grep_g00100_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d90/f09000.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 347153,
+    "bytes_sent": 82414,
+    "rows": 10,
+    "statements": 18,
+    "vm_steps": 379600
+   },
+   "fingerprint": "ff10ed948a39a47c95074fc60e2e171a40d7292616f9b3ef77630420c0fb98ab",
+   "front": "ladder",
+   "ms": {
+    "median": 48.986,
+    "min": 48.986,
+    "runs": [
+     48.986
+    ]
+   },
+   "name": "ladder_search_vector_g00100_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d22/f02200.txt",
+    "last": "/shapes/ladder/d02/f00200.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 342537,
+    "bytes_sent": 82314,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 378400
+   },
+   "fingerprint": "ff10ed948a39a47c95074fc60e2e171a40d7292616f9b3ef77630420c0fb98ab",
+   "front": "ladder",
+   "ms": {
+    "median": 48.293,
+    "min": 48.293,
+    "runs": [
+     48.293
+    ]
+   },
+   "name": "ladder_search_vector_g00100_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d22/f02200.txt",
+    "last": "/shapes/ladder/d02/f00200.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 323244,
+    "bytes_sent": 81882,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 277100
+   },
+   "fingerprint": "0482347c958c8988c1da6b5f2f688d23b2fcf6df84d0cb11c229221c0819ac9c",
+   "front": "ladder",
+   "ms": {
+    "median": 38.885,
+    "min": 38.885,
+    "runs": [
+     38.885
+    ]
+   },
+   "name": "ladder_search_lexical_g00100_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d97/f09700.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 318628,
+    "bytes_sent": 81782,
+    "rows": 10,
+    "statements": 16,
+    "vm_steps": 276100
+   },
+   "fingerprint": "0482347c958c8988c1da6b5f2f688d23b2fcf6df84d0cb11c229221c0819ac9c",
+   "front": "ladder",
+   "ms": {
+    "median": 41.997,
+    "min": 41.997,
+    "runs": [
+     41.997
+    ]
+   },
+   "name": "ladder_search_lexical_g00100_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d97/f09700.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 4825,
+    "bytes_sent": 347,
+    "rows": 1,
+    "statements": 7,
+    "vm_steps": 1600
+   },
+   "fingerprint": "21cfb83f74b455c8dca732c6bdf45a926132a734d589460133da3fa68b536c51",
+   "front": "ladder",
+   "ms": {
+    "median": 5.589,
+    "min": 5.589,
+    "runs": [
+     5.589
+    ]
+   },
+   "name": "ladder_traverse_g00100_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g00100",
+   "counts": {
+    "bytes_received": 209,
+    "bytes_sent": 247,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 600
+   },
+   "fingerprint": "21cfb83f74b455c8dca732c6bdf45a926132a734d589460133da3fa68b536c51",
+   "front": "ladder",
+   "ms": {
+    "median": 4.646,
+    "min": 4.646,
+    "runs": [
+     4.646
+    ]
+   },
+   "name": "ladder_traverse_g00100_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 46717,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 9900
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 12.425,
+    "min": 12.425,
+    "runs": [
+     12.425
+    ]
+   },
+   "name": "ladder_stat_g01000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 701,
+    "bytes_sent": 119,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 700
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 3.598,
+    "min": 3.598,
+    "runs": [
+     3.598
+    ]
+   },
+   "name": "ladder_stat_g01000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 46762,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 9800
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 9.824,
+    "min": 9.824,
+    "runs": [
+     9.824
+    ]
+   },
+   "name": "ladder_read_g01000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 746,
+    "bytes_sent": 119,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 700
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 3.19,
+    "min": 3.19,
+    "runs": [
+     3.19
+    ]
+   },
+   "name": "ladder_read_g01000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 66712,
+    "bytes_sent": 268,
+    "rows": 10,
+    "statements": 7,
+    "vm_steps": 18100
+   },
+   "fingerprint": "9b9c4a66ff7c27f57239d25aeb830c64fb4088edaf2a1f6e9e70dbf36678da98",
+   "front": "ladder",
+   "ms": {
+    "median": 138.371,
+    "min": 138.371,
+    "runs": [
+     138.371
+    ]
+   },
+   "name": "ladder_ls_g01000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00090.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 20696,
+    "bytes_sent": 168,
+    "rows": 10,
+    "statements": 6,
+    "vm_steps": 9100
+   },
+   "fingerprint": "9b9c4a66ff7c27f57239d25aeb830c64fb4088edaf2a1f6e9e70dbf36678da98",
+   "front": "ladder",
+   "ms": {
+    "median": 4.748,
+    "min": 4.748,
+    "runs": [
+     4.748
+    ]
+   },
+   "name": "ladder_ls_g01000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00090.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 48164,
+    "bytes_sent": 365,
+    "rows": 10,
+    "statements": 6,
+    "vm_steps": 17300
+   },
+   "fingerprint": "53405422b3b572558c8122d2785ed2d62dc59011df0523b67b92a4736fe3bb02",
+   "front": "ladder",
+   "ms": {
+    "median": 15.027,
+    "min": 15.027,
+    "runs": [
+     15.027
+    ]
+   },
+   "name": "ladder_glob_g01000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00090.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 2148,
+    "bytes_sent": 265,
+    "rows": 10,
+    "statements": 5,
+    "vm_steps": 8300
+   },
+   "fingerprint": "53405422b3b572558c8122d2785ed2d62dc59011df0523b67b92a4736fe3bb02",
+   "front": "ladder",
+   "ms": {
+    "median": 5.865,
+    "min": 5.865,
+    "runs": [
+     5.865
+    ]
+   },
+   "name": "ladder_glob_g01000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00090.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 209629,
+    "bytes_sent": 1929,
+    "rows": 10,
+    "statements": 13,
+    "vm_steps": 22500
+   },
+   "fingerprint": "4ef805361617642891a7793485df45af222c1a5cf77e748f6ca3cd7464f45581",
+   "front": "ladder",
+   "ms": {
+    "median": 20.385,
+    "min": 20.385,
+    "runs": [
+     20.385
+    ]
+   },
+   "name": "ladder_grep_g01000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d90/f09000.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 163613,
+    "bytes_sent": 1829,
+    "rows": 10,
+    "statements": 12,
+    "vm_steps": 13500
+   },
+   "fingerprint": "4ef805361617642891a7793485df45af222c1a5cf77e748f6ca3cd7464f45581",
+   "front": "ladder",
+   "ms": {
+    "median": 13.841,
+    "min": 13.841,
+    "runs": [
+     13.841
+    ]
+   },
+   "name": "ladder_grep_g01000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d90/f09000.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 592008,
+    "bytes_sent": 89094,
+    "rows": 10,
+    "statements": 18,
+    "vm_steps": 527600
+   },
+   "fingerprint": "70d68c5e1daa87eef33eb9db53fa008b449040f0f7c17aa36551119baa6b05a0",
+   "front": "ladder",
+   "ms": {
+    "median": 72.735,
+    "min": 72.735,
+    "runs": [
+     72.735
+    ]
+   },
+   "name": "ladder_search_vector_g01000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d64/f06470.txt",
+    "last": "/shapes/ladder/d82/f08250.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 545992,
+    "bytes_sent": 88994,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 518800
+   },
+   "fingerprint": "70d68c5e1daa87eef33eb9db53fa008b449040f0f7c17aa36551119baa6b05a0",
+   "front": "ladder",
+   "ms": {
+    "median": 56.482,
+    "min": 56.482,
+    "runs": [
+     56.482
+    ]
+   },
+   "name": "ladder_search_vector_g01000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d64/f06470.txt",
+    "last": "/shapes/ladder/d82/f08250.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 568988,
+    "bytes_sent": 88562,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 368200
+   },
+   "fingerprint": "c2429683d132a22d03e80e8b64059ad30d34a85b99dd5bbc237a4a4981ab3c6c",
+   "front": "ladder",
+   "ms": {
+    "median": 53.307,
+    "min": 53.307,
+    "runs": [
+     53.307
+    ]
+   },
+   "name": "ladder_search_lexical_g01000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d08/f00880.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 522972,
+    "bytes_sent": 88462,
+    "rows": 10,
+    "statements": 16,
+    "vm_steps": 359400
+   },
+   "fingerprint": "c2429683d132a22d03e80e8b64059ad30d34a85b99dd5bbc237a4a4981ab3c6c",
+   "front": "ladder",
+   "ms": {
+    "median": 47.619,
+    "min": 47.619,
+    "runs": [
+     47.619
+    ]
+   },
+   "name": "ladder_search_lexical_g01000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d08/f00880.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 46225,
+    "bytes_sent": 347,
+    "rows": 1,
+    "statements": 7,
+    "vm_steps": 9600
+   },
+   "fingerprint": "21cfb83f74b455c8dca732c6bdf45a926132a734d589460133da3fa68b536c51",
+   "front": "ladder",
+   "ms": {
+    "median": 9.048,
+    "min": 9.048,
+    "runs": [
+     9.048
+    ]
+   },
+   "name": "ladder_traverse_g01000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 209,
+    "bytes_sent": 247,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 900
+   },
+   "fingerprint": "21cfb83f74b455c8dca732c6bdf45a926132a734d589460133da3fa68b536c51",
+   "front": "ladder",
+   "ms": {
+    "median": 3.813,
+    "min": 3.813,
+    "runs": [
+     3.813
+    ]
+   },
+   "name": "ladder_traverse_g01000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 460717,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 90900
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 57.345,
+    "min": 57.345,
+    "runs": [
+     57.345
+    ]
+   },
+   "name": "ladder_stat_g10000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 701,
+    "bytes_sent": 119,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 900
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "ladder",
+   "ms": {
+    "median": 2.972,
+    "min": 2.972,
+    "runs": [
+     2.972
+    ]
+   },
+   "name": "ladder_stat_g10000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 460762,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 90900
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 54.266,
+    "min": 54.266,
+    "runs": [
+     54.266
+    ]
+   },
+   "name": "ladder_read_g10000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 746,
+    "bytes_sent": 119,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 900
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "ladder",
+   "ms": {
+    "median": 2.474,
+    "min": 2.474,
+    "runs": [
+     2.474
+    ]
+   },
+   "name": "ladder_read_g10000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 480712,
+    "bytes_sent": 268,
+    "rows": 100,
+    "statements": 7,
+    "vm_steps": 144200
+   },
+   "fingerprint": "a5e659cf4bf479e3e239fddbcb00d7a82f7e532f24185c5706fef9b98687daf0",
+   "front": "ladder",
+   "ms": {
+    "median": 54.654,
+    "min": 54.654,
+    "runs": [
+     54.654
+    ]
+   },
+   "name": "ladder_ls_g10000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00099.txt",
+    "rows": 100,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 20696,
+    "bytes_sent": 168,
+    "rows": 100,
+    "statements": 6,
+    "vm_steps": 54100
+   },
+   "fingerprint": "a5e659cf4bf479e3e239fddbcb00d7a82f7e532f24185c5706fef9b98687daf0",
+   "front": "ladder",
+   "ms": {
+    "median": 6.378,
+    "min": 6.378,
+    "runs": [
+     6.378
+    ]
+   },
+   "name": "ladder_ls_g10000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00099.txt",
+    "rows": 100,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 481424,
+    "bytes_sent": 365,
+    "rows": 100,
+    "statements": 6,
+    "vm_steps": 99100
+   },
+   "fingerprint": "64c2ce7ca001e5d727b3ecad8275b1d8ae209a364fd504881c2c7c1a9498eae2",
+   "front": "ladder",
+   "ms": {
+    "median": 53.258,
+    "min": 53.258,
+    "runs": [
+     53.258
+    ]
+   },
+   "name": "ladder_glob_g10000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00099.txt",
+    "rows": 100,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 21408,
+    "bytes_sent": 265,
+    "rows": 100,
+    "statements": 5,
+    "vm_steps": 9100
+   },
+   "fingerprint": "64c2ce7ca001e5d727b3ecad8275b1d8ae209a364fd504881c2c7c1a9498eae2",
+   "front": "ladder",
+   "ms": {
+    "median": 5.627,
+    "min": 5.627,
+    "runs": [
+     5.627
+    ]
+   },
+   "name": "ladder_glob_g10000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00099.txt",
+    "rows": 100,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 648721,
+    "bytes_sent": 3369,
+    "rows": 10,
+    "statements": 13,
+    "vm_steps": 103400
+   },
+   "fingerprint": "4ef805361617642891a7793485df45af222c1a5cf77e748f6ca3cd7464f45581",
+   "front": "ladder",
+   "ms": {
+    "median": 55.86,
+    "min": 55.86,
+    "runs": [
+     55.86
+    ]
+   },
+   "name": "ladder_grep_g10000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d90/f09000.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 188705,
+    "bytes_sent": 3269,
+    "rows": 10,
+    "statements": 12,
+    "vm_steps": 13400
+   },
+   "fingerprint": "4ef805361617642891a7793485df45af222c1a5cf77e748f6ca3cd7464f45581",
+   "front": "ladder",
+   "ms": {
+    "median": 10.153,
+    "min": 10.153,
+    "runs": [
+     10.153
+    ]
+   },
+   "name": "ladder_grep_g10000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d90/f09000.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 1222000,
+    "bytes_sent": 89094,
+    "rows": 10,
+    "statements": 18,
+    "vm_steps": 1557700
+   },
+   "fingerprint": "c30028f9f9889942b7056a2ea09d24d11b421e4e898a9bfae6f9b616d8c4afa8",
+   "front": "ladder",
+   "ms": {
+    "median": 142.838,
+    "min": 142.838,
+    "runs": [
+     142.838
+    ]
+   },
+   "name": "ladder_search_vector_g10000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d35/f03597.txt",
+    "last": "/shapes/ladder/d36/f03687.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 761984,
+    "bytes_sent": 88994,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 1468100
+   },
+   "fingerprint": "c30028f9f9889942b7056a2ea09d24d11b421e4e898a9bfae6f9b616d8c4afa8",
+   "front": "ladder",
+   "ms": {
+    "median": 98.706,
+    "min": 98.706,
+    "runs": [
+     98.706
+    ]
+   },
+   "name": "ladder_search_vector_g10000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d35/f03597.txt",
+    "last": "/shapes/ladder/d36/f03687.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 1198970,
+    "bytes_sent": 88562,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 863200
+   },
+   "fingerprint": "afa621a69fa40a41a91f0d09158a265cc49c00f41d95e47e8945c4072c0cacd8",
+   "front": "ladder",
+   "ms": {
+    "median": 124.032,
+    "min": 124.032,
+    "runs": [
+     124.032
+    ]
+   },
+   "name": "ladder_search_lexical_g10000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00009.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 738954,
+    "bytes_sent": 88462,
+    "rows": 10,
+    "statements": 16,
+    "vm_steps": 773500
+   },
+   "fingerprint": "afa621a69fa40a41a91f0d09158a265cc49c00f41d95e47e8945c4072c0cacd8",
+   "front": "ladder",
+   "ms": {
+    "median": 86.533,
+    "min": 86.533,
+    "runs": [
+     86.533
+    ]
+   },
+   "name": "ladder_search_lexical_g10000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00009.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 460744,
+    "bytes_sent": 533,
+    "rows": 3,
+    "statements": 9,
+    "vm_steps": 90700
+   },
+   "fingerprint": "3d86c22cbda97b2bc7834c456ec69b87b3a5750656a1cbc6e0e988b60367ca92",
+   "front": "ladder",
+   "ms": {
+    "median": 97.337,
+    "min": 97.337,
+    "runs": [
+     97.337
+    ]
+   },
+   "name": "ladder_traverse_g10000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00002.txt",
+    "rows": 3,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g10000",
+   "counts": {
+    "bytes_received": 728,
+    "bytes_sent": 433,
+    "rows": 3,
+    "statements": 8,
+    "vm_steps": 800
+   },
+   "fingerprint": "3d86c22cbda97b2bc7834c456ec69b87b3a5750656a1cbc6e0e988b60367ca92",
+   "front": "ladder",
+   "ms": {
+    "median": 9.402,
+    "min": 9.402,
+    "runs": [
+     9.402
+    ]
+   },
+   "name": "ladder_traverse_g10000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00002.txt",
+    "rows": 3,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 45739,
+    "bytes_sent": 225,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 9800
+   },
+   "fingerprint": "15fe8867661cd2b105831467f03c8507815042c9f85fcbbf67403fc14c989177",
+   "front": "ladder",
+   "ms": {
+    "median": 12.42,
+    "min": 12.42,
+    "runs": [
+     12.42
+    ]
+   },
+   "name": "ladder_stat_group1000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00005.txt",
+    "last": "/shapes/ladder/d00/f00005.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 701,
+    "bytes_sent": 125,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 700
+   },
+   "fingerprint": "15fe8867661cd2b105831467f03c8507815042c9f85fcbbf67403fc14c989177",
+   "front": "ladder",
+   "ms": {
+    "median": 4.101,
+    "min": 4.101,
+    "runs": [
+     4.101
+    ]
+   },
+   "name": "ladder_stat_group1000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00005.txt",
+    "last": "/shapes/ladder/d00/f00005.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 45784,
+    "bytes_sent": 225,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 9900
+   },
+   "fingerprint": "810018facfb9d7d14d01673d7d9a473a85938d2835ade80b54afc3e818ef96d8",
+   "front": "ladder",
+   "ms": {
+    "median": 12.739,
+    "min": 12.739,
+    "runs": [
+     12.739
+    ]
+   },
+   "name": "ladder_read_group1000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00005.txt",
+    "last": "/shapes/ladder/d00/f00005.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 746,
+    "bytes_sent": 125,
+    "rows": 1,
+    "statements": 5,
+    "vm_steps": 800
+   },
+   "fingerprint": "810018facfb9d7d14d01673d7d9a473a85938d2835ade80b54afc3e818ef96d8",
+   "front": "ladder",
+   "ms": {
+    "median": 4.566,
+    "min": 4.566,
+    "runs": [
+     4.566
+    ]
+   },
+   "name": "ladder_read_group1000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00005.txt",
+    "last": "/shapes/ladder/d00/f00005.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 65734,
+    "bytes_sent": 271,
+    "rows": 10,
+    "statements": 7,
+    "vm_steps": 18200
+   },
+   "fingerprint": "b5dd269660c979b1c32b6dd4447ed4f4636d2b736d74caf0b34a6ab8c1fec6e6",
+   "front": "ladder",
+   "ms": {
+    "median": 9.666,
+    "min": 9.666,
+    "runs": [
+     9.666
+    ]
+   },
+   "name": "ladder_ls_group1000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00005.txt",
+    "last": "/shapes/ladder/d00/f00095.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 20696,
+    "bytes_sent": 171,
+    "rows": 10,
+    "statements": 6,
+    "vm_steps": 9100
+   },
+   "fingerprint": "b5dd269660c979b1c32b6dd4447ed4f4636d2b736d74caf0b34a6ab8c1fec6e6",
+   "front": "ladder",
+   "ms": {
+    "median": 5.017,
+    "min": 5.017,
+    "runs": [
+     5.017
+    ]
+   },
+   "name": "ladder_ls_group1000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00005.txt",
+    "last": "/shapes/ladder/d00/f00095.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 47186,
+    "bytes_sent": 362,
+    "rows": 10,
+    "statements": 6,
+    "vm_steps": 17300
+   },
+   "fingerprint": "e19cfcf28815f8c426161b9adfea7fe66254f69b01f459970b0f306040fc4feb",
+   "front": "ladder",
+   "ms": {
+    "median": 8.996,
+    "min": 8.996,
+    "runs": [
+     8.996
+    ]
+   },
+   "name": "ladder_glob_group1000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00005.txt",
+    "last": "/shapes/ladder/d00/f00095.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 2148,
+    "bytes_sent": 262,
+    "rows": 10,
+    "statements": 5,
+    "vm_steps": 8300
+   },
+   "fingerprint": "e19cfcf28815f8c426161b9adfea7fe66254f69b01f459970b0f306040fc4feb",
+   "front": "ladder",
+   "ms": {
+    "median": 4.587,
+    "min": 4.587,
+    "runs": [
+     4.587
+    ]
+   },
+   "name": "ladder_glob_group1000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00005.txt",
+    "last": "/shapes/ladder/d00/f00095.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 198903,
+    "bytes_sent": 1205,
+    "rows": 10,
+    "statements": 13,
+    "vm_steps": 15300
+   },
+   "fingerprint": "f4f246a084e2021d13a8746bb0eea2995c2d785941fc49275f68d3b82bbc5e1d",
+   "front": "ladder",
+   "ms": {
+    "median": 13.699,
+    "min": 13.699,
+    "runs": [
+     13.699
+    ]
+   },
+   "name": "ladder_grep_group1000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00005.txt",
+    "last": "/shapes/ladder/d90/f09005.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 153865,
+    "bytes_sent": 1105,
+    "rows": 10,
+    "statements": 12,
+    "vm_steps": 6300
+   },
+   "fingerprint": "f4f246a084e2021d13a8746bb0eea2995c2d785941fc49275f68d3b82bbc5e1d",
+   "front": "ladder",
+   "ms": {
+    "median": 8.547,
+    "min": 8.547,
+    "runs": [
+     8.547
+    ]
+   },
+   "name": "ladder_grep_group1000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00005.txt",
+    "last": "/shapes/ladder/d90/f09005.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 591030,
+    "bytes_sent": 89061,
+    "rows": 10,
+    "statements": 18,
+    "vm_steps": 527100
+   },
+   "fingerprint": "7222ddd0afea16e210650acdbd9fe8c0f30f4717e87eb9cff30219cf89831677",
+   "front": "ladder",
+   "ms": {
+    "median": 67.192,
+    "min": 67.192,
+    "runs": [
+     67.192
+    ]
+   },
+   "name": "ladder_search_vector_group1000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d80/f08095.txt",
+    "last": "/shapes/ladder/d17/f01785.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 545992,
+    "bytes_sent": 88961,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 518100
+   },
+   "fingerprint": "7222ddd0afea16e210650acdbd9fe8c0f30f4717e87eb9cff30219cf89831677",
+   "front": "ladder",
+   "ms": {
+    "median": 51.354,
+    "min": 51.354,
+    "runs": [
+     51.354
+    ]
+   },
+   "name": "ladder_search_vector_group1000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d80/f08095.txt",
+    "last": "/shapes/ladder/d17/f01785.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 568010,
+    "bytes_sent": 88544,
+    "rows": 10,
+    "statements": 17,
+    "vm_steps": 368400
+   },
+   "fingerprint": "2f5f115c4b30860e2007c57e3decac3a1590f490659c836cc01067df14ca15dc",
+   "front": "ladder",
+   "ms": {
+    "median": 51.892,
+    "min": 51.892,
+    "runs": [
+     51.892
+    ]
+   },
+   "name": "ladder_search_lexical_group1000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00005.txt",
+    "last": "/shapes/ladder/d08/f00875.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 522972,
+    "bytes_sent": 88444,
+    "rows": 10,
+    "statements": 16,
+    "vm_steps": 359300
+   },
+   "fingerprint": "2f5f115c4b30860e2007c57e3decac3a1590f490659c836cc01067df14ca15dc",
+   "front": "ladder",
+   "ms": {
+    "median": 46.246,
+    "min": 46.246,
+    "runs": [
+     46.246
+    ]
+   },
+   "name": "ladder_search_lexical_group1000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00005.txt",
+    "last": "/shapes/ladder/d08/f00875.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 45247,
+    "bytes_sent": 344,
+    "rows": 1,
+    "statements": 7,
+    "vm_steps": 10000
+   },
+   "fingerprint": "0a05de48d220d2bbd711d80a9fd43e48bad93afb8e5cc2579c2a9141c0f33adb",
+   "front": "ladder",
+   "ms": {
+    "median": 8.082,
+    "min": 8.082,
+    "runs": [
+     8.082
+    ]
+   },
+   "name": "ladder_traverse_group1000_cold",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00005.txt",
+    "last": "/shapes/ladder/d00/f00005.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 209,
+    "bytes_sent": 244,
+    "rows": 1,
+    "statements": 6,
+    "vm_steps": 800
+   },
+   "fingerprint": "0a05de48d220d2bbd711d80a9fd43e48bad93afb8e5cc2579c2a9141c0f33adb",
+   "front": "ladder",
+   "ms": {
+    "median": 3.367,
+    "min": 3.367,
+    "runs": [
+     3.367
+    ]
+   },
+   "name": "ladder_traverse_group1000_warm",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00005.txt",
+    "last": "/shapes/ladder/d00/f00005.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 292581,
+    "statements": 7,
+    "vm_steps": 106600
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 47332,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 28,
+    "vm_steps": 11200
+   },
+   "fingerprint": "bf35cff9100fe847840fe99a545840e13cf0fe6ed6c441d4d22411673415d754",
+   "front": "fresh",
+   "ms": {
+    "median": 19.75,
+    "min": 17.993,
+    "runs": [
+     22.13,
+     17.993,
+     19.75
+    ]
+   },
+   "name": "fresh_stat",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 47377,
+    "bytes_sent": 219,
+    "rows": 1,
+    "statements": 28,
+    "vm_steps": 11300
+   },
+   "fingerprint": "4ce09ec2d812097073595fb36f94713fd8f841ee603ea35168f97342556b3882",
+   "front": "fresh",
+   "ms": {
+    "median": 20.92,
+    "min": 20.365,
+    "runs": [
+     20.92,
+     20.365,
+     20.993
+    ]
+   },
+   "name": "fresh_read",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 67327,
+    "bytes_sent": 268,
+    "rows": 10,
+    "statements": 29,
+    "vm_steps": 19500
+   },
+   "fingerprint": "9b9c4a66ff7c27f57239d25aeb830c64fb4088edaf2a1f6e9e70dbf36678da98",
+   "front": "fresh",
+   "ms": {
+    "median": 24.063,
+    "min": 22.58,
+    "runs": [
+     22.58,
+     24.893,
+     24.063
+    ]
+   },
+   "name": "fresh_ls",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00090.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 48779,
+    "bytes_sent": 365,
+    "rows": 10,
+    "statements": 28,
+    "vm_steps": 18800
+   },
+   "fingerprint": "53405422b3b572558c8122d2785ed2d62dc59011df0523b67b92a4736fe3bb02",
+   "front": "fresh",
+   "ms": {
+    "median": 21.763,
+    "min": 21.38,
+    "runs": [
+     21.763,
+     22.351,
+     21.38
+    ]
+   },
+   "name": "fresh_glob",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00090.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 210244,
+    "bytes_sent": 1929,
+    "rows": 10,
+    "statements": 35,
+    "vm_steps": 23800
+   },
+   "fingerprint": "4ef805361617642891a7793485df45af222c1a5cf77e748f6ca3cd7464f45581",
+   "front": "fresh",
+   "ms": {
+    "median": 29.85,
+    "min": 29.841,
+    "runs": [
+     29.85,
+     29.841,
+     30.539
+    ]
+   },
+   "name": "fresh_grep",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d90/f09000.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 592623,
+    "bytes_sent": 89094,
+    "rows": 10,
+    "statements": 40,
+    "vm_steps": 529000
+   },
+   "fingerprint": "70d68c5e1daa87eef33eb9db53fa008b449040f0f7c17aa36551119baa6b05a0",
+   "front": "fresh",
+   "ms": {
+    "median": 87.538,
+    "min": 83.727,
+    "runs": [
+     83.727,
+     215.529,
+     87.538
+    ]
+   },
+   "name": "fresh_search_vector",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d64/f06470.txt",
+    "last": "/shapes/ladder/d82/f08250.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 569603,
+    "bytes_sent": 88562,
+    "rows": 10,
+    "statements": 39,
+    "vm_steps": 369500
+   },
+   "fingerprint": "c2429683d132a22d03e80e8b64059ad30d34a85b99dd5bbc237a4a4981ab3c6c",
+   "front": "fresh",
+   "ms": {
+    "median": 69.492,
+    "min": 64.925,
+    "runs": [
+     69.492,
+     64.925,
+     71.675
+    ]
+   },
+   "name": "fresh_search_lexical",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [
+     "vfs.unavailable"
+    ],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d08/f00880.txt",
+    "rows": 10,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "g01000",
+   "counts": {
+    "bytes_received": 46840,
+    "bytes_sent": 347,
+    "rows": 1,
+    "statements": 29,
+    "vm_steps": 11100
+   },
+   "fingerprint": "21cfb83f74b455c8dca732c6bdf45a926132a734d589460133da3fa68b536c51",
+   "front": "fresh",
+   "ms": {
+    "median": 21.938,
+    "min": 21.683,
+    "runs": [
+     21.938,
+     22.795,
+     21.683
+    ]
+   },
+   "name": "fresh_traverse",
+   "row": "Agent verb calls",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": "/shapes/ladder/d00/f00000.txt",
+    "last": "/shapes/ladder/d00/f00000.txt",
+    "rows": 1,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "system",
+   "counts": {
+    "bytes_received": 4225417,
+    "bytes_sent": 26387872,
+    "rows": 0,
+    "statements": 180,
+    "vm_steps": 15727200
+   },
+   "fingerprint": "c5f8bb75531fb4a9233c3417bb208cfedfd188fb478755d02baf84bbf596d155",
+   "front": "hostile",
+   "ms": {
+    "median": 2367.264,
+    "min": 2367.264,
+    "runs": [
+     2367.264
+    ]
+   },
+   "name": "hostile_refresh_1",
+   "row": "Partial index pass",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": null,
+    "last": null,
+    "rows": 0,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "system",
+   "counts": {
+    "bytes_received": 8450698,
+    "bytes_sent": 52413213,
+    "rows": 0,
+    "statements": 307,
+    "vm_steps": 31215500
+   },
+   "fingerprint": "c5f8bb75531fb4a9233c3417bb208cfedfd188fb478755d02baf84bbf596d155",
+   "front": "hostile",
+   "ms": {
+    "median": 7505.13,
+    "min": 7299.975,
+    "runs": [
+     7789.55,
+     7299.975,
+     7505.13
+    ]
+   },
+   "name": "hostile_refresh_2",
+   "row": "Partial index pass",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": null,
+    "last": null,
+    "rows": 0,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "system",
+   "counts": {
+    "bytes_received": 16901260,
+    "bytes_sent": 104463895,
+    "rows": 0,
+    "statements": 559,
+    "vm_steps": 62192300
+   },
+   "fingerprint": "c5f8bb75531fb4a9233c3417bb208cfedfd188fb478755d02baf84bbf596d155",
+   "front": "hostile",
+   "ms": {
+    "median": 31381.535,
+    "min": 31381.535,
+    "runs": [
+     31381.535
+    ]
+   },
+   "name": "hostile_refresh_4",
+   "row": "Partial index pass",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": null,
+    "last": null,
+    "rows": 0,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 4670,
+    "bytes_sent": 0,
+    "statements": 6,
+    "vm_steps": 1700
+   },
+   "caller": "system",
+   "counts": {
+    "bytes_received": 4235094,
+    "bytes_sent": 26422212,
+    "rows": 0,
+    "statements": 195,
+    "vm_steps": 15753900
+   },
+   "fingerprint": "c5f8bb75531fb4a9233c3417bb208cfedfd188fb478755d02baf84bbf596d155",
+   "front": "hostile",
+   "ms": {
+    "median": 1815.429,
+    "min": 1815.429,
+    "runs": [
+     1815.429
+    ]
+   },
+   "name": "control_refresh_1",
+   "row": "Partial index pass",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": null,
+    "last": null,
+    "rows": 0,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "system",
+   "counts": {
+    "bytes_received": 8460433,
+    "bytes_sent": 52447847,
+    "rows": 0,
+    "statements": 321,
+    "vm_steps": 70690500
+   },
+   "fingerprint": "c5f8bb75531fb4a9233c3417bb208cfedfd188fb478755d02baf84bbf596d155",
+   "front": "hostile",
+   "ms": {
+    "median": 3260.065,
+    "min": 3216.548,
+    "runs": [
+     3279.927,
+     3260.065,
+     3216.548
+    ]
+   },
+   "name": "control_refresh_2",
+   "row": "Partial index pass",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": null,
+    "last": null,
+    "rows": 0,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "system",
+   "counts": {
+    "bytes_received": 16901580,
+    "bytes_sent": 104498728,
+    "rows": 0,
+    "statements": 559,
+    "vm_steps": 62212900
+   },
+   "fingerprint": "c5f8bb75531fb4a9233c3417bb208cfedfd188fb478755d02baf84bbf596d155",
+   "front": "hostile",
+   "ms": {
+    "median": 6975.697,
+    "min": 6975.697,
+    "runs": [
+     6975.697
+    ]
+   },
+   "name": "control_refresh_4",
+   "row": "Partial index pass",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": null,
+    "last": null,
+    "rows": 0,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 0,
+    "statements": 0,
+    "vm_steps": 0
+   },
+   "caller": "system",
+   "counts": {
+    "bytes_received": 1755272,
+    "bytes_sent": 27973751,
+    "rows": 0,
+    "statements": 316,
+    "vm_steps": 3271800
+   },
+   "fingerprint": "2ee9ff378f1ae51c63a47be124923428c7d14cebcf7b333778c02353e5d5e9fe",
+   "front": "vector",
+   "ms": {
+    "median": 1731.924,
+    "min": 1731.924,
+    "runs": [
+     1731.924
+    ]
+   },
+   "name": "vector_page_write_4096x1536",
+   "row": "Partial index pass",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": null,
+    "last": null,
+    "rows": 0,
+    "success": true
+   },
+   "top_statements": []
+  },
+  {
+   "background": {
+    "bytes_received": 0,
+    "bytes_sent": 4261457,
+    "statements": 107,
+    "vm_steps": 1618100
+   },
+   "caller": "group1000",
+   "counts": {
+    "bytes_received": 917653,
+    "bytes_sent": 1426333,
+    "rows": 0,
+    "statements": 186,
+    "vm_steps": 723500
+   },
+   "fingerprint": "89951adcbb3180d75798b58cb82421bf2e3bd76f75d4e480fde0767d604b9042",
+   "front": "group",
+   "ms": {
+    "median": 484.581,
+    "min": 484.581,
+    "runs": [
+     484.581
+    ]
+   },
+   "name": "group_grant_then_20_members",
+   "row": "Rights",
+   "status": "ok",
+   "summary": {
+    "errors": [],
+    "first": null,
+    "last": null,
+    "rows": 0,
+    "success": true
+   },
+   "top_statements": []
+  }
+ ]
+}

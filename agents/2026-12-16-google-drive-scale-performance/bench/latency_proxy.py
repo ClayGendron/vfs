@@ -220,8 +220,10 @@ def proxy_for(host: str, port: int) -> Generator[RunningProxy, None, None]:
             host,
             "--upstream-port",
             str(port),
+            "--exit-on-stdin-eof",
         ],
         cwd=pathlib.Path(__file__).resolve().parent.parent,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -258,6 +260,7 @@ def main() -> None:
     parser.add_argument("--delay-ms", type=float, default=0.0, help="one-way delay; the round trip is twice it")
     parser.add_argument("--query", type=int, help="print the counters of the proxy on this stats port")
     parser.add_argument("--reset", action="store_true", help="with --query, zero the counters after the read")
+    parser.add_argument("--exit-on-stdin-eof", action="store_true", help="exit when standard input closes")
     args = parser.parse_args()
     if args.query is not None:
         print(json.dumps(query(args.query, args.reset)))
@@ -275,6 +278,11 @@ async def _serve(args: argparse.Namespace) -> None:
     await proxy.start(args.listen, args.stats_port)
     sys.stdout.write(json.dumps({"listen": proxy.listen_port, "stats": proxy.stats_port}) + "\n")
     sys.stdout.flush()
+    if args.exit_on_stdin_eof:
+        # A parent that dies, however it dies, closes this pipe; the proxy then ends with it.
+        await asyncio.get_running_loop().run_in_executor(None, sys.stdin.buffer.read)
+        await proxy.close()
+        return
     await asyncio.Event().wait()
 
 
@@ -286,8 +294,9 @@ def _stop(child: subprocess.Popen[str]) -> None:
         except subprocess.TimeoutExpired:
             os.kill(child.pid, signal.SIGKILL)
             child.wait(timeout=10)
-    if child.stdout is not None:
-        child.stdout.close()
+    for pipe in (child.stdin, child.stdout):
+        if pipe is not None:
+            pipe.close()
 
 
 if __name__ == "__main__":
