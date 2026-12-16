@@ -785,18 +785,12 @@ async def answer_bin_exec(
 
         offload_check = False
         if mode == "json_text":
-            try:
-                text_bytes = len(raw_text.encode("utf-8"))
-            except UnicodeEncodeError:  # pragma: no cover - UTF-8 words checked before bind_words
-                return _streams_of(
-                    _invalid_arguments_run(entry.name, parsed.face, (_ArgumentIssue((), "json_invalid"),))
-                )
-            if text_bytes > TOOL_INPUT_BYTES:  # pragma: no cover - checked before bind_words and for stdin
-                return _streams_of(input_budget_run(entry.name, parsed.face, TOOL_INPUT_BYTES))
+            # prepare_call_input already refused a lone surrogate and text over the input budget.
+            text_bytes = len(raw_text.encode("utf-8"))
             offload_check = text_bytes >= TOOL_CHECK_OFFLOAD_BYTES
         else:
             assert checked_arguments is not None
-            walk = _walk_arguments(
+            walk = walk_arguments(
                 checked_arguments, value_cap=TOOL_CHECK_OFFLOAD_VALUES, char_cap=TOOL_CHECK_OFFLOAD_BYTES
             )
             if walk == "offload":
@@ -1477,10 +1471,6 @@ def _split_bin_target(path: Path) -> _BinTarget:
     return _BinTarget(name=name, face=face, seam=seam_address(face), deeper=len(parts) > 2)
 
 
-_ArgumentIssue = ArgumentIssue
-_walk_arguments = walk_arguments
-
-
 class _CheckedArgs(NamedTuple):
     """Validated keyword arguments, optional isolated step object, and checked JSON text."""
 
@@ -1540,14 +1530,14 @@ def _check_and_prepare(
     if mode == "arguments":
         assert arguments is not None
         if walk_full:
-            bad = _walk_arguments(arguments, value_cap=None, char_cap=None)
-            if isinstance(bad, _ArgumentIssue):
+            bad = walk_arguments(arguments, value_cap=None, char_cap=None)
+            if isinstance(bad, ArgumentIssue):
                 return _invalid_arguments_run(entry.name, face, (bad,), option_labels=option_labels)
         try:
             checked_text = json.dumps(arguments, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
             text_bytes = len(checked_text.encode("utf-8"))
         except (ValueError, RecursionError, UnicodeEncodeError):
-            return _invalid_arguments_run(entry.name, face, (_ArgumentIssue((), "json_invalid"),))
+            return _invalid_arguments_run(entry.name, face, (ArgumentIssue((), "json_invalid"),))
         if text_bytes > TOOL_INPUT_BYTES:
             return input_budget_run(entry.name, face, TOOL_INPUT_BYTES)
     else:
@@ -1560,15 +1550,15 @@ def _check_and_prepare(
             except ValueError:
                 loose = None
             if isinstance(loose, dict):
-                issue = _walk_arguments(loose, value_cap=None, char_cap=None)
-                if isinstance(issue, _ArgumentIssue):
+                issue = walk_arguments(loose, value_cap=None, char_cap=None)
+                if isinstance(issue, ArgumentIssue):
                     return _invalid_arguments_run(entry.name, face, (issue,))
 
     try:
         validated = entry.input_model.model_validate_json(checked_text, strict=True)
     except ValidationError as exc:
         issues = tuple(
-            _ArgumentIssue(err["loc"], err["type"])
+            ArgumentIssue(err["loc"], err["type"])
             for err in exc.errors(include_url=False, include_context=False, include_input=False)
         )
         return _invalid_arguments_run(entry.name, face, issues, option_labels=option_labels)
@@ -1811,7 +1801,7 @@ def _convert_return_to_run(tool_name: str, face: Path, value: Any) -> _Converted
 def _invalid_arguments_run(
     tool_name: str,
     face: Path,
-    issues: Sequence[_ArgumentIssue],
+    issues: Sequence[ArgumentIssue],
     *,
     option_labels: Mapping[str, str] | None = None,
 ) -> Run:

@@ -2575,9 +2575,9 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
         assert not r_nan.success and r_nan.exit_code == 2 and r_nan.errors[0].kind == ErrorKind.invalid
     assert body_hits == 0
 
-    # S-H3 / C-H2: O(1) offload trigger on huge dict and list in both _walk_arguments and _needs_conversion_offload.
+    # S-H3 / C-H2: O(1) offload trigger on huge dict and list in both walk_arguments and _needs_conversion_offload.
     assert (
-        catalogue_module._walk_arguments(
+        tool_input_module.walk_arguments(
             {"x": [0] * 50_000},
             value_cap=TOOL_CHECK_OFFLOAD_VALUES,
             char_cap=TOOL_CHECK_OFFLOAD_BYTES,
@@ -2585,7 +2585,7 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
         == "offload"
     )
     assert (
-        catalogue_module._walk_arguments(
+        tool_input_module.walk_arguments(
             {"x": [[0] * 2000, [0] * 2000, [0] * 90, 1, 2, 3]},
             value_cap=TOOL_CHECK_OFFLOAD_VALUES,
             char_cap=TOOL_CHECK_OFFLOAD_BYTES,
@@ -2593,7 +2593,7 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
         == "offload"
     )
     assert (
-        catalogue_module._walk_arguments(
+        tool_input_module.walk_arguments(
             {f"k{i}": i for i in range(TOOL_CHECK_OFFLOAD_VALUES)},
             value_cap=TOOL_CHECK_OFFLOAD_VALUES,
             char_cap=TOOL_CHECK_OFFLOAD_BYTES,
@@ -2601,7 +2601,7 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
         == "offload"
     )
     assert (
-        catalogue_module._walk_arguments(
+        tool_input_module.walk_arguments(
             {"x": "a" * TOOL_CHECK_OFFLOAD_BYTES},
             value_cap=TOOL_CHECK_OFFLOAD_VALUES,
             char_cap=TOOL_CHECK_OFFLOAD_BYTES,
@@ -2609,7 +2609,7 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
         == "offload"
     )
     assert (
-        catalogue_module._walk_arguments(
+        tool_input_module.walk_arguments(
             {"k" * TOOL_CHECK_OFFLOAD_BYTES: 1},
             value_cap=TOOL_CHECK_OFFLOAD_VALUES,
             char_cap=TOOL_CHECK_OFFLOAD_BYTES,
@@ -2617,20 +2617,20 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
         == "offload"
     )
     assert (
-        catalogue_module._walk_arguments(
+        tool_input_module.walk_arguments(
             {"x": 1.5},
             value_cap=TOOL_CHECK_OFFLOAD_VALUES,
             char_cap=TOOL_CHECK_OFFLOAD_BYTES,
         )
         is None
     )
-    # Non-cyclic shared list and cyclic list inside _walk_arguments.
+    # Non-cyclic shared list and cyclic list inside walk_arguments.
     shared_l = [1, 2]
-    assert catalogue_module._walk_arguments({"a": shared_l, "b": shared_l}, value_cap=None, char_cap=None) is None
+    assert tool_input_module.walk_arguments({"a": shared_l, "b": shared_l}, value_cap=None, char_cap=None) is None
     cyc_l: list[Any] = []
     cyc_l.append(cyc_l)
-    cyc_issue = catalogue_module._walk_arguments({"l": cyc_l}, value_cap=None, char_cap=None)
-    assert isinstance(cyc_issue, catalogue_module._ArgumentIssue) and cyc_issue.err_type == "circular_reference"
+    cyc_issue = tool_input_module.walk_arguments({"l": cyc_l}, value_cap=None, char_cap=None)
+    assert isinstance(cyc_issue, tool_input_module.ArgumentIssue) and cyc_issue.err_type == "circular_reference"
     assert catalogue_module._needs_conversion_offload(
         {f"k{i}": i for i in range(TOOL_CHECK_OFFLOAD_VALUES)},
         value_cap=TOOL_CHECK_OFFLOAD_VALUES,
