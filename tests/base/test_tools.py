@@ -2092,7 +2092,7 @@ class _Colour(enum.Enum):
 async def test_an_async_return_the_walk_cannot_size_is_converted_off_the_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Mutant: count a dataclass, a deque or an unknown object as one value and so serialise it on the loop."""
+    """Mutant: count a dataclass, a deque, an unknown object or a repeated container once, converting it on the loop."""
     loop_tid = threading.get_ident()
     convert_on_loop: list[bool] = []
     real_convert = catalogue_module._convert_return_to_run
@@ -2104,9 +2104,16 @@ async def test_an_async_return_the_walk_cannot_size_is_converted_off_the_loop(
     monkeypatch.setattr(catalogue_module, "_convert_return_to_run", _spy_convert)
     many = TOOL_CHECK_OFFLOAD_VALUES * 4
 
+    # One list of ten held 1,000 times: the walk meets 40 objects, the conversion writes 10,000 values.
+    shared = [[[list(range(10))] * 10] * 10] * 10
+    cyclic: list[Any] = []
+    cyclic.append(cyclic)
+
     @tool
     async def shaped(kind: str) -> Any:
         shapes: dict[str, Any] = {
+            "shared": shared,
+            "cyclic": cyclic,
             "dataclass": _Box(items=list(range(many))),
             "deque": collections.deque(range(many)),
             "dataclass_list": [_Box(items=_CountingList(range(1_000))) for _ in range(500)],
@@ -2123,13 +2130,18 @@ async def test_an_async_return_the_walk_cannot_size_is_converted_off_the_loop(
 
     fs = AsyncVirtualFileSystem(log=False)
     fs.add_tool(shaped)
-    for kind in ("dataclass", "deque", "dataclass_list", "unknown_nested"):
+    for kind in ("dataclass", "deque", "dataclass_list", "unknown_nested", "shared"):
         convert_on_loop.clear()
         _CountingList.iterated = 0
         r = await fs.exec("/bin/shaped", arguments={"kind": kind}, authority=SYSTEM)
         assert r.success and r.exit_code == 0, kind
         assert convert_on_loop == [False], kind
         assert _CountingList.iterated <= TOOL_CHECK_OFFLOAD_VALUES, kind
+    # A container met again is counted again, so a cycle reaches the cap and fails off the loop.
+    convert_on_loop.clear()
+    r = await fs.exec("/bin/shaped", arguments={"kind": "cyclic"}, authority=SYSTEM)
+    assert r.success and r.exit_code == 1 and r.stderr == "shaped: tool failed\n"
+    assert convert_on_loop == [False]
     for kind, expected in (
         ("small_dataclass", {"items": [1, 2]}),
         (

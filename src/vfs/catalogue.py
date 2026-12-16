@@ -1737,12 +1737,12 @@ def _needs_conversion_offload(value: Any, *, value_cap: int, char_cap: int) -> b
 
     The walk enters a dict, a list, a tuple, a set, a frozenset, a model's fields and a dataclass's fields, takes
     an enum member's value, and counts a number, a date, a time, a duration and a UUID as one value each. Any other
-    object cannot be sized without writing it, so it is sent off the loop unentered. The walk stops at the first of
+    object cannot be sized without writing it, so it is sent off the loop unentered. A container met again is counted
+    again, as the conversion writes it again, and a cycle so reaches the cap. The walk stops at the first of
     ``value_cap`` values and ``char_cap`` characters, so its own work on the loop is bounded whatever the return.
     """
     values = 0
     chars = 0
-    seen: set[int] = set()
     stack: list[Any] = [value]
     while stack:
         obj = stack.pop()
@@ -1761,10 +1761,6 @@ def _needs_conversion_offload(value: Any, *, value_cap: int, char_cap: int) -> b
             if chars >= char_cap:
                 return True
             continue
-        obj_id = id(obj)
-        if obj_id in seen:
-            continue
-        seen.add(obj_id)
         if isinstance(obj, dict):
             if values + len(obj) >= value_cap:
                 return True
