@@ -229,6 +229,10 @@ class TestBuildVFSTables:
             "vfs_signal_epochs",
             "vfs_grants",
             "vfs_memberships",
+            "vfs_principal_closure",
+            "vfs_caller_span_state",
+            "vfs_caller_spans",
+            "vfs_caller_roads",
             "vfs_rights_history",
             "vfs_rights_history_subjects",
             "vfs_trash_history",
@@ -258,10 +262,11 @@ class TestBuildVFSTables:
         keys = {str(index.name): [column.name for column in index.columns] for index in tables.entry.indexes}
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
+        assert keys["ix_vfs_entries_owner_id"] == ["owner_id", "path"]
 
-    def test_the_schema_format_is_41(self) -> None:
-        # Adds the column undoes to vfs_session_changes: the row a rewind's step closed.
-        assert SCHEMA_FORMAT_VERSION == 41
+    def test_the_schema_format_is_42(self) -> None:
+        # Adds vfs_principal_closure, vfs_caller_span_state, vfs_caller_spans, and vfs_caller_roads.
+        assert SCHEMA_FORMAT_VERSION == 42
 
     def test_the_family_holds_the_session_changes_table_its_key_and_its_one_index(self, tables: VFSTables) -> None:
         changes = tables.session_changes

@@ -498,6 +498,7 @@ async def build_snapshot(
         tables = storage._host.tables
         now = datetime.now(UTC)
         mem_rows = []
+        closure_rows = []
         grant_rows_data = []
         stamp_principals_list = set()
         profile_uids = {uid for uid, _, _, _ in GDRIVE_PROFILES.values()}
@@ -506,8 +507,12 @@ async def build_snapshot(
             uid = f"u{u:04d}"
             if uid in profile_uids:
                 continue
-            team = f"group:team-{u % NUM_TEAMS:03d}"
+            t_idx = u % NUM_TEAMS
+            team = f"group:team-{t_idx:03d}"
+            div = f"group:div-{t_idx // 10:02d}"
             mem_rows.append({"group_id": team, "principal_id": uid, "granted_by": "system", "granted_at": now})
+            closure_rows.append({"member_id": uid, "ancestor_id": team})
+            closure_rows.append({"member_id": uid, "ancestor_id": div})
             grant_rows_data.append(
                 {
                     "principal_id": uid,
@@ -525,6 +530,9 @@ async def build_snapshot(
                 if mem_rows:
                     for i in range(0, len(mem_rows), 500):
                         await sess.execute(tables.memberships.insert(), mem_rows[i : i + 500])
+                if closure_rows and hasattr(tables, "principal_closure"):
+                    for i in range(0, len(closure_rows), 500):
+                        await sess.execute(tables.principal_closure.insert(), closure_rows[i : i + 500])
                 if grant_rows_data:
                     for i in range(0, len(grant_rows_data), 500):
                         await sess.execute(tables.grants.insert(), grant_rows_data[i : i + 500])

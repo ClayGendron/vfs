@@ -44,6 +44,7 @@ from vfs.models.rows import ULIDBytes, vid_at
 from vfs.offload import judge_rows, wall_truncation
 from vfs.paths import (
     ROOT,
+    TMP_ROOT,
     TRASH_ROOT,
     Address,
     Path,
@@ -92,7 +93,15 @@ from vfs.storage.backends.database.likes import folded_terms, glob_like
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.pathterms import ChannelTerms, compile_channel
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS
+from vfs.storage.backends.database.rights_materialization import (
+    OVERFLOW_COL,
+    ROAD_CONFIRMED_COL,
+    ROAD_HINT_COL,
+    road_hint_column,
+    visible_children_select,
+)
 from vfs.storage.backends.database.slices import cut_projection_columns
+from vfs.storage.grants import LEVEL_RANK
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -202,6 +211,7 @@ async def mappings_by_path(
     checked: bool = False,
     span: ByteRange | None = None,
     view: Visibility | None = None,
+    road_hint: bool = False,
 ) -> Fetched:
     """One bounded fetch a side for the batch and its ancestor chain; *judged* rows carry the rights fields.
 
@@ -227,7 +237,12 @@ async def mappings_by_path(
     if judged:
         columns = [*columns, *(tables.entry.c[field] for field in sorted(RIGHTS_FIELDS))]
     entry, budget = tables.entry, max(1, membership_budget - guard_binds)
-    rows = await rows_by_path(session, entry, stored, columns, profile, budget, side="live", source=source)
+    live_columns = columns
+    live_budget = budget
+    if road_hint and view is not None and view.materialized is not None and view.derives_road:
+        live_columns = [*columns, road_hint_column(entry, tables, view.materialized)]
+        live_budget = max(1, budget - 3)
+    rows = await rows_by_path(session, entry, stored, live_columns, profile, live_budget, side="live", source=source)
     newest = partial(rows_by_path, session, entry, trashed, columns, profile, budget, side="newest_deleted")
     gone = await newest(source=source) if trashed else {}
     by_target = {
@@ -279,6 +294,10 @@ async def screen(
         for trashed in (False, True):
             stored = {address.stored: target for target, address in hidden.items() if address.trashed == trashed}
             doors = [path for path, target in stored.items() if candidates[target]["kind"] == "directory"]
+            if doors and not trashed:
+                confirmed = [path for path in doors if candidates[stored[path]].get(ROAD_HINT_COL)]
+                road |= {str(stored[path]) for path in confirmed}
+                doors = [path for path in doors if not candidates[stored[path]].get(ROAD_HINT_COL)]
             if doors:
                 road |= {str(stored[path]) for path in await view.road(session, doors, trashed=trashed)}
         unresolved.extend(target for target in hidden if str(target) not in road)
@@ -595,6 +614,7 @@ async def glob_rows(
         """The candidates the compiled patterns and the view admit, in path order, roads included."""
         cut[0] = None
         matched: dict[str, RowMapping] = {}
+        confirmed_roads: set[str] = set()
         hidden: dict[bool, list[str]] = {False: [], True: []}
         for trashed, gates in sides.items():
             side = [mapping for mapping in candidates if (mapping["deleted_at"] is not None) == trashed]
@@ -610,8 +630,12 @@ async def glob_rows(
                 if view is None or view.shows(mapping):
                     matched.setdefault(reported_path(mapping), mapping)
                 elif mapping["kind"] == "directory":
-                    hidden[trashed].append(mapping["path"])
+                    if not trashed and mapping.get(ROAD_CONFIRMED_COL):
+                        confirmed_roads.add(mapping["path"])
+                    else:
+                        hidden[trashed].append(mapping["path"])
         observed = {path: observe_for(view, mapping, fetched, mint) for path, mapping in matched.items()}
+        observed |= {path: road_observation(path) for path in confirmed_roads}
         for trashed, paths in hidden.items():
             if view is not None and paths:
                 roads = await view.road(session, paths, trashed=trashed)
@@ -650,8 +674,31 @@ async def glob_rows(
             and (len(found.rows) > bound or found.frontier is not None)
         )
     else:
-        wheres = [build(None) for build in builders]
-        served = await judged(await merged_statements(session, entry_columns(entry, queried), wheres))
+        single_parent = _single_dir_glob_parent(addresses, scope=scope, fold=fold, kind=kind, view=view)
+        candidates: Sequence[RowMapping] | None = None
+        if single_parent is not None and view is not None and view.materialized is not None:
+            sided = list(liveness_filters(entry, profile, include_meta=False, trashed=False))
+            fast_stmt = visible_children_select(
+                entry,
+                tables,
+                profile,
+                view.materialized,
+                parent_path=single_parent,
+                parent_id=None,
+                wanted_cols=entry_columns(entry, queried),
+                sided=sided,
+                list_rank=int(LEVEL_RANK["list"]),
+                owner_id=view.owner,
+                include_meta=False,
+                order_by_path=True,
+            )
+            fast_rows = (await session.execute(fast_stmt)).mappings().all()
+            if not fast_rows or not fast_rows[0][OVERFLOW_COL]:
+                candidates = fast_rows
+        if candidates is None:
+            wheres = [build(None) for build in builders]
+            candidates = await merged_statements(session, entry_columns(entry, queried), wheres)
+        served = await judged(candidates)
     errors = [] if finished[0] else [wall_truncation(GLOB_REFINE_GUIDANCE)]
     if capped and cap is not None:
         errors.append(
@@ -662,6 +709,47 @@ async def glob_rows(
             )
         )
     return Rows[EntryRow](ops=("glob",), rows=served, errors=errors, next_after=key)
+
+
+def _single_dir_glob_parent(
+    addresses: Sequence[Address],
+    *,
+    scope: AdmittedScope | None,
+    fold: bool,
+    kind: str | None,
+    view: Visibility | None,
+) -> str | None:
+    """Return the shared literal parent directory when *addresses* is a live one-level wildcard glob."""
+    if (
+        view is None
+        or view.materialized is None
+        or not view.derives_road
+        or scope is not None
+        or fold
+        or kind is not None
+        or not addresses
+    ):
+        return None
+    parent: str | None = None
+    for addr in addresses:
+        stored = addr.stored
+        if addr.trashed or addr.meta or "**" in stored or not stored.startswith("/") or stored == "/":
+            return None
+        sep = stored.rfind("/")
+        head = ROOT if sep == 0 else stored[:sep]
+        tail = stored[sep + 1 :]
+        if any(ch in _GLOB_META for ch in head) or not any(ch in _GLOB_META for ch in tail):
+            return None
+        if parent is None:
+            parent = head
+        elif parent != head:
+            return None
+    assert parent is not None
+    if view.rights.covers_subtree(parent):
+        return None
+    if view.materialized.keeps_folders and (parent == TMP_ROOT or parent.startswith(TMP_ROOT + "/")):
+        return None
+    return parent
 
 
 # ---------------------------------------------------------------------------

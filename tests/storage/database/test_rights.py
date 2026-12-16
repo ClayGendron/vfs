@@ -26,8 +26,9 @@ from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 import asyncpg
 import pytest
 import pytest_asyncio
-from sqlalchemy import and_, delete, event, insert, select, update
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import and_, delete, event, func, insert, select, update
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.support.commit_worlds import land
@@ -53,16 +54,18 @@ from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import addressing as addressing_module
 from vfs.storage.backends.database import backend as backend_module
 from vfs.storage.backends.database import descent as descent_module
+from vfs.storage.backends.database import listings as listings_module
 from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database import rights_history as rights_history_module
+from vfs.storage.backends.database import rights_materialization as rights_mat_module
 from vfs.storage.backends.database import scoped_gate as scoped_gate_module
 from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.cutoffs import as_utc
-from vfs.storage.backends.database.dialects import SQLITE
+from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.labels import Mark, Relabeller, mark_relabel
-from vfs.storage.backends.database.ranges import visible_entries, visible_span_entries
+from vfs.storage.backends.database.ranges import row_visible, visible_entries, visible_span_entries
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
     JOINED_FOLDERS,
@@ -77,6 +80,13 @@ from vfs.storage.backends.database.rights import (
     set_posture,
     visibility_clauses,
     weight,
+)
+from vfs.storage.backends.database.rights_materialization import (
+    MaterializedSpans,
+    compile_materialized_rows,
+    materialize_caller,
+    should_materialize,
+    visible_children_select,
 )
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.grants import (
@@ -2320,3 +2330,638 @@ def test_visibility_row_predicate_branches() -> None:
 
     generic_partial = rights_module.Visibility(partial_res, "read", tables, no_range, 100, 200)
     assert generic_partial.row_predicate() is None
+
+
+def _bind_bytes(parameters: Any) -> int:
+    """Estimate bound parameter payload bytes across tuple, list, or dict DBAPI arguments."""
+    if parameters is None:
+        return 0
+    if isinstance(parameters, dict):
+        return sum(_bind_bytes(v) for v in parameters.values())
+    if isinstance(parameters, (list, tuple)):
+        return sum(_bind_bytes(item) for item in parameters)
+    if isinstance(parameters, str):
+        return len(parameters.encode("utf-8"))
+    if isinstance(parameters, (bytes, bytearray, memoryview)):
+        return len(parameters)
+    return 8
+
+
+def _capture_sql_and_binds(storage: DatabaseStorage) -> tuple[list[tuple[str, int]], Callable[[], None]]:
+    """Record non-control, non-statistics SQL statements and their bound payload bytes."""
+    records: list[tuple[str, int]] = []
+    controls = ("BEGIN", "COMMIT", "PRAGMA", "SAVEPOINT", "RELEASE", "ROLLBACK", "SET ")
+
+    def before(_conn: Any, _cursor: Any, statement: str, parameters: Any, _context: Any, _executemany: bool) -> None:
+        if is_statistics_statement(statement):
+            return
+        if statement.lstrip().upper().startswith(controls):
+            return
+        records.append((statement, _bind_bytes(parameters)))
+
+    engine = storage._host.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", before)
+    return records, lambda: event.remove(engine, "before_cursor_execute", before)
+
+
+async def _seed_shared_mount(storage: DatabaseStorage, *, user_dirs: int, shares: int) -> tuple[Authority, list[str]]:
+    """Create *user_dirs* private user directories and grant *caller* *shares* mixed file/dir shares."""
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    caller = Authority.of(Principal("alice"))
+    entries = [Entry(path=Path("/users/alice/home.txt"), content="own needle")]
+    entries.extend(Entry(path=Path(f"/users/u{i:04d}/doc.txt"), content=f"needle {i}") for i in range(user_dirs))
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    # Assign ownership on alice's directory and file so owner skip-scan is exercised alongside grants.
+    host = storage._host
+    async with host.session_factory() as session, session.begin():
+        await session.execute(
+            update(host.tables.entry)
+            .where(host.tables.entry.c.path.in_(["/users/alice", "/users/alice/home.txt"]))
+            .values(owner_id="alice")
+        )
+    shared_paths: list[str] = []
+    # Mix single-file shares and directory shares (using list on half and read on half to span rungs).
+    async with host.session_factory() as session, session.begin():
+        now = datetime.now(UTC)
+        rev = await bump_revision(session, host.tables)
+        grant_rows_data: list[dict[str, object]] = []
+        for i in range(shares):
+            target = f"/users/u{i:04d}/doc.txt" if i % 4 else f"/users/u{i:04d}"
+            shared_paths.append(target)
+            grant_rows_data.append(
+                {
+                    "principal_id": "alice",
+                    "path_prefix": target,
+                    "level": "list" if i % 5 == 0 else "read",
+                    "granted_by": "system",
+                    "granted_at": now,
+                    "revision": rev,
+                }
+            )
+        await session.execute(insert(host.tables.grants), grant_rows_data)
+        await session.execute(insert(host.tables.principal_revisions).values(principal_id="alice", revision=rev))
+    return caller, shared_paths
+
+
+class TestGrantMaterialization:
+    @pytest.mark.parametrize("share_count", [50, 250, 1_000])
+    async def test_warm_ls_and_glob_stay_constant_sql_and_sub_1kb_binds_across_share_ladder(
+        self, share_count: int
+    ) -> None:
+        """Warm ls /users and glob /users/* issue <= 3 SQL and < 1 KB binds regardless of share count."""
+        storage = InMemoryStorage()
+        try:
+            user_dirs = max(share_count + 50, 300)
+            caller, _ = await _seed_shared_mount(storage, user_dirs=user_dirs, shares=share_count)
+
+            # Warmup runs strictly read-only, then schedules out-of-band materialization.
+            warm_records, detach_warm = _capture_sql_and_binds(storage)
+            try:
+                first_ls = await storage.ls(path=Path("/users"), authority=caller)
+            finally:
+                detach_warm()
+            assert first_ls.success is True
+            assert len(first_ls.rows) == share_count + 1
+            read_writes = [
+                sql for sql, _ in warm_records if sql.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
+            ]
+            assert read_writes == [], read_writes
+
+            await storage._host.settle_rights_materialization()
+
+            # Warm materialized ls /users: <= 3 SQL and < 1 KB binds.
+            ls_records, detach_ls = _capture_sql_and_binds(storage)
+            try:
+                second_ls = await storage.ls(path=Path("/users"), authority=caller)
+            finally:
+                detach_ls()
+            assert second_ls.success is True
+            assert [str(r.path) for r in second_ls.rows] == [str(r.path) for r in first_ls.rows]
+            assert len(ls_records) <= 3, ls_records
+            assert sum(b for _, b in ls_records) < 1_024, ls_records
+
+            # Warm materialized glob /users/*: <= 2 SQL and < 1 KB binds.
+            glob_records, detach_glob = _capture_sql_and_binds(storage)
+            try:
+                globbed = await storage.glob(patterns=("/users/*",), authority=caller)
+            finally:
+                detach_glob()
+            assert globbed.success is True
+            assert [str(r.path) for r in globbed.rows] == [str(r.path) for r in first_ls.rows]
+            assert len(glob_records) <= 2, glob_records
+            assert sum(b for _, b in glob_records) < 1_024, glob_records
+
+            # Warm materialized grep and recursive glob reuse vfs_caller_spans (< 1 KB visibility binds).
+            grep_records, detach_grep = _capture_sql_and_binds(storage)
+            try:
+                grepped = await storage.grep(pattern="own needle", authority=caller)
+            finally:
+                detach_grep()
+            assert grepped.success is True
+            assert [str(r.path) for r in grepped.rows] == ["/users/alice/home.txt"]
+            span_queries = [(sql, b) for sql, b in grep_records if "vfs_caller_spans" in sql]
+            assert span_queries and sum(b for _, b in span_queries) < 1_024, grep_records
+
+            rec_records, detach_rec = _capture_sql_and_binds(storage)
+            try:
+                rec_glob = await storage.glob(patterns=("/users/**/*.txt",), authority=caller)
+            finally:
+                detach_rec()
+            assert rec_glob.success is True and len(rec_glob.rows) == share_count + 1
+            assert sum(b for _, b in rec_records) < 1_024, rec_records
+
+            # Cold worker resolve after cache clear hits vfs_caller_span_state in 2 SQL (+ 1 read = <= 3 SQL).
+            storage._rights._cached.clear()
+            storage._rights._held = 0
+            cold_records, detach_cold = _capture_sql_and_binds(storage)
+            try:
+                cold_read = await storage.read(path=Path("/users/alice/home.txt"), authority=caller)
+            finally:
+                detach_cold()
+            assert cold_read.success is True
+            assert len(cold_records) <= 3, cold_records
+        finally:
+            await storage.close()
+
+    async def test_cold_nested_group_resolution_and_diamond_closure_maintenance(self) -> None:
+        """3-level nested groups resolve in <= 2 rights SQL, and diamond DAG removals preserve alternate paths."""
+        storage = InMemoryStorage()
+        try:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            assert (
+                await storage.write(
+                    entries=[Entry(path=Path("/shared/secret.txt"), content="top")], parents=True, authority=SYSTEM
+                )
+            ).success is True
+            assert (await storage.add_member(group="group:top", member="group:left", authority=SYSTEM)).success is True
+            assert (await storage.add_member(group="group:top", member="group:right", authority=SYSTEM)).success is True
+            assert (await storage.add_member(group="group:left", member="group:leaf", authority=SYSTEM)).success is True
+            assert (
+                await storage.add_member(group="group:right", member="group:leaf", authority=SYSTEM)
+            ).success is True
+            assert (await storage.add_member(group="group:leaf", member="carol", authority=SYSTEM)).success is True
+            assert (
+                await storage.grant(
+                    path=Path("/shared/secret.txt"), principal="group:top", level="read", authority=SYSTEM
+                )
+            ).success is True
+
+            carol = Authority.of(Principal("carol"))
+            storage._rights._cached.clear()
+            records, detach = _capture_sql_and_binds(storage)
+            try:
+                res = await storage.read(path=Path("/shared/secret.txt"), authority=carol)
+            finally:
+                detach()
+            assert res.success is True and res.rows[0].content == "top"
+            assert len(records) <= 3, records
+
+            # Remove one side of the diamond: carol still reaches group:top via group:right.
+            assert (
+                await storage.remove_member(group="group:top", member="group:left", authority=SYSTEM)
+            ).success is True
+            still_ok = await storage.read(path=Path("/shared/secret.txt"), authority=carol)
+            assert still_ok.success is True and still_ok.rows[0].content == "top"
+
+            # Remove the remaining side: carol loses access immediately.
+            assert (
+                await storage.remove_member(group="group:top", member="group:right", authority=SYSTEM)
+            ).success is True
+            gone = await storage.read(path=Path("/shared/secret.txt"), authority=carol)
+            assert gone.success is False
+            assert gone.errors[0].kind is ErrorKind.not_found
+
+            # Exercise the non-upsert GENERIC fallback in _insert_closure_rows (existing + missing rows).
+            host = storage._host
+            async with host.session_factory() as session, session.begin():
+                await begin_as_writer(session)
+                await rights_module._insert_closure_rows(
+                    session,
+                    host.tables,
+                    GENERIC,
+                    host.membership_budget,
+                    [
+                        {"member_id": "carol", "ancestor_id": "group:leaf"},
+                        {"member_id": "carol", "ancestor_id": "group:extra"},
+                    ],
+                )
+            async with host.session_factory() as session:
+                ancs = set(
+                    (
+                        await session.execute(
+                            select(host.tables.principal_closure.c.ancestor_id).where(
+                                host.tables.principal_closure.c.member_id == "carol"
+                            )
+                        )
+                    ).scalars()
+                )
+            assert "group:extra" in ancs
+        finally:
+            await storage.close()
+
+    async def test_revocation_posture_narrowing_membership_removal_and_sweep(self) -> None:
+        """Grant revoke, posture narrowing during/after relabel, and group removal never leak; rebuild sweeps stale."""
+        storage = InMemoryStorage()
+        try:
+            caller, _ = await _seed_shared_mount(storage, user_dirs=45, shares=40)
+            assert (await storage.add_member(group="group:g1", member="alice", authority=SYSTEM)).success is True
+            assert (
+                await storage.grant(
+                    path=Path("/users/u0042/doc.txt"), principal="group:g1", level="read", authority=SYSTEM
+                )
+            ).success is True
+            assert (
+                await storage.set_posture(path=Path("/users/u0043"), posture="read", authority=SYSTEM)
+            ).success is True
+
+            # Trigger materialization and settle.
+            before = await storage.ls(path=Path("/users"), authority=caller)
+            await storage._host.settle_rights_materialization()
+            before_names = {str(r.path) for r in before.rows}
+            assert {"/users/u0001", "/users/u0042", "/users/u0043"}.issubset(before_names)
+
+            # 1. Direct grant revocation hides row and road immediately.
+            assert (
+                await storage.revoke(path=Path("/users/u0001/doc.txt"), principal="alice", authority=SYSTEM)
+            ).success
+            after_revoke = await storage.ls(path=Path("/users"), authority=caller)
+            assert "/users/u0001" not in {str(r.path) for r in after_revoke.rows}
+            await storage._host.settle_rights_materialization()
+
+            # 2. Group membership removal hides inherited share and road immediately.
+            assert (await storage.remove_member(group="group:g1", member="alice", authority=SYSTEM)).success is True
+            after_member = await storage.ls(path=Path("/users"), authority=caller)
+            assert "/users/u0042" not in {str(r.path) for r in after_member.rows}
+            await storage._host.settle_rights_materialization()
+
+            # 3. Posture narrowing hides row both while relabel is in flight and after settle.
+            await _hold_posture(storage, "/users/u0043", "none")  # type: ignore[arg-type]
+            during_relabel = await storage.ls(path=Path("/users"), authority=caller)
+            assert "/users/u0043" not in {str(r.path) for r in during_relabel.rows}
+            await _finish_relabels(storage)
+            after_relabel = await storage.ls(path=Path("/users"), authority=caller)
+            assert "/users/u0043" not in {str(r.path) for r in after_relabel.rows}
+
+            # 4. rebuild() sweeps stale materialized stamps while leaving the latest stamp intact.
+            tables = storage._host.tables
+            async with storage._host.session_factory() as session:
+                before_states = (
+                    await session.execute(select(func.count()).select_from(tables.caller_span_state))
+                ).scalar_one()
+            assert before_states >= 2
+            assert (await storage.rebuild()).success is True
+            async with storage._host.session_factory() as session:
+                after_states = (
+                    await session.execute(select(func.count()).select_from(tables.caller_span_state))
+                ).scalar_one()
+                spans_cnt = (await session.execute(select(func.count()).select_from(tables.caller_spans))).scalar_one()
+                roads_cnt = (await session.execute(select(func.count()).select_from(tables.caller_roads))).scalar_one()
+            assert after_states == 1
+            assert spans_cnt > 0 and roads_cnt > 0
+        finally:
+            await storage.close()
+
+    async def test_dangling_sample_root_overflow_fallback_and_keeps_folders_edges(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Dangling sample_root, skip-scan overflow, keeps_folders, and glob guards all preserve exact answers."""
+        storage = InMemoryStorage()
+        storage._host.keeps_folders = True
+        try:
+            caller, _ = await _seed_shared_mount(storage, user_dirs=45, shares=40)
+            # Add a second share under u0001 and an entry under /tmp to exercise keeps_folders sealing.
+            assert (
+                await storage.write(
+                    entries=[
+                        Entry(path=Path("/users/u0001/second.txt"), content="still alive"),
+                        Entry(path=Path("/tmp/alice/sess1/f.txt"), content="sealed"),
+                    ],
+                    parents=True,
+                    authority=SYSTEM,
+                )
+            ).success is True
+            assert (
+                await storage.grant(
+                    path=Path("/users/u0001/second.txt"), principal="alice", level="read", authority=SYSTEM
+                )
+            ).success is True
+            assert (await storage.ls(path=Path("/users"), authority=caller)).success is True
+            await storage._host.settle_rights_materialization()
+
+            # Verify road_hint_column on direct ls /users/u0001 (confirmed) and after deleting sample_root (fallback).
+            assert (await storage.ls(path=Path("/users/u0001"), authority=caller)).success is True
+            assert (await storage.delete(path=Path("/users/u0001/doc.txt"), authority=SYSTEM)).success is True
+            # /users/u0001 still has second.txt alive, so ls /users, ls /users/u0001, and glob /users/* still show it.
+            ls_u = await storage.ls(path=Path("/users"), authority=caller)
+            assert "/users/u0001" in {str(r.path) for r in ls_u.rows}
+            ls_sub = await storage.ls(path=Path("/users/u0001"), authority=caller)
+            assert [str(r.path) for r in ls_sub.rows] == ["/users/u0001/second.txt"]
+            glob_u = await storage.glob(patterns=("/users/*",), authority=caller)
+            assert "/users/u0001" in {str(r.path) for r in glob_u.rows}
+
+            # Deleting the second share too removes /users/u0001 as a road.
+            assert (await storage.delete(path=Path("/users/u0001/second.txt"), authority=SYSTEM)).success is True
+            ls_gone = await storage.ls(path=Path("/users"), authority=caller)
+            assert "/users/u0001" not in {str(r.path) for r in ls_gone.rows}
+            glob_gone = await storage.glob(patterns=("/users/*",), authority=caller)
+            assert "/users/u0001" not in {str(r.path) for r in glob_gone.rows}
+
+            # Exercise skip-scan overflow fallback for both ls and glob by lowering skip_cap.
+            assert (
+                await storage.write(
+                    entries=[Entry(path=Path(f"/users/alice_{i}.txt"), content="o") for i in range(3)],
+                    authority=SYSTEM,
+                )
+            ).success
+            async with storage._host.session_factory() as session, session.begin():
+                await begin_as_writer(session)
+                await session.execute(
+                    update(storage._host.tables.entry)
+                    .where(storage._host.tables.entry.c.path.like("/users/alice_%"))
+                    .values(owner_id="alice")
+                )
+            ls_before_ov = await storage.ls(path=Path("/users"), authority=caller)
+            glob_before_ov = await storage.glob(patterns=("/users/*",), authority=caller)
+            orig_vcs = rights_mat_module.visible_children_select
+
+            def tiny_cap(*args: Any, **kwargs: Any) -> Any:
+                kwargs["skip_cap"] = 1
+                return orig_vcs(*args, **kwargs)
+
+            monkeypatch.setattr(listings_module, "visible_children_select", tiny_cap)
+            monkeypatch.setattr(reads_module, "visible_children_select", tiny_cap)
+            overflow_ls = await storage.ls(path=Path("/users"), authority=caller)
+            overflow_glob = await storage.glob(patterns=("/users/*",), authority=caller)
+            assert [str(r.path) for r in overflow_ls.rows] == [str(r.path) for r in ls_before_ov.rows]
+            assert [str(r.path) for r in overflow_glob.rows] == [str(r.path) for r in glob_before_ov.rows]
+            monkeypatch.undo()
+
+            # Exercise _single_dir_glob_parent fallback guards and keeps_folders /tmp sealing.
+            assert (await storage.ls(path=Path("/"), authority=caller)).success is True
+            assert "/tmp" not in {str(r.path) for r in (await storage.ls(path=Path("/"), authority=caller)).rows}
+            assert (await storage.glob(patterns=("/tmp/*",), authority=caller)).rows == ()
+            assert (await storage.glob(patterns=("/users/*",), kind="file", authority=caller)).success is True
+            assert (
+                await storage.glob(patterns=("/users/*",), case_mode="insensitive", authority=caller)
+            ).success is True
+            assert (await storage.glob(patterns=("/users/**/*.txt",), authority=caller)).success is True
+            assert (await storage.glob(patterns=("/users/u0000/*",), authority=caller)).success is True
+            assert (await storage.glob(patterns=("/users/u0000/doc.txt",), authority=caller)).success is True
+            assert (await storage.glob(patterns=("/users/*", "/users/u0000/*"), authority=caller)).success is True
+            assert (await storage.glob(patterns=("/.vfs/trash/*",), authority=caller)).success is True
+            # Session folder call bypasses materialized tables cleanly.
+            with_folder = caller.in_session("/tmp/alice/sess1")
+            assert (await storage.ls(path=Path("/tmp/alice/sess1"), authority=with_folder)).success is True
+            assert (await storage.ls(path=Path("/users"), authority=with_folder)).success is True
+            # An expired wall-time deadline stops the materialized ls fast path cleanly.
+            monkeypatch.setattr(listings_module, "WALL_TIME_BUDGET", -1.0)
+            walled_ls = await storage.ls(path=Path("/users"), authority=caller)
+            assert walled_ls.rows == () and walled_ls.errors
+            monkeypatch.undo()
+        finally:
+            await storage.close()
+
+    async def test_materialization_unit_edges_postgres_compile_and_host_queue(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Cover should_materialize, compile/idempotency, Postgres SQL compiles, cache LRU, and host queue limits."""
+        tables = build_vfs_tables()
+        assert should_materialize(Resolution.everything()) is False
+        small_res = _resolution_over(["/a"])
+        assert should_materialize(small_res) is False
+
+        # Distinct rungs including an empty read_write rung -> stored_rank == 0.
+        list_only_rows = [GrantRow("alice", f"/d{i:03d}/f.txt", "list") for i in range(40)]
+        list_only_rows.append(GrantRow("alice", "/d000", "read"))
+        list_only = Resolution.compile({"alice": frozenset()}, list_only_rows, owner_floor=True, pending=())
+        assert should_materialize(list_only) is True
+        mat, span_rows, road_rows = compile_materialized_rows("alice", 7, 0, list_only)
+        assert mat.rank_for("read_write") == 0
+        assert mat.rank_for("list") == LEVEL_RANK["list"]
+        assert mat.rank_for("read") == LEVEL_RANK["read"]
+        assert span_rows and road_rows
+
+        # Compile Postgres SQL branches for visible_children_select, visible_span_entries, and row_visible.
+        pg_dialect = postgresql.dialect()
+        vc_pg = visible_children_select(
+            tables.entry,
+            tables,
+            POSTGRESQL,
+            mat,
+            parent_path="/",
+            parent_id=None,
+            wanted_cols=[tables.entry.c.path],
+            sided=[],
+            list_rank=int(LEVEL_RANK["list"]),
+            owner_id=None,
+            include_meta=False,
+            order_by_path=True,
+        )
+        compiled_vc = str(vc_pg.compile(dialect=pg_dialect))
+        assert "strpos(" in compiled_vc and 'COLLATE "C"' in compiled_vc
+
+        list_rights = list_only.at("list")
+        vse_pg = visible_span_entries(
+            tables.entry,
+            list_rights.span_pieces(),
+            list_rights.owner_road_pieces(),
+            list_rights.hole_pieces(),
+            list_rights.need,
+            POSTGRESQL,
+            caller_spans=tables.caller_spans,
+            materialized=mat,
+            level="list",
+        )
+        assert "vfs_caller_spans" in str(vse_pg.compile(dialect=pg_dialect))
+        rv_pred, rv_binds = row_visible(
+            tables.entry,
+            list_rights.span_pieces(),
+            list_rights.owner_road_pieces(),
+            list_rights.hole_pieces(),
+            list_rights.need,
+            POSTGRESQL,
+            caller_spans=tables.caller_spans,
+            materialized=mat,
+            level="list",
+        )
+        assert rv_binds > 0 and "vfs_caller_spans" in str(rv_pred.compile(dialect=pg_dialect))
+
+        # Idempotent materialize_caller (with and without tag), empty _insert_ignore, and host queue edges.
+        storage = InMemoryStorage()
+        try:
+            assert (await storage.first_touch()).success is True
+            host = storage._host
+            async with host.session_factory() as session, session.begin():
+                await begin_as_writer(session)
+                first_mat = await materialize_caller(
+                    session,
+                    host.tables,
+                    host.profile,
+                    host.parameter_budget,
+                    principal_id="alice",
+                    stamp=7,
+                    keeps_folders=False,
+                    resolution=list_only,
+                    tag=None,
+                )
+                again_mat = await materialize_caller(
+                    session,
+                    host.tables,
+                    host.profile,
+                    host.parameter_budget,
+                    principal_id="alice",
+                    stamp=7,
+                    keeps_folders=False,
+                    resolution=list_only,
+                    tag="probe_tag",
+                )
+                await rights_mat_module._insert_ignore(
+                    session, host.tables.caller_spans, [], host.profile, host.parameter_budget
+                )
+            assert again_mat == first_mat
+
+            # Tight membership_budget falls back cleanly from folded queries and _revalidate without overflow.
+            for grp_idx in range(3):
+                assert (
+                    await storage.add_member(group=f"group:b{grp_idx}", member="bob", authority=SYSTEM)
+                ).success is True
+            async with host.session_factory() as session:
+                resolved = await resolve_authority(
+                    session,
+                    host.tables,
+                    host.profile,
+                    5,
+                    Authority.of(Principal("bob")),
+                    storage._rights,
+                )
+            assert isinstance(resolved, Resolution)
+            # Warm hit under tight budget falls back cleanly in _revalidate.
+            async with host.session_factory() as session:
+                warm_resolved = await resolve_authority(
+                    session,
+                    host.tables,
+                    host.profile,
+                    3,
+                    Authority.of(Principal("bob")),
+                    storage._rights,
+                )
+            assert isinstance(warm_resolved, Resolution)
+
+            # Queue dedup, 256-cap eviction, stop cancellation, and SQLAlchemyError resilience.
+            gate = asyncio.Event()
+            started = asyncio.Event()
+
+            async def slow_materialize(*_a: Any, **_kw: Any) -> MaterializedSpans:
+                started.set()
+                await gate.wait()
+                return first_mat
+
+            monkeypatch.setattr("vfs.storage.backends.database.engine.materialize_caller", slow_materialize)
+            for idx in range(260):
+                host.request_rights_materialization(f"p{idx}", 1, False, list_only)
+            host.request_rights_materialization("p259", 1, False, list_only)
+            assert len(host._rights_mat_queue) <= 256
+            await started.wait()
+            await host.stop_rights_materialization()
+            assert host._rights_mat_queue == {}
+
+            async def failing_materialize(*_a: Any, **_kw: Any) -> MaterializedSpans:
+                raise SQLAlchemyError("transient failure")
+
+            monkeypatch.setattr("vfs.storage.backends.database.engine.materialize_caller", failing_materialize)
+            host.request_rights_materialization("err_user", 1, False, list_only)
+            await host.settle_rights_materialization()
+        finally:
+            await storage.close()
+
+    async def test_sqlite_wal_snapshot_race_never_loses_shared_rows(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """On file-backed SQLite WAL, committing materialization after a read snapshot opens never drops rows."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            caller, _ = await _seed_shared_mount(storage, user_dirs=45, shares=40)
+            host = storage._host
+            # Warm RightsCache while deferring materialization commit.
+            queued: list[tuple[Any, ...]] = []
+            real_req = host.request_rights_materialization
+            monkeypatch.setattr(host, "request_rights_materialization", lambda *a: queued.append(a))
+            first_ls = await storage.ls(path=Path("/users"), authority=caller)
+            assert first_ls.success is True and len(first_ls.rows) == 41
+            assert queued
+            monkeypatch.undo()
+
+            # Interleave: _revalidate pins WAL read snapshot S1, then writer commits materialization at S2 > S1.
+            real_reval = rights_module._revalidate
+            fired = [False]
+
+            async def racing_revalidate(*args: Any, **kwargs: Any) -> Any:
+                res = await real_reval(*args, **kwargs)
+                if not fired[0]:
+                    fired[0] = True
+                    real_req(*queued[-1])
+                    await host.settle_rights_materialization()
+                return res
+
+            monkeypatch.setattr(rights_module, "_revalidate", racing_revalidate)
+            raced_ls = await storage.ls(path=Path("/users"), authority=caller)
+            assert raced_ls.success is True and len(raced_ls.rows) == 41
+            monkeypatch.undo()
+
+            # Subsequent call opens snapshot S3 > S2 and uses materialized tables cleanly.
+            settled_ls = await storage.ls(path=Path("/users"), authority=caller)
+            assert settled_ls.success is True and len(settled_ls.rows) == 41
+        finally:
+            await storage.close()
+
+    async def test_raw_sql_transitive_membership_drift_and_rebuild_depth_guard(self) -> None:
+        """Raw-SQL transitive group chains trigger closure drift fallback and authority_budget enforcement."""
+        storage = InMemoryStorage()
+        try:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            assert (
+                await storage.write(
+                    entries=[Entry(path=Path("/shared/secret.txt"), content="top")], parents=True, authority=SYSTEM
+                )
+            ).success is True
+            assert (await storage.add_member(group="group:leaf", member="carol", authority=SYSTEM)).success is True
+            assert (await storage.add_member(group="group:other", member="carol", authority=SYSTEM)).success is True
+            assert (
+                await storage.grant(
+                    path=Path("/shared/secret.txt"), principal="group:top", level="read", authority=SYSTEM
+                )
+            ).success is True
+
+            # Insert a 12-hop chain above group:leaf directly into vfs_memberships without updating closure.
+            host = storage._host
+            now = datetime.now(UTC)
+            chain_rows = [
+                {"group_id": "group:g0", "principal_id": "group:leaf", "granted_by": "system", "granted_at": now}
+            ]
+            chain_rows.extend(
+                {
+                    "group_id": f"group:g{i + 1}",
+                    "principal_id": f"group:g{i}",
+                    "granted_by": "system",
+                    "granted_at": now,
+                }
+                for i in range(11)
+            )
+            chain_rows.append(
+                {"group_id": "group:top", "principal_id": "group:g11", "granted_by": "system", "granted_at": now}
+            )
+            async with host.session_factory() as session, session.begin():
+                await begin_as_writer(session)
+                await session.execute(insert(host.tables.memberships), chain_rows)
+
+            storage._rights._cached.clear()
+            carol = Authority.of(Principal("carol"))
+            refused_read = await storage.read(path=Path("/shared/secret.txt"), authority=carol)
+            assert refused_read.success is False
+            assert refused_read.errors[0].kind is ErrorKind.authority_budget
+
+            # Removing an unrelated membership must not crash _rebuild_member_closures on the drifted chain.
+            removed = await storage.remove_member(group="group:other", member="carol", authority=SYSTEM)
+            assert removed.success is True
+        finally:
+            await storage.close()

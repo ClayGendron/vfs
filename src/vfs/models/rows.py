@@ -37,6 +37,15 @@ moved, deleted, restored or destroyed, and for each edge it made, changed
 or removed, with what the entry was before. A row is written in the
 change's own transaction, names its session by the session's life and
 nothing else, and is removed only when that life is ended.
+
+``vfs_principal_closure`` holds the synchronously maintained transitive
+group closure for each member so cold rights resolution reads membership
+in one query. ``vfs_caller_span_state``, ``vfs_caller_spans``, and
+``vfs_caller_roads`` hold idempotent, out-of-band materialized visibility
+spans and grant-road edges per ``(principal_id, stamp, keeps_folders)`` for
+high-share callers so read verbs join server-side indexes without writing
+inside read transactions or re-binding large span lists per call; stale
+stamps are swept asynchronously during maintenance.
 """
 
 from __future__ import annotations
@@ -148,7 +157,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 41
+SCHEMA_FORMAT_VERSION: Final = 42
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -403,6 +412,10 @@ class VFSTables(NamedTuple):
     signal_epochs: Table
     grants: Table
     memberships: Table
+    principal_closure: Table
+    caller_span_state: Table
+    caller_spans: Table
+    caller_roads: Table
     rights_history: Table
     rights_history_subjects: Table
     trash_history: Table
@@ -528,7 +541,7 @@ def build_vfs_tables(
         Column("render_units", _body_text()),
         Column("media_width", Integer),
         Column("media_height", Integer),
-        Column("owner_id", String(MAX_PRINCIPAL_ID_LENGTH), index=True),
+        Column("owner_id", String(MAX_PRINCIPAL_ID_LENGTH)),
         # The everyone level at this path, the rank of the deepest covering
         # posture row's rung (0 none … 5 read_write), stamped with the row.
         # No default on purpose — a mint site that forgets it fails loudly.
@@ -555,6 +568,8 @@ def build_vfs_tables(
         # The incremental pass's seeks: the rows not yet chunked and the rows awaiting the
         # gram index, live, in id order, apart from the ineligible and the trashed rows.
         Index("ix_vfs_entries_index_pending", "encoded", "chunked", "indexable", "deleted_at", "id"),
+        # The owner floor and owned-descendant skip scans seek (owner_id, path).
+        Index("ix_vfs_entries_owner_id", "owner_id", "path"),
         # The everyone leg of a partial read: "rows under /p everyone may
         # see" is one seek here; the leading column alone serves the rest.
         Index("ix_vfs_entries_everyone_path", "everyone_level", "path"),
@@ -988,6 +1003,65 @@ def build_vfs_tables(
         schema=schema,
     )
 
+    # Transitive group closure maintained synchronously on membership writes.
+    principal_closure = Table(
+        "vfs_principal_closure",
+        metadata,
+        Column("member_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
+        Column("ancestor_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
+        Index("ix_vfs_principal_closure_ancestor", "ancestor_id", "member_id"),
+        schema=schema,
+        sqlite_with_rowid=False,
+    )
+
+    # Commit markers for materialized per-caller span/road projections; written last in one transaction.
+    caller_span_state = Table(
+        "vfs_caller_span_state",
+        metadata,
+        Column("principal_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
+        Column("stamp", BigInteger, primary_key=True, autoincrement=False),
+        Column("keeps_folders", SmallInteger, primary_key=True, autoincrement=False),
+        Column("list_rank", SmallInteger, nullable=False),
+        Column("read_rank", SmallInteger, nullable=False),
+        Column("add_rank", SmallInteger, nullable=False),
+        Column("contribute_rank", SmallInteger, nullable=False),
+        Column("read_write_rank", SmallInteger, nullable=False),
+        Column("materialized_at", _timestamp(), nullable=False),
+        schema=schema,
+        sqlite_with_rowid=False,
+    )
+
+    # Materialized normalized grant spans (points and open ranges) per (principal, stamp, rung).
+    caller_spans = Table(
+        "vfs_caller_spans",
+        metadata,
+        Column("principal_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
+        Column("stamp", BigInteger, primary_key=True, autoincrement=False),
+        Column("keeps_folders", SmallInteger, primary_key=True, autoincrement=False),
+        Column("level_rank", SmallInteger, primary_key=True, autoincrement=False),
+        Column("kind", String(3), primary_key=True),
+        Column("lo", BytewiseString(MAX_PATH_LENGTH + 1), primary_key=True),
+        Column("hi", BytewiseString(MAX_PATH_LENGTH + 1), nullable=False),
+        schema=schema,
+        sqlite_with_rowid=False,
+    )
+
+    # Materialized parent -> child grant/road edges with a sample grant root for single-query confirmation.
+    caller_roads = Table(
+        "vfs_caller_roads",
+        metadata,
+        Column("principal_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
+        Column("stamp", BigInteger, primary_key=True, autoincrement=False),
+        Column("keeps_folders", SmallInteger, primary_key=True, autoincrement=False),
+        Column("parent_path", BytewiseString(MAX_PATH_LENGTH), primary_key=True),
+        Column("child_name", BytewiseString(MAX_SEGMENT_LENGTH), primary_key=True),
+        Column("child_path", BytewiseString(MAX_PATH_LENGTH), nullable=False),
+        Column("sample_root", BytewiseString(MAX_PATH_LENGTH), nullable=False),
+        Index("ix_vfs_caller_roads_child", "principal_id", "stamp", "keeps_folders", "child_path"),
+        schema=schema,
+        sqlite_with_rowid=False,
+    )
+
     # Append-only rights history: one row per committed change to grants or memberships,
     # and one child row per authority subject so lookups by subject hit a single index.
     rights_history = Table(
@@ -1126,6 +1200,10 @@ def build_vfs_tables(
         signal_epochs=signal_epochs,
         grants=grants,
         memberships=memberships,
+        principal_closure=principal_closure,
+        caller_span_state=caller_span_state,
+        caller_spans=caller_spans,
+        caller_roads=caller_roads,
         rights_history=rights_history,
         rights_history_subjects=rights_history_subjects,
         trash_history=trash_history,

@@ -27,10 +27,11 @@ import os
 import shutil
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
 import pytest
-from sqlalchemy import event, func, inspect, select, text
+from sqlalchemy import event, func, insert, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -53,15 +54,18 @@ from tests.support.server_schemas import server_storage
 from tests.support.statements import is_statistics_statement
 from tests.support.storage_contract import StorageContract
 from tests.support.vid_contract import VidContract
+from vfs.authority import Authority, Principal
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Entry
 from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
+from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database.bulk import bulk_insert, bulk_insert_mode
 from vfs.storage.backends.database.dialects import PGVECTOR_ITERATIVE_SCAN
 from vfs.storage.backends.database.embed import unit_vector
+from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.segments import path_segments
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
@@ -1111,3 +1115,169 @@ class TestPostgresBlobColumn:
             "WHERE n.nspname = :schema AND c.relname = 'vfs_blobs' AND a.attname = 'data'",
         )
         assert (kind, storage) == ("bytea", "e")
+
+
+@pytest.mark.postgres
+class TestPostgresGrantMaterialization:
+    async def test_revocation_posture_narrowing_membership_removal_and_lock_free_reads(self) -> None:
+        """On Postgres, materialized spans invalidate immediately on revoke/posture/membership and never block reads."""
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            entries = [Entry(path=Path(f"/users/u{i:03d}/doc.txt"), content=f"needle {i}") for i in range(45)]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            host = storage._host
+            async with host.session_factory() as session, session.begin():
+                now = datetime.now(UTC)
+                rev = await bump_revision(session, host.tables)
+                await session.execute(
+                    insert(host.tables.grants),
+                    [
+                        {
+                            "principal_id": "alice",
+                            "path_prefix": f"/users/u{i:03d}/doc.txt" if i % 2 else f"/users/u{i:03d}",
+                            "level": "read",
+                            "granted_by": "system",
+                            "granted_at": now,
+                            "revision": rev,
+                        }
+                        for i in range(40)
+                    ],
+                )
+                await session.execute(
+                    insert(host.tables.principal_revisions).values(principal_id="alice", revision=rev)
+                )
+            assert (await storage.add_member(group="group:g1", member="alice", authority=SYSTEM)).success is True
+            assert (
+                await storage.grant(
+                    path=Path("/users/u042/doc.txt"), principal="group:g1", level="read", authority=SYSTEM
+                )
+            ).success is True
+            assert (
+                await storage.set_posture(path=Path("/users/u043"), posture="read", authority=SYSTEM)
+            ).success is True
+
+            alice = Authority.of(Principal("alice"))
+            # Warm + settle out-of-band materialization on Postgres.
+            warm = await storage.ls(path=Path("/users"), authority=alice)
+            assert warm.success is True
+            await host.settle_rights_materialization()
+
+            # Verify materialized ls, glob, grep, and cold worker resolve all succeed on Postgres.
+            mat_ls = await storage.ls(path=Path("/users"), authority=alice)
+            assert [str(r.path) for r in mat_ls.rows] == [str(r.path) for r in warm.rows]
+            mat_glob = await storage.glob(patterns=("/users/*",), authority=alice)
+            assert [str(r.path) for r in mat_glob.rows] == [str(r.path) for r in warm.rows]
+            mat_grep = await storage.grep(pattern="needle", authority=alice)
+            assert mat_grep.success is True and len(mat_grep.rows) >= 40
+
+            # Hold an open rights-mutation transaction while materialized readers run concurrently.
+            async with host.session_factory() as writer_session, writer_session.begin():
+                await bump_revision(writer_session, host.tables)
+                ls_res, glob_res, read_res = await asyncio.gather(
+                    storage.ls(path=Path("/users"), authority=alice),
+                    storage.glob(patterns=("/users/*",), authority=alice),
+                    storage.read(path=Path("/users/u001/doc.txt"), authority=alice),
+                )
+                assert ls_res.success is True and glob_res.success is True and read_res.success is True
+
+            # Revoke direct share, remove group membership, and narrow posture -> zero leaked rows or roads.
+            assert (await storage.revoke(path=Path("/users/u001/doc.txt"), principal="alice", authority=SYSTEM)).success
+            assert (await storage.remove_member(group="group:g1", member="alice", authority=SYSTEM)).success is True
+            assert (
+                await storage.set_posture(path=Path("/users/u043"), posture="none", authority=SYSTEM)
+            ).success is True
+            after_ls = await storage.ls(path=Path("/users"), authority=alice)
+            after_glob = await storage.glob(patterns=("/users/*",), authority=alice)
+            for shown in ({str(r.path) for r in after_ls.rows}, {str(r.path) for r in after_glob.rows}):
+                assert "/users/u001" not in shown
+                assert "/users/u042" not in shown
+                assert "/users/u043" not in shown
+
+            # Settle latest stamp and verify rebuild() sweeps stale stamps cleanly on Postgres.
+            await host.settle_rights_materialization()
+            assert (await storage.rebuild()).success is True
+            async with host.session_factory() as session:
+                remaining = (
+                    await session.execute(select(func.count()).select_from(host.tables.caller_span_state))
+                ).scalar_one()
+            assert remaining == 1
+
+    async def test_repeatable_read_snapshot_race_never_loses_shared_rows(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A concurrent materialization commit after a REPEATABLE READ snapshot opens never drops shared rows."""
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            entries = [Entry(path=Path(f"/users/u{i:03d}/doc.txt"), content=f"needle {i}") for i in range(42)]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            host = storage._host
+            async with host.session_factory() as session, session.begin():
+                now = datetime.now(UTC)
+                rev = await bump_revision(session, host.tables)
+                await session.execute(
+                    insert(host.tables.grants),
+                    [
+                        {
+                            "principal_id": "alice",
+                            "path_prefix": f"/users/u{i:03d}/doc.txt" if i % 2 else f"/users/u{i:03d}",
+                            "level": "read",
+                            "granted_by": "system",
+                            "granted_at": now,
+                            "revision": rev,
+                        }
+                        for i in range(40)
+                    ],
+                )
+                await session.execute(
+                    insert(host.tables.principal_revisions).values(principal_id="alice", revision=rev)
+                )
+
+            alice = Authority.of(Principal("alice"))
+            # Warm RightsCache WITHOUT allowing background materialization to commit yet.
+            queued: list[tuple[Any, ...]] = []
+            real_req = host.request_rights_materialization
+            monkeypatch.setattr(host, "request_rights_materialization", lambda *a, **kw: queued.append((a, kw)))
+            first_ls = await storage.ls(path=Path("/users"), authority=alice)
+            assert first_ls.success is True and len(first_ls.rows) == 40
+            assert queued
+            monkeypatch.undo()
+
+            # Interleave: pin read snapshot S1 inside _revalidate, commit materialization at S2 > S1 on another conn!
+            real_reval = rights_module._revalidate
+            fired = [False]
+
+            async def racing_revalidate(*args: Any, **kwargs: Any) -> Any:
+                res = await real_reval(*args, **kwargs)
+                if not fired[0]:
+                    fired[0] = True
+                    a, kw = queued[-1]
+                    real_req(*a, **kw)
+                    await host.settle_rights_materialization()
+                return res
+
+            monkeypatch.setattr(rights_module, "_revalidate", racing_revalidate)
+            raced_ls = await storage.ls(path=Path("/users"), authority=alice)
+            assert raced_ls.success is True and len(raced_ls.rows) == 40
+            monkeypatch.undo()
+
+            # Also test cold-resolve + grep race on a fresh stamp: commit materialization during _fetch_cold_rights.
+            assert (
+                await storage.grant(path=Path("/users/u040/doc.txt"), principal="alice", level="read", authority=SYSTEM)
+            ).success
+            storage._rights._cached.clear()
+            storage._rights._held = 0
+            real_cold = rights_module._fetch_cold_rights
+            fired_grep = [False]
+
+            async def racing_cold(*args: Any, **kwargs: Any) -> Any:
+                res = await real_cold(*args, **kwargs)
+                if not fired_grep[0]:
+                    fired_grep[0] = True
+                    # Commit materialization on a separate connection AFTER S1 already probed vfs_caller_span_state.
+                    a, _kw = queued[-1]
+                    real_req(a[0], res[0], a[2], a[3])
+                    await host.settle_rights_materialization()
+                return res
+
+            monkeypatch.setattr(rights_module, "_fetch_cold_rights", racing_cold)
+            raced_grep = await storage.grep(pattern="needle", authority=alice)
+            assert raced_grep.success is True and len(raced_grep.rows) == 41
+            monkeypatch.undo()

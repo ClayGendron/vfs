@@ -70,6 +70,7 @@ from vfs.storage.backends.database.render import (
     row_size,
     select_render_dirty,
 )
+from vfs.storage.backends.database.rights_materialization import sweep_stale_caller_spans
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.segments import SegmentRebuildState, collect_segment_drift, repair_segment_drift
 from vfs.storage.backends.database.signals import (
@@ -745,7 +746,13 @@ async def _signal_phase(context: MaintenanceContext, tables: VFSTables, lost: as
             if not published.success:
                 return published
     declared = [signal.name for signal in ranker.signals]
-    sweep = partial(sweep_undeclared_signals, tables=tables, profile=context.host.profile, declared=declared)
+
+    async def sweep(session: AsyncSession) -> Maintenance:
+        res = await sweep_undeclared_signals(session, tables, context.host.profile, declared)
+        if res.success:
+            await sweep_stale_caller_spans(session, tables)
+        return res
+
     swept = await context.execute_maintenance("rebuild", sweep, Maintenance)
     return None if swept.success else swept
 

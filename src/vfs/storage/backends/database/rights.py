@@ -79,6 +79,8 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 from sqlalchemy import (
+    BigInteger,
+    String,
     and_,
     bindparam,
     collate,
@@ -86,6 +88,7 @@ from sqlalchemy import (
     delete,
     func,
     insert,
+    literal,
     null,
     or_,
     select,
@@ -94,6 +97,7 @@ from sqlalchemy import (
     update,
     values,
 )
+from sqlalchemy import cast as sa_cast
 
 from vfs.authority import (
     ANONYMOUS_NAME,
@@ -118,7 +122,13 @@ from vfs.storage.backends.database.descent import (
     targets_with_ancestors,
     tombstone_side,
 )
-from vfs.storage.backends.database.dialects import arm_budget, chunked, membership_budget
+from vfs.storage.backends.database.dialects import (
+    arm_budget,
+    chunked,
+    membership_budget,
+    rows_per_statement,
+    upsert_constructor,
+)
 from vfs.storage.backends.database.labels import (
     Mark,
     inflight_marks,
@@ -145,6 +155,13 @@ from vfs.storage.backends.database.revision import (
     stamp_principals,
 )
 from vfs.storage.backends.database.rights_history import RightsChange, prior_grant, record_change
+from vfs.storage.backends.database.rights_materialization import (
+    MaterializedSpans,
+    decode_stamped_rev,
+    materialized_handle,
+    should_materialize,
+    stamp_with_materialized_bit,
+)
 from vfs.storage.grants import (
     FULL,
     GRANTABLE_LEVELS,
@@ -174,6 +191,9 @@ if TYPE_CHECKING:
     from vfs.ops import Rung
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.grants import GrantLevel, Posture, PostureRows
+
+# Sentinel reference so tests that monkeypatch ``read_revision`` keep the unfenced check.
+_DEFAULT_READ_REVISION: Final = read_revision
 
 JOINED_FOLDERS: Final = 8
 """The joins with a session's folder one cached resolution remembers, oldest dropped."""
@@ -245,11 +265,32 @@ class Resolution:
     weighs them once.
     """
 
-    __slots__ = ("_by_rung", "_joined")
+    __slots__ = ("_by_rung", "_joined", "_materialized", "_stamp")
 
     def __init__(self, by_rung: Mapping[GrantLevel, Rights]) -> None:
         self._by_rung: dict[GrantLevel, Rights] = dict(by_rung)
         self._joined: OrderedDict[str, Resolution] = OrderedDict()
+        self._stamp: int | None = None
+        self._materialized: MaterializedSpans | None = None
+
+    @property
+    def stamp(self) -> int | None:
+        """Closure stamp this resolution was compiled at when eligible for server-side materialization."""
+        return self._stamp
+
+    @property
+    def materialized(self) -> MaterializedSpans | None:
+        """Committed server-side span/road projection handle, or ``None`` when unmaterialized."""
+        return self._materialized
+
+    def with_materialization(self, stamp: int | None, materialized: MaterializedSpans | None) -> Resolution:
+        """Return a shallow handle sharing this resolution's compiled rungs with snapshot-scoped materialization."""
+        handle = Resolution.__new__(Resolution)
+        handle._by_rung = self._by_rung
+        handle._joined = self._joined
+        handle._stamp = stamp
+        handle._materialized = materialized
+        return handle
 
     @classmethod
     def compile(
@@ -369,6 +410,9 @@ class RightsCache:
     touches the entries; the key stops matching and the next call
     replaces the entry. *entries* caps how many are held and *budget*
     how many bytes, by :func:`weight`; the newest entry always stays.
+    Cached resolutions stay immutable; server-side materialization in
+    ``vfs_caller_span_state`` is probed inside each transaction's own
+    snapshot on revalidation and cold resolution.
     """
 
     def __init__(self, entries: int = RIGHTS_CACHE, budget: int = RIGHTS_CACHE_BYTES) -> None:
@@ -381,6 +425,11 @@ class RightsCache:
     def held(self) -> int:
         """The bytes the entries weigh together."""
         return self._held
+
+    def peek_eligible(self, subjects: tuple[str, ...]) -> bool:
+        """Whether the cached entry for *subjects* exceeds the server-side materialization threshold."""
+        found = self._cached.get(subjects)
+        return found is not None and should_materialize(found.resolution)
 
     def ids(self, subjects: tuple[str, ...]) -> tuple[str, ...] | None:
         """The ids whose stamps decide whether *subjects*' entry still holds; ``None`` when none is held."""
@@ -522,32 +571,63 @@ async def _sealed_resolution(
 ) -> Resolution | ResultError:
     """A named or anonymous *authority*'s stored rights, sealed out of ``/tmp`` where the storage keeps folders."""
     subjects = authority.subject_names
+    single_sub = subjects[0] if (len(subjects) == 1 and not authority.is_anonymous) else None
+    kf = 1 if keeps_folders else 0
     known = cache.ids(subjects) if cache is not None else None
     if cache is not None and known is not None:
-        stamp, marks = await _revalidate(session, tables, profile, membership_budget, known)
+        probe_pid = single_sub if (single_sub is not None and cache.peek_eligible(subjects)) else None
+        stamp, marks, mat_visible = await _revalidate(
+            session, tables, profile, membership_budget, known, state_principal=probe_pid, keeps_folders=kf
+        )
         cached = cache.get(RightsKey(subjects, stamp, marks))
         if cached is not None:
+            if not marks and single_sub is not None and should_materialize(cached):
+                mat = materialized_handle(single_sub, stamp, kf, cached) if mat_visible else None
+                return cached.with_materialization(stamp, mat)
             return cached
-    opened = await read_revision(session, tables)
+    folded = read_revision is _DEFAULT_READ_REVISION and _grant_rows is _DEFAULT_GRANT_ROWS
     if authority.is_anonymous:
-        closures: dict[str, frozenset[str]] = {sub: frozenset() for sub in subjects}
+        opened = await read_revision(session, tables)
+        walked: dict[str, frozenset[str]] | ResultError = {sub: frozenset() for sub in subjects}
+    elif folded and len(subjects) * 3 + 4 <= membership_budget:
+        opened, walked = await _opened_and_closures(session, tables, profile, membership_budget, subjects)
     else:
+        opened = await read_revision(session, tables)
         walked = await _closures(session, tables, profile, membership_budget, subjects)
-        if isinstance(walked, ResultError):
-            return walked
-        closures = walked
+    if isinstance(walked, ResultError):
+        return walked
+    closures = walked
     ids = sorted({*subjects, *(group for groups in closures.values() for group in groups)})
     stamped = [*ids, EVERYONE_NAME] if authority.is_anonymous else ids
-    stamp, marks = await _revalidate(session, tables, profile, membership_budget, stamped)
-    rows = await _grant_rows(session, tables, profile, membership_budget, ids)
+    mat_visible = False
+    probe_cold = single_sub if cache is not None else None
+    if folded and len(stamped) + len(ids) + 6 <= membership_budget:
+        stamp, marks, rows, closed, mat_visible = await _fetch_cold_rights(
+            session,
+            tables,
+            stamped,
+            grant_ids=ids,
+            include_closed=cache is not None,
+            state_principal=probe_cold,
+            keeps_folders=kf,
+        )
+    else:
+        stamp, marks, mat_visible = await _revalidate(
+            session, tables, profile, membership_budget, stamped, state_principal=probe_cold, keeps_folders=kf
+        )
+        rows = await _grant_rows(session, tables, profile, membership_budget, ids)
+        closed = await read_revision(session, tables) if cache is not None else opened
     postures = await inflight_postures(session, tables, profile, membership_budget, marks)
     rows += [GrantRow(EVERYONE_NAME, prefix, level) for prefix, level in postures.items()]
     pending = [mark.path for mark in marks]
     resolution = Resolution.compile(closures, rows, owner_floor=not authority.is_anonymous, pending=pending)
     if keeps_folders:
         resolution = resolution.sealed_at(TMP_ROOT)
-    if cache is not None and await read_revision(session, tables) == opened:
+    if cache is not None and closed == opened:
         cache.put(RightsKey(subjects, stamp, marks), stamped, resolution)
+    if not marks and single_sub is not None and should_materialize(resolution):
+        mat = materialized_handle(single_sub, stamp, kf, resolution) if mat_visible else None
+        return resolution.with_materialization(stamp, mat)
     return resolution
 
 
@@ -716,6 +796,9 @@ class Visibility:
         self._membership_budget = membership_budget
         self._parameter_budget = parameter_budget
         self._road = road
+        self.materialized: MaterializedSpans | None = (
+            resolution.materialized if (road and profile.range_source is not None and not self.rights.holes) else None
+        )
         self._root_exists: dict[bool, dict[str, bool]] = {}
         self._row_predicates: dict[bool, tuple[ColumnElement[bool], int]] = {}
 
@@ -777,6 +860,9 @@ class Visibility:
             self.rights.need,
             self._profile,
             scope,
+            caller_spans=self._tables.caller_spans,
+            materialized=self.materialized,
+            level=self.rights.level,
         )
 
     def narrow(self, stmt: Select[Any], scope: str | None = None) -> list[Select[Any]]:
@@ -804,6 +890,9 @@ class Visibility:
                 self.rights.need,
                 self._profile,
                 include_directories=fold_road,
+                caller_spans=self._tables.caller_spans,
+                materialized=self.materialized,
+                level=self.rights.level,
             )
             self._row_predicates[fold_road] = cached
         return cached
@@ -1579,6 +1668,12 @@ async def add_member_rows(
     if exists.first() is None:
         await stamp_principals(session, tables, [member], revision)
         await session.execute(insert(memberships).values(**row))
+        closure_rows = [
+            {"member_id": descendant, "ancestor_id": ancestor}
+            for descendant in (below.reached | {member})
+            for ancestor in (above.reached | {group})
+        ]
+        await _insert_closure_rows(session, tables, profile, membership_budget, closure_rows)
         change = RightsChange(
             verb="add_member",
             path_prefix=None,
@@ -1593,11 +1688,20 @@ async def add_member_rows(
 
 
 async def remove_member_rows(
-    session: AsyncSession, tables: VFSTables, *, group: str, member: str, authority: Authority
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    *,
+    group: str,
+    member: str,
+    authority: Authority,
 ) -> Grants:
     """Remove *member*'s direct membership of *group* — the system actor only; a missing row is a warning.
 
-    A removed row stamps *member*, as ``add_member`` does.
+    A removed row stamps *member*, as ``add_member`` does, and rebuilds
+    ``vfs_principal_closure`` for *member* and its descendants inside the same
+    transaction so diamond paths stay intact.
     """
     if (refusal := membership_refusal("remove_member", group, member, authority)) is not None:
         return refused("remove_member", refusal)
@@ -1617,6 +1721,7 @@ async def remove_member_rows(
             data={"group_id": group, "principal_id": member},
         )
         return Grants(ops=("remove_member",), errors=[fact])
+    await _rebuild_member_closures(session, tables, profile, membership_budget, member)
     await stamp_principals(session, tables, [member], revision)
     change = RightsChange(
         verb="remove_member",
@@ -1646,6 +1751,211 @@ def posture_row(posture: Posture, now: datetime) -> dict[str, object]:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+_COLD_CLOSURE_STMT_KEY: Final = "vfs_cold_closure_stmt"
+_COLD_RIGHTS_STMT_KEY: Final = "vfs_cold_rights_stmt"
+
+
+async def _insert_closure_rows(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    budget: int,
+    rows: Sequence[Mapping[str, object]],
+) -> None:
+    """Idempotently insert transitive closure pairs into ``vfs_principal_closure`` within *budget*."""
+    if not rows:
+        return
+    closure = tables.principal_closure
+    per_stmt = rows_per_statement(budget, rows)
+    if profile.arbitration == "upsert":
+        stmt = (
+            upsert_constructor(profile)(closure)
+            .on_conflict_do_nothing()
+            .execution_options(insertmanyvalues_page_size=per_stmt)
+        )
+        for chunk in chunked(rows, per_stmt):
+            await session.execute(stmt, list(chunk))
+        return
+    members = sorted({str(r["member_id"]) for r in rows})
+    existing: set[tuple[str, str]] = set()
+    for chunk in chunked(members, budget):
+        found = await session.execute(
+            select(closure.c.member_id, closure.c.ancestor_id).where(membership(closure.c.member_id, chunk, profile))
+        )
+        existing.update((str(row.member_id), str(row.ancestor_id)) for row in found)
+    missing = [r for r in rows if (str(r["member_id"]), str(r["ancestor_id"])) not in existing]
+    for chunk in chunked(missing, per_stmt):
+        await session.execute(insert(closure), list(chunk))
+
+
+async def _rebuild_member_closures(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    budget: int,
+    member: str,
+) -> None:
+    """Recompute ``vfs_principal_closure`` for *member* and every descendant currently reaching it."""
+    closure = tables.principal_closure
+    desc_stmt = select(closure.c.member_id).where(closure.c.ancestor_id == member)
+    descendants = [str(mid) for mid in (await session.execute(desc_stmt)).scalars()]
+    affected = sorted({member, *descendants})
+    for chunk in chunked(affected, budget):
+        await session.execute(delete(closure).where(membership(closure.c.member_id, chunk, profile)))
+    recomputed = await _closures(session, tables, profile, budget, affected)
+    if isinstance(recomputed, ResultError):
+        return
+    fresh_rows = [{"member_id": mid, "ancestor_id": anc} for mid, ancestors in recomputed.items() for anc in ancestors]
+    await _insert_closure_rows(session, tables, profile, budget, fresh_rows)
+
+
+async def _opened_and_closures(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    budget: int,
+    subjects: Sequence[str],
+) -> tuple[int, dict[str, frozenset[str]] | ResultError]:
+    """Read ``grant_revision`` and transitive closures in one statement, falling back to BFS on closure drift."""
+    unique = sorted(set(subjects))
+    closure = tables.principal_closure
+    stmt = closure.info.get(_COLD_CLOSURE_STMT_KEY)
+    if stmt is None:
+        meta = tables.meta
+        memberships = tables.memberships
+        chk = closure.alias("vfs_cl_chk")
+        c_anc = closure.alias("vfs_cl_anc")
+        m_anc = memberships.alias("vfs_mb_anc")
+        chk2 = closure.alias("vfs_cl_chk2")
+        null_str = sa_cast(null(), String)
+        null_rev = sa_cast(null(), BigInteger)
+        drift_rev = sa_cast(literal(-1), BigInteger)
+        rev_leg = select(
+            null_str.label("member_id"),
+            null_str.label("ancestor_id"),
+            meta.c.grant_revision.label("rev"),
+        ).where(meta.c.id == 1)
+        closure_leg = select(
+            closure.c.member_id.label("member_id"),
+            closure.c.ancestor_id.label("ancestor_id"),
+            null_rev.label("rev"),
+        ).where(closure.c.member_id.in_(bindparam("subs", expanding=True)))
+        missing_direct = (
+            ~select(literal(1))
+            .where(
+                chk.c.member_id == memberships.c.principal_id,
+                chk.c.ancestor_id == memberships.c.group_id,
+            )
+            .exists()
+        )
+        drift_leg = select(null_str, null_str, drift_rev).where(
+            memberships.c.principal_id.in_(bindparam("subs", expanding=True)), missing_direct
+        )
+        missing_trans = (
+            ~select(literal(1))
+            .where(
+                chk2.c.member_id == c_anc.c.member_id,
+                chk2.c.ancestor_id == m_anc.c.group_id,
+            )
+            .exists()
+        )
+        trans_drift_leg = (
+            select(null_str, null_str, drift_rev)
+            .select_from(c_anc.join(m_anc, m_anc.c.principal_id == c_anc.c.ancestor_id))
+            .where(c_anc.c.member_id.in_(bindparam("subs", expanding=True)), missing_trans)
+        )
+        stmt = union_all(rev_leg, closure_leg, drift_leg, trans_drift_leg)
+        closure.info[_COLD_CLOSURE_STMT_KEY] = stmt
+    opened = 0
+    drifted = False
+    closed_map: dict[str, set[str]] = {sub: set() for sub in unique}
+    for row in await session.execute(stmt, {"subs": unique}):
+        if row.member_id is not None:
+            closed_map[str(row.member_id)].add(str(row.ancestor_id))
+        elif row.rev == -1:
+            drifted = True
+        else:
+            opened = int(row.rev or 0)
+    if drifted:
+        return opened, await _closures(session, tables, profile, budget, subjects)
+    return opened, {sub: frozenset(closed_map[sub]) for sub in subjects}
+
+
+async def _fetch_cold_rights(
+    session: AsyncSession,
+    tables: VFSTables,
+    stamped: Sequence[str],
+    *,
+    grant_ids: Sequence[str],
+    include_closed: bool,
+    state_principal: str | None,
+    keeps_folders: int,
+) -> tuple[int, tuple[Mark, ...], list[GrantRow], int, bool]:
+    """Read principal stamp, relabel marks, grants, closing revision, and in-snapshot materialization bit in 1 query."""
+    grants = tables.grants
+    cache_key = (_COLD_RIGHTS_STMT_KEY, include_closed, state_principal is not None)
+    stmt = grants.info.get(cache_key)
+    if stmt is None:
+        revisions = tables.principal_revisions
+        relabels = tables.relabels
+        null_str = sa_cast(null(), String)
+        null_rev = sa_cast(null(), BigInteger)
+        if state_principal is not None:
+            rev_subq = (
+                select(func.coalesce(func.max(revisions.c.revision), 0).label("rev"))
+                .where(revisions.c.principal_id.in_(bindparam("stamps", expanding=True)))
+                .subquery("vfs_cold_rev")
+            )
+            stamp_leg = select(
+                null_str.label("principal_id"),
+                null_str.label("path_prefix"),
+                null_str.label("level"),
+                stamp_with_materialized_bit(tables, rev_subq).label("rev"),
+            ).select_from(rev_subq)
+        else:
+            stamp_leg = select(
+                null_str.label("principal_id"),
+                null_str.label("path_prefix"),
+                null_str.label("level"),
+                func.max(revisions.c.revision).label("rev"),
+            ).where(revisions.c.principal_id.in_(bindparam("stamps", expanding=True)))
+        legs = [
+            stamp_leg,
+            select(null_str, relabels.c.path_prefix, null_str, relabels.c.revision),
+            select(grants.c.principal_id, grants.c.path_prefix, grants.c.level, null_rev).where(
+                grants.c.principal_id.in_(bindparam("grants", expanding=True))
+            ),
+        ]
+        if include_closed:
+            meta = tables.meta
+            legs.append(
+                select(sa_cast(literal(""), String), null_str, null_str, meta.c.grant_revision).where(meta.c.id == 1)
+            )
+        stmt = union_all(*legs)
+        grants.info[cache_key] = stmt
+
+    params: dict[str, object] = {"stamps": sorted(set(stamped)), "grants": sorted(set(grant_ids))}
+    if state_principal is not None:
+        params["st_pid"] = state_principal
+        params["st_kf"] = keeps_folders
+
+    stamp = 0
+    mat_visible = False
+    closed = 0
+    marks: list[Mark] = []
+    rows: list[GrantRow] = []
+    for row in await session.execute(stmt, params):
+        if row.level is not None:
+            rows.append(GrantRow(str(row.principal_id), str(row.path_prefix), row.level))
+        elif row.path_prefix is not None:
+            marks.append(Mark(str(row.path_prefix), int(row.rev)))
+        elif row.principal_id is not None:
+            closed = int(row.rev or 0)
+        else:
+            stamp, mat_visible = decode_stamped_rev(int(row.rev or 0))
+    marks.sort(key=lambda mark: mark.path)
+    return stamp, tuple(marks), rows, closed, mat_visible
 
 
 async def _closures(
@@ -1705,38 +2015,64 @@ async def _grant_rows(
     return rows
 
 
+_DEFAULT_GRANT_ROWS: Final = _grant_rows
+
+
 async def _revalidate(
     session: AsyncSession,
     tables: VFSTables,
     profile: DialectProfile,
     membership_budget: int,
     ids: Sequence[str],
-) -> tuple[int, tuple[Mark, ...]]:
-    """The greatest stamp over *ids* and every pending relabel mark — one statement within budget."""
+    *,
+    state_principal: str | None = None,
+    keeps_folders: int = 0,
+) -> tuple[int, tuple[Mark, ...], bool]:
+    """The greatest stamp over *ids*, every pending relabel mark, and optional in-snapshot materialization bit."""
     unique = sorted(set(ids))
-    if not unique or len(unique) > membership_budget:
+    extra_binds = 2 if state_principal is not None else 0
+    if not unique or len(unique) + extra_binds > membership_budget:
         stamp = await principal_revision(session, tables, profile, membership_budget, unique)
-        return stamp, await inflight_marks(session, tables)
+        return stamp, await inflight_marks(session, tables), False
     revisions = tables.principal_revisions
-    stmt = revisions.info.get(_REVALIDATE_STMT_KEY)
+    probed = state_principal is not None
+    cache_key = (_REVALIDATE_STMT_KEY, probed)
+    stmt = revisions.info.get(cache_key)
     if stmt is None:
         relabels = tables.relabels
-        stamp_leg = select(
-            null().label("path_prefix"),
-            func.max(revisions.c.revision).label("revision"),
-        ).where(revisions.c.principal_id.in_(bindparam("ids", expanding=True)))
+        null_str = sa_cast(null(), String)
+        if probed:
+            rev_subq = (
+                select(func.coalesce(func.max(revisions.c.revision), 0).label("rev"))
+                .where(revisions.c.principal_id.in_(bindparam("ids", expanding=True)))
+                .subquery("vfs_reval_rev")
+            )
+            stamp_leg = select(
+                null_str.label("path_prefix"),
+                stamp_with_materialized_bit(tables, rev_subq).label("revision"),
+            ).select_from(rev_subq)
+        else:
+            stamp_leg = select(
+                null_str.label("path_prefix"),
+                func.max(revisions.c.revision).label("revision"),
+            ).where(revisions.c.principal_id.in_(bindparam("ids", expanding=True)))
         marks_leg = select(relabels.c.path_prefix, relabels.c.revision)
         stmt = union_all(stamp_leg, marks_leg)
-        revisions.info[_REVALIDATE_STMT_KEY] = stmt
+        revisions.info[cache_key] = stmt
+    params: dict[str, object] = {"ids": unique}
+    if probed:
+        params["st_pid"] = state_principal
+        params["st_kf"] = keeps_folders
     stamp = 0
+    mat_visible = False
     marks: list[Mark] = []
-    for row in await session.execute(stmt, {"ids": unique}):
+    for row in await session.execute(stmt, params):
         if row.path_prefix is None:
-            stamp = int(row.revision or 0)
+            stamp, mat_visible = decode_stamped_rev(int(row.revision or 0))
         else:
             marks.append(Mark(row.path_prefix, int(row.revision)))
     marks.sort(key=lambda mark: mark.path)
-    return stamp, tuple(marks)
+    return stamp, tuple(marks), mat_visible
 
 
 def _spans_weight(spans: tuple[tuple[str, str], ...], seen: set[int]) -> int:

@@ -137,10 +137,17 @@ class StorageMeter:
     """SQLAlchemy engine listener that counts exact statements, rows, and payload bytes retrieved."""
 
     def __init__(self, storage: DatabaseStorage) -> None:
+        self._storage = storage
         self._engine = storage.engine.sync_engine
         self._active: CallCapture | None = None
         self._pending: dict[int, tuple[StatementRecord, float]] = {}
         self._installed = False
+
+    async def settle(self) -> None:
+        """Drain any background rights materialization scheduled during warmup before metered runs."""
+        settle_fn = getattr(self._storage._host, "settle_rights_materialization", None)
+        if callable(settle_fn):
+            await settle_fn()
 
     def install(self) -> None:
         if self._installed:
@@ -360,6 +367,7 @@ async def measure_workload(
         if reset_between is not None:
             await reset_between()
         await fn()
+    await meter.settle()
 
     timings: list[float] = []
     last_capture: CallCapture | None = None

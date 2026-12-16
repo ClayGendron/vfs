@@ -34,6 +34,10 @@ PATH_STATEMENT_SIDES: dict[str, dict[str, tuple[str, ...]]] = {
     "modes.py": {"_lock": ("live",)},
     "pathterms.py": {"_path_ids": ("both",)},
     "reads.py": {"pattern_arm": ("live",)},
+    "rights_materialization.py": {
+        "road_hint_column": ("live", "live"),
+        "visible_children_select": ("live", "live"),
+    },
     "serialized.py": {"point_row": ("live",)},
     "session_changes.py": {"_in_front": ("deleted",), "_live_at": ("live",)},
     "session_folders.py": {"claim_folder": ("live",)},

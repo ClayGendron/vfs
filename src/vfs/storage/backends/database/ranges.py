@@ -70,7 +70,8 @@ if TYPE_CHECKING:
     from sqlalchemy.sql.compiler import SQLCompiler
 
     from vfs.storage.backends.database.dialects import DialectProfile, RangeSource
-    from vfs.storage.grants import Open, Pieces, Ranges, Rank
+    from vfs.storage.backends.database.rights_materialization import MaterializedSpans
+    from vfs.storage.grants import GrantLevel, Open, Pieces, Ranges, Rank
 
 VISIBLE_ALIAS = "visible"
 """The derived table's name in rendered SQL; its one column is ``entry_id``."""
@@ -129,15 +130,19 @@ def visible_span_entries(
     need: Rank,
     profile: DialectProfile,
     scope: str | None = None,
+    *,
+    caller_spans: Table | None = None,
+    materialized: MaterializedSpans | None = None,
+    level: GrantLevel | None = None,
 ) -> Subquery | CTE:
     """Disjoint ``entry_id`` union from raw span/owner/hole pieces without subtracting spans from owners.
 
     Every branch stays mutually disjoint for ``UNION ALL``: ``everyone`` takes
     unholed rows at ``everyone_level >= need``; span branches take rows in
-    *spans* not admitted by ``everyone`` (using ``path = ANY(...)`` on Postgres
-    so point grants stay on an index seek); owner branches seek ``owner_id``
-    directly and exclude ``everyone`` and *spans* instead of scanning the
-    complement of *spans* across the table.
+    *spans* not admitted by ``everyone`` (joining server-side ``vfs_caller_spans``
+    when *materialized* is present, otherwise binding client span arrays); owner
+    branches seek ``owner_id`` directly and exclude ``everyone`` and *spans*
+    instead of scanning the complement of *spans* across the table.
     """
     source = profile.range_source
     assert source is not None, "the clause fan serves a dialect without a range source"
@@ -151,9 +156,31 @@ def visible_span_entries(
         if has_holes
         else (entry.c.everyone_level < need)
     )
+    mat_rank = (
+        materialized.rank_for(level)
+        if caller_spans is not None and materialized is not None and level is not None
+        else 0
+    )
     branches: list[Select[Any]] = [everyone]
     if spans.points:
-        if source == "unnest":
+        if mat_rank and caller_spans is not None and materialized is not None:
+            pt_rows = (
+                select(caller_spans.c.lo)
+                .where(
+                    caller_spans.c.principal_id == materialized.principal_id,
+                    caller_spans.c.stamp == materialized.stamp,
+                    caller_spans.c.keeps_folders == materialized.keeps_folders,
+                    caller_spans.c.level_rank == mat_rank,
+                    caller_spans.c.kind == "pt",
+                )
+                .subquery("m_pts")
+            )
+            branches.append(
+                _range_select(
+                    entry, pt_rows, and_(column == pt_rows.c.lo, not_everyone, *within), profile, entry.c.entry_id
+                )
+            )
+        elif source == "unnest":
             pts = bindparam(None, list(spans.points), type_=ARRAY(Text))
             branches.append(select(entry.c.entry_id).where(column == any_(pts), not_everyone, *within))
         else:
@@ -162,12 +189,49 @@ def visible_span_entries(
                 _range_select(entry, rows, and_(column == value, not_everyone, *within), profile, entry.c.entry_id)
             )
     if spans.opens:
-        rows, lo, hi = open_rows(spans.opens, source)
-        branches.append(
-            _range_select(entry, rows, and_(column > lo, column < hi, not_everyone, *within), profile, entry.c.entry_id)
-        )
+        if mat_rank and caller_spans is not None and materialized is not None:
+            rng_rows = (
+                select(caller_spans.c.lo, caller_spans.c.hi)
+                .where(
+                    caller_spans.c.principal_id == materialized.principal_id,
+                    caller_spans.c.stamp == materialized.stamp,
+                    caller_spans.c.keeps_folders == materialized.keeps_folders,
+                    caller_spans.c.level_rank == mat_rank,
+                    caller_spans.c.kind == "rng",
+                )
+                .subquery("m_rng")
+            )
+            branches.append(
+                _range_select(
+                    entry,
+                    rng_rows,
+                    and_(column > rng_rows.c.lo, column < rng_rows.c.hi, not_everyone, *within),
+                    profile,
+                    entry.c.entry_id,
+                )
+            )
+        else:
+            rows, lo, hi = open_rows(spans.opens, source)
+            branches.append(
+                _range_select(
+                    entry, rows, and_(column > lo, column < hi, not_everyone, *within), profile, entry.c.entry_id
+                )
+            )
     if owners:
-        not_in_spans = not_(in_pieces(column, spans, profile)) if (spans.points or spans.opens) else None
+        not_in_spans: ColumnElement[bool] | None = None
+        if spans.points or spans.opens:
+            if mat_rank and caller_spans is not None and materialized is not None:
+                in_mat, _ = _in_materialized_spans_counted(
+                    column,
+                    caller_spans,
+                    materialized,
+                    mat_rank,
+                    has_points=bool(spans.points),
+                    has_opens=bool(spans.opens),
+                )
+                not_in_spans = not_(in_mat)
+            else:
+                not_in_spans = not_(in_pieces(column, spans, profile))
         grouped: dict[Pieces, list[str]] = {}
         for owner, found in owners:
             if found.points or found.opens:
@@ -280,13 +344,16 @@ def row_visible(
     profile: DialectProfile,
     *,
     include_directories: bool = False,
+    caller_spans: Table | None = None,
+    materialized: MaterializedSpans | None = None,
+    level: GrantLevel | None = None,
 ) -> tuple[ColumnElement[bool], int]:
     """Row-level visibility predicate on *entry* and its exact bind count, without materializing ``visible_entries``.
 
     Evaluates the exact same law as :meth:`~vfs.storage.grants.Rights.admits`
     directly on already-selected rows, ordering scalar short-circuits before
-    table-function membership tests. When *include_directories* is true,
-    hidden directories are also admitted for the caller's road check.
+    table-function or materialized-span membership tests. When *include_directories*
+    is true, hidden directories are also admitted for the caller's road check.
     """
     has_holes = bool(holes.points or holes.opens)
     full_owners: list[str] = []
@@ -315,9 +382,72 @@ def row_visible(
         terms.append(and_(_owner_in(entry.c.owner_id, owners, profile), pred))
         binds += 1 + pred_binds
     if span_pieces.points or span_pieces.opens:
-        pred, pred_binds = in_pieces_counted(entry.c.path, span_pieces, profile)
+        mat_rank = (
+            materialized.rank_for(level)
+            if caller_spans is not None and materialized is not None and level is not None
+            else 0
+        )
+        if mat_rank and caller_spans is not None and materialized is not None:
+            pred, pred_binds = _in_materialized_spans_counted(
+                entry.c.path,
+                caller_spans,
+                materialized,
+                mat_rank,
+                has_points=bool(span_pieces.points),
+                has_opens=bool(span_pieces.opens),
+            )
+        else:
+            pred, pred_binds = in_pieces_counted(entry.c.path, span_pieces, profile)
         terms.append(pred)
         binds += pred_binds
+    return or_(*terms), binds
+
+
+def _in_materialized_spans_counted(
+    path: ColumnElement[Any],
+    caller_spans: Table,
+    materialized: MaterializedSpans,
+    rank: int,
+    *,
+    has_points: bool,
+    has_opens: bool,
+) -> tuple[ColumnElement[bool], int]:
+    """Server-side point/range membership against ``vfs_caller_spans`` — strictly 2-valued for ``NOT (...)``."""
+    terms: list[ColumnElement[bool]] = []
+    binds = 0
+    if has_points:
+        pt_hit = (
+            select(literal_column("1"))
+            .where(
+                caller_spans.c.principal_id == materialized.principal_id,
+                caller_spans.c.stamp == materialized.stamp,
+                caller_spans.c.keeps_folders == materialized.keeps_folders,
+                caller_spans.c.level_rank == rank,
+                caller_spans.c.kind == "pt",
+                caller_spans.c.lo == path,
+            )
+            .exists()
+        )
+        terms.append(pt_hit)
+        binds += 5
+    if has_opens:
+        # Normalized open ranges are disjoint and sorted by lo, so the largest lo < path decides membership.
+        rng_hi = (
+            select(caller_spans.c.hi)
+            .where(
+                caller_spans.c.principal_id == materialized.principal_id,
+                caller_spans.c.stamp == materialized.stamp,
+                caller_spans.c.keeps_folders == materialized.keeps_folders,
+                caller_spans.c.level_rank == rank,
+                caller_spans.c.kind == "rng",
+                caller_spans.c.lo < path,
+            )
+            .order_by(caller_spans.c.lo.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        terms.append(func.coalesce(rng_hi > path, literal(False)))
+        binds += 7
     return or_(*terms), binds
 
 
