@@ -372,6 +372,13 @@ def test_a_standing_red_and_a_red_without_baseline_leave_the_gate_green() -> Non
     assert failed(check_shapes(_wide(10.0), _wide(2.0)))
 
 
+def test_a_check_the_baseline_could_not_measure_is_red_and_fails_nothing() -> None:
+    unknown = _result(_meta(), [_workload(_WIDE, status="error"), _workload(_NARROW)])
+    verdicts = check_shapes(_wide(10.0), unknown)
+    assert _kinds(verdicts)[("wide_glob_prefix", "engine_work")] == "red"
+    assert not failed(verdicts)
+
+
 def test_an_accepted_shape_passes() -> None:
     accepted = (Accepted("wide_glob_prefix", "engine_work", 10_000, "a bounded walk"),)
     verdicts = check_shapes(_wide(9.0), _wide(1.0), accepted=accepted)

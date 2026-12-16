@@ -263,8 +263,8 @@ def check_shapes(
 
     Against a baseline, a check past its bound is a regression when the baseline was within it, or
     when both are past it and the current ratio is more than ``SHAPE_WORSE`` worse; otherwise it is
-    standing, a cost the baseline already had. Without a baseline a check past its bound is ``red``,
-    which is printed and fails nothing.
+    standing, a cost the baseline already had. Without a baseline, or when the baseline could not
+    measure the check, a check past its bound is ``red``, which is printed and fails nothing.
     """
     verdicts: list[Verdict] = []
     for shape in SHAPES:
@@ -272,13 +272,13 @@ def check_shapes(
         if measured is None:
             verdicts.append(Verdict(shape.name, shape.count, None, None, why or "absent", ""))
             continue
-        base = _measure(baseline, shape)[0] if baseline is not None else None
+        base = _measure(baseline, shape)[0]
         past = measured > shape.bound
-        if baseline is None:
+        if base is None:
             kind: VerdictKind = "red" if past else "pass"
         elif not past:
-            kind = "improvement" if base is not None and base > shape.bound else "pass"
-        elif base is None or base <= shape.bound or measured > base * (1 + SHAPE_WORSE):
+            kind = "improvement" if base > shape.bound else "pass"
+        elif base <= shape.bound or measured > base * (1 + SHAPE_WORSE):
             kind = "regression"
         else:
             kind = "standing"
