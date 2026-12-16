@@ -1,13 +1,13 @@
 # `search` ranks a tool's manual beside a file, by its words and by its vectors
 
-A draft, written on 2026-12-15 against `dev` at `c279eb26`. It is not reviewed, and nothing is built. It is part 15 of [the plan](plan.md) for spec 5 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), and it has no source among the earlier directories: the plan first took ranked search over the tool catalogue as after 0.1.0, and three rulings of 2026-12-15 put it in. The rulings are that a `search` that names no path returns tools beside files; that `grep` and `glob` find a tool when their `paths` name a tool directory, as parts 4 and 11 have it; and that a manual is ranked by its words and by its vectors. Every claim about the tree below is read on `dev` at `c279eb26`, and every result quoted from a run is from [the probe](probes/part_15_what_search_answers_today_and_what_one_more_answerer_of_the_merge_hands_over.py), whose [output](probes/part_15_output.md) is beside it. The probe's last two sections are a sketch of the rules below and not the build.
+A draft, written on 2026-12-15 against `dev` at `c279eb26`. It is not reviewed, and nothing is built. It is part 15 of [the plan](plan.md) for spec 5 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), and it has no source among the earlier directories: the plan first took ranked search over the tool catalogue as after 0.1.0, and three rulings of 2026-12-15 put it in. The rulings are that a `search` that names no path returns tools beside files; that `grep` and `glob` find a tool when their `paths` name a tool directory, as parts 4 and 11 have it; and that a manual is ranked by its words and by its vectors. Every claim about the tree below is read on `dev` at `c279eb26`, and every result quoted from a run is from [the probe](probes/part_15_what_search_answers_today_and_what_one_more_answerer_of_the_merge_hands_over.py), whose [output](probes/part_15_output.md) is beside it. The probe's last two sections are a sketch of the rules below and not the build. The text was written when a tool's address was `/.vfs/bin/<name>`; a ruling later the same day laid the root out with Unix names, and every address below was changed to it, so the heads are `/bin` and `/mcp` by [part 2](part-2-the-meta-root-is-a-directory-on-every-storage-and-agents-is-an-ordinary-name.md). What the probe ran, it ran at the earlier addresses, and those lines keep them.
 
 ## The outcome wanted
 
 An agent that does not know which tool it needs finds one by searching, with the verb it already uses for files.
 
-- `search "send an email"` with no path answers one ranked list that holds files and tools together. A tool's row is at the tool's own path, `/.vfs/bin/send_email` or `/.vfs/mcp/mail/tools/send`, and its region is the tool's manual.
-- `search "send an email" /.vfs/bin` ranks the registered tools alone, and `search "geocode" /.vfs/mcp/maps` one connected server's.
+- `search "send an email"` with no path answers one ranked list that holds files and tools together. A tool's row is at the tool's own path, `/bin/send_email` or `/mcp/mail/tools/send`, and its region is the tool's manual.
+- `search "send an email" /bin` ranks the registered tools alone, and `search "geocode" /mcp/maps` one connected server's.
 - A manual is ranked by its words, with the tokenizer and the formula the lexical index uses, and by its vector, where the file system holds an embedder for tools.
 - A tool the caller may not read is not ranked, counted or scored against. The answer is the one a file system without that tool gives.
 - `grep` and `glob` find a tool when they are scoped to a tool directory, as parts 4 and 11 have it. A `grep` that names no path reads no manual.
@@ -28,7 +28,7 @@ An agent that does not know which tool it needs finds one by searching, with the
 
 ## Terms
 
-- **Head.** One of the two directories the router serves from memory: `/.vfs/bin` and `/.vfs/mcp`.
+- **Head.** One of the two directories the router serves from memory: `/bin` and `/mcp`.
 - **Answerer.** Something that hands the kernel's merge one ranked answer of its own: a mount today, and after this part each head.
 - **Manual.** The text a tool's path reads as, by part 4's decision 8 and part 11's decision 32.
 - **Words leg.** The ranking of manuals by BM25 over their words.
@@ -40,7 +40,7 @@ An agent that does not know which tool it needs finds one by searching, with the
 
 Run on 2026-12-15 on the default file system with a second storage mounted at `/data`, three files written.
 
-- **`search` reaches mounts and nothing else.** With no path it answered a file of each mount, and the merge's record named the two mounts, a depth of 30 and one reranker, `BM25Rerank()`. Scoped to `/.vfs`, to `/.vfs/bin`, to `/.vfs/bin/publish` and to `/.vfs/mcp` it answered `vfs.not_found` at `/.vfs`.
+- **`search` reaches mounts and nothing else.** With no path it answered a file of each mount, and the merge's record named the two mounts, a depth of 30 and one reranker, `BM25Rerank()`. Scoped to `/.vfs`, to `/.vfs/bin`, to `/.vfs/bin/publish` and to `/.vfs/mcp`, the addresses a tool had when the probe was run, it answered `vfs.not_found` at `/.vfs`.
 - **An answer of several mounts is merged by text.** "If one mount answers, its order and its scores are the answer"; otherwise the union is scored again by one BM25 over each row's region text, under the law that a mount's own order is never changed (`rerank.py:1-14`). Rows are deduplicated on `content_hash`, and a row with none is kept (`rerank.py:275-279`).
 - **A mount's answer exports its statistics.** A storage's own answer held `lexical_stats` with `n_docs`, `avg_dl` and `terms`, and `legs` named `fused`, `fusion`, `lexical`, `signals` and `vector`. The kernel's merged answer holds no `lexical_stats`.
 - **A storage holds its own embedder and fusion.** The root storage's `embedder` was a `HashEmbeddingProvider` of 64 dimensions, and its ranker `Convex({'vector': 0.5, 'lexical': 0.5})`. Both are given to a storage when it is built (`src/vfs/storage/backends/database/backend.py:244`, `:324`); the file system class takes neither.
@@ -61,10 +61,10 @@ The plan left ranked search out because a manual is in no index: a tool is no ro
 
 ### Who answers
 
-1. **Each head is one more answerer of `search`, asked beside the mounts.** A `search` reaches a head where a root of the search is at or above the head, or at or beneath it; `paths=None` is the root `/`. So a search that names no path, and one rooted at `/` or at `/.vfs`, reach both heads; one rooted at `/.vfs/bin` reaches the registered tools alone; one rooted at `/.vfs/mcp/maps`, at its `tools` directory or at one tool's path reaches what lies there; and one rooted at `/docs` reaches neither and costs nothing more than today. A head's answer is handed to `merge_ranked` after the mounts' answers, `/.vfs/bin` before `/.vfs/mcp`, under the head's own path. Ruled 2026-12-15. Reason: `search` is the verb an agent discovers with, and a line's `search` with no path already searches everything. Precedent: the merge takes an answer for each answering mount and was run with one more.
+1. **Each head is one more answerer of `search`, asked beside the mounts.** A `search` reaches a head where a root of the search is at or above the head, or at or beneath it; `paths=None` is the root `/`. So a search that names no path, and one rooted at `/`, reach both heads; one rooted at `/bin` reaches the registered tools alone; one rooted at `/mcp/maps`, at its `tools` directory or at one tool's path reaches what lies there; and one rooted at `/docs` reaches neither and costs nothing more than today. A head's answer is handed to `merge_ranked` after the mounts' answers, `/bin` before `/mcp`, under the head's own path. Ruled 2026-12-15. Reason: `search` is the verb an agent discovers with, and a line's `search` with no path already searches everything. Precedent: the merge takes an answer for each answering mount and was run with one more.
 2. **A head answers only a search the root mount would be asked.** The closed check, the path grammar, the root mount's capabilities, the hop budget and every policy that matches the search run first, as part 4's decision 9 has it for a read of the head. Where the root mount does not hold `search`, which is so on the generic floor, no head answers one. A head adds no step for a policy: the one `search` step is judged as today, and a policy that denies it denies the heads with the mounts. Reason: part 4's decision 9; a head is the root mount's.
-3. **Only a tool's manual is ranked.** A prompt's manual, the resources' index and a resource's body are not, and no search sends a request to a connected server. Reason: the ruling asks for tools; a body is fetched for a caller who named it and for no other (part 11's decision 28). It is choice 3.
-4. **`grep` and `glob` are as parts 4 and 11 have them.** Each reaches a head only when its `paths` name the head or a path beneath it, and a `grep` or `glob` scoped to `/.vfs` enters neither. Ruled 2026-12-15. Reason: the two are most of a day's reads, and a caller of either names where to look; a `grep` that read every manual on every call would pay for the catalogue whether or not a tool was wanted.
+3. **Only a tool's manual is ranked.** A prompt's manual, the resources' index and a resource's body are not, and no search sends a request to a connected server. Reason: the ruling asks for tools; a body is fetched for a caller who named it and for no other (part 11's decision 28). It is choice 3. By the ninth ruling of 2026-12-15 the catalogue of `/bin` also holds the shell's words, 49 entries on `dev`, and a manual of one is ranked as a tool's is, for every caller ([part 19](part-19-the-shells-own-words-and-wasiverses-programs-are-in-bin-from-the-start-and-every-caller-may-run-them.md), decisions 8 and 22); how often such a manual outranks a stored file was not measured.
+4. **`grep` and `glob` are as parts 4 and 11 have them.** Each reaches a head only when its `paths` name the head or a path beneath it, and a `grep` or `glob` scoped to `/`, or to nothing, enters neither, by part 2's decision 11. Ruled 2026-12-15. Reason: the two are most of a day's reads, and a caller of either names where to look; a `grep` that read every manual on every call would pay for the catalogue whether or not a tool was wanted.
 
 ### Rights
 
@@ -93,7 +93,7 @@ The plan left ranked search out because a manual is in no index: a tool is no ro
 18. **A hit is the manual's row with a score and one region.** The row is part 4's decision 10's for a caller at `read` or above, and part 11's decision 25's for a server's tool: `path`, `kind` `file`, `source` `text`, `mime_type` `text/plain`, `size_bytes`, and `executable` by the caller's rung. It carries no `content_hash`, so the merge drops none as a duplicate. Its one region starts at line 1 and holds the region text as `content`: the manual from its first line to the last whole line inside `TOOL_REGION_BYTES`, 4,096 bytes, and the whole manual where it is shorter. The region's score is the row's. Reason: the merge scores a row by its region's text, and a manual has no chunks; the bound keeps one peer's manual of a megabyte out of every reply. The figure rests on no measurement.
 19. **Where a head is the one answerer, its order and its scores are the answer.** Where a mount answers too, the kernel's merge places every row by one BM25 over region text and changes no answerer's own order. So a tool that matches the query by meaning and shares no word with it keeps its place among the tools, and is placed after every row that shares a word, since its text scores 0; run on the sketch. A host that wants meaning to place a tool among files gives the file system a `rerankers=` stage of its own, as it would for two mounts. Reason: this is the merge's law on `dev` for any two answerers, and a second law for a head would be a second merge.
 20. **A search starts a walk and never waits for one.** A search that ranks at least one tool of a server whose snapshot is due tells the owner to walk, by part 11's decision 21, and is answered from the snapshot it holds. A hit of a server that is not connected, or whose last walk failed, carries part 11's decision 22's warning.
-21. **A per-caller server is ranked from the caller's own live snapshot, and a search opens nothing.** A caller with no live connection to such a server is ranked none of its tools, the store is not asked, and no connection is opened. The record part 13's decision 25 writes for a listing from above is written only where a root of the search is `/.vfs/mcp` itself; a search that reached the head from `/`, from `/.vfs` or by naming no path carries none. Reason: part 13's decision 25; and a plain `search` is a ranked sample and never a whole listing, so a record on each one would make every search of such a caller read as cut.
+21. **A per-caller server is ranked from the caller's own live snapshot, and a search opens nothing.** A caller with no live connection to such a server is ranked none of its tools, the store is not asked, and no connection is opened. The record part 13's decision 25 writes for a listing from above is written only where a root of the search is `/mcp` itself; a search that reached the head from `/` or by naming no path carries none. Reason: part 13's decision 25; and a plain `search` is a ranked sample and never a whole listing, so a record on each one would make every search of such a caller read as cut.
 
 ## Cost
 
@@ -137,10 +137,10 @@ Each is written first and seen failing. Counts and states, never clocks.
 `tests/base/test_tool_search.py`:
 
 - `test_a_search_with_no_path_ranks_a_tool_beside_a_file`: one file and one tool that hold the query's words; both are rows; the tool's row is the manual's row with one region; the file's row is the storage's own.
-- `test_which_roots_reach_a_head`: `None`, `/`, `/.vfs`, `/.vfs/bin`, `/.vfs/bin/<name>`, `/.vfs/mcp`, `/.vfs/mcp/<server>` and its `tools` each reach what decision 1 says; `/docs` reaches none, and a spy counts zero rights questions for it.
+- `test_which_roots_reach_a_head`: `None`, `/`, `/bin`, `/bin/<name>`, `/mcp`, `/mcp/<server>` and its `tools` each reach what decision 1 says; `/docs` reaches none, and a spy counts zero rights questions for it.
 - `test_a_tool_the_caller_cannot_read_changes_nothing`: the leak test. Two file systems that differ by one tool the caller holds `none` at, and two that differ by one it holds `list` at; for a search with no path and one scoped to the head: equal rows, scores, regions, records and `legs`. Equal counts of statements on the root storage.
 - `test_the_files_keep_their_storages_order`: the rows of a mount, read out of a merged answer in order, are that mount's own answer in order, with and without a tool registered.
-- `test_a_sole_head_answers_its_own_order_and_scores`: a search scoped to `/.vfs/bin` answers the head's fused order with no merge record.
+- `test_a_sole_head_answers_its_own_order_and_scores`: a search scoped to `/bin` answers the head's fused order with no merge record.
 - `test_a_tool_that_matches_by_meaning_alone_follows_the_rows_that_share_a_word`: decision 19, with vectors handed in.
 - `test_no_search_awaits_an_embedding_of_a_manual`: a provider whose `embed_documents` is held open; a search answers by words, its `legs` counts the manuals with no vector, and a search after the provider is let go ranks by both.
 - `test_a_manual_is_embedded_once_by_its_text`: two tools with one manual send one text; a second registration of the same manual sends none; a removed tool's vector is dropped at the swap.
@@ -156,7 +156,7 @@ Each is written first and seen failing. Counts and states, never clocks.
 - `test_a_servers_tool_is_ranked_from_the_snapshot_and_nothing_is_sent`: requests to the server counted at zero.
 - `test_a_peers_manual_is_bounded_in_what_is_embedded`: 5,000 tools give 4,096 texts and one `WARNING` with the count and no peer string; a tool whose description changes at each of three walks inside the floor is embedded once; `embed=False` sends none.
 - `test_a_search_starts_a_due_walk_and_does_not_wait`, and `test_a_hit_of_a_server_that_is_down_carries_the_warning`.
-- `test_a_per_caller_server_is_ranked_from_the_callers_own_snapshot`: Ann's search ranks the tools the server gave Ann; a caller with no live connection is ranked none, the store's count is zero, and the record of part 13's decision 25 is carried only by a search rooted at `/.vfs/mcp`.
+- `test_a_per_caller_server_is_ranked_from_the_callers_own_snapshot`: Ann's search ranks the tools the server gave Ann; a caller with no live connection is ranked none, the store's count is zero, and the record of part 13's decision 25 is carried only by a search rooted at `/mcp`.
 
 `tests/shell/test_programs.py::test_a_lines_search_prints_a_tool`: `search "count words"` in a line prints the tool's path and its region.
 
@@ -180,9 +180,9 @@ Out, and where each goes:
 ## What the docs must say
 
 - The docstring of `search` on the four faces: a search that names no path also ranks the tools the caller may read; which roots reach them; that a tool's row has one region, its manual; and that a tool below `read` is never ranked.
-- The how-to page "Give an agent a tool" gains a section on finding a tool: `search` with no path, `search` scoped to `/.vfs/bin`, `grep` and `glob` scoped there; `tool_embedder=` and `tool_vectors=`; that a manual is ranked by words until its vector is made; and that a tool which matches by meaning alone is placed after rows that share a word, with `rerankers=` as the lever.
+- The how-to page "Give an agent a tool" gains a section on finding a tool: `search` with no path, `search` scoped to `/bin`, `grep` and `glob` scoped there; `tool_embedder=` and `tool_vectors=`; that a manual is ranked by words until its vector is made; and that a tool which matches by meaning alone is placed after rows that share a word, with `rerankers=` as the lever.
 - The how-to page "Connect an MCP server": a server's tools are found by `search`; `embed=`, what is sent to the embedding provider and the two bounds; and that a search opens no connection to a server that acts as its caller.
-- `documentation/how-to/take-vfs-to-production.md`: a connected server's manuals are sent to the embedding provider unless `embed=False`; what one server can cost an hour; and that a posture of `list` at `/.vfs/bin` lets a caller list tools and not find them by `search`.
+- `documentation/how-to/take-vfs-to-production.md`: a connected server's manuals are sent to the embedding provider unless `embed=False`; what one server can cost an hour; and that a posture of `list` at `/bin` lets a caller list tools and not find them by `search`.
 - `documentation/reference/shell.md`: `search` in the table of host programs, with a tool's line.
 - `documentation/reference/access-levels.md`: `read` at a tool's path is what `search` needs to rank it.
 
@@ -191,7 +191,7 @@ Out, and where each goes:
 - **The plan's choice 6**, "ranked search over the tool catalogue is not in 0.1.0", by the ruling of 2026-12-15.
 - **Part 4's decision 15**, in its last sentence, "`search` returns no tool", and its reason that a ranked search over text in no index "would be a scan on every query". A search reads counts built with the snapshot (decisions 1 and 7).
 - **Part 11's decision 31**, where `search` never returns the head (decisions 1 and 3).
-- **Part 2's decision 7**, where an unscoped `search` answers as today. It answers no row of a storage beneath `/.vfs`, as today, and it answers a tool at its served path.
+- **Part 2's earlier decision 7**, where an unscoped `search` answered as today. That decision was withdrawn with the meta root, and part 2's decision 11 now names this part as the one exception to "a pattern verb that names no scope matches nothing inside a view". An unscoped `search` still answers no deleted row and no row a storage holds beneath `/.vfs`.
 - **The plan's cost rule**, "nothing is added to an index pass, a rebuild or a write", stands. Its sentence that a tool's name and manual are in the process that registered it now also covers the manual's term counts and its vector.
 
 ## Not checked
@@ -200,7 +200,7 @@ Out, and where each goes:
 - The count of statements a `rungs_at` of 10,000 paths issues follows part 3's count, which is itself not measured.
 - The cost of `cosine_topk` over 10,000 vectors of 1,536 dimensions was computed and not run.
 - That `_route_fanout` can dispatch an answerer that is no mount beside the mounts was read as far as its signature (`src/vfs/base.py:3019`) and not drafted. The merge was run with such an answer; the dispatch was not.
-- What the merged `legs` record under `mounts` for an answerer at `/.vfs/bin` was not run.
+- What the merged `legs` record under `mounts` for an answerer at `/bin` was not run.
 - Whether a provider's vectors arrive at unit length, or must be scaled, was not read for each adapter; decision 12 scales them.
 - `TOOL_REGION_BYTES`, `MCP_EMBED_MANUALS` and `MCP_EMBED_FLOOR_MS` rest on no measurement, and no census of real servers' manuals was taken.
 - How well BM25 over a manual of a few lines orders tools was not measured against any set of queries. No quality figure is claimed.
@@ -214,7 +214,7 @@ Out, and where each goes:
 3. **What of a connected server is ranked.** The side taken: its tools alone (decision 3). The other side ranks a prompt's manual and the resources' index too, which finds a document by its description and adds rows of a kind the ruling did not name.
 4. **Whether the fusion of the two legs is the host's to set.** The side taken: it is not; the even split is used (decision 17). The other side takes a `Ranker` for tools, as a storage takes one.
 5. **What the vector of a manual is made from.** The side taken: its region text, the first 4,096 bytes (decisions 12 and 18). The other side embeds a manual whole, in several chunks, which ranks a long manual by its later lines too and costs a peer's manual of a megabyte in full.
-6. **Whether a search rooted at `/.vfs` reaches the heads.** The side taken: it does, as any root above a head does (decision 1), where a `glob` or a `grep` scoped there does not (part 4's decision 15). The other side keeps `search` with the pattern verbs, so only `None`, `/` and a root at or beneath a head reach one.
+6. **Withdrawn.** It asked whether a search rooted at `/.vfs` reached the heads. The ruling of 2026-12-15 on the root's layout leaves no such root: a face refuses `/.vfs` by part 2's decision 4, the heads are `/bin` and `/mcp`, and the only root above both is `/`, which reaches them as a search that names no path does (decision 1).
 
 ## One line
 

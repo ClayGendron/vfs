@@ -6,7 +6,7 @@ A draft, written on 2026-12-15 against `dev` at `c279eb26`. It was reviewed that
 
 An agent runs a connected server's tool the way it runs anything else, and a host can always tell which calls may have reached a server.
 
-- `exec /.vfs/mcp/maps/tools/geocode --query paris`, from Python, over MCP or as a command of a line, sends the server one `tools/call` and answers a `Run`.
+- `exec /mcp/maps/tools/geocode --query paris`, from Python, over MCP or as a command of a line, sends the server one `tools/call` and answers a `Run`.
 - The text a tool returned is on standard output. An image or a sound it returned is a file in the session's folder, named on standard output by one line.
 - A tool that reports its own failure exits 1 with its words on standard error, as a program does.
 - Every other failure has one answer and one status, and each says whether the server may have acted.
@@ -63,7 +63,7 @@ A reply is also not a `Run`. It holds blocks, some of them bytes, and every word
 
 ### Which call is admitted
 
-1. **`exec` of `/.vfs/mcp/<server>/tools/<tool>` is served by the MCP directory.** This replaces part 11's decision 30. The selection is part 8's decision 1, and a root that masks `exec` answers `vfs.unsupported`, 126, for every path beneath the head before any rung is read, by part 5's decision 2. Reason: ruling 48, one design runs all four kinds of thing, and the `exec` spec's ruling 3, one verb.
+1. **`exec` of `/mcp/<server>/tools/<tool>` is served by the MCP directory.** This replaces part 11's decision 30. The selection is part 8's decision 1, and a root that masks `exec` answers `vfs.unsupported`, 126, for every path beneath the head before any rung is read, by part 5's decision 2. Reason: ruling 48, one design runs all four kinds of thing, and the `exec` spec's ruling 3, one verb.
 2. **The caller's rung at the path is proven first, and a call needs `contribute`.** One `rungs_at` of the one path is asked, connected or not, by part 5's decision 3. The call holds the snapshot it began with.
 
     | The rung, and what the path is in the snapshot | The answer | The status |
@@ -109,7 +109,7 @@ A reply is also not a `Run`. It holds blocks, some of them bytes, and every word
 14. **A claim is written for every caller and on every root.** The system, a caller with no name, a file system built with `log=False` and a root in memory each write one; a root in memory keeps it in its store in memory. Reason: the claim is not the call log's. Each of these callers can make a server act. The source wrote none for them because its claim also named a place where output was kept, which ruling 60 retired.
 15. **A claim is settled when a reply is read, and only then.** One `record_after` sets `answered_at`, `exit_code` and `error_kind` on the row. A claim with no `answered_at` is a call in doubt: the request was handed to the server, or may have been, and no reply was read. It is also what a refused or abandoned call leaves when its commit landed (decision 13). The blocks are saved first and the claim is settled after, and the `Run` is returned whatever either took. A settle that fails adds the store's warning to the `Run` and changes nothing else; the row then reads as in doubt. A caller cancelled during the settle is raised its cancellation when the try in hand ends. Nothing reads a claim to decide anything, and nothing sends a call again because of one.
 16. **A claim lives as long as a row of the call log, and is removed in the same pass.** No expiry is stored. The destroyer removes claims whose `call_id` is below the floor ULID of now less `log_lifetime`, by a key range of at most `DESTROY_CHUNK`, as `calls_destroyer` does (`src/vfs/kernel_store/calls.py:133-178`), so a claim is removed in the pass that removes its call's row. `None` removes none. It is registered with the store whether or not the call log is on. Reason: a stored expiry would part from the call log's as soon as a host changed `log_lifetime`, and would need an index or a scan.
-17. **The store's format moves from 3 to 4, and no row is migrated.** A store made at 3 answers the refusal it answers today, which names the remedy. Reason: the design is not released, and part 2's decision 15 migrates nothing either.
+17. **The store's format moves from 3 to 4, and no row is migrated.** A store made at 3 answers the refusal it answers today, which names the remedy. Reason: the design is not released, and part 2's decision 18 migrates nothing either.
 
 ### Sent once
 
@@ -169,7 +169,7 @@ A reply is also not a `Run`. It holds blocks, some of them bytes, and every word
 ### What else changes
 
 27. **`callable_by` names a server's tools, and three decisions of part 10 are amended for it.** Part 10's function answers the tools of every connected server the caller holds `contribute` at, beside the registered tools, by one more `rungs_at`. So `serve` refuses, or logs, a server's tools that a caller with no name could call, in the same clause and the same records. Part 10's decision 11 reads "no tool is registered and no server is connected". Its decision 12 names every tool of every connected server beside the registered ones. Its decision 13 compares the registrations alone: the tools of a server are read from the snapshot each server holds when the question is put, `callable_by` starts no walk, and a snapshot swapped during the question raises nothing. A tool a server adds after the start is open under a posture that covers its `tools` directory and is reported by nothing, which the how-to page says. `capabilities()` holds `exec` while a server is connected and the root does not mask it.
-28. **A line runs a server's tool as it runs any file.** Part 9's lookup finds the tool where a caller put `/.vfs/mcp/<server>/tools` on its `PATH`, since its row is `executable` at `contribute`, and starts it by the one call of `exec`. The catalogue's question, `exec_takes_input`, answers for a server's tool what part 6's decision 11 gives its schema. No server's directory is on the default `PATH`.
+28. **A line runs a server's tool as it runs any file.** Part 9's lookup finds the tool where a caller put `/mcp/<server>/tools` on its `PATH`, since its row is `executable` at `contribute`, and starts it by the one call of `exec`. The catalogue's question, `exec_takes_input`, answers for a server's tool what part 6's decision 11 gives its schema. No server's directory is on the default `PATH`.
 29. **A server's tool is handed no context and no credential.** It runs elsewhere. Nothing of the caller is sent by vfs but the arguments. The SDK adds the trace context of an active span to `_meta`, and mirrors the tool's name, and on a connection of the newest protocol its annotated arguments, into headers (`mcp/shared/jsonrpc_dispatcher.py:392-393`, `mcp/client/session.py:565-571`, read by the review); a host that must keep its trace ids from a peer runs the owner outside a span. Reason: a credential for the caller is part 13's.
 
 ## Cost
@@ -273,7 +273,7 @@ Out:
 - `documentation/reference/shell.md`: a server's tool on `PATH`, and the line a block of bytes prints.
 - `documentation/how-to/expose-over-mcp.md`: an open posture opens a connected server's tools too, and the refusal names them; and a call over MCP uses no session, so an image or a sound a connected server's tool returns is named by one line and not kept.
 - `documentation/how-to/take-vfs-to-production.md`: a server's tool acts outside vfs; grant `contribute` at a tool's path as a deployment key is granted.
-- The docstring of `exec`: a path beneath `/.vfs/mcp`.
+- The docstring of `exec`: a path beneath `/mcp`.
 
 ## Earlier decisions this reverses
 

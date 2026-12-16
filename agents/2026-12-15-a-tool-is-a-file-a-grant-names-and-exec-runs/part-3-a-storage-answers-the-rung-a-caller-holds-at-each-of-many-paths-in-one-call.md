@@ -4,7 +4,7 @@ A draft, written on 2026-12-15 against `dev` at `c279eb26`. It was reviewed that
 
 ## The outcome wanted
 
-A listing of `/.vfs/bin` holds three names: one the caller cannot see, one it may list and one it may read. The listing asks the root storage one question and gets back three rungs: `none`, `list` and `read`. From that one answer it leaves the first name out, shows the second as a bare name and serves the third its manual. The answer is the same whether a name holds a stored row or exists only in a process's catalogue. A listing of 10,000 names costs the same number of statements as a listing of three.
+A listing of `/bin` holds three names: one the caller cannot see, one it may list and one it may read. The listing asks the root storage one question and gets back three rungs: `none`, `list` and `read`. The paths the storage is asked are seam addresses, `/.vfs/bin/<name>` for the tool a caller names `/bin/<name>`, by part 2's decision 5 and the ruling of 2026-12-15 on the root's layout; every path beneath `/.vfs` in this part is one, and each was run at that address. From that one answer it leaves the first name out, shows the second as a bare name and serves the third its manual. The answer is the same whether a name holds a stored row or exists only in a process's catalogue. A listing of 10,000 names costs the same number of statements as a listing of three.
 
 ## Builds on
 

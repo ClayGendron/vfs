@@ -7,9 +7,9 @@ A draft, written on 2026-12-15 against `dev` at `c279eb26`. It was reviewed that
 A tool is called with words, from Python and from a line alike, and the words mean one object.
 
 ```python
-fs.exec("/.vfs/bin/publish", ["--target", "staging", "--dry-run", "report.md"], authority=ann)
+fs.exec("/bin/publish", ["--target", "staging", "--dry-run", "report.md"], authority=ann)
 # the same call as
-fs.exec("/.vfs/bin/publish", arguments={"target": "staging", "dry_run": True, "file": "report.md"}, authority=ann)
+fs.exec("/bin/publish", arguments={"target": "staging", "dry_run": True, "file": "report.md"}, authority=ann)
 ```
 
 `cat notes.txt | word_count` hands the piped text to the one argument that is waiting for it. `--body @draft.md` reads the caller's file, as the caller. A word the grammar refuses answers exit status 2 and names the option, and the function is not entered.

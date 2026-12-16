@@ -7,11 +7,11 @@ A draft, written on 2026-12-15 against `dev` at `c279eb26`. It was reviewed that
 A caller who holds `contribute` at a tool's path runs it, and a caller who holds less does not.
 
 ```python
-run = fs.exec("/.vfs/bin/word_count", arguments={"text": "two words"}, authority=ann)
+run = fs.exec("/bin/word_count", arguments={"text": "two words"}, authority=ann)
 run.stdout, run.exit_code                                    # ("2\n", 0)
 
-fs.exec("/.vfs/bin/word_count", ["--json", '{"text": "two words"}'], authority=ann)   # the same call
-fs.exec("/.vfs/bin/word_count", ["--help"], authority=bob)   # the manual, at `read`; nothing runs
+fs.exec("/bin/word_count", ["--json", '{"text": "two words"}'], authority=ann)   # the same call
+fs.exec("/bin/word_count", ["--help"], authority=bob)   # the manual, at `read`; nothing runs
 ```
 
 The function is called once for each call that is admitted and never for one that is refused. What it returns becomes what was printed, what it raises becomes an exit status, and a function that runs past its deadline is answered for at the deadline. Each call is one step a policy judges and one row of the call log.
@@ -35,7 +35,7 @@ The function is called once for each call that is admitted and never for one tha
 
 ## What the code does today
 
-- **Nothing serves `exec` at a tool's path.** Run: a default file system does not list `exec` among its capabilities, and `exec /.vfs/bin/word_count` answers `vfs.unsupported`, exit status 126, to a named caller and to the system. The docstring says so: "Nothing else runs anything in this release" (`src/vfs/base.py:2465`).
+- **Nothing serves `exec` at a tool's path.** Run: a default file system does not list `exec` among its capabilities, and `exec /.vfs/bin/word_count`, the address a tool had when the probe was run, answers `vfs.unsupported`, exit status 126, to a named caller and to the system. The docstring says so: "Nothing else runs anything in this release" (`src/vfs/base.py:2465`).
 - **The gate of arguments is built.** Run: words and an object together are `vfs.invalid`, status 2, by the shape rule at `src/vfs/params.py:282-288`, and a word that holds a NUL is `vfs.invalid`. `cwd` is resolved before any storage is called (`base.py:2490-2494`).
 - **A root may mask `exec`.** Run: a root built with `deny_ops=["exec"]` is accepted, and `exec` there answers `vfs.unsupported`, 126. The capability check is the first thing the gate asks (`base.py:3860-3866`).
 - **A storage that serves `exec` judges its own callers, and the policies see the step.** The plan's probe: with the root's posture at `none`, a storage mounted at `/legacy` ran `exec` for a caller with no grant and for one with no name, and a policy was shown one `ExecStep` for each. Where no storage served the path the policy was shown none, since the capability gate refuses before `_admit`.
@@ -59,7 +59,7 @@ A registered function is host code that acts with the host's own reach: it may c
 
 ### The route
 
-1. **`exec` of a path beneath `/.vfs/bin` of the global root is served by the catalogue.** The selection is made after the argument gate and the resolution of the path, and before the capability gate of the root mount, which declares no `exec`. Every other path is routed as today. `exec` of `/.vfs/bin` itself answers `vfs.unsupported`, status 126, with the words "is a directory", before the rung is read, since the head is shown to every caller. A closed file system answers its closed refusal before anything else. `cwd` and `env` are accepted and reach nothing until part 7. Reason: the umbrella's decision 3, "whoever serves the path runs it"; the tool is the file system's and no storage holds it.
+1. **`exec` of a path beneath `/bin` of the global root is served by the catalogue.** The selection is made after the argument gate and the resolution of the path, and before the capability gate of the root mount, which declares no `exec`. Every other path is routed as today. `exec` of `/bin` itself answers `vfs.unsupported`, status 126, with the words "is a directory", before the rung is read, since the head is shown to every caller. A closed file system answers its closed refusal before anything else. `cwd` and `env` are accepted and reach nothing until part 7. Reason: the umbrella's decision 3, "whoever serves the path runs it"; the tool is the file system's and no storage holds it.
 2. **A root that masks `exec` runs no tool.** Where the root mount's `deny_ops` holds `exec`, every path beneath the head answers `vfs.unsupported`, 126, to every caller, before any rung is read. `capabilities()` holds `exec` while the catalogue holds a tool and the root does not mask it, whoever asks. `capabilities()` takes no caller, so it tells every caller whether at least one tool is registered and tells nothing of which; part 4's rule of no trace covers names, not this bit. The verbs endpoint lists what the capabilities hold (`src/vfs/mcp/serve.py:711`), so a served file system with a registered tool lists and serves `exec` from this part's landing, and the call is judged by decision 3 as any call; part 10 adds the names to the refusal of `serve` and the tests of the list. Reason: the mask is the host's own switch and is accepted today; and an answer that is the same for a registered name and an absent one tells nothing.
 
 ### The proof
@@ -162,7 +162,7 @@ Each is written first and seen failing. Counts and states, never clocks: the dea
 `tests/base/test_tools.py`:
 
 - The table of decision 3, one case a cell: a spy on the function counts one entry for an admitted call and zero for every refusal, and a spy on a host validator counts zero below `contribute`. A proof made to fail enters no host code. A root storage that keeps no grants runs the tool for every caller, and one that declares a grant verb and cannot answer `rungs_at` answers `vfs.unsupported` for a registered name and an absent one.
-- `exec` of `/.vfs/bin` answers `vfs.unsupported`, 126, "is a directory", with zero rights reads. A closed file system answers its closed refusal.
+- `exec` of `/bin` answers `vfs.unsupported`, 126, "is a directory", with zero rights reads. A closed file system answers its closed refusal.
 - The leak test: two file systems that each hold one other tool and differ by one tool the caller cannot list. `exec` with no word, with `--help`, with a wrong object, with a right one, with another word, with connected input and with a text past `TOOL_INPUT_BYTES` answers with equal kinds, statuses, streams and counts of statements in both.
 - A caller with no name: beneath a posture of `none`, and beneath postures of `list`, `read` and `add`, `vfs.unauthenticated`, 126, for a registered name and an absent one.
 - A call of a tool made from inside a policy's consultation is `vfs.invalid` for a named caller with zero rights reads and zero entries of a validator; the system's runs with no policy asked.
@@ -219,7 +219,7 @@ Out, and where each goes:
 - `ToolError` is drawn on the reference page part 4 gives `tool` and `Tool`.
 - The docstring of `capabilities()`: `exec` is listed while a tool is registered and the root does not mask it.
 - `documentation/reference/access-levels.md`: `contribute` at a tool's path admits its call, `read` its manual; a caller who may write everywhere may call every tool.
-- `documentation/how-to/take-vfs-to-production.md`: close `/.vfs/bin` with a posture before agents are given tools, since a tool's rights follow the tree.
+- `documentation/how-to/take-vfs-to-production.md`: close `/bin` with a posture before agents are given tools, since a tool's rights follow the tree.
 
 ## Earlier decisions this reverses
 
@@ -284,4 +284,4 @@ Out, and where each goes:
 
 ## One line
 
-`exec` of `/.vfs/bin/<name>` proves `contribute` at that path, checks the caller's object strictly against the function's own signature, asks the policies once, and then runs the function under a deadline, turning its return into what was printed and its failure into an exit status, with nothing of the tool shown or run for a caller who was refused.
+`exec` of `/bin/<name>` proves `contribute` at that path, checks the caller's object strictly against the function's own signature, asks the policies once, and then runs the function under a deadline, turning its return into what was printed and its failure into an exit status, with nothing of the tool shown or run for a caller who was refused.

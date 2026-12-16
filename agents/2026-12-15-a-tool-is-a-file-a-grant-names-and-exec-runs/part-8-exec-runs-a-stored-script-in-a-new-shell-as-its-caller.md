@@ -125,7 +125,7 @@ The danger of running it is authority. A script that ran with more than its call
 25. **A refusal made before a machine is started writes nothing to the streams.** The error holds the kind, the path and the words. A script that does not parse was handed to a machine, and its standard error holds that shell's message. The same holds for a construct the shell refuses and for a budget spent before the start or while running: standard error holds the shell's line, which begins with the script's path by decision 15, and standard output what the script had written. A line that made the call prints bash's line from them, which is part 9's.
 26. **The text of the last read is the text run.** A body of text is read once and a body of bytes twice, by decision 12. A change to the file after the read does not reach the running script. A call sent twice runs twice.
 27. **A call through a session is the same call with the session's authority.** What the session's guard, its turn and its shell do for the verbs a script calls is decided with the session spec, as part 7's decision 6 says for a tool.
-28. **No path is tested for itself.** A deleted script is run from its trash path where `read` answers it, with the bit its row keeps. Reason: the plan's rule that no verb tests a path beneath `/.vfs` for itself.
+28. **No path is tested for itself.** A deleted script is run from its trash path, `/trash/<path>` by part 17, where `read` answers it, with the bit its row keeps. Reason: the plan's rule that no verb tests for itself whether a path lies beneath one of the root's views.
 
 ## Cost
 
