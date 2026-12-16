@@ -1,0 +1,37 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+Traceback (most recent call last):
+  File "/home/user/vfs/agents/2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/probes/part-3/part_3_what_each_program_asks_a_handle_provider_for.py", line 159, in <module>
+    asyncio.run(main())
+    ~~~~~~~~~~~^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196, in run
+    return runner.run(main)
+           ~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 726, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/home/user/vfs/agents/2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/probes/part-3/part_3_what_each_program_asks_a_handle_provider_for.py", line 135, in main
+    await act("rev a.txt", ["rev", "/work/a.txt"], "rev")
+  File "/home/user/vfs/agents/2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/probes/part-3/part_3_what_each_program_asks_a_handle_provider_for.py", line 112, in act
+    d = await wasiverse.run_async(argv, program=program, mounts=[m], deadline_s=120, **kw)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/wasi-python/.venv/lib/python3.13/site-packages/wasiverse/_runner.py", line 1281, in run_async
+    return await _run_async_impl(params, exec_arg)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/wasi-python/.venv/lib/python3.13/site-packages/wasiverse/_runner.py", line 1184, in _run_async_impl
+    ctx = _validate_and_prepare_run(params, asynchronous=True, loop=loop)
+  File "/home/user/wasi-python/.venv/lib/python3.13/site-packages/wasiverse/_runner.py", line 964, in _validate_and_prepare_run
+    target = _resolve_run_target(
+        program=program,
+    ...<8 lines>...
+        determinism=det,
+    )
+  File "/home/user/wasi-python/.venv/lib/python3.13/site-packages/wasiverse/_runner.py", line 910, in _resolve_run_target
+    spec = _artifacts._resolve_non_python_program(program)
+  File "/home/user/wasi-python/.venv/lib/python3.13/site-packages/wasiverse/_artifacts.py", line 374, in _resolve_non_python_program
+    raise ArtifactsMissing(
+    ...<2 lines>...
+    )
+wasiverse._types.ArtifactsMissing: program 'utils' binary (wasiverse-utils.wasm) not found; install it with `wasiverse download --programs utils` or set $WASIVERSE_ARTIFACTS
