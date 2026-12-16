@@ -1,0 +1,21 @@
+# Reproduction scripts of the 2026-12-16 code review
+
+Each folder is one lens of [the review](../2026-12-16-code-review.md). The scripts are kept as they were run. They are evidence and a starting point, not a suite: nothing runs them, and nothing lints them.
+
+They were run from a scratch tree with four checkouts built side by side (`dev`, and the three heads the review names), one virtual environment each, against PostgreSQL 16.16 with pgvector 0.8.1 on port 15416, role `vfs`. The absolute paths and database names inside them belong to that tree and must be changed before a script is run again. A script named in the review is the one closest to the finding; a finding's figure may come from a variant of it run with other arguments.
+
+| Folder | Lens | Head |
+|---|---|---|
+| `rights137` | rights compile, the visible-set statement, the rights cache | `1bc11eba` |
+| `readwrite137` | read and write builders, the write gate, the ULID codec | `1bc11eba` |
+| `globgrep137` | glob and grep, bind sizes, row visibility | `1bc11eba` |
+| `search137` | ranked search plans and ranking parity | `1bc11eba` |
+| `index137` | index build, hashing, the vector write | `1bc11eba` |
+| `matsec138` | materialization: staleness, closure, parity | `39e0e731` |
+| `matscale138` | materialization: cost, contention, the sweep | `39e0e731` |
+| `travsec139` | traversal: differential fuzz, binds, the statement cache | `fc2cb009` |
+| `travscale139` | traversal: plans, limits, index cost | `fc2cb009` |
+| `remote-pg` | every verb through the latency proxy, poolers, timeouts, locks | all four |
+| `lead` | the latency proxy and the sweep statement printer | all four |
+
+The latency proxy, `lead/latency_proxy.py`, stands between a client and a PostgreSQL server. It delays each direction by a set time and counts connections, round trips and bytes each way; a round trip is a client flight that follows a server flight. `python latency_proxy.py --listen 15500 --upstream 15416 --delay-ms 5 --stats-port 15501` starts it, and `python latency_proxy.py --query 15501 --reset` prints the counters as JSON and clears them.
