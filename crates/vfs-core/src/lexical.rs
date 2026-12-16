@@ -65,6 +65,9 @@
 //! maximum weight as a little-endian `f64`.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+use rayon::prelude::*;
 
 use crate::deadline::{CHECK_EVERY, Deadline};
 use crate::lexical_tables::{ASSIGNED, CASEFOLD, DIGIT, LOWER, UPPER, WORD};
@@ -211,11 +214,89 @@ fn identifier_parts<'a>(run: &'a [char], parts: &mut Vec<&'a [char]>) {
     }
 }
 
+#[inline]
+fn is_word_ascii(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+#[inline]
+fn emit_ascii(slice: &[u8], sink: &mut impl FnMut(&str)) {
+    let len = slice.len();
+    if !(MIN_TERM_CHARS..=MAX_TERM_BYTES).contains(&len) {
+        return;
+    }
+    let mut buf = [0u8; MAX_TERM_BYTES];
+    for (dst, &src) in buf[..len].iter_mut().zip(slice) {
+        *dst = src.to_ascii_lowercase();
+    }
+    let term = std::str::from_utf8(&buf[..len]).expect("ascii");
+    sink(term);
+}
+
+#[inline]
+fn ascii_case_boundary(piece: &[u8], index: usize) -> bool {
+    let previous = piece[index - 1];
+    if previous.is_ascii_lowercase() || previous.is_ascii_digit() {
+        return true;
+    }
+    previous.is_ascii_uppercase() && index + 1 < piece.len() && piece[index + 1].is_ascii_lowercase()
+}
+
+fn scan_terms_ascii(bytes: &[u8], mut sink: impl FnMut(&str)) {
+    let mut parts: Vec<&[u8]> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !is_word_ascii(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut may_split = false;
+        while i < bytes.len() && is_word_ascii(bytes[i]) {
+            let b = bytes[i];
+            may_split |= b == b'_' || b.is_ascii_uppercase();
+            i += 1;
+        }
+        let run = &bytes[start..i];
+        emit_ascii(run, &mut sink);
+        if !may_split {
+            continue;
+        }
+        parts.clear();
+        for piece in run.split(|&c| c == b'_') {
+            if piece.is_empty() {
+                continue;
+            }
+            if piece[0].is_ascii_digit() {
+                parts.push(piece);
+                continue;
+            }
+            let mut pstart = 0;
+            for index in 1..piece.len() {
+                if piece[index].is_ascii_uppercase() && ascii_case_boundary(piece, index) {
+                    parts.push(&piece[pstart..index]);
+                    pstart = index;
+                }
+            }
+            parts.push(&piece[pstart..]);
+        }
+        if parts.len() > 1 {
+            for part in &parts {
+                emit_ascii(part, &mut sink);
+            }
+        }
+    }
+}
+
 /// The one scanner every tokenizer surface shares: each word run of
 /// `content` folded and handed to `sink` as a borrowed term, then its parts
 /// when there are more than one. `chars` and `scratch` are the caller's
 /// reusable buffers; a term lives only for its `sink` call.
-fn scan_terms(content: &str, chars: &mut Vec<char>, scratch: &mut String, mut sink: impl FnMut(&str)) {
+pub(crate) fn scan_terms(content: &str, chars: &mut Vec<char>, scratch: &mut String, mut sink: impl FnMut(&str)) {
+    if content.is_ascii() {
+        scan_terms_ascii(content.as_bytes(), sink);
+        return;
+    }
     chars.clear();
     chars.extend(content.chars());
     let mut parts: Vec<&[char]> = Vec::new();
@@ -503,8 +584,69 @@ pub fn term_weight(tf: f64, dl: f64, avg_dl: f64, term_idf: f64) -> f64 {
 // Builder
 // ---------------------------------------------------------------------------
 
-/// One block's `(count, ids, tfs, dls)` byte ranges inside a `TermList`.
-type BlockRange = (u32, std::ops::Range<usize>, std::ops::Range<usize>, std::ops::Range<usize>);
+/// Fast non-cryptographic hasher for internal term interning (drain order is sorted).
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            let word = u64::from_le_bytes(chunk.try_into().expect("8 bytes"));
+            h = (h.rotate_left(5) ^ word).wrapping_mul(K);
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            let mut tail = 0u64;
+            for (i, &b) in rem.iter().enumerate() {
+                tail |= u64::from(b) << (i * 8);
+            }
+            h = (h.rotate_left(5) ^ tail).wrapping_mul(K);
+        }
+        self.0 = h;
+    }
+}
+
+type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+
+#[inline]
+fn encode_varint_buf(mut value: u64, buf: &mut [u8; 10]) -> usize {
+    let mut i = 0;
+    while value >= 0x80 {
+        buf[i] = (value & 0x7F) as u8 | 0x80;
+        value >>= 7;
+        i += 1;
+    }
+    buf[i] = value as u8;
+    i + 1
+}
+
+#[inline]
+fn next_varint(blob: &[u8], pos: &mut usize) -> Option<u64> {
+    if *pos >= blob.len() {
+        return None;
+    }
+    let mut value: u64 = 0;
+    let mut shift = 0u32;
+    while *pos < blob.len() {
+        let byte = blob[*pos];
+        *pos += 1;
+        value |= u64::from(byte & 0x7F) << shift.min(63);
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift += 7;
+    }
+    None
+}
 
 /// One term's postings: three byte streams holding every block back to
 /// back, with each sealed block's end offsets, the open block's state, and
@@ -541,6 +683,7 @@ impl TermList {
     }
 
     /// Count one occurrence in `doc_id`; true when it is the document's first.
+    #[inline]
     fn count(&mut self, doc_id: i64) -> bool {
         if self.pending_doc == doc_id {
             self.pending_tf += 1;
@@ -552,10 +695,12 @@ impl TermList {
     }
 
     /// Post the counted document once its length is known.
+    #[inline]
     fn post_pending(&mut self, dl: u32) {
         self.push(self.pending_doc, self.pending_tf, dl);
     }
 
+    #[inline]
     fn push(&mut self, doc_id: i64, tf: u32, dl: u32) {
         append_varint(&mut self.ids, (doc_id - self.last_id) as u64);
         append_varint(&mut self.tfs, u64::from(tf));
@@ -574,18 +719,26 @@ impl TermList {
         self.last_id = 0;
     }
 
-    /// Every block's byte ranges in order, the open block last.
-    fn blocks(&self) -> Vec<BlockRange> {
-        let mut out = Vec::with_capacity(self.sealed.len() + 1);
-        let (mut a, mut b, mut c) = (0usize, 0usize, 0usize);
-        for &(count, ia, ib, ic) in &self.sealed {
-            out.push((count, a..ia as usize, b..ib as usize, c..ic as usize));
-            (a, b, c) = (ia as usize, ib as usize, ic as usize);
-        }
-        if self.open_count > 0 {
-            out.push((self.open_count, a..self.ids.len(), b..self.tfs.len(), c..self.dls.len()));
-        }
-        out
+    #[inline]
+    fn block_count(&self) -> usize {
+        self.sealed.len() + usize::from(self.open_count > 0)
+    }
+
+    #[inline]
+    fn block_slices(&self, index: usize) -> (u32, &[u8], &[u8], &[u8]) {
+        let (a, b, c) = if index == 0 {
+            (0usize, 0usize, 0usize)
+        } else {
+            let (_, ia, ib, ic) = self.sealed[index - 1];
+            (ia as usize, ib as usize, ic as usize)
+        };
+        let (count, ea, eb, ec) = if index < self.sealed.len() {
+            let (cnt, ia, ib, ic) = self.sealed[index];
+            (cnt, ia as usize, ib as usize, ic as usize)
+        } else {
+            (self.open_count, self.ids.len(), self.tfs.len(), self.dls.len())
+        };
+        (count, &self.ids.as_slice()[a..ea], &self.tfs.as_slice()[b..eb], &self.dls.as_slice()[c..ec])
     }
 }
 
@@ -594,7 +747,7 @@ impl TermList {
 /// document being counted reached; `chars` and `scratch` are the scanner's
 /// buffers. The three buffers are reused, so they allocate only to grow.
 pub struct LexicalAccumulator {
-    interner: HashMap<String, u32>,
+    interner: FxMap<String, u32>,
     lists: Vec<TermList>,
     touched: Vec<u32>,
     chars: Vec<char>,
@@ -607,7 +760,7 @@ pub struct LexicalAccumulator {
 impl LexicalAccumulator {
     pub fn new() -> Self {
         Self {
-            interner: HashMap::new(),
+            interner: FxMap::default(),
             lists: Vec::new(),
             touched: Vec::new(),
             chars: Vec::new(),
@@ -664,7 +817,7 @@ impl LexicalAccumulator {
     pub fn vocabulary(&self) -> Vec<(String, u32)> {
         let mut terms: Vec<(String, u32)> =
             self.interner.iter().map(|(term, &slot)| (term.clone(), self.lists[slot as usize].df)).collect();
-        terms.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        terms.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
         terms
     }
 
@@ -685,47 +838,46 @@ impl LexicalAccumulator {
     }
 
     /// Drain every term in term order, weighing its blocks under `weigh_avg_dl` and `term_idf(position, df)`.
-    fn drain(self, weigh_avg_dl: f64, term_idf: impl Fn(usize, u32) -> f64) -> DrainedLexical {
+    fn drain(self, weigh_avg_dl: f64, term_idf: impl Fn(usize, u32) -> f64 + Sync) -> DrainedLexical {
         let n_docs = self.n_docs;
         let avg_dl = if n_docs == 0 { 0.0 } else { self.total_dl as f64 / n_docs as f64 };
-        // Lay the terms out by slot, then pair each with its list: the interner's
-        // table is freed before the pairs exist, and both vectors once they are paired.
-        let mut by_slot = vec![String::new(); self.lists.len()];
-        for (term, slot) in self.interner {
-            by_slot[slot as usize] = term;
-        }
-        let mut terms: Vec<(String, TermList)> = by_slot.into_iter().zip(self.lists).collect();
-        terms.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let mut scratch = Vec::new();
-        let mut tfs = Vec::new();
-        let mut dls = Vec::new();
-        let drained = terms
-            .into_iter()
+        let mut order: Vec<(String, u32)> = self.interner.into_iter().collect();
+        order.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let lists = self.lists;
+        let summaries: Vec<(f64, f64, Vec<u8>)> = order
+            .par_iter()
             .enumerate()
-            .map(|(position, (term, list))| {
-                let term_idf = term_idf(position, list.df);
-                let mut summary = Vec::new();
+            .map(|(position, &(_, slot))| {
+                let list = &lists[slot as usize];
+                let tidf = term_idf(position, list.df);
+                let n_blocks = list.block_count();
+                let mut summary = Vec::with_capacity(n_blocks * 12);
                 let mut max_weight = 0.0f64;
                 let mut previous_first = 0i64;
-                for (_count, ids, tf_range, dl_range) in list.blocks() {
-                    scratch.clear();
-                    decode_varints(&list.ids[ids], &mut scratch);
-                    let first = scratch[0] as i64;
-                    tfs.clear();
-                    dls.clear();
-                    decode_varints(&list.tfs[tf_range], &mut tfs);
-                    decode_varints(&list.dls[dl_range], &mut dls);
-                    let block_max = tfs
-                        .iter()
-                        .zip(&dls)
-                        .map(|(&tf, &dl)| term_weight(tf as f64, dl as f64, weigh_avg_dl, term_idf))
-                        .fold(0.0f64, f64::max);
+                for idx in 0..n_blocks {
+                    let (_count, ids, tfs, dls) = list.block_slices(idx);
+                    let mut id_pos = 0usize;
+                    let first = next_varint(ids, &mut id_pos).expect("non-empty block") as i64;
+                    let (mut tf_pos, mut dl_pos) = (0usize, 0usize);
+                    let mut block_max = 0.0f64;
+                    while let (Some(tf), Some(dl)) = (next_varint(tfs, &mut tf_pos), next_varint(dls, &mut dl_pos)) {
+                        block_max = block_max.max(term_weight(tf as f64, dl as f64, weigh_avg_dl, tidf));
+                    }
                     append_varint(&mut summary, (first - previous_first) as u64);
                     summary.extend_from_slice(&block_max.to_le_bytes());
                     previous_first = first;
                     max_weight = max_weight.max(block_max);
                 }
-                DrainedTerm { term, df: list.df, idf: term_idf, max_weight, summary, list }
+                (tidf, max_weight, summary)
+            })
+            .collect();
+        let mut slots: Vec<Option<TermList>> = lists.into_iter().map(Some).collect();
+        let drained = order
+            .into_iter()
+            .zip(summaries)
+            .map(|((term, slot), (tidf, max_weight, summary))| {
+                let list = slots[slot as usize].take().expect("unique slot");
+                DrainedTerm { term, df: list.df, idf: tidf, max_weight, summary, list }
             })
             .collect();
         DrainedLexical { n_docs, avg_dl, terms: drained, df_cursor: 0, block_cursor: 0, block_offset: 0 }
@@ -797,39 +949,73 @@ impl DrainedLexical {
         Some(batch)
     }
 
+    /// Visit the next term-ordered batch of at most `row_cap` summary rows without cloning strings or blobs.
+    pub(crate) fn visit_next_df(
+        &mut self,
+        row_cap: usize,
+        mut sink: impl FnMut(&str, u32, f64, f64, &[u8]),
+    ) -> bool {
+        if self.df_cursor >= self.terms.len() {
+            return false;
+        }
+        let end = (self.df_cursor + row_cap.max(1)).min(self.terms.len());
+        for t in &mut self.terms[self.df_cursor..end] {
+            sink(&t.term, t.df, t.idf, t.max_weight, &t.summary);
+            t.summary = Vec::new();
+        }
+        self.df_cursor = end;
+        true
+    }
+
     /// The next term-ordered batch of at most `row_cap` block rows; `None`
     /// when exhausted. A drained term releases its byte streams.
     pub fn next_batch(&mut self, row_cap: usize) -> Option<Vec<BlockRow>> {
+        let mut batch = Vec::new();
+        let visited = self.visit_next_blocks(row_cap, |term, block_no, doc_count, hdr, ids, tfs, dls| {
+            let mut doc_ids = Vec::with_capacity(hdr.len() + ids.len());
+            doc_ids.extend_from_slice(hdr);
+            doc_ids.extend_from_slice(ids);
+            batch.push(BlockRow {
+                term: term.to_owned(),
+                block_no,
+                doc_count,
+                doc_ids,
+                tfs: tfs.to_vec(),
+                dls: dls.to_vec(),
+            });
+        });
+        visited.then_some(batch)
+    }
+
+    /// Visit the next term-ordered batch of at most `row_cap` block rows without intermediate allocations.
+    pub(crate) fn visit_next_blocks(
+        &mut self,
+        row_cap: usize,
+        mut sink: impl FnMut(&str, u32, u32, &[u8], &[u8], &[u8], &[u8]),
+    ) -> bool {
         if self.block_cursor >= self.terms.len() {
-            return None;
+            return false;
         }
         let row_cap = row_cap.max(1);
-        let mut batch = Vec::new();
-        while self.block_cursor < self.terms.len() && batch.len() < row_cap {
+        let mut emitted = 0usize;
+        let mut hdr = [0u8; 10];
+        while self.block_cursor < self.terms.len() && emitted < row_cap {
             let term = &mut self.terms[self.block_cursor];
-            let blocks = term.list.blocks();
-            while self.block_offset < blocks.len() && batch.len() < row_cap {
-                let (count, ids, tfs, dls) = &blocks[self.block_offset];
-                let mut doc_ids = Vec::with_capacity(ids.len() + 2);
-                append_varint(&mut doc_ids, u64::from(*count));
-                doc_ids.extend_from_slice(&term.list.ids[ids.clone()]);
-                batch.push(BlockRow {
-                    term: term.term.clone(),
-                    block_no: self.block_offset as u32,
-                    doc_count: *count,
-                    doc_ids,
-                    tfs: term.list.tfs[tfs.clone()].to_vec(),
-                    dls: term.list.dls[dls.clone()].to_vec(),
-                });
+            let n_blocks = term.list.block_count();
+            while self.block_offset < n_blocks && emitted < row_cap {
+                let (count, ids, tfs, dls) = term.list.block_slices(self.block_offset);
+                let hdr_len = encode_varint_buf(u64::from(count), &mut hdr);
+                sink(&term.term, self.block_offset as u32, count, &hdr[..hdr_len], ids, tfs, dls);
                 self.block_offset += 1;
+                emitted += 1;
             }
-            if self.block_offset >= blocks.len() {
+            if self.block_offset >= n_blocks {
                 term.list = TermList::new();
                 self.block_cursor += 1;
                 self.block_offset = 0;
             }
         }
-        Some(batch)
+        emitted > 0
     }
 }
 
@@ -1200,5 +1386,27 @@ mod tests {
         }
         let norm = BM25_K1 * (1.0 - BM25_B + BM25_B * 7.0 / 9.0);
         assert_eq!(term_weight(3.0, 7.0, 9.0, 2.5), 2.5 * 3.0 * (BM25_K1 + 1.0) / (3.0 + norm));
+    }
+
+    #[test]
+    fn ascii_fast_path_matches_unicode_scanner() {
+        let long = "a".repeat(65);
+        let cases = [
+            "",
+            "a",
+            "__",
+            "_a_",
+            "a_b",
+            "PostingsBuilder pthread_create HTTPServer IOError2 UTF8Decoder 2faCode a1B2",
+            "foo__bar___baz123ABC_xyz",
+            long.as_str(),
+        ];
+        for sample in cases {
+            let ascii_tokens = tokenize(sample);
+            // Append a non-ASCII separator to force the Unicode Vec<char> scanner path.
+            let unicode_sample = format!("{sample} \u{2014}");
+            let unicode_tokens = tokenize(&unicode_sample);
+            assert_eq!(ascii_tokens, unicode_tokens, "sample {sample:?}");
+        }
     }
 }

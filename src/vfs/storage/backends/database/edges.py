@@ -38,11 +38,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
-from sqlalchemy import bindparam, cast, column, delete, insert, select, update, values
+from sqlalchemy import bindparam, cast, column, delete, insert, select, type_coerce, update, values
 from sqlalchemy.exc import IntegrityError
+from ulid import ULID
 
 from vfs.models import EdgeChange
 from vfs.models.edge import RESERVED_EDGE_TYPE
+from vfs.models.rows import ULIDBytes
 from vfs.ops import VERB_RUNGS
 from vfs.results import ErrorKind, Maintenance, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.authorized import admit, admit_passed, judging
@@ -79,7 +81,7 @@ _PROBE_LISTS = 3
 _TOUCH_BINDS = ("b_id", "b_weight", "b_distance", "b_prov")
 
 # Rows the collect pass streams per fetch — bounds driver buffering, not memory.
-_SCAN_YIELD_ROWS = 1024
+_SCAN_YIELD_ROWS = 4096
 
 
 # ---------------------------------------------------------------------------
@@ -321,25 +323,49 @@ async def collect_edge_drift(session: AsyncSession, tables: VFSTables, state: Ed
     reports no drift, and is pointed again by its restore.
     """
     entry, edges = tables.entry, tables.edges
-    parents: dict[str, str | None] = {}
-    entry_scan = select(entry.c.entry_id, entry.c.parent_id).execution_options(yield_per=_SCAN_YIELD_ROWS)
-    async for row in await session.stream(entry_scan):
-        parents[row.entry_id] = row.parent_id
-    held: dict[str, list[tuple[int, str]]] = {}
-    edge_scan = select(edges.c.id, edges.c.source_id, edges.c.target_id, edges.c.edge_type).execution_options(
-        yield_per=_SCAN_YIELD_ROWS
-    )
-    async for row in await session.stream(edge_scan):
-        if row.source_id not in parents or row.target_id not in parents:
-            state.dangling.append(row.id)
-        elif row.edge_type == RESERVED_EDGE_TYPE:
-            held.setdefault(row.target_id, []).append((row.id, row.source_id))
-    for entry_id, parent_id in parents.items():
-        rows = held.get(entry_id, [])
-        wrong = [row_id for row_id, source_id in rows if parent_id is None or source_id != parent_id]
-        missing = parent_id in parents and not any(source_id == parent_id for _, source_id in rows)
+    raw_id = ULIDBytes()
+    parents: dict[bytes, bytes | None] = {}
+    entry_scan = select(
+        type_coerce(entry.c.entry_id, raw_id), type_coerce(entry.c.parent_id, raw_id)
+    ).execution_options(yield_per=_SCAN_YIELD_ROWS)
+    async for partition in (await session.stream(entry_scan)).partitions(_SCAN_YIELD_ROWS):
+        parents.update((entry_key, parent_key) for entry_key, parent_key in partition)
+    held: dict[bytes, list[tuple[int, bytes]]] = {}
+    edge_scan = select(
+        edges.c.id,
+        type_coerce(edges.c.source_id, raw_id),
+        type_coerce(edges.c.target_id, raw_id),
+        edges.c.edge_type,
+    ).execution_options(yield_per=_SCAN_YIELD_ROWS)
+    async for partition in (await session.stream(edge_scan)).partitions(_SCAN_YIELD_ROWS):
+        for row_id, source_key, target_key, edge_type in partition:
+            if source_key not in parents or target_key not in parents:
+                state.dangling.append(row_id)
+            elif edge_type == RESERVED_EDGE_TYPE:
+                bucket = held.get(target_key)
+                if bucket is None:
+                    held[target_key] = [(row_id, source_key)]
+                else:
+                    bucket.append((row_id, source_key))
+    for entry_key, parent_key in parents.items():
+        rows = held.get(entry_key)
+        if rows is None:
+            if parent_key is not None and parent_key in parents:
+                state.deltas.append(
+                    FsDelta(str(ULID.from_bytes(entry_key)), str(ULID.from_bytes(parent_key)), [], True)
+                )
+            continue
+        if len(rows) == 1 and parent_key is not None and rows[0][1] == parent_key:
+            continue
+        wrong = [row_id for row_id, source_key in rows if parent_key is None or source_key != parent_key]
+        missing = (
+            parent_key is not None
+            and parent_key in parents
+            and not any(source_key == parent_key for _, source_key in rows)
+        )
         if wrong or missing:
-            state.deltas.append(FsDelta(entry_id, parent_id, wrong, missing))
+            parent_text = None if parent_key is None else str(ULID.from_bytes(parent_key))
+            state.deltas.append(FsDelta(str(ULID.from_bytes(entry_key)), parent_text, wrong, missing))
     return Maintenance(ops=("rebuild",))
 
 

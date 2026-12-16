@@ -8,22 +8,25 @@ from __future__ import annotations
 
 import asyncio
 from itertools import chain
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from sqlalchemy import event, select, update
+from sqlalchemy.dialects import postgresql, sqlite
 
 from tests.support.database_helpers import _url, writer_engine
 from tests.support.embedding_doubles import InputRefusedError, RateLimitedError, ResponseStatusError, ScriptedProvider
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.embedding import Embedded, HashEmbeddingProvider
 from vfs.models import Entry
+from vfs.models.rows import build_vfs_tables
 from vfs.models.vector import NativeEmbeddingConfig
 from vfs.paths import Path
 from vfs.results import ErrorKind, Maintenance, ResultError, Severity, refused
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import embed as embed_module
 from vfs.storage.backends.database import maintenance as maintenance_module
+from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE
 from vfs.storage.backends.database.embed import EmbedRow, token_batched, truncated_for
 from vfs.storage.backends.database.maintenance import claim_index_lease, lease_lost
 from vfs.storage.backends.database.seams import installed
@@ -853,3 +856,65 @@ class TestRefusals:
         [record] = result.errors
         assert record.kind is ErrorKind.unavailable and "ValueError" in record.message
         await storage.close()
+
+
+class TestEmbedDialectPaths:
+    def test_refusals_probe_uses_engine_specific_key_shape(self) -> None:
+        tables = build_vfs_tables()
+        hashes = ["a" * 64, "b" * 64]
+        key = ("model/v1", 8_192, -1)
+        sq_sql = str(
+            embed_module._refusals_probe_stmt(tables.embed_refusals, hashes, key, SQLITE).compile(
+                dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}
+            )
+        )
+        pg_sql = str(
+            embed_module._refusals_probe_stmt(tables.embed_refusals, hashes, key, POSTGRESQL).compile(
+                dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+            )
+        )
+        gen_sql = str(
+            embed_module._refusals_probe_stmt(tables.embed_refusals, hashes, key, GENERIC).compile(
+                dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+            )
+        )
+        assert "json_each" in sq_sql and "CROSS JOIN" in sq_sql
+        assert " IN (" in pg_sql and "CAST(" not in pg_sql
+        assert "CAST(" in gen_sql
+
+    @pytest.mark.parametrize(
+        ("native_cfg", "expected_fragment"),
+        [(NativeEmbeddingConfig(dimension=4), "VECTOR(4)"), (None, "BYTEA")],
+        ids=["native-pgvector", "blob-bytea"],
+    )
+    async def test_write_vectors_uses_unnest_on_postgres(
+        self, native_cfg: NativeEmbeddingConfig | None, expected_fragment: str
+    ) -> None:
+        pg_dialect = postgresql.dialect()
+        executed: list[Any] = []
+
+        class _Bind:
+            dialect = pg_dialect
+
+        class _Session:
+            def get_bind(self) -> _Bind:
+                return _Bind()
+
+            async def execute(self, stmt: Any, *_args: Any, **_kwargs: Any) -> None:
+                executed.append(stmt)
+
+        tables = build_vfs_tables(native_embedding=native_cfg)
+        pairs = [(1, [0.5, 0.5, 0.5, 0.5]), (2, [1.0, 0.0, 0.0, 0.0])]
+        await embed_module.write_vectors(
+            cast("Any", _Session()),
+            tables,
+            pairs,
+            None,
+            refused=(),
+            key=("m", -1, -1),
+            profile=POSTGRESQL,
+            membership_budget=100,
+        )
+        assert len(executed) == 1
+        sql = str(executed[0].compile(dialect=pg_dialect))
+        assert "unnest(" in sql and expected_fragment in sql, sql

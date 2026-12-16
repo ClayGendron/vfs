@@ -29,7 +29,7 @@ from vfs.models import Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import Path
 from vfs.storage.backends.database import DatabaseStorage, bulk
-from vfs.storage.backends.database.bulk import bulk_insert, bulk_insert_mode
+from vfs.storage.backends.database.bulk import bulk_insert, bulk_insert_mode, bulk_insert_tuples
 from vfs.storage.backends.database.dialects import (
     GENERIC,
     POSTGRESQL,
@@ -539,6 +539,135 @@ class TestBulkStatementCache:
         assert sizes[0] == sizes[1]
         for key in bulk._BULK_STATEMENTS:
             assert all(isinstance(part, str | tuple | type(None)) for part in key), key
+
+
+class TestBulkInsertTuples:
+    """Tuple-stream bulk inserts share bulk_insert's mode dispatch, processors, and paging."""
+
+    @staticmethod
+    def _pin_mode(monkeypatch: pytest.MonkeyPatch, mode: BulkInsertMode) -> None:
+        pinned = replace(SQLITE, bulk_insert=mode)
+        monkeypatch.setattr(bulk, "profile_for", lambda _name: pinned)
+
+    async def test_empty_rows_is_a_noop(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.mkdir(path=Path("/warm"))
+        calls = TestBulkInsert._spy_driver(monkeypatch)
+        async with storage._host.session_factory() as session, session.begin():
+            await bulk_insert_tuples(session, storage._host.tables.lex_df, ("epoch", "term"), [])
+        assert calls == []
+        await storage.close()
+
+    @pytest.mark.parametrize("mode", ["core", "driver"])
+    async def test_core_and_driver_land_floats_and_processed_ulids(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, mode: BulkInsertMode
+    ) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.mkdir(path=Path("/warm"))
+        self._pin_mode(monkeypatch, mode)
+        df_cols = ("epoch", "term", "df", "idf", "max_weight", "blocks")
+        df_rows = [(1, "alpha", 2, 1.25, 2.5, b"\x01\x02"), (1, "beta", 1, 1.75, 3.0, b"\x03")]
+        doc_cols = ("epoch", "chunk_id", "entry_id", "dl")
+        doc_rows = [(1, 10, _ULID_A, 12), (1, 11, _ULID_B, 24)]
+        async with storage._host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            await bulk_insert_tuples(session, storage._host.tables.lex_df, df_cols, df_rows)
+            await bulk_insert_tuples(session, storage._host.tables.lex_docs, doc_cols, doc_rows)
+        async with storage._host.engine.connect() as conn:
+            landed_df = [
+                tuple(r) for r in (await conn.execute(select(storage._host.tables.lex_df).order_by("term"))).all()
+            ]
+            landed_docs = [
+                tuple(r) for r in (await conn.execute(select(storage._host.tables.lex_docs).order_by("chunk_id"))).all()
+            ]
+        assert landed_df == df_rows
+        assert landed_docs == doc_rows
+        await storage.close()
+
+    async def test_driver_mode_named_dialect_packs_dicts(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.mkdir(path=Path("/warm"))
+        self._pin_mode(monkeypatch, "driver")
+        dialect = storage._host.engine.dialect
+        monkeypatch.setattr(dialect, "positional", False)
+        monkeypatch.setattr(dialect, "paramstyle", "named")
+        handed: list[object] = []
+        original = AsyncConnection.exec_driver_sql
+
+        async def spy(
+            self: AsyncConnection,
+            statement: str,
+            parameters: Sequence[Any] | None = None,
+            execution_options: dict[str, object] | None = None,
+        ) -> Any:
+            handed.extend(parameters or ())
+            return await original(self, statement, parameters, execution_options)
+
+        monkeypatch.setattr(AsyncConnection, "exec_driver_sql", spy)
+        cols = ("epoch", "chunk_id", "entry_id", "dl")
+        rows = [(1, 10, _ULID_A, 7), (1, 11, _ULID_B, 9)]
+        async with storage._host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            await bulk_insert_tuples(session, storage._host.tables.lex_docs, cols, rows)
+        assert all(isinstance(row, dict) and set(row) == set(cols) for row in handed)
+        await storage.close()
+
+    async def test_copy_mode_streams_direct_and_processed_tuples(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.mkdir(path=Path("/warm"))
+        self._pin_mode(monkeypatch, "copy")
+        TestBulkInsert._as_asyncpg(monkeypatch, storage)
+        copies: list[tuple[str, list[str], int]] = []
+
+        class _Driver:
+            def is_in_transaction(self) -> bool:
+                return True
+
+            async def copy_records_to_table(
+                self, name: str, *, records: list[tuple[object, ...]], columns: list[str], schema_name: str | None
+            ) -> None:
+                del schema_name
+                copies.append((name, columns, len(records)))
+
+        class _Raw:
+            driver_connection = _Driver()
+
+        async def raw(_self: AsyncConnection) -> _Raw:
+            return _Raw()
+
+        monkeypatch.setattr(AsyncConnection, "get_raw_connection", raw)
+        monkeypatch.setattr(bulk, "_COPY_TUPLES_PAGE", 2)
+        monkeypatch.setattr(storage._host.engine.dialect, "insertmanyvalues_max_parameters", 14)
+        postings = [(1, f"t{i}", 0, 1, b"\x01", b"\x01", b"\x01") for i in range(3)]
+        docs = [(1, 10, _ULID_A, 5), (1, 11, _ULID_B, 6)]
+        async with storage._host.session_factory() as session, session.begin():
+            await bulk_insert_tuples(session, storage._host.tables.lex_postings, _BLOCK_KEYS, postings)
+            await bulk_insert_tuples(
+                session, storage._host.tables.lex_docs, ("epoch", "chunk_id", "entry_id", "dl"), docs
+            )
+        assert copies == [
+            ("vfs_lex_postings", list(_BLOCK_KEYS), 2),
+            ("vfs_lex_postings", list(_BLOCK_KEYS), 1),
+            ("vfs_lex_docs", ["epoch", "chunk_id", "entry_id", "dl"], 2),
+        ]
+        await storage.close()
+
+    async def test_fast_getter_refuses_missing_or_extra_keys(self, tmp_path: pathlib.Path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.mkdir(path=Path("/warm"))
+        good = _block_rows(1)[0]
+        missing = {k: v for k, v in good.items() if k != "dls"}
+        extra = {**good, "unexpected": 1}
+        async with storage._host.session_factory() as session, session.begin():
+            with pytest.raises(TypeError, match="one key set"):
+                await bulk_insert(session, storage._host.tables.lex_postings, [good, missing])
+            with pytest.raises(TypeError, match="one key set"):
+                await bulk_insert(session, storage._host.tables.lex_postings, [good, extra])
+        await storage.close()
 
 
 @pytest.mark.slow

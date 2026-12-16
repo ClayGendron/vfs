@@ -32,8 +32,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, type_coerce, update
+from ulid import ULID
 
+from vfs.models.rows import ULIDBytes
 from vfs.paths import Path
 from vfs.results import ErrorKind, Maintenance, ResultError, Severity, classified
 from vfs.storage.backends.database.bulk import bulk_insert
@@ -50,7 +52,7 @@ if TYPE_CHECKING:
     from vfs.storage.backends.database.dialects import DialectProfile
 
 # Rows the collect pass streams per fetch — bounds driver buffering, not memory.
-_SCAN_YIELD_ROWS = 1024
+_SCAN_YIELD_ROWS = 4096
 
 
 # ---------------------------------------------------------------------------
@@ -175,19 +177,38 @@ async def collect_segment_drift(session: AsyncSession, tables: VFSTables, state:
     row at all are recorded as orphans (their guard is that absence).
     """
     entry, segments = tables.entry, tables.segments
-    stored: dict[str, set[str]] = {}
-    posting_scan = select(segments.c.segment, segments.c.entry_id).execution_options(yield_per=_SCAN_YIELD_ROWS)
-    async for row in await session.stream(posting_scan):
-        stored.setdefault(row.entry_id, set()).add(row.segment)
-    entry_scan = select(entry.c.entry_id, entry.c.path).execution_options(yield_per=_SCAN_YIELD_ROWS)
-    async for row in await session.stream(entry_scan):
-        expected = path_segments(row.path)
-        held = stored.pop(row.entry_id, set())
-        missing = sorted(expected - held)
-        excess = sorted(held - expected)
-        if missing or excess:
-            state.deltas.append(EntryDelta(row.entry_id, row.path, missing, excess))
-    state.orphans = {entry_id: sorted(held) for entry_id, held in stored.items()}
+    raw_id = ULIDBytes()
+    stored: dict[bytes, set[str]] = {}
+    posting_scan = select(segments.c.segment, type_coerce(segments.c.entry_id, raw_id)).execution_options(
+        yield_per=_SCAN_YIELD_ROWS
+    )
+    async for partition in (await session.stream(posting_scan)).partitions(_SCAN_YIELD_ROWS):
+        for segment, entry_key in partition:
+            held = stored.get(entry_key)
+            if held is None:
+                stored[entry_key] = {segment}
+            else:
+                held.add(segment)
+    entry_scan = select(type_coerce(entry.c.entry_id, raw_id), entry.c.path).execution_options(
+        yield_per=_SCAN_YIELD_ROWS
+    )
+    async for partition in (await session.stream(entry_scan)).partitions(_SCAN_YIELD_ROWS):
+        for entry_key, path in partition:
+            expected = path_segments(path)
+            held = stored.pop(entry_key, None)
+            if held is None:
+                if expected:
+                    state.deltas.append(EntryDelta(str(ULID.from_bytes(entry_key)), path, sorted(expected), []))
+            elif held != expected:
+                state.deltas.append(
+                    EntryDelta(
+                        str(ULID.from_bytes(entry_key)),
+                        path,
+                        sorted(expected - held),
+                        sorted(held - expected),
+                    )
+                )
+    state.orphans = {str(ULID.from_bytes(entry_key)): sorted(held) for entry_key, held in stored.items()}
     return Maintenance(ops=("rebuild",))
 
 

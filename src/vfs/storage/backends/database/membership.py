@@ -14,9 +14,10 @@ list under ``FOR UPDATE``:
 
     guard = locked_lookup(entry.c.entry_id, chunk, [entry.c.entry_id, entry.c.path], profile)
 
-One key list is built outside this module: a refresh's refusal probe
-(``embed.pass_unembedded``) spells its hashes as casts to the column's
-type, and it chunks them by the membership budget like every list here.
+One key list also carries dialect-specific spellings outside this module:
+a refresh's refusal probe (``embed.pass_unembedded``) joins ``json_each``
+on SQLite, uses :func:`membership` on Postgres, and casts hashes to the
+column's type on the generic floor, chunked by the membership budget.
 """
 
 from __future__ import annotations
