@@ -114,7 +114,7 @@ Input schema:
   {"properties":{"limit":{"default":3,"type":"integer"},...}}
 ```
 
-Reading `/mcp/<server>/resources/<id>` at `read` rung or above sends one live `resources/read` request for that resource's URI. Nothing of the body is cached, so a second read sends a second request.
+Reading `/mcp/<server>/resources/<id>` at `read` rung or above sends one live `resources/read` request for that resource's URI. Nothing of the body is cached, so a second read sends a second request. A read runs under the enclosing shell line's deadline, or `shell_deadline_ms` (30 seconds by default) where there is none, counted from the call's entry; a batched `read(paths=[...])` is one call under one deadline, and a resource it has not reached when that deadline passes is answered `vfs.timeout` without being fetched.
 
 ### How Lists Age
 

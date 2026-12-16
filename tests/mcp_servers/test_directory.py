@@ -1318,3 +1318,43 @@ async def test_mixed_mcp_and_bin_views_enforce_row_ceiling_and_sequential_read_b
             assert mixed_rd_ok.success and len(mixed_rd_ok.rows) == 2
     finally:
         await fs.close()
+
+
+async def test_one_deadline_bounds_a_batched_read_of_resources(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("vfs.deadline.monotonic", lambda: now[0])
+    uris = [f"maps://r{idx}" for idx in range(5)]
+    handed: list[Deadline] = []
+
+    class SlowOwner(FakeOwner):
+        async def read_resource(self, uri: str, deadline: Deadline) -> ResourceReadResult:
+            handed.append(deadline)
+            now[0] += 12.0
+            return await super().read_resource(uri, deadline)
+
+    snap = build_snapshot(
+        server="maps",
+        tools=(),
+        resources=tuple({"uri": u, "name": f"r{idx}"} for idx, u in enumerate(uris)),
+        templates=(),
+        prompts=(),
+        taken_at=0.0,
+        min_ttl_ms=0,
+    )
+    bodies = {u: ResourceReadResult(text="x", mime_type="text/plain", size_bytes=1) for u in uris}
+    owner = SlowOwner(snap, bodies=bodies)
+    fs = AsyncVirtualFileSystem()
+    try:
+        _install_fake(fs, owner)
+        faces = [f"/mcp/maps/resources/{resource_id_of(u)}" for u in uris]
+        res = await fs.read(paths=faces, authority=SYSTEM)
+
+        # Fetches start at +0, +12 and +24 s of one 30 s bound; the rest are answered timed out, unsent.
+        assert owner.read_calls == uris[:3]
+        assert len({id(d) for d in handed}) == 1
+        assert handed[0].at == 1030.0
+        assert res.paths == tuple(faces[:3])
+        timed_out = [e for e in res.errors if e.kind is ErrorKind.timeout]
+        assert [e.path for e in timed_out] == faces[3:]
+    finally:
+        await fs.close()

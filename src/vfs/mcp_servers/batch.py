@@ -63,7 +63,12 @@ async def answer_mcp_batch(
     version: int | None = None,
     default_deadline_ms: int = 30_000,
 ) -> A:
-    """Answer a batched read verb over one or more ``/mcp`` paths in at most two ``rungs_at`` questions."""
+    """Answer a batched read verb over one or more ``/mcp`` paths in at most two ``rungs_at`` questions.
+
+    One deadline, made at the call's entry, bounds every resource body the batch fetches; a resource
+    not reached before it passes is answered ``vfs.timeout`` and is not fetched.
+    """
+    deadline = effective_mcp_deadline(default_deadline_ms)
     try:
         if op == "traverse":
             return as_answer(await answer_traverse(mount, paths, who), answer)
@@ -98,7 +103,7 @@ async def answer_mcp_batch(
                 who=who,
                 columns=cols,
                 byte_range=byte_range,
-                default_deadline_ms=default_deadline_ms,
+                deadline=deadline,
             )
             errors.extend(part_errors)
             for row in part_rows:
@@ -219,7 +224,7 @@ async def _materialize_batch_target(
     who: Authority,
     columns: frozenset[str] | None,
     byte_range: ByteRange | None,
-    default_deadline_ms: int,
+    deadline: vfs_deadline.Deadline,
 ) -> tuple[list[EntryRow], list[ResultError], list[tuple[ServerSource, ServerSnapshot]]]:
     """Build rows, errors, and touched servers for one target in a batch from pre-fetched *snaps* and *rungs*."""
     need = LEVEL_RANK[VERB_RUNGS[op].primary]
@@ -294,7 +299,8 @@ async def _materialize_batch_target(
             return [], [classified(ErrorKind.permission_denied, leaf.face)], []
         if leaf.kind == "resource":
             assert isinstance(leaf.entry, ResourceEntry)
-            deadline = effective_mcp_deadline(default_deadline_ms)
+            if deadline.expired():
+                return [], [classified(ErrorKind.timeout, leaf.face, detail="the resource read timed out")], []
             fetched = await owner.read_resource(leaf.entry.uri, deadline)
             if fetched.error_kind is not None:
                 return [], [classified(fetched.error_kind, leaf.face, detail=fetched.detail)], []
