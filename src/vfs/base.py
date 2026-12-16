@@ -126,12 +126,15 @@ from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_fo
 from vfs.kernel_store.turns import SESSION_NOT_STORED, keep_line_state, line_state, start_turn, turns_page
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
 from vfs.mcp_servers import (
+    McpExecRuntime,
     McpRegistry,
+    PlannedBlockSave,
     ServerOwner,
     answer_mcp_batch,
+    answer_mcp_exec,
     answer_mcp_fanout,
     answer_mcp_read,
-    refuse_mcp_exec,
+    answer_mcp_takes_stdin,
 )
 from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
 from vfs.mounts import (
@@ -1539,11 +1542,12 @@ class AsyncVirtualFileSystem(Kernel):
         The set of a mount is what its storage declared when it was mounted, less the operations its
         mounter masked. Nothing is worked out from the methods a storage happens to have. ``exec``
         is also included wherever a mount serves ``read`` and does not mask ``exec`` (which no
-        mount's own ``caps`` shows), and while at least one :term:`tool` is registered and the root
-        mount does not mask ``exec``. A storage that wraps a kernel, in this process or over a wire,
-        declares the set of the kernel it wraps, but must not declare ``exec`` only because the
-        wrapped kernel runs stored files: a script run there would act in the wrapped namespace
-        outside the outer mount's permission maps and masks.
+        mount's own ``caps`` shows), and while at least one :term:`tool` is registered or a
+        :term:`connected server` is attached and the root mount does not mask ``exec``. A storage
+        that wraps a kernel, in this process or over a wire, declares the set of the kernel it
+        wraps, but must not declare ``exec`` only because the wrapped kernel runs stored files: a
+        script run there would act in the wrapped namespace outside the outer mount's permission
+        maps and masks.
         """
         caps: set[str] = set()
         for mount in self._mounts.values():
@@ -1551,7 +1555,7 @@ class AsyncVirtualFileSystem(Kernel):
             if "read" in mount.caps and "exec" not in mount.deny_ops:
                 caps.add("exec")
         root = self._mounts.get(ROOT)
-        if root is not None and self._catalogue.names and "exec" not in root.deny_ops:
+        if root is not None and (self._catalogue.names or self._mcp.servers) and "exec" not in root.deny_ops:
             caps.add("exec")
         return frozenset(caps)
 
@@ -1678,16 +1682,17 @@ class AsyncVirtualFileSystem(Kernel):
         return self._mcp.names()
 
     async def _callable_tools(self, authority: Authority) -> tuple[Path, ...]:
-        """Return the face paths of registered tools *authority* may call, enforcing snapshot and mount stability."""
+        """Return face paths of registered and connected-server tools *authority* may call."""
         catalogue = self._catalogue
-        if not catalogue.names:
+        mcp_snapshots = tuple(owner.snapshot for _name, owner in sorted(self._mcp.servers.items()))
+        if not catalogue.names and not mcp_snapshots:
             return ()
         mounts_before = [(mount.path, id(mount.storage)) for mount in self.mounts()]
         root = self._mounts.get(ROOT)
         if root is None:
             msg = "mount topology changed while inspecting open postures"
             raise RuntimeError(msg)
-        found = await callable_by(catalogue, root, authority)
+        found = await callable_by(catalogue, root, authority, mcp_snapshots=mcp_snapshots)
         if [(mount.path, id(mount.storage)) for mount in self.mounts()] != mounts_before:
             msg = "mount topology changed while inspecting open postures"
             raise RuntimeError(msg)
@@ -3524,6 +3529,14 @@ class AsyncVirtualFileSystem(Kernel):
         | ``budget_exhausted`` and its other children | 137 |
         | every other kind | 126 |
 
+        A connected MCP server's tool at ``/mcp/<server>/tools/<tool>`` is also run by the kernel
+        at ``contribute`` (with ``--help`` at ``read``), using the same argument spellings, three
+        host-side checks on the JSON object, and matching policies. Before sending one
+        ``tools/call`` (never repeated), the kernel commits a claim row in ``vfs_call_claims`` and
+        settles it when a reply is read; binary content blocks are saved in the
+        :term:`session folder` and named by :class:`~vfs.SavedBlock` entries on ``Run.saved`` at
+        any call depth (or named as unkept when no session folder is present).
+
         An ``exec`` through a :term:`session` is cut and saved as a line is: its reply holds at most
         32,768 characters of its two streams, and a stream past its share is saved whole in the
         :term:`session folder` and named by its marker and by ``saved``. A stored script's read and
@@ -3583,7 +3596,17 @@ class AsyncVirtualFileSystem(Kernel):
         if isinstance(full, ResultError):
             return False
         if view_name(full) == "mcp":
-            return False
+            words = tuple(args) if isinstance(args, (tuple, list)) else ()
+            who = caller_for(authority, self._default_authority, op="exec")
+            return await answer_mcp_takes_stdin(
+                self._mcp.servers,
+                root_mount,
+                full,
+                who=who,
+                words=words,
+                places=self._tool_places,
+                default_deadline_ms=self.shell_deadline_ms(),
+            )
         if view_name(full) == "bin":
             words = tuple(args) if isinstance(args, (tuple, list)) else ()
             who = caller_for(authority, self._default_authority, op="exec")
@@ -3670,8 +3693,8 @@ class AsyncVirtualFileSystem(Kernel):
             authority=authority,
             guard=guard,
         )
-        # Only the kernel names a saved file: what a storage put there is dropped before the save.
-        run = streams.run.model_copy(update={"saved": ()})
+        # Only the kernel names a saved file: route-set entries are dropped before kernel-owned blocks are kept.
+        run = streams.run.model_copy(update={"saved": streams.saved})
         if authority is not None and not isinstance(authority, Authority):
             return run
         return await self._with_saved_output(run, effective_caller(authority, self._default_authority))
@@ -3712,7 +3735,58 @@ class AsyncVirtualFileSystem(Kernel):
         if isinstance(full, ResultError):
             return ExecStreams((), run_of(refused("exec", full)))
         if view_name(full) == "mcp":
-            return refuse_mcp_exec(full)
+            if "exec" in root_mount.deny_ops:
+                detail = "exec is disabled on this mount"
+                return ExecStreams((), run_of(refused("exec", classified(ErrorKind.unsupported, full, detail=detail))))
+            ctx = decisions.current_context()
+            who = caller_for(authority, self._default_authority, op="exec")
+            if self in ctx.consulting and not who.is_system:
+                return ExecStreams(
+                    (), run_of(refused("exec", classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)))
+                )
+            note_current_mount(self, str(ROOT))
+
+            async def _admit_mcp_exec(policy_call: Mapping[str, object]) -> Run | None:
+                admitted = await self._admit("exec", Run, policy_call, plan=())
+                return admitted.answer
+
+            async def _mcp_stat_file(target: str) -> Rows[EntryRow]:
+                return await self.stat(target, authority=who)
+
+            async def _mcp_read_file(target: str, byte_range: ByteRange, columns: frozenset[str]) -> Rows[EntryRow]:
+                return await self.read(target, range=byte_range, columns=columns, authority=who)
+
+            async def _write_blocks(planned: PlannedBlockSave) -> Outcome:
+                entries = [
+                    Entry(path=Path(target_path), data=block.data, mime_type=block.media_type)
+                    for target_path, block in zip(planned.paths, planned.blocks, strict=True)
+                ]
+                return await self.write(entries, if_absent=True, parents=True, authority=who)
+
+            mcp_runtime = McpExecRuntime(
+                kernel=self,
+                store=self._kernel_store,
+                places=self._tool_places,
+                default_deadline_ms=self.shell_deadline_ms(),
+                hop_budget=self._hop_budget_default,
+                has_exec_policy=lambda: bool(self._matching_policies("exec", who)),
+                admit_exec=_admit_mcp_exec,
+                stat_file=_mcp_stat_file,
+                read_file=_mcp_read_file,
+                write_blocks=_write_blocks,
+            )
+            return await answer_mcp_exec(
+                self._mcp.servers,
+                root_mount,
+                full,
+                who=who,
+                words=words,
+                arguments=arguments,
+                stdin=stdin,
+                cwd=directory.path,
+                call_template=call,
+                runtime=mcp_runtime,
+            )
         if view_name(full) == "bin":
             if "exec" in root_mount.deny_ops:
                 detail = "exec is disabled on this mount"

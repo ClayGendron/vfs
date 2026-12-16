@@ -6,7 +6,7 @@ from typing import Any
 
 from tests.support.base_doubles import RunnerStorage
 from vfs import AsyncVirtualFileSystem, Authority, Principal
-from vfs.results import ErrorKind, Rows, Run
+from vfs.results import ErrorKind, Rows, Run, SavedStream
 from vfs.results.execution import REPLY_CHARACTERS
 from vfs.storage.backends.memory import InMemoryStorage
 
@@ -169,7 +169,7 @@ async def test_a_scripts_long_output_through_a_session_is_cut_and_saved() -> Non
         assert len(ran.stdout) + len(ran.stderr) <= REPLY_CHARACTERS
         assert len(ran.saved) == 1
         saved = ran.saved[0]
-        assert saved.stream == "stdout"
+        assert isinstance(saved, SavedStream) and saved.stream == "stdout"
         assert sess.temp_path is not None and saved.path.startswith(sess.temp_path)
         stored = await sess.read(path=saved.path)
         assert stored.success and stored.rows[0].content == expected

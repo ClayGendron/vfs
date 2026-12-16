@@ -8,6 +8,7 @@ import os
 import stat as os_stat
 import sys
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import httpx2
@@ -15,12 +16,14 @@ import mcp.types as types
 import pytest
 from mcp.server.lowlevel.server import Server
 from mcp.shared.exceptions import MCPError
+from pydantic import BaseModel
 
 from mcp import Client
 from vfs import AsyncVirtualFileSystem, Authority, Principal
 from vfs.deadline import Deadline
 from vfs.mcp_servers import owner as owner_module
 from vfs.mcp_servers import transport as transport_module
+from vfs.mcp_servers.reply import UnknownReplyBlock
 from vfs.mcp_servers.snapshot import MCP_IN_FLIGHT, resource_id_of
 from vfs.results import ErrorKind
 
@@ -1160,3 +1163,393 @@ async def test_owner_edge_cases_for_reconnect_stop_timeout_and_pending_cmds(
     owner4._owner_task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await start_task
+
+
+async def test_call_tool_and_freshness_edge_branches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise ensure_fresh_snapshot, call_tool, _run_call_cmd, _run_claim_commit, and _fail_disconnected_cmd edges."""
+    now = [100.0]
+    monkeypatch.setattr("vfs.deadline.monotonic", lambda: now[0])
+
+    walk_gate = asyncio.Event()
+    walk_entered = asyncio.Event()
+    call_gate = asyncio.Event()
+    call_entered = asyncio.Event()
+    reconn_entered = asyncio.Event()
+    reconn_gate = asyncio.Event()
+    hold_walk = [False]
+    connects = [0]
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        if hold_walk[0]:
+            walk_entered.set()
+            await walk_gate.wait()
+        return types.ListToolsResult(tools=[types.Tool(name="act", input_schema={"type": "object"})])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        call_entered.set()
+        await call_gate.wait()
+        return types.CallToolResult(content=[types.TextContent(type="text", text="ok")])
+
+    srv = Server("call-edges", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+
+    @asynccontextmanager
+    async def _open(_target: Any, *, frame_bytes: int) -> AsyncGenerator[Any, None]:
+        connects[0] += 1
+        if connects[0] >= 2:
+            reconn_entered.set()
+            await reconn_gate.wait()
+        async with Client(srv, cache=None, input_required_max_rounds=0) as client:
+            yield client
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+
+    async def _noop_commit() -> None:
+        return None
+
+    owner = owner_module.create_owner("edge", owner_module.HttpTarget("https://edge.example/mcp"), in_flight=1)
+    await owner.start()
+    try:
+        digest = owner.snapshot.tools["act"].descriptor_digest
+
+        # 1. ensure_fresh_snapshot when already walking: expired deadline, timeout wait, and successful join.
+        hold_walk[0] = True
+        walk_task = asyncio.create_task(owner.walk_now())
+        await asyncio.wait_for(walk_entered.wait(), timeout=2.0)
+        assert await owner.ensure_fresh_snapshot(Deadline.after(-1.0)) == "timeout"
+        assert await owner.ensure_fresh_snapshot(Deadline.after(0.01)) == "timeout"
+        join_task = asyncio.create_task(owner.ensure_fresh_snapshot(Deadline.after(5.0)))
+        walk_gate.set()
+        assert await join_task == "ok"
+        assert await walk_task is True
+        hold_walk[0] = False
+
+        # 2. ensure_fresh_snapshot when due and deadline already expired -> "timeout".
+        owner._forced_due = True
+        assert await owner.ensure_fresh_snapshot(Deadline.after(-1.0)) == "timeout"
+        owner._forced_due = False
+
+        # 3. call_tool pre-acquire timeout, sem timeout, missing tool, break before commit, expired commit.
+        res_exp = await owner.call_tool(
+            tool_name="act",
+            expected_digest=digest,
+            arguments={},
+            deadline=Deadline.after(-1.0),
+            commit_claim=_noop_commit,
+        )
+        assert (res_exp.error_kind, res_exp.exit_code) == (ErrorKind.timeout, 124)
+
+        res_missing = await owner.call_tool(
+            tool_name="ghost",
+            expected_digest=digest,
+            arguments={},
+            deadline=Deadline.after(5.0),
+            commit_claim=_noop_commit,
+        )
+        assert (res_missing.error_kind, res_missing.exit_code) == (ErrorKind.not_found, 127)
+
+        # Hold the single call place to hit semaphore timeout (lines 362-363).
+        holder = asyncio.create_task(
+            owner.call_tool(
+                tool_name="act",
+                expected_digest=digest,
+                arguments={},
+                deadline=Deadline.after(5.0),
+                commit_claim=_noop_commit,
+            )
+        )
+        await asyncio.wait_for(call_entered.wait(), timeout=2.0)
+        sem_timeout = await owner.call_tool(
+            tool_name="act",
+            expected_digest=digest,
+            arguments={},
+            deadline=Deadline.after(0.01),
+            commit_claim=_noop_commit,
+        )
+        assert (sem_timeout.error_kind, sem_timeout.exit_code) == (ErrorKind.timeout, 124)
+        call_gate.set()
+        assert (await holder).reply is not None
+
+        # Pre-commit _break_requested (line 388) and pre-commit expired deadline (line 390).
+        owner._break_requested = True
+        broken_res = await owner.call_tool(
+            tool_name="act",
+            expected_digest=digest,
+            arguments={},
+            deadline=Deadline.after(5.0),
+            commit_claim=_noop_commit,
+        )
+        assert (broken_res.error_kind, broken_res.exit_code) == (ErrorKind.backend_unavailable, 126)
+        owner._break_requested = False
+
+        # Reconnect timeout during call_tool (line 371) and expired deadline right after reconnect (line 390).
+        owner._request_break(owner._generation)
+        await asyncio.sleep(0.02)
+        reconn_timeout = await owner.call_tool(
+            tool_name="act",
+            expected_digest=digest,
+            arguments={},
+            deadline=Deadline.after(0.01),
+            commit_claim=_noop_commit,
+        )
+        assert (reconn_timeout.error_kind, reconn_timeout.exit_code) == (ErrorKind.timeout, 124)
+        await asyncio.wait_for(reconn_entered.wait(), timeout=2.0)
+        reconn_call = asyncio.create_task(
+            owner.call_tool(
+                tool_name="act",
+                expected_digest=digest,
+                arguments={},
+                deadline=Deadline.after(1.0),
+                commit_claim=_noop_commit,
+            )
+        )
+        await asyncio.sleep(0)
+        now[0] += 5.0
+        reconn_gate.set()
+        assert (await reconn_call).error_kind is ErrorKind.timeout
+
+        # Cancelled pending _CallCmd in _serve_connected (line 623) and _run_call_cmd direct edge checks (734-744).
+        loop = asyncio.get_running_loop()
+        pending_cancelled = owner_module._CallCmd(
+            tool_name="act", arguments={}, deadline=Deadline.after(5.0), reply=loop.create_future()
+        )
+        pending_cancelled.cancel()
+        owner._pending_cmds.append(pending_cancelled)
+        owner._wake_event.set()
+        await asyncio.sleep(0.01)
+
+        await owner._run_call_cmd(None, owner._generation, pending_cancelled)
+        wrong_gen_cmd = owner_module._CallCmd(
+            tool_name="act", arguments={}, deadline=Deadline.after(5.0), reply=loop.create_future()
+        )
+        await owner._run_call_cmd(None, owner._generation - 1, wrong_gen_cmd)
+        assert (await wrong_gen_cmd.reply).error_kind is ErrorKind.backend_unavailable
+
+        exp_call_cmd = owner_module._CallCmd(
+            tool_name="act", arguments={}, deadline=Deadline.after(-1.0), reply=loop.create_future()
+        )
+        await owner._run_call_cmd(None, owner._generation, exp_call_cmd)
+        assert (await exp_call_cmd.reply).error_kind is ErrorKind.timeout
+
+        # _run_claim_commit unexpected Exception (lines 987-988).
+        async def _boom_commit() -> None:
+            raise RuntimeError("boom")
+
+        boom_outcome = await owner_module._run_claim_commit(_boom_commit, Deadline.after(5.0))
+        assert boom_outcome is not None and (boom_outcome.error_kind, boom_outcome.exit_code) == (
+            ErrorKind.unavailable,
+            126,
+        )
+
+        # _fail_disconnected_cmd for _CallCmd: caller_cancelled, entered=True, entered=False (lines 1001-1014).
+        c_cancel = owner_module._CallCmd(
+            tool_name="act", arguments={}, deadline=Deadline.after(5.0), reply=loop.create_future()
+        )
+        c_cancel.caller_cancelled = True
+        owner_module._fail_disconnected_cmd(c_cancel)
+        assert not c_cancel.reply.done()
+
+        c_entered = owner_module._CallCmd(
+            tool_name="act", arguments={}, deadline=Deadline.after(5.0), reply=loop.create_future()
+        )
+        c_entered.entered = True
+        owner_module._fail_disconnected_cmd(c_entered)
+        assert c_entered.reply.result().error_kind is ErrorKind.in_doubt
+
+        c_unsent = owner_module._CallCmd(
+            tool_name="act", arguments={}, deadline=Deadline.after(5.0), reply=loop.create_future()
+        )
+        owner_module._fail_disconnected_cmd(c_unsent)
+        assert (c_unsent.reply.result().error_kind, c_unsent.reply.result().exit_code) == (
+            ErrorKind.backend_unavailable,
+            126,
+        )
+
+        # Stopping while a caller waits on _call_sem hits line 367, and stopped owner hits 282 & 356.
+        call_entered.clear()
+        call_gate.clear()
+        holder2 = asyncio.create_task(
+            owner.call_tool(
+                tool_name="act",
+                expected_digest=digest,
+                arguments={},
+                deadline=Deadline.after(5.0),
+                commit_claim=_noop_commit,
+            )
+        )
+        await asyncio.wait_for(call_entered.wait(), timeout=2.0)
+        waiter_call = asyncio.create_task(
+            owner.call_tool(
+                tool_name="act",
+                expected_digest=digest,
+                arguments={},
+                deadline=Deadline.after(5.0),
+                commit_claim=_noop_commit,
+            )
+        )
+        await asyncio.sleep(0)
+        owner.signal_stop()
+        await owner.stop(timeout=2.0)
+        call_gate.set()
+        assert (await holder2).error_kind is ErrorKind.in_doubt
+        assert (await waiter_call).error_kind is ErrorKind.backend_unavailable
+        assert await owner.ensure_fresh_snapshot(Deadline.after(5.0)) == "disconnected"
+        stopped_call = await owner.call_tool(
+            tool_name="act",
+            expected_digest=digest,
+            arguments={},
+            deadline=Deadline.after(5.0),
+            commit_claim=_noop_commit,
+        )
+        assert (stopped_call.error_kind, stopped_call.exit_code) == (ErrorKind.backend_unavailable, 126)
+    finally:
+        walk_gate.set()
+        call_gate.set()
+        reconn_gate.set()
+        await owner.stop(timeout=2.0)
+
+    # _run() re-raises BaseExceptionGroup of pure CancelledError escaping _serve_connected (line 522).
+    owner_cg = owner_module.create_owner("cg", owner_module.HttpTarget("https://cg.example/mcp"))
+
+    async def _fake_connect(_stack: Any, _dl: Any, *, initial: bool) -> Any:
+        return object()
+
+    async def _fake_serve(_client: Any, _gen: int) -> None:
+        raise BaseExceptionGroup("cancelled", [asyncio.CancelledError()])
+
+    monkeypatch.setattr(owner_cg, "_connect_and_walk_initial", _fake_connect)
+    monkeypatch.setattr(owner_cg, "_serve_connected", _fake_serve)
+    with pytest.raises(BaseExceptionGroup):
+        await owner_cg._run()
+
+
+async def test_transport_call_classification_and_observation_edges(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cover HttpObservation, _ObservedBodyStream, open_mcp_client(stdio), classify_call_error, and extract edges."""
+    sdk = transport_module.require_mcp_sdk()
+
+    # 1. HttpObservation body_is_valid_json and body_has_jsonrpc_error edge returns.
+    empty_obs = transport_module.HttpObservation()
+    assert empty_obs.body_is_valid_json() is False
+    assert empty_obs.body_has_jsonrpc_error() is False
+    bad_json_obs = transport_module.HttpObservation(body_chunks=[b"{bad"])
+    assert bad_json_obs.body_has_jsonrpc_error() is False
+    non_rpc_obs = transport_module.HttpObservation(body_chunks=[b'{"a":1}'])
+    assert non_rpc_obs.body_has_jsonrpc_error() is False
+
+    # 2. _ObservedBodyStream raises during iteration -> obs.stream_failed = True.
+    class _FailingStream(httpx2.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b'{"partial":'
+            raise httpx2.ReadError("cut")
+
+        async def aclose(self) -> None:
+            return None
+
+    class _Inner(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                200,
+                headers={"content-type": "application/json"},
+                stream=_FailingStream(),
+            )
+
+    observed = transport_module.make_observed_transport(httpx2, _Inner(), max_sse_event_size=1024)
+    obs = transport_module.HttpObservation()
+    tok = transport_module.ACTIVE_HTTP_OBS.set(obs)
+    try:
+        resp = await observed.handle_async_request(
+            httpx2.Request("POST", "https://t.example/mcp", content=b'{"jsonrpc":"2.0","id":1,"method":"tools/call"}')
+        )
+        with pytest.raises(httpx2.ReadError):
+            await resp.aread()
+        assert obs.stream_failed is True
+    finally:
+        transport_module.ACTIVE_HTTP_OBS.reset(tok)
+
+    # 3. _is_notification_post edge cases: unread stream content raises, non-JSON bytes -> False.
+    class _BadContentReq:
+        @property
+        def content(self) -> bytes:
+            raise RuntimeError("streaming")
+
+    assert transport_module._is_notification_post(_BadContentReq()) is False
+    assert transport_module._is_notification_post(httpx2.Request("POST", "https://x", content=b"not-json")) is False
+
+    # 4. classify_call_error branches: frame_exceeded, transport_failed, 4xx+jsonrpc, 200+stream_failed,
+    # non-HTTP ValidationError, and non-HTTP generic RuntimeError.
+    c_frame = transport_module.classify_call_error(
+        sdk, RuntimeError("sse"), transport_module.HttpObservation(frame_exceeded=True)
+    )
+    assert (c_frame.error_kind, c_frame.exit_code, c_frame.breaks_connection) == (
+        ErrorKind.budget_exhausted,
+        137,
+        True,
+    )
+
+    c_net = transport_module.classify_call_error(
+        sdk, RuntimeError("net"), transport_module.HttpObservation(is_http=True, transport_failed=True)
+    )
+    assert (c_net.error_kind, c_net.settled, c_net.breaks_connection) == (ErrorKind.in_doubt, False, True)
+
+    rpc_body = b'{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad arg"}}'
+    mcp_err = MCPError(-32602, "bad arg")
+    c_400_rpc = transport_module.classify_call_error(
+        sdk,
+        mcp_err,
+        transport_module.HttpObservation(
+            is_http=True, status_code=400, content_type="application/json", body_chunks=[rpc_body]
+        ),
+    )
+    assert (c_400_rpc.error_kind, c_400_rpc.exit_code, c_400_rpc.settled) == (ErrorKind.invalid, 2, True)
+
+    c_stream = transport_module.classify_call_error(
+        sdk,
+        RuntimeError("cut"),
+        transport_module.HttpObservation(
+            is_http=True, status_code=200, content_type="application/json", stream_failed=True
+        ),
+    )
+    assert (c_stream.error_kind, c_stream.settled, c_stream.breaks_connection) == (ErrorKind.in_doubt, False, True)
+
+    class _Sample(BaseModel):
+        x: int
+
+    val_err: Exception | None = None
+    try:
+        _Sample.model_validate({"x": "not-an-int"})
+    except Exception as exc:
+        val_err = exc
+    assert val_err is not None
+    c_val = transport_module.classify_call_error(sdk, val_err, transport_module.HttpObservation())
+    assert (c_val.error_kind, c_val.exit_code, c_val.settled) == (ErrorKind.backend_unavailable, 1, True)
+
+    c_other = transport_module.classify_call_error(sdk, RuntimeError("weird"), transport_module.HttpObservation())
+    assert (c_other.error_kind, c_other.settled, c_other.breaks_connection) == (ErrorKind.in_doubt, False, True)
+
+    # 5. extract_raw_tool_reply unknown embedded resource and unknown top-level block -> UnknownReplyBlock.
+    weird_embedded = sdk.EmbeddedResource.model_construct(type="resource", resource=object())
+    fake_reply = sdk.CallToolResult.model_construct(content=[weird_embedded, object()], is_error=False)
+    extracted = transport_module.extract_raw_tool_reply(sdk, fake_reply)
+    assert len(extracted.blocks) == 2
+    assert all(isinstance(b, UnknownReplyBlock) for b in extracted.blocks)
+
+    # 6. open_mcp_client(StdioTarget) delegates to sdk.Client with StdioServerParameters (lines 363-365).
+    seen_params: list[Any] = []
+
+    class _FakeStdioClient:
+        def __init__(self, params: Any, **kwargs: Any) -> None:
+            seen_params.append((params, kwargs))
+
+        async def __aenter__(self) -> _FakeStdioClient:
+            return self
+
+        async def __aexit__(self, *_a: Any) -> None:
+            return None
+
+    fake_sdk = replace(sdk, Client=_FakeStdioClient)
+    monkeypatch.setattr(transport_module, "require_mcp_sdk", lambda: fake_sdk)
+    async with transport_module.open_mcp_client(
+        transport_module.StdioTarget(command="/bin/echo", args=("hi",)),
+        frame_bytes=1024,
+    ) as cli:
+        assert isinstance(cli, _FakeStdioClient)
+    assert len(seen_params) == 1 and seen_params[0][0].command == "/bin/echo"

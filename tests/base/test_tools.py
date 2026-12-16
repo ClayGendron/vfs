@@ -16,10 +16,13 @@ import warnings
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
+import mcp.types as types
 import pytest
+from mcp.server.lowlevel.server import Server
 from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy import select
 
+from mcp import Client
 from tests.support.base_doubles import BindableStorage, RecorderStorage, RunnerStorage
 from tests.support.server_schemas import server_storage
 from tests.support.statements import recorded
@@ -59,6 +62,8 @@ from vfs.catalogue import (
 from vfs.deadline import row_ceiling, verb_ceilings
 from vfs.kernel_store.stamps import Stamp, stamps_in_turn
 from vfs.kernel_store.turns import NO_TURN
+from vfs.mcp_servers import owner as owner_module
+from vfs.mcp_servers.snapshot import build_snapshot
 from vfs.offload import MEASURE_OFFLOAD_ITEMS
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind, Outcome, Rows, Run, Rungs, Severity, classified
@@ -5201,3 +5206,102 @@ async def test_callable_by_reads_one_rule_of_who_is_asked_and_one_rung() -> None
         assert await callable_by(fs_opaque._catalogue, root_opaque, SYSTEM) == ()
     finally:
         await fs_opaque.close()
+
+    # 4. Connected MCP server tools follow the same root rights rule and TOOL_CALL_RUNG.
+    snap = build_snapshot(
+        server="maps",
+        tools=[
+            {"name": "geo", "inputSchema": {"type": "object"}},
+            {"name": "route", "inputSchema": {"type": "object"}},
+        ],
+        resources=[],
+        templates=[],
+        prompts=[],
+        taken_at=0.0,
+        min_ttl_ms=0,
+    )
+    fs_mcp = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        assert (await fs_mcp.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs_mcp.set_posture("/mcp/maps/tools/geo", "contribute", authority=SYSTEM)).success
+        assert (await fs_mcp.set_posture("/mcp/maps/tools/route", "read", authority=SYSTEM)).success
+        root_mcp = fs_mcp.mounts()[0]
+        assert await callable_by(fs_mcp._catalogue, root_mcp, ANON, mcp_snapshots=(snap,)) == (
+            Path("/mcp/maps/tools/geo"),
+        )
+        assert await callable_by(fs_mcp._catalogue, root_mcp, SYSTEM, mcp_snapshots=(snap,)) == (
+            Path("/mcp/maps/tools/geo"),
+            Path("/mcp/maps/tools/route"),
+        )
+    finally:
+        await fs_mcp.close()
+
+
+async def test_capabilities_holds_exec_while_a_server_is_connected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """capabilities() includes exec while a server is connected even when no mount serves read or exec."""
+
+    class _StatOnlyRoot:
+        name = "stat-only"
+        description = "Declares stat alone."
+
+        def capabilities(self) -> frozenset[Op]:
+            return frozenset({"stat"})
+
+        async def read(self, **_kwargs: Any) -> Rows[Any]:
+            return Rows(ops=("read",))
+
+        async def stat(self, **_kwargs: Any) -> Rows[Any]:
+            return Rows(ops=("stat",))
+
+        async def ls(self, **_kwargs: Any) -> Rows[Any]:
+            return Rows(ops=("ls",))
+
+        async def tree(self, **_kwargs: Any) -> Rows[Any]:
+            return Rows(ops=("tree",))
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[types.Tool(name="act", input_schema={"type": "object"})])
+
+    srv = Server("cap-srv", on_list_tools=on_list_tools)
+
+    @asynccontextmanager
+    async def _open(_target: Any, *, frame_bytes: int) -> Any:
+        async with Client(srv, cache=None, input_required_max_rounds=0) as client:
+            yield client
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+
+    fs = AsyncVirtualFileSystem(storage=_StatOnlyRoot())
+    try:
+        assert "exec" not in fs.capabilities()
+        await fs.add_mcp("srv", "https://srv.example/mcp")
+        assert "exec" in fs.capabilities()
+        await fs.remove_mcp("srv")
+        assert "exec" not in fs.capabilities()
+    finally:
+        await fs.close()
+
+
+async def test_capabilities_holds_no_exec_on_a_root_that_masks_it_with_a_server_connected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """capabilities() omits exec when root masks exec even while a connected MCP server is present."""
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[types.Tool(name="act", input_schema={"type": "object"})])
+
+    srv = Server("cap-mask", on_list_tools=on_list_tools)
+
+    @asynccontextmanager
+    async def _open(_target: Any, *, frame_bytes: int) -> Any:
+        async with Client(srv, cache=None, input_required_max_rounds=0) as client:
+            yield client
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+
+    fs = AsyncVirtualFileSystem(deny_ops={"exec"})
+    try:
+        await fs.add_mcp("srv", "https://srv.example/mcp")
+        assert "exec" not in fs.capabilities()
+    finally:
+        await fs.close()

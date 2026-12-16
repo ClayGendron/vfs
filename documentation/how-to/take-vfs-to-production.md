@@ -105,6 +105,8 @@ Because a new file system gives everyone `read_write` at `/`, and a registered [
 
 Connecting an external MCP server with `add_mcp` places text written by that server's operator into your agent's context whenever manuals or indexes are read. VFS strips control characters, lone surrogates, and Unicode default-ignorable code points, caps cell, description, descriptor, snapshot, and streamed SSE event sizes, and indents every server-authored line beneath host headings. **VFS cannot clean the words themselves** — prompt instructions written in plain text still reach the model, so connect only servers whose operators you trust with your agents' context, and close `/mcp` with `set_posture("/mcp", "none", authority=Authority.system())` before granting access.
 
+A connected server's tool acts outside VFS — it may send messages, mutate external systems, or start deployments that VFS cannot roll back. Grant `contribute` at `/mcp/<server>/tools/<tool>` with the same care as granting a deployment key, and grant `read` alone where a caller should only inspect manuals.
+
 Over Streamable HTTP and stdio, the MCP Python SDK reads a plain JSON HTTP reply or a child-process line whole into memory before VFS's descriptor or resource byte bounds apply. Connecting a server is therefore also an act of trust in the size of replies it sends.
 
 Finally, the SDK logs the server URL at `DEBUG` and the MCP session id at `INFO` on its own logger (`mcp.client.streamable_http`). Keep that logger configured above `INFO` (for example `WARNING`) in production so session identifiers and query strings are not written to application logs.

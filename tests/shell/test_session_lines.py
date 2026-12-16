@@ -21,7 +21,7 @@ from vfs.kernel_store.store import KernelStoreUnavailable
 from vfs.kernel_store.turns import STATE_TURN_REMOVED, TURN_REMOVED
 from vfs.native import extension
 from vfs.paths import MAX_PATH_LENGTH
-from vfs.results import ErrorKind, Severity, classified
+from vfs.results import ErrorKind, SavedStream, Severity, classified
 from vfs.shell.host import ENVIRONMENT, HOST_SET, START_STATE
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.memory import InMemoryStorage
@@ -397,7 +397,11 @@ async def test_a_line_past_its_reply_through_a_session_is_cut_and_saved_and_its_
 
     if session.temp_path is None:
         pytest.skip("the root storage keeps no session folders")
-    assert cut.exit_code == 0 and len(cut.stdout) < 50_000 and [saved.stream for saved in cut.saved] == ["stdout"]
+    assert (
+        cut.exit_code == 0
+        and len(cut.stdout) < 50_000
+        and [saved.stream for saved in cut.saved if isinstance(saved, SavedStream)] == ["stdout"]
+    )
     assert order == ["record", "write"]
     assert await printed(session, "pwd; echo $K") == "/notes\nv\n"
 

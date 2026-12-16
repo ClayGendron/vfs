@@ -150,11 +150,11 @@ class _Claim(NamedTuple):
 
 
 class _Field(NamedTuple):
-    """One field of an answer's model, the rule the codec carries it by, and the model it holds, alone or in a list."""
+    """One field of an answer's model, the rule the codec carries it by, and the models it holds."""
 
     name: str
     rule: str
-    nested: type[BaseModel] | None
+    nested: tuple[type[BaseModel], ...]
 
 
 # ---------------------------------------------------------------------------
@@ -545,7 +545,7 @@ def _plans(model: type[BaseModel]) -> dict[type[BaseModel], tuple[_Field, ...]]:
                 msg = f"{owner.__name__}.{name} has no rule in the answer codec: {info.annotation!r}"
                 raise TypeError(msg) from None
             fields.append(_Field(name, rule, nested))
-            pending += [nested] if nested is not None else []
+            pending.extend(nested)
         found[owner] = tuple(fields)
     return found
 
@@ -554,8 +554,8 @@ class _NoRuleError(Exception):
     """An annotation the codec has no rule for."""
 
 
-def _rule_of(annotation: Any) -> tuple[str, type[BaseModel] | None]:
-    """The codec's rule for one annotation, and the model it holds, alone or in a list."""
+def _rule_of(annotation: Any) -> tuple[str, tuple[type[BaseModel], ...]]:
+    """The codec's rule for one annotation, and the models it holds, alone or in a list."""
     origin, args = get_origin(annotation), get_args(annotation)
     if origin is Annotated:
         return _rule_of(args[0])
@@ -565,27 +565,37 @@ def _rule_of(annotation: Any) -> tuple[str, type[BaseModel] | None]:
             return rules.pop()
         raise _NoRuleError
     if origin is Literal and all(isinstance(arg, str) for arg in args):
-        return "text", None
+        return "text", ()
     if origin in (list, frozenset) or (origin is tuple and args[1:] == (Ellipsis,)):
-        if isinstance(args[0], type) and issubclass(args[0], BaseModel):
-            return f"{args[0].__name__} list", args[0]
+        elem = args[0]
+        if isinstance(elem, type) and issubclass(elem, BaseModel):
+            return f"{elem.__name__} list", (elem,)
+        elem_origin, elem_args = get_origin(elem), get_args(elem)
+        if (
+            (elem_origin is Union or elem_origin is UnionType)
+            and elem_args
+            and all(isinstance(member, type) and issubclass(member, BaseModel) for member in elem_args)
+        ):
+            models = cast("tuple[type[BaseModel], ...]", tuple(elem_args))
+            names = " | ".join(member.__name__ for member in models)
+            return f"{names} list", models
         # A list of what JSON holds as itself, or of such lists; a float or a datetime in one has no place.
-        inner, _nested = _rule_of(args[0])
+        inner, _nested = _rule_of(elem)
         if inner.removesuffix(" list") in _LISTED_RULES:
-            return f"{inner} list", None
+            return f"{inner} list", ()
         raise _NoRuleError
     if origin is dict and args == (str, Any):
-        return "free-form", None
+        return "free-form", ()
     if origin is dict and len(args) == 2 and isinstance(args[0], type) and issubclass(args[0], str) and args[1] is str:
-        return "text map", None
+        return "text map", ()
     if annotation is bool:
-        return "boolean", None
+        return "boolean", ()
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        return annotation.__name__, annotation
+        return annotation.__name__, (annotation,)
     if isinstance(annotation, type) and issubclass(annotation, str):
-        return "text", None
+        return "text", ()
     if annotation in _LEAF_RULES:
-        return _LEAF_RULES[annotation], None
+        return _LEAF_RULES[annotation], ()
     raise _NoRuleError
 
 
@@ -610,9 +620,9 @@ def _walk(model: BaseModel, place: list[str | int], places: dict[str, list[Any]]
         here: list[str | int] = [*place, field.name]
         if field.rule == "float" and value is not None and not math.isfinite(value):
             places["floats"].append([here, _spelling(value)])
-        elif field.nested is not None and isinstance(value, BaseModel):
+        elif field.nested and isinstance(value, BaseModel):
             _walk(value, here, places)
-        elif field.nested is not None and value is not None:
+        elif field.nested and value is not None:
             for index, item in enumerate(value):
                 _walk(item, [*here, index], places)
         elif field.rule == "free-form":

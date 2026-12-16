@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
     from vfs.authority import Authority
     from vfs.results import Outcome
-    from vfs.results.execution import ExecStreams
+    from vfs.results.execution import ExecStreams, SavedBlock
     from vfs.shell.invocation import Caller, Router
 
 READING_BYTES: Final = 128 << 20
@@ -414,6 +414,12 @@ class ExecRunner:
         self._run_interpreter = run_interpreter
         self._running: dict[str, list[tuple[bytes, bytes, int | None]]] = {}
         self._reading: dict[str, _PendingExec] = {}
+        self._saved_blocks: list[SavedBlock] = []
+
+    @property
+    def saved_blocks(self) -> tuple[SavedBlock, ...]:
+        """Binary blocks saved by commands run during this line, in execution order."""
+        return tuple(self._saved_blocks)
 
     def owns(self, key: str) -> bool:
         """Whether *key* belongs to an in-flight ``Execute`` call."""
@@ -529,6 +535,8 @@ class ExecRunner:
                 raise
         else:
             streams = await coro
+        if streams.saved:
+            self._saved_blocks.extend(streams.saved)
         run = streams.run
         emit_hint = not streams.writes
         for fact in run.errors:

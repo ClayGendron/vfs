@@ -678,8 +678,8 @@ async def test_first_touch_on_postgres_takes_a_lock_of_its_own() -> None:
         (
             POSTGRES_PLACE,
             "drop these tables in schema tenant_a: vfs_session_stamps, vfs_session_turns, vfs_sessions, "
-            "vfs_audience_members, vfs_audiences, vfs_call_losses, vfs_call_writers, vfs_call_subjects, vfs_calls, "
-            "vfs_kernel_meta",
+            "vfs_audience_members, vfs_audiences, vfs_call_losses, vfs_call_writers, vfs_call_subjects, "
+            "vfs_call_claims, vfs_calls, vfs_kernel_meta",
         ),
         (RecordPlace(url="postgresql+asyncpg://app@db/vfs", label="the default schema"), "in the default schema"),
     ],
@@ -1584,3 +1584,29 @@ async def test_query_once_opens_a_place_through_its_async_creator(place: RecordP
         assert len(opened) == before + 1
     finally:
         await store.close()
+
+
+@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+async def test_the_format_moves_by_one_and_a_store_at_the_last_refuses(
+    place: RecordPlace, stores: Callable[..., KernelStore]
+) -> None:
+    """Format version is 8 and a store stamped at format 7 is refused with schema_mismatch naming vfs_call_claims."""
+    assert KERNEL_FORMAT_VERSION == 8
+    prior = stores()
+    await prior.ensure_ready()
+    meta = prior.tables.meta
+    await prior.commit(lambda tx: tx.execute(update(meta).values(format_version=KERNEL_FORMAT_VERSION - 1)))
+    await prior.close()
+
+    reopened = stores()
+    try:
+        with pytest.raises(KernelStoreUnavailable) as refused:
+            await reopened.ensure_ready()
+        err = refused.value.error
+        assert (err.kind, err.data) == (
+            ErrorKind.schema_mismatch,
+            {"found": 7, "expected": 8},
+        )
+        assert "vfs_call_claims" in err.message
+    finally:
+        await reopened.close()

@@ -53,7 +53,7 @@ from vfs.offload import call_offloaded, shell_pool
 from vfs.paths import Path, normalize_path, validate_path
 from vfs.results import ErrorKind, ResultError, Run, Severity, classified, refused
 from vfs.results.execution import CARET_WINDOW as CARET_WINDOW
-from vfs.results.execution import ExecStreams, failed_status, run_of, with_caret
+from vfs.results.execution import ExecStreams, SavedBlock, failed_status, run_of, with_caret
 from vfs.results.render import is_bytes_sourced, render_placeholder
 from vfs.shell.budgets import (
     BUDGET_STATUS as BUDGET_STATUS,
@@ -402,7 +402,8 @@ async def run_script_streams(
     update: dict[str, Any] = {"ops": ("exec",)}
     if not run.success:
         update["exit_code"] = failed_status(run)
-    return ExecStreams(writes, run.model_copy(update=update))
+    blocks = tuple(entry for entry in run.saved if isinstance(entry, SavedBlock))
+    return ExecStreams(writes, run.model_copy(update=update), saved=blocks)
 
 
 async def run_stored_script_streams(
@@ -783,6 +784,7 @@ async def _driven(
             exit_code=status,
             statuses=tuple(statuses),
             fuel_used=machine.fuel_used,
+            saved=host.saved_blocks,
         )
         return run, tuple(writes), machine.end_state if state == "done" else None
     finally:
@@ -925,6 +927,11 @@ class _Host:
     def evidence(self) -> list[ResultError]:
         """Each distinct refusal of the line once, as a warning, and a rollup of those past the count."""
         return self._log.evidence
+
+    @property
+    def saved_blocks(self) -> tuple[SavedBlock, ...]:
+        """Binary blocks saved by tool calls inside this line, in command execution order."""
+        return self._executor.saved_blocks
 
     def keep(self, fact: ResultError) -> None:
         """Keep ``fact`` as a warning of the line, once, while fewer than ``LINE_FACTS`` are kept."""

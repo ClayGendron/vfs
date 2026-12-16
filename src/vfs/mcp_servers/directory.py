@@ -1,9 +1,9 @@
-"""Router-served directory reads, batches, rights questions, stale warnings, and ``exec`` refusal beneath ``/mcp``.
+"""Router-served directory reads, batches, rights questions, and stale warnings beneath ``/mcp``.
 
 Every point, listing, and batched read verb targeting ``/mcp`` or a path beneath
 it delegates here from ``vfs.base`` after outer admission (closed check, path
 grammar, root mount capabilities and masks, cursor check, hop budget, and host
-policies). Rights are proved against the root storage via ``rungs_at`` at
+policies). Rights are proven against the root storage via ``rungs_at`` at
 ``/.vfs/mcp/...`` in at most two questions per call (one for a point read of a
 leaf or a leaf batch, zero for the system actor). This module imports no SDK.
 
@@ -37,7 +37,6 @@ from vfs.results import (
     classified,
     refused,
 )
-from vfs.results.execution import ExecStreams, run_of
 from vfs.shell.host import active_line_budget
 from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.slicing import cut_row
@@ -65,10 +64,9 @@ MCP_SEAM_HEAD: Final = seam_address(MCP_HEAD)
 # Minimum slice width for the first rights question of a paged listing beneath /mcp.
 MCP_SLICE: Final = 256
 
-# Refusal words for exec at or beneath /mcp before remote execution lands.
-_EXEC_UNSUPPORTED_DETAIL: Final = "a connected server's tool cannot be run yet"
 _LIST_RANK: Final = LEVEL_RANK["list"]
 _READ_RANK: Final = LEVEL_RANK["read"]
+_CONTRIBUTE_RANK: Final = LEVEL_RANK["contribute"]
 
 
 # ---------------------------------------------------------------------------
@@ -265,7 +263,7 @@ def leaf_row(
         "source": "text",
         "mime_type": "text/plain",
         "size_bytes": len(text_bytes),
-        "executable": False,
+        "executable": leaf.kind == "tool" and LEVEL_RANK[rung] >= _CONTRIBUTE_RANK,
     }
     fields, populated = project_fields(leaf.face, available, columns)
     if (columns is None and op == "read") or (columns is not None and "content" in columns):
@@ -283,14 +281,8 @@ def leaf_row(
 
 
 # ---------------------------------------------------------------------------
-# Entry points: exec refusal, single reads, and batched reads
+# Entry points: single reads and resource body shaping
 # ---------------------------------------------------------------------------
-
-
-def refuse_mcp_exec(full: Path) -> ExecStreams:
-    """Refuse ``exec`` at or beneath ``/mcp`` with ``vfs.unsupported`` and exit status 126."""
-    err = classified(ErrorKind.unsupported, full, detail=_EXEC_UNSUPPORTED_DETAIL)
-    return ExecStreams((), run_of(refused("exec", err)))
 
 
 async def answer_mcp_read(

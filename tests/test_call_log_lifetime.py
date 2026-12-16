@@ -259,7 +259,7 @@ async def test_log_false_writes_no_row_and_opens_no_store(place: RecordPlace, tm
         assert fs._call_log.waiting_count == 0
         with pytest.raises(RuntimeError, match="disabled"):
             _ = fs._call_log.writer
-        assert fs._kernel_store._destroyers == {}
+        assert list(fs._kernel_store._destroyers) == ["call_claims"]
 
         assert (await fs.write(path="/a.txt", content="hello\n", authority=SYSTEM)).success
         assert (await fs.read("/a.txt", authority=ALICE)).success
@@ -937,7 +937,7 @@ async def test_losses_and_writers_go_after_their_calls(place: RecordPlace) -> No
 
     fs, _, _ = _make_fs(place, start=now, log_lifetime=lifetime)
     try:
-        assert list(fs._kernel_store._destroyers) == ["calls", "call_writers"]
+        assert list(fs._kernel_store._destroyers) == ["call_claims", "calls", "call_writers"]
 
         w_ended_expired = ulid_at(old_t)
         w_ended_recent = ulid_at(old_t + timedelta(seconds=1))

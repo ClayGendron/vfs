@@ -46,6 +46,7 @@ from vfs.kernel_store.calls import (
     calls_kind,
     storable,
 )
+from vfs.kernel_store.claims import claims_destroyer
 from vfs.models import EntryRow
 from vfs.models.kernel_rows import MAX_ERROR_KIND_LENGTH, MAX_LABEL_LENGTH
 from vfs.ops import ALL_OPS, FRONT_METHODS, KEYED_OPS, LOGGED_TEXT, READ_OPS, Op
@@ -501,6 +502,8 @@ class CallLog:
         self._warned_failure = False
         self._account: CallAccount | None = None
         self._kind: BehindKind | None = None
+        if self._lifetime is not None:
+            self._store.register_destroyer("call_claims", claims_destroyer(self._lifetime))
         if self._enabled:
             account = CallAccount(safe_now=self._safe_now)
             kind = calls_kind(account)

@@ -2,9 +2,9 @@
 
 The call log keeps what callers typed: a shell line's text, a pattern, a query, and a tool's arguments; any secret typed there is stored. It also keeps the first 8,192 characters a shell line or a program printed, a file's text included; that copy outlives a `destroy` of the file and is read by whoever may read the table. A body passed to a write or an edit is never stored; the row gives its size and names the version instead. An environment's values are never stored. Pass `log_text=False` to store none of the text while keeping counts, lengths, and version links.
 
-Every call made through an open kernel — every routed verb, every `cli` shell line, and every mount-table change (`add_mount`, `remove_mount`, `update_mount`) — leaves one row in `vfs_calls` and one row per authority subject in `vfs_call_subjects`, kept in the kernel store at the root storage's database. Beside them, `vfs_call_writers` records each writer's completeness watermark and lifecycle, and `vfs_call_losses` records every episode of dropped rows. Keep one file system instance for a process rather than building a new file system per request, so the process writes one writer row for its life instead of one per request. Rows are written behind the call after it returns so no call waits on its log row; meanwhile, every version row (`vfs_versions`), trash change (`vfs_trash_history`), and rights change (`vfs_rights_history`) on a mount stamps the same `call_id` inside the change's own transaction so that link commits atomically even if a call-log row is lost.
+Every call made through an open kernel — every routed verb, every `cli` shell line, and every mount-table change (`add_mount`, `remove_mount`, `update_mount`) — leaves one row in `vfs_calls` and one row per authority subject in `vfs_call_subjects`, kept in the kernel store at the root storage's database. Beside them, `vfs_call_claims` commits one row before each `tools/call` sent to a connected MCP server (even when `log=False`) so callers and operators can always see calls still in doubt; `vfs_call_writers` records each writer's completeness watermark and lifecycle; and `vfs_call_losses` records every episode of dropped rows. Keep one file system instance for a process rather than building a new file system per request, so the process writes one writer row for its life instead of one per request. Rows in `vfs_calls` are written behind the call after it returns so no call waits on its log row; meanwhile, every version row (`vfs_versions`), trash change (`vfs_trash_history`), and rights change (`vfs_rights_history`) on a mount stamps the same `call_id` inside the change's own transaction so that link commits atomically even if a call-log row is lost.
 
-Anyone who may read the root's database may read the call log. A call log read with SQL needs a root on a database; a root in memory keeps its call log only in its process's private memory store. On Postgres, a role needs `SELECT` on `vfs_calls`, `vfs_call_subjects`, `vfs_call_writers`, and `vfs_call_losses` in the root's schema. On SQLite, anyone who can open the root's database file can read all four tables. A reader sees every verb called, who called it and on whose behalf, which paths and mounts it touched, how long it took, whether it succeeded, failed, raised, or was cancelled, and whether the record for any time window is complete, has known losses, or has an unclosed writer gap.
+Anyone who may read the root's database may read the call log and `vfs_call_claims`. A call log read with SQL needs a root on a database; a root in memory keeps its records only in its process's private memory store. On Postgres, a role needs `SELECT` on `vfs_calls`, `vfs_call_claims`, `vfs_call_subjects`, `vfs_call_writers`, and `vfs_call_losses` in the root's schema. On SQLite, anyone who can open the root's database file can read all five tables. A reader sees every verb called, who called it and on whose behalf, which paths and mounts it touched, how long it took, whether it succeeded, failed, raised, or was cancelled, which connected-server tool calls were claimed and remain unsettled, and whether the record for any time window is complete, has known losses, or has an unclosed writer gap.
 
 The example queries below read one short run spanning two days on a database root. On day one the host sets the root posture to `none`, grants `alice@example.com` `read_write` on `/reports` and `/drafts`, briefly grants `bob@example.com` `/scratch` (where he writes and deletes `/scratch/bob.md` before the grant is revoked), adds Alice to `group:eng`, and adds and removes `carol@example.com` in `group:reviewers`. Alice grants `bob@example.com` `read` on `/reports`, writes five files under `/reports` and `/drafts` in one call, and reads `/reports/q3.md`; an agent (`agent-7`) acting for Alice updates `/reports/q3.md`, searches `/reports`, runs `cat /reports/q3.md && ls /reports` (logging `cli`, `stat`, `read`, `stat`, and `ls`), and grants Bob `read` on `/reports/notes`, after which the host leaves a superseded draft in trash at `/reports/q3.md` via a replacing move. Bob reads `/reports/q3.md`, is refused when he tries to write it, and after Alice revokes his grant on `/reports` and the host removes her from `group:eng`, both `carol@example.com` and Bob are refused reading `/reports/q3.md`. Alice's write to `/drafts/scratch.md` loses its call-log row (`never_lands`) while committing its version; on day two Alice deletes `/reports/summary.md` and `/drafts/notes.md` and restores `/reports/summary.md` to `/reports/summary-restored.md`, `agent-7` deletes `/drafts/old.md`, the host destroys `/drafts/notes.md` and runs the retention pass expiring `/drafts/old.md`, and a second writer lists `/reports` as Alice before stopping without closing cleanly.
 
@@ -52,6 +52,24 @@ One row for each call to a routed verb, `cli`, or a mount-table mutation on an o
 | `clipped` | boolean | no | Whether any text column was cut, omitted to fit 8,192 characters, or shed under backpressure; `false` when `log_text=False`. |
 | `version` | integer | yes | New entry version number when the call changed exactly one entry; null otherwise. |
 | `vid` | text | yes | New 20-character version identifier when the call changed exactly one entry; null otherwise. |
+
+## `vfs_call_claims`
+
+One row committed before each `tools/call` sent to a connected MCP server, and settled when a reply or known pre-send refusal completes. Written for every caller — including the system actor, anonymous callers, and file systems constructed with `log=False` — so calls still in doubt are always discoverable by whoever may read the root database.
+
+| Column | Type | Null | What it holds |
+|---|---|---|---|
+| `call_id` | id, key | no | The call's `call_id`, matching `vfs_calls.call_id`. |
+| `claimed_at` | time | no | Store clock time when the claim committed before sending. |
+| `server` | text | no | Name of the connected MCP server. |
+| `tool` | text | no | Name of the tool invoked on that server. |
+| `actor` | text | no | The caller's actor name (`authority.actor.sub`). |
+| `actor_kind` | text | no | The caller's actor kind: `user`, `service`, `system`, or `anonymous`. |
+| `session_owner_id` | text | yes | Owner id of the session when called through a session handle; null otherwise. |
+| `session_id` | text | yes | Session id when called through a session handle; null otherwise. |
+| `answered_at` | time | yes | Store clock time when the claim settled; null while the call is in flight or in doubt. |
+| `exit_code` | integer | yes | Exit code recorded when the claim settled; null while unsettled. |
+| `error_kind` | text | yes | Error kind recorded when the claim settled (or `None`/null on clean success); null while unsettled. |
 
 ## `vfs_call_subjects`
 
@@ -110,6 +128,7 @@ The five loss reasons are:
 | `ix_vfs_calls_started_at` | `vfs_calls` | `started_at` |
 | `ix_vfs_calls_actor` | `vfs_calls` | `actor`, `started_at` |
 | `ix_vfs_calls_session` | `vfs_calls` | `session_owner_id`, `session_id`, `turn_id` |
+| the key | `vfs_call_claims` | `call_id` |
 | the key | `vfs_call_subjects` | `call_id`, `principal_id` |
 | `ix_vfs_call_subjects_principal` | `vfs_call_subjects` | `principal_id`, `started_at` |
 | the key | `vfs_call_writers` | `writer` |
@@ -128,7 +147,7 @@ The five loss reasons are:
 
 Every `call_id`, `parent_call_id`, and `writer` is stored in 16 big-endian bytes matching `vfs_versions.call_id`, `vfs_trash_history.call_id`, and `vfs_rights_history.call_id`. Postgres displays an id as a `uuid` and SQLite displays raw id bytes through `hex(call_id)`. The 32 hexadecimal digits are the same on both. The first twelve hex digits encode the UTC millisecond the call began, so ids sort in start order on both engines. On SQLite, compare timestamps against UTC literals formatted as `YYYY-MM-DD HH:MM:SS.ffffff` (with a space, not `T` or `Z`).
 
-On Postgres, all four tables live in the root storage's schema; set `search_path` to that schema or qualify each table name. In the queries below, any colon-prefixed token such as `:write_call_id` or `:since` is a parameter whose value you supply.
+On Postgres, all five tables live in the root storage's schema; set `search_path` to that schema or qualify each table name. In the queries below, any colon-prefixed token such as `:write_call_id` or `:since` is a parameter whose value you supply.
 
 To convert a printed 26-character ULID string into those 32 hexadecimal digits, into SQL literals for either engine, and back:
 
@@ -401,6 +420,18 @@ The query returns one of three answers:
 - **Lost** (`state = 'lost'`): the named writer dropped `rows` records between `since` and `until` for `reason`.
 - **Unknown** (`state = 'unknown'`): the named writer has not confirmed calls after `complete_through` (either it is still open and idle since `written_at`, it crashed, or its close could not finish). Inspect `host`, `pid`, and `written_at` to tell a live idle writer from a stopped one.
 
+### Calls to connected servers still in doubt
+
+Every call sent to a connected MCP server commits a claim row before sending and sets `answered_at` once a reply is read. A row with `answered_at IS NULL` is either currently in flight or in doubt (lost connection, HTTP 5xx, timeout after send, or process crash before settling):
+
+```sql
+SELECT call_id, claimed_at, server, tool, actor,
+       session_owner_id, session_id
+  FROM vfs_call_claims
+ WHERE answered_at IS NULL
+ ORDER BY claimed_at, call_id;
+```
+
 ### Ending a writer known to be gone
 
 A crashed writer leaves `ended_at` null and appears as `unknown` for every later window. Once you confirm the process is gone, stamp `:gone` on `:crashed_writer` so windows after `:gone` stop naming it while windows up to `:gone` remain flagged:
@@ -414,9 +445,10 @@ UPDATE vfs_call_writers
 
 ### Removing rows by hand
 
-When a root masks `destroy` with `deny_ops` and no unmasked kernel runs the retention pass, remove expired rows directly in this order — `vfs_call_subjects`, `vfs_calls`, `vfs_call_losses`, then `vfs_call_writers` — supplying the cutoff timestamp `:cutoff` and its floor id `:floor`:
+When a root masks `destroy` with `deny_ops` and no unmasked kernel runs the retention pass, remove expired rows directly in this order — `vfs_call_claims`, `vfs_call_subjects`, `vfs_calls`, `vfs_call_losses`, then `vfs_call_writers` — supplying the cutoff timestamp `:cutoff` and its floor id `:floor`:
 
 ```sql
+DELETE FROM vfs_call_claims WHERE call_id < :floor;
 DELETE FROM vfs_call_subjects WHERE call_id < :floor;
 DELETE FROM vfs_calls WHERE call_id < :floor;
 DELETE FROM vfs_call_losses
@@ -435,7 +467,7 @@ DELETE FROM vfs_call_writers
 
 ## What the record does not say
 
-Call-log rows are written behind through a bounded buffer so a call never blocks on its own audit row. A process crash, a full behind buffer, a permanent flush error, or a close timeout can drop buffered rows from `vfs_calls` and `vfs_call_subjects`. While 1,024 or more records wait to flush (including any flush in flight), newly recorded rows shed `arguments`, `line`, `stdout`, `stderr`, and `error_message` with `clipped` set to true while keeping counts, lengths, and version links. By contrast, `call_id` on `vfs_versions`, `vfs_trash_history`, and `vfs_rights_history` commits in the change's own transaction and survives even when the call's row in `vfs_calls` was dropped.
+Call-log rows are written behind through a bounded buffer so a call never blocks on its own audit row. A process crash, a full behind buffer, a permanent flush error, or a close timeout can drop buffered rows from `vfs_calls` and `vfs_call_subjects`. While 1,024 or more records wait to flush (including any flush in flight), newly recorded rows shed `arguments`, `line`, `stdout`, `stderr`, and `error_message` with `clipped` set to true while keeping counts, lengths, and version links. By contrast, `call_id` on `vfs_versions`, `vfs_trash_history`, and `vfs_rights_history` commits in the change's own transaction and survives even when the call's row in `vfs_calls` was dropped, and `vfs_call_claims` commits synchronously before a connected MCP server tool call is sent (even when `log=False`).
 
 A non-null `call_id` on `vfs_versions`, `vfs_trash_history`, or `vfs_rights_history` can lack a matching row in `vfs_calls` for three reasons: the file system ran with `log=False` (every call still mints a `call_id` without writing a call-log row), the row was lost before landing (check `vfs_call_losses` and `vfs_call_writers` for that window), or the row aged past `log_lifetime` and was removed by `destroy` or manual SQL deletion.
 
@@ -450,12 +482,12 @@ The `client` column records the name and version an MCP client self-reported whe
 
 ## How long rows are kept, and how they are removed
 
-Rows are kept for at least `log_lifetime` (365 days by default; `log_lifetime=None` keeps every row until an operator removes it) and are removed only when `destroy()` runs on the root's trash (`/trash`), never on a background timer and never by `rebuild()`. Because nothing runs until `destroy()` is called, `log_lifetime` is a floor; a host that never calls `destroy()` keeps every row. Pass `log=False` to disable call-log storage completely while still stamping a `call_id` on every change and without opening the kernel store. A root in memory keeps its call log in memory until `destroy()` runs or the process ends, so a long-lived process should put its root on a database, pass `log=False`, or set a short `log_lifetime` and call `destroy()` on a schedule.
+Rows are kept for at least `log_lifetime` (365 days by default; `log_lifetime=None` keeps every row until an operator removes it) and are removed only when `destroy()` runs on the root's trash (`/trash`), never on a background timer and never by `rebuild()`. Because nothing runs until `destroy()` is called, `log_lifetime` is a floor; a host that never calls `destroy()` keeps every row. Pass `log=False` to disable `vfs_calls` call-log storage while still stamping a `call_id` on every change; the kernel store is not opened by `log=False` until a session is used or a connected MCP server tool is called (which commits a row to `vfs_call_claims`). A root in memory keeps its call log and claims in memory until `destroy()` runs or the process ends, so a long-lived process should put its root on a database, pass `log=False`, or set a short `log_lifetime` and call `destroy()` on a schedule.
 
 `log_lifetime` is a setting of each file system instance and is not stored in the database. Two processes sharing one database with different lifetimes each remove by their own `log_lifetime`, so the shorter lifetime wins; give every process on one database the same `log_lifetime`. `log_lifetime` does not change any mount's stored `history_days`; update each mount separately with `set_history_days()`.
 
-Each `destroy()` pass on the root's trash removes expired rows in bounded transactions of at most 5,000 calls and their subjects by key, followed by expired loss episodes and unreferenced stale writers. A dead or unended writer (`ended_at IS NULL`) is forgotten a lifetime after its last write (`written_at`) once all its expired calls and loss episodes are gone; an idle live writer whose row was removed writes its full row back on its next flush. Removing a dead writer removes its `unknown` doubt from the completeness query as well, which is the one doubt a pass can clear if a writer's flushes failed for a long stretch before it died. Removed rows return space to the table rather than immediately shrinking disk files; on Postgres, autovacuum makes freed pages reusable inside the table. When a serving kernel masks `destroy` with `deny_ops`, run `destroy()` from a separate unmasked kernel over the same database, or run the four `DELETE` statements under [Removing rows by hand](#removing-rows-by-hand).
+Each `destroy()` pass on the root's trash removes expired rows in bounded transactions of at most 5,000 calls, claims, and subjects by key, followed by expired loss episodes and unreferenced stale writers. A dead or unended writer (`ended_at IS NULL`) is forgotten a lifetime after its last write (`written_at`) once all its expired calls and loss episodes are gone; an idle live writer whose row was removed writes its full row back on its next flush. Removing a dead writer removes its `unknown` doubt from the completeness query as well, which is the one doubt a pass can clear if a writer's flushes failed for a long stretch before it died. Removed rows return space to the table rather than immediately shrinking disk files; on Postgres, autovacuum makes freed pages reusable inside the table. When a serving kernel masks `destroy` with `deny_ops`, run `destroy()` from a separate unmasked kernel over the same database, or run the five `DELETE` statements under [Removing rows by hand](#removing-rows-by-hand).
 
 ## The promise
 
-Until the first release, columns may change, and a kernel store provisioned under an earlier format is refused at first touch until its tables are dropped and made again. From the first release, no column of `vfs_calls`, `vfs_call_subjects`, `vfs_call_writers`, or `vfs_call_losses` will be renamed, removed, or changed in meaning; new columns may be added.
+Until the first release, columns may change, and a kernel store provisioned under an earlier format is refused at first touch until its tables are dropped and made again. From the first release, no column of `vfs_calls`, `vfs_call_claims`, `vfs_call_subjects`, `vfs_call_writers`, or `vfs_call_losses` will be renamed, removed, or changed in meaning; new columns may be added.

@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
+import mcp.types as types
 import pytest
+from mcp.server.lowlevel.server import Server
 from sqlalchemy import select
 
+from mcp import Client
 from tests.support.statements import recorded as recorded_statements
 from vfs import (
     AsyncVirtualFileSystem,
@@ -25,6 +29,7 @@ from vfs import (
     tool,
 )
 from vfs import catalogue as catalogue_mod
+from vfs.mcp_servers import owner as owner_module
 from vfs.models import EntryRow
 from vfs.results import ErrorKind, Rows, classified, refused
 from vfs.shell import host as host_module
@@ -1306,5 +1311,101 @@ async def test_meta_paths_dotdot_trailing_slash_and_anonymous_budget_in_lookup(
 
         monkeypatch.setattr(catalogue_mod, "run_in_tool_thread", _timeout_offload)
         assert await fs.exec_takes_input("/bin/takes_text", big_words, authority=ANN) is False
+    finally:
+        await fs.close()
+
+
+async def test_a_servers_tool_on_path_runs_by_one_exec(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server's tool runs via one exec when /mcp/<server>/tools is on PATH, and is not on default PATH."""
+    calls: list[dict[str, Any]] = []
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(
+            tools=[
+                types.Tool(
+                    name="geocode",
+                    input_schema={"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+                )
+            ]
+        )
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        calls.append(dict(params.arguments or {}))
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=f"found:{(params.arguments or {}).get('query')}")]
+        )
+
+    srv = Server("maps", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+
+    @asynccontextmanager
+    async def _open(_target: Any, *, frame_bytes: int) -> Any:
+        async with Client(srv, cache=None, input_required_max_rounds=0) as client:
+            yield client
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("maps", "https://maps.example/mcp")
+        await fs.grant("/mcp/maps/tools", "ann", "contribute", authority=SYSTEM)
+
+        # Not on default PATH.
+        r_default = await fs.cli("geocode --query paris", authority=ANN)
+        assert r_default.exit_code == 127 and calls == []
+
+        # On explicit PATH -> runs via one exec_streams call.
+        exec_calls: list[str] = []
+        orig_exec_streams = fs.exec_streams
+
+        async def spy_exec_streams(path: str, *a: Any, **kw: Any) -> Any:
+            exec_calls.append(path)
+            return await orig_exec_streams(path, *a, **kw)
+
+        fs.exec_streams = spy_exec_streams  # type: ignore[method-assign]
+        r_on_path = await fs.cli("PATH=/mcp/maps/tools:$PATH geocode --query paris", authority=ANN)
+        assert (r_on_path.success, r_on_path.exit_code, r_on_path.stdout) == (True, 0, "found:paris\n")
+        assert exec_calls == ["/mcp/maps/tools/geocode"]
+        assert calls == [{"query": "paris"}]
+    finally:
+        await fs.close()
+
+
+async def test_a_servers_tool_takes_connected_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    """exec_takes_input answers from the server tool's schema and a pipeline feeds connected stdin into it."""
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(
+            tools=[
+                types.Tool(
+                    name="upper",
+                    input_schema={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+                )
+            ]
+        )
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        text = str((params.arguments or {}).get("text", ""))
+        return types.CallToolResult(content=[types.TextContent(type="text", text=text.upper())])
+
+    srv = Server("txt", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+
+    @asynccontextmanager
+    async def _open(_target: Any, *, frame_bytes: int) -> Any:
+        async with Client(srv, cache=None, input_required_max_rounds=0) as client:
+            yield client
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("txt", "https://txt.example/mcp")
+        await fs.grant("/mcp/txt/tools", "ann", "contribute", authority=SYSTEM)
+
+        assert await fs.exec_takes_input("/mcp/txt/tools/upper", (), authority=ANN) is True
+        assert await fs.exec_takes_input("/mcp/txt/tools/upper", ("--text", "already"), authority=ANN) is False
+        assert await fs.exec_takes_input("/mcp/txt/tools/upper", ("--json", "-"), authority=ANN) is True
+
+        run = await fs.cli("printf 'hello' | PATH=/mcp/txt/tools:$PATH upper", authority=ANN)
+        assert (run.success, run.exit_code, run.stdout) == (True, 0, "HELLO\n")
     finally:
         await fs.close()

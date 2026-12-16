@@ -256,9 +256,10 @@ async def serve(
     keyword settings. Validates all settings and inspects every mounted storage
     for anonymously writable postures before binding a socket or reading stdin.
     Where an open or unverified mount is found, the refusal names up to the
-    first 20 registered tools a caller with no name could call (and the count
-    of the rest), and ``allow_open=True`` logs every callable tool in warnings
-    of twenty names a record. Never closes the host-owned *fs*.
+    first 20 registered or connected-server tools a caller with no name could
+    call (and the count of the rest), and ``allow_open=True`` logs every
+    callable tool in warnings of twenty names a record. Never closes the
+    host-owned *fs*.
 
     Each keyword is a setting of one or both transports, the fields of the
     two values: ``stdio`` takes *authority*, *tools*, *allow_open* and

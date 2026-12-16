@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 from vfs.storage.protocol import SupportsTraits
@@ -84,7 +85,7 @@ def canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
 
 
-def digest(value: list[object]) -> str:
+def digest(value: object) -> str:
     """The SHA-256 hex of *value*'s canonical JSON text, fed one list element or map entry at a time."""
     hasher = hashlib.sha256()
     _feed(hasher, value)
@@ -122,7 +123,7 @@ def _feed(hasher: Any, value: object) -> None:
             hasher.update(b"," if index else b"")
             _feed(hasher, item)
         hasher.update(b"]")
-    elif isinstance(value, dict):
+    elif isinstance(value, Mapping):
         hasher.update(b"{")
         for index, key in enumerate(sorted(value)):
             hasher.update(f"{',' if index else ''}{canonical_json(key)}:".encode())

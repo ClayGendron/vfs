@@ -1,6 +1,6 @@
 # Connect an MCP Server
 
-This guide shows how to connect an external Model Context Protocol (MCP) server as a [connected server](../reference/glossary.md#connected-server) under `/mcp/<server>`, control who can see and read it, read its generated manuals and resources, and understand how snapshots age and fail.
+This guide shows how to connect an external Model Context Protocol (MCP) server as a [connected server](../reference/glossary.md#connected-server) under `/mcp/<server>`, control who can see, read, and run its tools, read its generated manuals and resources, run its tools through `exec` and the shell, and understand how claims, binary blocks, and snapshots work.
 
 ## Before You Begin
 
@@ -46,7 +46,7 @@ Four keyword arguments let you adjust per-server bounds (each defaults to `None`
 | `list_floor_ms` | `30_000` | Minimum milliseconds before a snapshot is walked again |
 | `catalogue_bytes` | `16 MiB` | Maximum total compact-JSON descriptor bytes per walk |
 | `resource_bytes` | `16 MiB` | Maximum bytes returned by one `resources/read` call |
-| `in_flight` | `16` | Maximum concurrent resource body reads per server |
+| `in_flight` | `16` | Concurrent resource reads, and separately concurrent tool calls, per server |
 
 Passing a `bool` or non-`int` for any of the four keywords raises `TypeError`. Passing a negative `list_floor_ms`, or a `catalogue_bytes`, `resource_bytes`, or `in_flight` below `1`, raises `ValueError`. Calling `add_mcp` or `remove_mcp` on a closed file system raises `ValueError`.
 
@@ -67,7 +67,7 @@ A resource's `<id>` is the first 16 hexadecimal characters of the SHA-256 digest
 
 ## Step 3: Close `/mcp` and Grant Access
 
-Close `/mcp` with one posture so connected servers are hidden by default, then grant access to a whole server, a subdirectory, or an individual tool, prompt, or resource:
+Close `/mcp` with one posture so connected servers are hidden by default, then grant access to a whole server, a subdirectory, or an individual tool, prompt, or resource. Reading a manual or resource needs `read`; calling a tool needs `contribute`:
 
 ```python
 from vfs import Authority, Principal
@@ -76,14 +76,19 @@ system = Authority.system()
 ada = Authority.of(Principal("ada"))
 
 await fs.set_posture("/mcp", "none", authority=system)
-await fs.grant("/mcp/maps", "ada", "read", authority=system)
+await fs.grant(
+    "/mcp/maps/tools/geocode", "ada", "contribute",
+    authority=system,
+)
 
-# Ada lists and reads maps; ungranted callers see nothing.
-listed = await fs.ls("/mcp", authority=ada)
-assert listed.paths == ("/mcp/maps",)
+# Ada sees and may run geocode; ungranted callers see nothing.
+listed = await fs.ls("/mcp/maps/tools", authority=ada)
+assert listed.paths == ("/mcp/maps/tools/geocode",)
 ```
 
 A named caller granted `list` or above on a leaf sees the directories leading to it; a caller with no name is shown no road and gets `vfs.unauthenticated` on closed directories.
+
+If an open posture (`contribute` or `read_write`) covers `/mcp/<server>/tools`, any tool the server adds after `serve()` started is immediately open under that posture and is reported by nothing until the server is restarted.
 
 ## Step 4: Read Manuals and Resources
 
@@ -113,12 +118,65 @@ Reading `/mcp/<server>/resources/<id>` at `read` rung or above sends one live `r
 
 ### How Lists Age
 
-A list is read again only when the server is read. A read that finds the list due is answered from the list held and starts a new one, so the first read after an idle period shows the list of the last walk, however old, and a read after the walk ends shows the new one.
+A list is read again only when the server is read or one of its tools is called. A read that finds the list due is answered from the list held and starts a new one, so the first read after an idle period shows the list of the last walk, however old, and a read after the walk ends shows the new one. Calling a tool whose snapshot is due waits for the walk to finish first; if any list of a connected server fails, every tool call on that server is refused unsent (`vfs.unavailable.backend`, exit `126`) for as long as the failure persists, until a walk succeeds.
 
 ### When a Server Is Down
 
-When a connected server loses its connection or its latest background walk fails, VFS keeps serving the last valid snapshot. Every answer that shows a caller at least one row of that server carries a warning (`severity="warning"`, `kind="vfs.unavailable.backend"`, `path="/mcp/<server>"`) stating that the list shown is the last one read and the server could not be reached. Callers who are shown no row of that server receive neither the warning nor any signal that the server exists.
+When a connected server loses its connection or its latest background walk fails, VFS keeps serving the last valid snapshot for discovery reads. Every answer that shows a caller at least one row of that server carries a warning (`severity="warning"`, `kind="vfs.unavailable.backend"`, `path="/mcp/<server>"`) stating that the list shown is the last one read and the server could not be reached. Callers who are shown no row of that server receive neither the warning nor any signal that the server exists.
 
-## Step 5: Nothing Can Be Called Yet
+## Step 5: Run a Tool
 
-In this release, connected MCP servers are read-only for discovery and resource reads. Calling `exec` on any path at or beneath `/mcp` is refused with `vfs.unsupported` and exit status `126` (`"a connected server's tool cannot be run yet"`), and `executable` is `False` on every entry under `/mcp`.
+A caller holding `contribute` at `/mcp/<server>/tools/<name>` can run the tool through `exec` or inside a shell line (by full path or by adding `/mcp/<server>/tools` to `PATH`). Passing `--help` as the first word prints the tool's manual at `read` rung without calling the server.
+
+Arguments can be supplied in any of the three spellings shared with registered tools:
+
+```python
+# 1. Option words bound to the tool's JSON Schema:
+run = await fs.exec(
+    "/mcp/maps/tools/geocode",
+    ["--query", "paris", "--limit", "3"],
+    authority=ada,
+)
+
+# 2. A JSON object directly via arguments=:
+run = await fs.exec(
+    "/mcp/maps/tools/geocode",
+    arguments={"query": "paris", "limit": 3},
+    authority=ada,
+)
+
+# 3. Raw JSON through --json (or --json - from stdin):
+run = await fs.exec(
+    "/mcp/maps/tools/geocode",
+    ["--json", '{"query":"paris","limit":3}'],
+    authority=ada,
+)
+```
+
+### Exit Statuses and Single-Send Guarantee
+
+Every tool call commits a claim row in `vfs_call_claims` **before** sending one `tools/call` request, and settles that row once a reply or known pre-send failure is observed. **VFS never sends a tool call twice** — not on disconnect, not on HTTP 5xx, and not on timeout. Even with `log=False`, the first call to a connected server's tool initializes the kernel store tables and writes the claim row. On SQLite, a claim behind a long batch waits for the busy timeout (about 20 seconds across retries) and is then refused unsent (`vfs.unavailable`, exit `126`).
+
+| Status | `success` | Meaning |
+|---|---|---|
+| `0` | `True` | Tool ran and answered without `isError`. |
+| `1` | `True` | Tool ran and reported its own error (`isError=True`, printed to `stderr`), or the server returned a JSON-RPC tool/argument error after the call was received. |
+| `2` | `False` | Bad arguments or options refused before sending (nothing sent). |
+| `124` | `False` | Call deadline passed (`vfs.timeout`). If the detail says `"the tool may have run"`, check external state before acting again. |
+| `126` | `False` | Refused before sending (permission, unauthenticated, masked `exec`, stale/failed list, unavailable claim store, or server busy) or failed after sending (`vfs.unavailable.in_doubt` / `vfs.unsupported` / `vfs.budget_exhausted`). |
+| `127` | `False` | Tool not found or hidden below `list` (nothing sent). |
+| `130` | `False` | Cancelled before sending or while awaiting reply. |
+| `137` | `False` | Input or output byte budget exceeded. |
+
+Whenever an error detail says **`"the tool may have run"`** (for example `vfs.unavailable.in_doubt` on a lost connection, HTTP 5xx, truncated JSON, or `vfs.timeout` after send), the call left the host and no complete reply was read. Do not blindly retry: inspect the external system or query unsettled rows in `vfs_call_claims` (`WHERE answered_at IS NULL`) before deciding whether to run the tool again. See [Call Log](../reference/call-log.md#vfs_call_claims) for the claim table and query.
+
+Note that if an OpenTelemetry span is active when the MCP SDK sends the request, the SDK attaches that span's trace context to the outgoing request metadata.
+
+### Tool Output, Empty Replies, and Binary Blocks
+
+Text blocks and embedded text resources are written to `stdout` (or `stderr` when `isError` is true). A tool that returns no content blocks prints `{"result":null}` followed by a newline on `stdout`.
+
+Image, audio, and binary embedded resource blocks are handled according to whether the call runs through a [session](../reference/glossary.md#session) on a root that keeps session folders:
+
+- **With a session folder:** each binary block is saved in one atomic write to `<folder>/output/<stem>.<index>.<ext>` (at any call depth, even when the reply was not truncated), recorded in `Run.saved` as a `SavedBlock`, and named on `stdout` by one line: `[image/png, 1234 bytes, saved in /tmp/.../output/<stem>.0.png]`.
+- **With no session folder** (including calls made without a session or over MCP): nothing is written, and `stdout` carries one line instead: `[image/png, 1234 bytes, not kept: this call has no session folder]`.

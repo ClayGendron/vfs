@@ -16,8 +16,9 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
+from vfs.binding import BindingTable
 from vfs.paths import MAX_SEGMENT_LENGTH, Path, byte_length, resolve_path, seam_address, validate_segment
-from vfs.storage.request_keys import canonical_json
+from vfs.storage.request_keys import canonical_json, digest
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -111,14 +112,19 @@ class DroppedCounts:
 
 @dataclass(frozen=True, slots=True)
 class ToolEntry:
-    """One validated MCP tool and its pre-rendered UTF-8 manual."""
+    """One validated MCP tool, its canonical descriptor digest, schema binding, and UTF-8 manual."""
 
     name: str
     face: Path
     seam: Path
     descriptor_json: str
+    descriptor_digest: str
     manual: str
     manual_bytes: bytes
+    binding: BindingTable
+    required: tuple[str, ...]
+    forbid_additional: bool
+    declared_properties: frozenset[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -403,14 +409,34 @@ def build_snapshot(
         if prev_tool is not None and prev_tool.descriptor_json == raw_json:
             kept_tools[name] = prev_tool
         else:
+            raw_schema = desc.get("inputSchema")
+            schema: Mapping[str, Any] = raw_schema if isinstance(raw_schema, dict) else {}
+            raw_props = schema.get("properties")
+            declared_props = (
+                frozenset(k for k in raw_props if isinstance(k, str)) if isinstance(raw_props, dict) else frozenset()
+            )
+            raw_required = schema.get("required")
+            req_list: list[str] = []
+            req_seen: set[str] = set()
+            if isinstance(raw_required, list):
+                for item in raw_required:
+                    if isinstance(item, str) and item not in req_seen:
+                        req_list.append(item)
+                        req_seen.add(item)
+            desc_digest = digest(desc)
             manual = render_tool_manual(desc, server)
             kept_tools[name] = ToolEntry(
                 name=name,
                 face=face,
                 seam=seam_address(face),
                 descriptor_json=raw_json,
+                descriptor_digest=desc_digest,
                 manual=manual,
                 manual_bytes=manual.encode("utf-8"),
+                binding=BindingTable.from_schema(name, schema),
+                required=tuple(req_list),
+                forbid_additional=schema.get("additionalProperties") is False,
+                declared_properties=declared_props,
             )
 
     kept_prompts: dict[str, PromptEntry] = {}

@@ -1,9 +1,9 @@
-"""Connection owner task, snapshot walks, live resource reads, and server lifecycle registry.
+"""Connection owner task, snapshot walks, live resource reads, and single-send tool calls.
 
 Each connected MCP server is owned by a single :class:`ServerOwner` task that
 enters and leaves the MCP SDK ``Client`` in that same task for its whole life.
-:class:`McpRegistry` owns the active, reserving, ending, and stranded server
-tables under the kernel's mount lock.
+Resource reads and tool calls each draw from their own ``in_flight`` semaphore
+so held tool calls never starve live resource reads.
 
 This module is not public.
 """
@@ -16,9 +16,11 @@ import logging
 from collections import deque
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, runtime_checkable
 
 from vfs.deadline import Deadline
+from vfs.kernel_store.claims import ClaimConflictError
+from vfs.kernel_store.store import KernelStoreUnavailable
 from vfs.mcp_servers.snapshot import (
     MCP_CATALOGUE_BYTES,
     MCP_CONNECT_MS,
@@ -37,6 +39,7 @@ from vfs.mcp_servers.snapshot import (
 from vfs.mcp_servers.transport import (
     ACTIVE_HTTP_OBS,
     CODE_METHOD_NOT_FOUND,
+    IN_DOUBT_DETAIL,
     HttpObservation,
     HttpTarget,
     ServerTarget,
@@ -45,19 +48,24 @@ from vfs.mcp_servers.transport import (
     breaks_connection,
     breaks_connection_exc,
     build_http_transport,
+    classify_call_error,
     classify_connect_error,
     decode_resource_reply,
+    extract_raw_tool_reply,
     frame_bytes_for,
     open_mcp_client,
     require_mcp_sdk,
     resolve_server_target,
+    unwrap_exceptions,
     validate_add_mcp_args,
 )
 from vfs.offload import call_offloaded, offload_pool
 from vfs.results import ErrorKind
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
+
+    from vfs.mcp_servers.reply import RawToolReply
 
 _log: Final = logging.getLogger(__name__)
 
@@ -65,10 +73,24 @@ _log: Final = logging.getLogger(__name__)
 _BACKOFF_INITIAL_MS: Final = 250
 _BACKOFF_MAX_MS: Final = 30_000
 
+SnapshotFreshness = Literal["ok", "walk_failed", "walk_blocked", "timeout", "disconnected"]
+
 
 # ---------------------------------------------------------------------------
-# ServerSource protocol, ServerOwner, factory, and McpRegistry
+# CallOutcome, ServerSource protocol, ServerOwner, and factory
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class CallOutcome:
+    """Outcome of one :meth:`ServerOwner.call_tool` dispatch, carrying reply or failure and claim state."""
+
+    reply: RawToolReply | None = None
+    error_kind: ErrorKind | None = None
+    exit_code: int = 0
+    detail: str | None = None
+    settled: bool = True
+    claim_committed: bool = True
 
 
 @runtime_checkable
@@ -137,9 +159,10 @@ class ServerOwner:
         self._generation = 0
 
         self._in_flight_sem = asyncio.Semaphore(in_flight)
+        self._call_sem = asyncio.Semaphore(in_flight)
         self._wake_event = asyncio.Event()
         self._reconnect_event = asyncio.Event()
-        self._pending_cmds: deque[_WalkCmd | _ReadCmd] = deque()
+        self._pending_cmds: deque[_WalkCmd | _ReadCmd | _CallCmd] = deque()
         self._walk_waiters: list[asyncio.Future[bool]] = []
         self._active_connect_scope: asyncio.Timeout | None = None
         self._initial_ready: asyncio.Future[None] | None = None
@@ -253,8 +276,31 @@ class ServerOwner:
             self._wake_event.set()
         return await waiter
 
+    async def ensure_fresh_snapshot(self, deadline: Deadline) -> SnapshotFreshness:
+        """Await a due snapshot walk under *deadline*, sharing concurrent walks or refusing when floor-blocked."""
+        if self._stopped:
+            return "disconnected"
+        if not self._connected:
+            return "ok"
+        if self._walking:
+            return await self._await_current_walk(deadline)
+        now = _now()
+        if not self._snapshot_needs_refresh(now):
+            return "ok"
+        if not self._walk_allowed_now(now):
+            return "walk_blocked"
+        if deadline.expired():
+            return "timeout"
+        loop = asyncio.get_running_loop()
+        waiter: asyncio.Future[bool] = loop.create_future()
+        self._walk_waiters.append(waiter)
+        self._walking = True
+        self._pending_cmds.append(_WalkCmd())
+        self._wake_event.set()
+        return await self._wait_for_walk_future(waiter, deadline)
+
     async def read_resource(self, uri: str, deadline: Deadline) -> ResourceReadResult:
-        """Fetch *uri* from the server under *deadline*, occupying one of the server's ``in_flight`` places."""
+        """Fetch *uri* from the server under *deadline*, occupying one of the server's read ``in_flight`` places."""
         if self._stopped:
             return ResourceReadResult(error_kind=ErrorKind.backend_unavailable, detail="the server is disconnected")
         if deadline.expired():
@@ -296,6 +342,88 @@ class ServerOwner:
         finally:
             self._in_flight_sem.release()
 
+    async def call_tool(
+        self,
+        *,
+        tool_name: str,
+        expected_digest: str,
+        arguments: dict[str, Any],
+        deadline: Deadline,
+        commit_claim: Callable[[], Awaitable[None]],
+    ) -> CallOutcome:
+        """Acquire a call place, verify descriptor digest, commit the claim, and send exactly one ``tools/call``."""
+        if self._stopped:
+            return _unsent_outcome(ErrorKind.backend_unavailable, 126, "the server is disconnected")
+        if deadline.expired():
+            return _unsent_outcome(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
+        try:
+            async with asyncio.timeout(deadline.remaining()):
+                await self._call_sem.acquire()
+        except TimeoutError:
+            return _unsent_outcome(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
+
+        try:
+            if self._stopped:
+                return _unsent_outcome(ErrorKind.backend_unavailable, 126, "the server is disconnected")
+            if not self._connected:
+                reconnected = await self._join_or_start_reconnect(deadline)
+                if reconnected is None:
+                    return _unsent_outcome(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
+                if not reconnected or not self._connected:
+                    return _unsent_outcome(ErrorKind.backend_unavailable, 126, "the server could not be reached")
+
+            # No await between reading the latest descriptor digest and starting the claim commit.
+            snap = self._snapshot
+            assert snap is not None
+            latest = snap.tools.get(tool_name)
+            if latest is None:
+                return _unsent_outcome(ErrorKind.not_found, 127, "tool not found")
+            if latest.descriptor_digest != expected_digest:
+                return _unsent_outcome(
+                    ErrorKind.conflict,
+                    126,
+                    "the tool changed while the call was prepared; read its manual again",
+                )
+            if self._stopped or not self._connected or self._break_requested:
+                return _unsent_outcome(ErrorKind.backend_unavailable, 126, "the server is disconnected")
+            if deadline.expired():
+                return _unsent_outcome(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
+
+            commit_refusal = await _run_claim_commit(commit_claim, deadline)
+            if commit_refusal is not None:
+                return commit_refusal
+
+            if self._stopped or not self._connected or self._break_requested:
+                return _committed_unsent(
+                    ErrorKind.backend_unavailable, 126, "the server is disconnected; the call was not sent"
+                )
+            if deadline.expired():
+                return _committed_unsent(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
+
+            loop = asyncio.get_running_loop()
+            reply: asyncio.Future[CallOutcome] = loop.create_future()
+            cmd = _CallCmd(tool_name=tool_name, arguments=arguments, deadline=deadline, reply=reply)
+            self._pending_cmds.append(cmd)
+            self._wake_event.set()
+            try:
+                async with asyncio.timeout(deadline.remaining()):
+                    return await asyncio.shield(reply)
+            except TimeoutError:
+                cmd.timed_out = True
+                cmd.cancel()
+                detail = (
+                    "the call timed out; the tool may have run"
+                    if cmd.entered
+                    else "the call timed out; the call was not sent"
+                )
+                return _committed_unsent(ErrorKind.timeout, 124, detail)
+            except asyncio.CancelledError:
+                cmd.caller_cancelled = True
+                cmd.cancel()
+                raise
+        finally:
+            self._call_sem.release()
+
     # -------------------------------------------------------------------
     # Internal owner loop and request helpers
     # -------------------------------------------------------------------
@@ -307,16 +435,42 @@ class ServerOwner:
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await asyncio.shield(task)
 
+    def _snapshot_needs_refresh(self, now: float) -> bool:
+        assert self._snapshot is not None
+        if self._forced_due or self._last_walk_failed:
+            return True
+        effective_ms = max(self._list_floor_ms, self._snapshot.min_ttl_ms)
+        return (now - self._snapshot.taken_at) >= (effective_ms / 1000.0)
+
+    def _walk_allowed_now(self, now: float) -> bool:
+        if self._forced_due or self._last_walk_attempt_at is None:
+            return True
+        return (now - self._last_walk_attempt_at) >= (self._list_floor_ms / 1000.0)
+
     def _snapshot_is_due(self, now: float) -> bool:
         assert self._snapshot is not None
         if self._forced_due:
             return True
-        if self._last_walk_attempt_at is not None and (now - self._last_walk_attempt_at) < (
-            self._list_floor_ms / 1000.0
-        ):
+        if not self._walk_allowed_now(now):
             return False
         effective_ms = max(self._list_floor_ms, self._snapshot.min_ttl_ms)
         return (now - self._snapshot.taken_at) >= (effective_ms / 1000.0)
+
+    async def _await_current_walk(self, deadline: Deadline) -> SnapshotFreshness:
+        if deadline.expired():
+            return "timeout"
+        loop = asyncio.get_running_loop()
+        waiter: asyncio.Future[bool] = loop.create_future()
+        self._walk_waiters.append(waiter)
+        return await self._wait_for_walk_future(waiter, deadline)
+
+    async def _wait_for_walk_future(self, waiter: asyncio.Future[bool], deadline: Deadline) -> SnapshotFreshness:
+        try:
+            async with asyncio.timeout(deadline.remaining()):
+                succeeded = await asyncio.shield(waiter)
+        except TimeoutError:
+            return "timeout"
+        return "ok" if succeeded else "walk_failed"
 
     def _start_reconnect(self) -> asyncio.Future[bool]:
         loop = asyncio.get_running_loop()
@@ -360,11 +514,20 @@ class ServerOwner:
 
                         initial = False
                         await self._serve_connected(client, gen)
+                except asyncio.CancelledError:
+                    if not self._stopped:
+                        raise
+                except BaseException as exc:
+                    if not self._stopped and _all_cancelled(exc):
+                        raise
+                    if not self._stopped:
+                        self._next_reconnect_at = 0.0
+                        _log.warning("mcp server %s: connection lost", self._name)
                 finally:
                     self._connected = False
                     self._walking = False
 
-                if self._stopped:
+                if self._stopped or initial:
                     return
                 await self._wait_for_reconnect_trigger()
         finally:
@@ -438,6 +601,7 @@ class ServerOwner:
 
     async def _serve_connected(self, client: Any, generation: int) -> None:
         subtasks: set[asyncio.Task[None]] = set()
+        active_cmds: set[_ReadCmd | _CallCmd] = set()
         try:
             while not self._stopped and not self._break_requested:
                 while self._pending_cmds:
@@ -446,13 +610,22 @@ class ServerOwner:
                         task = asyncio.create_task(self._run_walk_cmd(client, generation))
                         subtasks.add(task)
                         task.add_done_callback(subtasks.discard)
-                    else:
+                    elif isinstance(cmd, _ReadCmd):
                         if cmd.cancelled or cmd.reply.done():
                             continue
                         task = asyncio.create_task(self._run_read_cmd(client, generation, cmd))
                         cmd.task = task
                         subtasks.add(task)
-                        task.add_done_callback(subtasks.discard)
+                        active_cmds.add(cmd)
+                        task.add_done_callback(lambda t, c=cmd: (subtasks.discard(t), active_cmds.discard(c)))
+                    else:
+                        if cmd.cancelled or cmd.reply.done():
+                            continue
+                        task = asyncio.create_task(self._run_call_cmd(client, generation, cmd))
+                        cmd.task = task
+                        subtasks.add(task)
+                        active_cmds.add(cmd)
+                        task.add_done_callback(lambda t, c=cmd: (subtasks.discard(t), active_cmds.discard(c)))
                 self._wake_event.clear()
                 await self._wake_event.wait()
         finally:
@@ -460,15 +633,15 @@ class ServerOwner:
                 task.cancel()
             if subtasks:
                 await asyncio.gather(*subtasks, return_exceptions=True)
+            for cmd in list(active_cmds):
+                _fail_disconnected_cmd(cmd)
             self._fail_pending_cmds()
 
     def _fail_pending_cmds(self) -> None:
         while self._pending_cmds:
             cmd = self._pending_cmds.popleft()
-            if isinstance(cmd, _ReadCmd) and not cmd.reply.done():
-                cmd.reply.set_result(
-                    ResourceReadResult(error_kind=ErrorKind.backend_unavailable, detail="the server is disconnected")
-                )
+            if isinstance(cmd, (_ReadCmd, _CallCmd)):
+                _fail_disconnected_cmd(cmd)
         self._resolve_walk_waiters(False)
 
     def _resolve_walk_waiters(self, succeeded: bool) -> None:
@@ -551,9 +724,70 @@ class ServerOwner:
                 )
                 self._request_break(generation)
         finally:
+            obs.body_chunks.clear()
             ACTIVE_HTTP_OBS.reset(token)
             if result is not None and not cmd.reply.done():
                 cmd.reply.set_result(result)
+
+    async def _run_call_cmd(self, client: Any, generation: int, cmd: _CallCmd) -> None:
+        if cmd.cancelled or cmd.reply.done():
+            return
+        if self._stopped or not self._connected or self._break_requested or generation != self._generation:
+            cmd.reply.set_result(
+                _committed_unsent(
+                    ErrorKind.backend_unavailable, 126, "the server is disconnected; the call was not sent"
+                )
+            )
+            return
+        if cmd.deadline.expired():
+            cmd.reply.set_result(_committed_unsent(ErrorKind.timeout, 124, "the call timed out; the call was not sent"))
+            return
+
+        sdk = require_mcp_sdk()
+        obs = HttpObservation()
+        token = ACTIVE_HTTP_OBS.set(obs)
+        request = sdk.CallToolRequest(params=sdk.CallToolRequestParams(name=cmd.tool_name, arguments=cmd.arguments))
+        outcome: CallOutcome | None = None
+        try:
+            # No await between setting entered and invoking session.send_request.
+            cmd.entered = True
+            raw = await client.session.send_request(request, sdk.call_tool_adapter)
+            if isinstance(raw, sdk.InputRequiredResult):
+                outcome = CallOutcome(
+                    error_kind=ErrorKind.unsupported,
+                    exit_code=126,
+                    detail="the tool asked a question, and no answer can be carried yet",
+                    settled=True,
+                    claim_committed=True,
+                )
+            else:
+                outcome = CallOutcome(reply=extract_raw_tool_reply(sdk, raw), settled=True, claim_committed=True)
+        except asyncio.CancelledError:
+            if not cmd.caller_cancelled and not cmd.timed_out and not cmd.reply.done():
+                outcome = CallOutcome(
+                    error_kind=ErrorKind.in_doubt,
+                    exit_code=1,
+                    detail=IN_DOUBT_DETAIL,
+                    settled=False,
+                    claim_committed=True,
+                )
+            return
+        except Exception as exc:
+            classified_err = classify_call_error(sdk, exc, obs)
+            if classified_err.breaks_connection:
+                self._request_break(generation)
+            outcome = CallOutcome(
+                error_kind=classified_err.error_kind,
+                exit_code=classified_err.exit_code,
+                detail=classified_err.detail,
+                settled=classified_err.settled,
+                claim_committed=True,
+            )
+        finally:
+            obs.body_chunks.clear()
+            ACTIVE_HTTP_OBS.reset(token)
+            if outcome is not None and not cmd.reply.done():
+                cmd.reply.set_result(outcome)
 
     async def _walk_client(self, client: Any, deadline: Deadline) -> ServerSnapshot:
         caps = client.server_capabilities
@@ -703,160 +937,6 @@ def create_owner(
     )
 
 
-class McpRegistry:
-    """Lifecycle table for a kernel's connected, reserving, ending, and stranded MCP servers."""
-
-    def __init__(self) -> None:
-        self._servers: dict[str, ServerOwner] = {}
-        self._reserving: dict[str, ServerOwner] = {}
-        self._ending: dict[str, ServerOwner] = {}
-        self._stranded: dict[int, ServerOwner] = {}
-
-    @property
-    def servers(self) -> dict[str, ServerOwner]:
-        """Mapping of currently published server names to their owners."""
-        return self._servers
-
-    @property
-    def ending(self) -> dict[str, ServerOwner]:
-        """Mapping of server names currently completing teardown."""
-        return self._ending
-
-    def names(self) -> tuple[str, ...]:
-        """Return published server names in sorted order."""
-        return tuple(sorted(self._servers))
-
-    async def add(
-        self,
-        *,
-        lock: asyncio.Lock,
-        is_open: Callable[[], bool],
-        close_timeout: float,
-        name: str,
-        server: Any,
-        list_floor_ms: int | None = None,
-        catalogue_bytes: int | None = None,
-        resource_bytes: int | None = None,
-        in_flight: int | None = None,
-    ) -> None:
-        """Reserve *name*, connect and walk outside *lock*, and publish into :attr:`servers`."""
-        if not is_open():
-            msg = "Cannot add MCP server: filesystem is closed"
-            raise ValueError(msg)
-        validated = validate_add_mcp_args(
-            name,
-            server,
-            list_floor_ms=list_floor_ms,
-            catalogue_bytes=catalogue_bytes,
-            resource_bytes=resource_bytes,
-            in_flight=in_flight,
-        )
-        require_mcp_sdk()
-        target = resolve_server_target(validated)
-
-        async with lock:
-            if not is_open():
-                msg = "Cannot add MCP server: filesystem is closed"
-                raise ValueError(msg)
-            if name in self._servers or name in self._reserving or name in self._ending:
-                msg = f"MCP server {name!r} is already connected or in transition"
-                raise ValueError(msg)
-            owner = create_owner(
-                validated.name,
-                target,
-                list_floor_ms=validated.list_floor_ms,
-                catalogue_bytes=validated.catalogue_bytes,
-                resource_bytes=validated.resource_bytes,
-                in_flight=validated.in_flight,
-            )
-            self._reserving[name] = owner
-
-        try:
-            await owner.start()
-        except BaseException:
-            async with lock:
-                closed_meanwhile = not is_open() or self._reserving.get(name) is not owner
-                if self._reserving.get(name) is owner:
-                    del self._reserving[name]
-            if closed_meanwhile:
-                await owner.stop(timeout=close_timeout)
-                msg = "Cannot add MCP server: filesystem is closed"
-                raise ValueError(msg) from None
-            raise
-
-        async with lock:
-            if not is_open() or self._reserving.get(name) is not owner:
-                closed_meanwhile = True
-            else:
-                closed_meanwhile = False
-                del self._reserving[name]
-                self._servers[name] = owner
-
-        if closed_meanwhile:
-            await owner.stop(timeout=close_timeout)
-            msg = "Cannot add MCP server: filesystem is closed"
-            raise ValueError(msg)
-
-    async def remove(
-        self,
-        *,
-        lock: asyncio.Lock,
-        is_open: Callable[[], bool],
-        close_timeout: float,
-        name: str,
-    ) -> None:
-        """Withdraw *name* under *lock* and close its owner within *close_timeout*."""
-        if not isinstance(name, str):
-            msg = f"remove_mcp expects a server name str, got {type(name).__name__}"
-            raise TypeError(msg)
-        async with lock:
-            if not is_open():
-                msg = "Cannot remove MCP server: filesystem is closed"
-                raise ValueError(msg)
-            owner = self._servers.pop(name, None)
-            if owner is None:
-                msg = f"MCP server {name!r} is not connected"
-                raise ValueError(msg)
-            self._ending[name] = owner
-
-        def _cleanup_ending(_done: asyncio.Task[None]) -> None:
-            if self._ending.get(name) is owner:
-                del self._ending[name]
-            self._stranded.pop(id(owner), None)
-
-        try:
-            await owner.stop(timeout=close_timeout)
-        except BaseException:
-            async with lock:
-                if not owner.is_done:
-                    self._stranded[id(owner)] = owner
-                    owner.add_done_callback(_cleanup_ending)
-                else:
-                    if self._ending.get(name) is owner:
-                        del self._ending[name]
-                    self._stranded.pop(id(owner), None)
-            raise
-        else:
-            async with lock:
-                if self._ending.get(name) is owner:
-                    del self._ending[name]
-
-    def drain_for_close(self) -> dict[int, ServerOwner]:
-        """Take ownership of all active, reserving, ending, and stranded servers under the mount lock."""
-        targets: dict[int, ServerOwner] = dict(self._stranded)
-        for owner in (*self._servers.values(), *self._reserving.values(), *self._ending.values()):
-            targets.setdefault(id(owner), owner)
-        self._servers.clear()
-        self._reserving.clear()
-        self._ending.clear()
-        self._stranded = dict(targets)
-        return targets
-
-    def mark_closed(self, owner_id: int) -> None:
-        """Remove a stopped server from the stranded close table."""
-        self._stranded.pop(owner_id, None)
-
-
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -869,6 +949,73 @@ def _now() -> float:
     return instant
 
 
+def _all_cancelled(exc: BaseException) -> bool:
+    """Whether every leaf of *exc* (or a nested exception group) is ``asyncio.CancelledError``."""
+    return all(isinstance(leaf, asyncio.CancelledError) for leaf in unwrap_exceptions(exc))
+
+
+def _unsent_outcome(kind: ErrorKind, exit_code: int, detail: str) -> CallOutcome:
+    """Build a pre-claim-commit refusal outcome."""
+    return CallOutcome(error_kind=kind, exit_code=exit_code, detail=detail, settled=False, claim_committed=False)
+
+
+def _committed_unsent(kind: ErrorKind, exit_code: int, detail: str) -> CallOutcome:
+    """Build a post-claim-commit refusal outcome whose request was not sent (or timed out)."""
+    return CallOutcome(error_kind=kind, exit_code=exit_code, detail=detail, settled=False, claim_committed=True)
+
+
+async def _run_claim_commit(
+    commit_claim: Callable[[], Awaitable[None]],
+    deadline: Deadline,
+) -> CallOutcome | None:
+    """Commit the call claim under *deadline*, translating every failure into an unsent :class:`CallOutcome`."""
+    try:
+        async with asyncio.timeout(deadline.remaining()):
+            await commit_claim()
+    except ClaimConflictError as exc:
+        return _unsent_outcome(ErrorKind.conflict, 126, str(exc))
+    except KernelStoreUnavailable as exc:
+        if exc.error.kind is ErrorKind.schema_mismatch:
+            return _unsent_outcome(ErrorKind.schema_mismatch, 126, exc.error.message)
+        if exc.error.kind is ErrorKind.in_doubt:
+            return _unsent_outcome(ErrorKind.unavailable, 126, "the call was not sent")
+        return _unsent_outcome(ErrorKind.unavailable, 126, exc.error.message or "the call was not sent")
+    except TimeoutError:
+        return _unsent_outcome(ErrorKind.timeout, 124, "the call was not sent")
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return _unsent_outcome(ErrorKind.unavailable, 126, "the call was not sent")
+    return None
+
+
+def _fail_disconnected_cmd(cmd: _ReadCmd | _CallCmd) -> None:
+    """Resolve an unfinished read or call command when its connection drops or owner stops."""
+    if cmd.reply.done():
+        return
+    if isinstance(cmd, _ReadCmd):
+        cmd.reply.set_result(
+            ResourceReadResult(error_kind=ErrorKind.backend_unavailable, detail="the server is disconnected")
+        )
+        return
+    if cmd.caller_cancelled or cmd.timed_out:
+        return
+    if cmd.entered:
+        cmd.reply.set_result(
+            CallOutcome(
+                error_kind=ErrorKind.in_doubt,
+                exit_code=1,
+                detail=IN_DOUBT_DETAIL,
+                settled=False,
+                claim_committed=True,
+            )
+        )
+    else:
+        cmd.reply.set_result(
+            _committed_unsent(ErrorKind.backend_unavailable, 126, "the server is disconnected; the call was not sent")
+        )
+
+
 class _WalkRejectedError(Exception):
     """Raised internally when a server's list violates walk integrity or size bounds."""
 
@@ -878,7 +1025,7 @@ class _WalkCmd:
     """Queued snapshot walk request."""
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False)
 class _ReadCmd:
     """Queued live resource read request."""
 
@@ -894,13 +1041,34 @@ class _ReadCmd:
             self.task.cancel()
 
 
+@dataclass(slots=True, eq=False)
+class _CallCmd:
+    """Queued single-send ``tools/call`` request."""
+
+    tool_name: str
+    arguments: dict[str, Any]
+    deadline: Deadline
+    reply: asyncio.Future[CallOutcome]
+    task: asyncio.Task[None] | None = None
+    cancelled: bool = False
+    entered: bool = False
+    timed_out: bool = False
+    caller_cancelled: bool = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+        if self.task is not None and not self.task.done():
+            self.task.cancel()
+
+
 __all__ = [
+    "CallOutcome",
     "HttpObservation",
     "HttpTarget",
-    "McpRegistry",
     "ServerOwner",
     "ServerSource",
     "ServerTarget",
+    "SnapshotFreshness",
     "StdioTarget",
     "ValidatedAddArgs",
     "build_http_transport",

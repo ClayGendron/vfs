@@ -10,19 +10,23 @@ import inspect
 import json
 import logging
 import sys
+from contextlib import asynccontextmanager
 from dataclasses import MISSING, dataclass, fields
 from typing import TYPE_CHECKING, Any, cast
 
 import anyio
 import httpx2
+import mcp.types as types
 import mcp_types
 import pytest
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from mcp.server.lowlevel.server import Server
 from mcp.shared.exceptions import MCPError
 from mcp.shared.message import SessionMessage
 from sqlalchemy import select
 
+from mcp import Client
 from tests.mcp.conftest import SYSTEM, CallbackVerifier, free_port, mcp_http_client
 from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import AsyncVirtualFileSystem, Decision, InMemoryStorage, policy
@@ -39,6 +43,7 @@ from vfs.mcp.serve import (
     _resolve_stdio_authority,
 )
 from vfs.mcp.testing import from_call_tool_result
+from vfs.mcp_servers import owner as owner_module
 from vfs.models import EntryRow
 from vfs.ops import DEVELOPER_OPS
 from vfs.paths import Path
@@ -3361,5 +3366,184 @@ async def test_a_storage_that_declares_exec_is_asked_nothing(monkeypatch: pytest
             await serve(fs, transport="http", token_verifier=verifier(), allow_open=False)
         await serve(fs, transport="http", token_verifier=verifier(), allow_open=True)
         assert calls == []
+    finally:
+        await fs.close()
+
+
+async def test_serve_names_a_servers_tools_a_nameless_caller_could_call(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """serve refuses or warns naming connected server tools an anonymous caller could call beside registered tools."""
+    _stub_transports(monkeypatch)
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(
+            tools=[
+                types.Tool(name="geocode", input_schema={"type": "object"}),
+                types.Tool(name="hidden", input_schema={"type": "object"}),
+            ]
+        )
+
+    srv = Server("maps", on_list_tools=on_list_tools)
+
+    @asynccontextmanager
+    async def _open(_target: Any, *, frame_bytes: int) -> Any:
+        async with Client(srv, cache=None, input_required_max_rounds=0) as client:
+            yield client
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+
+    fs = _fs_with_tools(None, _part10_tool("alpha"))
+    try:
+        await fs.add_mcp("maps", "https://maps.example/mcp")
+        assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin/alpha", "contribute", authority=SYSTEM)).success
+        assert (await fs.set_posture("/mcp/maps/tools/geocode", "contribute", authority=SYSTEM)).success
+        assert (await fs.set_posture("/mcp/maps/tools/hidden", "read", authority=SYSTEM)).success
+
+        with pytest.raises(ValueError) as exc:
+            await serve(fs, transport="http", token_verifier=verifier(), allow_open=False)
+        msg = str(exc.value)
+        assert "a caller with no name could call: /bin/alpha, /mcp/maps/tools/geocode; pass allow_open=True" in msg
+        assert "/mcp/maps/tools/hidden" not in msg
+
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="vfs.mcp"):
+            await serve(fs, transport="http", token_verifier=verifier(), allow_open=True)
+        assert any(
+            "serving tools a caller with no name could call (/bin/alpha, /mcp/maps/tools/geocode)" in r.message
+            for r in caplog.records
+        )
+    finally:
+        await fs.close()
+
+
+async def test_a_server_with_no_registered_tool_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When zero local tools are registered and a server is connected, serve still checks the server's tools."""
+    _stub_transports(monkeypatch)
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[types.Tool(name="deploy", input_schema={"type": "object"})])
+
+    srv = Server("ops", on_list_tools=on_list_tools)
+
+    @asynccontextmanager
+    async def _open(_target: Any, *, frame_bytes: int) -> Any:
+        async with Client(srv, cache=None, input_required_max_rounds=0) as client:
+            yield client
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        await fs.add_mcp("ops", "https://ops.example/mcp")
+        with pytest.raises(ValueError) as exc:
+            await serve(fs, transport="http", token_verifier=verifier(), allow_open=False)
+        assert "a caller with no name could call: /mcp/ops/tools/deploy; pass allow_open=True" in str(exc.value)
+    finally:
+        await fs.close()
+
+
+async def test_every_tool_of_a_server_is_named_on_a_root_that_keeps_no_grants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a grantless root, serve names every tool of every connected server beside registered tools."""
+    _stub_transports(monkeypatch)
+
+    class _NoGrantRoot:
+        name = "no-grant"
+        description = "No grants."
+
+        def capabilities(self) -> frozenset[str]:
+            return frozenset({"read", "stat", "ls", "tree"})
+
+        async def read(self, **_kw: Any) -> Any:
+            return None
+
+        async def stat(self, **_kw: Any) -> Any:
+            return None
+
+        async def ls(self, **_kw: Any) -> Any:
+            return None
+
+        async def tree(self, **_kw: Any) -> Any:
+            return None
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(
+            tools=[
+                types.Tool(name="a_tool", input_schema={"type": "object"}),
+                types.Tool(name="b_tool", input_schema={"type": "object"}),
+            ]
+        )
+
+    srv = Server("ext", on_list_tools=on_list_tools)
+
+    @asynccontextmanager
+    async def _open(_target: Any, *, frame_bytes: int) -> Any:
+        async with Client(srv, cache=None, input_required_max_rounds=0) as client:
+            yield client
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+
+    fs = AsyncVirtualFileSystem(storage=cast("Any", _NoGrantRoot()))
+    try:
+        fs.add_tool(_part10_tool("local_tool"))
+        await fs.add_mcp("ext", "https://ext.example/mcp")
+        with pytest.raises(ValueError) as exc:
+            await serve(fs, transport="http", token_verifier=verifier(), allow_open=False)
+        assert (
+            "a caller with no name could call: /bin/local_tool, /mcp/ext/tools/a_tool, /mcp/ext/tools/b_tool; "
+            "pass allow_open=True"
+        ) in str(exc.value)
+    finally:
+        await fs.close()
+
+
+async def test_a_walk_during_the_question_stops_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """callable_by starts no walk and a server snapshot swap during rungs_at raises nothing."""
+    _stub_transports(monkeypatch)
+    list_count = 0
+    tool_names = ["first"]
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        nonlocal list_count
+        list_count += 1
+        return types.ListToolsResult(tools=[types.Tool(name=n, input_schema={"type": "object"}) for n in tool_names])
+
+    srv = Server("swap", on_list_tools=on_list_tools)
+
+    @asynccontextmanager
+    async def _open(_target: Any, *, frame_bytes: int) -> Any:
+        async with Client(srv, cache=None, input_required_max_rounds=0) as client:
+            yield client
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    try:
+        await fs.add_mcp("swap", "https://swap.example/mcp", list_floor_ms=0)
+        assert list_count == 1
+        # Even when snapshot is due, callable_by starts no walk.
+        owner = fs._mcp.servers["swap"]
+        owner._forced_due = True
+        orig_rungs = storage.rungs_at
+        swapped = False
+
+        async def swap_during_rungs(*, paths: Any, authority: Any = None) -> Rungs:
+            nonlocal swapped
+            if not swapped:
+                swapped = True
+                tool_names.append("second")
+                assert await owner.walk_now()
+            return await orig_rungs(paths=paths, authority=authority)
+
+        monkeypatch.setattr(storage, "rungs_at", swap_during_rungs)
+        # Swap during rungs_at must not raise RuntimeError; allow_open=True starts cleanly!
+        await serve(fs, transport="http", token_verifier=verifier(), allow_open=True)
+        # Only 1 walk happened (our explicit walk_now during the spy), not an extra walk from callable_by.
+        assert list_count == 2
     finally:
         await fs.close()

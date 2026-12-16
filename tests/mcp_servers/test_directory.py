@@ -180,10 +180,10 @@ async def test_the_rows_at_each_rung(engine: str, tmp_path: FsPath) -> None:
         index_path = "/mcp/maps/resources/index"
         res_path = f"/mcp/maps/resources/{legend_id}"
 
-        # 1. System sees everything without grants.
+        # 1. System sees everything without grants; tools are executable at contribute while non-tools are not.
         for p in (tool_path, prompt_path, index_path, res_path):
             st = await fs.stat(p, authority=SYSTEM)
-            assert st.success and st.one().executable is False
+            assert st.success and st.one().executable is (p == tool_path)
             rd = await fs.read(p, authority=SYSTEM)
             assert rd.success and rd.one().content is not None
 
@@ -438,7 +438,7 @@ async def test_exec_beneath_the_head_is_unsupported_for_every_name() -> None:
                 assert len(ans.errors) == 1
                 assert ans.errors[0].kind is ErrorKind.unsupported
                 assert str(ans.errors[0].path) == p
-                assert "a connected server's tool cannot be run yet" in ans.errors[0].message
+                assert "exec is disabled on this mount" in ans.errors[0].message
             assert answers[0] == answers[1] == answers[2]
 
         assert rungs_asked == 0

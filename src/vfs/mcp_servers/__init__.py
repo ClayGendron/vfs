@@ -1,10 +1,11 @@
-"""Connected MCP servers mounted as read-only directories beneath ``/mcp``.
+"""Connected MCP servers mounted as directories beneath ``/mcp`` with single-send ``exec``.
 
 This package owns the immutable server snapshots, manual and index rendering,
 peer-text cleaning, transport and connection owner task, server lifecycle
-registry, and router-served directory and fanout dispatch for connected MCP
-servers. It sits above ``vfs.caller_rights`` and beneath ``vfs.session_guard``,
-``vfs.rewind``, and ``vfs.catalogue``.
+registry, single-send tool execution and reply rendering, and router-served
+directory and fanout dispatch for connected MCP servers. It sits above
+``vfs.caller_rights`` and beneath ``vfs.session_guard``, ``vfs.rewind``, and
+``vfs.catalogue``.
 
 This package is not public.
 """
@@ -12,18 +13,27 @@ This package is not public.
 from __future__ import annotations
 
 from vfs.mcp_servers.batch import answer_mcp_batch
+from vfs.mcp_servers.call import (
+    McpExecRuntime,
+    answer_mcp_exec,
+    answer_mcp_takes_stdin,
+)
 from vfs.mcp_servers.directory import (
     MCP_HEAD,
     MCP_SEAM_HEAD,
     answer_mcp_read,
-    refuse_mcp_exec,
 )
 from vfs.mcp_servers.fanout import answer_mcp_fanout
 from vfs.mcp_servers.owner import (
-    McpRegistry,
+    CallOutcome,
     ServerOwner,
     ServerSource,
     create_owner,
+)
+from vfs.mcp_servers.registry import McpRegistry
+from vfs.mcp_servers.reply import (
+    MCP_BLOCK_LIMIT,
+    PlannedBlockSave,
 )
 from vfs.mcp_servers.snapshot import (
     MANIFEST_CELL_BUDGET,
@@ -69,6 +79,7 @@ from vfs.mcp_servers.transport import (
 __all__ = [
     "MANIFEST_CELL_BUDGET",
     "MANIFEST_DESCRIPTION_BUDGET",
+    "MCP_BLOCK_LIMIT",
     "MCP_CATALOGUE_BYTES",
     "MCP_CONNECT_MS",
     "MCP_DESCRIPTOR_BYTES",
@@ -84,9 +95,12 @@ __all__ = [
     "MCP_SNAPSHOT_OFFLOAD_BYTES",
     "REMOVED_CODE_POINT_RANGES",
     "SERVER_SUBDIRS",
+    "CallOutcome",
     "DroppedCounts",
     "HttpTarget",
+    "McpExecRuntime",
     "McpRegistry",
+    "PlannedBlockSave",
     "PromptEntry",
     "ResourceEntry",
     "ResourceReadResult",
@@ -98,14 +112,15 @@ __all__ = [
     "StdioTarget",
     "ToolEntry",
     "answer_mcp_batch",
+    "answer_mcp_exec",
     "answer_mcp_fanout",
     "answer_mcp_read",
+    "answer_mcp_takes_stdin",
     "build_snapshot",
     "clean_peer_cell",
     "clean_peer_text",
     "create_owner",
     "descriptor_bytes",
-    "refuse_mcp_exec",
     "render_prompt_manual",
     "render_resources_index",
     "render_tool_manual",

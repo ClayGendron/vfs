@@ -106,6 +106,7 @@ if TYPE_CHECKING:
     from vfs.authority import Authority
     from vfs.cursor import Cursor
     from vfs.listing import PathFilters
+    from vfs.mcp_servers.snapshot import ServerSnapshot
     from vfs.mounts import Mount
     from vfs.offload import PlaceBorrow
     from vfs.results import A
@@ -926,48 +927,64 @@ async def answer_bin_exec(
                 lifecycle.end()
 
 
-async def callable_by(catalogue: Catalogue, mount: Mount, authority: Authority) -> tuple[Path, ...]:
-    """Return the face paths of registered tools in *catalogue* that *authority* may call, in name order.
+async def callable_by(
+    catalogue: Catalogue,
+    mount: Mount,
+    authority: Authority,
+    *,
+    mcp_snapshots: Sequence[ServerSnapshot] = (),
+) -> tuple[Path, ...]:
+    """Return face paths of registered and connected-server tools *authority* may call, in sorted order.
 
-    Applies the root storage rights rule: a storage supporting ``rungs_at`` is asked once for every
-    registered tool, a storage declaring no grant verbs allows every caller to call every tool with
-    no ``rungs_at`` call, and a storage declaring grants without ``rungs_at`` allows nobody to call
-    any tool. Raises ``RuntimeError`` when ``rungs_at`` raises or answers with no rungs.
+    Applies the root storage rights rule: a storage supporting ``rungs_at`` is asked once for registered
+    tools and once more for connected-server tools (when each set is non-empty), a storage declaring no
+    grant verbs allows every caller to call every tool with no ``rungs_at`` call, and a storage declaring
+    grants without ``rungs_at`` allows nobody to call any tool. Raises ``RuntimeError`` when ``rungs_at``
+    raises or answers with no rungs.
     """
-    if not catalogue.names:
+    mcp_tools = sorted(
+        (snap.tools[name] for snap in mcp_snapshots for name in snap.tool_names),
+        key=lambda entry: entry.face,
+    )
+    if not catalogue.names and not mcp_tools:
         return ()
     mode = _root_rights_mode(mount)
     if mode == "unreadable_grants":
         return ()
     if mode == "no_grants" or authority.is_system:
-        return catalogue.paths
-    seams = [catalogue.entries[name].seam for name in catalogue.names]
+        return (*catalogue.paths, *(entry.face for entry in mcp_tools))
     assert isinstance(mount.storage, SupportsRungsAt)
     who_label = "a caller with no name" if authority.is_anonymous else "the caller"
-    try:
-        answered = await mount.storage.rungs_at(paths=seams, authority=authority)
-    except Exception as exc:
-        msg = f"failed to inspect the tools {who_label} could call on mount {mount.path}: {exc}"
-        raise RuntimeError(msg) from exc
-    if not answered.success or answered.rungs is None:
-        detail = answered.error_message or "rungs_at returned no rungs"
-        msg = f"failed to inspect the tools {who_label} could call on mount {mount.path}: {detail}"
-        raise RuntimeError(msg)
-    rungs = answered.rungs
     need = LEVEL_RANK[TOOL_CALL_RUNG]
     callable_paths: list[Path] = []
-    for name in catalogue.names:
-        entry = catalogue.entries[name]
-        rung = rungs.get(entry.seam)
-        rank = LEVEL_RANK.get(rung) if rung is not None else None
-        if rank is None:
-            msg = (
-                f"failed to inspect the tools {who_label} could call on mount {mount.path}: "
-                "incomplete rungs_at response"
-            )
+    groups: list[list[tuple[Path, Path]]] = []
+    if catalogue.names:
+        groups.append([(catalogue.entries[name].seam, catalogue.entries[name].face) for name in catalogue.names])
+    if mcp_tools:
+        groups.append([(entry.seam, entry.face) for entry in mcp_tools])
+    for pairs in groups:
+        seams = [seam for seam, _face in pairs]
+        try:
+            answered = await mount.storage.rungs_at(paths=seams, authority=authority)
+        except Exception as exc:
+            msg = f"failed to inspect the tools {who_label} could call on mount {mount.path}: {exc}"
+            raise RuntimeError(msg) from exc
+        if not answered.success or answered.rungs is None:
+            detail = answered.error_message or "rungs_at returned no rungs"
+            msg = f"failed to inspect the tools {who_label} could call on mount {mount.path}: {detail}"
             raise RuntimeError(msg)
-        if rank >= need:
-            callable_paths.append(entry.face)
+        rungs = answered.rungs
+        for seam, face in pairs:
+            rung = rungs.get(seam)
+            rank = LEVEL_RANK.get(rung) if rung is not None else None
+            if rank is None:
+                msg = (
+                    f"failed to inspect the tools {who_label} could call on mount {mount.path}: "
+                    "incomplete rungs_at response"
+                )
+                raise RuntimeError(msg)
+            if rank >= need:
+                callable_paths.append(face)
     return tuple(callable_paths)
 
 

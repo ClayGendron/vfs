@@ -549,10 +549,11 @@ async def _answer_grep(
     for path, verdict in zip(ordered_paths, verdicts, strict=True):
         if verdict is None:
             continue
-        owner, leaf, _rung = candidates[path]
+        owner, leaf, rung = candidates[path]
         hits.append(
             _grep_hit(
                 leaf,
+                rung,
                 lines=tuple(verdict.lines) if verdict.lines is not None else None,
                 count=verdict.count,
                 output_mode=options.output_mode,
@@ -639,6 +640,7 @@ def _collect_grep_leaves(
 
 def _grep_hit(
     leaf: LeafRef,
+    rung: Rung,
     *,
     lines: tuple[Any, ...] | None,
     count: int | None,
@@ -650,7 +652,7 @@ def _grep_hit(
         "source": "text",
         "mime_type": "text/plain",
         "size_bytes": len(text_bytes),
-        "executable": False,
+        "executable": leaf.kind == "tool" and LEVEL_RANK[rung] >= LEVEL_RANK["contribute"],
     }
     fields, populated = project_fields(leaf.face, available, columns)
     if columns is not None and "content" in columns and output_mode == "lines":

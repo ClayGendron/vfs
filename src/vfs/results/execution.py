@@ -82,6 +82,24 @@ class SavedStream(BaseModel, frozen=True):
     """The printed lines of the stream the reply left out, as its marker counts them."""
 
 
+class SavedBlock(BaseModel, frozen=True):
+    """One binary block of a connected server tool's reply saved in a :term:`session folder`.
+
+    The stream prints one line naming the media type, byte count, and path,
+    while ``Run.saved`` carries the kernel's own record outside the text so a
+    peer's text block cannot forge a saved file entry.
+    """
+
+    index: int
+    """The 0-based position of the block in the reply's ``content`` list."""
+    media_type: str
+    """The validated media type of the block, or ``application/octet-stream``."""
+    bytes: int
+    """The decoded byte size of the saved block."""
+    path: str
+    """The whole path of the file, from ``/``, as a verb takes it and not quoted for a shell."""
+
+
 class Run(Outcome):
     """What ``cli`` and ``exec`` return: what was printed, and how it exited.
 
@@ -118,9 +136,10 @@ class Run(Outcome):
     the reply, its first whole lines and one marker line; the whole is the file ``saved`` names."""
     stderr: str = ""
     """What was written to standard error, cut through a :term:`session` as ``stdout`` is."""
-    saved: tuple[SavedStream, ...] = ()
-    """The files that hold the streams the :term:`kernel` cut from this reply, standard output first. Empty
-    for every reply but one made through a :term:`session` and cut. Only the kernel sets it."""
+    saved: tuple[SavedStream | SavedBlock, ...] = ()
+    """The files the :term:`kernel` saved in the :term:`session folder` for this reply: cut streams
+    (:class:`SavedStream`, standard output first) followed by any binary blocks (:class:`SavedBlock`)
+    saved from connected server tool replies in execution order. Only the kernel sets it."""
     exit_code: int = Field(0, ge=0, le=255)
     """``$?``: the last command's status, or the status of the refusal when nothing ran. For a line, 2 when it
     could not run as written, 124 when its deadline passed, 130 when it was cancelled and 137 when a budget ended it."""
@@ -215,12 +234,14 @@ class Run(Outcome):
 
 
 class ExecStreams(NamedTuple):
-    """What an internal ``exec`` entry returns to a shell line: ordered byte writes and the :class:`Run`."""
+    """Internal ``exec`` return value: ordered byte writes, the :class:`Run`, and saved blocks."""
 
     writes: tuple[tuple[int, bytes], ...]
     """Ordered ``(stream, bytes)`` writes (``1`` stdout, ``2`` stderr) preserved without decoding."""
     run: Run
     """The normalized :class:`Run` carrying exit status, decoded text streams, and classified errors."""
+    saved: tuple[SavedBlock, ...] = ()
+    """Binary blocks saved by the kernel during this ``exec`` call, in execution order."""
 
 
 def writes_from_run(run: Run) -> tuple[tuple[int, bytes], ...]:
@@ -322,7 +343,7 @@ def reply_cut(run: Run, *, budget: int, hints: Mapping[Stream, str]) -> tuple[St
     text left out. The function is pure: it reads *run* and writes
     nothing.
     """
-    saved = {entry.stream: entry for entry in run.saved}
+    saved = {entry.stream: entry for entry in run.saved if isinstance(entry, SavedStream)}
     cuts: list[StreamCut] = []
     for stream, share in _shares(len(run.stdout), len(run.stderr), budget):
         cut = _stream_cut(stream, getattr(run, stream), share, hints[stream], saved.get(stream))
@@ -337,13 +358,16 @@ def with_cut(
     """*run* with each cut stream as its head and its marker line, naming *saved*, and warned of *refusal*.
 
     *saved* names the files that hold the cut streams, and *refusal* is
-    the warning of a save that failed, or ``None``. With no cut, no file
-    and no refusal, *run* is returned as it is.
+    the warning of a save that failed, or ``None``. Any non-stream entries
+    (such as :class:`SavedBlock`) already on ``run.saved`` are preserved
+    after *saved*. With no cut, no file and no refusal, *run* is returned
+    as it is.
     """
     if not cuts and not saved and refusal is None:
         return run
+    blocks = tuple(entry for entry in run.saved if isinstance(entry, SavedBlock))
     update: dict[str, Any] = {cut.stream: _drawn(cut) for cut in cuts}
-    update["saved"] = saved
+    update["saved"] = (*saved, *blocks)
     if refusal is not None:
         update["errors"] = [*run.errors, refusal]
     return run.model_copy(update=update)
@@ -399,12 +423,13 @@ def stream_hint(
 def run_hint(run: Run) -> str:
     """The one hint that stands for the whole reply of *run*, where one marker is drawn for both streams.
 
-    It names every file ``run.saved`` names. With none, it is
+    It names every saved stream ``run.saved`` names. With none, it is
     :data:`LINE_HINT` for ``cli`` and :data:`EXEC_HINT` for any other.
     """
-    if not run.saved:
+    streams = [entry for entry in run.saved if isinstance(entry, SavedStream)]
+    if not streams:
         return LINE_HINT if run.op == "cli" else EXEC_HINT
-    first, *rest = run.saved
+    first, *rest = streams
     told = f"{first.stream} is saved whole in {shell_word(first.path)}"
     return told + "".join(f", and {entry.stream} in {shell_word(entry.path)}" for entry in rest)
 
@@ -531,7 +556,7 @@ def run_of(answer: Outcome) -> Run:
 def _hints(run: Run) -> dict[Stream, str]:
     """The hint of each stream of *run* where a reply is drawn: its saved file, or that it has none."""
     op = run.op or ""
-    paths = {saved.stream: saved.path for saved in run.saved}
+    paths = {saved.stream: saved.path for saved in run.saved if isinstance(saved, SavedStream)}
     return {stream: stream_hint(stream, op=op, path=paths.get(stream), other_saved=bool(paths)) for stream in STREAMS}
 
 

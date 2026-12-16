@@ -119,6 +119,15 @@ def output_path(folder: str, stem: str, stream: Literal["stdout", "stderr"]) -> 
     return f"{folder}/{OUTPUT_DIRECTORY}/{stem}.{stream}.txt"
 
 
+def block_output_path(folder: str, stem: str, index: int, ext: str) -> str:
+    """Return the path of the file that holds binary block ``index`` of reply ``stem`` in ``folder``.
+
+    It is ``<folder>/output/<stem>.<index>.<ext>`` where ``index`` is decimal with no padding,
+    so it never collides with :func:`output_path`. The call does no I/O.
+    """
+    return f"{folder}/{OUTPUT_DIRECTORY}/{stem}.{index}.{ext}"
+
+
 # ---------------------------------------------------------------------------
 # The hint on a refusal
 # ---------------------------------------------------------------------------

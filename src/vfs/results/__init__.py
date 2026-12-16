@@ -29,7 +29,7 @@ from vfs.results.envelope import (
     validation_message,
     wrong_kind,
 )
-from vfs.results.execution import Run, SavedStream
+from vfs.results.execution import Run, SavedBlock, SavedStream
 from vfs.results.grants import Grant, Grants, Membership, RelabelReport, Rungs
 from vfs.results.graph import Graph
 from vfs.results.kinds import (
@@ -67,6 +67,7 @@ __all__ = [
     "Rows",
     "Run",
     "Rungs",
+    "SavedBlock",
     "SavedStream",
     "Severity",
     "Versions",
