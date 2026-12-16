@@ -129,8 +129,14 @@ def test_a_different_answer_is_red() -> None:
     assert _kinds(compare(base, current)) == {("w", "fingerprint"): "regression"}
 
 
-def test_background_statements_are_gated_too() -> None:
-    assert _kinds(compare(*_pair(bg_statements=3))) == {("w", "background.statements"): "regression"}
+def test_background_work_is_gated_in_the_call_total() -> None:
+    assert _kinds(compare(*_pair(bg_statements=3))) == {("w", "statements"): "regression"}
+
+
+def test_work_that_moves_between_the_call_and_the_background_is_no_change() -> None:
+    base = _result(_meta(), [_workload(statements=12, bg_statements=0)])
+    current = _result(_meta(), [_workload(statements=9, bg_statements=3)])
+    assert compare(base, current) == []
 
 
 def test_a_workload_that_became_slow_is_red_and_one_absent_is_reported_only() -> None:

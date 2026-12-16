@@ -3,7 +3,8 @@
 Each is a region of its own under ``/shapes``, so the workloads of the original corpus and their
 counts do not move. A wide directory and a narrow one; a graph with a hub, a dense cluster, a chain
 and a small star; a ladder of callers holding 1 to 10,000 direct grants on paths that never merge,
-and a group of 20 members holding 1,000 through the group. Hostile and control files for the term
+and a group of 20 members holding 1,000 through the group, one of whom owns 5 files spread through each
+directory. Hostile and control files for the term
 interner are generated at run time, as are the pages of the wide vector write.
 """
 
@@ -14,6 +15,8 @@ import random
 import string
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+
+from sqlalchemy import update
 
 from vfs import Authority, Edge, Entry, Path
 
@@ -40,6 +43,9 @@ LADDER, LADDER_DIRS, LADDER_PER_DIR = "/shapes/ladder", 100, 100
 LADDER_FILES = LADDER_DIRS * LADDER_PER_DIR
 LADDER_EDGES = 100
 GROUP, GROUP_MEMBERS, GROUP_GRANTS = "group:ladder", 20, 1_000
+OWNER = "ladder-m01"
+"""A member of the group who owns 5 files spread through each of the wide and the narrow directory."""
+OWNED = 5
 
 MAX_INDEXABLE_BYTES = 2 * 1024 * 1024
 """The largest body the index takes on every head under test; hostile files sit just under it."""
@@ -111,11 +117,13 @@ async def build_shapes(storage: DatabaseStorage) -> dict[str, Any]:
     entries += [Entry(path=Path(cluster_node(i)), content=f"cluster node {i}\n") for i in range(CLUSTER_NODES)]
     entries += [Entry(path=Path(chain_node(i)), content=f"chain node {i}\n") for i in range(CHAIN_DEPTH + 1)]
     entries += [Entry(path=Path(ladder_file(i)), content=_ladder_body(i)) for i in range(LADDER_FILES)]
+    entries += [Entry(path=Path(path), content=f"owned {path}\n") for path in _owned_paths()]
     for start in range(0, len(entries), 2_000):
         written = await storage.write(entries=entries[start : start + 2_000], parents=True, authority=system)
         _check(written, "writing the shapes region")
     for start in range(0, len(edges := _edges()), 1_000):
         _check(await storage.mkedge(edges=edges[start : start + 1_000], authority=system), "the shapes edges")
+    await _own(storage)
     await _grant(storage, READER, ["/shapes"])
     for rung in all_rungs()[:-1]:
         await _grant(storage, rung_principal(rung), rung_paths(rung))
@@ -124,6 +132,7 @@ async def build_shapes(storage: DatabaseStorage) -> dict[str, Any]:
     await _grant(storage, GROUP, rung_paths(GROUP_RUNG))
     return {
         "reader": READER,
+        "owner": OWNER,
         "files": len(entries),
         "edges": len(edges),
         "rungs": {rung: {"principal": rung_principal(rung), "first": rung_paths(rung)[0]} for rung in all_rungs()},
@@ -192,6 +201,18 @@ async def _grant(storage: DatabaseStorage, principal: str, paths: list[str]) -> 
             await session.execute(storage._host.tables.grants.insert(), rows[start : start + 500])
     granted = await storage.grant(path=Path(paths[-1]), principal=principal, level="read", authority=Authority.system())
     _check(granted, f"the grants of {principal}")
+
+
+def _owned_paths() -> list[str]:
+    paths = [f"{WIDE}/f{i:05d}_owned.txt" for i in range(0, WIDE_FILES, WIDE_FILES // OWNED)]
+    return paths + [f"{NARROW}/f{i:05d}_owned.txt" for i in range(0, NARROW_FILES, NARROW_FILES // OWNED)]
+
+
+async def _own(storage: DatabaseStorage) -> None:
+    # Ownership is set on the rows, as the review's skip-scan repro does; the owner holds no grant on them.
+    entry = storage._host.tables.entry
+    async with storage._host.session_factory() as session, session.begin():
+        await session.execute(update(entry).where(entry.c.path.in_(_owned_paths())).values(owner_id=OWNER))
 
 
 def _check(outcome: Any, what: str) -> None:

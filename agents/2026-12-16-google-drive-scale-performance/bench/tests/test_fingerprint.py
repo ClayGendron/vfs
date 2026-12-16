@@ -43,5 +43,11 @@ def test_row_order_matters_only_where_the_verb_defines_it() -> None:
     assert fingerprint(answer, ordered=False) == fingerprint(reversed_rows, ordered=False)
 
 
+def test_the_time_a_maintenance_pass_ran_is_left_out() -> None:
+    assert fingerprint({"retention": {"destroyed": 1, "ran_at": "t0"}}, ordered=True) == fingerprint(
+        {"retention": {"destroyed": 1, "ran_at": "t1"}}, ordered=True
+    )
+
+
 def test_plain_answers_are_fingerprinted_too() -> None:
     assert fingerprint({"ok": 3}, ordered=True) != fingerprint({"ok": 4}, ordered=True)

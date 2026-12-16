@@ -46,7 +46,7 @@ COUNTED_STEP_GRANULARITY = 100
 """The progress handler of a counted SQLite storage fires every 100 virtual-machine steps."""
 TIMED_STEP_GRANULARITY = 10_000
 """A timed SQLite storage carries the handler only to enforce the deadline, so it fires rarely."""
-VOLATILE_FIELDS = frozenset({"created_at", "updated_at", "deleted_at", "granted_at", "vid", "entry_id", "id"})
+VOLATILE_FIELDS = frozenset({"created_at", "updated_at", "deleted_at", "granted_at", "ran_at", "vid", "entry_id", "id"})
 """Wall-clock fields and generated identifiers, left out of a fingerprint by name."""
 FLOAT_DIGITS = 6
 TOP_STATEMENTS = 5

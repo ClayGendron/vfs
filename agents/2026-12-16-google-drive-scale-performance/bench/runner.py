@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import dataclasses
 import datetime as dt
 import importlib.metadata
 import json
@@ -44,6 +45,7 @@ from .gate import HARNESS_VERSION, RefusedError, check_shapes, failed, render
 from .gate import compare as compare_files
 from .latency_proxy import proxy_for
 from .meter import Front, measure
+from .network import PROFILES
 from .workloads import ALL_FRONTS, FRONTS
 
 ENV_LINUX_DIR = "VFS_BENCH_LINUX_DIR"
@@ -161,7 +163,7 @@ async def result_meta(engine: EngineKind, manifest: CorpusManifest, admin_url: s
     commit = _git(source, "rev-parse", "HEAD")
     root = pathlib.Path(_git(source, "rev-parse", "--show-toplevel"))
     dirty = bool(_git(root, "status", "--porcelain", "--untracked-files=no", "--", "src", "crates"))
-    code = _git(root, "log", "-1", "--format=%H", "--", "src", "crates")
+    code = _git(root, "log", "-1", "--format=%H", "--", ".", ":(exclude)agents")
     engine_version, vector_version = await _engine_versions(engine, admin_url)
     pages, page_size = os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")
     return {
@@ -179,6 +181,7 @@ async def result_meta(engine: EngineKind, manifest: CorpusManifest, admin_url: s
         "kernel_commit": manifest.kernel_commit,
         "scale": manifest.scale,
         "harness_version": HARNESS_VERSION,
+        "network_profiles": {name: dataclasses.asdict(profile) for name, profile in PROFILES.items()},
     }
 
 

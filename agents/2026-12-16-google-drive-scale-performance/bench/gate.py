@@ -53,8 +53,12 @@ RULES: tuple[Rule, ...] = (
     Rule("rows", "difference"),
     Rule("fingerprint", "difference"),
 )
-BACKGROUND_RULES = tuple(r for r in RULES if r.kind in ("increase", "relative"))
-"""Background counts follow the additive rules under the name ``background.<count>``."""
+ADDITIVE_KINDS = ("increase", "relative")
+"""Rules of counts that add up; they compare the call's total, foreground plus background.
+
+The split between the two is by time, so a background task that starts during the call lands on either
+side from run to run; the total does not move.
+"""
 
 # ---------------------------------------------------------------------------
 # Names the shape checks and the workloads share
@@ -175,18 +179,14 @@ def compare(
         if cur is None or base["status"] != "ok" or cur["status"] != "ok":
             verdicts.extend(_status(name, base, cur))
             continue
-        checks = [(rule, rule.count, _value(base, rule.count), _value(cur, rule.count)) for rule in RULES]
-        checks += [
-            (rule, f"background.{rule.count}", base["background"].get(rule.count), cur["background"].get(rule.count))
-            for rule in BACKGROUND_RULES
-        ]
-        for rule, label, before, after in checks:
+        for rule in RULES:
+            before, after = gated_value(base, rule), gated_value(cur, rule)
             if before is None or after is None:
                 continue
             if _regressed(rule, before, after):
-                verdicts.append(_judged(Verdict(name, label, before, after, "regression"), accepted, after))
+                verdicts.append(_judged(Verdict(name, rule.count, before, after, "regression"), accepted, after))
             elif _improved(rule, before, after):
-                verdicts.append(Verdict(name, label, before, after, "improvement"))
+                verdicts.append(Verdict(name, rule.count, before, after, "improvement"))
     return verdicts
 
 
@@ -207,6 +207,14 @@ def check_shapes(result: dict[str, Any], accepted: tuple[Accepted, ...] = ACCEPT
         verdict = Verdict(shape.name, shape.count, bottom, top, kind, f"{measured:.2f} against at most {shape.bound}")
         verdicts.append(_judged(verdict, accepted, measured) if kind == "regression" else verdict)
     return verdicts
+
+
+def gated_value(workload: dict[str, Any], rule: Rule) -> Any:
+    """The value a rule reads: the call's total for an additive count, the foreground value otherwise."""
+    value = _value(workload, rule.count)
+    if value is None or rule.kind not in ADDITIVE_KINDS:
+        return value
+    return value + workload.get("background", {}).get(rule.count, 0)
 
 
 def failed(verdicts: list[Verdict]) -> bool:

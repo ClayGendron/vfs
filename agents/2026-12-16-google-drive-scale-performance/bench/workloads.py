@@ -282,10 +282,10 @@ def wide(m: CorpusManifest) -> list[Workload]:
     """One page of ``ls`` and a glob with a literal prefix, in a directory of 10,000 children and one of 100.
 
     The page is listed twice: by the reader, who holds one grant on the region, and by a member of the
-    group, who holds 1,000 grants elsewhere and so sees none of the directory's children.
+    group, who holds 1,000 grants elsewhere and sees only the 5 files it owns in the directory.
     """
     who = Authority.of(Principal(m.shapes["reader"]))
-    member = Authority.of(Principal(m.shapes["rungs"][GROUP_RUNG]["principal"]))
+    member = Authority.of(Principal(m.shapes["owner"]))
     out = []
     for size, root in (("wide", shapes.WIDE), ("narrow", shapes.NARROW)):
         out.append(Workload(f"shapes_ls_page_{size}", "wide", "reader", DIRECTORIES, _ls(Path(root), who, limit=100)))

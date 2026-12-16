@@ -6,7 +6,6 @@ import json
 import os
 import pathlib
 import random
-import re
 import shutil
 import sqlite3
 import subprocess
@@ -88,7 +87,7 @@ GDRIVE_PROFILES: dict[str, tuple[str, int, int, int]] = {
     "gdrive_1000": ("u0003", 10, 800, 200),
 }
 
-_INCLUDE_RE = re.compile(r'#include\s*[<"]([^>"]+)[>"]')
+_TERMINATE = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :db AND pid <> pg_backend_pid()"
 
 
 @dataclass
@@ -126,80 +125,6 @@ class CorpusManifest:
         data = json.loads(path.read_text(encoding="utf-8"))
         data["write_payload_files"] = [tuple(pair) for pair in data["write_payload_files"]]
         return cls(**data)
-
-
-def _scan_linux_files(
-    linux_dir: pathlib.Path, needed: int, seed: int = 20261216
-) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """Read deterministic UTF-8 text files from *linux_dir*, split into Documentation and code/other pools."""
-    if not linux_dir.exists():
-        msg = f"Linux corpus directory not found: {linux_dir}"
-        raise FileNotFoundError(msg)
-
-    doc_paths: list[pathlib.Path] = []
-    code_paths: list[pathlib.Path] = []
-    for root, dirs, files in os.walk(linux_dir):
-        dirs[:] = sorted(d for d in dirs if d != ".git")
-        rel_root = os.path.relpath(root, linux_dir)
-        is_doc = rel_root == "Documentation" or rel_root.startswith("Documentation/")
-        for fname in sorted(files):
-            fpath = pathlib.Path(root) / fname
-            if fpath.is_symlink():
-                continue
-            try:
-                st = fpath.stat()
-            except OSError:
-                continue
-            if st.st_size < 64 or st.st_size > 96 * 1024:
-                continue
-            if is_doc:
-                doc_paths.append(fpath)
-            else:
-                code_paths.append(fpath)
-
-    rng = random.Random(seed)
-    rng.shuffle(doc_paths)
-    rng.shuffle(code_paths)
-
-    def _read_pool(paths: list[pathlib.Path], target: int) -> list[tuple[str, str]]:
-        out: list[tuple[str, str]] = []
-        for fpath in paths:
-            if len(out) >= target:
-                break
-            try:
-                raw = fpath.read_bytes()
-            except OSError:
-                continue
-            if b"\x00" in raw:
-                continue
-            try:
-                content = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                continue
-            if not content.strip():
-                continue
-            rel = str(fpath.relative_to(linux_dir)).replace("\\", "/")
-            # Avoid path components invalid for vfs (leading dots or reserved names).
-            parts = [p for p in rel.split("/") if p and not p.startswith(".")]
-            if not parts:
-                continue
-            out.append(("/".join(parts), content))
-        return out
-
-    doc_target = min(len(doc_paths), max(2_000, needed // 3))
-    docs = _read_pool(doc_paths, doc_target)
-    code = _read_pool(code_paths, needed + 3_000)
-    return docs, code
-
-
-def _sanitize_rel(rel: str, idx: int) -> str:
-    """Keep a Linux relative path short and unique inside a user or team namespace."""
-    parts = [p for p in rel.split("/") if p and p != ".vfs"]
-    if len(parts) > 4:
-        parts = [parts[0], parts[1], f"{idx:05d}_{parts[-1]}"]
-    else:
-        parts[-1] = f"{idx:05d}_{parts[-1]}"
-    return "/".join(parts)
 
 
 def kernel_commit(linux_dir: pathlib.Path) -> str:
@@ -289,35 +214,6 @@ async def drop_database(engine: EngineKind, where: str, admin_url: str) -> None:
         await eng.dispose()
 
 
-_TERMINATE = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :db AND pid <> pg_backend_pid()"
-
-
-async def _pg_recreate_db(db_name: str, *, template: str | None, admin_url: str) -> None:
-    """Drop and recreate a PostgreSQL database, cloned from *template* or empty with pgvector installed."""
-    eng = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
-    try:
-        async with eng.connect() as conn:
-            for name in (db_name,) if template is None else (db_name, template):
-                await conn.execute(text(_TERMINATE), {"db": name})
-            await conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}"'))
-            clause = f' TEMPLATE "{template}"' if template is not None else ""
-            await conn.execute(text(f'CREATE DATABASE "{db_name}"{clause}'))
-    finally:
-        await eng.dispose()
-    if template is None:
-        sub_eng = create_async_engine(pg_url_for_db(db_name, admin_url), isolation_level="AUTOCOMMIT")
-        try:
-            async with sub_eng.connect() as conn:
-                await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-        finally:
-            await sub_eng.dispose()
-
-
-def _remove_sqlite(path: pathlib.Path) -> None:
-    for suffix in ("", "-wal", "-shm"):
-        pathlib.Path(f"{path}{suffix}").unlink(missing_ok=True)
-
-
 async def build_snapshot(
     engine: EngineKind,
     scale: ScaleKind,
@@ -359,7 +255,7 @@ async def build_snapshot(
 
     try:
         res = await storage.first_touch()
-        assert res.success, res.errors
+        _require(res)
         sys_auth = Authority.system()
 
         # 1. Stage Linux files into /users, /teams, /public
@@ -438,20 +334,18 @@ async def build_snapshot(
         for start in range(0, len(entries), batch_size):
             batch = entries[start : start + batch_size]
             wres = await storage.write(entries=batch, parents=True, authority=sys_auth)
-            assert wres.success, wres.errors[:3]
+            _require(wres)
 
         # 2. Set postures (/public readable by everyone + 5 user shared_public subdirs)
         print(f"[{engine}/{scale}] Applying postures, memberships, and grants...", flush=True)
         pres = await storage.set_posture(path=Path("/public"), posture="read", authority=sys_auth)
-        assert pres.success, pres.errors
+        _require(pres)
         for u in range(50, 55):
             pres = await storage.set_posture(
                 path=Path(f"/users/u{u:04d}/shared_public"), posture="read", authority=sys_auth
             )
-            assert pres.success, pres.errors
+            _require(pres)
 
-        # Seed memberships and grants directly through vfs API (or batched SQL? Use vfs API for 100% fidelity).
-        # Wait: measure throughput and ensure every revision/stamp/history invariant holds!
         total_memberships = 0
         total_grants = 0
 
@@ -460,7 +354,7 @@ async def build_snapshot(
             div = f"group:div-{t // 10:02d}"
             team = f"group:team-{t:03d}"
             mres = await storage.add_member(group=div, member=team, authority=sys_auth)
-            assert mres.success, mres.errors
+            _require(mres)
             total_memberships += 1
 
         # 2,500 users assigned to primary team + extra teams for benchmark profiles
@@ -470,13 +364,8 @@ async def build_snapshot(
             t_list = [(u_idx + k * 7) % NUM_TEAMS for k in range(tcount)]
             profile_teams[uid] = t_list
 
-        # Bulk-insert user memberships & home grants via storage methods?
-        # On Postgres tmpfs 5,000 calls take ~4-6s; on SQLite FULL sync 5,000 separate fsync commits would be slow.
-        # Use direct SQL inside one transaction ONLY for the bulk 2,500 user-home grants & memberships if SQLite,
-        # OR use storage methods for all profile callers and verify identical table rows & stamps!
-        # Checking: for exact fidelity, run all 100 team grants, all profile memberships, and all profile shares
-        # through storage.add_member / storage.grant, and seed the background 2,490 non-profile user homes cleanly
-        # with exact principal_revisions + vfs_grants + vfs_memberships rows in one transaction so build stays fast!
+        # Team and profile grants go through the verbs; the 2,490 other homes go in as rows in one transaction,
+        # since 5,000 separate commits are slow on SQLite with full sync.
         for t in range(NUM_TEAMS):
             gres = await storage.grant(
                 path=Path(f"/teams/team-{t:03d}"),
@@ -484,7 +373,7 @@ async def build_snapshot(
                 level="read_write",
                 authority=sys_auth,
             )
-            assert gres.success, gres.errors
+            _require(gres)
             total_grants += 1
 
         # Division grants on a shared public/division folder so nested group lookup produces real grants
@@ -495,7 +384,7 @@ async def build_snapshot(
                 level="read",
                 authority=sys_auth,
             )
-            assert gres.success, gres.errors
+            _require(gres)
             total_grants += 1
 
         # Seed all 2,500 users' primary membership + home grant in one fast transaction matching storage semantics.
@@ -555,13 +444,13 @@ async def build_snapshot(
             gres = await storage.grant(
                 path=Path(f"/users/{uid}"), principal=uid, level="read_write", authority=sys_auth
             )
-            assert gres.success, gres.errors
+            _require(gres)
             total_grants += 1
 
             # Team memberships
             for t in sorted(my_teams):
                 mres = await storage.add_member(group=f"group:team-{t:03d}", member=uid, authority=sys_auth)
-                assert mres.success, mres.errors
+                _require(mres)
                 total_memberships += 1
 
             # Candidate pools OUTSIDE caller's own home and own teams (and outside u0050..u0054 public subdirs)
@@ -633,7 +522,7 @@ async def build_snapshot(
             gres = await storage.grant(
                 path=Path(f"/users/{uid}"), principal=uid, level="read_write", authority=sys_auth
             )
-            assert gres.success, gres.errors
+            _require(gres)
             total_grants += len(share_rows)
 
             # Ensure readable shared files list only includes >= read shares
@@ -656,7 +545,7 @@ async def build_snapshot(
                 for k in range(5)
             ]
             owres = await storage.write(entries=owned_entries, parents=True, authority=caller_auth)
-            assert owres.success, owres.errors
+            _require(owres)
 
         # Hidden files (inside u2400..u2499, not granted to u0001/u0002/u0003)
         all_shared_sets = {p for lst in shared_files_map.values() for p in lst}
@@ -717,7 +606,7 @@ async def build_snapshot(
 
         for i in range(0, len(edges_to_add), 1_000):
             eres = await storage.mkedge(edges=edges_to_add[i : i + 1_000], authority=sys_auth)
-            assert eres.success, eres.errors[:3]
+            _require(eres)
 
         print(f"[{engine}/{scale}] Writing the shapes region...", flush=True)
         shapes = await build_shapes(storage)
@@ -726,7 +615,7 @@ async def build_snapshot(
         print(f"[{engine}/{scale}] Running full storage.rebuild()...", flush=True)
         t_idx = time.perf_counter()
         mres_idx = await storage.rebuild()
-        assert mres_idx.success, mres_idx.errors[:5]
+        _require(mres_idx)
         print(f"[{engine}/{scale}] rebuild() finished in {time.perf_counter() - t_idx:.1f}s", flush=True)
 
         # 5. Write realistic dirty unindexed overlay (~1% files) so grep/search hit both index and overlay
@@ -744,7 +633,7 @@ async def build_snapshot(
             dirty_entries.append(Entry(path=Path(vpath), content=content))
         if dirty_entries:
             dwres = await storage.write(entries=dirty_entries, parents=True, authority=sys_auth)
-            assert dwres.success, dwres.errors[:3]
+            _require(dwres)
 
         # 6. Prepare reusable real Linux payloads for write & refresh benchmarks (not yet written)
         write_payloads: list[tuple[str, str]] = []
@@ -801,3 +690,113 @@ async def build_snapshot(
         flush=True,
     )
     return manifest
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _scan_linux_files(
+    linux_dir: pathlib.Path, needed: int, seed: int = 20261216
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Read deterministic UTF-8 text files from *linux_dir*, split into Documentation and code/other pools."""
+    if not linux_dir.exists():
+        msg = f"Linux corpus directory not found: {linux_dir}"
+        raise FileNotFoundError(msg)
+
+    doc_paths: list[pathlib.Path] = []
+    code_paths: list[pathlib.Path] = []
+    for root, dirs, files in os.walk(linux_dir):
+        dirs[:] = sorted(d for d in dirs if d != ".git")
+        rel_root = os.path.relpath(root, linux_dir)
+        is_doc = rel_root == "Documentation" or rel_root.startswith("Documentation/")
+        for fname in sorted(files):
+            fpath = pathlib.Path(root) / fname
+            if fpath.is_symlink():
+                continue
+            try:
+                st = fpath.stat()
+            except OSError:
+                continue
+            if st.st_size < 64 or st.st_size > 96 * 1024:
+                continue
+            if is_doc:
+                doc_paths.append(fpath)
+            else:
+                code_paths.append(fpath)
+
+    rng = random.Random(seed)
+    rng.shuffle(doc_paths)
+    rng.shuffle(code_paths)
+
+    def _read_pool(paths: list[pathlib.Path], target: int) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        for fpath in paths:
+            if len(out) >= target:
+                break
+            try:
+                raw = fpath.read_bytes()
+            except OSError:
+                continue
+            if b"\x00" in raw:
+                continue
+            try:
+                content = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            if not content.strip():
+                continue
+            rel = str(fpath.relative_to(linux_dir)).replace("\\", "/")
+            # Avoid path components invalid for vfs (leading dots or reserved names).
+            parts = [p for p in rel.split("/") if p and not p.startswith(".")]
+            if not parts:
+                continue
+            out.append(("/".join(parts), content))
+        return out
+
+    doc_target = min(len(doc_paths), max(2_000, needed // 3))
+    docs = _read_pool(doc_paths, doc_target)
+    code = _read_pool(code_paths, needed + 3_000)
+    return docs, code
+
+
+def _sanitize_rel(rel: str, idx: int) -> str:
+    """Keep a Linux relative path short and unique inside a user or team namespace."""
+    parts = [p for p in rel.split("/") if p and p != ".vfs"]
+    if len(parts) > 4:
+        parts = [parts[0], parts[1], f"{idx:05d}_{parts[-1]}"]
+    else:
+        parts[-1] = f"{idx:05d}_{parts[-1]}"
+    return "/".join(parts)
+
+
+async def _pg_recreate_db(db_name: str, *, template: str | None, admin_url: str) -> None:
+    """Drop and recreate a PostgreSQL database, cloned from *template* or empty with pgvector installed."""
+    eng = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
+    try:
+        async with eng.connect() as conn:
+            for name in (db_name,) if template is None else (db_name, template):
+                await conn.execute(text(_TERMINATE), {"db": name})
+            await conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}"'))
+            clause = f' TEMPLATE "{template}"' if template is not None else ""
+            await conn.execute(text(f'CREATE DATABASE "{db_name}"{clause}'))
+    finally:
+        await eng.dispose()
+    if template is None:
+        sub_eng = create_async_engine(pg_url_for_db(db_name, admin_url), isolation_level="AUTOCOMMIT")
+        try:
+            async with sub_eng.connect() as conn:
+                await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        finally:
+            await sub_eng.dispose()
+
+
+def _remove_sqlite(path: pathlib.Path) -> None:
+    for suffix in ("", "-wal", "-shm"):
+        pathlib.Path(f"{path}{suffix}").unlink(missing_ok=True)
+
+
+def _require(outcome: Any) -> None:
+    if not outcome.success:
+        raise RuntimeError(f"building the corpus failed: {outcome.errors[:3]}")
