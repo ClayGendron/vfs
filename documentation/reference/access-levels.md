@@ -44,6 +44,8 @@ The table shows each call on a file that someone else created. "Yes" means the c
 
 A registered [tool](glossary.md#tool) at `/bin/<name>` follows the same levels: `read` lets a caller read its [manual](glossary.md#manual) (and run `--help`), and `contribute` admits calling it with `exec`. Because a level covers a path and everything below it, a caller who holds `contribute` or `read_write` at `/` may call every tool unless `/bin` is closed with a tighter posture.
 
+A [connected server](glossary.md#connected-server) under `/mcp/<server>` follows the same tree of levels. Because each resource is named from the SHA-256 of its URI, a grant at a resource's path (`/mcp/<server>/resources/<id>`) is a grant on its URI. A grant at a tool's path (`/mcp/<server>/tools/<name>`) is a grant on its name, whatever the server later lists under that name.
+
 An append at `add` keeps every byte the file held, and the file keeps its old body as a version. An append that would turn a text file into a bytes file needs `contribute`, as a write does. Bytes that are not text turn a text file into a bytes file, and a read of it then returns no text.
 
 The shell shows these levels as the `r` and `w` of a mode: `r` on a file where `read` passes, `w` on a file where an overwrite passes, and `w` on a directory where a fresh name beneath it may be created. The shell reference's *Modes* section has the whole rule.

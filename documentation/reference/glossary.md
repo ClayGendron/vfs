@@ -71,6 +71,12 @@ The call log is the record a [kernel](#kernel) keeps of every verb call, `cli` s
 
 The call log lives in four SQL tables (`vfs_calls`, `vfs_call_subjects`, `vfs_call_writers`, and `vfs_call_losses`) inside the root [storage](#storage)'s database, or in memory when the root is in memory. Records stay for at least `log_lifetime` (365 days by default) and are removed only when [`destroy`](#destroy) runs on the root's [trash](#trash). Pass `log_text=False` to omit arguments and printed streams, or `log=False` to write no call-log records while still minting a `call_id` for every call. See [Call Log](call-log.md).
 
+## Connected server
+
+A connected server is an external Model Context Protocol (MCP) server attached to a [kernel](#kernel) by `add_mcp` and served by the router under `/mcp/<name>`. It connects over Streamable HTTP or as a child process with no shell, creates no [mount](#mount), and appears as four directories (`prompts`, `resources`, `tools`, and the server directory itself) holding cleaned UTF-8 manuals, `resources/index`, and one file per advertised resource named by the first 16 hexadecimal characters of the SHA-256 of its URI.
+
+Every listing and manual read is answered from an immutable snapshot without waiting on the network, checked against the caller's rung in the root [storage](#storage). Only reading a resource file fetches a live body from the server, with no caching. When a server is down or its latest background walk failed, answers that show a [row](#row) of that server carry a warning while continuing to serve the last snapshot. See [Connect an MCP Server](../how-to/connect-an-mcp-server.md).
+
 ## Context
 
 A context is the per-call object a [kernel](#kernel) hands to a host [tool](#tool) whose signature declares one parameter annotated `ToolContext` (for a plain `def` function) or `AsyncToolContext` (for an `async def` function). The parameter is excluded from the tool's schema and [manual](#manual), and a fresh instance is supplied on every `exec` call.

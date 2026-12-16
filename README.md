@@ -135,6 +135,7 @@ Files and directories live in one namespace. The root keeps seven Unix names for
 /dev/                                    the four streams of a line (null, stderr, stdin, stdout)
 /home/                                   each caller's own files, held by the root storage
 /mcp/                                    one directory per connected server, served by the router
+/mcp/maps/tools/geocode                  a connected server's tool: its cleaned manual under `/mcp`
 /proc/                                   reserved for the mount table and running work
 /tmp/                                    each session's folder, held by the root storage
 /trash/                                  deleted files across every mount, served by the router

@@ -310,9 +310,12 @@ MANAGEMENT_METHODS: Final[frozenset[str]] = frozenset(
         "session",
         "sessions",
         "remove_session",
+        "add_mcp",
+        "remove_mcp",
     }
 )
-"""The router's public coroutines that manage the mount tree, a mount's storage or the sessions, and route no op."""
+"""The router's public coroutines that manage the mount tree, a mount's storage, connected MCP servers, or sessions,
+and route no op."""
 
 FRONT_METHODS: Final[frozenset[str]] = frozenset({"cli"})
 """The router's public coroutines that run other ops on a caller's behalf, each through their

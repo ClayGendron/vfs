@@ -366,6 +366,44 @@ class VirtualFileSystem(Kernel):
         """Return the wrapped kernel's registered :class:`~vfs.Tool` descriptors in name order."""
         return self._fs.tools()
 
+    def add_mcp(
+        self,
+        name: str,
+        server: str | Sequence[str],
+        *,
+        list_floor_ms: int | None = None,
+        catalogue_bytes: int | None = None,
+        resource_bytes: int | None = None,
+        in_flight: int | None = None,
+    ) -> None:
+        """Connect an external MCP server under ``/mcp/<name>`` on the wrapped kernel.
+
+        See :meth:`AsyncVirtualFileSystem.add_mcp` for the accepted ``server`` shapes, optional bounds,
+        and the ``TypeError``, ``ValueError``, ``ImportError``, and ``ConnectionError`` exceptions it raises.
+        """
+        return self._await(
+            "add_mcp",
+            self._fs.add_mcp,
+            name,
+            server,
+            list_floor_ms=list_floor_ms,
+            catalogue_bytes=catalogue_bytes,
+            resource_bytes=resource_bytes,
+            in_flight=in_flight,
+        )
+
+    def remove_mcp(self, name: str) -> None:
+        """Disconnect the :term:`connected server` named *name* on the wrapped kernel.
+
+        Raises ``TypeError`` for a non-``str`` name, ``ValueError`` when closed or *name* is not
+        connected, and ``TimeoutError`` if the connection does not finish closing within ``close_timeout``.
+        """
+        return self._await("remove_mcp", self._fs.remove_mcp, name)
+
+    def mcp_servers(self) -> tuple[str, ...]:
+        """Return the names of connected MCP servers on the wrapped kernel in name order."""
+        return self._fs.mcp_servers()
+
     # -------------------------------------------------------------------
     # reads
     # -------------------------------------------------------------------

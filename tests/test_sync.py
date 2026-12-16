@@ -180,6 +180,8 @@ MANAGEMENT_CALLS: dict[str, Callable[[VirtualFileSystem], Any]] = {
     "session": lambda fs: fs.session("c", authority=ALICE),
     "sessions": lambda fs: fs.sessions(authority=Authority.system()),
     "remove_session": lambda fs: fs.remove_session("alice", "c", authority=Authority.system()),
+    "add_mcp": lambda fs: fs.add_mcp("maps", "https://maps.example/mcp"),
+    "remove_mcp": lambda fs: fs.remove_mcp("maps"),
 }
 
 
@@ -366,6 +368,7 @@ def test_the_constructors_and_the_context_managers_are_twins() -> None:
     _assert_twins(AsyncVirtualFileSystem.session, VirtualFileSystem.session)
     _assert_twins(AsyncVirtualFileSystem.mounts, VirtualFileSystem.mounts)
     _assert_twins(AsyncVirtualFileSystem.capabilities, VirtualFileSystem.capabilities)
+    _assert_twins(AsyncVirtualFileSystem.mcp_servers, VirtualFileSystem.mcp_servers)
     # The router has no async context manager; the facade's exists because it owns a thread.
     assert not hasattr(AsyncVirtualFileSystem, "__aenter__")
     assert callable(VirtualFileSystem.__enter__) and callable(VirtualFileSystem.__exit__)
@@ -994,6 +997,8 @@ def test_the_management_allowlist_is_owned_by_ops() -> None:
         "session",
         "sessions",
         "remove_session",
+        "add_mcp",
+        "remove_mcp",
     }
     assert frozenset(expected) == MANAGEMENT_METHODS
     assert frozenset({"cli"}) == FRONT_METHODS

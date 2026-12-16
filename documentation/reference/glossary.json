@@ -20,6 +20,11 @@
     "types": []
   },
   {
+    "term": "Connected server",
+    "summary": "An external MCP server attached under /mcp/<name> by add_mcp, served from an immutable snapshot according to the caller's rung.",
+    "types": []
+  },
+  {
     "term": "Context",
     "summary": "The per-call handle handed to a host tool, carrying the file system's verbs as the tool's caller with relative paths resolved from cwd.",
     "types": ["ToolContext", "AsyncToolContext"]

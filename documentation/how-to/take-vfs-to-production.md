@@ -101,7 +101,15 @@ On SQLite the pass shares the file's one writer with your writes, so run a long 
 
 Because a new file system gives everyone `read_write` at `/`, and a registered [tool](../reference/glossary.md#tool)'s rights follow the tree, any caller who can write everywhere can call every tool unless `/bin` has its own posture. Before registering tools for agents, close `/bin` with `set_posture("/bin", "none", authority=Authority.system())` and grant `contribute` (to run) or `read` (to inspect the manual) per tool and principal.
 
-## Step 8: Rebuild After You Upgrade
+## Step 8: Treat Connected MCP Servers as Untrusted Peer Text
+
+Connecting an external MCP server with `add_mcp` places text written by that server's operator into your agent's context whenever manuals or indexes are read. VFS strips control characters, lone surrogates, and Unicode default-ignorable code points, caps cell, description, descriptor, snapshot, and streamed SSE event sizes, and indents every server-authored line beneath host headings. **VFS cannot clean the words themselves** — prompt instructions written in plain text still reach the model, so connect only servers whose operators you trust with your agents' context, and close `/mcp` with `set_posture("/mcp", "none", authority=Authority.system())` before granting access.
+
+Over Streamable HTTP and stdio, the MCP Python SDK reads a plain JSON HTTP reply or a child-process line whole into memory before VFS's descriptor or resource byte bounds apply. Connecting a server is therefore also an act of trust in the size of replies it sends.
+
+Finally, the SDK logs the server URL at `DEBUG` and the MCP session id at `INFO` on its own logger (`mcp.client.streamable_http`). Keep that logger configured above `INFO` (for example `WARNING`) in production so session identifiers and query strings are not written to application logs.
+
+## Step 9: Rebuild After You Upgrade
 
 **After you upgrade VFS, run `rebuild`.** An upgrade can change how the index's grams are made. Until `rebuild` publishes a new index, a `grep` that reads the index may answer `unavailable`, and the error says to run `rebuild`. Every other call is served while you wait, and so is a `grep` that reads no index.
 
@@ -114,4 +122,5 @@ Upgrade every process on a store before you run `rebuild`. A process older than 
 - **You chose the engine for the load.** SQLite for a local application, Postgres for long batches and many writers.
 - **You scheduled the retention pass.** `destroy`, run once a day as the system actor beside `rebuild`, removes what has expired from the trash and the kernel's records including the call log, and nothing is removed until it runs.
 - **You closed `/bin` before granting tools.** Setting a `"none"` posture on `/bin` ensures tools are invisible and uncallable until granted.
+- **You bounded and isolated connected MCP servers.** You closed `/mcp`, treated server descriptions as peer text, trusted connected servers with reply sizing, and kept the SDK's transport logger above `INFO`.
 - **You rebuild after an upgrade.** Until the rebuild publishes, a `grep` that reads the index may answer `unavailable`.
