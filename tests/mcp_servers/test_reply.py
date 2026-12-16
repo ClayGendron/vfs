@@ -664,3 +664,50 @@ def test_reply_budget_and_unserializable_structured_edges() -> None:
     assert isinstance(parsed, ParsedToolReply)
     rendered_over = render_reply_stream(parsed, saved_paths=("/tmp/a/b/output/x.0.png",), output_limit=20)
     assert isinstance(rendered_over, ReplyRefusal) and rendered_over.error_kind is ErrorKind.budget_exhausted
+
+
+def test_a_block_whose_encoded_size_is_past_the_bound_is_refused_before_it_is_decoded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An encoded length past the bound refuses a block, 137, undecoded; a block it cannot rule out is decoded."""
+    decoded: list[int] = []
+    real_b64decode = base64.b64decode
+
+    def spy_b64decode(data: Any, *args: Any, **kwargs: Any) -> bytes:
+        out = real_b64decode(data, *args, **kwargs)
+        decoded.append(len(out))
+        return out
+
+    monkeypatch.setattr(base64, "b64decode", spy_b64decode)
+
+    def reply(*blocks: TextReplyBlock | BytesReplyBlock) -> RawToolReply:
+        return RawToolReply(blocks=blocks, structured_content=None, is_error=False)
+
+    # 40 encoded characters hold at least 28 bytes, past a bound of 10: refused undecoded.
+    big = parse_tool_reply(
+        reply(BytesReplyBlock(index=0, media_type="image/png", data_b64="YWJj" * 10)), output_limit=10
+    )
+    assert isinstance(big, ReplyRefusal)
+    assert (big.error_kind, big.exit_code, decoded) == (ErrorKind.budget_exhausted, 137, [])
+
+    # Text already counted joins the encoded estimate: 3 text bytes and at least 4 block bytes pass a bound of 6.
+    behind_text = parse_tool_reply(
+        reply(TextReplyBlock(text="ab"), BytesReplyBlock(index=1, media_type=None, data_b64="YWJjZA==")),
+        output_limit=6,
+    )
+    assert isinstance(behind_text, ReplyRefusal)
+    assert (behind_text.exit_code, decoded) == (137, [])
+
+    # Padding is allowed for: "YQ==" is one byte, and with the text it fills a bound of 4 exactly.
+    exact = parse_tool_reply(
+        reply(TextReplyBlock(text="ab"), BytesReplyBlock(index=1, media_type=None, data_b64="YQ==")),
+        output_limit=4,
+    )
+    assert isinstance(exact, ParsedToolReply)
+    assert (exact.decoded_bytes, decoded) == (1, [1])
+
+    # A block the estimate cannot rule out is decoded, then refused by its decoded size as before.
+    decoded.clear()
+    just_over = parse_tool_reply(reply(BytesReplyBlock(index=0, media_type=None, data_b64="YWJj")), output_limit=2)
+    assert isinstance(just_over, ReplyRefusal)
+    assert (just_over.exit_code, decoded) == (137, [3])

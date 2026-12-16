@@ -161,7 +161,13 @@ def parse_tool_reply(
     block_limit: int = MCP_BLOCK_LIMIT,
     output_limit: int = TOOL_OUTPUT_BYTES,
 ) -> ParsedToolReply | ReplyRefusal:
-    """Clean, base64-decode, and bound *raw* without writing any files."""
+    """Clean, base64-decode, and bound *raw* without writing any files.
+
+    A binary block whose encoded length already shows that its decoded bytes
+    would pass *output_limit* is refused, 137, before it is decoded, so an
+    oversized block is never decoded in full only to be dropped; such a block
+    answers 137 whether or not its base64 is valid.
+    """
     if len(raw.blocks) > block_limit:
         return ReplyRefusal(
             error_kind=ErrorKind.budget_exhausted,
@@ -222,6 +228,9 @@ def parse_tool_reply(
         if isinstance(block, BytesReplyBlock):
             media_type = normalize_media_type(block.media_type)
             ext = extension_for_media_type(media_type)
+            # Valid base64 of n characters decodes to at least 3n/4 - 2 bytes, so refuse before decoding.
+            if text_bytes + decoded_bytes + (len(block.data_b64) * 3) // 4 - 2 > output_limit:
+                return _over_output_limit(output_limit)
             try:
                 data = base64.b64decode(block.data_b64, validate=True)
             except (binascii.Error, ValueError):

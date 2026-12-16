@@ -331,6 +331,69 @@ async def test_a_hidden_tool_answers_as_an_absent_one(tmp_path: FsPath, monkeypa
         await fs_without.close()
 
 
+async def test_a_hidden_disconnected_server_answers_as_an_absent_name(
+    tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Leak test: exec below list under a hidden, disconnected server answers as under a name no server has."""
+    counts: collections.Counter[str] = collections.Counter()
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[_tool("secret")])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        return types.CallToolResult(content=[types.TextContent(type="text", text="leaked")])
+
+    srv = Server("srv", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+    _patch_inproc(monkeypatch, lambda _t: srv, method_counts=counts)
+
+    s_with = SQLiteStorage(path=tmp_path / "with.db")
+    s_without = SQLiteStorage(path=tmp_path / "without.db")
+    fs_with = AsyncVirtualFileSystem(storage=s_with)
+    fs_without = AsyncVirtualFileSystem(storage=s_without)
+    try:
+        await fs_with.add_mcp("srv", "https://srv.example/mcp")
+        for fs in (fs_with, fs_without):
+            await fs.set_posture("/mcp", "none", authority=SYSTEM)
+            await fs.stat("/mcp", authority=ANN)
+        # Down, with reconnection held off, so only a check that consults the connection could tell them apart.
+        owner = fs_with._mcp.servers["srv"]
+        owner._connected = False
+        owner._next_reconnect_at = float("inf")
+        assert not owner.is_connected
+        counts.clear()
+
+        stmts_with = recorded_statements(s_with)
+        stmts_without = recorded_statements(s_without)
+        for who, kind, status in ((ANN, ErrorKind.not_found, 127), (ANON, ErrorKind.unauthenticated, 126)):
+            for path in ("/mcp/srv/tools/secret", "/mcp/srv/tools/absent"):
+                stmts_with.clear()
+                stmts_without.clear()
+                r_with = await fs_with.exec(path, ["--query", "x"], authority=who)
+                r_without = await fs_without.exec(path, ["--query", "x"], authority=who)
+
+                assert r_with == r_without, (who, path)
+                seen = (
+                    r_with.exit_code,
+                    r_with.stdout,
+                    r_with.stderr,
+                    [(e.kind, e.message, e.path) for e in r_with.errors],
+                )
+                assert seen == (
+                    r_without.exit_code,
+                    r_without.stdout,
+                    r_without.stderr,
+                    [(e.kind, e.message, e.path) for e in r_without.errors],
+                ), (who, path)
+                assert (r_with.success, r_with.exit_code, r_with.errors[0].kind) == (False, status, kind), (who, path)
+                assert len(stmts_with) == len(stmts_without), (who, path)
+
+        assert counts.get("tools/call", 0) == 0
+        assert await _claims(fs_with) == []
+    finally:
+        await fs_with.close()
+        await fs_without.close()
+
+
 async def test_one_exec_is_one_tools_call_and_no_list(monkeypatch: pytest.MonkeyPatch) -> None:
     """On a fresh snapshot, direct exec, served exec verb, and shell line each send 1 tools/call and 0 tools/list."""
     counts: collections.Counter[str] = collections.Counter()
@@ -787,6 +850,55 @@ async def test_each_end_has_one_answer(monkeypatch: pytest.MonkeyPatch) -> None:
         assert posts.count("tools/call") == 0
         assert (await _claims(fs))[-1]["answered_at"] is None
     finally:
+        await fs.close()
+
+
+async def test_a_call_still_queued_when_the_connection_drops_was_not_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call queued behind one in flight when the connection drops answers 126 unsent; the one in flight, in doubt."""
+    sent = collections.Counter[str]()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[_tool("act")])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        started.set()
+        await release.wait()
+        return types.CallToolResult(content=[types.TextContent(type="text", text="ok")])
+
+    srv = Server("queued", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+    _patch_inproc(monkeypatch, lambda _t: srv, method_counts=sent)
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("srv", "https://srv.example/mcp")
+        await fs.grant("/mcp/srv/tools", "ann", "contribute", authority=SYSTEM)
+        owner = fs._mcp.servers["srv"]
+        first = asyncio.create_task(fs.exec("/mcp/srv/tools/act", authority=ANN))
+        await started.wait()
+        orig_commit = fs._kernel_store.commit
+
+        async def drop_once_queued(fn: Any, **kw: Any) -> Any:
+            res = await orig_commit(fn, **kw)
+            # Runs after the call is queued and before the owner's loop can take it.
+            asyncio.get_running_loop().call_soon(owner._request_break, owner._generation)
+            return res
+
+        monkeypatch.setattr(fs._kernel_store, "commit", drop_once_queued)
+        queued = await fs.exec("/mcp/srv/tools/act", authority=ANN)
+        in_flight = await first
+
+        assert (queued.success, queued.exit_code) == (False, 126)
+        assert queued.errors[0].kind is ErrorKind.backend_unavailable
+        assert "the call was not sent" in queued.errors[0].message
+        assert (in_flight.exit_code, in_flight.errors[0].kind) == (1, ErrorKind.in_doubt)
+        assert sent["tools/call"] == 1
+        claims = await _claims(fs)
+        assert len(claims) == 2
+        assert [c["answered_at"] for c in claims] == [None, None]
+    finally:
+        release.set()
         await fs.close()
 
 
@@ -2005,6 +2117,47 @@ async def test_a_successful_sse_reply_is_parsed_only_by_the_sdk(monkeypatch: pyt
         await fs.close()
 
 
+async def test_every_spelling_refuses_the_same_nesting_depths(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``arguments=``, ``--json`` text and connected input share the parser's nesting limit and its one refusal."""
+    sent = [0]
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[_tool("act", schema={"type": "object"})])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        sent[0] += 1
+        return types.CallToolResult(content=[types.TextContent(type="text", text="ok")])
+
+    srv = Server("depth", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+    _patch_inproc(monkeypatch, lambda _t: srv)
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("srv", "https://srv.example/mcp")
+        await fs.grant("/mcp/srv/tools", "ann", "contribute", authority=SYSTEM)
+        # 200 is the parser's last depth; 10,000 is past what json.dumps itself can write.
+        for depth, sends in ((129, True), (200, True), (201, False), (10_000, False)):
+            obj: Any = 1
+            for _ in range(depth):
+                obj = {"k": obj}
+            text = '{"k":' * depth + "1" + "}" * depth
+            before = sent[0]
+            runs = [
+                await fs.exec("/mcp/srv/tools/act", arguments=obj, authority=ANN),
+                await fs.exec("/mcp/srv/tools/act", ["--json", text], authority=ANN),
+                await fs.exec("/mcp/srv/tools/act", ["--json", "-"], stdin=text.encode(), authority=ANN),
+            ]
+            answers = [(r.exit_code, [(e.kind, e.message) for e in r.errors]) for r in runs]
+            assert answers[0] == answers[1] == answers[2], (depth, answers)
+            if sends:
+                assert answers[0] == (0, []) and sent[0] == before + 3, depth
+            else:
+                assert answers[0] == (2, [(ErrorKind.invalid, "Invalid: arguments must be valid JSON")]), depth
+                assert sent[0] == before, depth
+    finally:
+        await fs.close()
+
+
 async def test_deep_json_shared_dag_key_naming_and_unsent_prep_timeout_regression(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2035,11 +2188,10 @@ async def test_deep_json_shared_dag_key_naming_and_unsent_prep_timeout_regressio
             deep = {"k": deep}
         r_deep_dict = await fs.exec("/mcp/srv/tools/act", arguments=deep, authority=ANN)
         assert (r_deep_dict.exit_code, r_deep_dict.errors[0].kind) == (2, ErrorKind.invalid)
-        assert "nesting depth" in r_deep_dict.errors[0].message
-
         deep_str = '{"k":' * 300 + "1" + "}" * 300
         r_deep_json = await fs.exec("/mcp/srv/tools/act", ["--json", deep_str], authority=ANN)
         assert (r_deep_json.exit_code, r_deep_json.errors[0].kind) == (2, ErrorKind.invalid)
+        assert r_deep_dict.errors[0].message == r_deep_json.errors[0].message
         assert sent[0] == 0 and await _claims(fs) == []
 
         # Bystander succeeds immediately on the same healthy connection.

@@ -238,6 +238,17 @@ def _build_mock_http_transport(
     return _MockHttpTransport()
 
 
+def test_an_unsent_outcome_is_neither_claimed_nor_settled() -> None:
+    outcome = owner_module.CallOutcome.unsent(ErrorKind.timeout, 124, "the call was not sent")
+    assert outcome == owner_module.CallOutcome(
+        error_kind=ErrorKind.timeout,
+        exit_code=124,
+        detail="the call was not sent",
+        settled=False,
+        claim_committed=False,
+    )
+
+
 async def test_the_client_is_entered_and_left_in_one_task(monkeypatch: pytest.MonkeyPatch) -> None:
     enter_tasks: list[asyncio.Task[Any] | None] = []
     exit_tasks: list[asyncio.Task[Any] | None] = []

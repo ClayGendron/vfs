@@ -49,7 +49,6 @@ from vfs.results import ErrorKind, Outcome, ResultError, Run, SavedBlock, Severi
 from vfs.results.execution import ExecStreams, run_of, writes_from_run
 from vfs.storage.grants import LEVEL_RANK
 from vfs.tool_input import (
-    MAX_JSON_DEPTH,
     TOOL_CHECK_OFFLOAD_BYTES,
     TOOL_CHECK_OFFLOAD_VALUES,
     TOOL_INPUT_BYTES,
@@ -88,6 +87,7 @@ _CHECK_OFFLOAD_BYTES: Final = TOOL_CHECK_OFFLOAD_BYTES
 _CHECK_OFFLOAD_VALUES: Final = TOOL_CHECK_OFFLOAD_VALUES
 
 _ONLY_TOOL_DETAIL: Final = "only a tool is run"
+_INVALID_JSON_DETAIL: Final = "arguments must be valid JSON"
 _LIST_UNREADABLE_DETAIL: Final = "the server's list could not be read again; the call was not sent"
 
 
@@ -391,10 +391,6 @@ def _fixed_refusal(kind: ErrorKind, path: Path, *, exit_code: int, detail: str) 
     return Run(ops=("exec",), errors=[classified(kind, path, detail=detail)], stdout="", stderr="", exit_code=exit_code)
 
 
-def _unsent_outcome(kind: ErrorKind, exit_code: int, detail: str) -> CallOutcome:
-    return CallOutcome(error_kind=kind, exit_code=exit_code, detail=detail, settled=False, claim_committed=False)
-
-
 async def _run_claim_commit(
     store: KernelStore,
     *,
@@ -421,19 +417,19 @@ async def _run_claim_commit(
                 session_id=session_id,
             )
     except ClaimConflictError as exc:
-        return _unsent_outcome(ErrorKind.conflict, 126, str(exc))
+        return CallOutcome.unsent(ErrorKind.conflict, 126, str(exc))
     except KernelStoreUnavailable as exc:
         if exc.error.kind is ErrorKind.schema_mismatch:
-            return _unsent_outcome(ErrorKind.schema_mismatch, 126, exc.error.message)
+            return CallOutcome.unsent(ErrorKind.schema_mismatch, 126, exc.error.message)
         if exc.error.kind is ErrorKind.in_doubt:
-            return _unsent_outcome(ErrorKind.unavailable, 126, "the call was not sent")
-        return _unsent_outcome(ErrorKind.unavailable, 126, exc.error.message or "the call was not sent")
+            return CallOutcome.unsent(ErrorKind.unavailable, 126, "the call was not sent")
+        return CallOutcome.unsent(ErrorKind.unavailable, 126, exc.error.message or "the call was not sent")
     except TimeoutError:
-        return _unsent_outcome(ErrorKind.timeout, 124, "the call was not sent")
+        return CallOutcome.unsent(ErrorKind.timeout, 124, "the call was not sent")
     except asyncio.CancelledError:
         raise
     except Exception:
-        return _unsent_outcome(ErrorKind.unavailable, 126, "the call was not sent")
+        return CallOutcome.unsent(ErrorKind.unavailable, 126, "the call was not sent")
     return None
 
 
@@ -500,7 +496,6 @@ async def _check_prepared_arguments(
         arguments,
         value_cap=_CHECK_OFFLOAD_VALUES,
         char_cap=_CHECK_OFFLOAD_BYTES,
-        max_depth=MAX_JSON_DEPTH,
         check_utf8_and_int=True,
         allow_tuples=True,
     )
@@ -521,7 +516,7 @@ async def _check_prepared_arguments(
 
 
 def _parse_json_text_object(raw_text: str, *, entry: ToolEntry, face: Path) -> dict[str, Any] | Run:
-    """Parse strict JSON text with bounded depth and enforce required/additional keys without re-serializing."""
+    """Parse strict JSON text, nesting bounded by the parser alone, and enforce required/additional keys."""
     try:
         parsed_obj = pydantic_core.from_json(raw_text, allow_inf_nan=False)
     except ValueError:
@@ -530,10 +525,10 @@ def _parse_json_text_object(raw_text: str, *, entry: ToolEntry, face: Path) -> d
         except ValueError:
             loose = None
         if isinstance(loose, dict):
-            issue = walk_arguments(loose, value_cap=None, char_cap=None, max_depth=MAX_JSON_DEPTH)
+            issue = walk_arguments(loose, value_cap=None, char_cap=None)
             if isinstance(issue, ArgumentIssue):
                 return _issue_run(issue, entry=entry, face=face)
-        return _fixed_refusal(ErrorKind.invalid, face, exit_code=2, detail="arguments must be valid JSON")
+        return _fixed_refusal(ErrorKind.invalid, face, exit_code=2, detail=_INVALID_JSON_DETAIL)
 
     if not isinstance(parsed_obj, dict):
         return _fixed_refusal(ErrorKind.invalid, face, exit_code=2, detail="arguments must be a JSON object")
@@ -553,7 +548,6 @@ def _clean_and_check_dict(
             obj,
             value_cap=None,
             char_cap=None,
-            max_depth=MAX_JSON_DEPTH,
             check_utf8_and_int=True,
             allow_tuples=True,
             max_bytes=TOOL_INPUT_BYTES,
@@ -561,12 +555,19 @@ def _clean_and_check_dict(
         if isinstance(issue, ArgumentIssue):
             return _issue_run(issue, entry=entry, face=face)
 
-    encoded = json.dumps(obj, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
+    try:
+        encoded = json.dumps(obj, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
+    except RecursionError:
+        return _fixed_refusal(ErrorKind.invalid, face, exit_code=2, detail=_INVALID_JSON_DETAIL)
     encoded_bytes = encoded.encode("utf-8")
     if len(encoded_bytes) > TOOL_INPUT_BYTES:
         return input_budget_run(entry.name, face, TOOL_INPUT_BYTES)
 
-    clean_obj: dict[str, Any] = pydantic_core.from_json(encoded_bytes, allow_inf_nan=False)
+    # The text is parsed as ``--json`` text is, so nesting past the parser's limit is refused alike.
+    try:
+        clean_obj: dict[str, Any] = pydantic_core.from_json(encoded_bytes, allow_inf_nan=False)
+    except ValueError:
+        return _fixed_refusal(ErrorKind.invalid, face, exit_code=2, detail=_INVALID_JSON_DETAIL)
     return _check_object_keys(clean_obj, entry=entry, face=face)
 
 
@@ -604,6 +605,4 @@ def _format_issue_detail(label: str, code: str) -> str:
         return f"{target} must be valid UTF-8"
     if code == "int_too_large":
         return f"{target} is not a representable JSON integer"
-    if code == "nesting_depth":
-        return f"{target} exceeds maximum JSON nesting depth of {MAX_JSON_DEPTH}"
     return f"{target} is not JSON-serializable"

@@ -57,7 +57,6 @@ TOOL_INPUT_BYTES: Final[int] = _DEFAULT_SHELL_BUDGETS.memory_bytes
 TOOL_OUTPUT_BYTES: Final[int] = _DEFAULT_SHELL_BUDGETS.output_bytes
 TOOL_CHECK_OFFLOAD_BYTES: Final[int] = 262_144
 TOOL_CHECK_OFFLOAD_VALUES: Final[int] = 4_096
-MAX_JSON_DEPTH: Final[int] = 128
 
 _BIG_INT_BITS: Final[int] = 14_000
 
@@ -74,12 +73,14 @@ def walk_arguments(
     *,
     value_cap: int | None,
     char_cap: int | None,
-    max_depth: int | None = None,
     check_utf8_and_int: bool = False,
     allow_tuples: bool = False,
     max_bytes: int | None = None,
 ) -> Literal["offload"] | ArgumentIssue | None:
-    """Walk *root* iteratively: reject bad keys/values/cycles/depth/budget, or request offload at caps."""
+    """Walk *root* iteratively: reject bad keys/values/cycles/budget, or request offload at caps.
+
+    Nesting is not bounded here: the JSON parser that reads the written text refuses depth past its own limit.
+    """
     active: set[int] = set()
     values = 0
     chars = 0
@@ -126,8 +127,6 @@ def walk_arguments(
         if isinstance(obj, container_types):
             if value_cap is not None and values + len(obj) >= value_cap:
                 return "offload"
-            if max_depth is not None and len(frames) >= max_depth:
-                return ArgumentIssue(tuple(path), "nesting_depth")
             if (over := _charge_bytes(2)) is not None:
                 return over
             obj_id = id(obj)
