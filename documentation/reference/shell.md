@@ -181,7 +181,7 @@ A mode is shown from what the caller may do at the moment of asking, never from 
 | `w` | an overwrite by the caller would pass: `contribute`, or the caller owns it | a fresh name directly beneath it may be created: `add` there, never by owning the directory |
 | `x` | the file carries the executable bit | always: who may list a directory may enter it |
 
-`w` is never shown on a read-only mount, a mount that masks `write`, a path a permission map keeps read-only, or anything under `/.vfs`, the trash included. An append needs only `add`, so `>>` can work on a file shown without `w`. A file the caller may only list is shown `----------`, and such a directory `dr-xr-xr-x`. One gap is known: a posture or a permission-map rule that closes a single name beneath a directory is not seen, so the directory shows `w` and a create at that one name is refused.
+`w` is never shown on a read-only mount, a mount that masks `write`, a path a permission map keeps read-only, or anything under a router view (such as `/trash`). An append needs only `add`, so `>>` can work on a file shown without `w`. A file the caller may only list is shown `----------`, and such a directory `dr-xr-xr-x`. One gap is known: a posture or a permission-map rule that closes a single name beneath a directory is not seen, so the directory shows `w` and a create at that one name is refused.
 
 `test -r`, `test -w`, `[ -r ]`, `[ -w ]`, `[[ -r ]]` and `[[ -w ]]` answer the same `r` and `w` from one `stat`. `-O` and `-G` are true for anything that exists, for now.
 

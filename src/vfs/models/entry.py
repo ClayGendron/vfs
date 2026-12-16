@@ -402,11 +402,11 @@ class Row(BaseModel):
     path: Path
 
     def with_mount(self, mount: str) -> Self:
-        """Frozen copy re-rooted under *mount* — the router's outbound rebase."""
+        """Frozen copy re-rooted under *mount*, mapping seam ``/.vfs/trash`` paths to face ``/trash`` addresses."""
         return self.model_copy(update={"path": rebase_face_path(self.path, Path(mount))})
 
     def without_mount(self, mount: str) -> Self:
-        """Frozen copy with the *mount* prefix stripped — the inbound rebase."""
+        """Frozen copy with *mount* stripped, mapping face ``/trash`` addresses back to seam ``/.vfs/trash`` paths."""
         return self.model_copy(update={"path": unrebase_face_path(self.path, Path(mount))})
 
     def fused_with(self, other: Self) -> Self:

@@ -54,6 +54,7 @@ from vfs.paths import (
     MAX_PATH_LENGTH,
     ROOT,
     Path,
+    is_face_trash_path,
     is_trash_path,
     rebase_face_overflows,
     rebase_face_path,
@@ -62,6 +63,8 @@ from vfs.paths import (
 )
 from vfs.result_errors import (
     KIND_CONTRACTS,
+    TARGET_KEY,
+    TRASH_PATH_KEY,
     ErrorKind,
     KindContract,
     ResultError,
@@ -847,7 +850,7 @@ class Rows(Outcome, Generic[R]):
         return self._rebase(None)
 
     def _rebase(self, mount: Path | None) -> Self:
-        """Rebase rows and keys under *mount*, or sanitize overlong local paths when *mount* is ``None``."""
+        """Rebase rows and keys under *mount* (mapping seam trash to ``/trash``), or sanitize overlong local paths."""
         errors = list(self.errors) if mount is None else [e.with_mount(mount) for e in self.errors]
         overflows = (
             (lambda path: rebase_overflows(ROOT, path))
@@ -893,9 +896,16 @@ class Rows(Outcome, Generic[R]):
         path outside *mount* is a routing bug, not a slice. It keeps the
         result's own type and fields, as :meth:`with_mount` does.
         """
-        if not mount or mount == "/":
+        if not mount:
             return self
         mount_path = Path(mount)
+        if (
+            mount_path == "/"
+            and not any(is_face_trash_path(row.path) for row in self.rows)
+            and (self.next_after is None or not is_face_trash_path(self.next_after))
+            and not any(_root_unrebase_needed(e) for e in self.errors)
+        ):
+            return self
         return self.model_copy(
             update={
                 "rows": tuple(row.without_mount(mount_path) for row in self.rows),
@@ -1185,3 +1195,13 @@ def _quarantine(item: Any, exc: Exception, severity: Severity, what: str) -> Res
 def _clip(text: str) -> str:
     """Bound a string for a quarantine record."""
     return text if len(text) <= _QUARANTINE_CLIP else text[:_QUARANTINE_CLIP] + "…"
+
+
+def _root_unrebase_needed(error: ResultError) -> bool:
+    """Whether ``error.without_mount('/')`` changes *error* (strips a source or unrebases a face trash path)."""
+    if error.source is not None or (error.path is not None and is_face_trash_path(error.path)):
+        return True
+    data = error.data or {}
+    return any(
+        is_face_trash_path(str(val)) for key in (TARGET_KEY, TRASH_PATH_KEY) if (val := data.get(key)) is not None
+    )

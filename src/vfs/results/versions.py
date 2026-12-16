@@ -20,6 +20,7 @@ from vfs.models import VersionRow
 from vfs.paths import (
     ROOT,
     Path,
+    is_face_trash_path,
     is_trash_path,
     rebase_face_overflows,
     rebase_face_path,
@@ -220,7 +221,11 @@ class Versions(Rows[VersionRow]):
             return self
         mount_path = Path(mount)
         errors = [e.without_mount(mount_path) for e in self.errors]
-        if mount_path == "/":
+        if (
+            mount_path == "/"
+            and not any(is_face_trash_path(row.path) for row in self.rows)
+            and not any(is_face_trash_path(path) for path in self.next_versions)
+        ):
             return self.model_copy(update={"errors": errors})
         rows = tuple(row.without_mount(mount_path) for row in self.rows)
         next_versions = {unrebase_face_path(path, mount_path): token for path, token in self.next_versions.items()}

@@ -25,13 +25,19 @@ from typing import TYPE_CHECKING, Final, NamedTuple
 
 from vfs.deadline import CHECK_EVERY, WALL_TIME_BUDGET, Deadline
 from vfs.offload import call_offloaded, offload_pool, wall_truncation
-from vfs.paths import ROOT, address_of
-from vfs.pattern_matching import ScopeChannel, composed_pattern, escape_glob, render_residual, residuals
+from vfs.paths import ROOT, Path, _under_meta_root, address_of, resolve_path, trash_path_of
+from vfs.pattern_matching import (
+    ScopeChannel,
+    composed_pattern,
+    effective_pattern,
+    escape_glob,
+    render_residual,
+    residuals,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from vfs.paths import Path
     from vfs.results import ResultError
 
 # The truncation advice of a fan-out's planning walk.
@@ -243,6 +249,78 @@ def scope_argument(plan: ScopePlan, key: Path) -> dict[str, ScopeChannel]:
     """Return the ``scope=`` argument for the call to one mount, or nothing when no root lies beneath it."""
     channel = plan.scopes.get(key)
     return {} if channel is None else {"scope": channel}
+
+
+def meta_pattern_path(root: Path, pattern: str) -> Path | None:
+    """Return the literal path prefix of *pattern* anchored under *root*, or ``None`` if wildcard-headed or bare.
+
+    Used at the face before policy admission and dispatch so a pattern arm
+    that explicitly targets a mount's ``/.vfs`` meta root is refused without
+    calling any storage.
+    """
+    effective = effective_pattern(root, pattern)
+    if "/" not in effective:
+        return None
+    segments: list[str] = []
+    for segment in effective.lstrip("/").split("/"):
+        if not segment or any(ch in segment for ch in "*?["):
+            break
+        segments.append(segment)
+    if not segments:
+        return None
+    return resolve_path("/" + "/".join(segments)).path
+
+
+def strip_live_meta_residuals(scope: ScopePlan) -> ScopePlan:
+    """Drop mount-local ``/.vfs`` residuals from a live ``ScopePlan`` as defense in depth.
+
+    A wildcard pattern such as ``/*/.vfs/**`` can match a mount segment and
+    residuate into ``/.vfs/**`` on a submount without literally naming that
+    mount's meta root. Stripping marked-meta residuals ensures a live fan-out
+    never opens any storage's internal ``/.vfs`` subtree or seam trash view.
+    """
+    members: dict[Path, set[str] | None] = {
+        key: None if pats is None else {pat for pat in pats if not _under_meta_root(pat)}
+        for key, pats in scope.members.items()
+    }
+    exclusions: dict[Path, set[str]] = {
+        key: {pat for pat in pats if not _under_meta_root(pat)} for key, pats in scope.exclusions.items()
+    }
+    return ScopePlan(members, exclusions, scope.skips, scope.roots, scope.completed, scope.scopes)
+
+
+def trash_scope_plan(scope: ScopePlan) -> ScopePlan:
+    """Translate a live-coordinate ``ScopePlan`` into each mount's seam ``/.vfs/trash`` coordinates."""
+    members: dict[Path, set[str] | None] = {
+        key: None if pats is None else {trash_path_of(p) for p in pats} for key, pats in scope.members.items()
+    }
+    exclusions: dict[Path, set[str]] = {key: {trash_path_of(p) for p in pats} for key, pats in scope.exclusions.items()}
+    scopes: dict[Path, ScopeChannel] = {
+        key: ScopeChannel(
+            roots=tuple(Path(trash_path_of(str(r))) for r in ch.roots),
+            arms=ch.arms,
+            arms_not=ch.arms_not,
+        )
+        for key, ch in scope.scopes.items()
+    }
+    return ScopePlan(members, exclusions, scope.skips, scope.roots, scope.completed, scopes)
+
+
+def merge_scope_skips(live_scope: ScopePlan | None, trash_scope: ScopePlan | None) -> ScopePlan:
+    """Return a ``ScopePlan`` carrying the combined skip set and completion status of live and trash planning."""
+    if live_scope is None:
+        assert trash_scope is not None
+        return trash_scope
+    if trash_scope is None:
+        return live_scope
+    return ScopePlan(
+        members={},
+        exclusions={},
+        skips=live_scope.skips | trash_scope.skips,
+        roots=(*live_scope.roots, *trash_scope.roots),
+        completed=live_scope.completed and trash_scope.completed,
+        scopes={},
+    )
 
 
 # ---------------------------------------------------------------------------

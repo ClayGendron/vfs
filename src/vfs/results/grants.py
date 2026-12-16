@@ -15,7 +15,15 @@ from typing import TYPE_CHECKING, Any, Final, NoReturn, Self
 
 from pydantic import BaseModel, ConfigDict
 
-from vfs.paths import Path, rebase_overflows, resolve_path
+from vfs.paths import (
+    Path,
+    is_face_trash_path,
+    is_trash_path,
+    rebase_face_overflows,
+    rebase_face_path,
+    resolve_path,
+    unrebase_face_path,
+)
 from vfs.results.envelope import Outcome, _validated_each
 from vfs.results.projection import validate_projection
 from vfs.results.render import render_grants
@@ -123,20 +131,28 @@ class Grants(Outcome):
     def with_mount(self, mount: str) -> Self:
         """New answer with *mount* put in front of each grant's prefix, and every error rebased.
 
-        A membership names no path and is left as it is. A prefix that
-        is not a valid path is left as the storage sent it.
+        A membership names no path and is left as it is. Mount-local seam
+        trash prefixes (``/.vfs/trash/...``) translate to face ``/trash/...``
+        addresses on every mount, ``/`` included. A prefix that is not a
+        valid path is left as the storage sent it.
         """
         rebased = super().with_mount(mount)
-        if not mount or mount == "/" or rebased.grants is None:
+        if not mount or rebased.grants is None:
             return rebased
-        return rebased.model_copy(update={"grants": tuple(_under(grant, Path(mount)) for grant in rebased.grants)})
+        mount_path = Path(mount)
+        if mount_path == "/" and not any(is_trash_path(grant.path_prefix) for grant in rebased.grants):
+            return rebased
+        return rebased.model_copy(update={"grants": tuple(_under(grant, mount_path) for grant in rebased.grants)})
 
     def without_mount(self, mount: str) -> Self:
         """New answer with the *mount* prefix stripped from each grant's prefix and every error."""
         stripped = super().without_mount(mount)
-        if not mount or mount == "/" or stripped.grants is None:
+        if not mount or stripped.grants is None:
             return stripped
-        return stripped.model_copy(update={"grants": tuple(_outside(grant, mount) for grant in stripped.grants)})
+        mount_path = Path(mount)
+        if mount_path == "/" and not any(is_face_trash_path(grant.path_prefix) for grant in stripped.grants):
+            return stripped
+        return stripped.model_copy(update={"grants": tuple(_outside(grant, mount_path) for grant in stripped.grants)})
 
     # -------------------------------------------------------------------
     # Serialization
@@ -196,14 +212,14 @@ class Grants(Outcome):
 
 
 def _under(grant: Grant, mount: Path) -> Grant:
-    """*grant* with *mount* in front of its prefix; an unparsed or overflowing prefix is kept."""
+    """*grant* with *mount* in front of its prefix (mapping seam trash to ``/trash``); invalid/overflowing kept."""
     local = resolve_path(grant.path_prefix).path
-    if local is None or rebase_overflows(mount, local):
+    if local is None or rebase_face_overflows(mount, local):
         return grant
-    return grant.model_copy(update={"path_prefix": str(local.with_mount(mount))})
+    return grant.model_copy(update={"path_prefix": str(rebase_face_path(local, mount))})
 
 
-def _outside(grant: Grant, mount: str) -> Grant:
-    """*grant* with *mount* stripped from its prefix; a prefix that is no path is kept."""
+def _outside(grant: Grant, mount: Path) -> Grant:
+    """*grant* with *mount* stripped from its prefix (mapping face trash to seam); invalid prefix kept."""
     local = resolve_path(grant.path_prefix).path
-    return grant if local is None else grant.model_copy(update={"path_prefix": str(local.without_mount(mount))})
+    return grant if local is None else grant.model_copy(update={"path_prefix": str(unrebase_face_path(local, mount))})

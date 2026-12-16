@@ -541,7 +541,9 @@ class ResultError(BaseModel):
         entry, ``data["vfs.target"]``, and ``data["vfs.trash_path"]``
         rebase by the same rule: an overflowing or already-overlong value
         is dropped from ``data`` and its local form kept once under
-        ``data["vfs.overflow"]``.
+        ``data["vfs.overflow"]``. Mount-local seam trash paths
+        (``/.vfs/trash/...``) translate to face ``/trash/...`` addresses
+        on every mount, ``/`` included.
         """
         mount = Path(mount)
         clamps = self.source is None or rebase_overflows(mount, self.source)

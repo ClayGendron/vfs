@@ -81,7 +81,16 @@ from vfs.deadline import (
 )
 from vfs.decisions import Policy, PolicySet
 from vfs.exceptions import MountError, VFSError, raise_lone_or_group
-from vfs.fanout import ScopePlan, planned_scope, scope_argument, scope_skips
+from vfs.fanout import (
+    ScopePlan,
+    merge_scope_skips,
+    meta_pattern_path,
+    planned_scope,
+    scope_argument,
+    scope_skips,
+    strip_live_meta_residuals,
+    trash_scope_plan,
+)
 from vfs.kernel_store.forks import fork_session
 from vfs.kernel_store.rewinds import rewind_turns
 from vfs.kernel_store.sessions import (
@@ -148,7 +157,6 @@ from vfs.ops import (
 from vfs.pairs import coerce_pairs, cross_copy_refusal, plan_two_path, run_cross_groups
 from vfs.params import param_violation
 from vfs.paths import (
-    MAX_PATH_LENGTH,
     MAX_STORED_PATH_LENGTH,
     METADATA_ROOT,
     ROOT,
@@ -157,8 +165,7 @@ from vfs.paths import (
     VIEW_ROOT_NAMES,
     Path,
     byte_length,
-    check_target_path,
-    face_trash_path_of,
+    check_mount_target_path,
     is_face_trash_path,
     is_meta_path,
     is_trash_path,
@@ -167,11 +174,12 @@ from vfs.paths import (
     resolve_path,
     seam_trash_address,
     strip_face_trash_head,
+    strip_trash_head,
     trash_address,
-    trash_path_of,
     view_name,
+    view_root_of,
 )
-from vfs.pattern_matching import PatternError, ScopeChannel, compile_gates, expand_channel, folds
+from vfs.pattern_matching import PatternError, compile_gates, expand_channel, folds
 from vfs.permissions import (
     Permission,
     PermissionLayer,
@@ -2263,7 +2271,7 @@ class AsyncVirtualFileSystem(Kernel):
             return refused("restore", busy)
         if (busy := self._busy_guard(dest_full, subtree=True)) is not None:
             return refused("restore", busy)
-        ok, reason = check_target_path(dest_terminal.rel, verb="write", at_root=dest_terminal.mount.path == ROOT)
+        ok, reason = check_mount_target_path(dest_terminal.rel, dest_terminal.mount.path, verb="write")
         if not ok:
             return refused("restore", classified(ErrorKind.invalid, dest_full, detail=reason))
         extra_caps: tuple[Op, ...] = ("mkdir",) if parents else ()
@@ -2804,7 +2812,9 @@ class AsyncVirtualFileSystem(Kernel):
             columns=columns,
             authority=authority,
         )
-        found = await self._route_fanout("glob", Rows[EntryRow], build, call=call, paths=paths)
+        found = await self._route_fanout(
+            "glob", Rows[EntryRow], build, call=call, paths=paths, patterns=(*arms, *globs_not)
+        )
         # The caller's limit is applied again after the merge, so it is not multiplied by the number of mounts.
         return self._cap_rows(found, max_count) if cursor is None else cursor.page(found)
 
@@ -2906,10 +2916,13 @@ class AsyncVirtualFileSystem(Kernel):
             if output_mode == "lines" and columns is not None and "content" in columns
             else None
         )
+        checked_patterns = (*globs, *globs_not)
         if byte_cap is not None:
             with read_budget(byte_cap):
-                return await self._route_fanout("grep", Rows[GrepHit], build, call=call, paths=paths)
-        return await self._route_fanout("grep", Rows[GrepHit], build, call=call, paths=paths)
+                return await self._route_fanout(
+                    "grep", Rows[GrepHit], build, call=call, paths=paths, patterns=checked_patterns
+                )
+        return await self._route_fanout("grep", Rows[GrepHit], build, call=call, paths=paths, patterns=checked_patterns)
 
     async def search(
         self,
@@ -2980,7 +2993,13 @@ class AsyncVirtualFileSystem(Kernel):
             columns=columns,
         )
         return await self._route_fanout(
-            "search", Ranking, build, partial(self._rank_fanout, ranked), call=call, paths=paths
+            "search",
+            Ranking,
+            build,
+            partial(self._rank_fanout, ranked),
+            call=call,
+            paths=paths,
+            patterns=(*globs, *globs_not),
         )
 
     async def traverse(
@@ -3078,6 +3097,10 @@ class AsyncVirtualFileSystem(Kernel):
         """
         if self in decisions.current_context().consulting:
             return refused_line(classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL))
+        if (resolved_cwd := resolve_path(cwd)).path is not None and (
+            meta_err := self._meta_root_refusal(resolved_cwd.path)
+        ) is not None:
+            return refused_line(meta_err)
         who = caller_for(authority, self._default_authority, op="cli")
         run = await run_cli(self, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin)
         return await self._with_saved_output(run, who)
@@ -3102,6 +3125,12 @@ class AsyncVirtualFileSystem(Kernel):
         """
         if self in decisions.current_context().consulting:
             return refused_line(classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL))
+        if (
+            cwd is not None
+            and (resolved_cwd := resolve_path(cwd)).path is not None
+            and (meta_err := self._meta_root_refusal(resolved_cwd.path)) is not None
+        ):
+            return refused_line(meta_err)
         who = caller_for(authority, self._default_authority, op="cli")
         refusal = line_refusal(who, self._lines, limits)
         if refusal is not None:
@@ -3607,10 +3636,14 @@ class AsyncVirtualFileSystem(Kernel):
         full = self._resolve_face_path(path, mutation=op in MUTATING_OPS, verb=op)
         if isinstance(full, ResultError):
             return refused(op, full, answer=answer)
+        if op == "traverse" and is_face_trash_path(full):
+            detail = f"traverse seeds must be live paths outside '{TRASH_VIEW}'"
+            return refused(op, classified(ErrorKind.invalid, full, detail=detail), answer=answer)
         terminal = self._resolve_terminal(full)
-        gated = gated_rel(op, terminal.rel).with_mount(terminal.mount.path)
-        if op in _BUSY_GUARDED_OPS and (busy := self._busy_guard(gated, subtree=True)) is not None:
-            return refused(op, busy, answer=answer)
+        if op in _BUSY_GUARDED_OPS:
+            gated = gated_rel(op, terminal.rel).with_mount(terminal.mount.path)
+            if (busy := self._busy_guard(gated, subtree=True)) is not None:
+                return refused(op, busy, answer=answer)
         subtree = reaches_beneath(op, terminal.rel, kwargs)
         extra_caps: tuple[Op, ...] = ("mkdir",) if op == "restore" and kwargs.get("parents") else ()
         if (
@@ -3644,7 +3677,7 @@ class AsyncVirtualFileSystem(Kernel):
         admitted = await self._admit(op, answer, call, plan=(slot,))
         if admitted.answer is not None:
             return admitted.answer
-        if op in _VIEW_READ_OPS and _is_router_view(full, op):
+        if op in _VIEW_READ_OPS and _is_router_view(full):
             return await self._dispatch_view_single(
                 terminal.mount,
                 op,
@@ -3655,6 +3688,8 @@ class AsyncVirtualFileSystem(Kernel):
                 version=kwargs.get("version"),
                 authority=authority,
             )
+        if terminal.mount.path == ROOT and _is_shadowed_root_trash(full):
+            return refused(op, classified(ErrorKind.not_found, full), answer=answer)
         return await self._dispatch_read(
             terminal.mount, op, answer, listing, ask, path=terminal.rel, authority=authority, **kwargs
         )
@@ -3687,6 +3722,9 @@ class AsyncVirtualFileSystem(Kernel):
             full = self._resolve_face_path(named, mutation=op in MUTATING_OPS, verb=op)
             if isinstance(full, ResultError):
                 return refused(op, full, answer=answer)
+            if op == "traverse" and is_face_trash_path(full):
+                detail = f"traverse seeds must be live paths outside '{TRASH_VIEW}'"
+                return refused(op, classified(ErrorKind.invalid, full, detail=detail), answer=answer)
             terminal = self._resolve_terminal(full)
             mount, local = terminal.mount, terminal.rel
             if op in _BUSY_GUARDED_OPS:
@@ -3739,29 +3777,52 @@ class AsyncVirtualFileSystem(Kernel):
     async def _dispatch_grouped_slot(
         self, slot: _PlanSlot, op: Op, answer: type[A], *, authority: Authority | None
     ) -> A:
-        """Dispatch one grouped batch slot, splitting router-served view paths off from storage calls."""
-        if op in _VIEW_READ_OPS:
-            batch: Sequence[Path] = slot.arguments["paths"]
-            view_paths = [full for p in batch if _is_router_view(full := rebase_face_path(p, slot.mount.path), op)]
-            if view_paths:
-                stored_paths = [p for p in batch if not _is_router_view(rebase_face_path(p, slot.mount.path), op)]
-                view_coro = self._dispatch_view_batch(
-                    slot.mount,
-                    op,
-                    answer,
-                    view_paths,
-                    columns=slot.arguments.get("columns"),
-                    byte_range=slot.arguments.get("range"),
-                    version=slot.arguments.get("version"),
-                    authority=authority,
-                )
-                if not stored_paths:
-                    return await view_coro
+        """Dispatch one grouped batch slot, splitting router-served view and shadowed root-trash paths off storage."""
+        batch: Sequence[Path] = slot.arguments["paths"]
+        view_paths = (
+            [full for p in batch if _is_router_view(full := rebase_face_path(p, slot.mount.path))]
+            if op in _VIEW_READ_OPS
+            else []
+        )
+        shadow_trash = (
+            [full for p in batch if _is_shadowed_root_trash(full := rebase_face_path(p, slot.mount.path))]
+            if slot.mount.path == ROOT
+            else []
+        )
+        if view_paths or shadow_trash:
+            stored_paths = [
+                p
+                for p in batch
+                if not (op in _VIEW_READ_OPS and _is_router_view(rebase_face_path(p, slot.mount.path)))
+                and not (slot.mount.path == ROOT and _is_shadowed_root_trash(rebase_face_path(p, slot.mount.path)))
+            ]
+            parts: list[A] = []
+            coros: list[Coroutine[Any, Any, A]] = []
+            if stored_paths:
                 stored_args = {**slot.arguments, "paths": stored_paths}
-                stored_coro = self._dispatch_read(
-                    slot.mount, op, answer, self._listing, authority=authority, **stored_args
+                coros.append(
+                    self._dispatch_read(slot.mount, op, answer, self._listing, authority=authority, **stored_args)
                 )
-                return answer.merge(await gather_settled([stored_coro, view_coro]), op=op)
+            if view_paths:
+                coros.append(
+                    self._dispatch_view_batch(
+                        slot.mount,
+                        op,
+                        answer,
+                        view_paths,
+                        columns=slot.arguments.get("columns"),
+                        byte_range=slot.arguments.get("range"),
+                        version=slot.arguments.get("version"),
+                        authority=authority,
+                    )
+                )
+            if coros:
+                parts.extend(await gather_settled(coros))
+            if shadow_trash:
+                parts.append(
+                    refused(op, *(classified(ErrorKind.not_found, full) for full in shadow_trash), answer=answer)
+                )
+            return parts[0] if len(parts) == 1 else answer.merge(parts, op=op)
         return await self._dispatch_read(slot.mount, op, answer, self._listing, authority=authority, **slot.arguments)
 
     async def _route_grant(
@@ -3794,6 +3855,12 @@ class AsyncVirtualFileSystem(Kernel):
             and beneath_tmp(terminal.rel if terminal.mount.path == ROOT else full)
         ):
             return refused(op, classified(ErrorKind.invalid, full, detail=_NO_RIGHT_AT_TMP))
+        if op not in _MEMBERSHIP_OPS and (live_trash := strip_face_trash_head(full)) is not None:
+            detail = (
+                f"no right is stored beneath '{TRASH_VIEW}': "
+                f"rights on deleted files follow the live path '{live_trash}'"
+            )
+            return refused(op, classified(ErrorKind.invalid, full, detail=detail))
         gated_path = ROOT if op in _MEMBERSHIP_OPS else terminal.rel
         subtree = reaches_beneath(op, terminal.rel, kwargs)
         if (err := self._gate_entry(terminal.mount, op, write_rels=(gated_path,), subtree=subtree)) is not None:
@@ -3819,6 +3886,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         call: dict[str, object],
         paths: Sequence[str] | None = None,
+        patterns: Sequence[str] = (),
     ) -> A:
         """Send a search to every mount, or to the mounts under some paths, and answer as the type ``answer``.
 
@@ -3856,7 +3924,7 @@ class AsyncVirtualFileSystem(Kernel):
             return refused(op, grant.refusal, answer=answer)
         try:
             listing = self._listing
-            plan = self._classify_fanout_scopes(op, roots, listing)
+            plan = self._classify_fanout_scopes(op, roots, listing, patterns=patterns)
             if plan.refusal is not None:
                 return refused(op, plan.refusal, answer=answer)
             admitted = await self._admit(op, answer, call)
@@ -3884,7 +3952,9 @@ class AsyncVirtualFileSystem(Kernel):
         finally:
             self._exit_hop(grant.token)
 
-    def _classify_fanout_scopes(self, op: Op, paths: tuple[str, ...], listing: MountListing) -> _FanoutPlan:
+    def _classify_fanout_scopes(
+        self, op: Op, paths: tuple[str, ...], listing: MountListing, *, patterns: Sequence[str] = ()
+    ) -> _FanoutPlan:
         """Work out which mounts will answer a search, from the copy ``listing`` of the table, and return the plan.
 
         With no ``paths``, every :term:`mount` is taken in table order. A mount that can answer is
@@ -3892,13 +3962,14 @@ class AsyncVirtualFileSystem(Kernel):
         mounts beneath it (including ``/trash`` and any trash path above a deeper mount), names a
         region. The mount that holds the path answers beneath it, the deeper mounts answer whole, and
         a mount that cannot answer is recorded as skipped. Any other path names one mount, which must
-        pass the gate. If the gate refuses it, or the path is not valid, the plan carries the refusal
-        and its collections are empty.
+        pass the gate. If the gate refuses it, or the path or any pattern arm targets a mount's meta
+        root, the plan carries the refusal and its collections are empty.
         """
         scoped: dict[Path, tuple[Mount, list[Path]]] = {}
         unscoped: dict[Path, Mount] = {}
         skipped: dict[Path, ResultError] = {}
         view_roots: list[Path] = []
+        pattern_anchors: list[Path] = []
 
         has_trash = False
         has_live = False
@@ -3916,13 +3987,14 @@ class AsyncVirtualFileSystem(Kernel):
                     detail = f"a scope under {TRASH_VIEW!r} cannot mix with live paths"
                     return _FanoutPlan({}, {}, [], refusal=classified(ErrorKind.invalid, detail=detail))
                 terminal = self._resolve_terminal(full, listing)
-                if _is_router_view(full, op):
+                if _is_router_view(full):
                     if (err := self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,))) is not None:
                         return _FanoutPlan({}, {}, [], refusal=err)
                     view_roots.append(full)
                     continue
                 live_scope = strip_face_trash_head(full)
                 anchor = full if live_scope is None else live_scope
+                pattern_anchors.append(anchor)
                 beneath = listing.beneath(anchor)
                 if anchor == ROOT or beneath:
                     if op not in terminal.mount.caps:
@@ -3943,11 +4015,19 @@ class AsyncVirtualFileSystem(Kernel):
                 _b, rels = scoped.setdefault(terminal.mount.path, (terminal.mount, []))
                 rels.append(terminal.rel)
         else:
+            pattern_anchors.append(ROOT)
             for mount in listing.mounts.values():
                 if op in mount.caps:
                     unscoped[mount.path] = mount
                 else:
                     skipped.setdefault(mount.path, skip_record(op, mount))
+
+        for anchor in dict.fromkeys(pattern_anchors):
+            for pat in patterns:
+                if (prefix := meta_pattern_path(anchor, pat)) is not None and (
+                    meta_err := self._meta_root_refusal(prefix, listing)
+                ) is not None:
+                    return _FanoutPlan({}, {}, [], refusal=meta_err)
 
         return _FanoutPlan(
             scoped=scoped,
@@ -4013,9 +4093,7 @@ class AsyncVirtualFileSystem(Kernel):
         arms, exclusions, ext, ext_not, fold = filters
         roots = tuple(
             dict.fromkeys(
-                root
-                for raw in paths
-                if (root := resolve_path(raw).path) is not None and not _is_router_view(root, "glob")
+                root for raw in paths if (root := resolve_path(raw).path) is not None and not _is_router_view(root)
             )
         )
         capable = {**plan.unscoped, **{key: mount for key, (mount, _rels) in plan.scoped.items()}}
@@ -4043,9 +4121,10 @@ class AsyncVirtualFileSystem(Kernel):
         live_scope: ScopePlan | None = None
         if not roots or live_roots:
             owners = {root: self._resolve_terminal(root, listing).mount.path for root in live_roots}
-            live_scope = await planned_scope(
+            raw_live = await planned_scope(
                 owners, tuple(capable), skip_paths, live_roots, arms, exclusions, arms, frozenset(), fold
             )
+            live_scope = strip_live_meta_residuals(raw_live)
         trash_scope: ScopePlan | None = None
         if trash_roots:
             trash_live = tuple(live for root in trash_roots if (live := strip_face_trash_head(root)) is not None)
@@ -4053,7 +4132,7 @@ class AsyncVirtualFileSystem(Kernel):
             raw_trash = await planned_scope(
                 trash_owners, tuple(capable), skip_paths, trash_live, arms, exclusions, arms, frozenset(), fold
             )
-            trash_scope = _trash_scope_plan(raw_trash)
+            trash_scope = trash_scope_plan(raw_trash)
         if not self._mounts:
             return None  # a close() landed during the hop: no table read, no dispatch
         ask = (
@@ -4084,9 +4163,39 @@ class AsyncVirtualFileSystem(Kernel):
             for key, live in scope.members.items()
             if live or key in scope.scopes
         ]
-        skips = scope_skips(plan.skips, _merge_scope_skips(live_scope, trash_scope), unverifiable)
+        skips = scope_skips(plan.skips, merge_scope_skips(live_scope, trash_scope), unverifiable)
         settle = partial(listing.shown, self._call_storage, roots, columns, max_count, authority)
         return _Dispatches[Rows[EntryRow]]([*probes, points], branches, skips, settle, views=view_coro)
+
+    async def _plan_grep_side(
+        self,
+        side_roots: tuple[Path, ...],
+        capable_keys: tuple[Path, ...],
+        skip_paths: tuple[Path, ...],
+        listing: MountListing,
+        globs: tuple[str, ...],
+        exclusions: tuple[str, ...],
+        reach: tuple[str, ...],
+        records: list[ResultError],
+    ) -> ScopePlan:
+        """Judge file-root operands in live coordinates and plan one side (live or trash) of ``grep``/``search``."""
+        owners = {root: self._resolve_terminal(root, listing).mount.path for root in side_roots}
+        patterns = (globs or ("**",)) if side_roots else globs
+        operands = tuple(root for root in side_roots if root != ROOT)
+        admitted = operands
+        if (globs or exclusions) and operands:
+            gates = compile_gates(globs or ("**",), exclusions)
+            deadline = Deadline.after(WALL_TIME_BUDGET)
+            judged = [(str(root), root.name) for root in operands]
+            verdicts, completed = await judge_rows(offload_pool(), gates, judged, deadline=deadline)
+            admitted = tuple(
+                root for root, verdict in zip(operands, verdicts, strict=True) if gates.admits(verdict, None)
+            )
+            if not completed:
+                records.append(wall_truncation(SCOPED_REFINE_GUIDANCE))
+        return await planned_scope(
+            owners, capable_keys, skip_paths, side_roots, patterns, exclusions, reach, frozenset(admitted)
+        )
 
     async def _grep_dispatches(
         self,
@@ -4128,7 +4237,7 @@ class AsyncVirtualFileSystem(Kernel):
         globs, exclusions, ext, ext_not, _fold = filters
         roots = tuple(
             dict.fromkeys(
-                root for raw in paths if (root := resolve_path(raw).path) is not None and not _is_router_view(root, op)
+                root for raw in paths if (root := resolve_path(raw).path) is not None and not _is_router_view(root)
             )
         )
         live_roots = tuple(root for root in roots if not is_face_trash_path(root))
@@ -4155,52 +4264,20 @@ class AsyncVirtualFileSystem(Kernel):
         skip_paths = tuple(skip.path for skip in plan.skips if skip.path is not None)
         reach = globs or ("**",)
         records: list[ResultError] = []
+        capable_keys = tuple(capable)
         live_scope: ScopePlan | None = None
         if not roots or live_roots:
-            owners = {root: self._resolve_terminal(root, listing).mount.path for root in live_roots}
-            patterns = (globs or ("**",)) if live_roots else globs
-            operands = tuple(root for root in live_roots if root != ROOT)
-            admitted = operands
-            if (globs or exclusions) and operands:
-                gates = compile_gates(globs or ("**",), exclusions)
-                deadline = Deadline.after(WALL_TIME_BUDGET)
-                judged = [(str(root), root.name) for root in operands]
-                verdicts, completed = await judge_rows(offload_pool(), gates, judged, deadline=deadline)
-                admitted = tuple(
-                    root for root, verdict in zip(operands, verdicts, strict=True) if gates.admits(verdict, None)
-                )
-                if not completed:
-                    records.append(wall_truncation(SCOPED_REFINE_GUIDANCE))
-            live_scope = await planned_scope(
-                owners, tuple(capable), skip_paths, live_roots, patterns, exclusions, reach, frozenset(admitted)
+            raw_live = await self._plan_grep_side(
+                live_roots, capable_keys, skip_paths, listing, globs, exclusions, reach, records
             )
+            live_scope = strip_live_meta_residuals(raw_live)
         trash_scope: ScopePlan | None = None
         if trash_roots:
             trash_live = tuple(live for root in trash_roots if (live := strip_face_trash_head(root)) is not None)
-            trash_owners = {root: self._resolve_terminal(root, listing).mount.path for root in trash_live}
-            trash_operands = tuple(root for root in trash_live if root != ROOT)
-            trash_admitted = trash_operands
-            if (globs or exclusions) and trash_operands:
-                gates = compile_gates(globs or ("**",), exclusions)
-                deadline = Deadline.after(WALL_TIME_BUDGET)
-                judged = [(face_trash_path_of(str(root)), root.name) for root in trash_operands]
-                verdicts, completed = await judge_rows(offload_pool(), gates, judged, deadline=deadline)
-                trash_admitted = tuple(
-                    root for root, verdict in zip(trash_operands, verdicts, strict=True) if gates.admits(verdict, None)
-                )
-                if not completed:
-                    records.append(wall_truncation(SCOPED_REFINE_GUIDANCE))
-            raw_trash = await planned_scope(
-                trash_owners,
-                tuple(capable),
-                skip_paths,
-                trash_live,
-                globs or ("**",),
-                exclusions,
-                reach,
-                frozenset(trash_admitted),
+            raw_trash = await self._plan_grep_side(
+                trash_live, capable_keys, skip_paths, listing, globs, exclusions, reach, records
             )
-            trash_scope = _trash_scope_plan(raw_trash)
+            trash_scope = trash_scope_plan(raw_trash)
         if not self._mounts:
             return None  # a close() landed during a hop: no table read, no dispatch
         branches: list[tuple[Path, Coroutine[Any, Any, A]]] = []
@@ -4236,7 +4313,7 @@ class AsyncVirtualFileSystem(Kernel):
         return _Dispatches[A](
             reports,
             branches,
-            scope_skips(plan.skips, _merge_scope_skips(live_scope, trash_scope), [*records, *unverifiable]),
+            scope_skips(plan.skips, merge_scope_skips(live_scope, trash_scope), [*records, *unverifiable]),
             views=view_coro,
         )
 
@@ -4676,7 +4753,7 @@ class AsyncVirtualFileSystem(Kernel):
         return (self._listing if listing is None else listing).holder(path)
 
     def _meta_root_refusal(self, full: Path, listing: MountListing | None = None) -> ResultError | None:
-        """Refuse mount meta roots ``/.vfs`` at a face and face trash paths whose seam address overflows."""
+        """Refuse mount meta roots ``/.vfs`` at a face and face trash paths whose stored path exceeds the limit."""
         live = strip_face_trash_head(full)
         checked = full if live is None else live
         mount = self._match_mount(checked, listing)
@@ -4690,7 +4767,7 @@ class AsyncVirtualFileSystem(Kernel):
                 return classified(ErrorKind.invalid, full, detail=detail)
             detail = f"the meta root '{METADATA_ROOT}' is internal to each storage and is not addressed at a face"
             return classified(ErrorKind.invalid, full, detail=detail)
-        if live is not None and byte_length(trash_path_of(local)) > MAX_PATH_LENGTH:
+        if live is not None and byte_length(live) > MAX_STORED_PATH_LENGTH:
             detail = f"Trash path exceeds storage limit (max {MAX_STORED_PATH_LENGTH} bytes for stored path)"
             return classified(ErrorKind.invalid, full, detail=detail)
         return None
@@ -4740,7 +4817,7 @@ class AsyncVirtualFileSystem(Kernel):
 
     async def _probe_location(self, terminal: ResolvedTerminal, row: Location, authority: Authority) -> Location:
         """Return ``row`` with what :meth:`MountListing.located <vfs.listing.MountListing.located>` finds."""
-        if terminal.mount.path == ROOT and _is_router_view(terminal.full, "stat"):
+        if terminal.mount.path == ROOT and _is_router_view(terminal.full):
             await self._check_shadowed_views(terminal.mount)
             barred = await self._anonymous_view_refusal(terminal.mount, "stat", authority, (terminal.full,))
             if barred is not None:
@@ -4759,18 +4836,18 @@ class AsyncVirtualFileSystem(Kernel):
     def _locate_terminal(self, path: str) -> ResolvedTerminal:
         """Check a caller's path and return where it lands.
 
-        The call raises ``ValueError`` for a path that is not valid, and for a closed kernel.
+        The call raises ``ValueError`` for a path that is not valid (including a mount meta root
+        under ``/.vfs`` or an overlong trash path), and for a closed kernel.
         """
         resolved = resolve_path(path)
         if resolved.path is None:
             raise ValueError(resolved.error)
-        live = strip_face_trash_head(resolved.path)
-        mount = self._match_mount(resolved.path if live is None else live)
-        if mount is None:
+        if not self._mounts:
             msg = f"Cannot locate {resolved.path}: filesystem is closed"
             raise ValueError(msg)
-        rel = resolved.path.without_mount(mount.path) if live is None else seam_trash_address(resolved.path, mount.path)
-        return ResolvedTerminal(mount=mount, rel=rel)
+        if (meta := self._meta_root_refusal(resolved.path)) is not None:
+            raise ValueError(meta.message)
+        return self._resolve_terminal(resolved.path)
 
     def _mounts_beneath(self, path: Path) -> list[Mount]:
         """Return the mounts that lie strictly beneath ``path`` in the table as it is now.
@@ -4833,11 +4910,11 @@ class AsyncVirtualFileSystem(Kernel):
         it. A verb whose effect reaches beneath its path passes it.
 
         The order is a promise. A mount that cannot run the operation answers ``unsupported`` and
-        never a refusal of permission. The reserved space is checked on the path inside the mount,
-        because a check on the full path cannot see a trash view beneath a mount. A read path is
-        checked too, so a copy out of a trash view is ``invalid`` at the path the caller sent, and
-        not the storage's ``not_found``. The gate does not ask whether a path exists or what kind it
-        is. Only the storage knows that, and it answers when it is called.
+        never a refusal of permission. Each target path is checked through
+        :func:`~vfs.paths.check_mount_target_path` so trash refusals always name their face head.
+        A read path is checked too, so a copy out of ``/trash`` is ``invalid`` at the path the caller
+        sent, and not the storage's ``not_found``. The gate does not ask whether a path exists or
+        what kind it is. Only the storage knows that, and it answers when it is called.
         """
         for cap in (op, *extra_caps):
             if cap not in mount.caps:
@@ -4851,15 +4928,15 @@ class AsyncVirtualFileSystem(Kernel):
         for rel, written in gated:
             full = rebase_face_path(rel, mount.path)
             if op in MUTATING_OPS:
-                ok, reason = check_target_path(rel, verb=op, at_root=mount.path == ROOT)
+                ok, reason = check_mount_target_path(rel, mount.path, verb=op)
                 if not ok:
-                    shown_head = face_trash_path_of(mount.path) if rel == TRASH_ROOT else TRASH_VIEW
-                    reason = reason.replace(f"'{TRASH_ROOT}'", f"'{shown_head}'")
                     return classified(ErrorKind.invalid, full, detail=reason)
             if not written:
                 continue
             gated_path = gated_rel(op, rel)
-            perm_target = mount.path if gated_path == TRASH_ROOT else gated_path.with_mount(mount.path)
+            stored_target = strip_trash_head(gated_path)
+            target_rel = gated_path if stored_target is None else Path._brand(stored_target)
+            perm_target = mount.path if target_rel == ROOT else target_rel.with_mount(mount.path)
             layers = self._permission_layers(perm_target)
             err = check_writable_composed(layers, op, subtree=subtree)
             if err is not None:
@@ -5189,44 +5266,16 @@ class AsyncVirtualFileSystem(Kernel):
 # ---------------------------------------------------------------------------
 
 
-def _is_router_view(full: Path, op: Op) -> bool:
-    """Whether *full* for *op* is answered by ``vfs.views`` rather than mount storage."""
+def _is_router_view(full: Path) -> bool:
+    """Whether *full* is answered by ``vfs.views`` rather than mount storage."""
     name = view_name(full)
-    return name is not None and (name != "trash" or op == "traverse")
+    return name is not None and name != "trash"
 
 
-def _trash_scope_plan(scope: ScopePlan) -> ScopePlan:
-    """Translate a live-coordinate ``ScopePlan`` into each mount's seam ``/.vfs/trash`` coordinates."""
-    members: dict[Path, set[str] | None] = {
-        key: None if pats is None else {trash_path_of(p) for p in pats} for key, pats in scope.members.items()
-    }
-    exclusions: dict[Path, set[str]] = {key: {trash_path_of(p) for p in pats} for key, pats in scope.exclusions.items()}
-    scopes: dict[Path, ScopeChannel] = {
-        key: ScopeChannel(
-            roots=tuple(Path(trash_path_of(str(r))) for r in ch.roots),
-            arms=ch.arms,
-            arms_not=ch.arms_not,
-        )
-        for key, ch in scope.scopes.items()
-    }
-    return ScopePlan(members, exclusions, scope.skips, scope.roots, scope.completed, scopes)
-
-
-def _merge_scope_skips(live_scope: ScopePlan | None, trash_scope: ScopePlan | None) -> ScopePlan:
-    """Return a ``ScopePlan`` carrying the combined skip set and completion status of live and trash planning."""
-    if live_scope is None:
-        assert trash_scope is not None
-        return trash_scope
-    if trash_scope is None:
-        return live_scope
-    return ScopePlan(
-        members={},
-        exclusions={},
-        skips=live_scope.skips | trash_scope.skips,
-        roots=(*live_scope.roots, *trash_scope.roots),
-        completed=live_scope.completed and trash_scope.completed,
-        scopes={},
-    )
+def _is_shadowed_root_trash(full: Path) -> bool:
+    """Whether *full* is a face trash path naming a root view (shadowed deleted row on root storage)."""
+    live = strip_face_trash_head(full)
+    return live is not None and view_root_of(live) is not None
 
 
 def _output_entry(path: str, text: str) -> Entry:

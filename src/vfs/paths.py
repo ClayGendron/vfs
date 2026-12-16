@@ -19,7 +19,7 @@ Examples:
     /src/auth.py                     file
     /bin/publish                     tool in the /bin view (seam: /.vfs/bin/publish)
     /dev/null                        stream in the /dev view
-    /.vfs/trash/src/auth.py          seam trash address of a deleted /src/auth.py
+    /trash/src/auth.py               deleted /src/auth.py in /trash (seam: /.vfs/trash/src/auth.py)
 """
 
 from __future__ import annotations
@@ -249,7 +249,8 @@ class Path(str):
         validated), the rebase helpers :meth:`with_mount`, :meth:`without_mount`,
         and :func:`local_after` (canonical-absolute concat/strip of branded
         paths, length checked explicitly), the view-address helpers
-        :func:`view_root_of` and :func:`face_address` (stripping or framing a
+        :func:`view_root_of`, :func:`face_address`, and
+        :func:`strip_face_trash_head` (stripping or framing a
         known prefix on a branded path), the router's trash-path rewrite
         (``vfs.mounts.gated_rel``, stripping the known ``TRASH_ROOT`` prefix off
         a branded path), branded constants minted from ``TRASH_ROOT``, and
@@ -432,6 +433,8 @@ def local_after_trash(after: Path | None, mount: str) -> LocalAfter:
     if mount == "/":
         if whole == "/":
             return LocalAfter("start", None)
+        while byte_length(whole) > MAX_STORED_PATH_LENGTH:
+            whole = whole.parent_dir
         return LocalAfter("key", Path(trash_path_of(whole)))
     local = local_after(whole, mount)
     if local.state == "key":
@@ -781,7 +784,7 @@ def is_face_trash_path(value: str) -> bool:
     return value == TRASH_VIEW or value.startswith(TRASH_VIEW + "/")
 
 
-def strip_face_trash_head(value: str) -> Path | None:
+def strip_face_trash_head(value: Path) -> Path | None:
     """The live path a face trash address names — ``/`` for ``/trash`` — or ``None`` outside ``/trash``."""
     if value == TRASH_VIEW:
         return ROOT
@@ -830,13 +833,18 @@ def seam_trash_address(face: str, mount: str = "/") -> Path:
 
 
 def rebase_face_overflows(mount: Path, local: Path) -> bool:
-    """Whether rebasing *local* onto *mount* (mapping seam trash to ``/trash``) exceeds ``MAX_PATH_LENGTH``."""
+    """Whether rebasing *local* onto *mount* (mapping seam trash to ``/trash``) overflows the addressable bound.
+
+    For seam trash paths, the global stored path must fit ``MAX_STORED_PATH_LENGTH``
+    so face addressing, root-level paging keys, and restore targets all remain
+    addressable within ``MAX_PATH_LENGTH``.
+    """
     if is_trash_path(local):
         stored = strip_trash_head(local)
         assert stored is not None
         mount_len = 0 if mount == "/" else byte_length(mount)
         stored_len = 0 if stored == "/" else byte_length(stored)
-        return byte_length(TRASH_VIEW) + mount_len + stored_len > MAX_PATH_LENGTH
+        return mount_len + stored_len > MAX_STORED_PATH_LENGTH
     return rebase_overflows(mount, local)
 
 
@@ -1155,6 +1163,19 @@ def check_target_path(path: Path, *, verb: str, at_root: bool = False) -> tuple[
             f"Path too long to store (max {MAX_STORED_PATH_LENGTH} bytes, reserving room for its trash address)",
         )
     return True, ""
+
+
+def check_mount_target_path(rel: Path, mount: Path, *, verb: str) -> tuple[bool, str]:
+    """Check mount-local *rel* on *mount* for *verb*, wording any trash refusal with its face head.
+
+    The one owner of face-worded target refusals shared by single-mount gating
+    and cross-mount copy gating so ``'/.vfs/trash'`` never leaks out of a face.
+    """
+    ok, reason = check_target_path(rel, verb=verb, at_root=mount == ROOT)
+    if ok or not is_trash_path(rel):
+        return ok, reason
+    shown_head = face_trash_path_of(mount) if rel == TRASH_ROOT else TRASH_VIEW
+    return False, reason.replace(f"'{TRASH_ROOT}'", f"'{shown_head}'")
 
 
 # ---------------------------------------------------------------------------

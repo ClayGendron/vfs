@@ -27,7 +27,7 @@ from vfs.models import MEASURED_BODY, BodyMetrics, Change, Entry, EntryRow, meas
 from vfs.mounts import admits_refusal, invalid_path_error
 from vfs.offload import offload_pool, offloaded_per_call
 from vfs.ops import Op, TwoPathOperation
-from vfs.paths import ROOT, Path, check_target_path, resolve_path
+from vfs.paths import Path, check_mount_target_path, resolve_path
 from vfs.permissions import PermissionLayer, check_writable_composed, reaches_beneath
 from vfs.results import A, ErrorKind, ResultError, Rows, Severity, classified, stale_vid, validation_message
 from vfs.storage import ResolvedPair
@@ -167,14 +167,14 @@ def gate_cross_copy(
     """Gate source read and destination write endpoints of a cross-mount copy before dispatch."""
     if "read" not in src_mount.caps:
         return classified(ErrorKind.unsupported, src_mount.path, detail=_not_declared("read"))
-    ok, reason = check_target_path(pair.src_rel, verb="copy", at_root=src_mount.path == ROOT)
+    ok, reason = check_mount_target_path(pair.src_rel, src_mount.path, verb="copy")
     if not ok:
         return classified(ErrorKind.invalid, pair.src_full, detail=reason)
     if "copy" in dest_mount.deny_ops:
         return classified(ErrorKind.unsupported, dest_mount.path, detail=_not_declared("copy"))
     if "write" not in dest_mount.caps:
         return classified(ErrorKind.unsupported, dest_mount.path, detail=_not_declared("write"))
-    ok, reason = check_target_path(pair.dest_rel, verb="copy", at_root=dest_mount.path == ROOT)
+    ok, reason = check_mount_target_path(pair.dest_rel, dest_mount.path, verb="copy")
     if not ok:
         return classified(ErrorKind.invalid, pair.dest_full, detail=reason)
     return check_writable_composed(dest_layers, "copy", subtree=False)

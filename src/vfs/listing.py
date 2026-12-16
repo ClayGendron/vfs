@@ -263,15 +263,18 @@ class MountListing:
         global path would exceed ``MAX_PATH_LENGTH`` is still recognized as covered. For a seam
         trash path ``/.vfs/trash/<stored>``, any deeper mount at or above ``<stored>`` covers it
         (an outer storage's deleted row beneath a mount point has no face address while the mount
-        stands). For a live path on ``/``, any root view covers it, and any deeper mount strictly
-        above it covers it.
+        stands), and on ``/`` any root view covers it too. For a live path on ``/``, any root
+        view covers it, and any deeper mount strictly above it covers it.
         """
         if is_trash_path(local_path):
             stored = strip_trash_head(local_path)
             assert stored is not None
             if stored == ROOT:
                 return None
-            return self._covering_mount(Path._brand(stored), mount, include_self=True)
+            stored_path = Path._brand(stored)
+            if mount.path == ROOT and (view := view_root_of(stored_path)) is not None:
+                return view
+            return self._covering_mount(stored_path, mount, include_self=True)
         if mount.path == ROOT and (view := view_root_of(local_path)) is not None:
             return view
         return self._covering_mount(local_path, mount, include_self=False)
@@ -320,7 +323,7 @@ class MountListing:
         """Call ``glob`` on the storage of ``mount`` as :meth:`called` does, without what a deeper mount covers.
 
         The row at a deeper mount's own path is the stored directory beneath the mount, and the
-        mounted root answers for that path. A deleted row at that path is kept, as a trash view lists it.
+        mounted root answers for that path.
         """
         found = await self.called(ask, mount, "glob", Rows[EntryRow], authority=authority, **kwargs)
         return self._uncovered(found, mount)
@@ -398,7 +401,7 @@ class MountListing:
         columns: frozenset[str] | None,
         authority: Authority | None,
     ) -> Rows[EntryRow]:
-        """List the subtree at ``rel`` of ``mount``, and of every mount beneath it that the depth reaches.
+        """List the subtree at ``rel`` of ``mount`` (live or trash), and of every deeper mount within ``max_depth``.
 
         Each mount that lies within ``max_depth`` shows its row, and so does every directory between
         it and the target. A mount with depth left beneath it is asked for its own subtree, and one
@@ -407,157 +410,81 @@ class MountListing:
         other answers are dropped. Its rows are kept, apart from the directory beneath a mount, which
         no answer ever shows. A mount that fails while others answer becomes a warning, and the
         failure of its ``stat`` is then not reported as well. A failure that names no path is set at
-        the mount's path. A directory between a mount and the target is listed among the rows of the
-        mount that stores it. Each answer is judged as the target's is before any directory it holds
-        is added, so a mount that failed adds no directory and no mount point beneath it.
+        the mount's path (or its face trash head). A directory between a mount and the target is
+        listed among the rows of the mount that stores it. Each answer is judged as the target's is
+        before any directory it holds is added, so a mount that failed adds no directory and no mount
+        point beneath it.
         """
-        if is_trash_path(rel):
-            return await self._trash_tree(ask, mount, rel, max_depth=max_depth, columns=columns, authority=authority)
-        full = rel.with_mount(mount.path)
-        reached: list[tuple[Mount, int | None]] = []
-        for deeper in self.beneath(full):
-            left = None if max_depth is None else max_depth - deeper.path.without_mount(full).depth
-            if left is None or left >= 0:
-                reached.append((deeper, left))
-        entered = [(deeper, left) for deeper, left in reached if left is None or left > 0]
-        asked = [(deeper, left) for deeper, left in entered if "tree" in deeper.caps]
-        own, heads, *trees = await gather_settled(
-            [
-                self.called(
-                    ask,
-                    mount,
-                    "tree",
-                    Rows[EntryRow],
-                    path=rel,
-                    max_depth=max_depth,
-                    columns=columns,
-                    authority=authority,
-                ),
-                self._heads(ask, [deeper for deeper, _left in reached], columns, authority),
-                *(
-                    self.called(
-                        ask,
-                        deeper,
-                        "tree",
-                        Rows[EntryRow],
-                        path=ROOT,
-                        max_depth=left,
-                        columns=columns,
-                        authority=authority,
-                    )
-                    for deeper, left in asked
-                ),
-            ]
-        )
-        if not own.success:
-            kept = _recovered(own) if full in self.above or full == ROOT else None
-            if kept is None:
-                return self._uncovered(own, mount)
-            own = kept
-        answers = {mount.path: own}
-        for (deeper, _left), answer in zip(asked, trees, strict=True):
-            kept = _recovered(answer) if deeper.path in self.above and not answer.success else None
-            answers[deeper.path] = _at_mount(answer, deeper) if kept is None else kept
-        failed = {path for path, answer in answers.items() if not answer.success}
-        hidden = {deeper.path for deeper, _left in reached if self._owner(parent_of(deeper.path)) in failed}
-        head = {row.path: [row] for row in heads.rows if row.path not in hidden}
-        roads: dict[Path, list[EntryRow]] = {}
-        between = {above for deeper, _left in reached for above in _between(deeper.path, full)} - self.mounts.keys()
-        for node in sorted(between):
-            if (owner := self._owner(node)) not in failed:
-                roads.setdefault(owner, []).append(bare_directory(node))
-        if full == ROOT and (max_depth is None or max_depth >= 1):
-            roads.setdefault(ROOT, []).extend(LISTED_VIEW_ROWS)
-        records = [
-            record
-            for record in heads.errors
-            if record.source is None or self._owner(record.source) not in failed | hidden
-        ]
-        branches = [Rows[EntryRow](errors=records)]
-        for owner in (mount, *(deeper for deeper, _left in reached)):
-            answer = self._uncovered(answers.get(owner.path, Rows[EntryRow](ops=("tree",))), owner)
-            rows = (*head.get(owner.path, ()), *_in_path_order(answer.rows, roads.get(owner.path, ())))
-            branches.append(answer.model_copy(update={"rows": rows}))
-        merged = Rows[EntryRow].merge_branches(branches, op="tree")
-        skips = [skip_record("tree", deeper) for deeper, _left in entered if "tree" not in deeper.caps]
-        return merged.model_copy(update={"errors": [*merged.errors, *skips]}) if skips else merged
-
-    async def _trash_tree(
-        self,
-        ask: AskStorage,
-        mount: Mount,
-        rel: Path,
-        *,
-        max_depth: int | None,
-        columns: frozenset[str] | None,
-        authority: Authority | None,
-    ) -> Rows[EntryRow]:
-        """List the trash subtree at ``rel`` of ``mount`` and of every deeper mount within ``max_depth``."""
-        full = trash_address(rel, mount.path)
-        live_full = strip_face_trash_head(full)
-        assert live_full is not None
-        beneath = self.beneath(live_full)
+        trash = is_trash_path(rel)
+        if trash:
+            anchor = strip_face_trash_head(trash_address(rel, mount.path))
+            assert anchor is not None
+        else:
+            anchor = rel.with_mount(mount.path)
+        beneath = self.beneath(anchor)
         reached: list[tuple[Mount, int | None]] = []
         for deeper in beneath:
-            left = None if max_depth is None else max_depth - deeper.path.without_mount(live_full).depth
+            left = None if max_depth is None else max_depth - deeper.path.without_mount(anchor).depth
             if left is None or left >= 0:
                 reached.append((deeper, left))
         entered = [(deeper, left) for deeper, left in reached if left is None or left > 0]
         asked = [(deeper, left) for deeper, left in entered if "tree" in deeper.caps]
-        own, *trees = await gather_settled(
-            [
-                self.called(
-                    ask,
-                    mount,
-                    "tree",
-                    Rows[EntryRow],
-                    path=rel,
-                    max_depth=max_depth,
-                    columns=columns,
-                    authority=authority,
-                ),
-                *(
-                    self.called(
-                        ask,
-                        deeper,
-                        "tree",
-                        Rows[EntryRow],
-                        path=Path(TRASH_ROOT),
-                        max_depth=left,
-                        columns=columns,
-                        authority=authority,
-                    )
-                    for deeper, left in asked
-                ),
-            ]
-        )
+        child_root = Path(TRASH_ROOT) if trash else ROOT
+        tree_args: dict[str, Any] = {"columns": columns, "authority": authority}
+        calls: list[Coroutine[Any, Any, Rows[EntryRow]]] = [
+            self.called(ask, mount, "tree", Rows[EntryRow], path=rel, max_depth=max_depth, **tree_args),
+            *([] if trash else [self._heads(ask, [deeper for deeper, _left in reached], columns, authority)]),
+            *(
+                self.called(ask, deeper, "tree", Rows[EntryRow], path=child_root, max_depth=left, **tree_args)
+                for deeper, left in asked
+            ),
+        ]
+        results = await gather_settled(calls)
+        own = results[0]
+        heads = None if trash else results[1]
+        trees = results[1:] if trash else results[2:]
         if not own.success:
-            kept = _recovered(own) if live_full in self.above or live_full == ROOT else None
+            kept = _recovered(own) if anchor in self.above or anchor == ROOT else None
             if kept is None:
-                return own
+                return own if trash else self._uncovered(own, mount)
             own = kept
         answers = {mount.path: own}
         for (deeper, _left), answer in zip(asked, trees, strict=True):
             kept = _recovered(answer) if deeper.path in self.above and not answer.success else None
-            answers[deeper.path] = (
-                _at_mount(answer, deeper, fallback=Path(face_trash_path_of(deeper.path))) if kept is None else kept
-            )
+            fallback = Path(face_trash_path_of(deeper.path)) if trash else None
+            answers[deeper.path] = _at_mount(answer, deeper, fallback=fallback) if kept is None else kept
         failed = {path for path, answer in answers.items() if not answer.success}
-        head = {
-            deeper.path: [bare_directory(Path(face_trash_path_of(deeper.path)))]
-            for deeper, _left in reached
-            if self._owner(parent_of(deeper.path)) not in failed
-        }
+        hidden = {deeper.path for deeper, _left in reached if self._owner(parent_of(deeper.path)) in failed}
+        if heads is not None:
+            head = {row.path: [row] for row in heads.rows if row.path not in hidden}
+        else:
+            head = {
+                deeper.path: [bare_directory(Path(face_trash_path_of(deeper.path)))]
+                for deeper, _left in reached
+                if deeper.path not in hidden
+            }
         roads: dict[Path, list[EntryRow]] = {}
-        between = {above for deeper in beneath for above in _between(deeper.path, live_full)} - self.mounts.keys()
+        between_mounts = beneath if trash else [deeper for deeper, _left in reached]
+        between = {above for deeper in between_mounts for above in _between(deeper.path, anchor)} - self.mounts.keys()
         for node in sorted(between):
-            if max_depth is not None and node.without_mount(live_full).depth > max_depth:
+            if max_depth is not None and node.without_mount(anchor).depth > max_depth:
                 continue
             if (owner := self._owner(node)) not in failed:
-                roads.setdefault(owner, []).append(bare_directory(Path(face_trash_path_of(node))))
+                roads.setdefault(owner, []).append(bare_directory(Path(face_trash_path_of(node)) if trash else node))
+        if not trash and anchor == ROOT and (max_depth is None or max_depth >= 1):
+            roads.setdefault(ROOT, []).extend(LISTED_VIEW_ROWS)
         branches: list[Rows[EntryRow]] = []
+        if heads is not None:
+            records = [
+                record
+                for record in heads.errors
+                if record.source is None or self._owner(record.source) not in failed | hidden
+            ]
+            branches.append(Rows[EntryRow](errors=records))
         for owner in (mount, *(deeper for deeper, _left in reached)):
             answer = answers.get(owner.path, Rows[EntryRow](ops=("tree",)))
+            if not trash:
+                answer = self._uncovered(answer, owner)
             rows = (*head.get(owner.path, ()), *_in_path_order(answer.rows, roads.get(owner.path, ())))
             branches.append(answer.model_copy(update={"rows": rows}))
         merged = Rows[EntryRow].merge_branches(branches, op="tree")
@@ -895,17 +822,10 @@ class MountListing:
         return result
 
     def _uncovered(self, result: Rows[EntryRow], mount: Mount) -> Rows[EntryRow]:
-        """Return ``result``, which ``mount`` gave, without the stored directory at a deeper mount's path.
-
-        That directory is covered by the mount. A deleted row at the same path is kept.
-        """
+        """Return ``result``, which ``mount`` gave, without the stored directory at a deeper mount's path."""
         if mount.path not in self.above or not result.rows:
             return result
-        kept = [
-            row
-            for row in result.rows
-            if row.path == mount.path or row.path not in self.mounts or row.deleted_at is not None
-        ]
+        kept = [row for row in result.rows if row.path == mount.path or row.path not in self.mounts]
         return result if len(kept) == len(result.rows) else result.model_copy(update={"rows": tuple(kept)})
 
     def _owner(self, path: str, stop: Path = ROOT) -> Path:

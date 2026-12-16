@@ -9,14 +9,16 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
+import pytest
+
 from tests.support.base_doubles import CannedStorage
 from tests.support.kernel_store import START, SteppedClock
 from tests.support.statements import recorded
-from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal
-from vfs.cursor import Cursor
-from vfs.models import EntryRow
+from vfs import AsyncVirtualFileSystem, Authority, Decision, Entry, InMemoryStorage, Principal, Step, policy
+from vfs.cursor import Cursor, _past_mount
+from vfs.models import EntryRow, VersionRow
 from vfs.paths import Path
-from vfs.results import ErrorKind, Rows, classified, refused
+from vfs.results import ErrorKind, Grant, Grants, Rows, Versions, classified, refused
 from vfs.results.kinds import TARGET_KEY
 
 SYSTEM = Authority.system()
@@ -429,3 +431,292 @@ async def test_trash_listing_edge_cases_and_failure_recovery() -> None:
     assert (await fs_deep.copy("/.vfs/trash/a", "/b", authority=SYSTEM)).errors[0].kind is ErrorKind.invalid
     assert (await fs_deep.copy("/a", "/.vfs/trash/b", authority=SYSTEM)).errors[0].kind is ErrorKind.invalid
     await fs_deep.close()
+
+
+async def test_meta_patterns_and_wildcard_residuals_cannot_bypass_refusal_or_trash_policy() -> None:
+    """Mutant: skip meta-pattern check or live residual strip, and /.vfs or /trash policy is bypassed."""
+    fs, root_storage, data_storage, _inner = await _make_three_mount_trash_fs()
+    # Store internal seam rows under /.vfs/state and a lawful ordinary directory /docs/.vfs/ok.txt.
+    assert (
+        await root_storage.write(
+            entries=[Entry(path=Path("/.vfs/state/secret.txt"), content="root_internal_secret")],
+            parents=True,
+            authority=SYSTEM,
+        )
+    ).success
+    assert (
+        await data_storage.write(
+            entries=[Entry(path=Path("/.vfs/state/secret.txt"), content="data_internal_secret")],
+            parents=True,
+            authority=SYSTEM,
+        )
+    ).success
+    assert (await fs.write(path="/docs/.vfs/ok.txt", content="lawful_dot_vfs", parents=True, authority=SYSTEM)).success
+
+    @policy
+    async def block_trash(step: Step) -> Decision:
+        return Decision.deny("no trash") if step.touches("/trash") else Decision.allow()
+
+    fs.add_policy(block_trash)
+
+    root_stmts = recorded(root_storage)
+    data_stmts = recorded(data_storage)
+
+    # Explicit /.vfs or /data/.vfs patterns (including braces, relative under mount, and globs_not) refuse with 0 SQL.
+    for call in (
+        fs.glob("/.vfs/trash/**", authority=ANN),
+        fs.glob(".vfs/trash/**", authority=ANN),
+        fs.glob("/data/.vfs/trash/**", authority=ANN),
+        fs.glob("/{.vfs,x}/trash/**", authority=ANN),
+        fs.glob(".vfs/trash/**", paths=("/data",), authority=ANN),
+        fs.glob("/.vfs/state/**", authority=ANN),
+        fs.glob("/data/.vfs/state/**", authority=ANN),
+        fs.glob(".vfs/state/**", paths=("/data",), authority=ANN),
+        fs.glob("*.md", globs_not=("/.vfs/trash/**",), authority=ANN),
+        fs.grep("needle", globs=("/.vfs/trash/**",), authority=ANN),
+        fs.grep("needle", paths=("/data",), globs=(".vfs/trash/**",), authority=ANN),
+        fs.grep("internal_secret", globs=("/.vfs/state/**",), authority=ANN),
+        fs.grep("internal_secret", paths=("/data",), globs=(".vfs/state/**",), authority=ANN),
+        fs.search("needle", globs=("/data/.vfs/trash/**",), authority=ANN),
+        fs.search("internal_secret", paths=("/data",), globs=(".vfs/state/**",), authority=ANN),
+    ):
+        root_stmts.clear()
+        data_stmts.clear()
+        res = await call
+        assert res.success is False and [e.kind for e in res.errors] == [ErrorKind.invalid], res
+        assert len(root_stmts.verbs()) == 0 and len(data_stmts.verbs()) == 0
+
+    # Wildcard residuals like /*/.vfs/** match lawful /docs/.vfs/ok.txt but never open /data/.vfs or /data/.vfs/trash.
+    assert (await fs.glob("/*/.vfs/**", authority=SYSTEM)).paths == ("/docs/.vfs/ok.txt",)
+    assert (await fs.glob("/*/.vfs/trash/**", authority=ANN)).paths == ()
+    assert (await fs.grep("internal_secret", globs=("/*/.vfs/**",), authority=SYSTEM)).paths == ()
+    assert (await fs.grep("lawful_dot_vfs", globs=("/*/.vfs/**",), authority=SYSTEM)).paths == ("/docs/.vfs/ok.txt",)
+    await fs.close()
+
+
+async def test_submount_overlong_deleted_rows_never_raise_and_lawful_1013_works() -> None:
+    """Mutant: rebase /.vfs/trash onto mount or exceed 1,013 global bytes, and verbs crash with ValueError."""
+    # Pre-populate a storage with a lawful 1,008-byte local deleted file (global /data/<1008> = 1,013 <= 1,013)
+    # and a 1,012-byte local deleted file (global /data/<1012> = 1,017 > 1,013) sorting after it.
+    sub = InMemoryStorage()
+    ok_local = Path("/" + "/".join(["a" * 200] * 5) + "/ok")
+    over_local = Path("/" + "/".join(["z" * 200] * 5) + "/x12345")
+    assert len(over_local.encode()) == 1012 and len(ok_local.encode()) == 1008
+    assert (
+        await sub.write(
+            entries=[Entry(path=ok_local, content="ok"), Entry(path=over_local, content="over")],
+            parents=True,
+            authority=SYSTEM,
+        )
+    ).success
+    assert (await sub.delete(paths=[ok_local, over_local], authority=SYSTEM)).success
+
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mount(sub, "/data", authority=SYSTEM)
+
+    # Lawful 1,013-byte global stored path (/trash/data/<1008> = 1,019 bytes) works end-to-end.
+    ok_face = f"/trash/data{ok_local}"
+    assert (await fs.stat(ok_face, authority=SYSTEM)).paths == (Path(ok_face),)
+    assert (await fs.read(ok_face, authority=SYSTEM)).one().content == "ok"
+
+    # Overlong 1,017-byte global deleted row surfaces as unaddressable warning and never crashes paging drains.
+    listed = await fs.ls("/trash/data", authority=SYSTEM)
+    assert listed.paths == (Path(ok_face),)
+    assert any(e.kind is ErrorKind.unaddressable for e in listed.errors)
+
+    for op in ("tree", "glob"):
+        seen: list[Path] = []
+        warnings: list[str] = []
+        after: str | None = None
+        while True:
+            page = (
+                await fs.tree("/trash", after=after, limit=1, authority=SYSTEM)
+                if op == "tree"
+                else await fs.glob("**", paths=("/trash",), after=after, limit=1, authority=SYSTEM)
+            )
+            seen.extend(page.paths)
+            warnings.extend(e.kind for e in page.errors)
+            if page.next_after is None:
+                break
+            after = str(page.next_after)
+        assert Path(ok_face) in seen and f"/trash/data{over_local}" not in seen
+        assert ErrorKind.unaddressable in warnings
+
+    # Direct calls with crafted >1,013-stored-byte submount face trash paths refuse cleanly (never ValueError).
+    over_face = f"/trash/data{over_local}"
+    for res in (
+        await fs.stat(over_face, authority=SYSTEM),
+        await fs.read(over_face, authority=SYSTEM),
+        await fs.ls("/trash", after=over_face, authority=SYSTEM),
+        await fs.tree("/trash", after=over_face, authority=SYSTEM),
+        await fs.glob("**", paths=("/trash",), after=over_face, authority=SYSTEM),
+    ):
+        assert res.success is False and [e.kind for e in res.errors] == [ErrorKind.invalid], res
+    await fs.close()
+
+
+async def test_grants_traverse_copy_locate_cli_and_grep_file_root_contracts() -> None:
+    """Mutant: leak /.vfs/trash via grants/open_mounts/copy, accept traverse/locate/cli /.vfs, or mis-filter grep."""
+    fs, root_storage, data_storage, _inner = await _make_three_mount_trash_fs()
+    root_stmts = recorded(root_storage)
+    data_stmts = recorded(data_storage)
+
+    # S-H2 / C-H3: grant verbs beneath /trash refuse with 0 SQL and point to the live path.
+    for target, expected_live in (
+        ("/trash", "/"),
+        ("/trash/docs/a.md", "/docs/a.md"),
+        ("/trash/data", "/data"),
+        ("/trash/data/c.md", "/data/c.md"),
+    ):
+        root_stmts.clear()
+        data_stmts.clear()
+        for res in (
+            await fs.grant(target, "ann", "read", authority=SYSTEM),
+            await fs.revoke(target, "ann", authority=SYSTEM),
+            await fs.set_posture(target, "read", authority=SYSTEM),
+            await fs.grants(target, authority=SYSTEM),
+        ):
+            assert res.success is False and [e.kind for e in res.errors] == [ErrorKind.invalid]
+            assert expected_live in res.errors[0].message and "/.vfs" not in res.errors[0].message
+        assert len(root_stmts.verbs()) == 0 and len(data_stmts.verbs()) == 0
+
+    # Defense in depth: Grants.with_mount/without_mount and open_mounts() rebase seam /.vfs/trash prefixes cleanly.
+    root_seam_grant = Grants(
+        ops=("grants",), grants=(Grant(path_prefix="/.vfs/trash/docs/a.md", principal_id="ann", level="read"),)
+    )
+    assert root_seam_grant.with_mount("/").grants == (
+        Grant(path_prefix="/trash/docs/a.md", principal_id="ann", level="read"),
+    )
+    assert root_seam_grant.with_mount("/").without_mount("/") == root_seam_grant
+    assert root_seam_grant.with_mount("/data").grants == (
+        Grant(path_prefix="/trash/data/docs/a.md", principal_id="ann", level="read"),
+    )
+    assert root_seam_grant.with_mount("/data").without_mount("/data") == root_seam_grant
+    opened = await data_storage.set_posture(path=Path("/.vfs/trash/c.md"), posture="read_write", authority=SYSTEM)
+    assert opened.success
+    open_postures = [p for m in await fs.open_mounts() for p, _lvl in m.postures]
+    assert "/trash/data/c.md" in open_postures and all("/.vfs" not in p for p in open_postures)
+
+    # S-H3: grep and search on a trashed file root judge globs/globs_not in live coordinates.
+    assert (
+        await fs.grep(
+            "needle", paths=("/trash/data/c.md",), globs=("*.md",), globs_not=("data/*.md",), authority=SYSTEM
+        )
+    ).paths == ()
+    assert (await fs.grep("needle", paths=("/trash/docs/a.md",), globs=("docs/*.md",), authority=SYSTEM)).paths == (
+        Path("/trash/docs/a.md"),
+    )
+    assert (
+        await fs.search(
+            "needle", paths=("/trash/data/c.md",), globs=("*.md",), globs_not=("data/*.md",), authority=SYSTEM
+        )
+    ).paths == ()
+
+    # S-H4: cross-mount copy from /trash/<mount>/... refuses with '/trash', never '/.vfs/trash'.
+    cross_copy = await fs.copy("/trash/data/c.md", "/copied.md", authority=SYSTEM)
+    assert cross_copy.success is False and cross_copy.errors[0].kind is ErrorKind.invalid
+    assert "/trash" in cross_copy.errors[0].message and "/.vfs/trash" not in cross_copy.errors[0].message
+
+    # S-M2: traverse on /trash (single and batch) refuses invalid with 0 SQL.
+    root_stmts.clear()
+    data_stmts.clear()
+    for trav in (
+        await fs.traverse("outbound", "/trash/data/c.md", authority=SYSTEM),
+        await fs.traverse("outbound", paths=["/trash/data/c.md", "/live.md"], authority=SYSTEM),
+    ):
+        assert trav.success is False and [e.kind for e in trav.errors] == [ErrorKind.invalid]
+        assert "/trash" in trav.errors[0].message and "/.vfs" not in trav.errors[0].message
+    assert len(root_stmts.verbs()) == 0 and len(data_stmts.verbs()) == 0
+
+    # S-M4 / C-M2: locate refuses /.vfs and /data/.vfs/... with ValueError and 0 SQL.
+    root_stmts.clear()
+    data_stmts.clear()
+    for bad_loc in ("/.vfs", "/.vfs/trash", "/.vfs/trash/docs/a.md", "/data/.vfs/trash/c.md"):
+        with pytest.raises(ValueError, match=r"trash|meta root"):
+            await fs.locate(bad_loc, exists=True, authority=SYSTEM)
+    assert len(root_stmts.verbs()) == 0 and len(data_stmts.verbs()) == 0
+
+    # S-L2: cli and session cli refuse /.vfs cwd.
+    cli_refused = await fs.cli("pwd", cwd="/.vfs/trash", authority=ANN)
+    assert cli_refused.success is False and cli_refused.errors[0].kind is ErrorKind.invalid
+    assert "/trash" in cli_refused.errors[0].message
+    session = await fs.session("s1", authority=ANN)
+    sess_cli_refused = await session.cli("pwd", cwd="/data/.vfs/trash")
+    assert sess_cli_refused.success is False and sess_cli_refused.errors[0].kind is ErrorKind.invalid
+
+    # S-M3 / C-M1: Rows and Versions with_mount("/").without_mount("/") round-trip cleanly on root trash.
+    row_env = Rows[EntryRow](
+        ops=("ls",),
+        rows=(EntryRow(path=Path("/.vfs/trash/a.md"), kind="file"),),
+        errors=[classified(ErrorKind.not_found, Path("/.vfs/trash/b.md"))],
+        next_after=Path("/.vfs/trash/a.md"),
+    )
+    rebased_rows = row_env.with_mount("/")
+    assert rebased_rows.paths == (Path("/trash/a.md"),) and rebased_rows.next_after == Path("/trash/a.md")
+    assert rebased_rows.without_mount("/") == row_env
+    err_only = Rows[EntryRow](ops=("ls",), errors=[classified(ErrorKind.not_found, Path("/.vfs/trash/b.md"))])
+    assert err_only.with_mount("/").without_mount("/") == err_only
+    plain_err = Rows[EntryRow](ops=("ls",), errors=[classified(ErrorKind.not_found, Path("/a.md"))])
+    assert plain_err.without_mount("/") is plain_err
+
+    ver_env = Versions(
+        ops=("versions",),
+        rows=(VersionRow(path=Path("/.vfs/trash/a.md"), version=1),),
+        next_versions={Path("/.vfs/trash/a.md"): "v1"},
+    )
+    rebased_vers = ver_env.with_mount("/")
+    assert rebased_vers.paths == (Path("/trash/a.md"),) and list(rebased_vers.next_versions) == [Path("/trash/a.md")]
+    assert rebased_vers.without_mount("/") == ver_env
+    await fs.close()
+
+
+async def test_paging_trash_over_covered_outer_deleted_rows_uses_constant_statements() -> None:
+    """Mutant: disable trash range-jumping in Cursor._skip_covered, and statements grow O(N) with covered rows."""
+    # Direct boundary check: _past_mount returns key unchanged when cover fills MAX_PATH_LENGTH.
+    full_cover = Path("/" + "/".join(["a" * 200] * 5) + "/" + "b" * 18)
+    assert len(full_cover.encode()) == 1024
+    assert _past_mount(full_cover, full_cover) == full_cover
+
+    async def count_paged(covered_count: int) -> tuple[int, int, int, list[Path]]:
+        root = InMemoryStorage()
+        fs = AsyncVirtualFileSystem(storage=root)
+        entries = [Entry(path=Path(f"/data/f{i:03d}.md"), content="covered") for i in range(covered_count)] + [
+            Entry(path=Path("/data-keep.md"), content="sibling"),
+            Entry(path=Path("/z-after.md"), content="after"),
+        ]
+        assert (await fs.write(entries=entries, parents=True, authority=SYSTEM)).success
+        assert (await fs.delete(paths=[str(e.path) for e in entries], authority=SYSTEM)).success
+        await fs.add_mount(InMemoryStorage(), "/data", authority=SYSTEM)
+
+        stmts = recorded(root)
+        counts: list[int] = []
+        ls_paths: list[Path] = []
+        for op in ("ls", "tree", "glob"):
+            stmts.clear()
+            after: str | None = None
+            collected: list[Path] = []
+            while True:
+                if op == "ls":
+                    page = await fs.ls("/trash", after=after, limit=1, authority=SYSTEM)
+                elif op == "tree":
+                    page = await fs.tree("/trash", after=after, limit=1, authority=SYSTEM)
+                else:
+                    page = await fs.glob("**", paths=("/trash",), after=after, limit=1, authority=SYSTEM)
+                assert page.success
+                collected.extend(page.paths)
+                if page.next_after is None:
+                    break
+                after = str(page.next_after)
+            counts.append(len(stmts.verbs()))
+            if op == "ls":
+                ls_paths = collected
+        await fs.close()
+        return counts[0], counts[1], counts[2], ls_paths
+
+    ls_5, tree_5, glob_5, paths_5 = await count_paged(5)
+    ls_40, tree_40, glob_40, paths_40 = await count_paged(40)
+    # Exact O(1) statement counts regardless of covered deleted rows, and sibling /trash/data-keep.md is preserved.
+    assert ls_5 == ls_40
+    assert tree_5 == tree_40
+    assert glob_5 == glob_40
+    assert paths_5 == paths_40 == [Path("/trash/data"), Path("/trash/data-keep.md"), Path("/trash/z-after.md")]

@@ -1478,6 +1478,10 @@ class TestLocalAfter:
         assert local_after_trash(Path("/trash"), "/") == LocalAfter("start", None)
         assert trash_address("/plain.txt") == Path("/plain.txt")
         assert seam_trash_address("/plain.txt") == Path("/plain.txt")
+        # Overlong face trash key (>1,013 stored bytes) safely walks up to parent_dir instead of raising.
+        overlong_face = Path("/trash/" + "/".join(["a" * 200] * 5) + "/tail.txt")
+        fallback = local_after_trash(overlong_face, "/")
+        assert fallback.state == "key" and fallback.key == Path("/.vfs/trash/" + "/".join(["a" * 200] * 5))
 
 
 def _products(segments: tuple[str, ...], depth: int) -> list[tuple[str, ...]]:
