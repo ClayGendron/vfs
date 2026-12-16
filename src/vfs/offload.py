@@ -476,23 +476,55 @@ class ToolPlaces:
         self._waiters = deque()
 
 
-_HELD_TOOL_PLACES: Final[ContextVar[frozenset[int]]] = ContextVar("vfs_held_tool_places", default=frozenset())
+class PlaceBorrow:
+    """Single-borrow lease on one held :class:`ToolPlaces` slot while its owning plain thread is blocked."""
+
+    __slots__ = ("_active", "_lock", "_revoked", "places")
+
+    def __init__(self, places: ToolPlaces) -> None:
+        self.places = places
+        self._lock = threading.Lock()
+        self._active = False
+        self._revoked = False
+
+    def try_acquire(self) -> bool:
+        """Claim the borrowed slot if it is still live and not currently borrowed by another thread."""
+        with self._lock:
+            if self._revoked or self._active:
+                return False
+            self._active = True
+            return True
+
+    def release(self) -> None:
+        """Return the borrowed slot to its owning plain thread."""
+        with self._lock:
+            self._active = False
+
+    def revoke(self) -> None:
+        """Prevent any further borrowing once the owning plain thread exits and releases its place."""
+        with self._lock:
+            self._revoked = True
+
+
+_HELD_TOOL_PLACES: Final[ContextVar[tuple[PlaceBorrow, ...]]] = ContextVar("vfs_held_tool_places", default=())
 
 
 @contextmanager
-def held_tool_place(places: ToolPlaces) -> Generator[None]:
-    """Mark *places* as already held by the enclosing blocked plain tool thread."""
-    token = _HELD_TOOL_PLACES.set(_HELD_TOOL_PLACES.get() | {id(places)})
+def held_tool_place(places: ToolPlaces) -> Generator[PlaceBorrow]:
+    """Bind a single-borrow lease on *places* for the enclosing blocked plain tool thread."""
+    borrow = PlaceBorrow(places)
+    token = _HELD_TOOL_PLACES.set((*_HELD_TOOL_PLACES.get(), borrow))
     try:
-        yield
+        yield borrow
     finally:
         _HELD_TOOL_PLACES.reset(token)
 
 
 @contextmanager
 def clear_held_tool_place(places: ToolPlaces) -> Generator[None]:
-    """Clear *places* from the enclosing held-place set for an async tool body."""
-    token = _HELD_TOOL_PLACES.set(_HELD_TOOL_PLACES.get() - {id(places)})
+    """Clear any held-place leases on *places* for an async tool body."""
+    remaining = tuple(b for b in _HELD_TOOL_PLACES.get() if b.places is not places)
+    token = _HELD_TOOL_PLACES.set(remaining)
     try:
         yield
     finally:
@@ -511,8 +543,10 @@ async def run_in_tool_thread(
 
     The worker runs *work* inside a copy of the caller's ``contextvars`` context
     so call identity, session scope, and depth remain visible. When the caller
-    already holds a blocked plain-tool place on *places* (entered via
-    :func:`held_tool_place`), no second place is awaited or released.
+    holds an active, unborrowed :class:`PlaceBorrow` lease on *places* (entered
+    via :func:`held_tool_place`), one nested plain call at a time borrows that
+    place without awaiting a second slot; concurrent calls from spawned threads
+    acquire their own slots from *places*.
 
     Raises ``TimeoutError`` if *deadline* passes while waiting for a place or
     while *work* runs. When *deadline* fires while *work* is running, the
@@ -520,13 +554,20 @@ async def run_in_tool_thread(
     or exception is dropped (passing a late value to *on_drop* if provided) and
     logged at ``DEBUG`` on *logger*.
     """
-    reusing_place = id(places) in _HELD_TOOL_PLACES.get()
-    if not reusing_place and not await places.acquire(deadline):
+    lease = next((b for b in reversed(_HELD_TOOL_PLACES.get()) if b.places is places), None)
+    borrowed = lease if (lease is not None and lease.try_acquire()) else None
+
+    def _release_place() -> None:
+        if borrowed is not None:
+            borrowed.release()
+        else:
+            places.release()
+
+    if borrowed is None and not await places.acquire(deadline):
         raise TimeoutError
     remaining = deadline.remaining()
     if remaining is not None and remaining <= 0:
-        if not reusing_place:
-            places.release()
+        _release_place()
         raise TimeoutError
 
     loop = asyncio.get_running_loop()
@@ -542,8 +583,7 @@ async def run_in_tool_thread(
         else:
             outcome = _ThreadOutcome(ok=True, payload=value)
         finally:
-            if not reusing_place:
-                places.release()
+            _release_place()
         if loop.is_closed():
             if outcome.ok and on_drop is not None:
                 on_drop(outcome.payload)
@@ -560,8 +600,7 @@ async def run_in_tool_thread(
     try:
         thread.start()
     except BaseException:  # pragma: no cover - OS thread creation failure
-        if not reusing_place:
-            places.release()
+        _release_place()
         raise
 
     if remaining is None:

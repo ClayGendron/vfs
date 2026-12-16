@@ -13,7 +13,10 @@ def word_count(text: str, unique: bool = False) -> int:
 
 fs = AsyncVirtualFileSystem()
 fs.add_tool(word_count)
-manual = (await fs.read("/bin/word_count", authority=Authority.system())).one().content
+system = Authority.system()
+manual = (
+    await fs.read("/bin/word_count", authority=system)
+).one().content
 ```
 
 - **Explicit registration.** `@tool` returns a frozen `Tool` descriptor and registers nothing. Pass it to `fs.add_tool(t)`, inspect registrations with `fs.tools()`, and remove one with `fs.remove_tool(name)`.

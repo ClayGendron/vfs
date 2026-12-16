@@ -13,7 +13,7 @@ from tests.support.base_doubles import RecorderStorage, RunnerStorage
 from vfs import decisions
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
-from vfs.deadline import exec_depth_scope
+from vfs.deadline import exec_depth
 from vfs.decisions import Decision, policy
 from vfs.results import ErrorKind, Run, Severity
 from vfs.results.execution import REPLY_CHARACTERS, SavedStream
@@ -246,7 +246,7 @@ async def test_a_call_made_inside_exec_is_neither_cut_nor_saved(
 ) -> None:
     writes = spied_writes(fs, monkeypatch)
 
-    with exec_depth_scope():
+    with exec_depth():
         run = await fs.cli(LONG, authority=session.authority)
 
     assert len(run.stdout) == 108_894

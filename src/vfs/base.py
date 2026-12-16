@@ -3166,6 +3166,33 @@ class AsyncVirtualFileSystem(Kernel):
         and a file it changes is held to the version the session was shown. A line run through
         no session remembers nothing and is not held.
         """
+        return await self._run_cli_call(line, cwd=cwd, stdin=stdin, limits=limits, env=None, authority=authority)
+
+    @logged_as("cli")
+    async def _tool_cli(
+        self,
+        line: str,
+        *,
+        cwd: str = "/",
+        stdin: bytes = b"",
+        limits: Mapping[str, int] | None = None,
+        env: Mapping[str, str] | None = None,
+        authority: Authority | None = None,
+    ) -> Run:
+        """A tool context's ``cli``: starts in *cwd* with the enclosing call's *env* overlaid, logged as ``cli``."""
+        return await self._run_cli_call(line, cwd=cwd, stdin=stdin, limits=limits, env=env, authority=authority)
+
+    async def _run_cli_call(
+        self,
+        line: str,
+        *,
+        cwd: str,
+        stdin: bytes,
+        limits: Mapping[str, int] | None,
+        env: Mapping[str, str] | None,
+        authority: Authority | None,
+    ) -> Run:
+        """Shared body of :meth:`cli` and :meth:`_tool_cli`."""
         if self in decisions.current_context().consulting:
             return refused_line(classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL))
         if (resolved_cwd := resolve_path(cwd)).path is not None and (
@@ -3173,7 +3200,7 @@ class AsyncVirtualFileSystem(Kernel):
         ) is not None:
             return refused_line(meta_err)
         who = caller_for(authority, self._default_authority, op="cli")
-        run = await run_cli(self, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin)
+        run = await run_cli(self, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin, env=env)
         return await self._with_saved_output(run, who)
 
     @logged_as("cli")

@@ -92,7 +92,7 @@ def current_exec_depth() -> int:
 
 
 @contextmanager
-def exec_depth_scope() -> Generator[int]:
+def exec_depth() -> Generator[int]:
     """Increment the active ``exec`` nesting depth by one for the duration of this block."""
     depth = _EXEC_DEPTH.get() + 1
     token = _EXEC_DEPTH.set(depth)

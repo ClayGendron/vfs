@@ -282,15 +282,23 @@ async def run_cli(
     limits: Mapping[str, int] | None = None,
     cwd: str = "/",
     stdin: bytes = b"",
+    env: Mapping[str, str] | None = None,
 ) -> Run:
     """A ``cli`` call: ``line`` under the router's budgets, each that ``limits`` names lowered to its value.
 
     ``limits`` may name a budget of :data:`LOWERABLE` at its host's value or below. Any other name, ``lines``
     included, a value that is no count, a ``limits`` that is no mapping, or a value above the host's fails
     the call as ``invalid`` with exit status 2, before the line starts or asks anything. ``lines`` holds the
-    router's budgets and its bound on its running lines, which :func:`run_line` takes as ``turns``.
+    router's budgets and its bound on its running lines, which :func:`run_line` takes as ``turns``. When
+    *env* is provided (for ``ctx.cli`` inside a tool), its non-``PWD`` entries overlay :data:`ENVIRONMENT`.
     """
-    run, _end = await _cli_run(fs, line, authority, lines, limits=limits, cwd=cwd, stdin=stdin, env=ENVIRONMENT)
+    start_env: Sequence[tuple[str, str]]
+    if env:
+        merged = {**dict(ENVIRONMENT), **{k: v for k, v in env.items() if k != "PWD"}}
+        start_env = tuple(merged.items())
+    else:
+        start_env = ENVIRONMENT
+    run, _end = await _cli_run(fs, line, authority, lines, limits=limits, cwd=cwd, stdin=stdin, env=start_env)
     return run
 
 

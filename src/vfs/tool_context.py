@@ -21,7 +21,10 @@ or the call log.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import contextvars
+import logging
 import threading
 from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 from types import MappingProxyType
@@ -46,8 +49,6 @@ from vfs.results import (
 from vfs.results.execution import run_of
 
 if TYPE_CHECKING:
-    import asyncio
-
     from vfs.authority import Authority
     from vfs.call_ids import SessionLabel
     from vfs.ops import AuthoredProvenance, ByteRange, CaseMode, GrepOutputMode
@@ -58,6 +59,7 @@ if TYPE_CHECKING:
 
 A = TypeVar("A", bound=Outcome)
 
+_log: Final = logging.getLogger(__name__)
 _UNPICKLABLE_DETAIL: Final = "a tool context cannot be pickled; it belongs to one running call"
 _LOOP_THREAD_DETAIL: Final = "called on the kernel's loop thread; an async tool declares AsyncToolContext"
 _ENDED_DETAIL: Final = "the tool's call has ended; a change in flight may have landed"
@@ -68,7 +70,7 @@ _ENDED_DETAIL: Final = "the tool's call has ended; a change in flight may have l
 # ---------------------------------------------------------------------------
 
 
-class _VerbHost(Protocol):
+class VerbHost(Protocol):
     """Structural protocol for the kernel verb methods forwarded by a tool context."""
 
     async def read(
@@ -345,6 +347,17 @@ class _VerbHost(Protocol):
         authority: Authority | None = None,
     ) -> Run: ...
 
+    async def _tool_cli(
+        self,
+        line: str,
+        *,
+        cwd: str = "/",
+        stdin: bytes = b"",
+        limits: Mapping[str, int] | None = None,
+        env: Mapping[str, str] | None = None,
+        authority: Authority | None = None,
+    ) -> Run: ...
+
     async def exec(
         self,
         path: str,
@@ -411,7 +424,7 @@ class _VerbHost(Protocol):
 
 
 class ToolContextLifecycle:
-    """Kernel-owned lifecycle controller for one running tool's :term:`context`."""
+    """Shared per-call state, path-joining verb builders, and cancellation lifecycle for one tool invocation."""
 
     __slots__ = (
         "_authority",
@@ -432,7 +445,7 @@ class ToolContextLifecycle:
     def __init__(
         self,
         *,
-        fs: _VerbHost,
+        fs: VerbHost,
         authority: Authority,
         cwd: Path,
         env: Mapping[str, str] | None,
@@ -459,12 +472,529 @@ class ToolContextLifecycle:
         self._ended = True
         for task in list(self._in_flight):
             task.cancel()
+        self._signal_end()
+
+    def end_soon(self) -> None:
+        """End the context immediately from any thread and schedule loop-side cancellation of in-flight tasks."""
+        self._signal_end()
+        with contextlib.suppress(RuntimeError):
+            self._loop.call_soon_threadsafe(self.end)
+
+    def _signal_end(self) -> None:
         with self._wait_lock:
             self._ended_signal = True
             waiters = list(self._waiters)
             self._waiters.clear()
         for event in waiters:
             event.set()
+
+    # Single source of truth for path-joining and forwarding across all 29 verbs.
+
+    def _build_read(
+        self,
+        path: str | None,
+        paths: Sequence[str] | None,
+        columns: frozenset[str] | None,
+        verify: bool,
+        range: ByteRange | tuple[int, int] | list[int] | None,
+        version: int | None,
+    ) -> Coroutine[Any, Any, Rows[EntryRow]]:
+        cwd = str(self._cwd)
+        return self._fs.read(
+            _join_opt_path(cwd, path),
+            _join_path_seq(cwd, paths),
+            columns=columns,
+            authority=self._authority,
+            verify=verify,
+            range=range,
+            version=version,
+        )
+
+    def _build_stat(
+        self,
+        path: str | None,
+        paths: Sequence[str] | None,
+        columns: frozenset[str] | None,
+    ) -> Coroutine[Any, Any, Rows[EntryRow]]:
+        cwd = str(self._cwd)
+        return self._fs.stat(
+            _join_opt_path(cwd, path),
+            _join_path_seq(cwd, paths),
+            columns=columns,
+            authority=self._authority,
+        )
+
+    def _build_versions(
+        self,
+        path: str | None,
+        paths: Sequence[str] | None,
+        after: str | None,
+        limit: int | None,
+    ) -> Coroutine[Any, Any, Versions]:
+        cwd = str(self._cwd)
+        return self._fs.versions(
+            _join_opt_path(cwd, path),
+            _join_path_seq(cwd, paths),
+            after=after,
+            limit=limit,
+            authority=self._authority,
+        )
+
+    def _build_ls(
+        self,
+        path: str | None,
+        paths: Sequence[str] | None,
+        after: str | None,
+        limit: int | None,
+        columns: frozenset[str] | None,
+    ) -> Coroutine[Any, Any, Rows[EntryRow]]:
+        cwd = str(self._cwd)
+        return self._fs.ls(
+            _join_opt_path(cwd, path),
+            _join_path_seq(cwd, paths),
+            after=after,
+            limit=limit,
+            columns=columns,
+            authority=self._authority,
+        )
+
+    def _build_tree(
+        self,
+        path: str,
+        max_depth: int | None,
+        after: str | None,
+        limit: int | None,
+        columns: frozenset[str] | None,
+    ) -> Coroutine[Any, Any, Rows[EntryRow]]:
+        cwd = str(self._cwd)
+        return self._fs.tree(
+            _join_path(cwd, path),
+            max_depth,
+            after=after,
+            limit=limit,
+            columns=columns,
+            authority=self._authority,
+        )
+
+    def _build_write(
+        self,
+        entries: Iterable[Entry] | None,
+        path: str | None,
+        content: str | None,
+        data: bytes | None,
+        if_vid: Vid | Literal["absent"] | None,
+        if_vids: Mapping[str, Vid | Literal["absent"]] | None,
+        if_absent: bool,
+        append: bool,
+        parents: bool,
+        executable: bool | None,
+        request_key: str | None,
+    ) -> Coroutine[Any, Any, Rows[Change]]:
+        cwd = str(self._cwd)
+        return self._fs.write(
+            _join_entries(cwd, entries),
+            path=_join_opt_path(cwd, path),
+            content=content,
+            data=data,
+            if_vid=if_vid,
+            if_vids=_join_vid_map(cwd, if_vids),
+            if_absent=if_absent,
+            append=append,
+            parents=parents,
+            executable=executable,
+            request_key=request_key,
+            authority=self._authority,
+        )
+
+    def _build_edit(
+        self,
+        path: str | None,
+        old: str | None,
+        new: str | None,
+        edits: list[EditOperation] | None,
+        paths: Sequence[str] | None,
+        replace_all: bool,
+        if_vid: Vid | Literal["absent"] | None,
+        if_vids: Mapping[str, Vid | Literal["absent"]] | None,
+        request_key: str | None,
+    ) -> Coroutine[Any, Any, Rows[Change]]:
+        cwd = str(self._cwd)
+        return self._fs.edit(
+            _join_opt_path(cwd, path),
+            old,
+            new,
+            edits,
+            _join_path_seq(cwd, paths),
+            replace_all,
+            if_vid=if_vid,
+            if_vids=_join_vid_map(cwd, if_vids),
+            request_key=request_key,
+            authority=self._authority,
+        )
+
+    def _build_delete(
+        self,
+        path: str | None,
+        paths: Sequence[str] | None,
+        cascade: bool,
+        if_vid: Vid | Literal["absent"] | None,
+        if_vids: Mapping[str, Vid | Literal["absent"]] | None,
+        request_key: str | None,
+    ) -> Coroutine[Any, Any, Rows[Change]]:
+        cwd = str(self._cwd)
+        return self._fs.delete(
+            _join_opt_path(cwd, path),
+            _join_path_seq(cwd, paths),
+            cascade=cascade,
+            if_vid=if_vid,
+            if_vids=_join_vid_map(cwd, if_vids),
+            request_key=request_key,
+            authority=self._authority,
+        )
+
+    def _build_restore(
+        self,
+        path: str | None,
+        paths: Sequence[str] | None,
+        to: str | None,
+        parents: bool,
+        if_vid: Vid | Literal["absent"] | None,
+        if_vids: Mapping[str, Vid | Literal["absent"]] | None,
+        request_key: str | None,
+    ) -> Coroutine[Any, Any, Rows[Change]]:
+        cwd = str(self._cwd)
+        return self._fs.restore(
+            _join_opt_path(cwd, path),
+            _join_path_seq(cwd, paths),
+            to=_join_opt_path(cwd, to),
+            parents=parents,
+            if_vid=if_vid,
+            if_vids=_join_vid_map(cwd, if_vids),
+            request_key=request_key,
+            authority=self._authority,
+        )
+
+    def _build_destroy(self, path: str) -> Coroutine[Any, Any, Rows[Change]]:
+        return self._fs.destroy(_join_path(str(self._cwd), path), authority=self._authority)
+
+    def _build_accept_body(self, path: str) -> Coroutine[Any, Any, Rows[Change]]:
+        return self._fs.accept_body(_join_path(str(self._cwd), path), authority=self._authority)
+
+    def _build_mkdir(
+        self,
+        path: str,
+        parents: bool,
+        exist_ok: bool,
+        request_key: str | None,
+    ) -> Coroutine[Any, Any, Rows[Change]]:
+        return self._fs.mkdir(
+            _join_path(str(self._cwd), path),
+            parents=parents,
+            exist_ok=exist_ok,
+            request_key=request_key,
+            authority=self._authority,
+        )
+
+    def _build_mkedge(
+        self,
+        edges: Sequence[Edge] | None,
+        source: str | None,
+        target: str | None,
+        edge_type: str | None,
+        provenance: AuthoredProvenance,
+        request_key: str | None,
+    ) -> Coroutine[Any, Any, Rows[EdgeChange]]:
+        cwd = str(self._cwd)
+        return self._fs.mkedge(
+            _join_edges(cwd, edges),
+            source=_join_opt_path(cwd, source),
+            target=_join_opt_path(cwd, target),
+            edge_type=edge_type,
+            provenance=provenance,
+            request_key=request_key,
+            authority=self._authority,
+        )
+
+    def _build_rmedge(
+        self,
+        edges: Sequence[Edge] | None,
+        source: str | None,
+        target: str | None,
+        edge_type: str | None,
+        request_key: str | None,
+    ) -> Coroutine[Any, Any, Rows[EdgeChange]]:
+        cwd = str(self._cwd)
+        return self._fs.rmedge(
+            _join_edges(cwd, edges),
+            source=_join_opt_path(cwd, source),
+            target=_join_opt_path(cwd, target),
+            edge_type=edge_type,
+            request_key=request_key,
+            authority=self._authority,
+        )
+
+    def _build_move(
+        self,
+        src: str | None,
+        dest: str | None,
+        moves: Sequence[TwoPathOperation | tuple[str, str]] | None,
+        replace: bool,
+        if_vid: Vid | Literal["absent"] | None,
+        if_vids: Mapping[str, Vid | Literal["absent"]] | None,
+        if_dest_vid: Vid | Literal["absent"] | None,
+        if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None,
+        request_key: str | None,
+    ) -> Coroutine[Any, Any, Rows[Change]]:
+        cwd = str(self._cwd)
+        return self._fs.move(
+            _join_opt_path(cwd, src),
+            _join_opt_path(cwd, dest),
+            _join_pairs(cwd, moves),
+            replace=replace,
+            if_vid=if_vid,
+            if_vids=_join_vid_map(cwd, if_vids),
+            if_dest_vid=if_dest_vid,
+            if_dest_vids=_join_vid_map(cwd, if_dest_vids),
+            request_key=request_key,
+            authority=self._authority,
+        )
+
+    def _build_copy(
+        self,
+        src: str | None,
+        dest: str | None,
+        copies: Sequence[TwoPathOperation | tuple[str, str]] | None,
+        replace: bool,
+        if_vid: Vid | Literal["absent"] | None,
+        if_vids: Mapping[str, Vid | Literal["absent"]] | None,
+        if_dest_vid: Vid | Literal["absent"] | None,
+        if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None,
+        request_key: str | None,
+    ) -> Coroutine[Any, Any, Rows[Change]]:
+        cwd = str(self._cwd)
+        return self._fs.copy(
+            _join_opt_path(cwd, src),
+            _join_opt_path(cwd, dest),
+            _join_pairs(cwd, copies),
+            replace=replace,
+            if_vid=if_vid,
+            if_vids=_join_vid_map(cwd, if_vids),
+            if_dest_vid=if_dest_vid,
+            if_dest_vids=_join_vid_map(cwd, if_dest_vids),
+            request_key=request_key,
+            authority=self._authority,
+        )
+
+    def _build_chmod(
+        self,
+        path: str | None,
+        paths: Sequence[str] | None,
+        executable: bool,
+    ) -> Coroutine[Any, Any, Rows[Change]]:
+        cwd = str(self._cwd)
+        return self._fs.chmod(
+            _join_opt_path(cwd, path),
+            _join_path_seq(cwd, paths),
+            executable=executable,
+            authority=self._authority,
+        )
+
+    def _build_glob(
+        self,
+        pattern: str,
+        paths: Sequence[str] | None,
+        ext: tuple[str, ...],
+        ext_not: tuple[str, ...],
+        globs_not: tuple[str, ...],
+        case_mode: CaseMode,
+        kind: ObjectKind | None,
+        max_count: int | None,
+        after: str | None,
+        limit: int | None,
+        columns: frozenset[str] | None,
+    ) -> Coroutine[Any, Any, Rows[EntryRow]]:
+        cwd = str(self._cwd)
+        scoped = (cwd,) if paths is None else _join_path_seq(cwd, paths)
+        return self._fs.glob(
+            pattern,
+            paths=scoped,
+            ext=ext,
+            ext_not=ext_not,
+            globs_not=globs_not,
+            case_mode=case_mode,
+            kind=kind,
+            max_count=max_count,
+            after=after,
+            limit=limit,
+            columns=columns,
+            authority=self._authority,
+        )
+
+    def _build_grep(
+        self,
+        pattern: str,
+        paths: Sequence[str] | None,
+        ext: tuple[str, ...],
+        ext_not: tuple[str, ...],
+        globs: tuple[str, ...],
+        globs_not: tuple[str, ...],
+        case_mode: CaseMode,
+        fixed_strings: bool,
+        word_regexp: bool,
+        invert_match: bool,
+        before_context: int,
+        after_context: int,
+        output_mode: GrepOutputMode,
+        max_count: int | None,
+        allow_scan: bool,
+        columns: frozenset[str] | None,
+    ) -> Coroutine[Any, Any, Rows[GrepHit]]:
+        cwd = str(self._cwd)
+        scoped = (cwd,) if paths is None else _join_path_seq(cwd, paths)
+        return self._fs.grep(
+            pattern,
+            paths=scoped,
+            ext=ext,
+            ext_not=ext_not,
+            globs=globs,
+            globs_not=globs_not,
+            case_mode=case_mode,
+            fixed_strings=fixed_strings,
+            word_regexp=word_regexp,
+            invert_match=invert_match,
+            before_context=before_context,
+            after_context=after_context,
+            output_mode=output_mode,
+            max_count=max_count,
+            allow_scan=allow_scan,
+            columns=columns,
+            authority=self._authority,
+        )
+
+    def _build_search(
+        self,
+        query: str,
+        limit: int,
+        paths: Sequence[str] | None,
+        ext: tuple[str, ...],
+        ext_not: tuple[str, ...],
+        globs: tuple[str, ...],
+        globs_not: tuple[str, ...],
+        columns: frozenset[str] | None,
+    ) -> Coroutine[Any, Any, Ranking]:
+        cwd = str(self._cwd)
+        scoped = (cwd,) if paths is None else _join_path_seq(cwd, paths)
+        return self._fs.search(
+            query,
+            limit=limit,
+            paths=scoped,
+            ext=ext,
+            ext_not=ext_not,
+            globs=globs,
+            globs_not=globs_not,
+            columns=columns,
+            authority=self._authority,
+        )
+
+    def _build_traverse(
+        self,
+        method: str,
+        path: str | None,
+        paths: Sequence[str] | None,
+        depth: int | None,
+        edge_types: tuple[str, ...],
+        edge_types_not: tuple[str, ...],
+        minimal: bool,
+        limit: int | None,
+        columns: frozenset[str] | None,
+    ) -> Coroutine[Any, Any, Graph]:
+        cwd = str(self._cwd)
+        return self._fs.traverse(
+            method,
+            _join_opt_path(cwd, path),
+            _join_path_seq(cwd, paths),
+            depth=depth,
+            edge_types=edge_types,
+            edge_types_not=edge_types_not,
+            minimal=minimal,
+            limit=limit,
+            columns=columns,
+            authority=self._authority,
+        )
+
+    def _build_cli(
+        self,
+        line: str,
+        cwd: str,
+        stdin: bytes,
+        limits: Mapping[str, int] | None,
+    ) -> Coroutine[Any, Any, Run]:
+        joined_cwd = _join_path(str(self._cwd), cwd)
+        if self._env:
+            return self._fs._tool_cli(
+                line, cwd=joined_cwd, stdin=stdin, limits=limits, env=self._env, authority=self._authority
+            )
+        return self._fs.cli(line, cwd=joined_cwd, stdin=stdin, limits=limits, authority=self._authority)
+
+    def _build_exec(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str],
+        arguments: dict[str, Any] | None,
+        stdin: bytes | None,
+        cwd: str,
+        env: Mapping[str, str] | None,
+    ) -> Coroutine[Any, Any, Run]:
+        base_cwd = str(self._cwd)
+        return self._fs.exec(
+            _join_path(base_cwd, path),
+            args,
+            arguments=arguments,
+            stdin=stdin,
+            cwd=_join_path(base_cwd, cwd),
+            env=env,
+            authority=self._authority,
+        )
+
+    def _build_grant(
+        self,
+        path: str,
+        principal: str,
+        level: GrantLevel,
+        request_key: str | None,
+    ) -> Coroutine[Any, Any, Grants]:
+        return self._fs.grant(
+            _join_path(str(self._cwd), path),
+            principal,
+            level,
+            request_key=request_key,
+            authority=self._authority,
+        )
+
+    def _build_revoke(
+        self,
+        path: str,
+        principal: str,
+        request_key: str | None,
+    ) -> Coroutine[Any, Any, Grants]:
+        return self._fs.revoke(
+            _join_path(str(self._cwd), path),
+            principal,
+            request_key=request_key,
+            authority=self._authority,
+        )
+
+    def _build_grants(self, path: str) -> Coroutine[Any, Any, Grants]:
+        return self._fs.grants(_join_path(str(self._cwd), path), authority=self._authority)
+
+    def _build_set_posture(self, path: str, posture: Posture) -> Coroutine[Any, Any, Grants]:
+        return self._fs.set_posture(_join_path(str(self._cwd), path), posture, authority=self._authority)
+
+    def _build_add_member(self, group: str, member: str, path: str) -> Coroutine[Any, Any, Grants]:
+        return self._fs.add_member(group, member, path=_join_path(str(self._cwd), path), authority=self._authority)
+
+    def _build_remove_member(self, group: str, member: str, path: str) -> Coroutine[Any, Any, Grants]:
+        return self._fs.remove_member(group, member, path=_join_path(str(self._cwd), path), authority=self._authority)
 
 
 class AsyncToolContext:
@@ -528,15 +1058,11 @@ class AsyncToolContext:
 
     @property
     def session(self) -> SessionLabel | None:
-        """The :class:`SessionLabel` bound when called through a session, or ``None``."""
+        """The :class:`SessionLabel` of the enclosing session call, or ``None`` outside a session."""
         return self._state._session
 
     def __reduce__(self) -> NoReturn:
         raise TypeError(_UNPICKLABLE_DETAIL)
-
-    # -------------------------------------------------------------------
-    # reads
-    # -------------------------------------------------------------------
 
     async def read(
         self,
@@ -548,20 +1074,11 @@ class AsyncToolContext:
         range: ByteRange | tuple[int, int] | list[int] | None = None,
         version: int | None = None,
     ) -> Rows[EntryRow]:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "read",
             Rows[EntryRow],
-            lambda: self._state._fs.read(
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                columns=columns,
-                authority=self._state._authority,
-                verify=verify,
-                range=range,
-                version=version,
-            ),
+            lambda: self._state._build_read(path, paths, columns, verify, range, version),
         )
 
     async def stat(
@@ -571,17 +1088,11 @@ class AsyncToolContext:
         *,
         columns: frozenset[str] | None = None,
     ) -> Rows[EntryRow]:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "stat",
             Rows[EntryRow],
-            lambda: self._state._fs.stat(
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                columns=columns,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_stat(path, paths, columns),
         )
 
     async def versions(
@@ -592,18 +1103,11 @@ class AsyncToolContext:
         after: str | None = None,
         limit: int | None = None,
     ) -> Versions:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "versions",
             Versions,
-            lambda: self._state._fs.versions(
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                after=after,
-                limit=limit,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_versions(path, paths, after, limit),
         )
 
     async def ls(
@@ -615,19 +1119,11 @@ class AsyncToolContext:
         limit: int | None = None,
         columns: frozenset[str] | None = None,
     ) -> Rows[EntryRow]:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "ls",
             Rows[EntryRow],
-            lambda: self._state._fs.ls(
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                after=after,
-                limit=limit,
-                columns=columns,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_ls(path, paths, after, limit, columns),
         )
 
     async def tree(
@@ -639,24 +1135,12 @@ class AsyncToolContext:
         limit: int | None = None,
         columns: frozenset[str] | None = None,
     ) -> Rows[EntryRow]:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "tree",
             Rows[EntryRow],
-            lambda: self._state._fs.tree(
-                _join_path(cwd, path),
-                max_depth,
-                after=after,
-                limit=limit,
-                columns=columns,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_tree(path, max_depth, after, limit, columns),
         )
-
-    # -------------------------------------------------------------------
-    # mutations
-    # -------------------------------------------------------------------
 
     async def write(
         self,
@@ -673,24 +1157,12 @@ class AsyncToolContext:
         executable: bool | None = None,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "write",
             Rows[Change],
-            lambda: self._state._fs.write(
-                _join_entries(cwd, entries),
-                path=_join_opt_path(cwd, path),
-                content=content,
-                data=data,
-                if_vid=if_vid,
-                if_vids=_join_vid_map(cwd, if_vids),
-                if_absent=if_absent,
-                append=append,
-                parents=parents,
-                executable=executable,
-                request_key=request_key,
-                authority=self._state._authority,
+            lambda: self._state._build_write(
+                entries, path, content, data, if_vid, if_vids, if_absent, append, parents, executable, request_key
             ),
         )
 
@@ -707,23 +1179,11 @@ class AsyncToolContext:
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "edit",
             Rows[Change],
-            lambda: self._state._fs.edit(
-                _join_opt_path(cwd, path),
-                old,
-                new,
-                edits,
-                _join_path_seq(cwd, paths),
-                replace_all,
-                if_vid=if_vid,
-                if_vids=_join_vid_map(cwd, if_vids),
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_edit(path, old, new, edits, paths, replace_all, if_vid, if_vids, request_key),
         )
 
     async def delete(
@@ -736,20 +1196,11 @@ class AsyncToolContext:
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "delete",
             Rows[Change],
-            lambda: self._state._fs.delete(
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                cascade=cascade,
-                if_vid=if_vid,
-                if_vids=_join_vid_map(cwd, if_vids),
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_delete(path, paths, cascade, if_vid, if_vids, request_key),
         )
 
     async def restore(
@@ -763,40 +1214,18 @@ class AsyncToolContext:
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "restore",
             Rows[Change],
-            lambda: self._state._fs.restore(
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                to=_join_opt_path(cwd, to),
-                parents=parents,
-                if_vid=if_vid,
-                if_vids=_join_vid_map(cwd, if_vids),
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_restore(path, paths, to, parents, if_vid, if_vids, request_key),
         )
 
     async def destroy(self, path: str = "/trash") -> Rows[Change]:
-        cwd = str(self._state._cwd)
-        return await _run_async(
-            self._state,
-            "destroy",
-            Rows[Change],
-            lambda: self._state._fs.destroy(_join_path(cwd, path), authority=self._state._authority),
-        )
+        return await _run_async(self._state, "destroy", Rows[Change], lambda: self._state._build_destroy(path))
 
     async def accept_body(self, path: str) -> Rows[Change]:
-        cwd = str(self._state._cwd)
-        return await _run_async(
-            self._state,
-            "accept_body",
-            Rows[Change],
-            lambda: self._state._fs.accept_body(_join_path(cwd, path), authority=self._state._authority),
-        )
+        return await _run_async(self._state, "accept_body", Rows[Change], lambda: self._state._build_accept_body(path))
 
     async def mkdir(
         self,
@@ -806,18 +1235,11 @@ class AsyncToolContext:
         exist_ok: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "mkdir",
             Rows[Change],
-            lambda: self._state._fs.mkdir(
-                _join_path(cwd, path),
-                parents=parents,
-                exist_ok=exist_ok,
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_mkdir(path, parents, exist_ok, request_key),
         )
 
     async def mkedge(
@@ -830,20 +1252,11 @@ class AsyncToolContext:
         provenance: AuthoredProvenance = "system",
         request_key: str | None = None,
     ) -> Rows[EdgeChange]:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "mkedge",
             Rows[EdgeChange],
-            lambda: self._state._fs.mkedge(
-                _join_edges(cwd, edges),
-                source=_join_opt_path(cwd, source),
-                target=_join_opt_path(cwd, target),
-                edge_type=edge_type,
-                provenance=provenance,
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_mkedge(edges, source, target, edge_type, provenance, request_key),
         )
 
     async def rmedge(
@@ -855,19 +1268,11 @@ class AsyncToolContext:
         edge_type: str | None = None,
         request_key: str | None = None,
     ) -> Rows[EdgeChange]:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "rmedge",
             Rows[EdgeChange],
-            lambda: self._state._fs.rmedge(
-                _join_edges(cwd, edges),
-                source=_join_opt_path(cwd, source),
-                target=_join_opt_path(cwd, target),
-                edge_type=edge_type,
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_rmedge(edges, source, target, edge_type, request_key),
         )
 
     async def move(
@@ -883,22 +1288,12 @@ class AsyncToolContext:
         if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "move",
             Rows[Change],
-            lambda: self._state._fs.move(
-                _join_opt_path(cwd, src),
-                _join_opt_path(cwd, dest),
-                _join_pairs(cwd, moves),
-                replace=replace,
-                if_vid=if_vid,
-                if_vids=_join_vid_map(cwd, if_vids),
-                if_dest_vid=if_dest_vid,
-                if_dest_vids=_join_vid_map(cwd, if_dest_vids),
-                request_key=request_key,
-                authority=self._state._authority,
+            lambda: self._state._build_move(
+                src, dest, moves, replace, if_vid, if_vids, if_dest_vid, if_dest_vids, request_key
             ),
         )
 
@@ -915,22 +1310,12 @@ class AsyncToolContext:
         if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "copy",
             Rows[Change],
-            lambda: self._state._fs.copy(
-                _join_opt_path(cwd, src),
-                _join_opt_path(cwd, dest),
-                _join_pairs(cwd, copies),
-                replace=replace,
-                if_vid=if_vid,
-                if_vids=_join_vid_map(cwd, if_vids),
-                if_dest_vid=if_dest_vid,
-                if_dest_vids=_join_vid_map(cwd, if_dest_vids),
-                request_key=request_key,
-                authority=self._state._authority,
+            lambda: self._state._build_copy(
+                src, dest, copies, replace, if_vid, if_vids, if_dest_vid, if_dest_vids, request_key
             ),
         )
 
@@ -941,22 +1326,12 @@ class AsyncToolContext:
         *,
         executable: bool,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "chmod",
             Rows[Change],
-            lambda: self._state._fs.chmod(
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                executable=executable,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_chmod(path, paths, executable),
         )
-
-    # -------------------------------------------------------------------
-    # find and execution
-    # -------------------------------------------------------------------
 
     async def glob(
         self,
@@ -973,25 +1348,12 @@ class AsyncToolContext:
         limit: int | None = None,
         columns: frozenset[str] | None = None,
     ) -> Rows[EntryRow]:
-        cwd = str(self._state._cwd)
-        scoped = (cwd,) if paths is None else _join_path_seq(cwd, paths)
         return await _run_async(
             self._state,
             "glob",
             Rows[EntryRow],
-            lambda: self._state._fs.glob(
-                pattern,
-                paths=scoped,
-                ext=ext,
-                ext_not=ext_not,
-                globs_not=globs_not,
-                case_mode=case_mode,
-                kind=kind,
-                max_count=max_count,
-                after=after,
-                limit=limit,
-                columns=columns,
-                authority=self._state._authority,
+            lambda: self._state._build_glob(
+                pattern, paths, ext, ext_not, globs_not, case_mode, kind, max_count, after, limit, columns
             ),
         )
 
@@ -1015,30 +1377,27 @@ class AsyncToolContext:
         allow_scan: bool = False,
         columns: frozenset[str] | None = None,
     ) -> Rows[GrepHit]:
-        cwd = str(self._state._cwd)
-        scoped = (cwd,) if paths is None else _join_path_seq(cwd, paths)
         return await _run_async(
             self._state,
             "grep",
             Rows[GrepHit],
-            lambda: self._state._fs.grep(
+            lambda: self._state._build_grep(
                 pattern,
-                paths=scoped,
-                ext=ext,
-                ext_not=ext_not,
-                globs=globs,
-                globs_not=globs_not,
-                case_mode=case_mode,
-                fixed_strings=fixed_strings,
-                word_regexp=word_regexp,
-                invert_match=invert_match,
-                before_context=before_context,
-                after_context=after_context,
-                output_mode=output_mode,
-                max_count=max_count,
-                allow_scan=allow_scan,
-                columns=columns,
-                authority=self._state._authority,
+                paths,
+                ext,
+                ext_not,
+                globs,
+                globs_not,
+                case_mode,
+                fixed_strings,
+                word_regexp,
+                invert_match,
+                before_context,
+                after_context,
+                output_mode,
+                max_count,
+                allow_scan,
+                columns,
             ),
         )
 
@@ -1054,23 +1413,11 @@ class AsyncToolContext:
         globs_not: tuple[str, ...] = (),
         columns: frozenset[str] | None = None,
     ) -> Ranking:
-        cwd = str(self._state._cwd)
-        scoped = (cwd,) if paths is None else _join_path_seq(cwd, paths)
         return await _run_async(
             self._state,
             "search",
             Ranking,
-            lambda: self._state._fs.search(
-                query,
-                limit=limit,
-                paths=scoped,
-                ext=ext,
-                ext_not=ext_not,
-                globs=globs,
-                globs_not=globs_not,
-                columns=columns,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_search(query, limit, paths, ext, ext_not, globs, globs_not, columns),
         )
 
     async def traverse(
@@ -1086,22 +1433,12 @@ class AsyncToolContext:
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
         columns: frozenset[str] | None = None,
     ) -> Graph:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "traverse",
             Graph,
-            lambda: self._state._fs.traverse(
-                method,
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                depth=depth,
-                edge_types=edge_types,
-                edge_types_not=edge_types_not,
-                minimal=minimal,
-                limit=limit,
-                columns=columns,
-                authority=self._state._authority,
+            lambda: self._state._build_traverse(
+                method, path, paths, depth, edge_types, edge_types_not, minimal, limit, columns
             ),
         )
 
@@ -1113,18 +1450,11 @@ class AsyncToolContext:
         stdin: bytes = b"",
         limits: Mapping[str, int] | None = None,
     ) -> Run:
-        base_cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "cli",
             Run,
-            lambda: self._state._fs.cli(
-                line,
-                cwd=_join_path(base_cwd, cwd),
-                stdin=stdin,
-                limits=limits,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_cli(line, cwd, stdin, limits),
         )
 
     async def exec(
@@ -1137,25 +1467,12 @@ class AsyncToolContext:
         cwd: str = ".",
         env: Mapping[str, str] | None = None,
     ) -> Run:
-        base_cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "exec",
             Run,
-            lambda: self._state._fs.exec(
-                _join_path(base_cwd, path),
-                args,
-                arguments=arguments,
-                stdin=stdin,
-                cwd=_join_path(base_cwd, cwd),
-                env=env,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_exec(path, args, arguments, stdin, cwd, env),
         )
-
-    # -------------------------------------------------------------------
-    # grants
-    # -------------------------------------------------------------------
 
     async def grant(
         self,
@@ -1165,18 +1482,11 @@ class AsyncToolContext:
         *,
         request_key: str | None = None,
     ) -> Grants:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "grant",
             Grants,
-            lambda: self._state._fs.grant(
-                _join_path(cwd, path),
-                principal,
-                level,
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_grant(path, principal, level, request_key),
         )
 
     async def revoke(
@@ -1186,57 +1496,29 @@ class AsyncToolContext:
         *,
         request_key: str | None = None,
     ) -> Grants:
-        cwd = str(self._state._cwd)
         return await _run_async(
             self._state,
             "revoke",
             Grants,
-            lambda: self._state._fs.revoke(
-                _join_path(cwd, path),
-                principal,
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_revoke(path, principal, request_key),
         )
 
     async def grants(self, path: str) -> Grants:
-        cwd = str(self._state._cwd)
-        return await _run_async(
-            self._state,
-            "grants",
-            Grants,
-            lambda: self._state._fs.grants(_join_path(cwd, path), authority=self._state._authority),
-        )
+        return await _run_async(self._state, "grants", Grants, lambda: self._state._build_grants(path))
 
     async def set_posture(self, path: str, posture: Posture) -> Grants:
-        cwd = str(self._state._cwd)
         return await _run_async(
-            self._state,
-            "set_posture",
-            Grants,
-            lambda: self._state._fs.set_posture(_join_path(cwd, path), posture, authority=self._state._authority),
+            self._state, "set_posture", Grants, lambda: self._state._build_set_posture(path, posture)
         )
 
     async def add_member(self, group: str, member: str, *, path: str = "/") -> Grants:
-        cwd = str(self._state._cwd)
         return await _run_async(
-            self._state,
-            "add_member",
-            Grants,
-            lambda: self._state._fs.add_member(
-                group, member, path=_join_path(cwd, path), authority=self._state._authority
-            ),
+            self._state, "add_member", Grants, lambda: self._state._build_add_member(group, member, path)
         )
 
     async def remove_member(self, group: str, member: str, *, path: str = "/") -> Grants:
-        cwd = str(self._state._cwd)
         return await _run_async(
-            self._state,
-            "remove_member",
-            Grants,
-            lambda: self._state._fs.remove_member(
-                group, member, path=_join_path(cwd, path), authority=self._state._authority
-            ),
+            self._state, "remove_member", Grants, lambda: self._state._build_remove_member(group, member, path)
         )
 
 
@@ -1245,10 +1527,8 @@ class ToolContext:
 
     Declare one parameter typed ``ToolContext`` (at any position and under any
     name, optionally inside ``Annotated``) to read, search, and modify files as
-    the caller who ran the tool. Each verb hands its coroutine to the kernel's
-    event loop and blocks until the answer returns or the enclosing call ends.
-    Calling a verb on the kernel's own event-loop thread answers ``vfs.invalid``
-    without waiting.
+    the caller who ran the tool. The context parameter is excluded from the
+    tool's schema, manual, and options.
 
     Read-only call facts: ``authority`` (the caller's :class:`Authority`),
     ``cwd`` (the call's working directory :class:`Path`), ``env`` (an immutable
@@ -1303,15 +1583,11 @@ class ToolContext:
 
     @property
     def session(self) -> SessionLabel | None:
-        """The :class:`SessionLabel` bound when called through a session, or ``None``."""
+        """The :class:`SessionLabel` of the enclosing session call, or ``None`` outside a session."""
         return self._state._session
 
     def __reduce__(self) -> NoReturn:
         raise TypeError(_UNPICKLABLE_DETAIL)
-
-    # -------------------------------------------------------------------
-    # reads
-    # -------------------------------------------------------------------
 
     def read(
         self,
@@ -1323,20 +1599,11 @@ class ToolContext:
         range: ByteRange | tuple[int, int] | list[int] | None = None,
         version: int | None = None,
     ) -> Rows[EntryRow]:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "read",
             Rows[EntryRow],
-            lambda: self._state._fs.read(
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                columns=columns,
-                authority=self._state._authority,
-                verify=verify,
-                range=range,
-                version=version,
-            ),
+            lambda: self._state._build_read(path, paths, columns, verify, range, version),
         )
 
     def stat(
@@ -1346,17 +1613,11 @@ class ToolContext:
         *,
         columns: frozenset[str] | None = None,
     ) -> Rows[EntryRow]:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "stat",
             Rows[EntryRow],
-            lambda: self._state._fs.stat(
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                columns=columns,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_stat(path, paths, columns),
         )
 
     def versions(
@@ -1367,18 +1628,11 @@ class ToolContext:
         after: str | None = None,
         limit: int | None = None,
     ) -> Versions:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "versions",
             Versions,
-            lambda: self._state._fs.versions(
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                after=after,
-                limit=limit,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_versions(path, paths, after, limit),
         )
 
     def ls(
@@ -1390,19 +1644,11 @@ class ToolContext:
         limit: int | None = None,
         columns: frozenset[str] | None = None,
     ) -> Rows[EntryRow]:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "ls",
             Rows[EntryRow],
-            lambda: self._state._fs.ls(
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                after=after,
-                limit=limit,
-                columns=columns,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_ls(path, paths, after, limit, columns),
         )
 
     def tree(
@@ -1414,24 +1660,12 @@ class ToolContext:
         limit: int | None = None,
         columns: frozenset[str] | None = None,
     ) -> Rows[EntryRow]:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "tree",
             Rows[EntryRow],
-            lambda: self._state._fs.tree(
-                _join_path(cwd, path),
-                max_depth,
-                after=after,
-                limit=limit,
-                columns=columns,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_tree(path, max_depth, after, limit, columns),
         )
-
-    # -------------------------------------------------------------------
-    # mutations
-    # -------------------------------------------------------------------
 
     def write(
         self,
@@ -1448,24 +1682,12 @@ class ToolContext:
         executable: bool | None = None,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "write",
             Rows[Change],
-            lambda: self._state._fs.write(
-                _join_entries(cwd, entries),
-                path=_join_opt_path(cwd, path),
-                content=content,
-                data=data,
-                if_vid=if_vid,
-                if_vids=_join_vid_map(cwd, if_vids),
-                if_absent=if_absent,
-                append=append,
-                parents=parents,
-                executable=executable,
-                request_key=request_key,
-                authority=self._state._authority,
+            lambda: self._state._build_write(
+                entries, path, content, data, if_vid, if_vids, if_absent, append, parents, executable, request_key
             ),
         )
 
@@ -1482,23 +1704,11 @@ class ToolContext:
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "edit",
             Rows[Change],
-            lambda: self._state._fs.edit(
-                _join_opt_path(cwd, path),
-                old,
-                new,
-                edits,
-                _join_path_seq(cwd, paths),
-                replace_all,
-                if_vid=if_vid,
-                if_vids=_join_vid_map(cwd, if_vids),
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_edit(path, old, new, edits, paths, replace_all, if_vid, if_vids, request_key),
         )
 
     def delete(
@@ -1511,20 +1721,11 @@ class ToolContext:
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "delete",
             Rows[Change],
-            lambda: self._state._fs.delete(
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                cascade=cascade,
-                if_vid=if_vid,
-                if_vids=_join_vid_map(cwd, if_vids),
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_delete(path, paths, cascade, if_vid, if_vids, request_key),
         )
 
     def restore(
@@ -1538,40 +1739,18 @@ class ToolContext:
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "restore",
             Rows[Change],
-            lambda: self._state._fs.restore(
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                to=_join_opt_path(cwd, to),
-                parents=parents,
-                if_vid=if_vid,
-                if_vids=_join_vid_map(cwd, if_vids),
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_restore(path, paths, to, parents, if_vid, if_vids, request_key),
         )
 
     def destroy(self, path: str = "/trash") -> Rows[Change]:
-        cwd = str(self._state._cwd)
-        return _run_sync(
-            self._state,
-            "destroy",
-            Rows[Change],
-            lambda: self._state._fs.destroy(_join_path(cwd, path), authority=self._state._authority),
-        )
+        return _run_sync(self._state, "destroy", Rows[Change], lambda: self._state._build_destroy(path))
 
     def accept_body(self, path: str) -> Rows[Change]:
-        cwd = str(self._state._cwd)
-        return _run_sync(
-            self._state,
-            "accept_body",
-            Rows[Change],
-            lambda: self._state._fs.accept_body(_join_path(cwd, path), authority=self._state._authority),
-        )
+        return _run_sync(self._state, "accept_body", Rows[Change], lambda: self._state._build_accept_body(path))
 
     def mkdir(
         self,
@@ -1581,18 +1760,11 @@ class ToolContext:
         exist_ok: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "mkdir",
             Rows[Change],
-            lambda: self._state._fs.mkdir(
-                _join_path(cwd, path),
-                parents=parents,
-                exist_ok=exist_ok,
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_mkdir(path, parents, exist_ok, request_key),
         )
 
     def mkedge(
@@ -1605,20 +1777,11 @@ class ToolContext:
         provenance: AuthoredProvenance = "system",
         request_key: str | None = None,
     ) -> Rows[EdgeChange]:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "mkedge",
             Rows[EdgeChange],
-            lambda: self._state._fs.mkedge(
-                _join_edges(cwd, edges),
-                source=_join_opt_path(cwd, source),
-                target=_join_opt_path(cwd, target),
-                edge_type=edge_type,
-                provenance=provenance,
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_mkedge(edges, source, target, edge_type, provenance, request_key),
         )
 
     def rmedge(
@@ -1630,19 +1793,11 @@ class ToolContext:
         edge_type: str | None = None,
         request_key: str | None = None,
     ) -> Rows[EdgeChange]:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "rmedge",
             Rows[EdgeChange],
-            lambda: self._state._fs.rmedge(
-                _join_edges(cwd, edges),
-                source=_join_opt_path(cwd, source),
-                target=_join_opt_path(cwd, target),
-                edge_type=edge_type,
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_rmedge(edges, source, target, edge_type, request_key),
         )
 
     def move(
@@ -1658,22 +1813,12 @@ class ToolContext:
         if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "move",
             Rows[Change],
-            lambda: self._state._fs.move(
-                _join_opt_path(cwd, src),
-                _join_opt_path(cwd, dest),
-                _join_pairs(cwd, moves),
-                replace=replace,
-                if_vid=if_vid,
-                if_vids=_join_vid_map(cwd, if_vids),
-                if_dest_vid=if_dest_vid,
-                if_dest_vids=_join_vid_map(cwd, if_dest_vids),
-                request_key=request_key,
-                authority=self._state._authority,
+            lambda: self._state._build_move(
+                src, dest, moves, replace, if_vid, if_vids, if_dest_vid, if_dest_vids, request_key
             ),
         )
 
@@ -1690,22 +1835,12 @@ class ToolContext:
         if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "copy",
             Rows[Change],
-            lambda: self._state._fs.copy(
-                _join_opt_path(cwd, src),
-                _join_opt_path(cwd, dest),
-                _join_pairs(cwd, copies),
-                replace=replace,
-                if_vid=if_vid,
-                if_vids=_join_vid_map(cwd, if_vids),
-                if_dest_vid=if_dest_vid,
-                if_dest_vids=_join_vid_map(cwd, if_dest_vids),
-                request_key=request_key,
-                authority=self._state._authority,
+            lambda: self._state._build_copy(
+                src, dest, copies, replace, if_vid, if_vids, if_dest_vid, if_dest_vids, request_key
             ),
         )
 
@@ -1716,22 +1851,12 @@ class ToolContext:
         *,
         executable: bool,
     ) -> Rows[Change]:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "chmod",
             Rows[Change],
-            lambda: self._state._fs.chmod(
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                executable=executable,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_chmod(path, paths, executable),
         )
-
-    # -------------------------------------------------------------------
-    # find and execution
-    # -------------------------------------------------------------------
 
     def glob(
         self,
@@ -1748,25 +1873,12 @@ class ToolContext:
         limit: int | None = None,
         columns: frozenset[str] | None = None,
     ) -> Rows[EntryRow]:
-        cwd = str(self._state._cwd)
-        scoped = (cwd,) if paths is None else _join_path_seq(cwd, paths)
         return _run_sync(
             self._state,
             "glob",
             Rows[EntryRow],
-            lambda: self._state._fs.glob(
-                pattern,
-                paths=scoped,
-                ext=ext,
-                ext_not=ext_not,
-                globs_not=globs_not,
-                case_mode=case_mode,
-                kind=kind,
-                max_count=max_count,
-                after=after,
-                limit=limit,
-                columns=columns,
-                authority=self._state._authority,
+            lambda: self._state._build_glob(
+                pattern, paths, ext, ext_not, globs_not, case_mode, kind, max_count, after, limit, columns
             ),
         )
 
@@ -1790,30 +1902,27 @@ class ToolContext:
         allow_scan: bool = False,
         columns: frozenset[str] | None = None,
     ) -> Rows[GrepHit]:
-        cwd = str(self._state._cwd)
-        scoped = (cwd,) if paths is None else _join_path_seq(cwd, paths)
         return _run_sync(
             self._state,
             "grep",
             Rows[GrepHit],
-            lambda: self._state._fs.grep(
+            lambda: self._state._build_grep(
                 pattern,
-                paths=scoped,
-                ext=ext,
-                ext_not=ext_not,
-                globs=globs,
-                globs_not=globs_not,
-                case_mode=case_mode,
-                fixed_strings=fixed_strings,
-                word_regexp=word_regexp,
-                invert_match=invert_match,
-                before_context=before_context,
-                after_context=after_context,
-                output_mode=output_mode,
-                max_count=max_count,
-                allow_scan=allow_scan,
-                columns=columns,
-                authority=self._state._authority,
+                paths,
+                ext,
+                ext_not,
+                globs,
+                globs_not,
+                case_mode,
+                fixed_strings,
+                word_regexp,
+                invert_match,
+                before_context,
+                after_context,
+                output_mode,
+                max_count,
+                allow_scan,
+                columns,
             ),
         )
 
@@ -1829,23 +1938,11 @@ class ToolContext:
         globs_not: tuple[str, ...] = (),
         columns: frozenset[str] | None = None,
     ) -> Ranking:
-        cwd = str(self._state._cwd)
-        scoped = (cwd,) if paths is None else _join_path_seq(cwd, paths)
         return _run_sync(
             self._state,
             "search",
             Ranking,
-            lambda: self._state._fs.search(
-                query,
-                limit=limit,
-                paths=scoped,
-                ext=ext,
-                ext_not=ext_not,
-                globs=globs,
-                globs_not=globs_not,
-                columns=columns,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_search(query, limit, paths, ext, ext_not, globs, globs_not, columns),
         )
 
     def traverse(
@@ -1861,22 +1958,12 @@ class ToolContext:
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
         columns: frozenset[str] | None = None,
     ) -> Graph:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "traverse",
             Graph,
-            lambda: self._state._fs.traverse(
-                method,
-                _join_opt_path(cwd, path),
-                _join_path_seq(cwd, paths),
-                depth=depth,
-                edge_types=edge_types,
-                edge_types_not=edge_types_not,
-                minimal=minimal,
-                limit=limit,
-                columns=columns,
-                authority=self._state._authority,
+            lambda: self._state._build_traverse(
+                method, path, paths, depth, edge_types, edge_types_not, minimal, limit, columns
             ),
         )
 
@@ -1888,18 +1975,11 @@ class ToolContext:
         stdin: bytes = b"",
         limits: Mapping[str, int] | None = None,
     ) -> Run:
-        base_cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "cli",
             Run,
-            lambda: self._state._fs.cli(
-                line,
-                cwd=_join_path(base_cwd, cwd),
-                stdin=stdin,
-                limits=limits,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_cli(line, cwd, stdin, limits),
         )
 
     def exec(
@@ -1912,25 +1992,12 @@ class ToolContext:
         cwd: str = ".",
         env: Mapping[str, str] | None = None,
     ) -> Run:
-        base_cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "exec",
             Run,
-            lambda: self._state._fs.exec(
-                _join_path(base_cwd, path),
-                args,
-                arguments=arguments,
-                stdin=stdin,
-                cwd=_join_path(base_cwd, cwd),
-                env=env,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_exec(path, args, arguments, stdin, cwd, env),
         )
-
-    # -------------------------------------------------------------------
-    # grants
-    # -------------------------------------------------------------------
 
     def grant(
         self,
@@ -1940,18 +2007,11 @@ class ToolContext:
         *,
         request_key: str | None = None,
     ) -> Grants:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "grant",
             Grants,
-            lambda: self._state._fs.grant(
-                _join_path(cwd, path),
-                principal,
-                level,
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_grant(path, principal, level, request_key),
         )
 
     def revoke(
@@ -1961,64 +2021,32 @@ class ToolContext:
         *,
         request_key: str | None = None,
     ) -> Grants:
-        cwd = str(self._state._cwd)
         return _run_sync(
             self._state,
             "revoke",
             Grants,
-            lambda: self._state._fs.revoke(
-                _join_path(cwd, path),
-                principal,
-                request_key=request_key,
-                authority=self._state._authority,
-            ),
+            lambda: self._state._build_revoke(path, principal, request_key),
         )
 
     def grants(self, path: str) -> Grants:
-        cwd = str(self._state._cwd)
-        return _run_sync(
-            self._state,
-            "grants",
-            Grants,
-            lambda: self._state._fs.grants(_join_path(cwd, path), authority=self._state._authority),
-        )
+        return _run_sync(self._state, "grants", Grants, lambda: self._state._build_grants(path))
 
     def set_posture(self, path: str, posture: Posture) -> Grants:
-        cwd = str(self._state._cwd)
-        return _run_sync(
-            self._state,
-            "set_posture",
-            Grants,
-            lambda: self._state._fs.set_posture(_join_path(cwd, path), posture, authority=self._state._authority),
-        )
+        return _run_sync(self._state, "set_posture", Grants, lambda: self._state._build_set_posture(path, posture))
 
     def add_member(self, group: str, member: str, *, path: str = "/") -> Grants:
-        cwd = str(self._state._cwd)
-        return _run_sync(
-            self._state,
-            "add_member",
-            Grants,
-            lambda: self._state._fs.add_member(
-                group, member, path=_join_path(cwd, path), authority=self._state._authority
-            ),
-        )
+        return _run_sync(self._state, "add_member", Grants, lambda: self._state._build_add_member(group, member, path))
 
     def remove_member(self, group: str, member: str, *, path: str = "/") -> Grants:
-        cwd = str(self._state._cwd)
         return _run_sync(
-            self._state,
-            "remove_member",
-            Grants,
-            lambda: self._state._fs.remove_member(
-                group, member, path=_join_path(cwd, path), authority=self._state._authority
-            ),
+            self._state, "remove_member", Grants, lambda: self._state._build_remove_member(group, member, path)
         )
 
 
 @overload
 def build_tool_context(
     *,
-    fs: _VerbHost,
+    fs: VerbHost,
     authority: Authority,
     cwd: Path,
     env: Mapping[str, str] | None,
@@ -2032,7 +2060,7 @@ def build_tool_context(
 @overload
 def build_tool_context(
     *,
-    fs: _VerbHost,
+    fs: VerbHost,
     authority: Authority,
     cwd: Path,
     env: Mapping[str, str] | None,
@@ -2046,7 +2074,7 @@ def build_tool_context(
 @overload
 def build_tool_context(
     *,
-    fs: _VerbHost,
+    fs: VerbHost,
     authority: Authority,
     cwd: Path,
     env: Mapping[str, str] | None,
@@ -2059,7 +2087,7 @@ def build_tool_context(
 
 def build_tool_context(
     *,
-    fs: _VerbHost,
+    fs: VerbHost,
     authority: Authority,
     cwd: Path,
     env: Mapping[str, str] | None,
@@ -2091,10 +2119,9 @@ def build_tool_context(
 
 
 def _refusal_answer(op: str, answer_type: type[A], kind: ErrorKind, detail: str) -> A:
-    """Build a refusal answer of *answer_type* for *op*, lifting ``Run`` exit codes."""
+    """Build a properly typed refusal answer for *op* with *kind* and *detail*."""
     raw = refused(op, classified(kind, detail=detail), answer=answer_type)
     if answer_type is Run:
-        assert isinstance(raw, Run)
         return as_answer(run_of(raw), answer_type)
     return raw
 
@@ -2105,16 +2132,20 @@ async def _run_async(
     answer_type: type[A],
     coro_factory: Callable[[], Coroutine[Any, Any, A]],
 ) -> A:
-    """Run one nested verb for :class:`AsyncToolContext`, tracking it for end-of-call cancellation."""
+    """Run one nested verb on the kernel loop for ``AsyncToolContext``, tracking it for end-of-call cancellation."""
     if state._ended:
         return _refusal_answer(op, answer_type, ErrorKind.cancelled, _ENDED_DETAIL)
-
+    if asyncio.get_running_loop() is not state._loop:
+        msg = "AsyncToolContext verb awaited on a different event loop than the kernel's"
+        raise RuntimeError(msg)
     task = state._loop.create_task(coro_factory(), context=state._call_context.copy())
     state._in_flight.add(task)
     try:
         return await task
     finally:
         state._in_flight.discard(task)
+        if not task.done():
+            task.cancel()
 
 
 def _run_sync(
@@ -2123,37 +2154,49 @@ def _run_sync(
     answer_type: type[A],
     coro_factory: Callable[[], Coroutine[Any, Any, A]],
 ) -> A:
-    """Submit one nested verb from a plain tool thread to the kernel's loop and block until completion or end."""
+    """Submit one nested verb from a plain tool thread onto the kernel loop and wait until it finishes or ends."""
+    if state._ended_signal:
+        return _refusal_answer(op, answer_type, ErrorKind.cancelled, _ENDED_DETAIL)
     if threading.get_ident() == state._loop_thread_id:
-        if state._ended:
-            return _refusal_answer(op, answer_type, ErrorKind.cancelled, _ENDED_DETAIL)
         return _refusal_answer(op, answer_type, ErrorKind.invalid, _LOOP_THREAD_DETAIL)
 
+    # Evaluate path-joining and user iterables on the calling worker thread, never on the kernel loop thread.
+    coro = coro_factory()
     done = threading.Event()
     box: list[tuple[bool, Any]] = []
-
     with state._wait_lock:
         if state._ended_signal:
+            coro.close()
             return _refusal_answer(op, answer_type, ErrorKind.cancelled, _ENDED_DETAIL)
         state._waiters.add(done)
 
     def _start_on_loop() -> None:
         if state._ended:
+            coro.close()
             return
-
-        task = state._loop.create_task(coro_factory(), context=state._call_context.copy())
+        try:
+            task = state._loop.create_task(coro, context=state._call_context.copy())
+        except BaseException as exc:
+            coro.close()
+            if not done.is_set():
+                box.append((False, exc))
+                done.set()
+            return
         state._in_flight.add(task)
 
         def _on_done(finished: asyncio.Task[A]) -> None:
             state._in_flight.discard(finished)
-            if not done.is_set():
-                if finished.cancelled():
-                    box.append((True, _refusal_answer(op, answer_type, ErrorKind.cancelled, _ENDED_DETAIL)))
-                elif (exc := finished.exception()) is not None:
-                    box.append((False, exc))
-                else:
-                    box.append((True, finished.result()))
-                done.set()
+            if done.is_set():
+                if not finished.cancelled() and (late_exc := finished.exception()) is not None:
+                    _log.debug("nested tool call %s raised %s after context ended", op, type(late_exc).__name__)
+                return
+            if finished.cancelled():
+                box.append((True, _refusal_answer(op, answer_type, ErrorKind.cancelled, _ENDED_DETAIL)))
+            elif (exc := finished.exception()) is not None:
+                box.append((False, exc))
+            else:
+                box.append((True, finished.result()))
+            done.set()
 
         task.add_done_callback(_on_done)
 
@@ -2161,6 +2204,7 @@ def _run_sync(
         try:
             state._loop.call_soon_threadsafe(_start_on_loop)
         except RuntimeError:
+            coro.close()
             return _refusal_answer(op, answer_type, ErrorKind.cancelled, _ENDED_DETAIL)
         done.wait()
     finally:
@@ -2176,8 +2220,8 @@ def _run_sync(
 
 
 def _join_path(cwd: str, raw: str) -> str:
-    """Join a non-empty relative path string against *cwd*; leave absolute, empty, or non-string inputs untouched."""
-    if not isinstance(raw, str) or not raw or raw.startswith("/"):
+    """Join a relative path string (including empty string) against *cwd*; leave absolute or non-string untouched."""
+    if not isinstance(raw, str) or raw.startswith("/"):
         return raw
     return absolute_from_cwd(cwd, raw)
 
@@ -2193,7 +2237,7 @@ def _join_path_seq(cwd: str, raw: Sequence[str] | None) -> Sequence[str] | None:
     """Join relative path items in *raw* against *cwd* in one pass without copying all-absolute sequences."""
     if raw is None or isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
         return raw
-    if all(not isinstance(item, str) or not item or item.startswith("/") for item in raw):
+    if all(not isinstance(item, str) or item.startswith("/") for item in raw):
         return raw
     return [_join_path(cwd, item) for item in raw]
 
@@ -2204,14 +2248,13 @@ def _join_entries(cwd: str, entries: Iterable[Entry] | None) -> Iterable[Entry] 
         return entries
     if isinstance(entries, Sequence):
         needs_copy = any(
-            isinstance(item, Entry) and isinstance(item.path, str) and bool(item.path) and not item.path.startswith("/")
-            for item in entries
+            isinstance(item, Entry) and isinstance(item.path, str) and not item.path.startswith("/") for item in entries
         )
         if not needs_copy:
             return entries
     out: list[Entry] = []
     for item in entries:
-        if isinstance(item, Entry) and isinstance(item.path, str) and item.path and not item.path.startswith("/"):
+        if isinstance(item, Entry) and isinstance(item.path, str) and not item.path.startswith("/"):
             joined = absolute_from_cwd(cwd, item.path)
             resolved = resolve_path(joined)
             if resolved.path is not None:
@@ -2224,54 +2267,82 @@ def _join_entries(cwd: str, entries: Iterable[Entry] | None) -> Iterable[Entry] 
 
 
 def _join_edges(cwd: str, edges: Sequence[Edge] | None) -> Sequence[Edge] | None:
-    """Join relative ``Edge.source`` and ``Edge.target`` fields against *cwd* in one pass."""
+    """Join relative ``Edge.source`` and ``Edge.target`` fields against *cwd* in one pass, branding valid paths."""
     if edges is None or isinstance(edges, (str, bytes)) or not isinstance(edges, Sequence):
         return edges
+    needs_copy = any(
+        isinstance(item, Edge)
+        and (
+            (isinstance(item.source, str) and not item.source.startswith("/"))
+            or (isinstance(item.target, str) and not item.target.startswith("/"))
+        )
+        for item in edges
+    )
+    if not needs_copy:
+        return edges
     out: list[Any] = []
-    changed = False
     for item in edges:
         if isinstance(item, Edge):
-            ns = _join_path(cwd, item.source)
-            nt = _join_path(cwd, item.target)
+            ns = _join_and_brand(cwd, item.source)
+            nt = _join_and_brand(cwd, item.target)
             if ns != item.source or nt != item.target:
-                changed = True
                 out.append(item.model_copy(update={"source": ns, "target": nt}))
             else:
                 out.append(item)
         else:
             out.append(item)
-    return out if changed else edges
+    return out
+
+
+def _join_and_brand(cwd: str, raw: str) -> Path | str:
+    """Join a relative path string and brand it to :class:`Path` when valid; leave invalid strings for the gate."""
+    if not isinstance(raw, str) or raw.startswith("/"):
+        return raw
+    joined = absolute_from_cwd(cwd, raw)
+    resolved = resolve_path(joined)
+    return resolved.path if resolved.path is not None else joined
 
 
 def _join_pairs(
     cwd: str,
     pairs: Sequence[TwoPathOperation | tuple[str, str]] | None,
 ) -> Sequence[TwoPathOperation | tuple[str, str]] | None:
-    """Join relative ``(src, dest)`` pairs against *cwd* in one pass."""
+    """Join relative ``(src, dest)`` pairs against *cwd* in one pass without copying all-absolute sequences."""
     if pairs is None or isinstance(pairs, (str, bytes)) or not isinstance(pairs, Sequence):
         return pairs
+    needs_copy = any(
+        (
+            isinstance(item, TwoPathOperation)
+            and (
+                (isinstance(item.src, str) and not item.src.startswith("/"))
+                or (isinstance(item.dest, str) and not item.dest.startswith("/"))
+            )
+        )
+        or (
+            isinstance(item, tuple)
+            and len(item) == 2
+            and (
+                (isinstance(item[0], str) and not item[0].startswith("/"))
+                or (isinstance(item[1], str) and not item[1].startswith("/"))
+            )
+        )
+        for item in pairs
+    )
+    if not needs_copy:
+        return pairs
     out: list[Any] = []
-    changed = False
     for item in pairs:
         if isinstance(item, TwoPathOperation):
             ns = _join_path(cwd, item.src)
             nd = _join_path(cwd, item.dest)
-            if ns != item.src or nd != item.dest:
-                changed = True
-                out.append(TwoPathOperation(ns, nd))
-            else:
-                out.append(item)
+            out.append(TwoPathOperation(ns, nd) if (ns != item.src or nd != item.dest) else item)
         elif isinstance(item, tuple) and len(item) == 2:
             ns = _join_path(cwd, item[0])
             nd = _join_path(cwd, item[1])
-            if ns != item[0] or nd != item[1]:
-                changed = True
-                out.append((ns, nd))
-            else:
-                out.append(item)
+            out.append((ns, nd) if (ns != item[0] or nd != item[1]) else item)
         else:
             out.append(item)
-    return out if changed else pairs
+    return out
 
 
 def _join_vid_map(
@@ -2281,17 +2352,15 @@ def _join_vid_map(
     """Join relative keys of ``if_vids`` / ``if_dest_vids`` against *cwd* while preserving duplicate-key conflicts."""
     if vids is None or not isinstance(vids, Mapping):
         return vids
-    if all(not isinstance(key, str) or not key or key.startswith("/") for key in vids):
+    if all(not isinstance(key, str) or key.startswith("/") for key in vids):
         return vids
     out: dict[str, Vid | Literal["absent"]] = {}
     for key, val in vids.items():
-        if isinstance(key, str) and key and not key.startswith("/"):
-            joined = absolute_from_cwd(cwd, key)
-            if joined in out:
-                alt = f"/{key}" if cwd == "/" else f"{cwd}/{key}"
-                out[alt if alt not in out else key] = val
-            else:
-                out[joined] = val
+        if isinstance(key, str):
+            target = key if key.startswith("/") else absolute_from_cwd(cwd, key)
+            while target in out:
+                target = "/" + target
+            out[target] = val
         else:
             out[key] = val
     return out

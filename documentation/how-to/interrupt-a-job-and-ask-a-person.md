@@ -374,7 +374,9 @@ A tool is a plain or `async` function marked with `@tool`. An agent runs it by n
 from vfs import AsyncToolContext, Choice, tool
 
 @tool
-async def translate(path: str, *, files: AsyncToolContext) -> str:
+async def translate(
+    path: str, *, files: AsyncToolContext
+) -> str:
     """Translate a report into another language."""
     text = (await files.read(path)).one().content
     language = await interrupt(

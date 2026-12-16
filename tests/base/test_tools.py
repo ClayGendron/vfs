@@ -61,7 +61,7 @@ from vfs.offload import MEASURE_OFFLOAD_ITEMS
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind, Outcome, Rows, Run, Rungs, Severity, classified
 from vfs.session import _SESSION_METHODS
-from vfs.steps import ExecStep, LsStep, ReadStep, StatStep, WriteStep
+from vfs.steps import ExecStep, LsStep, MkedgeStep, ReadStep, StatStep, WriteStep
 from vfs.storage import TransportError
 from vfs.storage.protocol import RUNGS_AT
 from vfs.tool_context import build_tool_context
@@ -3688,8 +3688,12 @@ def test_a_context_has_the_routed_verbs_and_cli() -> None:
             assert inspect.iscoroutinefunction(method) is expect_coro, (cls.__name__, name)
             ctx_sig = inspect.signature(method)
             fs_sig = inspect.signature(getattr(AsyncVirtualFileSystem, name))
-            ctx_params = [(p.name, p.kind) for p in ctx_sig.parameters.values() if p.name != "self"]
-            fs_params = [(p.name, p.kind) for p in fs_sig.parameters.values() if p.name not in ("self", "authority")]
+            ctx_params = [(p.name, p.kind, p.default) for p in ctx_sig.parameters.values() if p.name != "self"]
+            fs_params = [
+                (p.name, p.kind, "." if name in ("cli", "exec") and p.name == "cwd" else p.default)
+                for p in fs_sig.parameters.values()
+                if p.name not in ("self", "authority")
+            ]
             assert ctx_params == fs_params, (cls.__name__, name, ctx_params, fs_params)
 
 
@@ -3705,6 +3709,10 @@ def test_a_context_has_no_way_to_ask_or_to_configure() -> None:
         "fork",
         "audience",
         "temp_path",
+        "owner_id",
+        "parent",
+        "write_guard",
+        "turn",
         "add_tool",
         "add_mount",
         "add_policy",
@@ -3813,15 +3821,24 @@ async def test_a_line_or_a_program_run_from_a_body_is_whole() -> None:
     """Mutant: cut/save nested cli or exec inside a tool body, or mutate the session's stored shell."""
 
     @tool
+    def big_child() -> str:
+        return "x" * 45_000 + "\n"
+
+    @tool
     async def run_long(ctx: AsyncToolContext) -> str:
         # Run a line that prints 40,000+ chars and cds elsewhere.
         r = await ctx.cli("cd /other; seq 1 9000")
         assert r.success and r.saved == ()
         assert len(r.stdout) > 40_000
+        # Run a nested tool via ctx.exec that prints 45,000+ chars -> whole and unsaved too.
+        r_child = await ctx.exec("/bin/big_child")
+        assert r_child.success and r_child.saved == ()
+        assert len(r_child.stdout) == 45_001
         # Return 40,000+ chars from the outer tool itself -> cut and saved ONCE by outer exec.
         return r.stdout
 
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(big_child)
     fs.add_tool(run_long)
     assert (await fs.mkdir("/work", authority=SYSTEM)).success
     assert (await fs.mkdir("/other", authority=SYSTEM)).success
@@ -3835,7 +3852,7 @@ async def test_a_line_or_a_program_run_from_a_body_is_whole() -> None:
     assert outer.success and len(outer.saved) == 1
     out_dir = f"{sess.temp_path}/output"
     listed = await fs.ls(out_dir, authority=SYSTEM)
-    # Exactly ONE saved file (for the outer tool's own return, NONE for the nested ctx.cli).
+    # Exactly ONE saved file (for the outer tool's own return, NONE for nested ctx.cli or ctx.exec).
     assert len(listed.rows) == 1
     # Session's stored shell did NOT move to /other.
     assert (await sess.cli("pwd")).stdout.strip() == "/work"
@@ -4316,13 +4333,14 @@ async def test_ended_context_answers_cancelled_and_reaches_no_storage() -> None:
         kept_plain.append(ctx)
         return "done"
 
+    spawned_gate = asyncio.Event()
+
     @tool
     async def keep_async(ctx: AsyncToolContext) -> str:
         kept_async.append(ctx)
-        gate = asyncio.Event()
 
         async def _later() -> Any:
-            await gate.wait()
+            await spawned_gate.wait()
             return await ctx.read("/a.txt")
 
         t = asyncio.create_task(_later())
@@ -4368,11 +4386,14 @@ async def test_ended_context_answers_cancelled_and_reaches_no_storage() -> None:
     ra = await kept_async[0].read("/a.txt")
     ra_cli = await kept_async[0].cli("pwd")
     rc = await cancel_ctx[0].write(path="/b.txt", content="no")
+    # Unblock the task spawned by keep_async -> it holds the same ended context and gets vfs.cancelled.
+    spawned_gate.set()
+    r_spawned = await spawned_task[0]
     assert len(stmts) == 0
     assert policy_calls == pol_before
     assert len(await _fetch_call_rows(fs._kernel_store)) == rows_before
 
-    for ans in (rp_loop, rp_thread, ra, rc):
+    for ans in (rp_loop, rp_thread, ra, rc, r_spawned):
         assert not ans.success and ans.errors[0].kind == ErrorKind.cancelled
     assert not rp_exec.success and rp_exec.exit_code == 130 and rp_exec.errors[0].kind == ErrorKind.cancelled
     assert not ra_cli.success and ra_cli.exit_code == 130 and ra_cli.errors[0].kind == ErrorKind.cancelled
@@ -4382,11 +4403,6 @@ async def test_ended_context_answers_cancelled_and_reaches_no_storage() -> None:
         assert c.authority.actor.sub == "ann"
         assert c.cwd == Path("/") and c.env["K"] == "V"
         assert c.session is not None and c.session.id == "s-end" and c.session.owner_id == "ann"
-
-    # Spawned task held the same ended context.
-    spawned_task[0].cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await spawned_task[0]
 
     # Ending contexts leaves session handle and file system serving cleanly.
     assert (await sess.read("/a.txt")).one().content == "ok"
@@ -4713,4 +4729,366 @@ async def test_all_29_verbs_on_both_contexts_and_join_edge_cases(monkeypatch: py
         ToolContext()
     with pytest.raises(TypeError, match="AsyncToolContext"):
         AsyncToolContext()
+    # Closed-loop end_soon() does not raise.
+    _lc_dead.end_soon()
+    await fs.close()
+
+
+async def test_part7_review_regressions(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Mutant: regress any Part 7 structural or correctness review finding."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+    assert (await fs.write(path="/a.txt", content="root-a", authority=SYSTEM)).success
+    assert (await fs.write(path="/work/a.txt", content="work-a", authority=SYSTEM)).success
+    assert (await fs.write(path="/work/b.txt", content="work-b", authority=SYSTEM)).success
+
+    # S-H1 / C-H1: _join_vid_map preserves duplicate preconditions in both orders and never misdirects to root.
+    @tool
+    async def dup_vids(mode: str, ctx: AsyncToolContext) -> dict[str, Any]:
+        work_vid = (await ctx.read("a.txt")).one().vid
+        root_vid = (await ctx.read("/a.txt")).one().vid
+        b_vid = (await ctx.read("b.txt")).one().vid
+        assert work_vid is not None and root_vid is not None and b_vid is not None
+        if mode == "rel_then_abs":
+            r = await ctx.edit(
+                paths=["a.txt"], old="work-a", new="mut", if_vids={"a.txt": root_vid, "/work/a.txt": work_vid}
+            )
+        elif mode == "abs_then_rel_with_root":
+            r = await ctx.edit(
+                paths=["/a.txt", "a.txt"],
+                old="a",
+                new="X",
+                if_vids={"/work/a.txt": work_vid, "a.txt": root_vid},
+            )
+        elif mode == "dest_rel_then_abs":
+            r = await ctx.copy(
+                copies=[("a.txt", "b.txt")],
+                replace=True,
+                if_dest_vids={"b.txt": root_vid, "/work/b.txt": b_vid},
+            )
+        else:
+            bad_map: Any = {123: work_vid, "a.txt": work_vid}
+            r = await ctx.edit(paths=["a.txt"], old="work-a", new="mut", if_vids=bad_map)
+        return {"success": r.success, "kinds": [e.kind for e in r.errors]}
+
+    fs.add_tool(dup_vids)
+    for mode in ("rel_then_abs", "abs_then_rel_with_root", "dest_rel_then_abs", "non_str_key"):
+        r_dup = await fs.exec("/bin/dup_vids", [mode], cwd="/work", authority=ANN)
+        assert r_dup.success, r_dup.stderr
+        payload = json.loads(r_dup.stdout)
+        assert payload["success"] is False and payload["kinds"] == [ErrorKind.invalid.value], (mode, payload)
+    assert (await fs.read("/a.txt", authority=SYSTEM)).one().content == "root-a"
+    assert (await fs.read("/work/a.txt", authority=SYSTEM)).one().content == "work-a"
+    assert (await fs.read("/work/b.txt", authority=SYSTEM)).one().content == "work-b"
+
+    # S-H2 / C-H2: ToolContext joins paths/generators on worker thread (never loop thread) and propagates errors fast.
+    loop_tid = threading.get_ident()
+    gen_tids: list[int] = []
+    nested_read_ok: list[bool] = []
+
+    @tool(deadline=5.0)
+    def plain_gen_worker(ctx: ToolContext) -> str:
+        def _gen() -> Any:
+            gen_tids.append(threading.get_ident())
+            nested_read_ok.append(ctx.read("a.txt").success)
+            yield Entry.model_construct(
+                path="from_gen.txt", name="from_gen.txt", content="gen", kind="file", source="text"
+            )
+
+        w = ctx.write(_gen())
+        assert w.success
+        return "gen-ok"
+
+    @tool(deadline=5.0)
+    def plain_hostile_gen(ctx: ToolContext) -> str:
+        def _boom() -> Any:
+            msg = "hostile gen boom"
+            raise ValueError(msg)
+            yield  # pragma: no cover
+
+        ctx.write(_boom())
+        return "never"
+
+    fs.add_tool(plain_gen_worker)
+    fs.add_tool(plain_hostile_gen)
+    r_gen = await fs.exec("/bin/plain_gen_worker", cwd="/work", authority=ANN)
+    assert r_gen.success and r_gen.stdout == "gen-ok"
+    assert gen_tids and gen_tids[0] != loop_tid and nested_read_ok == [True]
+    assert (await fs.read("/work/from_gen.txt", authority=SYSTEM)).one().content == "gen"
+
+    r_hostile = await fs.exec("/bin/plain_hostile_gen", cwd="/work", authority=ANN)
+    assert r_hostile.success and r_hostile.exit_code == 1 and r_hostile.stderr == "plain_hostile_gen: tool failed\n"
+
+    # _run_sync race: context ends during coro_factory() AND create_task raising in _start_on_loop does not hang.
+    live_loop = asyncio.get_running_loop()
+    ctx_mid, lc_mid = build_tool_context(
+        fs=fs, authority=ANN, cwd=Path("/work"), env=None, session=None, is_async=False, loop=live_loop
+    )
+
+    def _end_mid_gen() -> Any:
+        lc_mid.end_soon()
+        yield Entry.model_construct(path="mid.txt", name="mid.txt", content="x", kind="file", source="text")
+
+    r_mid_end = await asyncio.to_thread(ctx_mid.write, _end_mid_gen())
+    assert not r_mid_end.success and r_mid_end.errors[0].kind == ErrorKind.cancelled
+
+    ctx_ct, lc_ct = build_tool_context(
+        fs=fs, authority=ANN, cwd=Path("/work"), env=None, session=None, is_async=False, loop=live_loop
+    )
+    real_create_task = live_loop.create_task
+    fail_next_task = True
+
+    def _fail_once(coro: Any, **kw: Any) -> Any:
+        nonlocal fail_next_task
+        if fail_next_task and kw.get("context") is not None:
+            fail_next_task = False
+            msg = "create_task boom"
+            raise RuntimeError(msg)
+        return real_create_task(coro, **kw)
+
+    monkeypatch.setattr(live_loop, "create_task", _fail_once)
+    with pytest.raises(RuntimeError, match="create_task boom"):
+        await asyncio.to_thread(ctx_ct.stat, "a.txt")
+    monkeypatch.setattr(live_loop, "create_task", real_create_task)
+    lc_ct.end()
+
+    # S-M4: late exception in _run_sync._on_done after end() already woke done is retrieved and logged at DEBUG.
+    ctx_late, lc_late = build_tool_context(
+        fs=fs, authority=ANN, cwd=Path("/work"), env=None, session=None, is_async=False, loop=live_loop
+    )
+    late_started = asyncio.Event()
+    late_release = asyncio.Event()
+    real_stat = fs.stat
+
+    async def _stat_raise_after_cancel(*a: Any, **kw: Any) -> Any:
+        late_started.set()
+        try:
+            await late_release.wait()
+        except asyncio.CancelledError:
+            msg = "late cleanup boom"
+            raise RuntimeError(msg) from None
+        return await real_stat(*a, **kw)
+
+    monkeypatch.setattr(fs, "stat", _stat_raise_after_cancel)
+    unhandled_loop_errors: list[dict[str, Any]] = []
+    old_handler = live_loop.get_exception_handler()
+    live_loop.set_exception_handler(lambda _lp, ctx: unhandled_loop_errors.append(ctx))
+    try:
+        with caplog.at_level(logging.DEBUG, logger="vfs.tool_context"):
+            caplog.clear()
+            fut = asyncio.create_task(asyncio.to_thread(ctx_late.stat, "a.txt"))
+            await late_started.wait()
+            lc_late.end()
+            r_late = await fut
+            assert not r_late.success and r_late.errors[0].kind == ErrorKind.cancelled
+            await asyncio.sleep(0.02)
+            assert any("raised RuntimeError after context ended" in rec.getMessage() for rec in caplog.records)
+        assert not unhandled_loop_errors, unhandled_loop_errors
+    finally:
+        live_loop.set_exception_handler(old_handler)
+        monkeypatch.setattr(fs, "stat", real_stat)
+
+    # S-H3: AsyncToolContext ends BEFORE offloaded return conversion runs.
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    conv_entered = threading.Event()
+    conv_release = threading.Event()
+    real_convert = catalogue_module._convert_return_to_run
+
+    def _slow_convert(tool_name: str, face: Path, value: Any) -> Any:
+        if tool_name == "big_async_ret":
+            conv_entered.set()
+            conv_release.wait(timeout=5.0)
+        return real_convert(tool_name, face, value)
+
+    monkeypatch.setattr(catalogue_module, "_convert_return_to_run", _slow_convert)
+    late_write_result: list[Any] = []
+    bg_tasks: list[asyncio.Task[None]] = []
+
+    @tool(deadline=5.0)
+    async def big_async_ret(ctx: AsyncToolContext) -> list[int]:
+        async def _after_body() -> None:
+            await asyncio.to_thread(conv_entered.wait, 2.0)
+            late_write_result.append(await ctx.write(path="/after_return.txt", content="leaked"))
+            conv_release.set()
+
+        bg_tasks.append(asyncio.create_task(_after_body()))
+        return list(range(TOOL_CHECK_OFFLOAD_VALUES + 50))
+
+    fs.add_tool(big_async_ret)
+    r_big = await fs.exec("/bin/big_async_ret", authority=ANN)
+    assert r_big.success and r_big.exit_code == 0
+    await asyncio.gather(*bg_tasks)
+    assert len(late_write_result) == 1 and not late_write_result[0].success
+    assert late_write_result[0].errors[0].kind == ErrorKind.cancelled
+    assert not (await fs.stat("/after_return.txt", authority=SYSTEM)).success
+    monkeypatch.setattr(catalogue_module, "_convert_return_to_run", real_convert)
+
+    # S-H4: Single-borrow PlaceBorrow blocks concurrent thread fan-out bypass and revokes before returned awaitable.
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    active_lock = threading.Lock()
+    active_now = 0
+    max_active = 0
+    child_entered = threading.Event()
+    child_release = threading.Event()
+
+    @tool(deadline=5.0)
+    def plain_worker_child() -> str:
+        nonlocal active_now, max_active
+        with active_lock:
+            active_now += 1
+            max_active = max(max_active, active_now)
+        child_entered.set()
+        child_release.wait(timeout=5.0)
+        with active_lock:
+            active_now -= 1
+        return "child"
+
+    @tool(deadline=0.1)
+    def plain_worker_second() -> str:
+        nonlocal active_now, max_active
+        with active_lock:
+            active_now += 1
+            max_active = max(max_active, active_now)
+        with active_lock:
+            active_now -= 1
+        return "second"
+
+    @tool(deadline=5.0)
+    def plain_fanout_parent(ctx: ToolContext) -> list[int]:
+        outs: list[Run] = []
+        t1 = threading.Thread(target=lambda: outs.append(ctx.exec("/bin/plain_worker_child")))
+        t2 = threading.Thread(target=lambda: outs.append(ctx.exec("/bin/plain_worker_second")))
+        t1.start()
+        child_entered.wait(timeout=2.0)
+        t2.start()
+        t2.join(timeout=3.0)
+        child_release.set()
+        t1.join(timeout=3.0)
+        return sorted(o.exit_code for o in outs)
+
+    fs.add_tool(plain_worker_child)
+    fs.add_tool(plain_worker_second)
+    fs.add_tool(plain_fanout_parent)
+    r_fan = await fs.exec("/bin/plain_fanout_parent", authority=ANN)
+    assert r_fan.success and json.loads(r_fan.stdout) == [0, 124]
+    # At TOOL_WORKERS=1, outer holds place #1; only ONE child may borrow it at a time -> max_active == 1!
+    assert max_active == 1
+
+    # Returned awaitable from plain tool cannot borrow the already-released place.
+    @tool(deadline=5.0)
+    def plain_returns_awaitable(ctx: ToolContext) -> Any:
+        async def _later() -> str:
+            # Running on loop thread now; spawning a thread to call ctx.exec hits revoked borrow -> must acquire place.
+            child_release.set()
+            r_sub = await asyncio.to_thread(ctx.exec, "/bin/plain_worker_child")
+            assert r_sub.success and r_sub.stdout == "child"
+            return "awaited-ok"
+
+        return _later()
+
+    fs.add_tool(plain_returns_awaitable)
+    r_aw = await fs.exec("/bin/plain_returns_awaitable", authority=ANN)
+    assert r_aw.success and r_aw.stdout == "awaited-ok"
+
+    # S-M2 / C-L1 + S-L2: _join_edges brands valid joined Edge endpoints to Path (and handles mixed batches).
+    seen_edges: list[tuple[type, type, str, str]] = []
+
+    @policy
+    async def record_edge_types(step: MkedgeStep) -> Decision:
+        seen_edges.extend((type(e.source), type(e.target), str(e.source), str(e.target)) for e in (step.edges or ()))
+        return Decision.allow()
+
+    fs.add_policy(record_edge_types)
+
+    @tool
+    async def make_mixed_edges(ctx: AsyncToolContext) -> dict[str, bool]:
+        rel_e = Edge.model_construct(source="a.txt", target="b.txt", edge_type="rel")
+        abs_e = Edge(source=Path("/work/a.txt"), target=Path("/work/b.txt"), edge_type="abs")
+        r1 = await ctx.mkedge([rel_e, abs_e])
+        bad_rel_e = Edge.model_construct(source="bad\x00s", target="b.txt", edge_type="bad")
+        mixed_bad: Any = [bad_rel_e, "not-an-edge"]
+        r2 = await ctx.mkedge(mixed_bad)
+        # Mixed pairs batch (relative + absolute + non-pair) for S-L2 / _join_pairs coverage.
+        mixed_pairs: Any = [
+            TwoPathOperation("a.txt", "b.txt"),
+            TwoPathOperation("/work/a.txt", "/work/b.txt"),
+            ("a.txt", "b.txt"),
+            ("/work/a.txt", "/work/b.txt"),
+            "not-a-pair",
+        ]
+        r3 = await ctx.copy(copies=mixed_pairs)
+        return {"r1": r1.success, "r2": r2.success, "r3": r3.success}
+
+    fs.add_tool(make_mixed_edges)
+    r_ed = await fs.exec("/bin/make_mixed_edges", cwd="/work", authority=ANN)
+    assert r_ed.success and json.loads(r_ed.stdout) == {"r1": True, "r2": False, "r3": False}
+    assert seen_edges[:2] == [
+        (Path, Path, "/work/a.txt", "/work/b.txt"),
+        (Path, Path, "/work/a.txt", "/work/b.txt"),
+    ]
+    fs.remove_policy(record_edge_types)
+
+    # S-M5 / C-H3: ctx.cli inherits ctx.env (direct and session with TMPDIR, ignoring PWD and session exports).
+    @tool
+    async def cli_env_probe(ctx: AsyncToolContext) -> str:
+        r = await ctx.cli('printf "%s|%s|%s|%s" "$FOO" "$TMPDIR" "$PWD" "$SESS_ONLY"')
+        assert r.success, r.stderr
+        return r.stdout
+
+    fs.add_tool(cli_env_probe)
+    r_env_dir = await fs.exec("/bin/cli_env_probe", cwd="/work", env={"FOO": "bar", "PWD": "/wrong"}, authority=ANN)
+    assert r_env_dir.success and r_env_dir.stdout == "bar||/work|"
+
+    sess = await fs.session("s-env", principal="ann")
+    assert (await sess.cli("export SESS_ONLY=leaked")).success
+    r_env_sess = await sess.exec("/bin/cli_env_probe", cwd="/work", env={"FOO": "baz", "PWD": "/wrong"})
+    assert r_env_sess.success and r_env_sess.stdout == f"baz|{sess.temp_path}|/work|"
+
+    # C-M1: Foreign-loop AsyncToolContext verb raises RuntimeError immediately with zero leaked write;
+    # cancelling await ctx.write(...) cancels the inner task in finally.
+    foreign_err: list[str] = []
+
+    @tool
+    async def foreign_loop_tool(ctx: AsyncToolContext) -> str:
+        async def _bad_call() -> None:
+            await ctx.write(path="/work/leaked_foreign.txt", content="nope")
+
+        try:
+            await asyncio.to_thread(asyncio.run, _bad_call())
+        except RuntimeError as exc:
+            foreign_err.append(str(exc))
+        # Closing a started verb coroutine cancels its inner task in finally without leaking.
+        coro = ctx.cli("sleep 5")
+        coro.send(None)
+        coro.close()
+        return "foreign-checked"
+
+    fs.add_tool(foreign_loop_tool)
+    r_fl = await fs.exec("/bin/foreign_loop_tool", cwd="/work", authority=ANN)
+    assert r_fl.success and r_fl.stdout == "foreign-checked"
+    assert foreign_err and "different event loop" in foreign_err[0]
+    assert not (await fs.stat("/work/leaked_foreign.txt", authority=SYSTEM)).success
+
+    # C-M2: Empty string "" passed to context verbs joins to ctx.cwd instead of escaping to "/".
+    @tool
+    async def empty_path_probe(ctx: AsyncToolContext) -> dict[str, Any]:
+        ls_empty = await ctx.ls("")
+        glob_empty = await ctx.glob("*", paths=[""])
+        cli_empty = await ctx.cli("pwd", cwd="")
+        return {
+            "ls_paths": sorted(ls_empty.paths),
+            "glob_paths": sorted(glob_empty.paths),
+            "cli_pwd": cli_empty.stdout.strip(),
+        }
+
+    fs.add_tool(empty_path_probe)
+    r_emp = await fs.exec("/bin/empty_path_probe", cwd="/work", authority=ANN)
+    assert r_emp.success
+    emp = json.loads(r_emp.stdout)
+    assert "/a.txt" not in emp["ls_paths"] and "/work/a.txt" in emp["ls_paths"]
+    assert "/a.txt" not in emp["glob_paths"] and "/work/a.txt" in emp["glob_paths"]
+    assert emp["cli_pwd"] == "/work"
     await fs.close()

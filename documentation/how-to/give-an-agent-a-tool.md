@@ -9,7 +9,12 @@ Mark a plain `def` or `async def` function with `@tool`. Every parameter must ca
 ```python
 from typing import Annotated
 from pydantic import Field
-from vfs import AsyncVirtualFileSystem, Authority, Principal, tool
+from vfs import (
+    AsyncVirtualFileSystem,
+    Authority,
+    Principal,
+    tool,
+)
 
 @tool
 def word_count(
@@ -48,11 +53,15 @@ ada = Authority.of(Principal("ada"))
 bob = Authority.of(Principal("bob"))
 
 await fs.set_posture("/bin", "none", authority=system)
-await fs.grant("/bin/word_count", "ada", "read", authority=system)
+await fs.grant(
+    "/bin/word_count", "ada", "read", authority=system
+)
 
-# Ada sees and reads the tool; Bob gets the same answer as for an absent name.
-assert (await fs.ls("/bin", authority=ada)).paths == ("/bin/word_count",)
-assert (await fs.ls("/bin", authority=bob)).paths == ()
+# Ada sees and reads the tool; Bob sees nothing.
+ada_ls = await fs.ls("/bin", authority=ada)
+bob_ls = await fs.ls("/bin", authority=bob)
+assert ada_ls.paths == ("/bin/word_count",)
+assert bob_ls.paths == ()
 ```
 
 ## Step 4: Read the Manual
@@ -60,7 +69,9 @@ assert (await fs.ls("/bin", authority=bob)).paths == ()
 Read `/bin/word_count` as Ada to inspect the generated manual — the docstring as written, one aligned row per argument, and the compact input and output JSON schemas:
 
 ```python
-manual = (await fs.read("/bin/word_count", authority=ada)).one().content
+manual = (
+    await fs.read("/bin/word_count", authority=ada)
+).one().content
 print(manual)
 ```
 
@@ -86,15 +97,35 @@ Output schema:
 Grant `contribute` at `/bin/word_count` to run the tool. You can call it with words (options and positional operands), with connected `stdin`, with `arguments=`, or with `--json` followed by the JSON object text (or `--json -` to read the JSON object from `stdin`). Pass `--help` as the first word at `read` to print the manual without running host code:
 
 ```python
-await fs.grant("/bin/word_count", "ada", "contribute", authority=system)
+await fs.grant(
+    "/bin/word_count", "ada", "contribute", authority=system
+)
 
-# Options and operands are bound to the schema by one table, producing the same call as arguments=.
-by_words = await fs.exec("/bin/word_count", ["--unique", "two words two"], authority=ada)
-by_object = await fs.exec("/bin/word_count", arguments={"text": "two words two", "unique": True}, authority=ada)
-by_stdin = await fs.exec("/bin/word_count", ["--unique"], stdin=b"two words two", authority=ada)
-assert by_words.stdout == by_object.stdout == by_stdin.stdout == "2\n"
+# Words, arguments=, and stdin bind through one table.
+by_words = await fs.exec(
+    "/bin/word_count",
+    ["--unique", "two words two"],
+    authority=ada,
+)
+by_object = await fs.exec(
+    "/bin/word_count",
+    arguments={"text": "two words two", "unique": True},
+    authority=ada,
+)
+by_stdin = await fs.exec(
+    "/bin/word_count",
+    ["--unique"],
+    stdin=b"two words two",
+    authority=ada,
+)
+assert by_words.stdout == by_object.stdout
+assert by_words.stdout == by_stdin.stdout == "2\n"
 
-same = await fs.exec("/bin/word_count", ["--json", '{"text": "two words"}'], authority=ada)
+same = await fs.exec(
+    "/bin/word_count",
+    ["--json", '{"text": "two words"}'],
+    authority=ada,
+)
 assert same.stdout == "2\n"
 ```
 
@@ -112,18 +143,18 @@ Every `exec` call returns a `Run`. Check `run.success` and `run.exit_code`:
 - `124` — deadline passed (`vfs.timeout`); the message notes that the tool may still be running.
 - `126` — refused without running (insufficient rung, policy denial, masked `exec`, or unauthenticated caller).
 - `127` — unknown tool or one the caller may not list (`vfs.not_found`).
-- `137` — input (words, connected input, `@path` files, base64 growth, and serialized JSON) or output exceeded its byte budget (`vfs.budget_exhausted`).
+- `137` — input (words, connected input, `@path` files, base64 growth, and serialized JSON) or output exceeded its byte budget, or nested `exec` depth exceeded `hop_budget` (`vfs.budget_exhausted`).
 
 ## Step 6: Read and Write Files Through a Context
 
 A tool that needs to read, search, or modify files declares one parameter typed `ToolContext` (for a plain `def` function) or `AsyncToolContext` (for an `async def` function), at any position and under any name. VFS omits that parameter from the tool's schema, manual, and options, and hands the function a fresh [context](../reference/glossary.md#context) for each call:
 
 ```python
-from vfs import AsyncToolContext, ToolContext, tool
+from vfs import AsyncToolContext, ToolContext, ToolError, tool
 
 @tool
 def summarize_file(path: str, ctx: ToolContext) -> str:
-    """Count lines in a file and write a one-line summary beside it."""
+    """Count lines in a file and write a summary beside it."""
     read = ctx.read(path)
     if not read.success:
         raise ToolError(read.errors[0].message)
@@ -136,7 +167,7 @@ def summarize_file(path: str, ctx: ToolContext) -> str:
 async def list_titles(ctx: AsyncToolContext) -> list[str]:
     """List file names in the working directory."""
     listed = await ctx.ls(".")
-    return [row.name for row in listed]
+    return [row.path.name for row in listed]
 ```
 
 **A tool does through its context only what its caller may do.** Every verb called on the context carries the caller's authority, passes path validation and matching host policies, and leaves a call-log entry whose parent is the enclosing `exec`.

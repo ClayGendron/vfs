@@ -39,7 +39,7 @@ from vfs.deadline import (
     current_exec_depth,
     current_read_budget,
     current_row_ceiling,
-    exec_depth_scope,
+    exec_depth,
 )
 from vfs.listing import gather_settled
 from vfs.models import EntryRow, GrepHit
@@ -75,7 +75,7 @@ from vfs.shell.budgets import ShellBudgets
 from vfs.storage import SupportsRungsAt, TransportError
 from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.slicing import cut_row
-from vfs.tool_context import ToolContextLifecycle, _VerbHost, build_tool_context
+from vfs.tool_context import build_tool_context
 from vfs.tool_input import (
     bind_refusal_run,
     input_budget_run,
@@ -102,7 +102,9 @@ if TYPE_CHECKING:
     from vfs.cursor import Cursor
     from vfs.listing import PathFilters
     from vfs.mounts import Mount
+    from vfs.offload import PlaceBorrow
     from vfs.results import A
+    from vfs.tool_context import ToolContextLifecycle, VerbHost
     from vfs.tool_input import ReadFile, StatFile
 
     AnonCheck: TypeAlias = Callable[[Sequence[Path]], Coroutine[Any, Any, list[ResultError] | None]]
@@ -613,7 +615,7 @@ async def answer_bin_fanout(
 class ToolExecRuntime:
     """Kernel-owned execution runtime passed into :func:`answer_bin_exec`."""
 
-    fs: _VerbHost
+    fs: VerbHost
     places: ToolPlaces
     left_tasks: LeftToolTasks
     default_deadline_ms: int
@@ -759,7 +761,7 @@ async def answer_bin_exec(
         detail = f"{entry.name}: exec depth exceeds {runtime.hop_budget}"
         return run_of(refused("exec", classified(ErrorKind.budget_exhausted, parsed.face, detail=detail)))
 
-    with exec_depth_scope():
+    with exec_depth():
         tool_deadline = entry.descriptor.deadline
         timeout_seconds = tool_deadline if tool_deadline is not None else runtime.default_deadline_ms / 1000.0
         prepared = await prepare_call_input(
@@ -853,13 +855,15 @@ async def answer_bin_exec(
             deadline = Deadline.after(timeout_seconds)
 
         lifecycle: ToolContextLifecycle | None = None
+        place_borrow: PlaceBorrow | None = None
         body_kwargs = checked.kwargs
         if entry.context_param is not None:
-            place_guard = (
-                clear_held_tool_place(runtime.places) if entry.descriptor.is_async else held_tool_place(runtime.places)
-            )
-            with place_guard:
-                call_ctx = contextvars.copy_context()
+            if entry.descriptor.is_async:
+                with clear_held_tool_place(runtime.places):
+                    call_ctx = contextvars.copy_context()
+            else:
+                with held_tool_place(runtime.places) as place_borrow:
+                    call_ctx = contextvars.copy_context()
             ctx_obj, lifecycle = build_tool_context(
                 fs=runtime.fs,
                 authority=who,
@@ -875,16 +879,20 @@ async def answer_bin_exec(
         try:
             body_awaitable: Any = None
             if not entry.descriptor.is_async:
+                on_plain_done = lifecycle.end_soon if lifecycle is not None else None
                 try:
                     plain_out = await run_in_tool_thread(
                         runtime.places,
-                        partial(_run_plain_body, entry, parsed.face, body_kwargs),
+                        partial(_run_plain_body, entry, parsed.face, body_kwargs, on_plain_done),
                         deadline,
                         logger=_tools_log,
                         on_drop=_drop_plain_outcome,
                     )
                 except TimeoutError:
                     return timeout_run(entry.name, parsed.face)
+                finally:
+                    if place_borrow is not None:
+                        place_borrow.revoke()
                 if plain_out.failed_tb is not None:
                     _tools_log.error("tool %s failed:\n%s", entry.name, plain_out.failed_tb)
                     return _tool_failed_run(entry.name)
@@ -904,6 +912,7 @@ async def answer_bin_exec(
                 deadline=deadline,
                 places=runtime.places,
                 left_tasks=runtime.left_tasks,
+                on_body_done=lifecycle.end if lifecycle is not None else None,
             )
         finally:
             if lifecycle is not None:
@@ -1657,15 +1666,25 @@ def _check_and_prepare(
     return _CheckedArgs(kwargs=kwargs, step_arguments=step_obj, checked_text=checked_text)
 
 
-def _run_plain_body(entry: CompiledTool, face: Path, kwargs: Mapping[str, Any]) -> _BodyOutcome:
+def _run_plain_body(
+    entry: CompiledTool,
+    face: Path,
+    kwargs: Mapping[str, Any],
+    on_plain_done: Callable[[], None] | None = None,
+) -> _BodyOutcome:
     """Invoke a plain tool function on its own thread and convert non-awaitable returns right there."""
+    is_awaitable = False
     try:
         returned = entry.descriptor.function(**kwargs)
+        is_awaitable = inspect.isawaitable(returned)
     except ToolError as exc:
         return _BodyOutcome(converted=_tool_error_run(entry.name, face, str(exc)))
     except BaseException:
         return _BodyOutcome(failed_tb=_format_safe_traceback())
-    if inspect.isawaitable(returned):
+    finally:
+        if not is_awaitable and on_plain_done is not None:
+            on_plain_done()
+    if is_awaitable:
         return _BodyOutcome(awaitable=returned)
     return _BodyOutcome(converted=_convert_return_to_run(entry.name, face, returned))
 
@@ -1685,6 +1704,7 @@ async def _run_async_and_convert(
     deadline: Deadline,
     places: ToolPlaces,
     left_tasks: LeftToolTasks,
+    on_body_done: Callable[[], None] | None = None,
 ) -> Run:
     """Await an async tool body (or returned awaitable) under *deadline* and convert its return value."""
     remaining = deadline.remaining()
@@ -1711,11 +1731,15 @@ async def _run_async_and_convert(
 
     task = asyncio.create_task(_run_coro())
     try:
-        _done, pending = await asyncio.wait({task}, timeout=remaining)
-    except asyncio.CancelledError:
-        left_tasks.track(task, entry.name)
-        task.cancel()
-        raise
+        try:
+            _done, pending = await asyncio.wait({task}, timeout=remaining)
+        except asyncio.CancelledError:
+            left_tasks.track(task, entry.name)
+            task.cancel()
+            raise
+    finally:
+        if on_body_done is not None:
+            on_body_done()
     if task in pending:
         left_tasks.track(task, entry.name)
         task.cancel()
