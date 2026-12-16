@@ -264,9 +264,9 @@ class TestErrorRendering:
         assert "Restore /.vfs/trash/d first, or pass parents=True." in refused("restore", trashed).to_str()
 
         submounted = trashed.with_mount("/m")
-        assert "Restore /m/.vfs/trash/d first, or pass parents=True." in refused("restore", submounted).to_str()
+        assert "Restore /trash/m/d first, or pass parents=True." in refused("restore", submounted).to_str()
 
-        # Fallback when vfs.trash_path is absent (e.g. a peer or overflowed trash_path): mount-aware derivation.
+        # Fallback when vfs.trash_path is absent (e.g. a peer or overflowed trash_path): face-trash derivation.
         fallback_sub = ResultError(
             kind=ErrorKind.not_found,
             message="Not found",
@@ -274,14 +274,14 @@ class TestErrorRendering:
             source=Path("/m"),
             data={"vfs.target": "/m/d/a.txt", "vfs.trashed": True},
         )
-        assert "Restore /m/.vfs/trash/d first, or pass parents=True." in refused("restore", fallback_sub).to_str()
+        assert "Restore /trash/m/d first, or pass parents=True." in refused("restore", fallback_sub).to_str()
         fallback_root = ResultError(
             kind=ErrorKind.not_found,
             message="Not found",
             path=Path("/d"),
             data={"vfs.target": "/d/a.txt", "vfs.trashed": True},
         )
-        assert "Restore /.vfs/trash/d first, or pass parents=True." in refused("restore", fallback_root).to_str()
+        assert "Restore /trash/d first, or pass parents=True." in refused("restore", fallback_root).to_str()
         fallback_mismatch = ResultError(
             kind=ErrorKind.not_found,
             message="Not found",
@@ -290,10 +290,10 @@ class TestErrorRendering:
             data={"vfs.target": "/other/d/a.txt", "vfs.trashed": True},
         )
         rendered_mismatch = refused("restore", fallback_mismatch).to_str()
-        assert "Restore /.vfs/trash/other/d first, or pass parents=True." in rendered_mismatch
+        assert "Restore /trash/other/d first, or pass parents=True." in rendered_mismatch
 
-        # When the derived trash path exceeds MAX_PATH_LENGTH, hint names the addressable error.path instead.
-        long_dir = "/" + "/".join(["a" * 200] * 5) + "/" + "b" * 9  # 1,015 bytes -> trash = 1,026 > 1,024
+        # When the derived face trash path exceeds MAX_PATH_LENGTH, hint names the addressable error.path instead.
+        long_dir = "/" + "/".join(["a" * 200] * 5) + "/" + "b" * 13  # 1,019 bytes -> /trash + path = 1,025 > 1,024
         overflow_root = ResultError(
             kind=ErrorKind.not_found,
             message="Not found",
@@ -306,7 +306,7 @@ class TestErrorRendering:
         )
         rendered_overlong = refused("read", overflow_root).to_str()
         assert f"Restore {long_dir} first." in rendered_overlong
-        assert "/.vfs/trash" not in rendered_overlong
+        assert "/trash" not in rendered_overlong
 
         # Absent/destroyed ancestor, including two levels deep, on verbs that accept parents=True.
         absent = classified(ErrorKind.not_found, Path("/a"), target=Path("/a/b/c.txt"))

@@ -128,7 +128,7 @@ async def test_each_verb_answers_with_rows_of_its_own_type() -> None:
         "restore": await fs.restore(path="/d/c.md"),
     }
     assert (await fs.delete(path="/d/c.md")).success
-    answers["destroy"] = await fs.destroy(path="/.vfs/trash/d/c.md")
+    answers["destroy"] = await fs.destroy(path="/trash/d/c.md")
     assert set(answers) == set(_ROW_OF)
     for op, answer in answers.items():
         assert answer.success, (op, answer.error_message)

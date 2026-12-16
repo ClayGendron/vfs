@@ -1255,8 +1255,8 @@ async def test_a_destroy_beneath_the_trash_head_removes_no_call(place: RecordPla
         old_ids = {row["call_id"] for row in await _fetch_table(place, "calls")}
 
         clock.step(7_200)
-        assert (await fs.destroy("/.vfs/trash/f.txt", authority=SYSTEM)).success
-        assert (await fs.destroy("/sub/.vfs/trash", authority=SYSTEM)).success
+        assert (await fs.destroy("/trash/f.txt", authority=SYSTEM)).success
+        assert (await fs.destroy("/trash/sub", authority=SYSTEM)).success
         await fs._kernel_store.drain()
     finally:
         await fs.close()

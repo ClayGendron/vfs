@@ -2,7 +2,7 @@
 
 A storage judges a row by the caller's grants alone. The router refuses a write before any storage is
 called on a read-only mount, a mount that masks ``write``, a path a permission map keeps read-only, and the
-reserved space under ``/.vfs``; a row there is shown no ``w`` whatever the storage said. A directory the
+reserved space under ``/trash``; a row there is shown no ``w`` whatever the storage said. A directory the
 router supplies between mounts carries no rights of its own, and is shown as listed and not writable.
 """
 
@@ -14,7 +14,7 @@ from tests.support.base_doubles import EchoStorage
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Entry
-from vfs.paths import TRASH_ROOT, Path
+from vfs.paths import TRASH_VIEW, Path
 from vfs.permissions import PermissionMap
 from vfs.results import Rows
 from vfs.storage.backends.memory import InMemoryStorage
@@ -80,7 +80,7 @@ async def test_a_permission_map_rule_lowers_the_rows_it_keeps_read_only() -> Non
 async def test_the_trash_view_shows_no_w() -> None:
     fs = AsyncVirtualFileSystem(storage=await _filled())
     assert (await fs.delete("/f", authority=SYSTEM)).success is True
-    trash = _rights(await fs.ls(TRASH_ROOT, columns=CALLER, authority=SYSTEM))
+    trash = _rights(await fs.ls(TRASH_VIEW, columns=CALLER, authority=SYSTEM))
     assert trash and set(trash.values()) == {(True, False)}, trash
 
 

@@ -139,9 +139,9 @@ async def test_caller_rights_and_copy_move_laws_hold_on_vfs_host() -> None:
     # mv onto existing directory moves inside it
     mv_res = await fs.cli("mv /dir/f.txt /dst && cat /dst/f.txt", authority=ADA)
     assert (mv_res.exit_code, mv_res.stdout) == (0, "hi\n")
-    # /.vfs/trash is never reported can_write=True
+    # /trash is never reported can_write=True
     assert (await fs.delete("/dst/f.txt", authority=ADA)).success
-    ls_trash = await fs.ls("/.vfs/trash", columns=host_module.LIST_COLUMNS, authority=ADA)
+    ls_trash = await fs.ls("/trash", columns=host_module.LIST_COLUMNS, authority=ADA)
     assert all(not row.can_write for row in ls_trash.rows)
 
 

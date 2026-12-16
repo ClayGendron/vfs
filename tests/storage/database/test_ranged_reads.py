@@ -421,7 +421,7 @@ async def test_ranged_window_accounting_dedups_paths_and_separates_trash(
         # Live + trashed at same stored path count as two distinct rows and match driver bytes.
         seen.clear()
         moved.clear()
-        both = await root.read(paths=["/m/t.txt", "/m/.vfs/trash/t.txt"], range=(5, 4))
+        both = await root.read(paths=["/m/t.txt", "/trash/m/t.txt"], range=(5, 4))
         assert both.success and len(both.rows) == 2
         assert len(seen) == 2 and all(len(w) <= 4 + 6 for w in seen) and sum(len(w) for w in seen) == sum(moved)
 

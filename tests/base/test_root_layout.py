@@ -130,8 +130,8 @@ async def test_mutations_at_views_are_refused_invalid_with_zero_statements() -> 
         fs.copy("/bin/x", "/data/copied.txt", authority=SYSTEM),
         fs.copy("/data/x", "/bin/x", authority=SYSTEM),
         fs.edit("/bin/x", old="a", new="b", authority=SYSTEM),
-        fs.restore("/.vfs/trash/bin/x", authority=SYSTEM),
-        fs.restore("/.vfs/trash/seed.txt", to="/bin/x", authority=SYSTEM),
+        fs.restore("/trash/bin/x", authority=SYSTEM),
+        fs.restore("/trash/seed.txt", to="/bin/x", authority=SYSTEM),
     ]
     for coro in calls:
         res = await coro
@@ -330,7 +330,7 @@ async def test_views_enforce_anonymous_posture_hop_budget_and_transport_errors()
         (fs.stat(paths=["/dev/null", "/bin"], authority=ANON), [Path("/dev/null"), Path("/bin")]),
         (fs.glob("*", paths=["/dev"], authority=ANON), [Path("/dev")]),
         (fs.traverse("outbound", "/dev", authority=ANON), [Path("/dev")]),
-        (fs.restore("/trash/a.md", authority=ANON), [Path("/trash/a.md")]),
+        (fs.restore("/trash/a.md", authority=ANON), [Path("/a.md")]),
     ):
         res = await coro
         assert res.success is False
@@ -474,10 +474,12 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
     walk_from_shadow = await fs.traverse("outbound", "/bin/x.md", authority=SYSTEM)
     assert walk_from_shadow.success and walk_from_shadow.nodes == () and walk_from_shadow.edges == ()
 
-    # Neither seam restore of a view path nor unmapped /trash restore mutates shadowed rows in root storage.
+    # Neither old seam restore nor restore targeting a root view mutates shadowed rows in root storage.
     assert [e.kind for e in (await fs.restore("/.vfs/trash/bin/gone.md", authority=SYSTEM)).errors] == [
         ErrorKind.invalid
     ]
+    assert [e.kind for e in (await fs.restore("/trash/bin/gone.md", authority=SYSTEM)).errors] == [ErrorKind.invalid]
+    assert [e.kind for e in (await fs.restore("/trash/trash/delme.md", authority=SYSTEM)).errors] == [ErrorKind.invalid]
     assert [e.kind for e in (await fs.restore("/trash/delme.md", authority=SYSTEM)).errors] == [ErrorKind.not_found]
     assert [e.kind for e in (await fs.restore("/trash/delme.md", to="/docs/escaped.md", authority=SYSTEM)).errors] == [
         ErrorKind.not_found
@@ -485,9 +487,8 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
     assert [e.kind for e in (await fs.restore(paths=["/trash/delme.md"], authority=SYSTEM)).errors] == [
         ErrorKind.not_found
     ]
-    mixed_restore = await fs.restore(paths=["/trash/delme.md", "/.vfs/trash/docs/gone.md"], authority=SYSTEM)
-    assert mixed_restore.paths == ("/docs/gone.md",)
-    assert [(e.kind, e.path) for e in mixed_restore.errors] == [(ErrorKind.not_found, Path("/trash/delme.md"))]
+    restored = await fs.restore(paths=["/trash/docs/gone.md"], authority=SYSTEM)
+    assert restored.success and restored.paths == ("/docs/gone.md",)
     assert (await reused.stat(path=Path("/bin/gone.md"), authority=SYSTEM)).success is False
     assert (await reused.stat(path=Path("/trash/delme.md"), authority=SYSTEM)).success is False
 

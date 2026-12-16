@@ -36,9 +36,12 @@ from vfs.paths import (
     Path,
     address_of,
     byte_length,
+    is_face_trash_path,
     is_trash_path,
     local_after,
-    rebase_overflows,
+    local_after_trash,
+    rebase_face_overflows,
+    rebase_face_path,
     resolve_path,
 )
 from vfs.results import ErrorKind, Rows, as_answer, classified, refused
@@ -101,8 +104,15 @@ class Cursor:
             return self.invalid
         if self.after is None or mount is None or rel is None:
             return None
-        local = local_after(self.after, mount)
-        if self.op == "glob" or (local.key is not None and resumes(self.op, str(rel), local.key)):
+        if self.op == "glob":
+            return None
+        if is_trash_path(str(rel)):
+            if not is_face_trash_path(self.after):
+                return FOREIGN_KEY
+            local = local_after_trash(self.after, mount)
+        else:
+            local = local_after(self.after, mount)
+        if local.key is not None and resumes(self.op, str(rel), local.key):
             return None
         return FOREIGN_KEY
 
@@ -135,13 +145,14 @@ class Cursor:
         covering: Covering | None = None,
     ) -> Rows[EntryRow]:
         """Ask the storage of ``mount`` for its page of this listing, and record the key it gave back."""
-        local = local_after(self.after, mount.path)
+        touches_trash = _touches_trash(kwargs)
+        local = local_after_trash(self.after, mount.path) if touches_trash else local_after(self.after, mount.path)
         if local.state == "past":
             self.keys.append(None)
             return Rows[EntryRow](ops=(self.op,))
         if pages_itself(mount):
             start_key = local.key
-            may_jump = self.op != "ls" and not _touches_trash(kwargs)
+            may_jump = self.op != "ls" and not touches_trash
             if (
                 may_jump
                 and covering is not None
@@ -165,7 +176,9 @@ class Cursor:
             answer = paged(whole, (), after=local.key, limit=self.limit)
         key = answer.next_after if answer.success else None
         # A key too long to rebase ends that mount's listing; the rebase of the answer records why.
-        self.keys.append(None if key is None or rebase_overflows(mount.path, key) else key.with_mount(mount.path))
+        self.keys.append(
+            None if key is None or rebase_face_overflows(mount.path, key) else rebase_face_path(key, mount.path)
+        )
         return answer
 
     async def _skip_covered(

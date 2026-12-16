@@ -85,7 +85,7 @@ Only `destroy` removes a deleted row for good, which is to [destroy](#destroy) i
 
 To destroy is to remove a [deleted row](#deleted-row) for good. No call undoes it. It is the one word VFS uses for the permanent act, in the verb `destroy` and in the kernel's own records.
 
-`destroy` acts on the [trash](#trash) alone. At a trash path, such as `/.vfs/trash/notes/plan.md`, it destroys the newest deleted row there, with every row deleted with it, whatever their age. At the head, `/.vfs/trash`, it runs the retention pass: it destroys every row deleted longer ago than the [mount](#mount)'s `trash_days`, and at the root's trash it also removes the kernel's expired records. A live file is never destroyed. Delete it first, then destroy its trash path; any other path is refused with `invalid`. Each row destroyed is reported at its trash path with the status `destroyed`.
+`destroy` acts on the [trash](#trash) alone. At a trash path, such as `/trash/notes/plan.md`, it destroys the newest deleted row there, with every row deleted with it, whatever their age. At the head, `/trash` (or `/trash/<mount>` for another mount), it runs the retention pass: it destroys every row deleted longer ago than the [mount](#mount)'s `trash_days`, and at `/trash` (the root's head) it also removes the kernel's expired records. A live file is never destroyed. Delete it first, then destroy its trash path; any other path (including the old seam address `/.vfs/trash`) is refused with `invalid`. Each row destroyed is reported at its face trash path with the status `destroyed`.
 
 Only the system actor destroys a row that everyone does not hold `read_write` on. Any other caller is refused with `permission_denied` there, whatever it owns or is granted. At the head, any other caller is refused wherever a posture of the mount is below `read_write`, so the retention pass is scheduled as the system actor. `destroy` is a developer's verb, and the tools an agent is given leave it out.
 
@@ -377,13 +377,13 @@ A kernel that is given no storage makes an `InMemoryStorage` for its root. A sto
 
 ## Trash
 
-The trash is a view of the [deleted rows](#deleted-row) of a [mount](#mount). For the root mount it is at `/.vfs/trash`, and for a mount at `/m` it is at `/m/.vfs/trash`. The view holds no rows of its own. It shows the deleted rows where they lie.
+The trash is one [view](#view) at `/trash` over the [deleted rows](#deleted-row) of every [mount](#mount). A deleted file is named there by its whole path from `/` with `/trash` in front: `/trash/notes/plan.md` for a row on the root mount, and `/trash/data/c.md` for a row deleted from `/data/c.md` on the mount at `/data`. The view holds no rows of its own; each deleted row stays in the [storage](#storage) that held it, and the router maps `/trash/<path>` to that storage's internal `/.vfs/trash/<local>` address (which is refused at every face).
 
-The trash shows the newest deleted row at each path. Each row reports its trash path, `/.vfs/trash/<path>`. For example, a file deleted at `/notes/plan.md` is listed as `/.vfs/trash/notes/plan.md`. Reading that path reads the deleted file, and listing a directory of the trash lists the deleted rows one level beneath it. A `glob` whose matches hold live rows and trash entries orders them by each row's own path, each trash entry right after the live row at its path, so `/.vfs/trash/p/f.txt` comes between `/p/f.txt` and `/q/f.txt`, and its pages repeat and lose nothing.
+`ls /trash` lists the root storage's deleted roots together with each mount's head (`/trash/<mount>`) at no extra storage statement cost, and `tree`, `glob`, `grep`, and `search` scoped at or beneath `/trash` fan out across the mounts beneath that path. Reading a trash path reads the deleted file, and a `glob` whose matches hold live rows and trash entries orders them in path order, so its pages repeat and lose nothing.
 
-`restore` takes the trash path, or the row's own path, and brings the row back to its own path. The two can differ. Where another caller's deleted file is the newest at a path, the trash path names that newer file, and a restore of it is refused. A caller still restores its own file by the file's own path.
+`restore` takes the face trash path, or the row's own path, and brings the row back to its own path inside the same mount. The two can differ. Where another caller's deleted file is the newest at a path, the trash path names that newer file, and a restore of it is refused. A caller still restores its own file by the file's own path.
 
-Nothing else is written through the trash. A write, an edit, a move or a delete at a trash path is refused. `destroy` of `/.vfs/trash` removes for good every row deleted longer ago than the mount's `trash_days`, and `destroy` of a trash path removes the deleted row there for good. See [destroy](#destroy).
+Nothing else is written through the trash. A write, an edit, a move or a delete at a trash path is refused. `destroy` of `/trash` (the default) runs the root mount's retention pass and removes the kernel's expired records, `destroy` of `/trash/<mount>` runs that mount's retention pass, and `destroy` of a trash path removes the deleted row there for good. See [destroy](#destroy).
 
 ## Trash history
 

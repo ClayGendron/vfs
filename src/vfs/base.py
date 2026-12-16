@@ -81,7 +81,7 @@ from vfs.deadline import (
 )
 from vfs.decisions import Policy, PolicySet
 from vfs.exceptions import MountError, VFSError, raise_lone_or_group
-from vfs.fanout import planned_scope, scope_argument, scope_skips
+from vfs.fanout import ScopePlan, planned_scope, scope_argument, scope_skips
 from vfs.kernel_store.forks import fork_session
 from vfs.kernel_store.rewinds import rewind_turns
 from vfs.kernel_store.sessions import (
@@ -148,18 +148,30 @@ from vfs.ops import (
 from vfs.pairs import coerce_pairs, cross_copy_refusal, plan_two_path, run_cross_groups
 from vfs.params import param_violation
 from vfs.paths import (
+    MAX_PATH_LENGTH,
     MAX_STORED_PATH_LENGTH,
+    METADATA_ROOT,
     ROOT,
     TRASH_ROOT,
+    TRASH_VIEW,
     VIEW_ROOT_NAMES,
     Path,
     byte_length,
     check_target_path,
+    face_trash_path_of,
+    is_face_trash_path,
+    is_meta_path,
+    is_trash_path,
+    rebase_face_path,
     reserved_root_name,
     resolve_path,
+    seam_trash_address,
+    strip_face_trash_head,
+    trash_address,
+    trash_path_of,
     view_name,
 )
-from vfs.pattern_matching import PatternError, compile_gates, expand_channel, folds
+from vfs.pattern_matching import PatternError, ScopeChannel, compile_gates, expand_channel, folds
 from vfs.permissions import (
     Permission,
     PermissionLayer,
@@ -339,8 +351,8 @@ class ResolvedTerminal(NamedTuple):
 
     @property
     def full(self) -> Path:
-        """The path as the kernel sees it, with the mount's path in front."""
-        return self.rel.with_mount(self.mount.path)
+        """The face path as the kernel sees it, mapping seam trash paths to ``/trash``."""
+        return rebase_face_path(self.rel, self.mount.path)
 
 
 class _HopGrant(NamedTuple):
@@ -1610,12 +1622,10 @@ class AsyncVirtualFileSystem(Kernel):
         self._listing = MountListing(self._mounts)
 
     def _is_the_roots_trash(self, path: str) -> bool:
-        """Whether ``path`` names the root :term:`mount`'s trash view, whose destroy reclaims the kernel's records."""
+        """Whether ``path`` names the root :term:`mount`'s head ``/trash``, whose destroy reclaims kernel records."""
         resolved = resolve_path(path, mutation=True, verb="destroy")
         assert resolved.path is not None, "the destroy's own route refuses a path that does not resolve"
-        # A close since the destroy's route leaves no mount, and no pass.
-        mount = self._match_mount(resolved.path)
-        return mount is not None and mount.path == ROOT and resolved.path.without_mount(ROOT) == TRASH_ROOT
+        return bool(self._mounts) and resolved.path == TRASH_VIEW
 
     # -------------------------------------------------------------------
     # public methods — reads
@@ -1979,11 +1989,11 @@ class AsyncVirtualFileSystem(Kernel):
         if path is None or (content is None and data is None):
             detail = "write requires path and content or data, or entries"
             return refused("write", classified(ErrorKind.invalid, detail=detail))
-        resolved = resolve_path(path, mutation=True)
-        if resolved.path is None:
-            return refused("write", invalid_path_error(resolved, path))
+        resolved = self._resolve_face_path(path, mutation=True)
+        if isinstance(resolved, ResultError):
+            return refused("write", resolved)
         try:
-            entry = await measured_entry(resolved.path, content, data, executable=executable)
+            entry = await measured_entry(resolved, content, data, executable=executable)
         except ValidationError as exc:
             return refused("write", classified(ErrorKind.invalid, detail=validation_message(exc)))
         required = single_or_batch(path, if_vid, None)
@@ -2090,15 +2100,17 @@ class AsyncVirtualFileSystem(Kernel):
 
         A deleted row stays at the path it was deleted at, also when a directory above it is moved, and gives up its
         name. Until it is destroyed, it keeps its body, version rows, and derived rows (chunks, postings, edges) so
-        ``grep`` and ``search`` scoped to ``/.vfs/trash`` remain operational. It reads as absent everywhere else, a
-        refusal at its path carries the ``vfs.trashed`` hint, and the ``/.vfs/trash`` view lists the newest deleted row
-        at each path, at its trash path. :meth:`restore` brings it back; make a moved directory again to restore into
-        it. A ``write`` at its path makes a new file, so a pipeline that replaces its files overwrites them: a delete
-        and a rewrite keep every deleted copy until it is destroyed. If ``cascade`` is true, a directory is deleted
-        with everything beneath it, and all of it comes back when the directory is restored. Only :meth:`destroy` (or
-        the mount's ``rebuild`` retention pass once expired) removes entry, body, version, chunk, and edge rows for
-        good; epoch-scoped index rows (trigram and lexical postings) for a destroyed file remain in the index tables
-        until a full index build replaces the base epoch and never surface in ``grep`` or ``search``.
+        ``grep`` and ``search`` scoped to ``/trash`` remain operational. It reads as absent everywhere else, a
+        refusal at its path carries the ``vfs.trashed`` hint, and the unified ``/trash`` view lists the newest deleted
+        row at each path from every mount at ``/trash/<path>`` (with ``/trash`` as the head and ``/trash/<mount>`` as
+        each mount's head; the seam address ``/.vfs/trash`` is refused at every face). :meth:`restore` brings it back;
+        make a moved directory again to restore into it. A ``write`` at its path makes a new file, so a pipeline that
+        replaces its files overwrites them: a delete and a rewrite keep every deleted copy until it is destroyed. If
+        ``cascade`` is true, a directory is deleted with everything beneath it, and all of it comes back when the
+        directory is restored. Only :meth:`destroy` (or the mount's ``rebuild`` retention pass once expired) removes
+        entry, body, version, chunk, and edge rows for good; epoch-scoped index rows (trigram and lexical postings)
+        for a destroyed file remain in the index tables until a full index build replaces the base epoch and never
+        surface in ``grep`` or ``search``.
 
         The call returns a :class:`Rows` whose rows each report ``deleted_at``. A path that is a mount
         point, or that holds one, is refused with ``busy``, and the :term:`mount` must be removed first. If
@@ -2158,18 +2170,19 @@ class AsyncVirtualFileSystem(Kernel):
     ) -> Rows[Change]:
         """Bring back the newest deleted :term:`entry` at a path, at that path or at ``to``.
 
-        ``path`` is the path the delete reported, or the trash path ``/.vfs/trash/<path>`` the trash view reports,
-        gated as the path beneath it. Both a deleted root and an entry deleted inside a directory can be restored
-        individually: restoring a file leaves its deleted siblings in trash, and restoring a directory brings back
-        only the descendants deleted alongside it. An older deleted row at the same path comes back next. Where
-        another caller's deleted row is the newest at a path, a caller still restores its own by the row's own path:
-        the trash path names the newer row, and a restore of it is refused. A trash path handed back from the trash
-        view names the newest deleted row there when the call runs, and ``if_vids`` holds the restore to the row
-        that was listed.
+        ``path`` is the path the delete reported, or the face trash path ``/trash/<path>`` that the ``/trash`` view
+        reports (``/trash`` is the head and ``/trash/<mount>`` is a mount's head; the old ``/.vfs/trash`` address is
+        refused with ``invalid``), gated as the live path beneath it. Both a deleted root and an entry deleted inside
+        a directory can be restored individually: restoring a file leaves its deleted siblings in trash, and restoring
+        a directory brings back only the descendants deleted alongside it. An older deleted row at the same path comes
+        back next. Where another caller's deleted row is the newest at a path, a caller still restores its own by the
+        row's own path: the trash path names the newer row, and a restore of it is refused. A trash path handed back
+        from the trash view names the newest deleted row there when the call runs, and ``if_vids`` holds the restore
+        to the row that was listed.
 
         ``to`` restores a single deleted entry to another path on the same :term:`mount`, preserving its identity,
         version history, edges, owner, and executable bit; ``to`` may not be combined with ``paths``, may not target
-        reserved ``.vfs`` paths or the mount root, and refuses cross-mount destinations with ``cross_mount``.
+        reserved paths or the mount root, and refuses cross-mount destinations with ``cross_mount``.
         ``parents=True`` creates missing live ancestor directories along the destination path (leaving deleted
         directories untouched in trash) and requires ``mkdir`` on the mount (else ``unsupported``); without
         ``parents=True``, a missing ancestor refuses with ``not_found`` blaming that ancestor and hinting how
@@ -2234,20 +2247,19 @@ class AsyncVirtualFileSystem(Kernel):
         """Route a single-entry ``restore(path, to=...)`` onto one mount after validating both endpoints."""
         if not self._mounts:
             return refused("restore", closed_error())
-        src_resolved = resolve_path(path, mutation=True, verb="restore")
-        if src_resolved.path is None:
-            return refused("restore", invalid_path_error(src_resolved, path))
-        dest_resolved = resolve_path(to, mutation=True, verb="write")
-        if dest_resolved.path is None:
-            return refused("restore", invalid_path_error(dest_resolved, to))
-        src_full, dest_full = src_resolved.path, dest_resolved.path
+        src_full = self._resolve_face_path(path, mutation=True, verb="restore")
+        if isinstance(src_full, ResultError):
+            return refused("restore", src_full)
+        dest_full = self._resolve_face_path(to, mutation=True, verb="write")
+        if isinstance(dest_full, ResultError):
+            return refused("restore", dest_full)
         src_terminal = self._resolve_terminal(src_full)
         dest_terminal = self._resolve_terminal(dest_full)
         if src_terminal.mount.path != dest_terminal.mount.path:
             detail = "restore to cannot cross mounts"
             return refused("restore", classified(ErrorKind.cross_mount, src_full, target=dest_full, detail=detail))
         gated_src = gated_rel("restore", src_terminal.rel).with_mount(src_terminal.mount.path)
-        if (busy := self._busy_guard(gated_src, subtree=True, owner=src_terminal.mount)) is not None:
+        if (busy := self._busy_guard(gated_src, subtree=True)) is not None:
             return refused("restore", busy)
         if (busy := self._busy_guard(dest_full, subtree=True)) is not None:
             return refused("restore", busy)
@@ -2283,8 +2295,6 @@ class AsyncVirtualFileSystem(Kernel):
         admitted = await self._admit("restore", Rows[Change], call, plan=(slot,))
         if admitted.answer is not None:
             return admitted.answer
-        if view_name(src_full) == "trash":
-            return await self._dispatch_empty_trash_restore(src_terminal.mount, (src_full,), Rows[Change], authority)
         return await self._dispatch_read(
             src_terminal.mount,
             "restore",
@@ -2298,44 +2308,47 @@ class AsyncVirtualFileSystem(Kernel):
 
     async def destroy(
         self,
-        path: str = "/.vfs/trash",
+        path: str = "/trash",
         *,
         authority: Authority | None = None,
     ) -> Rows[Change]:
         """Remove deleted rows for good: :term:`destroy` them. A destroy cannot be undone.
 
         ``destroy`` is a developer's verb, meant to be left off the tools an agent is given, and it acts only on
-        what is already deleted. At a trash view's head it runs retention in short serialized transactions (one
-        slice per budget of expired roots or orphan keys): every row deleted longer ago than the mount's
-        ``trash_days`` is destroyed with everything deleted alongside it, and aged orphaned body and version rows
-        are reclaimed with warnings. A rival delete, restore, move, or copy on the mount waits for one slice at
-        most. A pass stopped part way by refusal, failure, or cancellation keeps every committed slice, reports
-        committed rows beside the error (``success=False``), and continues from what remains on the next call. A
-        ``trash_days`` longer than the representable past expires nothing. At a trash path, ``/.vfs/trash/<path>``,
-        it destroys the newest deleted row there and everything deleted with it in one transaction, whatever its
-        age, and a live row at ``<path>`` is untouched. Any other path is refused with ``invalid``: delete first.
-        The default path is the root :term:`mount`'s trash, and ``/m/.vfs/trash`` is the trash of the mount at ``/m``.
-        A mount's ``rebuild`` also runs the sliced retention pass automatically; calling ``destroy`` twice is safe.
-        Destroyed files lose their entry, body, version, chunk, and edge rows immediately; epoch-scoped index rows
-        (trigram and lexical postings) stay in the index tables until a full index build replaces the base epoch and
-        never surface in ``grep`` or ``search``.
+        what is already deleted. At a trash head (``/trash`` for the root mount, or ``/trash/<mount>`` for a mount
+        at ``/<mount>``) it runs retention in short serialized transactions (one slice per budget of expired roots
+        or orphan keys): every row deleted longer ago than the mount's ``trash_days`` is destroyed with everything
+        deleted alongside it, and aged orphaned body and version rows are reclaimed with warnings. A rival delete,
+        restore, move, or copy on the mount waits for one slice at most. A pass stopped part way by refusal, failure,
+        or cancellation keeps every committed slice, reports committed rows beside the error (``success=False``), and
+        continues from what remains on the next call. A ``trash_days`` longer than the representable past expires
+        nothing. At a trash path, ``/trash/<path>``, it destroys the newest deleted row there and everything deleted
+        with it in one transaction, whatever its age, and a live row at ``<path>`` is untouched. Any other path —
+        including the old seam address ``/.vfs/trash`` or ``/<mount>/.vfs/trash`` — is refused with ``invalid``.
+        The default path is ``/trash`` (the root :term:`mount`'s head), and ``/trash/<mount>`` is the head of the
+        mount at ``/<mount>``. A mount's ``rebuild`` also runs the sliced retention pass automatically; calling
+        ``destroy`` twice is safe. Destroyed files lose their entry, body, version, chunk, and edge rows immediately;
+        epoch-scoped index rows (trigram and lexical postings) stay in the index tables until a full index build
+        replaces the base epoch and never surface in ``grep`` or ``search``.
 
         Only the system actor destroys a row that everyone does not hold ``read_write`` on; any other caller is
         refused with ``permission_denied`` there, whatever it owns or is granted, and a caller who may not see the
         row is answered as at a path that holds nothing. At a trash view's head any other caller is refused
         wherever a posture of the mount is below ``read_write``, so schedule the retention pass as the system actor.
 
-        A destroy of the root's trash also removes the kernel's own expired records. It removes call-log rows past
-        ``log_lifetime``, jobs past ``job_lifetime``, and sessions past ``session_lifetime`` where one is set, once
-        the retention has succeeded, in chunks of their own. A session is ended by this pass and by nothing else:
-        until a destroy ends it, a session past its lifetime is found and used as any other, and a use renews it. The
-        pass also finishes every removal an earlier call left, and ends each audience whose last session is gone. A
-        session it ends leaves nothing, the record of what it changed on every mount included. A
-        root that masks ``destroy``, a trash path beneath the head, and a refused caller remove none of them.
+        A destroy of ``/trash`` (the root's trash head) also removes the kernel's own expired records. It removes
+        call-log rows past ``log_lifetime``, jobs past ``job_lifetime``, and sessions past ``session_lifetime`` where
+        one is set, once the retention has succeeded, in chunks of their own. A session is ended by this pass and by
+        nothing else: until a destroy ends it, a session past its lifetime is found and used as any other, and a use
+        renews it. The pass also finishes every removal an earlier call left, and ends each audience whose last
+        session is gone. A session it ends leaves nothing, the record of what it changed on every mount included. A
+        root that masks ``destroy``, a trash path beneath the head (including another mount's head), and a refused
+        caller remove none of them.
 
-        The call returns a :class:`Rows` whose rows have status ``destroyed`` at their trash paths. A path that is
-        a mount point, or holds one, is refused with ``busy``. When the kernel's records could not be removed, the
-        result carries one error of severity ``warning`` and the trash's own outcome is kept.
+        The call returns a :class:`Rows` whose rows have status ``destroyed`` at their face trash paths
+        (``/trash/<path>``). A path that is a mount point, or holds one, is refused with ``busy``. When the kernel's
+        records could not be removed, the result carries one error of severity ``warning`` and the trash's own
+        outcome is kept.
 
         Every committed destroy and every expired-root retention slice records its caller and destroyed roots in the
         mount's trash history, kept for the mount's ``history_days`` (365 by default, and never shorter than
@@ -2719,7 +2732,7 @@ class AsyncVirtualFileSystem(Kernel):
         An entry is kept when ``pattern`` matches it. It is dropped when a pattern in ``globs_not``
         matches it, when ``ext`` or ``ext_not`` rules its extension out, or when it is not of ``kind``.
         ``case_mode`` says how letter case is treated, as in :meth:`grep`: a folded call matches
-        ``pattern`` and ``globs_not`` under grep's fold, while ``paths``, ``/.vfs`` and the trash view's
+        ``pattern`` and ``globs_not`` under grep's fold, while ``paths`` and the ``/trash`` view's
         head are still read exactly. ``paths`` are the roots to search beneath. Each root is checked
         while the search runs. The root's own row is returned when the pattern matches it and nothing
         drops it. A :term:`mount` point that matches is returned as the root of its storage, as in
@@ -2736,8 +2749,8 @@ class AsyncVirtualFileSystem(Kernel):
         mounts in table order.
 
         ``after`` and ``limit`` page the matches in path order across every mount, as they page :meth:`ls`, and take any
-        path as the key. A result that holds live rows and trash entries is ordered by each row's own path, each trash
-        entry right after the live row at its path, and its pages repeat and lose nothing. A :term:`page` takes no
+        path as the key. A result that holds live rows and trash entries is ordered in face path order (live paths and
+        ``/trash/...`` paths alike), and its pages repeat and lose nothing. A :term:`page` takes no
         ``max_count``. A page cut short by the time budget carries the ``truncated`` warning,
         and its key resumes after the last row it judged; a page that judged no row ends the listing there, with the
         warning.
@@ -2771,6 +2784,12 @@ class AsyncVirtualFileSystem(Kernel):
         cursor = Cursor.opened("glob", after, limit)
         if cursor is not None and (problem := cursor.refusal()) is not None:
             return refused("glob", classified(ErrorKind.invalid, detail=problem))
+        if (
+            cursor is not None
+            and cursor.after is not None
+            and (meta_err := self._meta_root_refusal(cursor.after)) is not None
+        ):
+            return refused("glob", meta_err)
         try:
             arms = expand_channel("pattern", (pattern,))
             globs_not = expand_channel("globs_not", globs_not)
@@ -3219,6 +3238,8 @@ class AsyncVirtualFileSystem(Kernel):
         directory = resolve_path(cwd, verb="exec")
         if directory.path is None:
             return run_of(refused("exec", classified(ErrorKind.invalid, detail=f"exec cwd: {directory.error}")))
+        if (meta_err := self._meta_root_refusal(directory.path)) is not None:
+            return run_of(refused("exec", meta_err))
         asked["cwd"] = directory.path
         call["cwd"] = directory.path
         # A storage may answer exec with a type of its own, which is lifted, so the route asks for any answer.
@@ -3583,16 +3604,12 @@ class AsyncVirtualFileSystem(Kernel):
             )
 
         assert path is not None
-        resolved = resolve_path(path, mutation=op in MUTATING_OPS, verb=op)
-        if resolved.path is None:
-            return refused(op, invalid_path_error(resolved, path), answer=answer)
-        full = resolved.path
+        full = self._resolve_face_path(path, mutation=op in MUTATING_OPS, verb=op)
+        if isinstance(full, ResultError):
+            return refused(op, full, answer=answer)
         terminal = self._resolve_terminal(full)
         gated = gated_rel(op, terminal.rel).with_mount(terminal.mount.path)
-        if (
-            op in _BUSY_GUARDED_OPS
-            and (busy := self._busy_guard(gated, subtree=True, owner=terminal.mount)) is not None
-        ):
+        if op in _BUSY_GUARDED_OPS and (busy := self._busy_guard(gated, subtree=True)) is not None:
             return refused(op, busy, answer=answer)
         subtree = reaches_beneath(op, terminal.rel, kwargs)
         extra_caps: tuple[Op, ...] = ("mkdir",) if op == "restore" and kwargs.get("parents") else ()
@@ -3617,6 +3634,8 @@ class AsyncVirtualFileSystem(Kernel):
         listing: MountListing | None = None
         ask = None
         if cursor is not None:
+            if cursor.after is not None and (meta_err := self._meta_root_refusal(cursor.after)) is not None:
+                return refused(op, meta_err, answer=answer)
             if (problem := cursor.refusal(terminal.mount.path, terminal.rel)) is not None:
                 return refused(op, classified(ErrorKind.invalid, detail=problem), answer=answer)
             listing = self._listing
@@ -3625,7 +3644,7 @@ class AsyncVirtualFileSystem(Kernel):
         admitted = await self._admit(op, answer, call, plan=(slot,))
         if admitted.answer is not None:
             return admitted.answer
-        if op in _VIEW_READ_OPS and view_name(full) is not None:
+        if op in _VIEW_READ_OPS and _is_router_view(full, op):
             return await self._dispatch_view_single(
                 terminal.mount,
                 op,
@@ -3636,8 +3655,6 @@ class AsyncVirtualFileSystem(Kernel):
                 version=kwargs.get("version"),
                 authority=authority,
             )
-        if op == "restore" and view_name(full) == "trash":
-            return await self._dispatch_empty_trash_restore(terminal.mount, (full,), answer, authority)
         return await self._dispatch_read(
             terminal.mount, op, answer, listing, ask, path=terminal.rel, authority=authority, **kwargs
         )
@@ -3667,17 +3684,17 @@ class AsyncVirtualFileSystem(Kernel):
         sites: dict[Path, Site] = {}
         item_mounts: list[Path] = []
         for named in paths:
-            resolved = resolve_path(named, mutation=op in MUTATING_OPS, verb=op)
-            if resolved.path is None:
-                return refused(op, invalid_path_error(resolved, named), answer=answer)
-            mount = self._resolve_terminal(resolved.path).mount
-            local = resolved.path.without_mount(mount.path)
+            full = self._resolve_face_path(named, mutation=op in MUTATING_OPS, verb=op)
+            if isinstance(full, ResultError):
+                return refused(op, full, answer=answer)
+            terminal = self._resolve_terminal(full)
+            mount, local = terminal.mount, terminal.rel
             if op in _BUSY_GUARDED_OPS:
                 gated = gated_rel(op, local).with_mount(mount.path)
-                if (busy := self._busy_guard(gated, subtree=True, owner=mount)) is not None:
+                if (busy := self._busy_guard(gated, subtree=True)) is not None:
                     return refused(op, busy, answer=answer)
             groups.setdefault(mount.path, (mount, []))[1].append(local)
-            sites[resolved.path] = Site(mount.path, local)
+            sites[full] = Site(mount.path, local)
             item_mounts.append(mount.path)
         if not groups and not required:
             return answer(ops=(op,))
@@ -3722,12 +3739,12 @@ class AsyncVirtualFileSystem(Kernel):
     async def _dispatch_grouped_slot(
         self, slot: _PlanSlot, op: Op, answer: type[A], *, authority: Authority | None
     ) -> A:
-        """Dispatch one grouped batch slot, splitting root-view paths off from root-storage calls."""
-        if op in _VIEW_READ_OPS and slot.mount.path == ROOT:
+        """Dispatch one grouped batch slot, splitting router-served view paths off from storage calls."""
+        if op in _VIEW_READ_OPS:
             batch: Sequence[Path] = slot.arguments["paths"]
-            view_paths = [p for p in batch if view_name(p) is not None]
+            view_paths = [full for p in batch if _is_router_view(full := rebase_face_path(p, slot.mount.path), op)]
             if view_paths:
-                stored_paths = [p for p in batch if view_name(p) is None]
+                stored_paths = [p for p in batch if not _is_router_view(rebase_face_path(p, slot.mount.path), op)]
                 view_coro = self._dispatch_view_batch(
                     slot.mount,
                     op,
@@ -3745,19 +3762,6 @@ class AsyncVirtualFileSystem(Kernel):
                     slot.mount, op, answer, self._listing, authority=authority, **stored_args
                 )
                 return answer.merge(await gather_settled([stored_coro, view_coro]), op=op)
-        if op == "restore" and slot.mount.path == ROOT:
-            batch = slot.arguments["paths"]
-            trash_paths = [p for p in batch if view_name(p) == "trash"]
-            if trash_paths:
-                stored_paths = [p for p in batch if view_name(p) != "trash"]
-                trash_coro = self._dispatch_empty_trash_restore(slot.mount, trash_paths, answer, authority)
-                if not stored_paths:
-                    return await trash_coro
-                stored_args = {**slot.arguments, "paths": stored_paths}
-                stored_coro = self._dispatch_read(
-                    slot.mount, op, answer, self._listing, authority=authority, **stored_args
-                )
-                return answer.merge(await gather_settled([stored_coro, trash_coro]), op=op)
         return await self._dispatch_read(slot.mount, op, answer, self._listing, authority=authority, **slot.arguments)
 
     async def _route_grant(
@@ -3780,12 +3784,16 @@ class AsyncVirtualFileSystem(Kernel):
         """
         if not self._mounts:
             return refused(op, closed_error())
-        resolved = resolve_path(path)
-        if resolved.path is None:
-            return refused(op, invalid_path_error(resolved, path))
-        if self._folder_keeper is not None and op not in _MEMBERSHIP_OPS and beneath_tmp(resolved.path):
-            return refused(op, classified(ErrorKind.invalid, resolved.path, detail=_NO_RIGHT_AT_TMP))
-        terminal = self._resolve_terminal(resolved.path)
+        full = self._resolve_face_path(path)
+        if isinstance(full, ResultError):
+            return refused(op, full)
+        terminal = self._resolve_terminal(full)
+        if (
+            self._folder_keeper is not None
+            and op not in _MEMBERSHIP_OPS
+            and beneath_tmp(terminal.rel if terminal.mount.path == ROOT else full)
+        ):
+            return refused(op, classified(ErrorKind.invalid, full, detail=_NO_RIGHT_AT_TMP))
         gated_path = ROOT if op in _MEMBERSHIP_OPS else terminal.rel
         subtree = reaches_beneath(op, terminal.rel, kwargs)
         if (err := self._gate_entry(terminal.mount, op, write_rels=(gated_path,), subtree=subtree)) is not None:
@@ -3881,33 +3889,45 @@ class AsyncVirtualFileSystem(Kernel):
 
         With no ``paths``, every :term:`mount` is taken in table order. A mount that can answer is
         asked whole, and one that cannot is recorded as skipped. A path that is the root, or that has
-        mounts beneath it, names a region. The mount that holds the path answers beneath it, the deeper
-        mounts answer whole, and a mount that cannot answer is recorded as skipped. Any other path
-        names one mount, which must pass the gate. If the gate refuses it, or the path is not valid,
-        the plan carries the refusal and its collections are empty.
+        mounts beneath it (including ``/trash`` and any trash path above a deeper mount), names a
+        region. The mount that holds the path answers beneath it, the deeper mounts answer whole, and
+        a mount that cannot answer is recorded as skipped. Any other path names one mount, which must
+        pass the gate. If the gate refuses it, or the path is not valid, the plan carries the refusal
+        and its collections are empty.
         """
         scoped: dict[Path, tuple[Mount, list[Path]]] = {}
         unscoped: dict[Path, Mount] = {}
         skipped: dict[Path, ResultError] = {}
         view_roots: list[Path] = []
 
+        has_trash = False
+        has_live = False
+
         if paths:
             for raw in paths:
-                resolved = resolve_path(raw)
-                if resolved.path is None:
-                    return _FanoutPlan({}, {}, [], refusal=invalid_path_error(resolved, raw))
-                full = resolved.path
+                full = self._resolve_face_path(raw, listing=listing)
+                if isinstance(full, ResultError):
+                    return _FanoutPlan({}, {}, [], refusal=full)
+                if is_face_trash_path(full):
+                    has_trash = True
+                else:
+                    has_live = True
+                if op in ("grep", "search") and has_trash and has_live:
+                    detail = f"a scope under {TRASH_VIEW!r} cannot mix with live paths"
+                    return _FanoutPlan({}, {}, [], refusal=classified(ErrorKind.invalid, detail=detail))
                 terminal = self._resolve_terminal(full, listing)
-                if view_name(full) is not None:
+                if _is_router_view(full, op):
                     if (err := self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,))) is not None:
                         return _FanoutPlan({}, {}, [], refusal=err)
                     view_roots.append(full)
                     continue
-                beneath = listing.beneath(full)
-                if full == ROOT or beneath:
+                live_scope = strip_face_trash_head(full)
+                anchor = full if live_scope is None else live_scope
+                beneath = listing.beneath(anchor)
+                if anchor == ROOT or beneath:
                     if op not in terminal.mount.caps:
                         skipped.setdefault(terminal.mount.path, skip_record(op, terminal.mount))
-                    elif terminal.rel == ROOT:
+                    elif terminal.rel == (TRASH_ROOT if live_scope is not None else ROOT):
                         unscoped.setdefault(terminal.mount.path, terminal.mount)
                     else:
                         _b, rels = scoped.setdefault(terminal.mount.path, (terminal.mount, []))
@@ -3968,7 +3988,9 @@ class AsyncVirtualFileSystem(Kernel):
         reaches the part of a mount above that the nested mount hides. The joined patterns are then
         cut down to the part inside each mount, and the exclusions are joined and cut the same way.
         One root's pattern can therefore never reach beneath another root. Each mount receives its
-        whole set, with no repeats, in the same one call.
+        whole set, with no repeats, in the same one call. Trash-view roots plan in their live
+        coordinates and dispatch separately in each mount's seam ``/.vfs/trash`` coordinates so live
+        and trash streams page cleanly in face path order.
 
         :mod:`vfs.fanout` does that planning, in one hop to the process pool, within its own time
         budget. If it reaches the budget, the roots it has planned are sent whole and the result says
@@ -3991,7 +4013,9 @@ class AsyncVirtualFileSystem(Kernel):
         arms, exclusions, ext, ext_not, fold = filters
         roots = tuple(
             dict.fromkeys(
-                root for raw in paths if (root := resolve_path(raw).path) is not None and view_name(root) is None
+                root
+                for raw in paths
+                if (root := resolve_path(raw).path) is not None and not _is_router_view(root, "glob")
             )
         )
         capable = {**plan.unscoped, **{key: mount for key, (mount, _rels) in plan.scoped.items()}}
@@ -4011,13 +4035,25 @@ class AsyncVirtualFileSystem(Kernel):
         )
         if not capable and not roots and view_coro is not None:
             return _Dispatches[Rows[EntryRow]]([], [], list(plan.skips), None, views=view_coro)
-        owners = {root: self._resolve_terminal(root, listing).mount.path for root in roots}
+        live_roots = tuple(root for root in roots if not is_face_trash_path(root))
+        trash_roots = tuple(root for root in roots if is_face_trash_path(root))
         skip_paths = tuple(skip.path for skip in plan.skips if skip.path is not None)
         name_arms = tuple(arm for arm in arms if "/" not in arm)
         gates = compile_gates(name_arms, exclusions, ext=ext, ext_not=ext_not, fold=fold) if name_arms else None
-        scope = await planned_scope(
-            owners, tuple(capable), skip_paths, roots, arms, exclusions, arms, frozenset(), fold
-        )
+        live_scope: ScopePlan | None = None
+        if not roots or live_roots:
+            owners = {root: self._resolve_terminal(root, listing).mount.path for root in live_roots}
+            live_scope = await planned_scope(
+                owners, tuple(capable), skip_paths, live_roots, arms, exclusions, arms, frozenset(), fold
+            )
+        trash_scope: ScopePlan | None = None
+        if trash_roots:
+            trash_live = tuple(live for root in trash_roots if (live := strip_face_trash_head(root)) is not None)
+            trash_owners = {root: self._resolve_terminal(root, listing).mount.path for root in trash_live}
+            raw_trash = await planned_scope(
+                trash_owners, tuple(capable), skip_paths, trash_live, arms, exclusions, arms, frozenset(), fold
+            )
+            trash_scope = _trash_scope_plan(raw_trash)
         if not self._mounts:
             return None  # a close() landed during the hop: no table read, no dispatch
         ask = (
@@ -4043,10 +4079,12 @@ class AsyncVirtualFileSystem(Kernel):
                     columns=columns,
                 ),
             )
+            for scope in (live_scope, trash_scope)
+            if scope is not None
             for key, live in scope.members.items()
             if live or key in scope.scopes
         ]
-        skips = scope_skips(plan.skips, scope, unverifiable)
+        skips = scope_skips(plan.skips, _merge_scope_skips(live_scope, trash_scope), unverifiable)
         settle = partial(listing.shown, self._call_storage, roots, columns, max_count, authority)
         return _Dispatches[Rows[EntryRow]]([*probes, points], branches, skips, settle, views=view_coro)
 
@@ -4087,14 +4125,16 @@ class AsyncVirtualFileSystem(Kernel):
         which :meth:`_reported` carries on an answer of the verb's type. The whole call reads
         ``listing``, as a ``glob`` does.
         """
-        if depth is not None and len({*plan.scoped, *plan.unscoped}) > 1:
-            kwargs = {**kwargs, "limit": depth}
         globs, exclusions, ext, ext_not, _fold = filters
         roots = tuple(
             dict.fromkeys(
-                root for raw in paths if (root := resolve_path(raw).path) is not None and view_name(root) is None
+                root for raw in paths if (root := resolve_path(raw).path) is not None and not _is_router_view(root, op)
             )
         )
+        live_roots = tuple(root for root in roots if not is_face_trash_path(root))
+        trash_roots = tuple(root for root in roots if is_face_trash_path(root))
+        if depth is not None and len({*plan.scoped, *plan.unscoped}) > 1:
+            kwargs = {**kwargs, "limit": depth}
         capable = {**plan.unscoped, **{key: mount for key, (mount, _rels) in plan.scoped.items()}}
         view_coro = (
             self._dispatch_view_fanout(
@@ -4112,57 +4152,92 @@ class AsyncVirtualFileSystem(Kernel):
         )
         if not capable and not roots and view_coro is not None:
             return _Dispatches[A]([], [], list(plan.skips), views=view_coro)
-        owners = {root: self._resolve_terminal(root, listing).mount.path for root in roots}
         skip_paths = tuple(skip.path for skip in plan.skips if skip.path is not None)
-        patterns = (globs or ("**",)) if roots else globs
-        operands = tuple(root for root in roots if root != ROOT)
-        records: list[ResultError] = []
-        admitted = operands
-        if (globs or exclusions) and operands:
-            gates = compile_gates(globs or ("**",), exclusions)
-            deadline = Deadline.after(WALL_TIME_BUDGET)
-            judged = [(str(root), root.name) for root in operands]
-            verdicts, completed = await judge_rows(offload_pool(), gates, judged, deadline=deadline)
-            admitted = tuple(
-                root for root, verdict in zip(operands, verdicts, strict=True) if gates.admits(verdict, None)
-            )
-            if not completed:
-                records.append(wall_truncation(SCOPED_REFINE_GUIDANCE))
         reach = globs or ("**",)
-        scope = await planned_scope(
-            owners, tuple(capable), skip_paths, roots, patterns, exclusions, reach, frozenset(admitted)
-        )
+        records: list[ResultError] = []
+        live_scope: ScopePlan | None = None
+        if not roots or live_roots:
+            owners = {root: self._resolve_terminal(root, listing).mount.path for root in live_roots}
+            patterns = (globs or ("**",)) if live_roots else globs
+            operands = tuple(root for root in live_roots if root != ROOT)
+            admitted = operands
+            if (globs or exclusions) and operands:
+                gates = compile_gates(globs or ("**",), exclusions)
+                deadline = Deadline.after(WALL_TIME_BUDGET)
+                judged = [(str(root), root.name) for root in operands]
+                verdicts, completed = await judge_rows(offload_pool(), gates, judged, deadline=deadline)
+                admitted = tuple(
+                    root for root, verdict in zip(operands, verdicts, strict=True) if gates.admits(verdict, None)
+                )
+                if not completed:
+                    records.append(wall_truncation(SCOPED_REFINE_GUIDANCE))
+            live_scope = await planned_scope(
+                owners, tuple(capable), skip_paths, live_roots, patterns, exclusions, reach, frozenset(admitted)
+            )
+        trash_scope: ScopePlan | None = None
+        if trash_roots:
+            trash_live = tuple(live for root in trash_roots if (live := strip_face_trash_head(root)) is not None)
+            trash_owners = {root: self._resolve_terminal(root, listing).mount.path for root in trash_live}
+            trash_operands = tuple(root for root in trash_live if root != ROOT)
+            trash_admitted = trash_operands
+            if (globs or exclusions) and trash_operands:
+                gates = compile_gates(globs or ("**",), exclusions)
+                deadline = Deadline.after(WALL_TIME_BUDGET)
+                judged = [(face_trash_path_of(str(root)), root.name) for root in trash_operands]
+                verdicts, completed = await judge_rows(offload_pool(), gates, judged, deadline=deadline)
+                trash_admitted = tuple(
+                    root for root, verdict in zip(trash_operands, verdicts, strict=True) if gates.admits(verdict, None)
+                )
+                if not completed:
+                    records.append(wall_truncation(SCOPED_REFINE_GUIDANCE))
+            raw_trash = await planned_scope(
+                trash_owners,
+                tuple(capable),
+                skip_paths,
+                trash_live,
+                globs or ("**",),
+                exclusions,
+                reach,
+                frozenset(trash_admitted),
+            )
+            trash_scope = _trash_scope_plan(raw_trash)
         if not self._mounts:
             return None  # a close() landed during a hop: no table read, no dispatch
         branches: list[tuple[Path, Coroutine[Any, Any, A]]] = []
-        for key, mount in capable.items():
-            if key not in scope.members:
+        for scope in (live_scope, trash_scope):
+            if scope is None:
                 continue
-            members = scope.members[key]
-            if members is not None and not members and key not in scope.scopes:
-                continue
-            branches.append(
-                (
-                    key,
-                    listing.called(
-                        self._call_storage,
-                        mount,
-                        op,
-                        answer,
-                        globs=tuple(sorted(members)) if members else (),
-                        globs_not=tuple(sorted(scope.exclusions[key])),
-                        ext=ext,
-                        ext_not=ext_not,
-                        authority=authority,
-                        **scope_argument(scope, key),
-                        **kwargs,
-                    ),
+            for key, mount in capable.items():
+                if key not in scope.members:
+                    continue
+                members = scope.members[key]
+                if members is not None and not members and key not in scope.scopes:
+                    continue
+                branches.append(
+                    (
+                        key,
+                        listing.called(
+                            self._call_storage,
+                            mount,
+                            op,
+                            answer,
+                            globs=tuple(sorted(members)) if members else (),
+                            globs_not=tuple(sorted(scope.exclusions[key])),
+                            ext=ext,
+                            ext_not=ext_not,
+                            authority=authority,
+                            **scope_argument(scope, key),
+                            **kwargs,
+                        ),
+                    )
                 )
-            )
         probes, unverifiable = listing.root_probes(self._call_storage, roots, None, None, None, authority)
         reports = [self._reported(probe, answer) for probe in probes]
         return _Dispatches[A](
-            reports, branches, scope_skips(plan.skips, scope, [*records, *unverifiable]), views=view_coro
+            reports,
+            branches,
+            scope_skips(plan.skips, _merge_scope_skips(live_scope, trash_scope), [*records, *unverifiable]),
+            views=view_coro,
         )
 
     @staticmethod
@@ -4230,6 +4305,7 @@ class AsyncVirtualFileSystem(Kernel):
             busy_guard=self._busy_guard,
             gate_entry=self._gate_entry,
             permission_layers=self._permission_layers,
+            meta_guard=self._meta_root_refusal,
         )
         if isinstance(plan, ResultError):
             return refused(op, plan)
@@ -4392,12 +4468,12 @@ class AsyncVirtualFileSystem(Kernel):
             if not isinstance(entry, Entry):
                 detail = f"write entries must be Entry instances, got {type(entry).__name__}"
                 return refused("write", classified(ErrorKind.invalid, detail=detail))
-            resolved = resolve_path(entry.path, mutation=True)
-            if resolved.path is None:
-                return refused("write", invalid_path_error(resolved, entry.path))
+            full = self._resolve_face_path(entry.path, mutation=True)
+            if isinstance(full, ResultError):
+                return refused("write", full)
             if (unowned := owner_refusal(entry.owner_id)) is not None:
-                return refused("write", classified(ErrorKind.invalid, path=resolved.path, detail=unowned))
-            terminal = self._resolve_terminal(resolved.path)
+                return refused("write", classified(ErrorKind.invalid, path=full, detail=unowned))
+            terminal = self._resolve_terminal(full)
             extra_caps = tuple(
                 cap
                 for cap, needed in (
@@ -4421,7 +4497,7 @@ class AsyncVirtualFileSystem(Kernel):
             local = entry.without_mount(terminal.mount.path)
             entry_group.append(local)
             if entry.kind != "directory":
-                files[resolved.path] = Site(terminal.mount.path, local.path)
+                files[full] = Site(terminal.mount.path, local.path)
             item_mounts.append(terminal.mount.path)
 
         mounts = {mount.path: mount for mount, _ in groups.values()}
@@ -4500,19 +4576,23 @@ class AsyncVirtualFileSystem(Kernel):
         seen: set[tuple[Path, Path, str]] = set()
         item_mounts: list[Path] = []
         for raw_source, raw_target, raw_type, weight, distance in rows:
-            src = resolve_path(raw_source)
-            if src.path is None:
-                return refused(op, invalid_path_error(src, raw_source))
-            tgt = resolve_path(raw_target)
-            if tgt.path is None:
-                return refused(op, invalid_path_error(tgt, raw_target))
-            identity = (src.path, tgt.path, raw_type)
+            src_full = self._resolve_face_path(raw_source)
+            if isinstance(src_full, ResultError):
+                return refused(op, src_full)
+            tgt_full = self._resolve_face_path(raw_target)
+            if isinstance(tgt_full, ResultError):
+                return refused(op, tgt_full)
+            for label, endpoint in (("source", src_full), ("target", tgt_full)):
+                if is_face_trash_path(endpoint):
+                    detail = f"{label} must not be a trash path beneath '{TRASH_VIEW}': {endpoint}"
+                    return refused(op, classified(ErrorKind.invalid, endpoint, detail=detail))
+            identity = (src_full, tgt_full, raw_type)
             if identity in seen:
                 detail = f"duplicate {raw_type} edge in batch"
-                return refused(op, classified(ErrorKind.invalid, src.path, target=tgt.path, detail=detail))
+                return refused(op, classified(ErrorKind.invalid, src_full, target=tgt_full, detail=detail))
             seen.add(identity)
-            src_terminal = self._resolve_terminal(src.path)
-            tgt_terminal = self._resolve_terminal(tgt.path)
+            src_terminal = self._resolve_terminal(src_full)
+            tgt_terminal = self._resolve_terminal(tgt_full)
             try:
                 edge = Edge(
                     source=src_terminal.rel,
@@ -4525,7 +4605,7 @@ class AsyncVirtualFileSystem(Kernel):
                 return refused(op, classified(ErrorKind.invalid, detail=validation_message(exc)))
             if src_terminal.mount.path != tgt_terminal.mount.path:
                 detail = "the edge's endpoints resolve to different mounts"
-                return refused(op, classified(ErrorKind.cross_mount, src.path, target=tgt.path, detail=detail))
+                return refused(op, classified(ErrorKind.cross_mount, src_full, target=tgt_full, detail=detail))
             # An edge write mutates both endpoints' metadata sets, so
             # both endpoint paths must be writable.
             err = self._gate_entry(src_terminal.mount, op, write_rels=(src_terminal.rel, tgt_terminal.rel))
@@ -4595,28 +4675,72 @@ class AsyncVirtualFileSystem(Kernel):
         """
         return (self._listing if listing is None else listing).holder(path)
 
+    def _meta_root_refusal(self, full: Path, listing: MountListing | None = None) -> ResultError | None:
+        """Refuse mount meta roots ``/.vfs`` at a face and face trash paths whose seam address overflows."""
+        live = strip_face_trash_head(full)
+        checked = full if live is None else live
+        mount = self._match_mount(checked, listing)
+        if mount is None:
+            return None
+        local = checked.without_mount(mount.path)
+        if is_meta_path(local):
+            if live is None and is_trash_path(local):
+                face = trash_address(local, mount.path)
+                detail = f"the trash of every mount is at /trash; `{full}` is `{face}`"
+                return classified(ErrorKind.invalid, full, detail=detail)
+            detail = f"the meta root '{METADATA_ROOT}' is internal to each storage and is not addressed at a face"
+            return classified(ErrorKind.invalid, full, detail=detail)
+        if live is not None and byte_length(trash_path_of(local)) > MAX_PATH_LENGTH:
+            detail = f"Trash path exceeds storage limit (max {MAX_STORED_PATH_LENGTH} bytes for stored path)"
+            return classified(ErrorKind.invalid, full, detail=detail)
+        return None
+
+    def _resolve_face_path(
+        self,
+        raw: str,
+        *,
+        mutation: bool = False,
+        verb: Op | None = None,
+        listing: MountListing | None = None,
+    ) -> Path | ResultError:
+        """Resolve *raw* at a face: validate structure, refuse mount meta roots, then apply mutation grammar."""
+        resolved = resolve_path(raw)
+        if resolved.path is None:
+            return invalid_path_error(resolved, raw)
+        if (meta_err := self._meta_root_refusal(resolved.path, listing)) is not None:
+            return meta_err
+        if mutation:
+            checked = resolve_path(resolved.path, mutation=True, verb=verb)
+            if checked.path is None:
+                return invalid_path_error(checked, raw)
+            return checked.path
+        return resolved.path
+
     def _resolve_terminal(self, path: Path, listing: MountListing | None = None) -> ResolvedTerminal:
         """Return the :term:`mount` that holds ``path`` in ``listing``, and the path inside that mount.
 
-        One walk up the path is enough. A nested mount is an ordinary deeper row of the same table,
-        so there is nothing to descend into. The root mount holds every path that no deeper mount
-        does. The caller checks for a closed kernel first.
+        A face trash path ``/trash/<whole>`` routes by the live path beneath ``/trash`` and lands at
+        that mount's seam trash address ``/.vfs/trash/<local>``. One walk up the path is enough.
+        The caller checks for a closed kernel first.
         """
-        mount = self._match_mount(path, listing)
+        live = strip_face_trash_head(path)
+        mount = self._match_mount(path if live is None else live, listing)
         assert mount is not None, "resolve on a closed filesystem"
-        return ResolvedTerminal(mount=mount, rel=path.without_mount(mount.path))
+        rel = path.without_mount(mount.path) if live is None else seam_trash_address(path, mount.path)
+        return ResolvedTerminal(mount=mount, rel=rel)
 
     def _mount_path_of(self, path: Path) -> Path:
         """Return the path of the :term:`mount` that holds ``path``, the route a step reads a trash address by.
 
         A kernel closed since the call's route holds no mount, and the root's path answers for it.
         """
-        mount = self._match_mount(path)
+        live = strip_face_trash_head(path)
+        mount = self._match_mount(path if live is None else live)
         return ROOT if mount is None else mount.path
 
     async def _probe_location(self, terminal: ResolvedTerminal, row: Location, authority: Authority) -> Location:
         """Return ``row`` with what :meth:`MountListing.located <vfs.listing.MountListing.located>` finds."""
-        if terminal.mount.path == ROOT and view_name(terminal.full) is not None:
+        if terminal.mount.path == ROOT and _is_router_view(terminal.full, "stat"):
             await self._check_shadowed_views(terminal.mount)
             barred = await self._anonymous_view_refusal(terminal.mount, "stat", authority, (terminal.full,))
             if barred is not None:
@@ -4640,11 +4764,13 @@ class AsyncVirtualFileSystem(Kernel):
         resolved = resolve_path(path)
         if resolved.path is None:
             raise ValueError(resolved.error)
-        mount = self._match_mount(resolved.path)
+        live = strip_face_trash_head(resolved.path)
+        mount = self._match_mount(resolved.path if live is None else live)
         if mount is None:
             msg = f"Cannot locate {resolved.path}: filesystem is closed"
             raise ValueError(msg)
-        return ResolvedTerminal(mount=mount, rel=resolved.path.without_mount(mount.path))
+        rel = resolved.path.without_mount(mount.path) if live is None else seam_trash_address(resolved.path, mount.path)
+        return ResolvedTerminal(mount=mount, rel=rel)
 
     def _mounts_beneath(self, path: Path) -> list[Mount]:
         """Return the mounts that lie strictly beneath ``path`` in the table as it is now.
@@ -4723,14 +4849,18 @@ class AsyncVirtualFileSystem(Kernel):
                 return classified(ErrorKind.unsupported, mount.path, detail=detail)
         gated = [(rel, False) for rel in read_rels] + [(rel, True) for rel in write_rels]
         for rel, written in gated:
-            full = rel.with_mount(mount.path)
+            full = rebase_face_path(rel, mount.path)
             if op in MUTATING_OPS:
                 ok, reason = check_target_path(rel, verb=op, at_root=mount.path == ROOT)
                 if not ok:
+                    shown_head = face_trash_path_of(mount.path) if rel == TRASH_ROOT else TRASH_VIEW
+                    reason = reason.replace(f"'{TRASH_ROOT}'", f"'{shown_head}'")
                     return classified(ErrorKind.invalid, full, detail=reason)
             if not written:
                 continue
-            layers = self._permission_layers(gated_rel(op, rel).with_mount(mount.path))
+            gated_path = gated_rel(op, rel)
+            perm_target = mount.path if gated_path == TRASH_ROOT else gated_path.with_mount(mount.path)
+            layers = self._permission_layers(perm_target)
             err = check_writable_composed(layers, op, subtree=subtree)
             if err is not None:
                 return err
@@ -4747,22 +4877,18 @@ class AsyncVirtualFileSystem(Kernel):
         who = caller_for(authority, self._default_authority, op="a mount change")
         return await require_mount_rights(self._mounts, mount_path, who, change)
 
-    def _busy_guard(self, full: Path, *, subtree: bool, owner: Mount | None = None) -> ResultError | None:
+    def _busy_guard(self, full: Path, *, subtree: bool) -> ResultError | None:
         """Return the ``busy`` error when ``full`` is a mount point or crosses one, or ``None``.
 
         A path that holds a :term:`mount` may not be deleted, moved, restored, or destroyed out
         from under it. If ``subtree`` is true, neither may a path with a mount anywhere beneath
-        it. When ``owner`` is given, a path owned by a deeper active mount is refused the same
-        way so parent-mount trash operations cannot reach beneath an active submount. A mount
-        whose directory is gone or shadowed would be worse than the refusal, so the mount must be
-        removed first.
+        it. A mount whose directory is gone or shadowed would be worse than the refusal, so the
+        mount must be removed first.
         """
         at_mount = full != ROOT and full in self._mounts
         beneath = self._mounts_beneath(full) if subtree else []
         if at_mount or beneath:
             return classified(ErrorKind.busy, full, detail="a mount point, or contains one; unmount first")
-        if owner is not None and self._match_mount(full) is not owner:
-            return classified(ErrorKind.busy, full, detail="lies beneath an active mount; unmount first")
         return None
 
     # -------------------------------------------------------------------
@@ -4889,15 +5015,6 @@ class AsyncVirtualFileSystem(Kernel):
             kind=kind,
             max_count=max_count,
         )
-
-    async def _dispatch_empty_trash_restore(
-        self, mount: Mount, paths: Sequence[Path], answer: type[A], authority: Authority | None
-    ) -> A:
-        """Answer ``restore`` aimed at the empty ``/trash`` view without mutating shadowed rows in root storage."""
-        await self._check_shadowed_views(mount)
-        if (barred := await self._anonymous_view_refusal(mount, "restore", authority, paths)) is not None:
-            return refused("restore", *barred, answer=answer)
-        return refused("restore", *(classified(ErrorKind.not_found, path) for path in paths), answer=answer)
 
     async def _anonymous_view_refusal(
         self, mount: Mount, op: Op, authority: Authority | None, targets: Sequence[Path]
@@ -5070,6 +5187,46 @@ class AsyncVirtualFileSystem(Kernel):
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _is_router_view(full: Path, op: Op) -> bool:
+    """Whether *full* for *op* is answered by ``vfs.views`` rather than mount storage."""
+    name = view_name(full)
+    return name is not None and (name != "trash" or op == "traverse")
+
+
+def _trash_scope_plan(scope: ScopePlan) -> ScopePlan:
+    """Translate a live-coordinate ``ScopePlan`` into each mount's seam ``/.vfs/trash`` coordinates."""
+    members: dict[Path, set[str] | None] = {
+        key: None if pats is None else {trash_path_of(p) for p in pats} for key, pats in scope.members.items()
+    }
+    exclusions: dict[Path, set[str]] = {key: {trash_path_of(p) for p in pats} for key, pats in scope.exclusions.items()}
+    scopes: dict[Path, ScopeChannel] = {
+        key: ScopeChannel(
+            roots=tuple(Path(trash_path_of(str(r))) for r in ch.roots),
+            arms=ch.arms,
+            arms_not=ch.arms_not,
+        )
+        for key, ch in scope.scopes.items()
+    }
+    return ScopePlan(members, exclusions, scope.skips, scope.roots, scope.completed, scopes)
+
+
+def _merge_scope_skips(live_scope: ScopePlan | None, trash_scope: ScopePlan | None) -> ScopePlan:
+    """Return a ``ScopePlan`` carrying the combined skip set and completion status of live and trash planning."""
+    if live_scope is None:
+        assert trash_scope is not None
+        return trash_scope
+    if trash_scope is None:
+        return live_scope
+    return ScopePlan(
+        members={},
+        exclusions={},
+        skips=live_scope.skips | trash_scope.skips,
+        roots=(*live_scope.roots, *trash_scope.roots),
+        completed=live_scope.completed and trash_scope.completed,
+        scopes={},
+    )
 
 
 def _output_entry(path: str, text: str) -> Entry:

@@ -38,6 +38,7 @@ from vfs.paths import (
     is_meta_path,
     is_reserved_directory,
     local_after,
+    local_after_trash,
     normalize_ext_channel,
     normalize_path,
     normalize_relative_path,
@@ -46,7 +47,9 @@ from vfs.paths import (
     resolve_path,
     resolve_relative_path,
     seam_address,
+    seam_trash_address,
     split_path,
+    trash_address,
     validate_path,
     validate_relative_path,
     validate_segment,
@@ -338,7 +341,7 @@ class TestCheckMutablePath:
 
     def test_destroy_names_the_trash_and_nothing_else(self):
         # In a mount's own coordinates destroy takes the head or a trash path, and no live address.
-        message = "destroy acts on the trash: delete the entry, then destroy `/.vfs/trash/<path>`"
+        message = "destroy acts on the trash: delete the entry, then destroy `/trash/<path>`"
         for path in ("/", "/a.txt", "/.vfs", "/.vfs/docs/x.txt", "/.vfs/trashy"):
             assert check_target_path(Path(path), verb="destroy") == (False, message), path
         for path in ("/.vfs/trash", "/.vfs/trash/a.txt"):
@@ -863,7 +866,10 @@ class TestRebaseLengthPolicy:
         for op in (None, "write", "mkdir"):
             for over in (stored_over, mb_over):
                 ok, reason = check_mutable_path(over, verb=op)
-                assert not ok and str(max_stored) in reason and TRASH_ROOT in reason, (op, reason)
+                assert not ok and str(max_stored) in reason and "reserving room for its trash address" in reason, (
+                    op,
+                    reason,
+                )
                 assert resolve_path(str(over), mutation=True, verb=op).path is None
         for over in (stored_over, mb_over):
             ok, reason = check_target_path(over, verb="write")
@@ -1099,6 +1105,42 @@ class TestRootLayoutAndAddresses:
         for ordinary in ("/", "/docs/a.md", "/binx", "/data/bin/x", "/.vfs", "/.vfs/trash/a.md", "/.vfs/binx"):
             assert seam_address(ordinary) == Path(ordinary)
             assert face_address(ordinary) == Path(ordinary)
+
+    def test_trash_and_seam_trash_address_are_inverses_over_mounts_and_at_length_limit(self):
+        cases = [
+            (Path("/"), Path("/trash"), Path("/.vfs/trash")),
+            (Path("/"), Path("/trash/docs/a.md"), Path("/.vfs/trash/docs/a.md")),
+            (Path("/data"), Path("/trash/data"), Path("/.vfs/trash")),
+            (Path("/data"), Path("/trash/data/c.md"), Path("/.vfs/trash/c.md")),
+            (Path("/top/inner"), Path("/trash/top/inner"), Path("/.vfs/trash")),
+            (Path("/top/inner"), Path("/trash/top/inner/x.md"), Path("/.vfs/trash/x.md")),
+        ]
+        for mount, face, seam in cases:
+            assert paths_module.seam_trash_address(face, mount) == seam
+            assert paths_module.trash_address(seam, mount) == face
+
+        # A 1,013-byte stored path maps both ways inside MAX_PATH_LENGTH on every mount.
+        # Build a canonical 1,013-byte path under /data (len('/data') = 5, 1,008 bytes beneath).
+        long_under_data = "/data/" + "/".join(["a" * 200] * 4) + "/" + "b" * 203
+        assert byte_length(long_under_data) == paths_module.MAX_STORED_PATH_LENGTH
+        face_long = Path("/trash" + long_under_data)
+        seam_long = paths_module.seam_trash_address(face_long, Path("/data"))
+        assert byte_length(face_long) <= MAX_PATH_LENGTH
+        assert byte_length(seam_long) <= MAX_PATH_LENGTH
+        assert paths_module.trash_address(seam_long, Path("/data")) == face_long
+
+        long_at_root = "/" + "/".join(["a" * 200] * 5) + "/" + "b" * 7
+        assert byte_length(long_at_root) == paths_module.MAX_STORED_PATH_LENGTH
+        face_root_long = Path("/trash" + long_at_root)
+        seam_root_long = paths_module.seam_trash_address(face_root_long, Path("/"))
+        assert byte_length(face_root_long) <= MAX_PATH_LENGTH
+        assert byte_length(seam_root_long) <= MAX_PATH_LENGTH
+        assert paths_module.trash_address(seam_root_long, Path("/")) == face_root_long
+
+        assert "`/trash/<path>`" in paths_module.DESTROY_ADDRESS
+        too_long = Path("/" + "/".join(["a" * 200] * 5) + "/" + "b" * 8)
+        ok, reason = check_mutable_path(too_long, verb="write")
+        assert ok is False and "reserving room for its trash address" in reason
 
 
 # =========================================================================
@@ -1431,6 +1473,11 @@ class TestLocalAfter:
                 else:
                     assert found.key is not None
                     assert [p for p in under if Path(p).without_mount(mount) > found.key] == beyond
+
+    def test_local_after_trash_and_address_identity_branches(self) -> None:
+        assert local_after_trash(Path("/trash"), "/") == LocalAfter("start", None)
+        assert trash_address("/plain.txt") == Path("/plain.txt")
+        assert seam_trash_address("/plain.txt") == Path("/plain.txt")
 
 
 def _products(segments: tuple[str, ...], depth: int) -> list[tuple[str, ...]]:

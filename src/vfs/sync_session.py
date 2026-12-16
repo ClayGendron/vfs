@@ -353,7 +353,7 @@ class Session:
             request_key=request_key,
         )
 
-    def destroy(self, path: str = "/.vfs/trash") -> Rows[Change]:
+    def destroy(self, path: str = "/trash") -> Rows[Change]:
         return self._result("destroy", Rows[Change], self._session.destroy, path)
 
     def accept_body(self, path: str) -> Rows[Change]:

@@ -1575,7 +1575,7 @@ async def test_a_trash_address_on_a_mount_is_denied_as_its_original_path(mount: 
     ok(await fs.write(path=f"{mount}/contracts/old.md", content="SECRET\n", parents=True, authority=SYSTEM))
     ok(await fs.delete(f"{mount}/contracts/old.md", authority=SYSTEM))
 
-    result = await fs.cli(line.format(address=f"{mount}/.vfs/trash/contracts/old.md"), authority=ADA)
+    result = await fs.cli(line.format(address=f"/trash{mount}/contracts/old.md"), authority=ADA)
     assert result.exit_code == 1 and result.stdout == ""
     assert "Permission denied" in result.stderr
     assert any(e.kind is ErrorKind.policy_denied for e in result.errors)
@@ -1599,7 +1599,7 @@ async def test_a_listing_of_a_bare_trash_root_is_denied_as_the_same_listing_of_t
     ok(await fs.delete(f"{mount}/contracts/old.md", authority=SYSTEM))
 
     at_root = await fs.cli(line.format(root=mount or "/"), authority=ADA)
-    at_trash = await fs.cli(line.format(root=f"{mount}/.vfs/trash"), authority=ADA)
+    at_trash = await fs.cli(line.format(root=f"/trash{mount}"), authority=ADA)
     for result in (at_root, at_trash):
         assert result.exit_code != 0 and result.stdout == ""
         assert [e.kind for e in result.errors] == [ErrorKind.policy_denied]
@@ -1615,7 +1615,7 @@ async def test_a_listing_of_a_bare_trash_root_with_no_policy_names_the_deleted_f
     ok(await fs.write(path=f"{mount}/contracts/old.md", content="SECRET\n", parents=True, authority=SYSTEM))
     ok(await fs.delete(f"{mount}/contracts/old.md", authority=SYSTEM))
 
-    result = await fs.cli(line.format(root=f"{mount}/.vfs/trash"), authority=ADA)
+    result = await fs.cli(line.format(root=f"/trash{mount}"), authority=ADA)
     assert result.exit_code == 0
     assert "old.md" in result.stdout
 
@@ -1909,7 +1909,7 @@ async def test_shell_mv_and_cp_overwrite_by_default_and_respect_n_and_f() -> Non
     mv_over = await fs.cli("mv /m1.txt /target.txt", authority=ADA)
     assert mv_over.exit_code == 0, mv_over.stderr
     assert (await fs.read("/target.txt", authority=SYSTEM)).rows[0].content == "moved1\n"
-    assert (await fs.read("/.vfs/trash/target.txt", authority=SYSTEM)).rows[0].content == "displaced\n"
+    assert (await fs.read("/trash/target.txt", authority=SYSTEM)).rows[0].content == "displaced\n"
 
     mv_nf = await fs.cli("mv -n -f /m2.txt /target.txt", authority=ADA)
     assert mv_nf.exit_code == 0, mv_nf.stderr

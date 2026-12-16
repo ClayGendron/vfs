@@ -566,7 +566,7 @@ class VirtualFileSystem(Kernel):
             authority=authority,
         )
 
-    def destroy(self, path: str = "/.vfs/trash", *, authority: Authority | None = None) -> Rows[Change]:
+    def destroy(self, path: str = "/trash", *, authority: Authority | None = None) -> Rows[Change]:
         return self._result("destroy", Rows[Change], self._fs.destroy, path, authority=authority)
 
     def accept_body(self, path: str, *, authority: Authority | None = None) -> Rows[Change]:

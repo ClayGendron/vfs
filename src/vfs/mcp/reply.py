@@ -78,7 +78,7 @@ from vfs.mcp.budgets import (
 )
 from vfs.models import Change, EntryRow, Node, Row
 from vfs.ops import LISTING_OPS
-from vfs.paths import Path, is_trash_path
+from vfs.paths import Path, is_face_trash_path, is_trash_path
 from vfs.results.cut import Block, Body, cut_body
 from vfs.results.envelope import (
     Outcome,
@@ -774,7 +774,7 @@ def _classify_media_row(row: Row) -> Literal["none", "image", "audio", "non_inli
         return "none"
     if row.kind is not None and row.kind != "file":
         return "none"
-    if str(row.path) == "/" or is_trash_path(row.path):
+    if str(row.path) == "/" or is_trash_path(row.path) or is_face_trash_path(row.path):
         return "none"
     if "mime_type" not in row.populated or row.mime_type is None:
         return "none"

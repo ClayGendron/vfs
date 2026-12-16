@@ -366,7 +366,7 @@ async def test_a_path_in_a_mount_that_cannot_search_refuses_the_call() -> None:
 
 async def test_a_trash_path_handed_on_is_filtered_like_any_other() -> None:
     fs = await _memory({"/gone.md": "alpha trashed"}, deleted=("/gone.md",))
-    held = ("/.vfs/trash/gone.md",)
+    held = ("/trash/gone.md",)
     plain = await fs.search("alpha", paths=held)
     assert len(plain.rows) == 1
     assert (await fs.search("alpha", paths=held, globs=("*.md",))).paths == plain.paths
@@ -380,13 +380,13 @@ async def test_paths_on_both_sides_of_the_trash_view_are_refused_whatever_the_fi
     fs = await _memory(
         {"/x.txt": "alpha beta", "/y.md": "alpha gamma", "/gone.md": "alpha trashed"}, deleted=("/gone.md",)
     )
-    held = ("/.vfs/trash/gone.md", "/x.txt", "/y.md")
-    filters: tuple[dict[str, Any], ...] = ({}, {"globs_not": ("/.vfs/**",)})
+    held = ("/trash/gone.md", "/x.txt", "/y.md")
+    filters: tuple[dict[str, Any], ...] = ({}, {"globs_not": ("/trash/**",)})
     for chosen in filters:
         [error] = (await fs.search("alpha", paths=held, **chosen)).errors
         assert (error.kind, error.message) == (
             ErrorKind.invalid,
-            "Invalid: a scope under '/.vfs/trash' cannot mix with live paths",
+            "Invalid: a scope under '/trash' cannot mix with live paths",
         )
     await fs.close()
 

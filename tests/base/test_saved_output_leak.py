@@ -163,7 +163,7 @@ async def test_no_listing_of_another_session_names_a_saved_file(url_var: str | N
 async def test_a_deleted_saved_file_is_reached_only_through_its_session_and_ends_with_it(url_var: str | None) -> None:
     async with saved_on(url_var) as world:
         fs, session = world.fs, world.session
-        trash = f"/.vfs/trash{world.path}"
+        trash = f"/trash{world.path}"
         other = await fs.session("thread-8", principal="ann")
         assert (await session.delete(world.path)).success
 
@@ -208,7 +208,7 @@ async def test_a_session_made_again_under_a_removed_name_finds_no_saved_file_of_
             await again.read(world.path),
             await again.ls(f"{again.temp_path}"),
             await again.glob(f"{again.temp_path}/**"),
-            await again.read(f"/.vfs/trash{world.path}"),
+            await again.read(f"/trash{world.path}"),
         ]
 
         assert again.temp_path == world.session.temp_path

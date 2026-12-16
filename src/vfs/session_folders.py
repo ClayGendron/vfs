@@ -8,7 +8,7 @@ and nothing else: no function does I/O.
 owner_segment("ada@example.com")  # "ada@example.com"
 owner_segment("auth0/ada")  # "auth0%2Fada"
 session_temp_path("ann", "s1")  # "/tmp/ann/s1"
-beneath_tmp("/.vfs/trash/tmp/ann/s1/out.txt")  # True
+beneath_tmp("/.vfs/trash/tmp/ann/s1/out.txt")  # True (seam trash address)
 ```
 """
 

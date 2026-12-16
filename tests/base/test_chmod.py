@@ -99,7 +99,7 @@ async def test_rows_from_such_a_storage_carry_no_bit() -> None:
         assert (row.executable, "executable" in row.populated) == (None, False)
 
 
-@pytest.mark.parametrize("path", ["/.vfs/x.sh", "/.vfs/trash/s.sh"])
+@pytest.mark.parametrize("path", ["/.vfs/x.sh", "/trash/s.sh", "/.vfs/trash/s.sh"])
 async def test_chmod_beneath_the_meta_root_or_in_the_trash_is_invalid(path: str) -> None:
     storage = RecorderStorage()
     fs = AsyncVirtualFileSystem(storage=storage)

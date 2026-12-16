@@ -683,18 +683,16 @@ async def test_a_destroy_reclaims_the_deleted_mount_directory() -> None:
     root = AsyncVirtualFileSystem(storage=InMemoryStorage(trash_days=0))
     await root.add_mount(RecorderStorage(), "/data")
     await root.remove_mount("/data")
-    deleted = (await root.ls("/.vfs/trash")).rows
-    assert [str(o.path) for o in deleted] == ["/.vfs/trash/data"]
+    deleted = (await root.ls("/trash")).rows
+    assert [str(o.path) for o in deleted] == ["/trash/data"]
     reclaimed = await root.destroy()
     assert reclaimed.success is True
-    assert [str(o.path) for o in reclaimed.rows] == ["/.vfs/trash/data"]
+    assert [str(o.path) for o in reclaimed.rows] == ["/trash/data"]
     assert (await root.stat("/data")).success is False
-    assert (await root.ls("/.vfs/trash")).rows == ()
+    assert (await root.ls("/trash")).rows == ()
 
 
 async def test_every_mutation_at_a_mounted_trash_view_address_is_invalid() -> None:
-    # The trash-grammar gate runs on the mount-local path: a storage never
-    # mounts at /, so only there can it see the view beneath the mount.
     # Every mutating verb but restore and destroy answers invalid at the path the caller sent,
     # before any storage is asked — never not_found at a path it never sent.
     storage = InMemoryStorage()
@@ -703,7 +701,7 @@ async def test_every_mutation_at_a_mounted_trash_view_address_is_invalid() -> No
     assert (await root.write(path="/m/d/f.md", content="one", parents=True)).success is True
     assert (await root.write(path="/m/live.md", content="live")).success is True
     assert (await root.delete(path="/m/d")).success is True
-    view = "/m/.vfs/trash"
+    view = "/trash/m"
     attempts = {
         "write": root.write(path=f"{view}/x.md", content="x"),
         "write entries": root.write(entries=[Entry(path=f"{view}/x.md", content="x")]),
@@ -737,7 +735,7 @@ async def test_every_mutation_at_a_mounted_trash_view_address_is_invalid() -> No
         (f"{view}/d/f.md", "destroyed"),
     ]
     assert (await root.destroy(path=view)).success is True
-    # An edge endpoint in the view is refused by the Edge model itself, before routing.
+    # An edge endpoint in the view is refused invalid before storage dispatch.
     edged = await root.mkedge(source=f"{view}/d/f.md", target="/m/live.md", edge_type="cites")
     assert edged.success is False and edged.errors[0].kind is ErrorKind.invalid
     # The mount-local meta root is reserved too, and the live row is untouched.

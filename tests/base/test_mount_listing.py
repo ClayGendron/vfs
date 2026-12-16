@@ -12,6 +12,7 @@ from vfs import AsyncVirtualFileSystem, InMemoryStorage
 from vfs import base as base_module
 from vfs import listing as listing_module
 from vfs.authority import Authority, Principal
+from vfs.exceptions import MountError
 from vfs.models import Change, Entry, EntryRow, GrepHit
 from vfs.paths import Path
 from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows, classified, refused
@@ -1620,15 +1621,21 @@ async def test_the_trash_view_lists_a_deleted_row_at_a_mount_path() -> None:
     viewer, writer = AsyncVirtualFileSystem(storage=backend), AsyncVirtualFileSystem(storage=backend)
     await viewer.add_mount(InMemoryStorage(), "/m")
     ok(await writer.delete("/m"))
+    # While /m is mounted, /trash/m is the mount's trash head; the outer storage's deleted row is shadowed.
+    assert "/trash/m" in ok(await viewer.ls("/trash")).paths
+    assert ok(await viewer.stat("/trash/m")).rows[0].kind == "directory"
+    # Once /m is unmounted, the outer storage's deleted /m row is reached again at /trash/m.
+    with pytest.raises(MountError):
+        await viewer.remove_mount("/m")
     for verb, args, kwargs in (
-        ("ls", ("/.vfs/trash",), {}),
-        ("tree", ("/.vfs/trash",), {}),
-        ("stat", ("/.vfs/trash/m",), {}),
-        ("glob", ("*",), {"paths": ("/.vfs/trash",)}),
+        ("ls", ("/trash",), {}),
+        ("tree", ("/trash",), {}),
+        ("stat", ("/trash/m",), {}),
+        ("glob", ("*",), {"paths": ("/trash",)}),
     ):
         seen = ok(await getattr(viewer, verb)(*args, **kwargs)).paths
         assert seen == ok(await getattr(writer, verb)(*args, **kwargs)).paths
-        assert "/.vfs/trash/m" in seen, verb
+        assert "/trash/m" in seen, verb
 
 
 async def test_a_graph_walk_keeps_the_node_at_a_mount_point() -> None:

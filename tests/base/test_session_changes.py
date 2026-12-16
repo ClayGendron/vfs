@@ -541,7 +541,7 @@ async def test_a_mount_that_refuses_every_ending_keeps_every_marker_and_is_named
         caplog.clear()
 
         with caplog.at_level(logging.WARNING, logger="vfs.base"):
-            warned = await fs.destroy("/.vfs/trash", authority=SYSTEM)
+            warned = await fs.destroy("/trash", authority=SYSTEM)
 
         assert warned.success is True
         assert await markers(fs) == 2
@@ -551,7 +551,7 @@ async def test_a_mount_that_refuses_every_ending_keeps_every_marker_and_is_named
         ]
         assert all(found not in caplog.text for found in lives)
         refusing.refuses = False
-        assert (await fs.destroy("/.vfs/trash", authority=SYSTEM)).errors == []
+        assert (await fs.destroy("/trash", authority=SYSTEM)).errors == []
         assert await markers(fs) == 0
     finally:
         await fs.close()
@@ -571,7 +571,7 @@ async def test_the_destroy_pass_ends_an_expired_sessions_record_from_its_marker(
         assert (await young.write(path="/young.md", content="x\n")).success
         kept = await life(fs, young)
 
-        assert (await fs.destroy("/.vfs/trash", authority=SYSTEM)).errors == []
+        assert (await fs.destroy("/trash", authority=SYSTEM)).errors == []
 
         assert await record(storage) == [(kept, 0, "made", "/young.md")]
         assert await markers(fs) == 0

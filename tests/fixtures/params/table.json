@@ -547,7 +547,7 @@
         "minimum": null,
         "maximum": null,
         "choices": null,
-        "default": "/.vfs/trash",
+        "default": "/trash",
         "default_type": "str",
         "doc": "the trash view's head runs retention; a trash path beneath it destroys the newest deleted root there"
       },

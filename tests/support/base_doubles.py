@@ -604,7 +604,7 @@ def _mutate(fs: AsyncVirtualFileSystem, op: str, base: str):
         "edit": lambda: fs.edit(path=f"{base}/f.txt", old="a", new="b"),
         "delete": lambda: fs.delete(path=f"{base}/f.txt"),
         "restore": lambda: fs.restore(path=f"{base}/f.txt"),
-        "destroy": lambda: fs.destroy(f"{base}/.vfs/trash"),
+        "destroy": lambda: fs.destroy(f"/trash{base}/f.txt"),
         "accept_body": lambda: fs.accept_body(f"{base}/f.txt", authority=Authority.system()),
         "mkdir": lambda: fs.mkdir(f"{base}/d"),
         "mkedge": lambda: fs.mkedge(source=f"{base}/a.py", target=f"{base}/b.py", edge_type="imports"),

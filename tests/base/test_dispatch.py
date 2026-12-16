@@ -438,16 +438,14 @@ async def test_restore_addressing_a_bind_site_is_busy() -> None:
     assert a.calls == []
 
 
-async def test_destroy_addressing_a_bind_site_is_busy() -> None:
-    # The guard fires on the stored path a trash path names, before storage
-    # could accept it — a bound region is never destroy's to remove.
+async def test_destroy_at_a_mounts_trash_head_runs_its_pass() -> None:
+    # A mount's trash head (/trash/m) dispatches to that mount's retention pass at /.vfs/trash.
     root = AsyncVirtualFileSystem()
     a = RecorderStorage()
     await root.add_mount(a, "/m")
-    result = await root.destroy("/.vfs/trash/m")
-    assert result.success is False
-    assert result.errors[0].kind is ErrorKind.busy
-    assert a.calls == []
+    result = await root.destroy("/trash/m")
+    assert result.success is True
+    assert a.calls == [("destroy", {"path": "/.vfs/trash"})]
 
 
 async def test_destroy_region_containing_bind_site_is_busy() -> None:
@@ -456,7 +454,7 @@ async def test_destroy_region_containing_bind_site_is_busy() -> None:
     root = AsyncVirtualFileSystem()
     a = RecorderStorage()
     await root.add_mount(a, "/data/a", parents=True)
-    result = await root.destroy("/.vfs/trash/data")
+    result = await root.destroy("/trash/data")
     assert result.success is False
     assert result.errors[0].kind is ErrorKind.busy
     assert a.calls == []
@@ -2432,12 +2430,12 @@ async def test_a_trash_path_key_reaches_the_storage_as_it_was_named() -> None:
     root = AsyncVirtualFileSystem()
     child = RecorderStorage()
     await root.add_mount(child, "/m")
-    await root.restore("/m/.vfs/trash/f.txt", if_vid=VID)
+    await root.restore("/trash/m/f.txt", if_vid=VID)
     [(op, kwargs)] = child.calls
     assert (op, kwargs["path"], kwargs["if_vids"]) == ("restore", "/.vfs/trash/f.txt", {"/.vfs/trash/f.txt": VID})
-    mixed = await root.restore(paths=["/m/.vfs/trash/f.txt"], if_vids={"/m/f.txt": VID})
+    mixed = await root.restore(paths=["/trash/m/f.txt"], if_vids={"/m/f.txt": VID})
     assert [error.kind for error in mixed.errors] == [ErrorKind.invalid]
-    keyed = await root.delete(paths=["/m/f.txt"], if_vids={"/m/.vfs/trash/f.txt": VID})
+    keyed = await root.delete(paths=["/m/f.txt"], if_vids={"/trash/m/f.txt": VID})
     assert [error.kind for error in keyed.errors] == [ErrorKind.invalid]
     assert len(child.calls) == 1
 
@@ -2449,8 +2447,8 @@ async def test_a_trash_listing_handed_back_reaches_the_deleted_rows() -> None:
         assert (await root.write(path=f"/d/{name}.txt", content=f"deleted {name}")).success is True
         assert (await root.delete(f"/d/{name}.txt")).success is True
     assert (await root.write(path="/d/a.txt", content="live a")).success is True
-    listed = (await root.ls("/.vfs/trash")).paths
-    assert listed == tuple(f"/.vfs/trash/d/{name}.txt" for name in "abc")
+    listed = (await root.ls("/trash")).paths
+    assert listed == tuple(f"/trash/d/{name}.txt" for name in "abc")
 
     async def live_version() -> int | None:
         return (await root.stat("/d/a.txt")).one().version
@@ -2466,7 +2464,7 @@ async def test_a_trash_listing_handed_back_reaches_the_deleted_rows() -> None:
     assert await live_version() == version
     blocked = await root.restore(paths=listed)
     assert [error.kind for error in blocked.errors] == [ErrorKind.exists]
-    assert len((await root.ls("/.vfs/trash")).rows) == 3
+    assert len((await root.ls("/trash")).rows) == 3
     assert (await root.move("/d/a.txt", "/d/aside.txt")).success is True
     restored = await root.restore(paths=listed)
     assert restored.success is True and len(restored.rows) == 3
@@ -2478,7 +2476,7 @@ async def test_a_vid_guards_a_restore_named_by_its_trash_path() -> None:
         root = AsyncVirtualFileSystem(storage=InMemoryStorage())
         if mount:
             await root.add_mount(InMemoryStorage(), mount)
-        own, trash = f"{mount}/f.txt", f"{mount}/.vfs/trash/f.txt"
+        own, trash = f"{mount}/f.txt", f"/trash{mount}/f.txt"
 
         async def alive(path: str = own, face: AsyncVirtualFileSystem = root) -> int:
             return len((await face.stat(path)).rows)
@@ -2887,7 +2885,7 @@ async def test_route_restore_to_guards_every_router_refusal() -> None:
     assert (await root.restore("/a.txt", to="/sub")).errors[0].kind == ErrorKind.busy
 
     # Invalid destination path on read-only sub-mount fires invalid before read_only (matches root mount).
-    assert (await root.restore("/ro/a.txt", to="/ro/.vfs/trash/x")).errors[0].kind == ErrorKind.invalid
+    assert (await root.restore("/ro/a.txt", to="/trash/ro/x")).errors[0].kind == ErrorKind.invalid
 
     # Read-only mount gate refusal.
     assert (await root.restore("/ro/a.txt", to="/ro/b.txt")).errors[0].kind == ErrorKind.read_only

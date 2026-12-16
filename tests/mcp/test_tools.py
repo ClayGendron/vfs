@@ -629,12 +629,10 @@ async def test_batch_read_over_mcp_respects_wire_read_byte_ceiling_without_leaki
             assert "/pub/c.txt" not in fetched_content_paths
 
             # Trashed paths are charged on the deleted side just like live paths.
-            trashed = await session.call_tool(
-                "read", {"paths": ["/.vfs/trash/pub/gone.txt", "/pub/a.txt", "/pub/b.txt"]}
-            )
+            trashed = await session.call_tool("read", {"paths": ["/trash/pub/gone.txt", "/pub/a.txt", "/pub/b.txt"]})
             assert trashed.structured_content is not None
             assert [row["path"] for row in trashed.structured_content["rows"]] == [
-                "/.vfs/trash/pub/gone.txt",
+                "/trash/pub/gone.txt",
                 "/pub/a.txt",
             ]
             assert any(e["kind"] == "vfs.budget_exhausted.truncated" for e in trashed.structured_content["errors"])

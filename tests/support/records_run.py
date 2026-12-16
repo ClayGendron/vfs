@@ -205,7 +205,7 @@ async def build_records_run(
         assert (await fs.delete("/drafts/old.md", authority=AGENT_FOR_ALICE)).success
 
         _set_clock(clock, datetime(2026, 12, 2, 9, 4, tzinfo=UTC))
-        assert (await fs.destroy("/.vfs/trash/drafts/notes.md", authority=SYSTEM)).success
+        assert (await fs.destroy("/trash/drafts/notes.md", authority=SYSTEM)).success
 
         # Backdate /drafts/old.md past trash_days so the root trash destroy expires it cleanly.
         expired_at = datetime.now(UTC) - timedelta(days=91)

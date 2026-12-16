@@ -490,7 +490,7 @@ class AsyncSession:
             path, paths, to=to, parents=parents, request_key=request_key, authority=self._authority
         )
 
-    async def destroy(self, path: str = "/.vfs/trash") -> Rows[Change]:
+    async def destroy(self, path: str = "/trash") -> Rows[Change]:
         return await self._guard().destroy(path, authority=self._authority)
 
     async def accept_body(self, path: str) -> Rows[Change]:

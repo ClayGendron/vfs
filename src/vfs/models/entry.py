@@ -49,7 +49,7 @@ from pydantic import (
 from vfs.authority import Provenance  # noqa: TC001 — Pydantic needs Provenance at runtime
 from vfs.models.media import SNIFF_LENGTH, RenderStatus, Source, sniff_mime
 from vfs.models.version import BodyMetrics, Version, measure_bytes, measure_text
-from vfs.paths import ROOT, ObjectKind, Path, is_reserved_directory
+from vfs.paths import ROOT, ObjectKind, Path, is_reserved_directory, rebase_face_path, unrebase_face_path
 from vfs.vid import Vid  # noqa: TC001 — Pydantic needs this at runtime for field resolution
 
 # Stored kinds whose rows carry text content; everything else refuses
@@ -403,11 +403,11 @@ class Row(BaseModel):
 
     def with_mount(self, mount: str) -> Self:
         """Frozen copy re-rooted under *mount* — the router's outbound rebase."""
-        return self.model_copy(update={"path": self.path.with_mount(mount)})
+        return self.model_copy(update={"path": rebase_face_path(self.path, Path(mount))})
 
     def without_mount(self, mount: str) -> Self:
         """Frozen copy with the *mount* prefix stripped — the inbound rebase."""
-        return self.model_copy(update={"path": self.path.without_mount(mount)})
+        return self.model_copy(update={"path": unrebase_face_path(self.path, Path(mount))})
 
     def fused_with(self, other: Self) -> Self:
         """This row joined with *other*, a row of the same path: the left row wins whole."""

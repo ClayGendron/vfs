@@ -21,7 +21,14 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from vfs.paths import Path, rebase_overflows, resolve_path
+from vfs.paths import (
+    Path,
+    rebase_face_overflows,
+    rebase_face_path,
+    rebase_overflows,
+    resolve_path,
+    unrebase_face_path,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -542,18 +549,18 @@ class ResultError(BaseModel):
         updates: dict[str, Any] = {"source": source}
         data = dict(self.data or {})
         if self.path is not None:
-            if rebase_overflows(mount, self.path):
+            if rebase_face_overflows(mount, self.path):
                 overflow = dict(data.get("vfs.overflow") or {})
                 overflow.setdefault("local_path", str(self._local(self.path)))
                 data["vfs.overflow"] = overflow
                 updates["path"] = None
             else:
-                updates["path"] = self.path.with_mount(mount)
+                updates["path"] = rebase_face_path(self.path, mount)
         for key, overflow_key in ((TARGET_KEY, "target"), (TRASH_PATH_KEY, "trash_path")):
             raw = data.get(key)
             if raw is not None:
                 parsed = resolve_path(raw).path
-                if parsed is None or rebase_overflows(mount, parsed):
+                if parsed is None or rebase_face_overflows(mount, parsed):
                     overflow = dict(data.get("vfs.overflow") or {})
                     overflow.setdefault(
                         overflow_key, self._local_raw(raw) if parsed is None else str(self._local(parsed))
@@ -561,7 +568,7 @@ class ResultError(BaseModel):
                     data["vfs.overflow"] = overflow
                     del data[key]
                 else:
-                    data[key] = str(parsed.with_mount(mount))
+                    data[key] = str(rebase_face_path(parsed, mount))
         if data != (self.data or {}):
             updates["data"] = data
         return self.model_copy(update=updates)
@@ -575,21 +582,22 @@ class ResultError(BaseModel):
         producer's own frame the error has no upstream hop, so the
         round-trip ``e.with_mount(m).without_mount(m) == e`` holds.
         """
+        mount_path = Path(mount)
         updates: dict[str, Any] = {}
         if self.path is not None:
-            updates["path"] = self.path.without_mount(mount)
+            updates["path"] = unrebase_face_path(self.path, mount_path)
         if self.source is not None:
-            stripped = self.source.without_mount(mount)
+            stripped = self.source.without_mount(mount_path)
             updates["source"] = None if stripped == "/" else stripped
         data = dict(self.data or {})
         changed = False
         target = data.get(TARGET_KEY)
         if target is not None:
-            data[TARGET_KEY] = str(Path(target).without_mount(mount))
+            data[TARGET_KEY] = str(unrebase_face_path(Path(target), mount_path))
             changed = True
         trash_path = data.get(TRASH_PATH_KEY)
         if trash_path is not None:
-            data[TRASH_PATH_KEY] = str(Path(trash_path).without_mount(mount))
+            data[TRASH_PATH_KEY] = str(unrebase_face_path(Path(trash_path), mount_path))
             changed = True
         if changed:
             updates["data"] = data

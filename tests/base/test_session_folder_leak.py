@@ -145,15 +145,15 @@ CASES: Final = (
     Case(
         "restore",
         "restore",
-        lambda fs, who, at: fs.restore(f"/.vfs/trash{at}/gone.txt", authority=who),
+        lambda fs, who, at: fs.restore(f"/trash{at}/gone.txt", authority=who),
         NOT_FOUND,
     ),
+    Case("read", "read of the trash", lambda fs, who, at: fs.read(f"/trash{at}/gone.txt", authority=who), NOT_FOUND),
+    Case("ls", "ls of the trash", lambda fs, who, at: fs.ls(f"/trash{at}", authority=who), NOT_FOUND),
     Case(
-        "read", "read of the trash", lambda fs, who, at: fs.read(f"/.vfs/trash{at}/gone.txt", authority=who), NOT_FOUND
+        "glob", "glob of the trash", lambda fs, who, at: fs.glob("**", paths=[f"/trash{at}"], authority=who), NOT_FOUND
     ),
-    Case("ls", "ls of the trash", lambda fs, who, at: fs.ls(f"/.vfs/trash{at}", authority=who), NOT_FOUND),
-    Case("glob", "glob of the trash", lambda fs, who, at: fs.glob(f"/.vfs/trash{at}/**", authority=who), NO_ROW),
-    Case("destroy", "destroy", lambda fs, who, at: fs.destroy(f"/.vfs/trash{at}/gone.txt", authority=who), NOT_FOUND),
+    Case("destroy", "destroy", lambda fs, who, at: fs.destroy(f"/trash{at}/gone.txt", authority=who), NOT_FOUND),
     Case("grant", "grant", lambda fs, who, at: fs.grant(at, "dee", "read", authority=who), INVALID),
     Case("revoke", "revoke", lambda fs, who, at: fs.revoke(at, "dee", authority=who), INVALID),
     Case("set_posture", "set_posture", lambda fs, who, at: fs.set_posture(at, "read", authority=who), INVALID),

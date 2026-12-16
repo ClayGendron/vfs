@@ -5,8 +5,9 @@ A :term:`view` is one of the five reserved names at the root of the file system
 stored in no storage. ``/dev`` lists the four shell streams (``null``,
 ``stderr``, ``stdin``, ``stdout``), serves empty content for ``/dev/null``, and
 refuses reads of the other three outside a shell line. ``/proc`` is held and
-answers ``not_found`` until served. ``/bin``, ``/mcp`` and ``/trash`` answer as
-empty directories here until their own subsystems supply entries.
+answers ``not_found`` until served. ``/bin`` and ``/mcp`` answer as empty
+directories here until their own subsystems supply entries, while ``/trash`` is
+routed across each mount's trash view by ``vfs.base`` and ``vfs.listing``.
 
 This module is not public. ``vfs.base`` dispatches read verbs aimed at a view
 path here after gating capabilities, cursor keys, hop budgets, and policies.
@@ -243,7 +244,7 @@ def _answer_dev(
 
 
 def _answer_empty_view(op: Op, path: Path) -> Outcome:
-    """Answer a point or listing read at an empty listed view (``/bin``, ``/mcp``, ``/trash``)."""
+    """Answer a point or listing read at an empty listed view (``/bin``, ``/mcp``)."""
     if path.depth == 1:
         if op == "stat":
             return Rows[EntryRow](ops=("stat",), rows=(bare_directory(path),))

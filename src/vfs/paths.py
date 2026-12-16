@@ -48,9 +48,11 @@ MAX_SEGMENT_LENGTH = 255  # UTF-8 bytes (POSIX NAME_MAX)
 
 METADATA_ROOT = "/.vfs"
 
-# The trash view's address: a deleted row stays at its own path with a
+# The trash view's seam address: a deleted row stays at its own path with a
 # tombstone, and this head addresses the tombstoned rows beneath ``<rest>``.
 TRASH_ROOT = f"{METADATA_ROOT}/trash"
+# The trash view's face address at the root of the file system.
+TRASH_VIEW = "/trash"
 # The longest live path whose trash address (``TRASH_ROOT + stored``) still fits ``MAX_PATH_LENGTH``.
 MAX_STORED_PATH_LENGTH = MAX_PATH_LENGTH - len(TRASH_ROOT)  # 1013 UTF-8 bytes
 # The mutations that name a deleted row by its trash path; every other refuses a path beneath the head.
@@ -58,7 +60,7 @@ TRASH_TARGET_VERBS: frozenset[str] = frozenset({"restore", "destroy"})
 # Verbs that place a new live path and must reserve room for ``TRASH_ROOT`` so deletion stays addressable.
 _CREATING_VERBS: frozenset[str | None] = frozenset({None, "write", "mkdir"})
 # Why destroy refuses an address outside the trash view: it acts only on what is already deleted.
-DESTROY_ADDRESS = "destroy acts on the trash: delete the entry, then destroy `/.vfs/trash/<path>`"
+DESTROY_ADDRESS = "destroy acts on the trash: delete the entry, then destroy `/trash/<path>`"
 
 # The seven Unix names reserved as the first segment at the root of a file system, and nowhere else.
 RESERVED_ROOT_NAMES: Final[frozenset[str]] = frozenset({"bin", "dev", "home", "mcp", "proc", "tmp", "trash"})
@@ -415,6 +417,29 @@ def local_after(after: Path | None, mount: str) -> LocalAfter:
     return LocalAfter("past", None)
 
 
+def local_after_trash(after: Path | None, mount: str) -> LocalAfter:
+    """Return a face trash listing key ``after`` in the seam trash coordinates of the mount at ``mount``.
+
+    A face trash key names ``/trash/<whole>``. When *after* lies outside
+    ``/trash``, it starts the mount if it sorts before ``/trash/`` and is
+    ``"past"`` otherwise.
+    """
+    if after is None:
+        return LocalAfter("start", None)
+    whole = strip_face_trash_head(after)
+    if whole is None:
+        return LocalAfter("start", None) if after < TRASH_VIEW + "/" else LocalAfter("past", None)
+    if mount == "/":
+        if whole == "/":
+            return LocalAfter("start", None)
+        return LocalAfter("key", Path(trash_path_of(whole)))
+    local = local_after(whole, mount)
+    if local.state == "key":
+        assert local.key is not None
+        return LocalAfter("key", Path(trash_path_of(local.key)))
+    return local
+
+
 class ResolvedPath(NamedTuple):
     """Outcome of the path gate: a canonical path, or a rejection reason."""
 
@@ -751,6 +776,85 @@ def face_address(path: str) -> Path:
     return canonical
 
 
+def is_face_trash_path(value: str) -> bool:
+    """Whether *value* is the face trash head ``/trash`` or lies beneath it."""
+    return value == TRASH_VIEW or value.startswith(TRASH_VIEW + "/")
+
+
+def strip_face_trash_head(value: str) -> Path | None:
+    """The live path a face trash address names — ``/`` for ``/trash`` — or ``None`` outside ``/trash``."""
+    if value == TRASH_VIEW:
+        return ROOT
+    if value.startswith(TRASH_VIEW + "/"):
+        return Path._brand(value[len(TRASH_VIEW) :])
+    return None
+
+
+def face_trash_path_of(whole: str) -> str:
+    """The face trash address of a global live path *whole*: ``/data/c.md`` becomes ``/trash/data/c.md``."""
+    return TRASH_VIEW if whole == "/" else TRASH_VIEW + whole
+
+
+def trash_address(seam: str, mount: str = "/") -> Path:
+    """Map a mount-local seam trash path on *mount* to its face address beneath ``/trash``.
+
+    Inverse of :func:`seam_trash_address`. ``/.vfs/trash`` on ``/`` maps to
+    ``/trash``, ``/.vfs/trash`` on ``/data`` maps to ``/trash/data``, and
+    ``/.vfs/trash/c.md`` on ``/data`` maps to ``/trash/data/c.md``. Any path
+    outside ``/.vfs/trash`` returns itself unchanged as a :class:`Path`.
+    """
+    canonical = seam if isinstance(seam, Path) else Path(seam)
+    stored = strip_trash_head(canonical)
+    if stored is None:
+        return canonical
+    mount_path = mount if isinstance(mount, Path) else Path(mount)
+    whole = Path._brand(stored).with_mount(mount_path)
+    return Path(face_trash_path_of(whole))
+
+
+def seam_trash_address(face: str, mount: str = "/") -> Path:
+    """Map a face trash path owned by *mount* to its mount-local seam trash address beneath ``/.vfs/trash``.
+
+    Inverse of :func:`trash_address`. ``/trash`` on ``/`` maps to ``/.vfs/trash``,
+    ``/trash/data`` on ``/data`` maps to ``/.vfs/trash``, and ``/trash/data/c.md``
+    on ``/data`` maps to ``/.vfs/trash/c.md``. Any path outside ``/trash`` returns
+    itself unchanged as a :class:`Path`.
+    """
+    canonical = face if isinstance(face, Path) else Path(face)
+    whole = strip_face_trash_head(canonical)
+    if whole is None:
+        return canonical
+    mount_path = mount if isinstance(mount, Path) else Path(mount)
+    local = whole.without_mount(mount_path)
+    return Path(trash_path_of(local))
+
+
+def rebase_face_overflows(mount: Path, local: Path) -> bool:
+    """Whether rebasing *local* onto *mount* (mapping seam trash to ``/trash``) exceeds ``MAX_PATH_LENGTH``."""
+    if is_trash_path(local):
+        stored = strip_trash_head(local)
+        assert stored is not None
+        mount_len = 0 if mount == "/" else byte_length(mount)
+        stored_len = 0 if stored == "/" else byte_length(stored)
+        return byte_length(TRASH_VIEW) + mount_len + stored_len > MAX_PATH_LENGTH
+    return rebase_overflows(mount, local)
+
+
+def rebase_face_path(local: Path, mount: Path) -> Path:
+    """Re-root mount-local *local* under *mount*, mapping seam trash paths to face ``/trash`` addresses."""
+    if is_trash_path(local):
+        return trash_address(local, mount)
+    return local.with_mount(mount)
+
+
+def unrebase_face_path(path: Path, mount: Path) -> Path:
+    """Strip *mount* from a face *path*, inverting :func:`rebase_face_path` for both live and trash paths."""
+    whole = strip_face_trash_head(path)
+    if whole is not None and (mount == "/" or whole == mount or whole.startswith(mount + "/")):
+        return seam_trash_address(path, mount)
+    return path.without_mount(mount)
+
+
 # ---------------------------------------------------------------------------
 # Namespace helpers
 # ---------------------------------------------------------------------------
@@ -972,7 +1076,7 @@ def check_mutable_path(path: Path, *, verb: str | None = None) -> tuple[bool, st
     if verb in _CREATING_VERBS and byte_length(path) > MAX_STORED_PATH_LENGTH:
         return (
             False,
-            f"Path too long to store (max {MAX_STORED_PATH_LENGTH} bytes, reserving '{TRASH_ROOT}')",
+            f"Path too long to store (max {MAX_STORED_PATH_LENGTH} bytes, reserving room for its trash address)",
         )
     return True, ""
 
@@ -1048,7 +1152,7 @@ def check_target_path(path: Path, *, verb: str, at_root: bool = False) -> tuple[
     if verb in _CREATING_VERBS and byte_length(path) > MAX_STORED_PATH_LENGTH:
         return (
             False,
-            f"Path too long to store (max {MAX_STORED_PATH_LENGTH} bytes, reserving '{TRASH_ROOT}')",
+            f"Path too long to store (max {MAX_STORED_PATH_LENGTH} bytes, reserving room for its trash address)",
         )
     return True, ""
 

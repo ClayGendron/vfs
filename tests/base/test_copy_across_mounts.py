@@ -265,10 +265,10 @@ async def test_cross_mount_copy_source_and_dest_gates() -> None:
     assert r_nc.errors[0].kind is ErrorKind.unsupported and r_nc.errors[0].path == Path("/nocopy")
     r_nr = await fs.copy("/noread/a.txt", "/src/a.txt", authority=ALICE)
     assert r_nr.errors[0].kind is ErrorKind.unsupported and r_nr.errors[0].path == Path("/noread")
-    r_trash = await fs.copy("/src/.vfs/trash/a.txt", "/ro/a.txt", authority=ALICE)
-    assert r_trash.errors[0].kind is ErrorKind.invalid and r_trash.errors[0].path == Path("/src/.vfs/trash/a.txt")
-    r_dst_vfs = await fs.copy("/src/a.txt", "/ro/.vfs/trash/a.txt", authority=ALICE)
-    assert r_dst_vfs.errors[0].kind is ErrorKind.invalid and r_dst_vfs.errors[0].path == Path("/ro/.vfs/trash/a.txt")
+    r_trash = await fs.copy("/trash/src/a.txt", "/ro/a.txt", authority=ALICE)
+    assert r_trash.errors[0].kind is ErrorKind.invalid and r_trash.errors[0].path == Path("/trash/src/a.txt")
+    r_dst_vfs = await fs.copy("/src/a.txt", "/trash/ro/a.txt", authority=ALICE)
+    assert r_dst_vfs.errors[0].kind is ErrorKind.invalid and r_dst_vfs.errors[0].path == Path("/trash/ro/a.txt")
     assert src_rec.calls == [] and dst_rec.calls == []
     await fs.close()
 
@@ -360,7 +360,7 @@ async def test_occupied_tombstoned_and_replace_across_mounts() -> None:
     over_tomb = await fs.copy("/src/a.txt", "/dst/gone.txt", authority=ALICE)
     assert over_tomb.success is True
     assert (await fs.read("/dst/gone.txt", authority=ALICE)).rows[0].content == "new-body"
-    assert (await fs.read("/dst/.vfs/trash/gone.txt", authority=SYSTEM)).rows[0].content == "trashed-body"
+    assert (await fs.read("/trash/dst/gone.txt", authority=SYSTEM)).rows[0].content == "trashed-body"
 
     # replace=True updates occupant in place keeping entry_id/owner, archiving old body as version,
     # even without transfer_replace trait on dst.

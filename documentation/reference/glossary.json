@@ -141,7 +141,7 @@
   },
   {
     "term": "Trash",
-    "summary": "The view at /.vfs/trash that lists the newest deleted row at each path, where each can be read and restored.",
+    "summary": "The unified view at /trash that lists deleted rows from every mount by their whole path, kept in the storage that held each row.",
     "types": []
   },
   {
