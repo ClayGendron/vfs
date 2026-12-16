@@ -22,11 +22,12 @@ from vfs import (
 )
 from vfs import catalogue as catalogue_module
 from vfs.catalogue import CATALOGUE_SLICE
+from vfs.deadline import row_ceiling, verb_ceilings
 from vfs.kernel_store.stamps import Stamp, stamps_in_turn
 from vfs.kernel_store.turns import NO_TURN
 from vfs.offload import MEASURE_OFFLOAD_ITEMS
 from vfs.paths import MAX_PATH_LENGTH, Path
-from vfs.results import ErrorKind, Outcome, Rows, Rungs, classified
+from vfs.results import ErrorKind, Outcome, Rows, Rungs, Severity, classified
 from vfs.steps import LsStep, ReadStep, StatStep
 from vfs.storage import TransportError
 from vfs.storage.protocol import RUNGS_AT
@@ -155,7 +156,7 @@ async def test_empty_bin_head_and_mount_local_bin_directory() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Decision 10 rung table (none / list / read)
+# Rung visibility table (none / list / read)
 # ---------------------------------------------------------------------------
 
 
@@ -219,6 +220,14 @@ async def test_rung_table_across_verbs_whole_paged_own_path_and_read_head() -> N
     ]
     rd_read = await fs.read("/bin/t_read", authority=ANN)
     assert rd_read.success and "Readable tool alpha." in (rd_read.one().content or "")
+    for col_call in (
+        fs.stat("/bin/t_read", columns=frozenset({"content"}), authority=ANN),
+        fs.ls("/bin/t_read", columns=frozenset({"content"}), authority=ANN),
+        fs.tree("/bin/t_read", columns=frozenset({"content"}), authority=ANN),
+        fs.glob("*", paths=["/bin/t_read"], columns=frozenset({"content"}), authority=ANN),
+    ):
+        col_res = await col_call
+        assert col_res.success and col_res.one().content == rd_read.one().content
 
     # ls /bin whole and limit=1.
     ls_whole = await fs.ls("/bin", authority=ANN)
@@ -278,7 +287,7 @@ async def test_rung_table_across_verbs_whole_paged_own_path_and_read_head() -> N
 
 
 # ---------------------------------------------------------------------------
-# Decision 11 non-leakage (direct, deeper paths, failed rungs_at, session stamps)
+# Non-leakage (direct, deeper paths, trailing hidden tool, failed rungs_at, session stamps)
 # ---------------------------------------------------------------------------
 
 
@@ -302,6 +311,7 @@ async def test_hidden_tool_is_indistinguishable_from_absent_including_counts_fai
         assert (await fs.ls("/bin", authority=ANN)).success
 
     fs_with.add_tool(_make_tool("secret", "Top secret manual.", spy))
+    fs_with.add_tool(_make_tool("zzz_secret", "Trailing hidden manual.", spy))
 
     def _signature(res: Any) -> tuple[Any, ...]:
         return (
@@ -318,6 +328,7 @@ async def test_hidden_tool_is_indistinguishable_from_absent_including_counts_fai
         lambda f: f.tree("/bin/secret", authority=ANN),
         lambda f: f.glob("*", paths=["/bin/secret"], authority=ANN),
         lambda f: f.grep("secret", paths=["/bin/secret"], authority=ANN),
+        lambda f: f.search("secret", paths=["/bin/secret"], authority=ANN),
         lambda f: f.stat("/bin/secret/x", authority=ANN),
         lambda f: f.read("/bin/secret/x", authority=ANN),
         lambda f: f.ls("/bin/secret/x", authority=ANN),
@@ -329,10 +340,13 @@ async def test_hidden_tool_is_indistinguishable_from_absent_including_counts_fai
         lambda f: f.ls("/bin", authority=ANN),
         lambda f: f.ls("/bin", limit=1, authority=ANN),
         lambda f: f.ls("/bin", after="/bin/alpha", limit=1, authority=ANN),
+        lambda f: f.ls("/bin", after="/bin/zeta", limit=1, authority=ANN),
         lambda f: f.tree("/bin", authority=ANN),
         lambda f: f.tree("/bin", limit=1, authority=ANN),
+        lambda f: f.tree("/bin", after="/bin/zeta", limit=1, authority=ANN),
         lambda f: f.glob("*", paths=["/bin"], authority=ANN),
         lambda f: f.glob("*", paths=["/bin"], limit=1, authority=ANN),
+        lambda f: f.glob("*", paths=["/bin"], after="/bin/zeta", limit=1, authority=ANN),
         lambda f: f.grep("Top", paths=["/bin"], authority=ANN),
     ]
     for probe in probes:
@@ -726,6 +740,7 @@ async def test_grant_between_pages_modes_shadowed_rows_mutations_and_storage_cap
         lambda: fs_unsup.glob("*", paths=["/bin"], authority=ANN),
         lambda: fs_unsup.grep("Present", paths=["/bin"], authority=ANN),
         lambda: fs_unsup.traverse("outbound", "/bin", authority=ANON),
+        lambda: fs_unsup.traverse("outbound", "/bin/present", authority=ANN),
         lambda: fs_unsup.search("Present", paths=["/bin"], authority=ANN),
     ):
         res = await call()
@@ -884,6 +899,146 @@ async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_error
     await sfs.close()
 
 
+async def test_wire_ceilings_glob_point_roots_locate_posture_and_columns(tmp_path: FsPath) -> None:
+    """Mutant: bypass wire ceilings, skip rest in paged glob, bypass locate /bin posture, or drop set/list columns."""
+    # 1. Mixed stored + /bin batch read obeys read_bytes ceiling in both path orders on SQLite and InMemory.
+    sql_store = SQLiteStorage(path=tmp_path / "ceilings.db")
+    fs = AsyncVirtualFileSystem(storage=sql_store)
+    assert (await fs.write(path="/docs/small.txt", content="hello", parents=True, authority=SYSTEM)).success
+    fs.add_tool(_make_tool("alpha", "Alpha needle " + ("a" * 300)))
+    fs.add_tool(_make_tool("big_tool", "Big manual " + ("x" * 2000)))
+
+    with verb_ceilings(read_bytes=100):
+        mixed1 = await fs.read(paths=["/docs/small.txt", "/bin/big_tool"], authority=SYSTEM)
+        assert mixed1.paths == ("/docs/small.txt",)
+        assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in mixed1.errors)
+
+        mixed2 = await fs.read(paths=["/bin/big_tool", "/docs/small.txt"], authority=SYSTEM)
+        assert mixed2.paths == ("/bin/big_tool",)
+        assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in mixed2.errors)
+
+        bin_only = await fs.read(paths=["/bin/alpha", "/bin/big_tool", "/bin/does_not_exist"], authority=SYSTEM)
+        assert bin_only.paths == ("/bin/alpha",)
+        assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in bin_only.errors)
+
+        bin_then_stored = await fs.read(paths=["/bin/alpha", "/bin/big_tool", "/docs/small.txt"], authority=SYSTEM)
+        assert bin_then_stored.paths == ("/bin/alpha",)
+        assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in bin_then_stored.errors)
+
+    mem_fs = AsyncVirtualFileSystem()
+    assert (await mem_fs.write(path="/docs/small.txt", content="hello", parents=True, authority=SYSTEM)).success
+    mem_fs.add_tool(_make_tool("big_tool", "Big manual " + ("x" * 2000)))
+    with verb_ceilings(read_bytes=100):
+        mem_mix = await mem_fs.read(paths=["/docs/small.txt", "/bin/big_tool"], authority=SYSTEM)
+        assert mem_mix.paths == ("/docs/small.txt",)
+        assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in mem_mix.errors)
+    await mem_fs.close()
+
+    # Merged /bin (3 rows) + /dev (5 rows) crosses row_ceiling(6) only after merging.
+    with row_ceiling(6):
+        merged_cap = await fs.glob("*", paths=["/bin", "/dev"], authority=SYSTEM)
+        assert len(merged_cap.rows) == 6
+        assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in merged_cap.errors)
+
+    # 2. Unpaged ls, batched ls, unpaged glob, and mixed /bin+/dev glob obey row_ceiling.
+    for i in range(12):
+        fs.add_tool(_make_tool(f"c{i:02d}", f"Ceiling tool {i}."))
+    with row_ceiling(5):
+        ls_capped = await fs.ls("/bin", authority=SYSTEM)
+        assert len(ls_capped.rows) == 5
+        assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in ls_capped.errors)
+
+        batch_ls_capped = await fs.ls(paths=["/bin"] * 5, authority=SYSTEM)
+        assert len(batch_ls_capped.rows) == 5
+        assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in batch_ls_capped.errors)
+
+        batch_pts_capped = await fs.ls(paths=[f"/bin/c{i:02d}" for i in range(8)], authority=SYSTEM)
+        assert len(batch_pts_capped.rows) == 5
+        assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in batch_pts_capped.errors)
+
+        glob_capped = await fs.glob("*", paths=["/bin"], authority=SYSTEM)
+        assert len(glob_capped.rows) == 5
+        assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in glob_capped.errors)
+
+        mixed_glob_capped = await fs.glob("*", paths=["/bin", "/dev"], authority=SYSTEM)
+        assert len(mixed_glob_capped.rows) == 5
+        assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in mixed_glob_capped.errors)
+
+    # 3. locate("/bin", exists=True) obeys /bin anonymous posture while /bin/<name> stays absent.
+    assert (await fs.set_posture("/", "read_write", authority=SYSTEM)).success
+    assert (await fs.set_posture("/bin", "none", authority=SYSTEM)).success
+    loc_denied = await fs.locate("/bin", exists=True, authority=ANON)
+    assert loc_denied.exists is None and loc_denied.note is not None
+    assert (await fs.set_posture("/bin", "list", authority=SYSTEM)).success
+    loc_allowed = await fs.locate("/bin", exists=True, authority=ANON)
+    assert loc_allowed.exists is True and loc_allowed.kind == "directory"
+    loc_tool = await fs.locate("/bin/alpha", exists=True, authority=ANON)
+    assert loc_tool.exists is False
+
+    # 4. grep/stat accept set, list, and tuple columns on /bin; search on absent tool returns not_found.
+    assert (await fs.grant("/bin/alpha", "ann", "read", authority=SYSTEM)).success
+    col_set: Any = {"content"}
+    col_list: Any = ["content"]
+    col_tuple: Any = ("content",)
+    for cols in (col_set, col_list, col_tuple):
+        g_col = await fs.grep("needle", paths=["/bin"], columns=cols, authority=ANN)
+        assert g_col.success and g_col.paths == ("/bin/alpha",) and g_col.one().content is not None
+    stat_list_cols: Any = ["can_read"]
+    st_list = await fs.stat("/bin/alpha", columns=stat_list_cols, authority=ANN)
+    assert st_list.success and st_list.one().can_read is True
+    sr_absent = await fs.search("needle", paths=["/bin/does_not_exist"], authority=ANN)
+    assert [e.kind for e in sr_absent.errors] == [ErrorKind.not_found]
+    await fs.close()
+
+    # 5. Paged glob over /bin + point roots sorting past CATALOGUE_SLICE never skips tools in rest.
+    gfs = AsyncVirtualFileSystem()
+    for i in range(CATALOGUE_SLICE + 10):
+        gfs.add_tool(_make_tool(f"t{i:04d}", f"Tool {i}."))
+    gfs.add_tool(_make_tool("z1", "Point root z1."))
+    gfs.add_tool(_make_tool("z2", "Point root z2."))
+    assert (await gfs.set_posture("/bin", "none", authority=SYSTEM)).success
+    for path in (f"/bin/t{CATALOGUE_SLICE + 4:04d}", "/bin/z1", "/bin/z2"):
+        assert (await gfs.grant(path, "ann", "list", authority=SYSTEM)).success
+    whole_mix = await gfs.glob("*", paths=["/bin", "/bin/z1", "/bin/z2"], authority=ANN)
+    drained_mix = await _drain_glob(gfs, "*", paths=["/bin", "/bin/z1", "/bin/z2"], limit=1, authority=ANN)
+    assert (
+        tuple(r.path for r in drained_mix)
+        == whole_mix.paths
+        == (
+            Path("/bin"),
+            Path(f"/bin/t{CATALOGUE_SLICE + 4:04d}"),
+            Path("/bin/z1"),
+            Path("/bin/z2"),
+        )
+    )
+    await gfs.close()
+
+    # 6. SQLite trailing hidden tool has identical SQL count and failure behavior on after="/bin/alpha".
+    s_with = SQLiteStorage(path=tmp_path / "with.db")
+    s_without = SQLiteStorage(path=tmp_path / "without.db")
+    f_with = AsyncVirtualFileSystem(storage=s_with)
+    f_without = AsyncVirtualFileSystem(storage=s_without)
+    for target_fs in (f_with, f_without):
+        target_fs.add_tool(_make_tool("alpha", "Visible."))
+        assert (await target_fs.set_posture("/bin", "none", authority=SYSTEM)).success
+        assert (await target_fs.grant("/bin/alpha", "ann", "read", authority=SYSTEM)).success
+        assert (await target_fs.ls("/bin", authority=ANN)).success
+    f_with.add_tool(_make_tool("zzz_hidden", "Hidden trailing."))
+    for call in (
+        lambda f: f.ls("/bin", after="/bin/alpha", limit=1, authority=ANN),
+        lambda f: f.tree("/bin", after="/bin/alpha", limit=1, authority=ANN),
+        lambda f: f.glob("*", paths=["/bin"], after="/bin/alpha", limit=1, authority=ANN),
+    ):
+        sql_w = recorded(s_with)
+        sql_wo = recorded(s_without)
+        r_w = await call(f_with)
+        r_wo = await call(f_without)
+        assert r_w.success == r_wo.success and r_w.rows == r_wo.rows and r_w.next_after == r_wo.next_after
+        assert len(sql_w) == len(sql_wo)
+    await f_with.close()
+    await f_without.close()
+
+
 # ---------------------------------------------------------------------------
 # Scale count test (10,000 tools on SQLite & Postgres)
 # ---------------------------------------------------------------------------
@@ -907,11 +1062,13 @@ async def test_ten_thousand_tools_rights_and_page_counts(engine: str, tmp_path: 
         assert (await fs.stat("/bin", authority=ANN)).success
 
         rungs_calls = 0
+        asked_widths: list[int] = []
         real_rungs_at = storage.rungs_at
 
         async def _counted_rungs_at(*args: Any, **kwargs: Any) -> Rungs:
             nonlocal rungs_calls
             rungs_calls += 1
+            asked_widths.append(len(kwargs["paths"]))
             return await real_rungs_at(*args, **kwargs)
 
         storage.rungs_at = _counted_rungs_at  # type: ignore[method-assign]
@@ -930,18 +1087,28 @@ async def test_ten_thousand_tools_rights_and_page_counts(engine: str, tmp_path: 
         ]
         assert len(posture_reads) == 1
 
-        # Sparse 1-in-100: page of 50 makes at most 2 rungs_at calls, and draining equals oracle.
+        # Sparse 1-in-100: page of 50 asks Slice 1 (CATALOGUE_SLICE + head) then rest -> exactly 2 calls.
         rungs_calls = 0
+        asked_widths.clear()
         first_page = await fs.ls("/bin", limit=50, authority=ANN)
         assert first_page.success and len(first_page.rows) == 50
-        assert rungs_calls <= 2
+        assert rungs_calls == 2 and asked_widths[0] == CATALOGUE_SLICE + 1
 
         drained, _ = await _drain_ls(fs, "/bin", limit=50, authority=ANN)
         assert tuple(r.path for r in drained) == expected_visible
 
-        # None granted: page of 50 makes at most 2 rungs_at calls.
+        # None granted: page of 50 asks Slice 1 then rest -> exactly 2 calls.
         bob = Authority.of(Principal("bob"))
         rungs_calls = 0
         empty_page = await fs.ls("/bin", limit=50, authority=bob)
         assert empty_page.success and empty_page.rows == () and empty_page.next_after is None
-        assert rungs_calls <= 2
+        assert rungs_calls == 2
+
+        # Dense: grant /bin list to carol -> page of 50 finishes in 1 slice call of 256 + head.
+        carol = Authority.of(Principal("carol"))
+        assert (await fs.grant("/bin", "carol", "list", authority=SYSTEM)).success
+        rungs_calls = 0
+        asked_widths.clear()
+        dense_page = await fs.ls("/bin", limit=50, authority=carol)
+        assert dense_page.success and len(dense_page.rows) == 50 and dense_page.next_after is not None
+        assert rungs_calls == 1 and asked_widths == [CATALOGUE_SLICE + 1]

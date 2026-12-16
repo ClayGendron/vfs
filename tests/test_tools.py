@@ -7,6 +7,7 @@ import json
 import pathlib
 import threading
 import warnings
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 import pytest
@@ -306,22 +307,30 @@ def test_decorator_refusals_raise_at_decoration() -> None:
 
 
 async def test_callable_objects_sync_and_async_install_from_dunder_call() -> None:
-    """Mutant: inspect the object instead of type(obj).__call__ or drop async detection."""
+    """Mutant: inspect the object or class docstring instead of type(obj).__call__, or drop async detection."""
 
     class _SyncCounter:
-        """Count characters."""
+        """Internal host class docstring that must never appear in the manual."""
 
         def __init__(self, offset: int) -> None:
             self.offset = offset
 
         def __call__(self, text: str) -> int:
+            """Count characters."""
             return len(text) + self.offset
 
     class _AsyncEcho:
-        """Echo text back."""
+        """Internal async host class docstring."""
 
         async def __call__(self, text: str) -> str:
             return text
+
+    @dataclass
+    class _DataclassCallable:
+        api_key_slot: str
+
+        def __call__(self, query: str) -> str:
+            return query
 
     class _BoundHost:
         def __init__(self, prefix: str) -> None:
@@ -333,7 +342,12 @@ async def test_callable_objects_sync_and_async_install_from_dunder_call() -> Non
 
     sync_tool = tool(name="char_count")(_SyncCounter(10))
     async_tool = tool(name="echo_obj")(_AsyncEcho())
+    dc_tool = tool(name="dc_search")(_DataclassCallable(api_key_slot="secret"))
     bound_tool = tool(_BoundHost("ok:").tag)
+    assert sync_tool.is_async is False
+    assert async_tool.is_async is True
+    assert dc_tool.is_async is False
+    assert bound_tool.is_async is False
     assert sync_tool("abc") == 13
     assert await async_tool("hi") == "hi"
     assert bound_tool("hi") == "ok:hi"
@@ -341,15 +355,103 @@ async def test_callable_objects_sync_and_async_install_from_dunder_call() -> Non
     fs = AsyncVirtualFileSystem()
     fs.add_tool(sync_tool)
     fs.add_tool(async_tool)
+    fs.add_tool(dc_tool)
     fs.add_tool(bound_tool)
     manual = (await fs.read("/bin/char_count", authority=SYSTEM)).one().content
     assert manual is not None
     assert "Count characters." in manual
+    assert "Internal host class" not in manual
     assert "self" not in manual
     assert '"properties":{"text":{"type":"string"}}' in manual
-    assert (await fs.read("/bin/echo_obj", authority=SYSTEM)).one().content is not None
+    echo_manual = (await fs.read("/bin/echo_obj", authority=SYSTEM)).one().content
+    assert echo_manual is not None and echo_manual.startswith("Arguments:\n")
+    dc_manual = (await fs.read("/bin/dc_search", authority=SYSTEM)).one().content
+    assert dc_manual is not None and "api_key_slot" not in dc_manual and dc_manual.startswith("Arguments:\n")
     bound_manual = (await fs.read("/bin/tag", authority=SYSTEM)).one().content
     assert bound_manual is not None and "Prefix text with the host tag." in bound_manual
+    await fs.close()
+
+
+async def test_direct_tool_invariants_self_hint_unwrap_and_no_future_annotations() -> None:
+    """Mutant: bypass invariants via direct Tool(...), blame return on self hint, or fail to unwrap __wrapped__."""
+
+    def good(x: str) -> str:
+        return x
+
+    async def good_async(x: str) -> str:
+        return x
+
+    def unannotated(x) -> int:  # type: ignore[no-untyped-def]
+        return 0
+
+    bad_name: Any = 123
+    bad_async: Any = "no"
+    with pytest.raises(TypeError):
+        Tool(name=bad_name, function=good, is_async=False)
+    with pytest.raises(TypeError):
+        Tool(name="ok", function=good, is_async=bad_async)
+    for bad in ("../etc/passwd", "a/b", ""):
+        with pytest.raises(ValueError):
+            Tool(name=bad, function=good, is_async=False)
+    with pytest.raises(TypeError):
+        Tool(name="unann", function=unannotated, is_async=False)
+    with pytest.raises(ValueError, match="is_async"):
+        Tool(name="mismatch", function=good_async, is_async=False)
+
+    # Annotated self on a callable object that cannot be resolved in module globals does not break or blame return.
+    class _SelfHintObj:
+        def __call__(self: Any, text: str) -> int:
+            return len(text)
+
+    _SelfHintObj.__call__.__annotations__ = {"self": "MissingSelfType", "text": "str", "return": "int"}
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(tool(name="self_hint")(_SelfHintObj()))
+    assert (await fs.read("/bin/self_hint", authority=SYSTEM)).success
+
+    # Cross-namespace @functools.wraps unwraps __wrapped__ so the truly failing parameter is named.
+    mod_ns: dict[str, Any] = {}
+    exec(
+        "from __future__ import annotations\n"
+        "class AType:\n"
+        "    pass\n"
+        "def inner(x: AType, y: MissingY) -> int:\n"
+        "    return 0\n",
+        mod_ns,
+    )
+    inner = mod_ns["inner"]
+
+    @functools.wraps(inner)
+    def wrapped(x: Any, y: Any) -> int:
+        return inner(x, y)
+
+    with pytest.raises(TypeError) as exc_wrap:
+        fs.add_tool(tool(name="cross_wrap")(wrapped))
+    assert "'y'" in str(exc_wrap.value)
+
+    # Wrapper setting __wrapped__ without copying __annotations__ falls back without KeyError.
+    def bare_wrap(x: int) -> int:
+        return x
+
+    bare_ref: Any = bare_wrap
+    bare_ref.__annotations__ = {}
+    bare_ref.__wrapped__ = inner
+    with pytest.raises(TypeError) as exc_bare:
+        fs.add_tool(tool(name="bare_wrap")(bare_wrap))
+    assert "'y'" in str(exc_bare.value)
+
+    # Without `from __future__ import annotations`, forward refs work under PEP 649 (Python 3.14+) too.
+    pep_ns: dict[str, Any] = {"tool": tool}
+    exec(
+        "@tool\ndef lazy_ref(item: 'LaterInt') -> int:\n    return 1\nLaterInt = int\n",
+        pep_ns,
+    )
+    fs.add_tool(pep_ns["lazy_ref"])
+    assert (await fs.read("/bin/lazy_ref", authority=SYSTEM)).success
+
+    # remove_tool refuses non-string arguments with TypeError.
+    bad_remove: Any = tool(good)
+    with pytest.raises(TypeError):
+        fs.remove_tool(bad_remove)
     await fs.close()
 
 
@@ -615,13 +717,14 @@ async def test_word_count_manual_matches_spec_byte_for_byte() -> None:
 
 
 async def test_manual_rules_types_padding_titles_defaults_docstrings_bytes_and_no_return() -> None:
-    """Mutant: break any of decision 8's five formatting rules."""
+    """Mutant: break any manual formatting rule (column padding, type words, titles, defaults, trailing spaces)."""
 
     @tool
     def aligned(
         a: int | None,
         longer_name: _Target,
-        mid: Annotated[str, Field(title="Body", description="The payload.")] = "hi",
+        mid: Annotated[str, Field(title="Body", description="The payload.  ")] = "hi",
+        blank_desc: Annotated[str, Field(description="   ")] = "ok",
         where: pathlib.Path = pathlib.Path("/tmp/out"),
         pair: tuple[int, int] = (1, 2),
         blob: bytes = b"hi",
@@ -646,6 +749,7 @@ async def test_manual_rules_types_padding_titles_defaults_docstrings_bytes_and_n
         "  a            integer|null  required",
         "  longer_name  json          required",
         '  mid          string        default "hi"  The payload.',
+        '  blank_desc   string        default "ok"',
         '  where        string        default "/tmp/out"',
         "  pair         array         default [1,2]",
         '  blob         string        default "aGk="',

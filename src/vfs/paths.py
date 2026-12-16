@@ -750,6 +750,17 @@ def view_root_of(path: Path) -> Path | None:
     return None if name is None else Path._brand(f"/{name}")
 
 
+def resolve_seam_address(path: Path) -> ResolvedPath:
+    """Resolve *path* to its root-storage seam address under ``/.vfs`` when it lies in ``/bin`` or ``/mcp``.
+
+    Non-raising counterpart to :func:`seam_address` for callers that surface
+    overlong seam translations as ``invalid`` errors instead of raising.
+    """
+    if view_name(path) in _SEAM_VIEW_NAMES:
+        return resolve_path(METADATA_ROOT + path)
+    return ResolvedPath(path=path, error=None)
+
+
 def seam_address(path: str) -> Path:
     """Map a face address beneath ``/bin`` or ``/mcp`` to its root-storage seam address beneath ``/.vfs``.
 
@@ -865,7 +876,11 @@ def rebase_face_path(local: Path, mount: Path) -> Path:
 
 
 def unrebase_face_path(path: Path, mount: Path) -> Path:
-    """Strip *mount* from a face *path*, inverting :func:`rebase_face_path` for both live and trash paths."""
+    """Strip *mount* from a face *path*, inverting :func:`rebase_face_path` for live and trash paths.
+
+    Root seam-view translation (``/.vfs/bin/...`` and ``/.vfs/mcp/...`` to ``/bin/...`` and
+    ``/mcp/...``) is outbound-only so face tool paths stay unchanged under ``without_mount("/")``.
+    """
     whole = strip_face_trash_head(path)
     if whole is not None and (mount == "/" or whole == mount or whole.startswith(mount + "/")):
         return seam_trash_address(path, mount)

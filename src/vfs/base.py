@@ -68,7 +68,16 @@ from vfs.authority import (
 from vfs.call_ids import current_session, note_current_mount
 from vfs.call_log import LOG_LIFETIME, CallLog, logged_as, logs_calls, validate_log_options
 from vfs.caller_rights import shown_rights
-from vfs.catalogue import EMPTY_CATALOGUE, Catalogue, answer_bin_batch, answer_bin_fanout, answer_bin_read
+from vfs.catalogue import (
+    BIN_HEAD,
+    EMPTY_CATALOGUE,
+    Catalogue,
+    GrepViewOptions,
+    answer_bin_read,
+    dispatch_view_batch,
+    dispatch_view_fanout,
+    dispatch_view_single,
+)
 from vfs.cursor import Cursor
 from vfs.deadline import (
     WALL_TIME_BUDGET,
@@ -173,6 +182,7 @@ from vfs.paths import (
     rebase_face_path,
     reserved_root_name,
     resolve_path,
+    resolve_seam_address,
     seam_trash_address,
     strip_face_trash_head,
     strip_trash_head,
@@ -266,7 +276,7 @@ from vfs.storage.dispatch import dispatch_storage
 from vfs.storage.replace import EditOperation
 from vfs.storage.session_changes import CONFIRM_DEADLINE, REWIND_UNDOES, Filing, records_changes
 from vfs.turns import decode_shell_state, encode_shell_state
-from vfs.views import answer_view_batch, answer_view_fanout, answer_view_read
+from vfs.views import answer_view_read
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Sequence
@@ -2929,12 +2939,24 @@ class AsyncVirtualFileSystem(Kernel):
             globs_not = expand_channel("globs_not", globs_not)
         except PatternError as exc:
             return refused("grep", classified(ErrorKind.invalid, detail=str(exc)))
+        grep_opts = GrepViewOptions(
+            pattern=pattern,
+            case_mode=case_mode,
+            fixed_strings=fixed_strings,
+            word_regexp=word_regexp,
+            invert_match=invert_match,
+            before_context=before_context,
+            after_context=after_context,
+            output_mode=output_mode,
+            max_count=max_count,
+        )
         build = partial(
             self._grep_dispatches,
             filters=PathFilters(admissions=globs, exclusions=globs_not, ext=ext, ext_not=ext_not),
             op="grep",
             answer=Rows[GrepHit],
             authority=authority,
+            grep_options=grep_opts,
             pattern=pattern,
             case_mode=case_mode,
             fixed_strings=fixed_strings,
@@ -3853,7 +3875,19 @@ class AsyncVirtualFileSystem(Kernel):
                         authority=authority,
                     )
                 )
-            if coros:
+            if op == "read" and (budget := current_read_budget()) is not None:
+                first_is_view = _is_router_view(rebase_face_path(batch[0], slot.mount.path))
+                ordered = list(reversed(coros)) if first_is_view and len(coros) == 2 else coros
+                for coro in ordered:
+                    if budget.truncated:
+                        coro.close()
+                        continue
+                    before_used = budget.used
+                    part = await coro
+                    if isinstance(part, Rows) and part.rows and budget.used == before_used and not budget.truncated:
+                        part = as_answer(_enforce_read_budget(as_answer(part, Rows[EntryRow]), budget), answer)
+                    parts.append(part)
+            elif coros:
                 parts.extend(await gather_settled(coros))
             if shadow_trash:
                 parts.append(
@@ -3907,8 +3941,8 @@ class AsyncVirtualFileSystem(Kernel):
                 return refused(op, unkept)
             kwargs["request_key"] = request_key
         if op not in _MEMBERSHIP_OPS:
-            if terminal.mount.path == ROOT and view_name(full) in ("bin", "mcp"):
-                seam_resolved = resolve_path(METADATA_ROOT + full)
+            if terminal.mount.path == ROOT:
+                seam_resolved = resolve_seam_address(full)
                 if seam_resolved.path is None:
                     return refused(op, classified(ErrorKind.invalid, full, detail=seam_resolved.error))
                 kwargs["path"] = seam_resolved.path
@@ -4252,6 +4286,7 @@ class AsyncVirtualFileSystem(Kernel):
         op: Op,
         answer: type[A],
         depth: int | None = None,
+        grep_options: GrepViewOptions | None = None,
         authority: Authority | None,
         **kwargs: object,
     ) -> _Dispatches[A] | None:
@@ -4291,7 +4326,7 @@ class AsyncVirtualFileSystem(Kernel):
             kwargs = {**kwargs, "limit": depth}
         capable = {**plan.unscoped, **{key: mount for key, (mount, _rels) in plan.scoped.items()}}
         raw_columns = kwargs.get("columns")
-        view_columns = raw_columns if isinstance(raw_columns, frozenset) else None
+        view_columns = frozenset(raw_columns) if isinstance(raw_columns, (frozenset, set, tuple, list)) else None
         view_coro = (
             self._dispatch_view_fanout(
                 listing.mounts[ROOT],
@@ -4303,7 +4338,7 @@ class AsyncVirtualFileSystem(Kernel):
                 max_count=None,
                 cursor=None,
                 columns=view_columns,
-                grep_options=kwargs if op == "grep" else None,
+                grep_options=grep_options,
                 authority=authority,
             )
             if plan.views
@@ -4869,10 +4904,15 @@ class AsyncVirtualFileSystem(Kernel):
         """Return ``row`` with what :meth:`MountListing.located <vfs.listing.MountListing.located>` finds."""
         if terminal.mount.path == ROOT and _is_router_view(terminal.full):
             await self._check_shadowed_views(terminal.mount)
-            barred = await self._anonymous_view_refusal(terminal.mount, "stat", authority, (terminal.full,))
-            if barred is not None:
-                return row._replace(note=barred[0].message or f"could not stat {row.path}")
-            stat = answer_view_read("stat", Rows[EntryRow], terminal.full)
+            if terminal.full == BIN_HEAD:
+                stat = await answer_bin_read(
+                    self._catalogue, terminal.mount, "stat", Rows[EntryRow], terminal.full, who=authority
+                )
+            else:
+                barred = await self._anonymous_view_refusal(terminal.mount, "stat", authority, (terminal.full,))
+                if barred is not None:
+                    return row._replace(note=barred[0].message or f"could not stat {row.path}")
+                stat = answer_view_read("stat", Rows[EntryRow], terminal.full)
             refusal = next(
                 (err for err in stat.errors if err.is_fatal and kind_family(err.kind) is not ErrorKind.not_found),
                 None,
@@ -5082,23 +5122,20 @@ class AsyncVirtualFileSystem(Kernel):
             return refused(op, grant.refusal, answer=answer)
         try:
             await self._check_shadowed_views(mount)
-            if view_name(full) == "bin":
-                who = caller_for(authority, self._default_authority, op=op)
-                return await answer_bin_read(
-                    self._catalogue,
-                    mount,
-                    op,
-                    answer,
-                    full,
-                    who=who,
-                    columns=columns,
-                    byte_range=byte_range,
-                    version=version,
-                    cursor=cursor,
-                )
-            if (barred := await self._anonymous_view_refusal(mount, op, authority, (full,))) is not None:
-                return refused(op, *barred, answer=answer)
-            return answer_view_read(op, answer, full, columns=columns, byte_range=byte_range, version=version)
+            who = caller_for(authority, self._default_authority, op=op)
+            return await dispatch_view_single(
+                self._catalogue,
+                mount,
+                op,
+                answer,
+                full,
+                who=who,
+                columns=columns,
+                byte_range=byte_range,
+                version=version,
+                cursor=cursor,
+                anonymous_refusal=partial(self._anonymous_view_refusal, mount, op, authority),
+            )
         finally:
             if grant is not None:
                 self._exit_hop(grant.token)
@@ -5121,37 +5158,19 @@ class AsyncVirtualFileSystem(Kernel):
             return refused(op, grant.refusal, answer=answer)
         try:
             await self._check_shadowed_views(mount)
-            bin_paths = [p for p in paths if view_name(p) == "bin"]
-            other_paths = [p for p in paths if view_name(p) != "bin"]
-
-            async def _bin_part() -> A:
-                who = caller_for(authority, self._default_authority, op=op)
-                return await answer_bin_batch(
-                    self._catalogue,
-                    mount,
-                    op,
-                    answer,
-                    bin_paths,
-                    who=who,
-                    columns=columns,
-                    byte_range=byte_range,
-                    version=version,
-                )
-
-            async def _other_part() -> A:
-                if (barred := await self._anonymous_view_refusal(mount, op, authority, other_paths)) is not None:
-                    return refused(op, *barred, answer=answer)
-                return answer_view_batch(
-                    op, answer, other_paths, columns=columns, byte_range=byte_range, version=version
-                )
-
-            if not bin_paths:
-                return await _other_part()
-            if not other_paths:
-                return await _bin_part()
-            ordered = (_bin_part(), _other_part()) if view_name(paths[0]) == "bin" else (_other_part(), _bin_part())
-            parts = await gather_settled(ordered)
-            return answer.merge(parts, op=op)
+            who = caller_for(authority, self._default_authority, op=op)
+            return await dispatch_view_batch(
+                self._catalogue,
+                mount,
+                op,
+                answer,
+                paths,
+                who=who,
+                columns=columns,
+                byte_range=byte_range,
+                version=version,
+                anonymous_refusal=partial(self._anonymous_view_refusal, mount, op, authority),
+            )
         finally:
             if grant is not None:
                 self._exit_hop(grant.token)
@@ -5168,74 +5187,27 @@ class AsyncVirtualFileSystem(Kernel):
         max_count: int | None,
         cursor: Cursor | None = None,
         columns: frozenset[str] | None = None,
-        grep_options: Mapping[str, Any] | None = None,
+        grep_options: GrepViewOptions | None = None,
         authority: Authority | None,
     ) -> A:
         """Answer a scoped ``glob``, ``grep``, or ``search`` aimed at root views."""
         await self._check_shadowed_views(mount)
-        admissions, exclusions, ext, ext_not, fold = filters
-        bin_roots = [root for root in roots if view_name(root) == "bin"]
-        other_roots = [root for root in roots if view_name(root) != "bin"]
-
-        async def _run_bin() -> A:
-            who = caller_for(authority, self._default_authority, op=op)
-            opts = grep_options or {}
-            return await answer_bin_fanout(
-                self._catalogue,
-                mount,
-                op,
-                answer,
-                bin_roots,
-                who=who,
-                admissions=admissions,
-                exclusions=exclusions,
-                ext=ext,
-                ext_not=ext_not,
-                fold=fold,
-                kind=kind,
-                max_count=max_count,
-                cursor=cursor,
-                columns=columns,
-                pattern=opts.get("pattern"),
-                case_mode=opts.get("case_mode", "sensitive"),
-                fixed_strings=opts.get("fixed_strings", False),
-                word_regexp=opts.get("word_regexp", False),
-                invert_match=opts.get("invert_match", False),
-                before_context=opts.get("before_context", 0),
-                after_context=opts.get("after_context", 0),
-                output_mode=opts.get("output_mode", "lines"),
-                grep_max_count=opts.get("max_count"),
-            )
-
-        async def _run_other() -> A:
-            if (barred := await self._anonymous_view_refusal(mount, op, authority, other_roots)) is not None:
-                return refused(op, *barred, answer=answer)
-            return await answer_view_fanout(
-                op,
-                answer,
-                other_roots,
-                admissions=admissions,
-                exclusions=exclusions,
-                ext=ext,
-                ext_not=ext_not,
-                fold=fold,
-                kind=kind,
-                max_count=max_count,
-            )
-
-        if not bin_roots:
-            return await _run_other()
-        if not other_roots:
-            return await _run_bin()
-        ordered = (_run_bin(), _run_other()) if view_name(roots[0]) == "bin" else (_run_other(), _run_bin())
-        parts = await gather_settled(ordered)
-        merged = answer.merge(parts, op=op)
-        if op == "glob" and cursor is None and isinstance(merged, Rows):
-            sorted_rows = sorted(merged.rows, key=lambda row: row.path)
-            if max_count is not None:
-                sorted_rows = sorted_rows[:max_count]
-            return merged.model_copy(update={"rows": tuple(sorted_rows)})
-        return merged
+        who = caller_for(authority, self._default_authority, op=op)
+        return await dispatch_view_fanout(
+            self._catalogue,
+            mount,
+            op,
+            answer,
+            roots,
+            who=who,
+            filters=filters,
+            kind=kind,
+            max_count=max_count,
+            cursor=cursor,
+            columns=columns,
+            grep_options=grep_options,
+            anonymous_refusal=partial(self._anonymous_view_refusal, mount, op, authority),
+        )
 
     async def _anonymous_view_refusal(
         self, mount: Mount, op: Op, authority: Authority | None, targets: Sequence[Path]

@@ -15,6 +15,7 @@ import functools
 import inspect
 import json
 import re
+import sys
 import typing
 import warnings
 from dataclasses import dataclass
@@ -32,7 +33,7 @@ from pydantic.fields import FieldInfo
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 
 from vfs.native import extension
-from vfs.paths import MAX_SEGMENT_LENGTH
+from vfs.paths import MAX_SEGMENT_LENGTH, Path, seam_address
 from vfs.shell.manuals import SPELLINGS
 from vfs.shell.programs import PROGRAMS
 from vfs.shell.unavailable import REFUSED_PROGRAMS
@@ -41,6 +42,23 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from pydantic_core import core_schema
+
+if sys.version_info >= (3, 14):  # pragma: no cover - Python 3.14+ PEP 649 lazy annotation support
+    import annotationlib
+
+    def _signature_no_eval(fn: Callable[..., Any]) -> inspect.Signature:
+        return inspect.signature(fn, annotation_format=annotationlib.Format.FORWARDREF)
+
+    def _raw_annotations(target: Any) -> Mapping[str, Any]:
+        return annotationlib.get_annotations(target, format=annotationlib.Format.STRING)
+else:
+
+    def _signature_no_eval(fn: Callable[..., Any]) -> inspect.Signature:
+        return inspect.signature(fn)
+
+    def _raw_annotations(target: Any) -> Mapping[str, Any]:
+        return getattr(target, "__annotations__", {})
+
 
 # ASCII command-word grammar for tool names; fullmatch rejects trailing newlines.
 _TOOL_NAME_RE: Final = re.compile(r"\A[A-Za-z_][A-Za-z0-9_-]*\Z", re.ASCII)
@@ -71,6 +89,18 @@ class Tool:
     name: str
     function: Callable[..., Any]
     is_async: bool
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str):
+            msg = f"tool name must be a str, got {type(self.name).__name__}"
+            raise TypeError(msg)
+        if not isinstance(self.is_async, bool):
+            msg = f"tool is_async must be a bool, got {type(self.is_async).__name__}"
+            raise TypeError(msg)
+        _, expected_async = _validate_callable(self.function, name=self.name, require_explicit_name=False)
+        if self.is_async is not expected_async:
+            msg = f"tool {self.name!r}: is_async={self.is_async} does not match the wrapped callable"
+            raise ValueError(msg)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """Call the wrapped function with the arguments given."""
@@ -127,6 +157,8 @@ class CompiledTool:
 
     descriptor: Tool
     name: str
+    face: Path
+    seam: Path
     input_model: type[BaseModel]
     input_schema: dict[str, Any]
     output_schema: dict[str, Any] | None
@@ -165,9 +197,13 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
     _check_defaults(descriptor.name, input_schema, has_default)
     output_schema = _build_output_schema(hints)
     manual = _render_manual(doc, sig, input_schema, output_schema, has_default)
+    face = Path(f"/bin/{descriptor.name}")
+    seam = seam_address(face)
     return CompiledTool(
         descriptor=descriptor,
         name=descriptor.name,
+        face=face,
+        seam=seam,
         input_model=model,
         input_schema=input_schema,
         output_schema=output_schema,
@@ -201,8 +237,8 @@ def _validate_name(name: str) -> None:
         raise ValueError(msg)
 
 
-def _build_descriptor(fn: Any, *, name: str | None) -> Tool:
-    """Validate a callable's kind, name, and raw signature at decoration without resolving hints."""
+def _validate_callable(fn: Any, *, name: str | None, require_explicit_name: bool) -> tuple[str, bool]:
+    """Validate *fn*'s kind, name, and raw signature without evaluating annotations."""
     if isinstance(fn, type):
         msg = f"cannot decorate class {fn.__name__!r} with @tool; pass a function or callable object"
         raise TypeError(msg)
@@ -218,19 +254,20 @@ def _build_descriptor(fn: Any, *, name: str | None) -> Tool:
         raw_name = fn.__name__ if name is None else name
         is_gen = inspect.isgeneratorfunction(target) or inspect.isasyncgenfunction(target)
         is_async = inspect.iscoroutinefunction(target)
-        sig = inspect.signature(fn)
+        sig = _signature_no_eval(fn)
     else:
         call_attr = type(fn).__call__
         if not inspect.isfunction(call_attr):
             msg = f"cannot decorate {type(fn).__name__!r} with @tool; pass a Python function or callable object"
             raise TypeError(msg)
-        if name is None:
+        if name is None and require_explicit_name:
             msg = f"callable object of type {type(fn).__name__!r} requires an explicit name= in @tool(name=...)"
             raise TypeError(msg)
+        assert name is not None
         raw_name = name
         is_gen = inspect.isgeneratorfunction(call_attr) or inspect.isasyncgenfunction(call_attr)
         is_async = inspect.iscoroutinefunction(call_attr)
-        sig = inspect.signature(fn)
+        sig = _signature_no_eval(fn)
 
     if is_gen:
         msg = f"tool {raw_name!r} cannot be a generator or async generator"
@@ -255,35 +292,48 @@ def _build_descriptor(fn: Any, *, name: str | None) -> Tool:
             msg = f"tool {raw_name!r}: parameter name {param.name!r} may not begin with '_' or 'model_'"
             raise TypeError(msg)
 
+    return raw_name, is_async
+
+
+def _build_descriptor(fn: Any, *, name: str | None) -> Tool:
+    """Validate a callable's kind, name, and raw signature at decoration without resolving hints."""
+    raw_name, is_async = _validate_callable(fn, name=name, require_explicit_name=True)
     return Tool(name=raw_name, function=fn, is_async=is_async)
 
 
 def _callable_parts(fn: Callable[..., Any]) -> tuple[Any, str | None, inspect.Signature]:
     """Return ``(hint_target, docstring, bound_signature)`` for a function, method, or callable object."""
     if inspect.isfunction(fn):
-        return fn, fn.__doc__, inspect.signature(fn)
+        return fn, fn.__doc__, _signature_no_eval(fn)
     if inspect.ismethod(fn):
-        return fn.__func__, fn.__doc__, inspect.signature(fn)
+        return fn.__func__, fn.__doc__, _signature_no_eval(fn)
     call_fn = type(fn).__call__
-    doc = call_fn.__doc__ if call_fn.__doc__ is not None else type(fn).__doc__
-    return call_fn, doc, inspect.signature(fn)
+    return call_fn, call_fn.__doc__, _signature_no_eval(fn)
 
 
 def _resolve_hints(tool_name: str, hint_target: Any, sig: inspect.Signature) -> dict[str, Any]:
     """Resolve all annotations on *hint_target*; on failure name the first failing parameter or return."""
+    target = inspect.unwrap(hint_target)
     try:
-        return typing.get_type_hints(hint_target, include_extras=True)
-    except Exception as orig_exc:
-        raw_annotations: dict[str, Any] = getattr(hint_target, "__annotations__", {})
-        globalns = getattr(hint_target, "__globals__", None)
-        for param_name in sig.parameters:
+        return typing.get_type_hints(target, include_extras=True)
+    except Exception:
+        raw_annotations = _raw_annotations(target)
+        globalns = getattr(target, "__globals__", None)
+        resolved: dict[str, Any] = {}
+        for param_name, param in sig.parameters.items():
+            raw = raw_annotations.get(param_name, param.annotation)
             try:
-                _resolve_one_hint(param_name, raw_annotations[param_name], globalns)
+                resolved[param_name] = _resolve_one_hint(param_name, raw, globalns)
             except Exception as exc:
                 msg = f"tool {tool_name!r}: cannot resolve annotation for parameter {param_name!r}: {exc}"
                 raise TypeError(msg) from exc
-        msg = f"tool {tool_name!r}: cannot resolve the return annotation: {orig_exc}"
-        raise TypeError(msg) from orig_exc
+        if "return" in raw_annotations:
+            try:
+                resolved["return"] = _resolve_one_hint("return", raw_annotations["return"], globalns)
+            except Exception as exc:
+                msg = f"tool {tool_name!r}: cannot resolve the return annotation: {exc}"
+                raise TypeError(msg) from exc
+        return resolved
 
 
 def _resolve_one_hint(name: str, annotation: Any, globalns: dict[str, Any] | None) -> Any:
@@ -362,14 +412,25 @@ def _build_output_schema(hints: Mapping[str, Any]) -> dict[str, Any] | None:
     return schema
 
 
+@functools.cache
+def _native_shell_sets() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """Frozen sets of the shell's builtins, reserved words, and library programs from the extension."""
+    native = extension()
+    return (
+        frozenset(native.SHELL_BUILTINS),
+        frozenset(native.SHELL_KEYWORDS),
+        frozenset(native.SHELL_PROGRAMS),
+    )
+
+
 def _shell_clash(name: str) -> str | None:
     """Return why *name* clashes with a live shell command table, or ``None`` if clear."""
-    native = extension()
-    if name in native.SHELL_BUILTINS:
+    builtins, keywords, library = _native_shell_sets()
+    if name in builtins:
         return "a bash builtin"
-    if name in native.SHELL_KEYWORDS:
+    if name in keywords:
         return "a shell reserved word"
-    if name in native.SHELL_PROGRAMS:
+    if name in library:
         return "a library shell program"
     if name in PROGRAMS:
         return "a host shell program"
@@ -407,7 +468,7 @@ def _render_manual(
     output_schema: Mapping[str, Any] | None,
     has_default: Mapping[str, bool],
 ) -> str:
-    """Render the UTF-8 manual text ending with one newline."""
+    """Render the UTF-8 manual text ending with one newline and no trailing line spaces."""
     blocks: list[str] = []
     cleaned = inspect.cleandoc(doc) if doc else ""
     if cleaned:
@@ -421,7 +482,7 @@ def _render_manual(
             word = _type_word(prop)
             status = f"default {_compact_json(prop['default'])}" if has_default[param_name] else "required"
             raw_desc = prop.get("description")
-            desc = raw_desc if isinstance(raw_desc, str) and raw_desc else ""
+            desc = raw_desc.rstrip() if isinstance(raw_desc, str) else ""
             cells.append((param_name, word, status, desc))
         w1 = max(len(c[0]) for c in cells)
         w2 = max(len(c[1]) for c in cells)
