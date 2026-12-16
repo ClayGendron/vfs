@@ -1,0 +1,23 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+direct exec: 0 ok ok vfs.not_found
+--- a direct exec
+    exec row present: True; rows beneath it: [('read', None, None), ('stat', None, None), ('read', None, None)]
+    policy steps (verb, parent, via): [('read', '01MA0JBNXKD1WC9ZXMFTW9RQW7', 'none'), ('stat', '01MA0JBNXKD1WC9ZXMFTW9RQW7', 'none'), ('read', '01MA0JBNXKD1WC9ZXMFTW9RQW7', 'none')]; parents equal the exec row: True
+line: 0 ok ok vfs.not_found
+--- a line that types the word
+    exec row present: True; rows beneath it: [('read', None, None), ('stat', None, None), ('read', None, None)]
+    policy steps (verb, parent, via): [('stat', '01MA0JBNYYC994KMPAT1PA0MXM', 'line'), ('read', '01MA0JBPHT6Y9VSYZBF6PF7D30', 'line'), ('stat', '01MA0JBPHT6Y9VSYZBF6PF7D30', 'line'), ('read', '01MA0JBPHT6Y9VSYZBF6PF7D30', 'line')]; parents equal the exec row: False
+session exec: 0 ok ok vfs.not_found
+--- a session's exec, the guard as the router
+    exec row present: True; rows beneath it: [('read', 's1', 't1'), ('stat', 's1', 't1'), ('read', 's1', 't1')]
+    policy steps (verb, parent, via): [('read', '01MA0JBPMHDMXHF3N3K8JNE67N', 'none'), ('stat', '01MA0JBPMHDMXHF3N3K8JNE67N', 'none'), ('read', '01MA0JBPMHDMXHF3N3K8JNE67N', 'none')]; parents equal the exec row: True
+    stamps the guard left for the provider's reads: [('/sys/x', None), ('/work/a.txt', 'd2b24de404e027fdc6be')]
+--- a cancel of a sent method while its verb waits on a slow policy
+    outer: cancelled ; tasks of the verb still running on the main loop: 0
+--- read of the root's directories: the data of wrong_kind
+    /       vfs.wrong_kind data={'kind': 'directory'}
+    /dev    vfs.wrong_kind data=None
+    /bin    vfs.wrong_kind data=None
+    /mcp    vfs.wrong_kind data=None
+    /trash  vfs.wrong_kind data={'kind': 'directory'}
+    /work   vfs.wrong_kind data={'kind': 'directory'}
