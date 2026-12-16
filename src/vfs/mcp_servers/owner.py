@@ -61,7 +61,7 @@ from vfs.offload import call_offloaded, offload_pool
 from vfs.results import ErrorKind
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable
 
     from vfs.mcp_servers.reply import RawToolReply
 
@@ -70,6 +70,8 @@ _log: Final = logging.getLogger(__name__)
 # Initial and maximum exponential reconnect backoff in milliseconds.
 _BACKOFF_INITIAL_MS: Final = 250
 _BACKOFF_MAX_MS: Final = 30_000
+# Most milliseconds spent leaving a client, such as a session DELETE a server holds open.
+_LEAVE_MS: Final = 5_000
 
 SnapshotFreshness = Literal["ok", "walk_failed", "walk_blocked", "timeout", "disconnected"]
 
@@ -559,9 +561,12 @@ class ServerOwner:
         phase = "connect"
         scope = asyncio.timeout(deadline.remaining())
         self._active_connect_scope = scope
+        leave = _ClientLeave(self._name, deadline)
         try:
             async with scope:
-                client = await stack.enter_async_context(open_mcp_client(self._target, frame_bytes=self._frame_bytes))
+                client = await stack.enter_async_context(
+                    leave.around(open_mcp_client(self._target, frame_bytes=self._frame_bytes))
+                )
                 phase = "walk"
                 snap = await self._walk_client(client, deadline)
         except BaseException as exc:
@@ -593,6 +598,7 @@ class ServerOwner:
             self._active_connect_scope = None
             ACTIVE_HTTP_OBS.reset(token)
 
+        leave.connect_deadline = None
         self._publish_snapshot(snap)
         self._connected = True
         self._backoff_ms = _BACKOFF_INITIAL_MS
@@ -995,6 +1001,50 @@ def _fail_disconnected_cmd(cmd: _ReadCmd | _CallCmd) -> None:
         cmd.reply.set_result(
             _committed_unsent(ErrorKind.backend_unavailable, 126, "the server is disconnected; the call was not sent")
         )
+
+
+class _ClientLeave:
+    """Hold one client's context so that leaving it takes at most ``_LEAVE_MS``.
+
+    Before the client served, the leave is bounded by what is left of *connect_deadline* too, so a
+    failed connection or first walk ends within ``MCP_CONNECT_MS``. The bound is a level-triggered
+    cancel scope around the whole client, given its deadline as the leave starts, so every await of
+    the leave is cancelled once it passes, a session DELETE the server holds included. An abandoned
+    leave lets the exception that ended the client through, a cancellation from outside passes, and
+    a child process is still reaped by the SDK's own shielded and bounded shutdown.
+    """
+
+    def __init__(self, name: str, deadline: Deadline) -> None:
+        self._name = name
+        self.connect_deadline: Deadline | None = deadline
+
+    def budget(self) -> float:
+        """Seconds the leave may take, read as it starts."""
+        budget = _LEAVE_MS / 1000.0
+        if self.connect_deadline is not None:
+            remaining = self.connect_deadline.remaining()
+            assert remaining is not None, "a connect deadline always has an instant"
+            budget = min(budget, remaining)
+        return budget
+
+    @contextlib.asynccontextmanager
+    async def around(self, inner: contextlib.AbstractAsyncContextManager[Any]) -> AsyncGenerator[Any, None]:
+        """Enter *inner* and leave it within :meth:`budget`, abandoning a leave that overruns."""
+        anyio = require_mcp_sdk().anyio
+        ended_by: BaseException | None = None
+        with anyio.CancelScope() as scope:
+            async with inner as client:
+                try:
+                    yield client
+                except BaseException as exc:
+                    ended_by = exc
+                    raise
+                finally:
+                    scope.deadline = anyio.current_time() + self.budget()
+        if scope.cancelled_caught:
+            _log.warning("mcp server %s: the client was left before its close finished", self._name)
+            if ended_by is not None:
+                raise ended_by
 
 
 class _WalkRejectedError(Exception):

@@ -111,6 +111,7 @@ class SdkModules:
     """Lazily imported MCP SDK symbols used by the connected-server transport and owner."""
 
     httpx2: Any
+    anyio: Any
     Client: Any
     InputRequiredRoundsExceededError: type[Exception]
     MCPError: type[Exception]
@@ -303,14 +304,21 @@ def require_mcp_sdk() -> SdkModules:
     stdio_mod = load_library("mcp.client.stdio")
     types_mod = load_library("mcp.types")
     exc_mod = load_library("mcp.shared.exceptions")
+    anyio_mod = load_library("anyio")
     if (
-        client_mod is None or http_mod is None or stdio_mod is None or types_mod is None or exc_mod is None
+        client_mod is None
+        or http_mod is None
+        or stdio_mod is None
+        or types_mod is None
+        or exc_mod is None
+        or anyio_mod is None
     ):  # pragma: no cover - broken partial install
         msg = "connecting an MCP server requires the mcp extra: pip install 'vfs-py[mcp]'"
         raise ImportError(msg)
     call_adapter: TypeAdapter[Any] = TypeAdapter(types_mod.CallToolResult | types_mod.InputRequiredResult)
     _CACHED_SDK = SdkModules(
         httpx2=httpx_mod,
+        anyio=anyio_mod,
         Client=client_mod.Client,
         InputRequiredRoundsExceededError=mcp_mod.InputRequiredRoundsExceededError,
         MCPError=exc_mod.MCPError,

@@ -1800,3 +1800,51 @@ async def test_sse_tracker_resumption_zero_walk_buffering_and_owner_race_edges(
         assert r_same_tick.reply is not None and r_same_tick.error_kind is None
     finally:
         await owner.stop(timeout=2.0)
+
+
+def _held_exit(exit_entered: asyncio.Event, exit_cancelled: list[str]) -> Any:
+    """A client context whose exit waits forever unless cancelled."""
+
+    @asynccontextmanager
+    async def _held() -> AsyncGenerator[str, None]:
+        try:
+            yield "client"
+        finally:
+            exit_entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                exit_cancelled.append("cancelled")
+                raise
+
+    return _held()
+
+
+async def test_an_abandoned_leave_lets_the_exception_that_ended_the_client_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(owner_module, "_LEAVE_MS", 50)
+    exit_cancelled: list[str] = []
+    leave = owner_module._ClientLeave("held", Deadline.after(30.0))
+    with pytest.raises(ValueError, match="served badly"):
+        async with leave.around(_held_exit(asyncio.Event(), exit_cancelled)) as client:
+            assert client == "client"
+            raise ValueError("served badly")
+    assert exit_cancelled == ["cancelled"]
+
+
+async def test_a_cancellation_during_a_leave_passes_through() -> None:
+    exit_entered = asyncio.Event()
+    exit_cancelled: list[str] = []
+    leave = owner_module._ClientLeave("held", Deadline.after(30.0))
+
+    async def _use() -> None:
+        async with leave.around(_held_exit(exit_entered, exit_cancelled)):
+            pass
+
+    task = asyncio.create_task(_use())
+    await asyncio.wait_for(exit_entered.wait(), timeout=2.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert exit_cancelled == ["cancelled"]

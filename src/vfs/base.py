@@ -1636,7 +1636,8 @@ class AsyncVirtualFileSystem(Kernel):
         (16 MiB), ``MCP_RESOURCE_BYTES`` (16 MiB), and ``MCP_IN_FLIGHT`` (16).
 
         Connects and completes the initial snapshot walk before returning; no mount is created and
-        nothing is awaited while holding the mount lock.
+        nothing is awaited while holding the mount lock. The wait, leaving the client of a failed
+        attempt included, is bounded by ``MCP_CONNECT_MS`` (30,000 ms).
 
         Raises ``TypeError`` when ``name``, ``server``, or any bound has an invalid type (including a
         ``bool`` bound); ``ValueError`` when the kernel is closed, ``name`` is invalid or already
@@ -1664,7 +1665,8 @@ class AsyncVirtualFileSystem(Kernel):
         The name is withdrawn under the mount lock before teardown starts so later calls immediately
         see ``name`` as unconnected. In-flight requests are cancelled and answered with
         ``backend_unavailable``, any child process is reaped, and the owner task is joined within
-        ``close_timeout``.
+        ``close_timeout``. Leaving the client takes at most five seconds; a session ``DELETE`` the
+        server holds open past that is abandoned.
 
         Raises ``TypeError`` when *name* is not a ``str``; ``ValueError`` when the kernel is closed or
         *name* is not currently connected (including a server still connecting); and ``TimeoutError``
