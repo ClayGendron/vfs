@@ -258,6 +258,10 @@ class Router(Protocol):
         authority: Authority | None = ...,
     ) -> ExecStreams: ...
 
+    def hop_budget(self) -> int:
+        """How deeply nested ``exec`` calls may run, the ceiling a line's ``bash FILE`` is held to."""
+        ...
+
 
 class Caller(Protocol):
     """The line a program runs in: the router, the caller's authority, and where refusals are kept."""

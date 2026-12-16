@@ -3344,7 +3344,6 @@ class AsyncVirtualFileSystem(Kernel):
             cwd=cwd,
             stdin=stdin,
             env=env,
-            hop_budget=self._hop_budget_default,
         )
         return await self._with_saved_output(run, who)
 
@@ -3395,7 +3394,6 @@ class AsyncVirtualFileSystem(Kernel):
             cwd=cwd,
             limits=limits,
             stdin=stdin,
-            hop_budget=self._hop_budget_default,
         )
         if end is not None and end != state:
             warning = await keep_line_state(store, ref, number, encode_shell_state(end))
@@ -3453,6 +3451,14 @@ class AsyncVirtualFileSystem(Kernel):
         A caller of :meth:`cli` may ask for a shorter deadline, never a longer one.
         """
         return self._lines.budgets.deadline_ms
+
+    def hop_budget(self) -> int:
+        """The ``hop_budget`` this file system was built with, 16 where it was built without one.
+
+        It bounds the kernels one call may pass through and how deeply nested ``exec`` calls may run. A
+        line's ``bash FILE`` counts as one of those calls, however the line was started.
+        """
+        return self._hop_budget_default
 
     def default_authority(self) -> Authority | None:
         """The ``default_authority`` this file system was built with, or ``None`` when it was built without one.
@@ -3887,7 +3893,6 @@ class AsyncVirtualFileSystem(Kernel):
                 cwd=str(cwd),
                 stdin=stdin,
                 env=environment,
-                hop_budget=self._hop_budget_default,
             )
 
     # -------------------------------------------------------------------

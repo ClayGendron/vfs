@@ -164,9 +164,6 @@ SHELL_NAME: Final = "bash"
 DEFAULT_PATH: Final = "/bin"
 """Default ``PATH`` for a fresh shell line and for ``command -p``."""
 
-DEFAULT_HOP_BUDGET: Final = 16
-"""Default nesting ceiling for scripts started from a line when no router hop budget is supplied."""
-
 ENVIRONMENT: Final[tuple[tuple[str, str], ...]] = (
     ("HOME", "/"),
     ("PATH", DEFAULT_PATH),
@@ -290,7 +287,8 @@ async def run_line(
     instructions the line may execute, a count as ``limits`` takes one, and ``deadline`` the
     instant it must end by, ``DEADLINE_SECONDS`` from the call when not given. ``name`` sets
     ``$0`` and the prefix of the shell's diagnostics (``SHELL_NAME`` by default), and ``args``
-    sets the positional parameters ``$1`` onward.
+    sets the positional parameters ``$1`` onward. A script the line runs by ``bash FILE`` nests no
+    deeper than ``fs``'s own ``hop_budget()``, as it would under ``cli``.
 
     ``turns`` bounds how many lines run at once, as a router's ``lines`` budget does: the line takes
     one before its machine is made and gives it back however it ends. While it waits it holds no
@@ -340,7 +338,6 @@ async def run_cli(
     cwd: str = "/",
     stdin: bytes = b"",
     env: Mapping[str, str] | None = None,
-    hop_budget: int = DEFAULT_HOP_BUDGET,
 ) -> Run:
     """A ``cli`` call: ``line`` under the router's budgets, each that ``limits`` names lowered to its value.
 
@@ -356,9 +353,7 @@ async def run_cli(
         start_env = tuple(merged.items())
     else:
         start_env = ENVIRONMENT
-    run, _writes, _end = await _cli_run(
-        fs, line, authority, lines, limits=limits, cwd=cwd, stdin=stdin, env=start_env, hop_budget=hop_budget
-    )
+    run, _writes, _end = await _cli_run(fs, line, authority, lines, limits=limits, cwd=cwd, stdin=stdin, env=start_env)
     return run
 
 
@@ -373,7 +368,6 @@ async def run_script_streams(
     cwd: str = "/",
     stdin: bytes | None = None,
     env: Mapping[str, str] | None = None,
-    hop_budget: int = DEFAULT_HOP_BUDGET,
 ) -> ExecStreams:
     """Run script *text* in a new shell under *name* and *args*, keeping ordered byte writes and an ``exec`` ``Run``.
 
@@ -397,7 +391,6 @@ async def run_script_streams(
         name=name,
         args=args,
         inherit_active=True,
-        hop_budget=hop_budget,
     )
     update: dict[str, Any] = {"ops": ("exec",)}
     if not run.success:
@@ -416,7 +409,6 @@ async def run_stored_script_streams(
     cwd: str = "/",
     stdin: bytes | None = None,
     env: Mapping[str, str] | None = None,
-    hop_budget: int = DEFAULT_HOP_BUDGET,
 ) -> ExecStreams:
     """Read, validate, and execute a stored script at *path* through *router*, keeping ordered byte writes."""
     source_bytes = effective_script_source_bytes(lines)
@@ -433,7 +425,6 @@ async def run_stored_script_streams(
         cwd=cwd,
         stdin=stdin,
         env=env,
-        hop_budget=hop_budget,
     )
 
 
@@ -467,7 +458,6 @@ async def run_session_cli(
     cwd: str | None = None,
     limits: Mapping[str, int] | None = None,
     stdin: bytes = b"",
-    hop_budget: int = DEFAULT_HOP_BUDGET,
 ) -> tuple[Run, ShellState | None]:
     """A ``cli`` call of a session: ``line`` run from ``state``, and the state its shell ended in.
 
@@ -485,9 +475,7 @@ async def run_session_cli(
     ``vfs.budget_exhausted.truncated``.
     """
     start = state.cwd if cwd is None else cwd
-    run, _writes, end = await _cli_run(
-        fs, line, authority, lines, limits=limits, cwd=start, stdin=stdin, env=state.env, hop_budget=hop_budget
-    )
+    run, _writes, end = await _cli_run(fs, line, authority, lines, limits=limits, cwd=start, stdin=stdin, env=state.env)
     if end is None:
         return run, None
     left, counted, exported = end
@@ -529,7 +517,6 @@ async def _cli_run(
     name: str = SHELL_NAME,
     args: Sequence[str] = (),
     inherit_active: bool = False,
-    hop_budget: int = DEFAULT_HOP_BUDGET,
 ) -> tuple[Run, _Writes, _End | None]:
     """``line`` under the router's budgets as :func:`run_cli` runs it, its writes, and what its end reported."""
     lowered, detail = lines.budgets.lower(limits)
@@ -558,7 +545,6 @@ async def _cli_run(
         name=name,
         args=args,
         lines=lines,
-        hop_budget=hop_budget,
     )
 
 
@@ -577,7 +563,6 @@ async def _line_run(
     name: str = SHELL_NAME,
     args: Sequence[str] = (),
     lines: RouterLines | None = None,
-    hop_budget: int = DEFAULT_HOP_BUDGET,
 ) -> tuple[Run, _Writes, _End | None]:
     """``line`` as :func:`run_line` runs it, its ordered writes, and what its end reported when it ran to it."""
     deadline = deadline if deadline is not None else Deadline.after(DEADLINE_SECONDS)
@@ -625,7 +610,6 @@ async def _line_run(
                     deadline,
                     name=name,
                     lines=lines,
-                    hop_budget=hop_budget,
                 )
         finally:
             _LINE_CEILINGS.reset(budget_token)
@@ -690,7 +674,6 @@ async def _driven(
     *,
     name: str = SHELL_NAME,
     lines: RouterLines | None = None,
-    hop_budget: int = DEFAULT_HOP_BUDGET,
 ) -> tuple[Run, _Writes, _End | None]:
     """Make the machine on a worker of the shell's pool and drive it to its end, under ``deadline``.
 
@@ -725,7 +708,7 @@ async def _driven(
                 None,
             )
         verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
-        host = _Host(fs, authority, verb_calls, deadline, capture=capture, lines=lines, hop_budget=hop_budget)
+        host = _Host(fs, authority, verb_calls, deadline, capture=capture, lines=lines)
         stdout = bytearray()
         stderr = bytearray()
         writes: list[tuple[int, bytes]] = []
@@ -886,7 +869,6 @@ class _Host:
         *,
         capture: TerminalCapture | None = None,
         lines: RouterLines | None = None,
-        hop_budget: int = DEFAULT_HOP_BUDGET,
     ) -> None:
         self._fs = fs
         self._authority = authority
@@ -894,7 +876,6 @@ class _Host:
         self._verb_budget = verb_calls
         self._verb_calls = 0
         self._lines = lines
-        self._hop_budget = hop_budget
         self._log = RefusalLog(limit=LINE_FACTS)
         self._files = OpenFileCache(fs, authority, self._log, max_bytes=READING_BYTES, capture=capture)
         self._programs = ProgramRunner(self._log)
@@ -983,8 +964,9 @@ class _Host:
     ) -> ExecStreams:
         """Run ``bash FILE`` or ``sh FILE`` directly at ``read`` alone, with no ``exec`` call."""
         target = Path(path)
-        if current_exec_depth() >= self._hop_budget:
-            detail = f"exec depth exceeded the budget of {self._hop_budget}"
+        budget = self._fs.hop_budget()
+        if current_exec_depth() >= budget:
+            detail = f"exec depth exceeded the budget of {budget}"
             return ExecStreams(
                 (), run_of(refused("exec", classified(ErrorKind.budget_exhausted, target, detail=detail)))
             )
@@ -1011,7 +993,6 @@ class _Host:
                 cwd=cwd,
                 stdin=stdin,
                 env=env,
-                hop_budget=self._hop_budget,
             )
 
     async def _wait(self, millis: int) -> tuple[str, object]:

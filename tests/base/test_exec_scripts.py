@@ -1201,6 +1201,23 @@ async def test_the_depth_of_exec_is_counted_apart_from_the_hops() -> None:
         await zero_fs.close()
 
 
+async def test_a_line_run_on_a_file_system_is_bounded_by_its_hop_budget() -> None:
+    """``run_line`` on a file system stops ``bash FILE`` at that file system's ``hop_budget``, as ``cli`` does."""
+    for budget in (3, 0):
+        fs = AsyncVirtualFileSystem(hop_budget=budget, log=False)
+        try:
+            assert fs.hop_budget() == budget
+            recursive = "echo x\nbash /w/r.sh\n"
+            assert (await fs.write(path="/w/r.sh", content=recursive, parents=True, authority=SYSTEM)).success
+            through_cli = await fs.cli("bash /w/r.sh", authority=ANN)
+            through_line = await run_line(fs, "bash /w/r.sh", ANN)
+            for ran in (through_cli, through_line):
+                assert (ran.exit_code, ran.stdout) == (137, "x\n" * budget), ran.stderr
+                assert f"budget of {budget}" in ran.stderr
+        finally:
+            await fs.close()
+
+
 async def test_a_script_run_counts_the_statements_of_one_read() -> None:
     """For a named caller on a warm storage, exec issues exactly the three SQL statements of one read before running."""
     storage = InMemoryStorage()
