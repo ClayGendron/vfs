@@ -158,7 +158,7 @@ def compare(args: argparse.Namespace) -> int:
         names ^= {w["name"] for w in baseline["workloads"]}
         shapes = [v for v in shapes if v.kind != "absent"]
         print(f"only common workloads: {len(names)} present in one file alone were skipped")
-    print(f"{baseline['meta']['vfs_commit'][:8]} -> {current['meta']['vfs_commit'][:8]} on {current['meta']['engine']}")
+    print(f"{_code(baseline)} -> {_code(current)} on {current['meta']['engine']}")
     if warning := snapshot_warning(baseline, current):
         print(warning)
     print(render(verdicts) or "no count moved past its rule")
@@ -344,6 +344,11 @@ def _line(record: dict[str, Any]) -> str:
         f"recv={counts.get('bytes_received', '-')} work={work} ms={ms}"
         + (f" error={record['error']}" if "error" in record else "")
     )
+
+
+def _code(result: dict[str, Any]) -> str:
+    # The last commit that touched vfs itself; a harness commit on the same checkout leaves it.
+    return str(result["meta"].get("vfs_code_commit") or result["meta"]["vfs_commit"])[:8]
 
 
 def _dumps(meta: dict[str, Any], records: list[dict[str, Any]]) -> str:
