@@ -1402,3 +1402,109 @@ fn execute_timed_out_marks_timeout_bounds_reached() {
     assert_eq!(rc_xargs, 124);
     assert_eq!(execs, 1);
 }
+
+/// A host whose every `Execute` spends `cost` milliseconds of its clock, or is ended at its
+/// `timeout_ms` when that is less, and whose clock answers `Value { Clock }`.
+fn run_charged(source: &str, cost: u64) -> (i32, usize, usize, Vec<String>) {
+    use shell::machine::{EntryKind, HostError, LookupEntry, ValueKind};
+    use shell::programs;
+
+    let cfg = Config {
+        cwd: "/work".to_owned(),
+        env: vec![("PATH".to_owned(), "/bin".to_owned())],
+        programs: programs::NAMES
+            .iter()
+            .map(|n| ((*n).to_owned(), ProgramKind::Library))
+            .collect(),
+        ..Config::default()
+    };
+    let mut m = Machine::with_library(source, cfg, Some(programs::run_boxed)).unwrap();
+    let mut replies = Vec::new();
+    let (mut clock, mut started, mut finished) = (0u64, 0usize, 0usize);
+    let mut asked = Vec::new();
+    loop {
+        let step = m.step(std::mem::take(&mut replies));
+        match step.status {
+            Status::Running => {
+                for (key, req) in step.requests {
+                    asked.push(format!("{req:?}"));
+                    let reply = match req {
+                        Request::Start { .. } => Reply::Error(HostError::NotFound),
+                        Request::Lookup { .. } => Reply::Found {
+                            entries: vec![LookupEntry {
+                                index: 0,
+                                kind: EntryKind::File,
+                                executable: true,
+                                readable: true,
+                            }],
+                        },
+                        Request::Value {
+                            kind: ValueKind::Clock,
+                        } => Reply::Text(clock.to_string()),
+                        Request::Execute { timeout_ms, .. } => {
+                            started += 1;
+                            match timeout_ms {
+                                Some(left) if left < cost => {
+                                    clock += left;
+                                    Reply::TimedOut
+                                }
+                                _ => {
+                                    clock += cost;
+                                    Reply::Started { input: false }
+                                }
+                            }
+                        }
+                        Request::Feed { .. } => {
+                            finished += 1;
+                            Reply::Output {
+                                stdout: Vec::new(),
+                                stderr: Vec::new(),
+                                status: Some(0),
+                            }
+                        }
+                        _ => Reply::Done,
+                    };
+                    replies.push((key, reply));
+                }
+            }
+            Status::Done(code) | Status::Ended(_, code) => return (code, started, finished, asked),
+        }
+    }
+}
+
+#[test]
+fn timeout_charges_the_time_each_started_call_spent() {
+    // 4 calls of 600 ms under 1 s: the first ends at 600, the second is given 400 and cut there.
+    let (rc, started, finished, _) = run_charged(
+        "printf '1\\n2\\n3\\n4\\n' | timeout 1 xargs -n1 ./s.sh",
+        600,
+    );
+    assert_eq!((rc, started, finished), (124, 2, 1));
+
+    // Two calls spend 1.2 s exactly: nothing is left, so no third call starts.
+    let (rc, started, finished, _) = run_charged(
+        "printf '1\\n2\\n3\\n4\\n' | timeout 1.2 xargs -n1 ./s.sh",
+        600,
+    );
+    assert_eq!((rc, started, finished), (124, 2, 2));
+
+    // A /bin tool by its bare word is charged the same way.
+    let (rc, started, finished, asked) =
+        run_charged("printf '1\\n2\\n3\\n' | timeout 1 xargs -n1 tool", 600);
+    assert_eq!((rc, started, finished), (124, 2, 1));
+    assert!(
+        asked
+            .iter()
+            .any(|r| r.contains("Execute { path: \"/bin/tool\"")),
+        "{asked:?}"
+    );
+
+    // Calls that fit run to the end; with no `timeout` the clock is never read.
+    let (rc, started, finished, _) =
+        run_charged("printf '1\\n2\\n3\\n' | timeout 2 xargs -n1 ./s.sh", 600);
+    assert_eq!((rc, started, finished), (0, 3, 3));
+    let (rc, started, finished, asked) =
+        run_charged("printf '1\\n2\\n3\\n4\\n' | xargs -n1 ./s.sh", 600);
+    assert_eq!((rc, started, finished), (0, 4, 4));
+    assert!(!asked.iter().any(|r| r.contains("Clock")), "{asked:?}");
+}

@@ -222,6 +222,9 @@ pub enum ValueKind {
     Hostname,
     /// The host's own system name.
     System,
+    /// Milliseconds on the host's monotonic clock, from no fixed start: two readings measure what
+    /// a call between them spent.
+    Clock,
 }
 
 impl ValueKind {
@@ -232,6 +235,7 @@ impl ValueKind {
         ValueKind::User,
         ValueKind::Hostname,
         ValueKind::System,
+        ValueKind::Clock,
     ];
 
     /// Canonical wire name of this value kind.
@@ -242,6 +246,7 @@ impl ValueKind {
             ValueKind::User => "user",
             ValueKind::Hostname => "hostname",
             ValueKind::System => "system",
+            ValueKind::Clock => "clock",
         }
     }
 
@@ -253,6 +258,7 @@ impl ValueKind {
             "user" => Some(ValueKind::User),
             "hostname" => Some(ValueKind::Hostname),
             "system" => Some(ValueKind::System),
+            "clock" => Some(ValueKind::Clock),
             _ => None,
         }
     }

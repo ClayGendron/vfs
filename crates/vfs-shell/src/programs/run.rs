@@ -28,8 +28,9 @@
 //! `-v` names it when the interval passes. A duration is a `sleep`
 //! interval; 0 runs the command unbounded. The interval bounds each `sleep`
 //! and each `Execute` call the command and its children start, never a sibling
-//! pipeline stage: a command that would wait past it is stopped
-//! there, and `timeout` exits 124 (128 and the signal's number with `-s KILL` or
+//! pipeline stage, and the time each call takes on the host's clock is spent
+//! from it: a command that would wait past it is stopped there, and no call
+//! starts once nothing is left, and `timeout` exits 124 (128 and the signal's number with `-s KILL` or
 //! `--preserve-status`). Other verb calls stay bounded by the line's own
 //! deadline. Status 125 on its own misuse, 127 when the command is not found.
 //!

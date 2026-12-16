@@ -10,7 +10,7 @@ use super::command::{run_host_outcome, run_library};
 use super::{Ctx, Flow, HostOutcome, absolute};
 use crate::machine::io;
 use crate::machine::shell::Shell;
-use crate::machine::{EntryKind, LookupEntry, ProgramKind, Reply, Request};
+use crate::machine::{EntryKind, LookupEntry, ProgramKind, Reply, Request, ValueKind};
 
 /// Why an existing path could not be executed (status 126).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,32 +200,30 @@ pub async fn execute_request(
         arg0,
         timeout_ms,
     };
-    match io::host_call(&sh.hub, key.clone(), request).await? {
+    let began = match timeout_ms {
+        Some(_) => host_clock(sh).await?,
+        None => None,
+    };
+    let outcome = match io::host_call(&sh.hub, key.clone(), request).await? {
         Reply::Started { input } => match run_host_outcome(sh, label, key, input).await? {
-            HostOutcome::Ran(status) => Ok(ExecOutcome::Ran(status)),
-            HostOutcome::Refused { status, message } => {
-                Ok(ExecOutcome::Refused { status, message })
-            }
-            HostOutcome::TimedOut => {
-                if let Some(ms) = timeout_ms {
-                    sh.bounds.mark_timed_out(ms);
-                }
-                Ok(ExecOutcome::Ran(124))
-            }
+            HostOutcome::Ran(status) => ExecOutcome::Ran(status),
+            HostOutcome::Refused { status, message } => ExecOutcome::Refused { status, message },
+            HostOutcome::TimedOut => return Ok(timed_out(sh, timeout_ms)),
         },
-        Reply::TimedOut => {
-            if let Some(ms) = timeout_ms {
-                sh.bounds.mark_timed_out(ms);
-            }
-            Ok(ExecOutcome::Ran(124))
-        }
-        Reply::Refused { status, message } => Ok(ExecOutcome::Refused { status, message }),
-        Reply::Error(error) => Ok(ExecOutcome::Refused {
+        Reply::TimedOut => return Ok(timed_out(sh, timeout_ms)),
+        Reply::Refused { status, message } => ExecOutcome::Refused { status, message },
+        Reply::Error(error) => ExecOutcome::Refused {
             status: 126,
             message: error.message().to_owned(),
-        }),
-        _ => Ok(ExecOutcome::NotFound),
+        },
+        _ => ExecOutcome::NotFound,
+    };
+    if let Some(began) = began
+        && let Some(ended) = host_clock(sh).await?
+    {
+        sh.bounds.charge(ended.saturating_sub(began));
     }
+    Ok(outcome)
 }
 
 /// Resolve a command word (outside functions and bash builtins) through library, `Start`,
@@ -331,4 +329,29 @@ pub async fn resolve_and_execute(
         ));
     }
     Ok(ExecOutcome::NotFound)
+}
+
+/// A call the host ended at its bound: the whole allowance it was handed is spent.
+fn timed_out(sh: &Shell, timeout_ms: Option<u64>) -> ExecOutcome {
+    if let Some(ms) = timeout_ms {
+        sh.bounds.charge(ms);
+    }
+    ExecOutcome::Ran(124)
+}
+
+/// The host's clock in milliseconds, or `None` from a host that keeps none.
+async fn host_clock(sh: &mut Shell) -> Result<Option<u64>, Flow> {
+    let key = sh.key();
+    let reply = io::host_call(
+        &sh.hub,
+        key,
+        Request::Value {
+            kind: ValueKind::Clock,
+        },
+    )
+    .await?;
+    Ok(match reply {
+        Reply::Text(text) => text.trim().parse().ok(),
+        _ => None,
+    })
 }
