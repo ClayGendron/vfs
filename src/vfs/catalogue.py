@@ -68,7 +68,6 @@ from vfs.results import (
     refused,
 )
 from vfs.results.execution import ExecStreams, run_of, writes_from_run
-from vfs.storage import SupportsRungsAt
 from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.slicing import cut_row
 from vfs.tool_context import build_tool_context
@@ -930,8 +929,10 @@ async def callable_by(
     Applies the root storage rights rule: a storage supporting ``rungs_at`` is asked once for registered
     tools and once more for connected-server tools (when each set is non-empty), a storage declaring no
     grant verbs allows every caller to call every tool with no ``rungs_at`` call, and a storage declaring
-    grants without ``rungs_at`` allows nobody to call any tool. Raises ``RuntimeError`` when ``rungs_at``
-    raises or answers with no rungs.
+    grants without ``rungs_at`` allows nobody to call any tool. The question goes through the same
+    owner every ``/bin`` verb asks, so an answer it refuses (no rungs, or a path left out or given no
+    rung) is the same refusal here. Raises ``RuntimeError`` carrying that refusal's message when
+    ``rungs_at`` raises or the answer is refused.
     """
     mcp_tools = sorted(
         (snap.tools[name] for snap in mcp_snapshots for name in snap.tool_names),
@@ -944,7 +945,6 @@ async def callable_by(
         return ()
     if mode == "no_grants" or authority.is_system:
         return (*catalogue.paths, *(entry.face for entry in mcp_tools))
-    assert isinstance(mount.storage, SupportsRungsAt)
     who_label = "a caller with no name" if authority.is_anonymous else "the caller"
     need = LEVEL_RANK[TOOL_CALL_RUNG]
     callable_paths: list[Path] = []
@@ -953,29 +953,15 @@ async def callable_by(
         groups.append([(catalogue.entries[name].seam, catalogue.entries[name].face) for name in catalogue.names])
     if mcp_tools:
         groups.append([(entry.seam, entry.face) for entry in mcp_tools])
+    failed = f"failed to inspect the tools {who_label} could call on mount {mount.path}"
     for pairs in groups:
-        seams = [seam for seam, _face in pairs]
         try:
-            answered = await mount.storage.rungs_at(paths=seams, authority=authority)
+            rungs = await _ask_rungs(mount, [seam for seam, _face in pairs], authority)
         except Exception as exc:
-            msg = f"failed to inspect the tools {who_label} could call on mount {mount.path}: {exc}"
-            raise RuntimeError(msg) from exc
-        if not answered.success or answered.rungs is None:
-            detail = answered.error_message or "rungs_at returned no rungs"
-            msg = f"failed to inspect the tools {who_label} could call on mount {mount.path}: {detail}"
-            raise RuntimeError(msg)
-        rungs = answered.rungs
-        for seam, face in pairs:
-            rung = rungs.get(seam)
-            rank = LEVEL_RANK.get(rung) if rung is not None else None
-            if rank is None:
-                msg = (
-                    f"failed to inspect the tools {who_label} could call on mount {mount.path}: "
-                    "incomplete rungs_at response"
-                )
-                raise RuntimeError(msg)
-            if rank >= need:
-                callable_paths.append(face)
+            raise RuntimeError(f"{failed}: {exc}") from exc
+        if isinstance(rungs, list):
+            raise RuntimeError(f"{failed}: {'; '.join(error.message for error in rungs)}")
+        callable_paths.extend(face for seam, face in pairs if LEVEL_RANK[rungs[seam]] >= need)
     return tuple(callable_paths)
 
 

@@ -28,6 +28,7 @@ from vfs.paths import DEV_STREAMS, LISTED_VIEW_NAMES, ROOT, Path, view_name
 from vfs.pattern_matching import ScopeChannel, compile_gates
 from vfs.results import ErrorKind, Graph, Outcome, ResultError, Rows, Severity, Versions, as_answer, classified, refused
 from vfs.storage import SupportsRungsAt, TransportError
+from vfs.storage.grants import LEVEL_RANK
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -44,6 +45,8 @@ WALL_NARROW_HINT: Final = "narrow the pattern or its exclusions"
 _DEV_STREAM_SET: Final[frozenset[str]] = frozenset(DEV_STREAMS)
 # Refusal text for reading stdin, stdout, or stderr outside a shell line.
 _STREAM_LINE_ONLY: Final = "a stream belongs to a line of the shell"
+# Why a ``rungs_at`` answer missing a path asked, or holding no rung for one, is refused.
+_INCOMPLETE_RUNGS: Final = "incomplete rungs_at response"
 
 
 # ---------------------------------------------------------------------------
@@ -126,7 +129,12 @@ async def ask_rungs(
     seam_paths: Sequence[Path],
     who: Authority,
 ) -> dict[Path, Rung] | list[ResultError]:
-    """Resolve *who*'s rung at each path in *seam_paths* via ``rungs_at``, or return classified errors."""
+    """Resolve *who*'s rung at each path in *seam_paths* via ``rungs_at``, or return classified errors.
+
+    This is the one place a router-served view asks the rights question. An answer that leaves out
+    a path asked, or maps one to something that is not a rung, breaks the ``rungs_at`` protocol and
+    fails closed as ``unavailable``, so no caller indexes a mapping it cannot trust.
+    """
     mode = root_rights_mode(storage, declared_caps)
     if mode == "unreadable_grants":
         detail = "the root storage keeps grants and cannot answer rungs_at"
@@ -143,7 +151,10 @@ async def ask_rungs(
     if not answered.success or answered.rungs is None:
         rebased = answered.with_mount(mount_path)
         return list(rebased.errors) or [classified(ErrorKind.unavailable, ROOT, detail="rungs_at failed")]
-    return answered.rungs
+    rungs = answered.rungs
+    if any(rungs.get(path) not in LEVEL_RANK for path in seam_paths):
+        return [classified(ErrorKind.unavailable, ROOT, detail=_INCOMPLETE_RUNGS)]
+    return rungs
 
 
 # ---------------------------------------------------------------------------

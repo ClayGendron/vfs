@@ -74,7 +74,7 @@ from vfs.storage.protocol import RUNGS_AT
 from vfs.tool_context import build_tool_context
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable
     from pathlib import Path as FsPath
 
     from vfs.kernel_store.store import KernelStore, Transaction
@@ -5260,6 +5260,54 @@ async def test_callable_by_reads_one_rule_of_who_is_asked_and_one_rung() -> None
         )
     finally:
         await fs_mcp.close()
+
+
+@pytest.mark.parametrize("flaw", ["missing", "not_a_rung"])
+async def test_an_incomplete_rungs_at_answer_fails_closed_the_same_from_every_caller(
+    flaw: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``rungs_at`` answer that leaves out a path, or maps one to no rung, is ``unavailable`` from every caller."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    fs.add_tool(_make_tool("alpha", "Alpha manual."))
+    fs.add_tool(_make_tool("beta", "Beta manual."))
+    real_rungs_at = storage.rungs_at
+
+    async def _flawed_rungs_at(**kwargs: Any) -> Rungs:
+        answered = await real_rungs_at(**kwargs)
+        assert answered.rungs is not None
+        rungs: dict[Path, Any] = dict(answered.rungs)
+        beta = Path("/.vfs/bin/beta")
+        if beta in rungs:
+            if flaw == "missing":
+                del rungs[beta]
+            else:
+                rungs[beta] = "everything"
+        return answered.model_copy(update={"rungs": rungs})
+
+    monkeypatch.setattr(storage, "rungs_at", _flawed_rungs_at)
+    try:
+        probes: tuple[Callable[[], Awaitable[Outcome]], ...] = (
+            lambda: fs.stat("/bin/beta", authority=ANN),
+            lambda: fs.read("/bin/beta", authority=ANN),
+            lambda: fs.ls("/bin", authority=ANN),
+            lambda: fs.ls("/bin", limit=1, authority=ANN),
+            lambda: fs.glob("*", paths=["/bin"], authority=ANN),
+            lambda: fs.glob("*", paths=["/bin"], limit=1, authority=ANN),
+            lambda: fs.grep("manual", paths=["/bin"], authority=ANN),
+            lambda: fs.exec("/bin/beta", authority=ANN),
+        )
+        for probe in probes:
+            answer = await probe()
+            assert not answer.success
+            assert [(e.kind, e.message) for e in answer.errors] == [
+                (ErrorKind.unavailable, "Unavailable: incomplete rungs_at response")
+            ]
+            assert "/.vfs/" not in answer.error_message
+        with pytest.raises(RuntimeError, match=r"mount /: Unavailable: incomplete rungs_at response$"):
+            await callable_by(fs._catalogue, fs.mounts()[0], ANN)
+    finally:
+        await fs.close()
 
 
 async def test_capabilities_holds_exec_while_a_server_is_connected(monkeypatch: pytest.MonkeyPatch) -> None:
