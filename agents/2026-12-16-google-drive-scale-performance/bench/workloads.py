@@ -12,11 +12,13 @@ from typing import TYPE_CHECKING, Any
 
 from vfs import Authority, ByteRange, Entry, Path, Principal, ScopeChannel
 
+from . import shapes
 from .corpus import EMBED_DIM, GDRIVE_PROFILES
+from .gate import GROUP_RUNG, LADDER_VERBS, ladder_name, rung_label
 from .meter import Workload
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from vfs.storage.backends.database import DatabaseStorage
 
@@ -36,12 +38,13 @@ REBUILD = "Full rebuild"
 
 @dataclass(frozen=True)
 class FrontPlan:
-    """A front: its workloads, and the database they run on."""
+    """A front: its workloads, the database they run on, and a step run once before the first of them."""
 
     name: str
     workloads: Callable[[CorpusManifest], list[Workload]]
     empty: bool = False
     embed_dim: int = EMBED_DIM
+    setup: Callable[[DatabaseStorage], Awaitable[Any]] | None = None
 
 
 def authority(profile: str) -> Authority:
@@ -266,6 +269,198 @@ def traverse(m: CorpusManifest) -> list[Workload]:
     return out
 
 
+# ---------------------------------------------------------------------------
+# The shapes that break things
+# ---------------------------------------------------------------------------
+
+DIRECTORIES = "Directories"
+GRAPH_ROWS = "Agent verb calls (traverse over derived edges)"
+SHAPE_QUERY = "ladder widget handler marker"
+
+
+def wide(m: CorpusManifest) -> list[Workload]:
+    """One page of ``ls`` and a glob with a literal prefix, in a directory of 10,000 children and one of 100.
+
+    The page is listed twice: by the reader, who holds one grant on the region, and by a member of the
+    group, who holds 1,000 grants elsewhere and so sees none of the directory's children.
+    """
+    who = Authority.of(Principal(m.shapes["reader"]))
+    member = Authority.of(Principal(m.shapes["rungs"][GROUP_RUNG]["principal"]))
+    out = []
+    for size, root in (("wide", shapes.WIDE), ("narrow", shapes.NARROW)):
+        out.append(Workload(f"shapes_ls_page_{size}", "wide", "reader", DIRECTORIES, _ls(Path(root), who, limit=100)))
+        listed = _ls(Path(root), member, limit=100)
+        out.append(Workload(f"shapes_ls_page_{size}_member", "wide", GROUP_RUNG, DIRECTORIES, listed))
+        prefixed = _glob((f"{root}/target_*",), who)
+        out.append(Workload(f"shapes_glob_prefix_{size}", "wide", "reader", DIRECTORIES, prefixed))
+    return out
+
+
+def graph(m: CorpusManifest) -> list[Workload]:
+    """Neighbourhoods from a hub, a dense cluster and a small star; meets in the cluster; a walk of a chain."""
+    who = Authority.of(Principal(m.shapes["reader"]))
+    hub, star = Path(f"{shapes.GRAPH}/hub.md"), Path(f"{shapes.GRAPH}/star.md")
+    cluster = Path(shapes.cluster_node(0))
+    out = [
+        Workload(
+            f"graph_neighborhood_d{depth}_l{limit}_{label}",
+            "graph",
+            "reader",
+            GRAPH_ROWS,
+            _walk("neighborhood", seed, depth, limit, who),
+            ordered=False,
+        )
+        for label, seed in (("hub", hub), ("cluster", cluster))
+        for depth in (2, 6)
+        for limit in (10, 128)
+    ]
+    out.append(
+        Workload(
+            "graph_neighborhood_d2_l10_star",
+            "graph",
+            "reader",
+            GRAPH_ROWS,
+            _walk("neighborhood", star, 2, 10, who),
+            ordered=False,
+        )
+    )
+    for seeds in (4, 8):
+        nodes = [Path(shapes.cluster_node(i)) for i in range(seeds)]
+        out.append(
+            Workload(
+                f"graph_meet_{seeds}_seeds", "graph", "reader", GRAPH_ROWS, _meet(nodes, 3, 128, who), ordered=False
+            )
+        )
+    walk = _walk("outbound", Path(shapes.chain_node(0)), shapes.CHAIN_DEPTH, 128, who)
+    out.append(Workload("graph_chain_walk_d12", "graph", "reader", GRAPH_ROWS, walk, ordered=False))
+    return out
+
+
+def ladder(m: CorpusManifest) -> list[Workload]:
+    """Every read verb, cold and warm, by callers of 1 to 10,000 direct grants and by a member of a group."""
+    out = []
+    for rung, facts in m.shapes["rungs"].items():
+        who = Authority.of(Principal(facts["principal"]))
+        calls = _read_verbs(Path(facts["first"]), who, marker="marker_0005" if rung == GROUP_RUNG else "marker_0000")
+        out += [
+            Workload(
+                ladder_name(verb, rung, mode),
+                "ladder",
+                rung,
+                RIGHTS,
+                calls[verb],
+                ordered=verb != "traverse",
+                cold=mode == "cold",
+                embedder=verb != "search_lexical",
+                iterations=1,
+            )
+            for verb in LADDER_VERBS
+            for mode in ("cold", "warm")
+        ]
+    return out
+
+
+def fresh(m: CorpusManifest) -> list[Workload]:
+    """Every read verb once on a storage that has opened no connection, by the 1,000-grant caller."""
+    facts = m.shapes["rungs"][rung_label(1_000)]
+    calls = _read_verbs(Path(facts["first"]), Authority.of(Principal(facts["principal"])), marker="marker_0000")
+    return [
+        Workload(
+            f"fresh_{verb}",
+            "fresh",
+            rung_label(1_000),
+            VERB_CALLS,
+            calls[verb],
+            ordered=verb != "traverse",
+            embedder=verb != "search_lexical",
+            fresh=True,
+        )
+        for verb in LADDER_VERBS
+    ]
+
+
+def hostile(m: CorpusManifest) -> list[Workload]:
+    """An index refresh of 1, 2 and 4 files whose tokens collide in the term interner, and of control files.
+
+    No warmup and no embedder: each file is 2 MiB, the interner needs no vectors, and the front's setup
+    has already folded the snapshot's dirty overlay into the index.
+    """
+    del m
+    seq = itertools.count(0)
+    return [
+        Workload(
+            f"{kind}_refresh_{files}",
+            "hostile",
+            "system",
+            PARTIAL_PASS,
+            _refresh,
+            before=_dirty(kind, files, bodies, seq),
+            embedder=False,
+            warmup=0,
+            iterations=3 if files == 2 else 1,
+            deadline_s=180,
+        )
+        for kind, bodies in (("hostile", shapes.hostile_bodies), ("control", shapes.control_bodies))
+        for files in (1, 2, 4)
+    ]
+
+
+def vector(m: CorpusManifest) -> list[Workload]:
+    """One page of 4,096 chunks at 1,536 dimensions written by an index refresh, on a database of its own."""
+    del m
+    seq = itertools.count(0)
+
+    async def page(s: DatabaseStorage) -> None:
+        n = next(seq)
+        if n == 0:
+            seed = [Entry(path=Path("/vectors/seed.txt"), content="seed")]
+            await _checked(s.write(entries=seed, parents=True, authority=_SYSTEM))
+            await _checked(s.rebuild())
+        entries = [
+            Entry(path=Path(f"/vectors/p{n:03d}/f{i:04d}.txt"), content=f"vector page {n} file {i} widget_{i % 97}")
+            for i in range(VECTOR_PAGE)
+        ]
+        await _checked(s.write(entries=entries, parents=True, authority=_SYSTEM))
+
+    return [
+        Workload(
+            f"vector_page_write_{VECTOR_PAGE}x{VECTOR_DIM}",
+            "vector",
+            "system",
+            PARTIAL_PASS,
+            _refresh,
+            before=page,
+            iterations=1,
+            deadline_s=300,
+        )
+    ]
+
+
+def group(m: CorpusManifest) -> list[Workload]:
+    """One grant to a group of 20 callers who each hold 1,000 grants through it, then one call by each member."""
+    first = Path(m.shapes["rungs"][GROUP_RUNG]["first"])
+    seq = itertools.count(0)
+
+    async def grant_then_members(s: DatabaseStorage) -> dict[str, int]:
+        target = Path(shapes.ladder_file(7 + 10 * next(seq)))
+        granted = await s.grant(path=target, principal=shapes.GROUP, level="read", authority=_SYSTEM)
+        ok = int(granted.success)
+        for member in range(shapes.GROUP_MEMBERS):
+            seen = await s.stat(path=first, authority=Authority.of(Principal(f"ladder-m{member:02d}")))
+            ok += int(seen.success and len(seen.rows) == 1)
+        return {"ok": ok}
+
+    return [
+        Workload(
+            "group_grant_then_20_members", "group", GROUP_RUNG, RIGHTS, grant_then_members, iterations=1, deadline_s=120
+        )
+    ]
+
+
+VECTOR_PAGE, VECTOR_DIM = 4_096, 1_536
+_SYSTEM = Authority.system()
+
+
 FRONTS: dict[str, FrontPlan] = {
     plan.name: plan
     for plan in (
@@ -277,6 +472,13 @@ FRONTS: dict[str, FrontPlan] = {
         FrontPlan("grep", grep),
         FrontPlan("search", search),
         FrontPlan("traverse", traverse),
+        FrontPlan("wide", wide),
+        FrontPlan("graph", graph),
+        FrontPlan("ladder", ladder),
+        FrontPlan("fresh", fresh),
+        FrontPlan("hostile", hostile, setup=lambda s: s.refresh()),
+        FrontPlan("vector", vector, empty=True, embed_dim=VECTOR_DIM),
+        FrontPlan("group", group),
     )
 }
 ALL_FRONTS = tuple(FRONTS)
@@ -345,6 +547,56 @@ def _meet(seeds: list[Path], depth: int, limit: int, who: Authority) -> Callable
         return await s.traverse(method="meet", paths=seeds, depth=depth, limit=limit, authority=who)
 
     return call
+
+
+def _read_verbs(first: Path, who: Authority, marker: str) -> dict[str, Callable[[DatabaseStorage], Any]]:
+    """The eight read verbs of the ladder, aimed at the ladder region; the answers stay small at every rung."""
+    directory = Path(str(first).rsplit("/", 1)[0])
+
+    async def grep_marker(s: DatabaseStorage) -> Any:
+        return await s.grep(pattern=marker, fixed_strings=True, max_count=50, authority=who)
+
+    return {
+        "stat": _stat(first, who),
+        "read": _read(first, who),
+        "ls": _ls(directory, who, limit=100),
+        "glob": _glob((f"{directory}/*.txt",), who, limit=100),
+        "grep": grep_marker,
+        "search_vector": _search(who, query=SHAPE_QUERY),
+        "search_lexical": _search(who, query=SHAPE_QUERY),
+        "traverse": _walk("outbound", first, 2, 10, who),
+    }
+
+
+def _stat(path: Path, who: Authority) -> Callable[[DatabaseStorage], Any]:
+    async def call(s: DatabaseStorage) -> Any:
+        return await s.stat(path=path, authority=who)
+
+    return call
+
+
+def _dirty(
+    kind: str, files: int, bodies: Callable[[int, int], list[str]], seq: itertools.count[int]
+) -> Callable[[DatabaseStorage], Any]:
+    async def write(s: DatabaseStorage) -> None:
+        n = next(seq)
+        entries = [
+            Entry(path=Path(f"/shapes/hostile/{kind}_{n:03d}/f{i}.txt"), content=body)
+            for i, body in enumerate(bodies(n, files))
+        ]
+        await _checked(s.write(entries=entries, parents=True, authority=_SYSTEM))
+
+    return write
+
+
+async def _refresh(s: DatabaseStorage) -> Any:
+    return await s.refresh()
+
+
+async def _checked(pending: Awaitable[Any]) -> None:
+    outcome = await pending
+    if not outcome.success:
+        raise RuntimeError(f"preparing a call failed: {outcome.errors[:2]}")
 
 
 def _scope(root: Path) -> ScopeChannel:

@@ -22,6 +22,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any, cast
 
 from sqlalchemy import text
@@ -87,6 +88,7 @@ async def run(args: argparse.Namespace) -> int:
     manifest = CorpusManifest.load(manifest_path)
     fronts = _fronts(args.fronts)
     meta = await result_meta(engine, manifest, admin_url)
+    meta["front_seconds"] = {}
     if engine == "postgres":
         await _require_pg_stat_statements(admin_url)
     out = pathlib.Path(args.out)
@@ -112,14 +114,18 @@ async def run(args: argparse.Namespace) -> int:
                 embed_dim=plan.embed_dim,
                 empty=plan.empty,
             )
+            started = time.perf_counter()
             await front.open()
             try:
+                if plan.setup is not None:
+                    await plan.setup((await front.storage(counted=False, embedder=False)).storage)
                 for workload in plan.workloads(manifest):
                     record = await measure(workload, front)
                     records.append(record)
                     print(_line(record), flush=True)
             finally:
                 await front.close()
+            meta["front_seconds"][name] = round(time.perf_counter() - started, 1)
             result = {"meta": meta, "workloads": records}
             out.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"wrote {len(records)} workloads to {out}", flush=True)
@@ -155,11 +161,13 @@ async def result_meta(engine: EngineKind, manifest: CorpusManifest, admin_url: s
     commit = _git(source, "rev-parse", "HEAD")
     root = pathlib.Path(_git(source, "rev-parse", "--show-toplevel"))
     dirty = bool(_git(root, "status", "--porcelain", "--untracked-files=no", "--", "src", "crates"))
+    code = _git(root, "log", "-1", "--format=%H", "--", "src", "crates")
     engine_version, vector_version = await _engine_versions(engine, admin_url)
     pages, page_size = os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")
     return {
         "vfs_commit": commit,
         "vfs_dirty": dirty,
+        "vfs_code_commit": code,
         "schema_version": SCHEMA_FORMAT_VERSION,
         "engine": engine,
         "engine_version": engine_version,

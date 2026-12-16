@@ -13,7 +13,7 @@ import subprocess
 import time
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -23,6 +23,8 @@ from vfs.embedding.hashing import HashEmbeddingProvider
 from vfs.models.rows import SCHEMA_FORMAT_VERSION
 from vfs.storage.backends.postgres import PostgresStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
+
+from .shapes import build_shapes
 
 if TYPE_CHECKING:
     from vfs.storage.backends.database import DatabaseStorage
@@ -113,6 +115,7 @@ class CorpusManifest:
     public_files: list[str]
     team_roots: dict[str, list[str]]
     write_payload_files: list[tuple[str, str]]  # (rel_name, content) from real Linux files
+    shapes: dict[str, Any]
 
     def save(self, path: pathlib.Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -716,6 +719,9 @@ async def build_snapshot(
             eres = await storage.mkedge(edges=edges_to_add[i : i + 1_000], authority=sys_auth)
             assert eres.success, eres.errors[:3]
 
+        print(f"[{engine}/{scale}] Writing the shapes region...", flush=True)
+        shapes = await build_shapes(storage)
+
         # 4. Run full rebuild (gram + lexical BM25 + chunks + embeddings + pgvector HNSW)
         print(f"[{engine}/{scale}] Running full storage.rebuild()...", flush=True)
         t_idx = time.perf_counter()
@@ -767,6 +773,7 @@ async def build_snapshot(
             public_files=public_paths[:50],
             team_roots=team_roots_map,
             write_payload_files=write_payloads,
+            shapes=shapes,
         )
     finally:
         await storage.close()

@@ -89,6 +89,7 @@ class Shape:
 
 SHAPES: tuple[Shape, ...] = (
     Shape("wide_glob_prefix", "shapes_glob_prefix_wide", "shapes_glob_prefix_narrow", "engine_work", 3),
+    Shape("wide_ls_member", "shapes_ls_page_wide_member", "shapes_ls_page_narrow_member", "engine_work", 3),
     Shape("hub_neighborhood", "graph_neighborhood_d2_l10_hub", "graph_neighborhood_d2_l10_star", "bytes_received", 3),
     Shape("hub_neighborhood", "graph_neighborhood_d2_l10_hub", "graph_neighborhood_d2_l10_star", "engine_work", 3),
     Shape("meet_seeds", "graph_meet_8_seeds", "graph_meet_4_seeds", "engine_work", 4),
