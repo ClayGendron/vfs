@@ -14,6 +14,7 @@ This module is not public.
 from __future__ import annotations
 
 import asyncio
+import base64
 import inspect
 import json
 import math
@@ -28,6 +29,15 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 import pydantic_core
 from pydantic import BaseModel, ValidationError
 
+from vfs.binding import (
+    BindJson,
+    BindRefusal,
+    BoundWords,
+    FileReadRequest,
+    PropertyBinding,
+    bind_words,
+    words_take_stdin,
+)
 from vfs.chain import judge_in_hand
 from vfs.deadline import WALL_TIME_BUDGET, Deadline, ReadBudget, current_read_budget, current_row_ceiling
 from vfs.listing import gather_settled
@@ -59,6 +69,7 @@ from vfs.results import (
 )
 from vfs.results.execution import run_of
 from vfs.shell.budgets import ShellBudgets
+from vfs.shell.invocation import absolute as absolute_from_cwd
 from vfs.storage import SupportsRungsAt, TransportError
 from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.slicing import cut_row
@@ -85,6 +96,8 @@ if TYPE_CHECKING:
 
     AnonCheck: TypeAlias = Callable[[Sequence[Path]], Coroutine[Any, Any, list[ResultError] | None]]
     ExecAdmit: TypeAlias = Callable[[Mapping[str, object]], Coroutine[Any, Any, Run | None]]
+    StatFile: TypeAlias = Callable[[str], Coroutine[Any, Any, Rows[EntryRow]]]
+    ReadFile: TypeAlias = Callable[[str, ByteRange, frozenset[str]], Coroutine[Any, Any, Rows[EntryRow]]]
 
 # Face and seam addresses of the /bin view head.
 BIN_HEAD: Final = Path("/bin")
@@ -596,6 +609,8 @@ class ToolExecRuntime:
     default_deadline_ms: int
     has_exec_policy: Callable[[], bool]
     admit_exec: ExecAdmit
+    stat_file: StatFile
+    read_file: ReadFile
 
 
 class LeftToolTasks:
@@ -651,6 +666,29 @@ class LeftToolTasks:
                         self._tasks.discard(task)
 
 
+async def answer_bin_takes_stdin(
+    catalogue: Catalogue,
+    mount: Mount,
+    full: Path,
+    *,
+    who: Authority,
+    words: Sequence[str],
+) -> bool:
+    """Prove ``contribute`` at ``/bin/<name>`` first and return whether *words* accept connected stdin."""
+    parsed = _split_bin_target(full)
+    if parsed.deeper:
+        return False
+    rungs = await _ask_rungs(mount, (parsed.seam,), who)
+    if isinstance(rungs, list):
+        return False
+    if LEVEL_RANK[rungs[parsed.seam]] < LEVEL_RANK[TOOL_CALL_RUNG]:
+        return False
+    entry = catalogue.entries.get(parsed.name)
+    if entry is None:
+        return False
+    return words_take_stdin(entry.binding, words)
+
+
 async def answer_bin_exec(
     catalogue: Catalogue,
     mount: Mount,
@@ -660,12 +698,13 @@ async def answer_bin_exec(
     words: Sequence[str],
     arguments: dict[str, Any] | None,
     stdin: bytes | None,
+    cwd: Path,
     call_template: Mapping[str, object],
     runtime: ToolExecRuntime,
 ) -> Run:
     """Execute a registered host tool at ``/bin/<name>`` (or print its manual on ``--help``)."""
     parsed = _split_bin_target(full)
-    is_help = len(words) == 1 and words[0] == "--help" and arguments is None
+    is_help = bool(words) and words[0] == "--help" and arguments is None
     required_rung: Rung = "read" if is_help else TOOL_CALL_RUNG
 
     rungs = await _ask_rungs(mount, (parsed.seam,), who)
@@ -683,49 +722,96 @@ async def answer_bin_exec(
         return run_of(refused("exec", classified(ErrorKind.permission_denied, parsed.face, detail=detail)))
 
     entry = catalogue.entries[parsed.name]
-    if stdin is not None:
-        detail = f"{entry.name}: stdin is unsupported"
-        return run_of(refused("exec", classified(ErrorKind.invalid, parsed.face, detail=detail)))
 
     if is_help:
+        if stdin is not None:
+            return _bind_refusal_run(parsed.face, entry.binding.format_refusal("standard input was not read"))
         if runtime.has_exec_policy():
-            help_call = {**call_template, "path": str(parsed.face), "args": ("--help",), "arguments": None}
+            help_call = {
+                **call_template,
+                "path": str(parsed.face),
+                "args": ("--help",),
+                "arguments": None,
+                "stdin": None,
+            }
             if (denied := await runtime.admit_exec(help_call)) is not None:
                 return run_of(denied)
         return Run(ops=("exec",), stdout=entry.manual, stderr="", exit_code=0)
 
-    # Parse input spelling: arguments={...}, ("--json", text), or empty.
     mode: Literal["arguments", "json_text", "empty"]
+    checked_arguments: dict[str, Any] | None = None
     raw_text = ""
+    option_labels: Mapping[str, str] | None = None
+
     if arguments is not None:
+        if stdin is not None:
+            return _bind_refusal_run(parsed.face, entry.binding.format_refusal("standard input was not read"))
         mode = "arguments"
-    elif not words:
-        mode = "empty"
-        raw_text = "{}"
-    elif len(words) == 2 and words[0] == "--json":
-        mode = "json_text"
-        raw_text = words[1]
+        checked_arguments = arguments
     else:
-        detail = f"{entry.name}: pass arguments as --json <object>"
-        return run_of(refused("exec", classified(ErrorKind.invalid, parsed.face, detail=detail)))
+        is_json_text_word = len(words) == 2 and words[0] == "--json" and words[1] != "-"
+        words_bytes = _total_words_bytes((words[1],) if is_json_text_word else words)
+        if words_bytes is None:
+            return _invalid_arguments_run(entry.name, parsed.face, (_ArgumentIssue((), "json_invalid"),))
+        if words_bytes > TOOL_INPUT_BYTES:
+            return _input_budget_run(entry.name, parsed.face)
+
+        bound = bind_words(entry.binding, words, stdin_connected=stdin is not None)
+        if isinstance(bound, BindRefusal):
+            return _bind_refusal_run(parsed.face, bound)
+        if isinstance(bound, BindJson):
+            if bound.from_stdin:
+                assert stdin is not None
+                if len(stdin) > TOOL_INPUT_BYTES:
+                    return _input_budget_run(entry.name, parsed.face)
+                try:
+                    raw_text = stdin.decode("utf-8")
+                except UnicodeDecodeError:
+                    return _bind_refusal_run(
+                        parsed.face, entry.binding.format_refusal("--json - input is not valid UTF-8")
+                    )
+                mode = "json_text"
+            else:
+                mode = "json_text"
+                raw_text = bound.text
+        else:
+            assert isinstance(bound, BoundWords)
+            total_brought = words_bytes
+            if bound.stdin_target is not None:
+                assert stdin is not None
+                stdin_bound = _bind_stdin_value(entry, parsed.face, bound.stdin_target, stdin, total_brought)
+                if isinstance(stdin_bound, Run):
+                    return stdin_bound
+                stdin_val, total_brought = stdin_bound
+                bound.values[bound.stdin_target.name] = stdin_val
+            for req in bound.file_reads:
+                file_bound = await _read_at_path(entry, parsed.face, req, cwd, total_brought, runtime)
+                if isinstance(file_bound, Run):
+                    return file_bound
+                file_val, total_brought = file_bound
+                bound.values[req.prop_name] = file_val
+            mode = "arguments"
+            checked_arguments = bound.values
+            option_labels = entry.binding.option_labels
 
     offload_check = False
     if mode == "json_text":
         try:
             text_bytes = len(raw_text.encode("utf-8"))
-        except UnicodeEncodeError:
+        except UnicodeEncodeError:  # pragma: no cover - UTF-8 words checked before bind_words
             return _invalid_arguments_run(entry.name, parsed.face, (_ArgumentIssue((), "json_invalid"),))
-        if text_bytes > TOOL_INPUT_BYTES:
-            detail = f"{entry.name}: input exceeds {TOOL_INPUT_BYTES} bytes"
-            return run_of(refused("exec", classified(ErrorKind.budget_exhausted, parsed.face, detail=detail)))
+        if text_bytes > TOOL_INPUT_BYTES:  # pragma: no cover - checked before bind_words and for stdin
+            return _input_budget_run(entry.name, parsed.face)
         offload_check = text_bytes >= TOOL_CHECK_OFFLOAD_BYTES
     elif mode == "arguments":
-        assert arguments is not None
-        walk = _walk_arguments(arguments, value_cap=TOOL_CHECK_OFFLOAD_VALUES, char_cap=TOOL_CHECK_OFFLOAD_BYTES)
+        assert checked_arguments is not None
+        walk = _walk_arguments(
+            checked_arguments, value_cap=TOOL_CHECK_OFFLOAD_VALUES, char_cap=TOOL_CHECK_OFFLOAD_BYTES
+        )
         if walk == "offload":
             offload_check = True
         elif walk is not None:
-            return _invalid_arguments_run(entry.name, parsed.face, (walk,))
+            return _invalid_arguments_run(entry.name, parsed.face, (walk,), option_labels=option_labels)
 
     tool_deadline = entry.descriptor.deadline
     timeout_seconds = tool_deadline if tool_deadline is not None else runtime.default_deadline_ms / 1000.0
@@ -737,10 +823,11 @@ async def answer_bin_exec(
             entry,
             parsed.face,
             mode=mode,
-            arguments=arguments,
+            arguments=checked_arguments,
             raw_text=raw_text,
             walk_full=offload_check and mode == "arguments",
             build_step_object=want_step_obj,
+            option_labels=option_labels,
         )
 
     if offload_check:
@@ -761,7 +848,13 @@ async def answer_bin_exec(
         step_arguments = checked.step_arguments
         if step_arguments is None:
             step_arguments = pydantic_core.from_json(checked.checked_text, allow_inf_nan=False)
-        policy_call = {**call_template, "path": str(parsed.face), "args": (), "arguments": step_arguments}
+        policy_call = {
+            **call_template,
+            "path": str(parsed.face),
+            "args": (),
+            "arguments": step_arguments,
+            "stdin": None,
+        }
         if (denied := await runtime.admit_exec(policy_call)) is not None:
             return run_of(denied)
 
@@ -1481,11 +1574,12 @@ def _check_and_prepare(
     entry: CompiledTool,
     face: Path,
     *,
-    mode: Literal["arguments", "json_text", "empty"],
+    mode: Literal["arguments", "json_text"],
     arguments: dict[str, Any] | None,
     raw_text: str,
     walk_full: bool,
     build_step_object: bool,
+    option_labels: Mapping[str, str] | None = None,
 ) -> _CheckedArgs | _CheckFailed | Run:
     """Serialize ``arguments=`` if needed, strictly validate JSON against the tool's model, and build step object."""
     parsed_json_obj: Any = None
@@ -1494,16 +1588,15 @@ def _check_and_prepare(
         if walk_full:
             bad = _walk_arguments(arguments, value_cap=None, char_cap=None)
             if isinstance(bad, _ArgumentIssue):
-                return _invalid_arguments_run(entry.name, face, (bad,))
+                return _invalid_arguments_run(entry.name, face, (bad,), option_labels=option_labels)
         try:
             checked_text = json.dumps(arguments, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
             text_bytes = len(checked_text.encode("utf-8"))
         except (ValueError, RecursionError, UnicodeEncodeError):
             return _invalid_arguments_run(entry.name, face, (_ArgumentIssue((), "json_invalid"),))
         if text_bytes > TOOL_INPUT_BYTES:
-            detail = f"{entry.name}: input exceeds {TOOL_INPUT_BYTES} bytes"
-            return run_of(refused("exec", classified(ErrorKind.budget_exhausted, face, detail=detail)))
-    elif mode == "json_text":
+            return _input_budget_run(entry.name, face)
+    else:
         checked_text = raw_text
         try:
             parsed_json_obj = pydantic_core.from_json(checked_text, allow_inf_nan=False)
@@ -1516,8 +1609,6 @@ def _check_and_prepare(
                 issue = _walk_arguments(loose, value_cap=None, char_cap=None)
                 if isinstance(issue, _ArgumentIssue):
                     return _invalid_arguments_run(entry.name, face, (issue,))
-    else:
-        checked_text = raw_text
 
     try:
         validated = entry.input_model.model_validate_json(checked_text, strict=True)
@@ -1526,7 +1617,7 @@ def _check_and_prepare(
             _ArgumentIssue(err["loc"], err["type"])
             for err in exc.errors(include_url=False, include_context=False, include_input=False)
         )
-        return _invalid_arguments_run(entry.name, face, issues)
+        return _invalid_arguments_run(entry.name, face, issues, option_labels=option_labels)
     except ToolError as exc:
         converted = _tool_error_run(entry.name, face, str(exc))
         if converted.failed_tb is not None:
@@ -1746,12 +1837,20 @@ def _invalid_arguments_run(
     tool_name: str,
     face: Path,
     issues: Sequence[_ArgumentIssue],
+    *,
+    option_labels: Mapping[str, str] | None = None,
 ) -> Run:
-    """Build a status-2 ``Run`` naming only the tool, each argument path, and each error type (never any value)."""
+    """Build a status-2 ``Run`` naming only the tool, each argument path (and option on word calls), and error type."""
     lines: list[str] = []
     for issue in issues:
         loc_str = ".".join(str(part) for part in issue.loc)
-        lines.append(f"{tool_name}: {loc_str}: {issue.err_type}" if loc_str else f"{tool_name}: {issue.err_type}")
+        opt = option_labels.get(issue.loc[0]) if option_labels and issue.loc and isinstance(issue.loc[0], str) else None
+        if loc_str and opt is not None:
+            lines.append(f"{tool_name}: {loc_str} ({opt}): {issue.err_type}")
+        elif loc_str:
+            lines.append(f"{tool_name}: {loc_str}: {issue.err_type}")
+        else:
+            lines.append(f"{tool_name}: {issue.err_type}")
     stderr = "\n".join(lines) + "\n"
     detail = "; ".join(lines)
     return Run(
@@ -1760,6 +1859,150 @@ def _invalid_arguments_run(
         stdout="",
         stderr=stderr,
         exit_code=2,
+    )
+
+
+def _total_words_bytes(words: Sequence[str]) -> int | None:
+    """Return total UTF-8 byte length of *words*, or ``None`` if any word contains a lone surrogate."""
+    total = 0
+    for word in words:
+        try:
+            total += len(word.encode("utf-8"))
+        except UnicodeEncodeError:
+            return None
+    return total
+
+
+def _input_budget_run(tool_name: str, face: Path) -> Run:
+    """Build a status-137 ``Run`` refusing a call whose input exceeded ``TOOL_INPUT_BYTES``."""
+    detail = f"{tool_name}: input exceeds {TOOL_INPUT_BYTES} bytes"
+    return run_of(refused("exec", classified(ErrorKind.budget_exhausted, face, detail=detail)))
+
+
+def _bind_refusal_run(face: Path, refusal: BindRefusal) -> Run:
+    """Convert a pure :class:`BindRefusal` into a status-2 ``vfs.invalid`` ``Run``."""
+    return Run(
+        ops=("exec",),
+        errors=[classified(ErrorKind.invalid, face, detail=refusal.reason)],
+        stdout="",
+        stderr=refusal.stderr,
+        exit_code=2,
+    )
+
+
+def _bind_stdin_value(
+    entry: CompiledTool,
+    face: Path,
+    target: PropertyBinding,
+    stdin: bytes,
+    total_brought: int,
+) -> tuple[Any, int] | Run:
+    """Decode connected *stdin* bytes for *target* while enforcing ``TOOL_INPUT_BYTES``."""
+    kind = target.stdin_kind
+    assert kind is not None
+    label = target.display_option or target.name
+
+    if kind == "base64":
+        encoded_len = ((len(stdin) + 2) // 3) * 4
+        if total_brought + encoded_len > TOOL_INPUT_BYTES:
+            return _input_budget_run(entry.name, face)
+        return base64.b64encode(stdin).decode("ascii"), total_brought + encoded_len
+
+    if total_brought + len(stdin) > TOOL_INPUT_BYTES:
+        return _input_budget_run(entry.name, face)
+    try:
+        text = stdin.decode("utf-8")
+    except UnicodeDecodeError:
+        return _bind_refusal_run(face, entry.binding.format_refusal(f"standard input for {label} is not valid UTF-8"))
+
+    new_total = total_brought + len(stdin)
+    if kind == "string":
+        return text, new_total
+    if stdin == b"":
+        return ([] if kind == "array" else {}), new_total
+    try:
+        parsed = pydantic_core.from_json(text, allow_inf_nan=False)
+    except ValueError:
+        return _bind_refusal_run(face, entry.binding.format_refusal(f"standard input for {label} is not valid JSON"))
+    if kind == "array" and not isinstance(parsed, list):
+        return _bind_refusal_run(face, entry.binding.format_refusal(f"standard input for {label} expects a JSON array"))
+    if kind == "object" and not isinstance(parsed, dict):
+        return _bind_refusal_run(
+            face, entry.binding.format_refusal(f"standard input for {label} expects a JSON object")
+        )
+    return parsed, new_total
+
+
+async def _read_at_path(
+    entry: CompiledTool,
+    face: Path,
+    req: FileReadRequest,
+    cwd: Path,
+    total_brought: int,
+    runtime: ToolExecRuntime,
+) -> tuple[str, int] | Run:
+    """Resolve one ``@path`` via public ``stat`` and bounded ranged ``read`` as the caller."""
+    target_path = absolute_from_cwd(str(cwd), req.raw_path)
+    stat_res = await runtime.stat_file(target_path)
+    if not stat_res.success or not stat_res.rows:
+        return _refused_file_run(entry.name, req.option_label, stat_res)
+
+    stat_row = stat_res.rows[0]
+    left = TOOL_INPUT_BYTES - total_brought
+    raw_limit = (left // 4) * 3 if req.as_base64 else left
+    if stat_row.size_bytes is not None and stat_row.size_bytes > raw_limit:
+        return _input_budget_run(entry.name, face)
+
+    col = "data" if stat_row.source == "bytes" else "content"
+    read_res = await runtime.read_file(target_path, ByteRange(0, raw_limit + 1), frozenset({col}))
+    if not read_res.success or not read_res.rows:
+        return _refused_file_run(entry.name, req.option_label, read_res)
+
+    read_row = read_res.rows[0]
+    if col == "content" and read_row.content is not None:
+        raw_bytes = read_row.content.encode("utf-8")
+        text_val: str | None = read_row.content
+    elif col == "data" and read_row.data is not None:
+        raw_bytes = read_row.data
+        text_val = None
+    elif read_res.errors:
+        return _refused_file_run(entry.name, req.option_label, read_res)
+    else:
+        return Run(
+            ops=("exec",),
+            errors=[classified(ErrorKind.unavailable, face, detail="file body unavailable after stat")],
+            stdout="",
+            stderr=f"{entry.name}: {req.option_label}: file body unavailable after stat\n",
+            exit_code=1,
+        )
+
+    if len(raw_bytes) > raw_limit:
+        return _input_budget_run(entry.name, face)
+
+    if req.as_base64:
+        encoded = base64.b64encode(raw_bytes).decode("ascii")
+        return encoded, total_brought + len(encoded)
+    if text_val is not None:
+        return text_val, total_brought + len(raw_bytes)
+    try:
+        decoded = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return _bind_refusal_run(
+            face, entry.binding.format_refusal(f"option {req.option_label} file is not valid UTF-8")
+        )
+    return decoded, total_brought + len(raw_bytes)
+
+
+def _refused_file_run(tool_name: str, option_label: str, answer: Rows[EntryRow]) -> Run:
+    """Propagate a refused ``stat``/``read`` error on ``@path`` with exit status 1 and original errors."""
+    errors = list(answer.errors) or [classified(ErrorKind.unavailable, detail="file read failed")]
+    first_msg = errors[0].message
+    return Run(
+        ops=("exec",),
+        errors=errors,
+        stdout="",
+        stderr=f"{tool_name}: {option_label}: {first_msg}\n",
+        exit_code=1,
     )
 
 

@@ -880,7 +880,10 @@ class VirtualFileSystem(Kernel):
         env: Mapping[str, str] | None = None,
         authority: Authority | None = None,
     ) -> Run:
-        """:meth:`AsyncVirtualFileSystem.exec`, synchronous; this face's own refusals are lifted alike."""
+        """:meth:`AsyncVirtualFileSystem.exec`, synchronous; a tool's words are bound by its schema.
+
+        ``stdin`` is bound to one argument or refused, and this face's own refusals are lifted alike.
+        """
         asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env, "authority": authority}
         return self._run(self._fs.exec, path, args, **asked)
 

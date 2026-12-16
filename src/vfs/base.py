@@ -3303,13 +3303,18 @@ class AsyncVirtualFileSystem(Kernel):
         check refuses are each ``invalid`` before any storage is called.
 
         A registered :term:`tool` at ``/bin/<name>`` is run by the kernel for any caller who holds
-        ``contribute`` at that path, given an object via ``arguments=``, ``["--json", text]``, or no
-        arguments for an empty object; ``["--help"]`` prints its :term:`manual` at ``read`` without
-        running host code. A tool's own failure (raising :class:`~vfs.ToolError`, another exception,
-        or returning an unserializable value or failed verb answer) is returned as exit status 1 with
-        ``success`` true rather than a kernel refusal. A storage that declares ``exec`` runs paths on
-        its mount and judges the caller's rights at the path itself, so the permission maps are not
-        asked. Where neither the catalogue nor a storage serves the path, the answer is ``unsupported``,
+        ``contribute`` at that path. Words are bound to the tool's schema by one table of options,
+        operands, and ``@path`` file reads (read as the caller from ``cwd``), or bypassed via
+        ``arguments=``, ``["--json", text]``, or ``["--json", "-"]`` reading UTF-8 JSON from
+        ``stdin``. Connected ``stdin`` on a word call is bound to the host-named ``stdin=``
+        argument or the sole unset required argument whose type accepts input (text, base64, array,
+        or object), or refused with status ``2`` when no argument is waiting. ``--help`` as the
+        first word prints the tool's :term:`manual` at ``read`` without running host code. A tool's
+        own failure (raising :class:`~vfs.ToolError`, another exception, or returning an
+        unserializable value or failed verb answer) is returned as exit status 1 with ``success``
+        true rather than a kernel refusal. A storage that declares ``exec`` runs paths on its mount
+        and judges the caller's rights at the path itself, so the permission maps are not asked.
+        Where neither the catalogue nor a storage serves the path, the answer is ``unsupported``,
         exit status 126. A call sent twice runs twice: the verb takes no request key.
 
         Every answer is a :class:`~vfs.results.Run`, refusals included. ``success``
@@ -3367,12 +3372,20 @@ class AsyncVirtualFileSystem(Kernel):
                 admitted = await self._admit("exec", Run, policy_call, plan=())
                 return admitted.answer
 
+            async def _stat_file(target: str) -> Rows[EntryRow]:
+                return await self.stat(target, authority=who)
+
+            async def _read_file(target: str, byte_range: ByteRange, columns: frozenset[str]) -> Rows[EntryRow]:
+                return await self.read(target, range=byte_range, columns=columns, authority=who)
+
             runtime = ToolExecRuntime(
                 places=self._tool_places,
                 left_tasks=self._left_tool_tasks,
                 default_deadline_ms=self.shell_deadline_ms(),
                 has_exec_policy=lambda: bool(self._matching_policies("exec", who)),
                 admit_exec=_admit_exec,
+                stat_file=_stat_file,
+                read_file=_read_file,
             )
             answer: Outcome = await answer_bin_exec(
                 self._catalogue,
@@ -3382,6 +3395,7 @@ class AsyncVirtualFileSystem(Kernel):
                 words=words,
                 arguments=arguments,
                 stdin=stdin,
+                cwd=directory.path,
                 call_template=call,
                 runtime=runtime,
             )

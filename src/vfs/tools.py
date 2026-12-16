@@ -34,6 +34,7 @@ from pydantic import (
 from pydantic.fields import FieldInfo
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 
+from vfs.binding import INPUT_HINT_LINE, BindingTable
 from vfs.native import extension
 from vfs.paths import MAX_SEGMENT_LENGTH, Path, seam_address
 from vfs.shell.manuals import SPELLINGS
@@ -106,6 +107,7 @@ class Tool:
     function: Callable[..., Any]
     is_async: bool
     deadline: float | None = None
+    stdin: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str):
@@ -114,10 +116,15 @@ class Tool:
         if not isinstance(self.is_async, bool):
             msg = f"tool is_async must be a bool, got {type(self.is_async).__name__}"
             raise TypeError(msg)
+        if self.stdin is not None and not isinstance(self.stdin, str):
+            msg = f"tool stdin must be a str or None, got {type(self.stdin).__name__}"
+            raise TypeError(msg)
         checked_deadline = _validate_deadline(self.deadline)
         if checked_deadline != self.deadline or type(checked_deadline) is not type(self.deadline):
             object.__setattr__(self, "deadline", checked_deadline)
-        _, expected_async = _validate_callable(self.function, name=self.name, require_explicit_name=False)
+        _, expected_async = _validate_callable(
+            self.function, name=self.name, require_explicit_name=False, stdin=self.stdin
+        )
         if self.is_async is not expected_async:
             msg = f"tool {self.name!r}: is_async={self.is_async} does not match the wrapped callable"
             raise ValueError(msg)
@@ -132,7 +139,12 @@ def tool(function: Callable[..., Any], /) -> Tool: ...
 
 
 @overload
-def tool(*, name: str | None = None, deadline: float | None = None) -> Callable[[Callable[..., Any]], Tool]: ...
+def tool(
+    *,
+    name: str | None = None,
+    deadline: float | None = None,
+    stdin: str | None = None,
+) -> Callable[[Callable[..., Any]], Tool]: ...
 
 
 def tool(
@@ -141,17 +153,23 @@ def tool(
     *,
     name: str | None = None,
     deadline: float | None = None,
+    stdin: str | None = None,
 ) -> Tool | Callable[[Callable[..., Any]], Tool]:
     """Mark a Python function or callable object as a VFS :term:`tool`.
 
     Use bare as ``@tool`` (taking the function's own ``__name__``) or with
-    options as ``@tool(name="...", deadline=seconds)``. Accepts plain ``def``,
-    ``async def``, and callable objects (which require ``name=``); refuses
-    classes, ``functools.partial``, generators, async generators, unannotated
-    parameters, positional-only parameters, ``*args``, ``**kwargs``, and
-    parameters whose names begin with ``_`` or ``model_``. ``deadline``, when
-    given, must be a positive finite number of seconds (never a ``bool``); when
-    omitted, calls use the file system's ``shell_deadline_ms`` ceiling.
+    options as ``@tool(name="...", deadline=seconds, stdin="param")``. Accepts
+    plain ``def``, ``async def``, and callable objects (which require
+    ``name=``); refuses classes, ``functools.partial``, generators, async
+    generators, unannotated parameters, positional-only parameters, ``*args``,
+    ``**kwargs``, and parameters whose names begin with ``_`` or ``model_``.
+    ``deadline``, when given, must be a positive finite number of seconds
+    (never a ``bool``); when omitted, calls use the file system's
+    ``shell_deadline_ms`` ceiling. ``stdin``, when given, names the parameter
+    that receives connected standard input on word calls; naming no parameter
+    raises ``ValueError`` here, and naming a parameter whose schema is not a
+    string, base64 string, array, or object raises ``TypeError`` at
+    installation.
 
     Decorating resolves no type hints and calls nothing; pass the returned
     :class:`Tool` to ``add_tool`` on a file system to compile its schema and
@@ -160,14 +178,17 @@ def tool(
     if name is not None and not isinstance(name, str):
         msg = f"tool name must be a str, got {type(name).__name__}"
         raise TypeError(msg)
+    if stdin is not None and not isinstance(stdin, str):
+        msg = f"tool stdin must be a str or None, got {type(stdin).__name__}"
+        raise TypeError(msg)
     checked_deadline = _validate_deadline(deadline)
     if function is None:
 
         def _wrap(target: Callable[..., Any]) -> Tool:
-            return _build_descriptor(target, name=name, deadline=checked_deadline)
+            return _build_descriptor(target, name=name, deadline=checked_deadline, stdin=stdin)
 
         return _wrap
-    return _build_descriptor(function, name=name, deadline=checked_deadline)
+    return _build_descriptor(function, name=name, deadline=checked_deadline, stdin=stdin)
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +207,7 @@ class CompiledTool:
     input_model: type[BaseModel]
     input_schema: dict[str, Any]
     output_schema: dict[str, Any] | None
+    binding: BindingTable
     manual: str
     manual_bytes: bytes
 
@@ -202,7 +224,7 @@ def check_tool_name_available(name: str, existing: Mapping[str, CompiledTool]) -
 
 
 def compile_tool(descriptor: Tool) -> CompiledTool:
-    """Resolve hints, build the Pydantic input model and JSON schemas, and render the manual."""
+    """Resolve hints, build the Pydantic input model, schemas, binding table, and rendered manual."""
     fn = descriptor.function
     hint_target, doc, sig = _callable_parts(fn)
     hints = _resolve_hints(descriptor.name, hint_target, sig)
@@ -219,8 +241,17 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
 
     model, input_schema = _build_input_schema(descriptor.name, fields, sig)
     _check_defaults(descriptor.name, input_schema, has_default)
+    binding = BindingTable.from_schema(descriptor.name, input_schema, stdin_property=descriptor.stdin)
+    if descriptor.stdin is not None:
+        stdin_prop = binding.properties.get(descriptor.stdin)
+        if stdin_prop is None or stdin_prop.stdin_kind is None:
+            msg = (
+                f"tool {descriptor.name!r}: stdin parameter {descriptor.stdin!r} "
+                "must be a string, base64 string, array, or object"
+            )
+            raise TypeError(msg)
     output_schema = _build_output_schema(hints)
-    manual = _render_manual(doc, sig, input_schema, output_schema, has_default)
+    manual = _render_manual(doc, sig, input_schema, output_schema, has_default, binding)
     face = Path(f"/bin/{descriptor.name}")
     seam = seam_address(face)
     return CompiledTool(
@@ -231,6 +262,7 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
         input_model=model,
         input_schema=input_schema,
         output_schema=output_schema,
+        binding=binding,
         manual=manual,
         manual_bytes=manual.encode("utf-8"),
     )
@@ -279,7 +311,13 @@ def _validate_name(name: str) -> None:
         raise ValueError(msg)
 
 
-def _validate_callable(fn: Any, *, name: str | None, require_explicit_name: bool) -> tuple[str, bool]:
+def _validate_callable(
+    fn: Any,
+    *,
+    name: str | None,
+    require_explicit_name: bool,
+    stdin: str | None = None,
+) -> tuple[str, bool]:
     """Validate *fn*'s kind, name, and raw signature without evaluating annotations."""
     if isinstance(fn, type):
         msg = f"cannot decorate class {fn.__name__!r} with @tool; pass a function or callable object"
@@ -334,13 +372,23 @@ def _validate_callable(fn: Any, *, name: str | None, require_explicit_name: bool
             msg = f"tool {raw_name!r}: parameter name {param.name!r} may not begin with '_' or 'model_'"
             raise TypeError(msg)
 
+    if stdin is not None and stdin not in sig.parameters:
+        msg = f"tool {raw_name!r}: stdin={stdin!r} is not a parameter"
+        raise ValueError(msg)
+
     return raw_name, is_async
 
 
-def _build_descriptor(fn: Any, *, name: str | None, deadline: float | None = None) -> Tool:
+def _build_descriptor(
+    fn: Any,
+    *,
+    name: str | None,
+    deadline: float | None = None,
+    stdin: str | None = None,
+) -> Tool:
     """Validate a callable's kind, name, and raw signature at decoration without resolving hints."""
-    raw_name, is_async = _validate_callable(fn, name=name, require_explicit_name=True)
-    return Tool(name=raw_name, function=fn, is_async=is_async, deadline=deadline)
+    raw_name, is_async = _validate_callable(fn, name=name, require_explicit_name=True, stdin=stdin)
+    return Tool(name=raw_name, function=fn, is_async=is_async, deadline=deadline, stdin=stdin)
 
 
 def _callable_parts(fn: Callable[..., Any]) -> tuple[Any, str | None, inspect.Signature]:
@@ -515,6 +563,7 @@ def _render_manual(
     input_schema: Mapping[str, Any],
     output_schema: Mapping[str, Any] | None,
     has_default: Mapping[str, bool],
+    binding: BindingTable,
 ) -> str:
     """Render the UTF-8 manual text ending with one newline and no trailing line spaces."""
     blocks: list[str] = []
@@ -522,16 +571,33 @@ def _render_manual(
     if cleaned:
         blocks.append(cleaned)
 
+    usage_lines = [binding.usage_line]
+    if binding.stdin_property is None:
+        usage_lines.append(INPUT_HINT_LINE)
+    blocks.append("\n".join(usage_lines))
+
     props: Mapping[str, Any] = input_schema.get("properties", {})
     if sig.parameters:
         cells: list[tuple[str, str, str, str]] = []
         for param_name in sig.parameters:
             prop = props.get(param_name, {})
+            pb = binding.properties[param_name]
+            if pb.display_option is not None:
+                if pb.spec.kind == "boolean" and pb.display_negation is not None:
+                    spelling = f"{pb.display_option}, {pb.display_negation}"
+                else:
+                    spelling = pb.display_option
+            else:
+                spelling = param_name
             word = _type_word(prop)
             status = f"default {_compact_json(prop['default'])}" if has_default[param_name] else "required"
+            if pb.json_only:
+                status = f"{status} (by --json only)"
+            if param_name == binding.stdin_property:
+                status = f"{status} (takes connected input)"
             raw_desc = prop.get("description")
             desc = raw_desc.rstrip() if isinstance(raw_desc, str) else ""
-            cells.append((param_name, word, status, desc))
+            cells.append((spelling, word, status, desc))
         w1 = max(len(c[0]) for c in cells)
         w2 = max(len(c[1]) for c in cells)
         lines = [

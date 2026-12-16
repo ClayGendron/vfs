@@ -321,6 +321,22 @@ The interpreter asks vfs for every other name, and vfs answers in one of two way
 
 Each name with a hint also leaves one `vfs.unrecognized` warning on the result, naming the program, so a caller can tell a program vfs does not run from a typo. A function of the same name runs in its place.
 
+## A Tool's Options
+
+When a [tool](glossary.md#tool) with a JSON Schema is called with words through `exec`, one table binds its options, positional operands, and connected input into the JSON argument object before strict validation and policies run. Every property answers to `--<exact-name>` and its lowercase hyphenated alias when uncontested (`--name value` or `--name=value`; `--` ends options; no one-letter options). `--help` as the first word prints the manual; `--json <object>` and `--json -` bypass word binding. Before choosing a row (for a property and for an array's `items`), a sole `null` alternative is set aside and one local `$ref` is followed, then rows are tried in order — enum or const, base64 string, then the table below:
+
+| The property | The words and the value |
+|---|---|
+| a string | the word as it is, the empty word of `--x=` included; or `@path` (`@@` for literal `@`) as an option value |
+| a base64 string | the word, which must be canonical base64; or `@path` as an option value |
+| an integer | a decimal integer by JSON's grammar; kept exact |
+| a number | a number by JSON's grammar; a whole spelling stays an integer; `NaN`, infinities, and overflows are refused |
+| a boolean | `--x` is true, `--no-x` is false, `--x=true` and `--x=false`; a bare `true` or `false` directly after a boolean option is refused, naming `--x=false` and `--no-x` |
+| an enum or a const | the member the word spells, by that member's type; a string member wins any tie |
+| an array of scalars | each repeat of the option adds one item by the item's row, in order; a comma is data |
+| any other array | each repeat of the option adds one item, written as one JSON value |
+| an object, a model, a union of several types, or no type | one JSON value; a union takes the JSON value only where its JSON type matches an arm, and otherwise, where there is a string arm, the word itself |
+
 ## Exit Statuses
 
 | Status | Meaning |

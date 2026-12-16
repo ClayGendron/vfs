@@ -370,11 +370,15 @@ async def test_callable_objects_sync_and_async_install_from_dunder_call() -> Non
     assert "self" not in manual
     assert '"properties":{"text":{"type":"string"}}' in manual
     echo_manual = (await fs.read("/bin/echo_obj", authority=SYSTEM)).one().content
-    assert echo_manual is not None and echo_manual.startswith("Arguments:\n")
+    assert echo_manual is not None and echo_manual.startswith("Usage: echo_obj <text> [options]\n")
     dc_manual = (await fs.read("/bin/dc_search", authority=SYSTEM)).one().content
-    assert dc_manual is not None and "api_key_slot" not in dc_manual and dc_manual.startswith("Arguments:\n")
+    assert dc_manual is not None and "api_key_slot" not in dc_manual
+    assert dc_manual.startswith("Usage: dc_search <query> [options]\n")
     bound_manual = (await fs.read("/bin/tag", authority=SYSTEM)).one().content
     assert bound_manual is not None and "Prefix text with the host tag." in bound_manual
+    bad_stdin: Any = 123
+    with pytest.raises(TypeError, match="stdin"):
+        Tool(name="bad_stdin", function=lambda x: x, is_async=False, stdin=bad_stdin)
     await fs.close()
 
 
@@ -701,9 +705,13 @@ async def test_word_count_manual_matches_spec_byte_for_byte() -> None:
     expected = (
         "Count the words of a text.\n"
         "\n"
+        "Usage: word_count <text> [options]\n"
+        "Input: bound to the one required argument the words leave unset, "
+        "where it is text, base64, an array or an object.\n"
+        "\n"
         "Arguments:\n"
-        "  text    string   required\n"
-        "  unique  boolean  default false\n"
+        "  --text                 string   required\n"
+        "  --unique, --no-unique  boolean  default false\n"
         "\n"
         "Input schema:\n"
         '{"additionalProperties":false,"properties":{"text":{"type":"string"},'
@@ -742,23 +750,23 @@ async def test_manual_rules_types_padding_titles_defaults_docstrings_bytes_and_n
     manual = (await fs.read("/bin/aligned", authority=SYSTEM)).one().content
     assert manual is not None
 
-    # No docstring -> starts at Arguments:
-    assert manual.startswith("Arguments:\n")
+    # No docstring -> starts at Usage:
+    assert manual.startswith("Usage: aligned <a> [options]\n")
     # No return annotation -> no Output schema block.
     assert "Output schema:" not in manual
     # No line ends with a space.
     for line in manual.splitlines():
         assert not line.endswith(" "), repr(line)
 
-    arg_lines = manual.split("\n\nInput schema:\n", 1)[0].splitlines()[1:]
+    arg_lines = manual.split("\n\nInput schema:\n", 1)[0].split("Arguments:\n", 1)[1].splitlines()
     assert arg_lines == [
-        "  a            integer|null  required",
-        "  longer_name  json          required",
-        '  mid          string        default "hi"  The payload.',
-        '  blank_desc   string        default "ok"',
-        '  where        string        default "/tmp/out"',
-        "  pair         array         default [1,2]",
-        '  blob         string        default "aGk="',
+        "  --a            integer|null  required",
+        "  --longer-name  json          required",
+        '  --mid          string        default "hi"  The payload.',
+        '  --blank-desc   string        default "ok"',
+        '  --where        string        default "/tmp/out"',
+        "  --pair         array         default [1,2]",
+        '  --blob         string        default "aGk="',
     ]
 
     schema_line = manual.split("Input schema:\n", 1)[1].splitlines()[0]
@@ -780,6 +788,7 @@ async def test_manual_rules_types_padding_titles_defaults_docstrings_bytes_and_n
         "Publish a report.\n\n"
         "The report is rendered and sent to the target. A second\n"
         "paragraph is kept as written.\n\n"
+        "Usage: _publish_probe <title> <body> <tags>... [options]\n"
     )
     await fs.close()
 
@@ -793,7 +802,7 @@ async def test_seven_argument_probe_schema_order_required_and_properties() -> No
 
     arg_block = manual.split("\n\nInput schema:\n", 1)[0].split("Arguments:\n", 1)[1]
     arg_names = [line.strip().split()[0] for line in arg_block.splitlines()]
-    assert arg_names == ["title", "target", "body", "tags", "level", "retries", "note"]
+    assert arg_names == ["--title", "--target", "--body", "--tags", "--level", "--retries", "--note"]
 
     input_line = manual.split("Input schema:\n", 1)[1].splitlines()[0]
     output_line = manual.split("Output schema:\n", 1)[1].splitlines()[0]

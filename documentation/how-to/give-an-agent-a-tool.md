@@ -67,9 +67,12 @@ print(manual)
 ```text
 Count the words of a text.
 
+Usage: word_count <text> [options]
+Input: bound to the one required argument the words leave unset, where it is text, base64, an array or an object.
+
 Arguments:
-  text    string   required  Text to count.
-  unique  boolean  default false
+  --text                 string   required  Text to count.
+  --unique, --no-unique  boolean  default false
 
 Input schema:
 {"additionalProperties":false,"properties":{"text":{"description":"Text to count.","type":"string"},"unique":{"default":false,"type":"boolean"}},"required":["text"],"type":"object"}
@@ -80,27 +83,36 @@ Output schema:
 
 ## Step 5: Call the Tool with `exec`
 
-Grant `contribute` at `/bin/word_count` to run the tool. Call it with an `arguments=` object or with `--json` followed by the JSON object text; pass `--help` at `read` to print the manual without running host code:
+Grant `contribute` at `/bin/word_count` to run the tool. You can call it with words (options and positional operands), with connected `stdin`, with `arguments=`, or with `--json` followed by the JSON object text (or `--json -` to read the JSON object from `stdin`). Pass `--help` as the first word at `read` to print the manual without running host code:
 
 ```python
 await fs.grant("/bin/word_count", "ada", "contribute", authority=system)
 
-run = await fs.exec("/bin/word_count", arguments={"text": "two words"}, authority=ada)
-assert run.success and run.exit_code == 0 and run.stdout == "2\n"
+# Options and operands are bound to the schema by one table, producing the same call as arguments=.
+by_words = await fs.exec("/bin/word_count", ["--unique", "two words two"], authority=ada)
+by_object = await fs.exec("/bin/word_count", arguments={"text": "two words two", "unique": True}, authority=ada)
+by_stdin = await fs.exec("/bin/word_count", ["--unique"], stdin=b"two words two", authority=ada)
+assert by_words.stdout == by_object.stdout == by_stdin.stdout == "2\n"
 
 same = await fs.exec("/bin/word_count", ["--json", '{"text": "two words"}'], authority=ada)
 assert same.stdout == "2\n"
 ```
 
+When calling a tool with words:
+
+- **Options and operands.** Each property answers to `--<exact-name>` and its lowercase hyphenated alias (such as `--max-count` for `max_count`, when uncontested), as `--name value` or `--name=value`. Booleans take `--name`, `--no-name`, `--name=true`, and `--name=false` (passing a separate `true` or `false` word after a boolean option is refused). Positional operands fill required scalar arguments left unset by options in declaration order, and a trailing required array takes any remaining operands. Use `--` to end options. Any property the manual marks `(by --json only)` has no option or operand and takes an object via `arguments=` or `--json`.
+- **Connected input (`stdin`).** Pin the input parameter explicitly with `@tool(stdin="body")`. When none is pinned, connected input binds to the sole required argument left unset by the words, provided its type is text, base64, an array, or an object; otherwise connected input is refused with status `2` and the tool does not run.
+- **Reading files with `@path`.** As the value of a string or base64-string option, `@path` reads that file from `cwd` as the caller (subject to caller rights and `TOOL_INPUT_BYTES`), and `@@text` passes literal `@text`. Because any string option reads `@path`, send a word built from untrusted or arbitrary data as an object (`arguments=` or `--json`) or with its leading `@` doubled (`@@`).
+
 Every `exec` call returns a `Run`. Check `run.success` and `run.exit_code`:
 
 - `0` — the function returned within its deadline and output budget.
-- `1` — the function raised `ToolError` (its message is on `stderr`) or another exception (`<name>: tool failed` on `stderr`, traceback logged on `vfs.tools`), or returned an unserializable value or failed verb answer. `success` is still `True`.
-- `2` — invalid words or argument object (`vfs.invalid`), naming each field path and error type without echoing the rejected value.
+- `1` — the function raised `ToolError` (its message is on `stderr`), another exception (`<name>: tool failed` on `stderr`, traceback logged on `vfs.tools`), returned an unserializable value or failed verb answer, or an `@path` file read was refused (carrying the read's own error). `success` is `True` when the function ran and `False` when an `@path` read was refused before entry.
+- `2` — invalid words, unexpected `stdin`, or invalid argument object (`vfs.invalid`), naming each option or field path without echoing the rejected value.
 - `124` — deadline passed (`vfs.timeout`); the message notes that the tool may still be running.
 - `126` — refused without running (insufficient rung, policy denial, masked `exec`, or unauthenticated caller).
 - `127` — unknown tool or one the caller may not list (`vfs.not_found`).
-- `137` — input or output exceeded its byte budget (`vfs.budget_exhausted`).
+- `137` — input (words, connected input, `@path` files, base64 growth, and serialized JSON) or output exceeded its byte budget (`vfs.budget_exhausted`).
 
 ## Step 6: Report Domain Errors and Set Deadlines
 

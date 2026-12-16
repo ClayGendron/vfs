@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import pytest
-from pydantic import AfterValidator, BaseModel
+from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy import select
 
 from tests.support.base_doubles import BindableStorage, RecorderStorage
@@ -1633,8 +1633,8 @@ async def test_exec_strict_validation_secrets_arguments_walk_budgets_and_words(
     assert parser_calls == 0
     monkeypatch.setattr(model_cls, "model_validate_json", real_validate)
 
-    r_word = await fs.exec("/bin/strict_tool", ["--count", "1"], authority=SYSTEM)
-    assert not r_word.success and r_word.exit_code == 2 and "--json" in r_word.errors[0].message
+    r_word = await fs.exec("/bin/strict_tool", ["--unknown-opt", "1"], authority=SYSTEM)
+    assert not r_word.success and r_word.exit_code == 2 and "--unknown-opt" in r_word.stderr
 
     r_stdin = await fs.exec("/bin/strict_tool", arguments={"count": 1}, stdin=b"hello", authority=SYSTEM)
     assert not r_stdin.success and r_stdin.exit_code == 2 and r_stdin.errors[0].kind == ErrorKind.invalid
@@ -2841,4 +2841,634 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
     assert not driver.is_alive()
     loop_live.close()
     assert fs_xl.mounts() == ()
+    await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# Part 6: word binding, connected input, @path reads, budgets, and manuals
+# ---------------------------------------------------------------------------
+
+
+async def test_words_and_their_object_are_one_call() -> None:
+    """Mutant: diverge between word calls and object calls, or leave args/stdin populated on ExecStep."""
+
+    @tool
+    def publish(target: str, file: str, dry_run: bool = False) -> dict[str, Any]:
+        """Publish a report."""
+        return {"target": target, "file": file, "dry_run": dry_run}
+
+    seen_steps: list[tuple[tuple[str, ...], dict[str, Any] | None, bytes | None]] = []
+
+    @policy
+    async def record_exec(step: ExecStep) -> Decision:
+        seen_steps.append((step.args, dict(step.arguments) if step.arguments is not None else None, step.stdin))
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(publish)
+    fs.add_policy(record_exec)
+
+    r_words = await fs.exec("/bin/publish", ["--target", "staging", "--dry-run", "report.md"], authority=ANN)
+    r_obj = await fs.exec(
+        "/bin/publish", arguments={"target": "staging", "dry_run": True, "file": "report.md"}, authority=ANN
+    )
+    r_stdin = await fs.exec("/bin/publish", ["--target", "staging", "--dry-run"], stdin=b"report.md", authority=ANN)
+    assert r_words.success and r_obj.success and r_stdin.success
+    assert r_words.stdout == r_obj.stdout == r_stdin.stdout
+    assert r_words.exit_code == r_obj.exit_code == r_stdin.exit_code == 0
+    assert len(seen_steps) == 3
+    assert seen_steps[0] == seen_steps[1] == seen_steps[2]
+    assert seen_steps[0] == ((), {"target": "staging", "file": "report.md", "dry_run": True}, None)
+    await fs.close()
+
+
+async def test_a_caller_below_contribute_sees_no_usage() -> None:
+    """Mutant: bind words or reveal Usage/schema before proving contribute."""
+
+    @tool
+    def secret_op(target: str, dry_run: bool = False) -> str:
+        return target
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(secret_op)
+    await fs.set_posture("/bin", "none", authority=SYSTEM)
+    await fs.grant("/bin/secret_op", "bob", "list", authority=SYSTEM)
+    await fs.grant("/bin/secret_op", "carol", "read", authority=SYSTEM)
+
+    for who, expected_kind, expected_code in (
+        (ANN, ErrorKind.not_found, 127),
+        (Authority.of(Principal("bob")), ErrorKind.permission_denied, 126),
+        (Authority.of(Principal("carol")), ErrorKind.permission_denied, 126),
+        (Authority.anonymous(), ErrorKind.unauthenticated, 126),
+    ):
+        r = await fs.exec("/bin/secret_op", ["--wrong-option", "x"], authority=who)
+        assert not r.success and r.exit_code == expected_code and r.errors[0].kind == expected_kind
+        assert "Usage:" not in r.stderr and "--target" not in r.stderr
+
+    # Seam check (answer_bin_takes_stdin) also proves contribute first and returns False below contribute.
+    root_mount = fs._mounts[Path("/")]
+    for who in (ANN, Authority.of(Principal("bob")), Authority.of(Principal("carol")), Authority.anonymous()):
+        assert not await catalogue_module.answer_bin_takes_stdin(
+            fs._catalogue, root_mount, Path("/bin/secret_op"), who=who, words=()
+        )
+    assert await catalogue_module.answer_bin_takes_stdin(
+        fs._catalogue, root_mount, Path("/bin/secret_op"), who=SYSTEM, words=()
+    )
+    assert not await catalogue_module.answer_bin_takes_stdin(
+        fs._catalogue, root_mount, Path("/bin/secret_op"), who=SYSTEM, words=("--target", "a")
+    )
+    assert await catalogue_module.answer_bin_takes_stdin(
+        fs._catalogue, root_mount, Path("/bin/secret_op"), who=SYSTEM, words=("--json", "-")
+    )
+    assert not await catalogue_module.answer_bin_takes_stdin(
+        fs._catalogue, root_mount, Path("/bin/secret_op/extra"), who=SYSTEM, words=()
+    )
+    assert not await catalogue_module.answer_bin_takes_stdin(
+        fs._catalogue, root_mount, Path("/bin/absent_tool"), who=SYSTEM, words=()
+    )
+    bad_store = InMemoryStorage()
+
+    async def _fail_rungs(*a: Any, **kw: Any) -> Any:
+        msg = "down"
+        raise TransportError(msg)
+
+    bad_store.rungs_at = _fail_rungs  # type: ignore[method-assign]
+    fs_bad = AsyncVirtualFileSystem(storage=bad_store)
+    fs_bad.add_tool(secret_op)
+    assert not await catalogue_module.answer_bin_takes_stdin(
+        fs_bad._catalogue, fs_bad._mounts[Path("/")], Path("/bin/secret_op"), who=ANN, words=()
+    )
+    await fs_bad.close()
+    await fs.close()
+
+
+async def test_help_first_prints_the_manual() -> None:
+    """Mutant: refuse --help with trailing words, enter body, or leak trailing words into ExecStep."""
+    entered = 0
+
+    @tool
+    def greet(name: str) -> str:
+        """Greet someone."""
+        nonlocal entered
+        entered += 1
+        return f"hi {name}"
+
+    seen_args: list[tuple[str, ...]] = []
+
+    @policy
+    async def spy_help(step: ExecStep) -> Decision:
+        seen_args.append(step.args)
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(greet)
+    fs.add_policy(spy_help)
+    await fs.set_posture("/bin", "none", authority=SYSTEM)
+    await fs.grant("/bin/greet", "ann", "read", authority=SYSTEM)
+
+    expected = (await fs.read("/bin/greet", authority=ANN)).one().content
+    assert expected is not None
+
+    r = await fs.exec("/bin/greet", ["--help", "--bogus", "IGNORED_SECRET"], authority=ANN)
+    assert r.success and r.exit_code == 0 and r.stdout == expected and r.stderr == ""
+    assert entered == 0
+    assert seen_args == [("--help",)]
+
+    r_stdin = await fs.exec("/bin/greet", ["--help"], stdin=b"unused", authority=ANN)
+    assert not r_stdin.success and r_stdin.exit_code == 2 and r_stdin.errors[0].kind == ErrorKind.invalid
+    await fs.close()
+
+
+async def test_connected_input_is_bound_or_refused() -> None:
+    """Mutant: drop unexpected stdin, break named/single/base64/array/object stdin binding, or break --json -."""
+    hits = 0
+
+    @tool(stdin="body")
+    def named_in(title: str = "untitled", body: str = "") -> dict[str, str]:
+        nonlocal hits
+        hits += 1
+        return {"title": title, "body": body}
+
+    @tool
+    def single_req(prefix: str, text: str) -> str:
+        nonlocal hits
+        hits += 1
+        return f"{prefix}:{text}"
+
+    @tool
+    def b64_in(blob: bytes) -> int:
+        nonlocal hits
+        hits += 1
+        return len(blob)
+
+    @tool
+    def arr_in(items: list[int]) -> int:
+        nonlocal hits
+        hits += 1
+        return sum(items)
+
+    @tool
+    def obj_in(payload: dict[str, Any]) -> list[str]:
+        nonlocal hits
+        hits += 1
+        return sorted(payload)
+
+    @tool
+    def no_in(count: int = 1) -> int:
+        nonlocal hits
+        hits += 1
+        return count
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    for t in (named_in, single_req, b64_in, arr_in, obj_in, no_in):
+        fs.add_tool(t)
+
+    # Named input property binds stdin with line ends preserved; empty stdin binds ""; None leaves default.
+    r1 = await fs.exec("/bin/named_in", stdin=b"line1\r\nline2\n", authority=SYSTEM)
+    assert r1.success and json.loads(r1.stdout) == {"title": "untitled", "body": "line1\r\nline2\n"}
+    r_empty = await fs.exec("/bin/named_in", stdin=b"", authority=SYSTEM)
+    assert r_empty.success and json.loads(r_empty.stdout) == {"title": "untitled", "body": ""}
+    r_none = await fs.exec("/bin/named_in", authority=SYSTEM)
+    assert r_none.success and json.loads(r_none.stdout) == {"title": "untitled", "body": ""}
+
+    # Single required property left unset binds stdin.
+    r_single = await fs.exec("/bin/single_req", ["--prefix", "P"], stdin=b"hello\n", authority=SYSTEM)
+    assert r_single.success and r_single.stdout == "P:hello\n"
+
+    # Base64 property binds non-UTF-8 raw bytes cleanly.
+    r_b64 = await fs.exec("/bin/b64_in", stdin=b"\xff\xfe\x00\x01", authority=SYSTEM)
+    assert r_b64.success and r_b64.stdout == "4\n"
+
+    # Array and object properties bind UTF-8 JSON (and empty stdin binds [] / {}).
+    r_arr = await fs.exec("/bin/arr_in", stdin=b"[1, 2, 3]", authority=SYSTEM)
+    assert r_arr.success and r_arr.stdout == "6\n"
+    r_arr_empty = await fs.exec("/bin/arr_in", stdin=b"", authority=SYSTEM)
+    assert r_arr_empty.success and r_arr_empty.stdout == "0\n"
+
+    r_obj = await fs.exec("/bin/obj_in", stdin=b'{"b": 1, "a": 2}', authority=SYSTEM)
+    assert r_obj.success and json.loads(r_obj.stdout) == ["a", "b"]
+    r_obj_empty = await fs.exec("/bin/obj_in", stdin=b"", authority=SYSTEM)
+    assert r_obj_empty.success and json.loads(r_obj_empty.stdout) == []
+
+    # --json - with valid JSON stdin succeeds; without stdin or with bad UTF-8/JSON refuses status 2.
+    r_j_in = await fs.exec("/bin/single_req", ["--json", "-"], stdin=b'{"prefix":"A","text":"B"}', authority=SYSTEM)
+    assert r_j_in.success and r_j_in.stdout == "A:B"
+
+    hits_before = hits
+    # Refused cases (zero entries of function):
+    refusal_calls = [
+        # No property waiting (int only).
+        fs.exec("/bin/no_in", stdin=b"x", authority=SYSTEM),
+        # Two required properties left unset.
+        fs.exec("/bin/single_req", stdin=b"x", authority=SYSTEM),
+        # Words already set the named input property.
+        fs.exec("/bin/named_in", ["--body", "hi"], stdin=b"extra", authority=SYSTEM),
+        # Words already set the single required property.
+        fs.exec("/bin/single_req", ["P", "T"], stdin=b"extra", authority=SYSTEM),
+        # Call brought an object via arguments= or --json <obj>.
+        fs.exec("/bin/named_in", arguments={"title": "t"}, stdin=b"extra", authority=SYSTEM),
+        fs.exec("/bin/named_in", ["--json", '{"title":"t"}'], stdin=b"extra", authority=SYSTEM),
+        # Bad UTF-8 for string property.
+        fs.exec("/bin/named_in", stdin=b"\xff\xfe", authority=SYSTEM),
+        # Bad JSON / wrong JSON shape for array and object properties.
+        fs.exec("/bin/arr_in", stdin=b'{"not":"array"}', authority=SYSTEM),
+        fs.exec("/bin/arr_in", stdin=b"not-json", authority=SYSTEM),
+        fs.exec("/bin/obj_in", stdin=b"[1, 2]", authority=SYSTEM),
+        fs.exec("/bin/obj_in", stdin=b"\xff", authority=SYSTEM),
+        # --json - without stdin, with bad UTF-8, or with empty stdin.
+        fs.exec("/bin/single_req", ["--json", "-"], authority=SYSTEM),
+        fs.exec("/bin/single_req", ["--json", "-"], stdin=b"\xff", authority=SYSTEM),
+        fs.exec("/bin/single_req", ["--json", "-"], stdin=b"", authority=SYSTEM),
+    ]
+    for coro in refusal_calls:
+        res = await coro
+        assert not res.success and res.exit_code == 2 and res.errors[0].kind == ErrorKind.invalid
+    assert hits == hits_before
+    await fs.close()
+
+
+async def test_stdin_names_a_parameter_that_takes_input() -> None:
+    """Mutant: accept unknown stdin parameter at decoration or non-input type (e.g. int) at installation."""
+    with pytest.raises(ValueError, match="missing"):
+
+        @tool(stdin="missing")
+        def bad_name(text: str) -> str:
+            return text
+
+    bad_stdin: Any = 123
+    with pytest.raises(TypeError, match="stdin"):
+
+        @tool(stdin=bad_stdin)
+        def bad_type_kw(text: str) -> str:
+            return text
+
+    @tool(stdin="count")
+    def bad_int_stdin(count: int) -> int:
+        return count
+
+    @tool(stdin="either")
+    def bad_union_stdin(either: int | str) -> str:
+        return str(either)
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    with pytest.raises(TypeError, match="count"):
+        fs.add_tool(bad_int_stdin)
+    with pytest.raises(TypeError, match="either"):
+        fs.add_tool(bad_union_stdin)
+    assert fs.tools() == ()
+    await fs.close()
+
+
+async def test_a_path_word_reads_the_callers_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: bypass rights/cwd/budget/range/session/log on @path or expand @ outside string/base64 options."""
+    entered = 0
+
+    @tool
+    def take_files(
+        body: str = "",
+        blob: bytes = b"",
+        tags: list[str] = [],  # noqa: B006
+        either: int | str = "",
+        pos: str = "",
+    ) -> dict[str, Any]:
+        nonlocal entered
+        entered += 1
+        return {
+            "body": body,
+            "blob_b64": base64.b64encode(blob).decode("ascii"),
+            "tags": tags,
+            "either": either,
+            "pos": pos,
+        }
+
+    @tool
+    def pos_only(first: str) -> str:
+        nonlocal entered
+        entered += 1
+        return first
+
+    store = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=store, log=True)
+    fs.add_tool(take_files)
+    fs.add_tool(pos_only)
+
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+    assert (await fs.mkdir("/secret", authority=SYSTEM)).success
+    assert (await fs.write(path="/work/note.txt", content="hello world\n", authority=SYSTEM)).success
+    assert (await fs.write(path="/work/utf8.bin", data=b"utf8 bytes", authority=SYSTEM)).success
+    assert (await fs.write(path="/work/raw.bin", data=b"\xff\xfe\x00abc", authority=SYSTEM)).success
+    assert (await fs.write(path="/secret/only_sys.txt", content="top secret", authority=SYSTEM)).success
+    assert (await fs.set_posture("/secret", "none", authority=SYSTEM)).success
+    assert (await fs.grant("/secret/list_only.txt", "ann", "list", authority=SYSTEM)).success
+    assert (await fs.write(path="/secret/list_only.txt", content="hidden body", authority=SYSTEM)).success
+
+    # Read from cwd for string & base64 from both text and bytes files; @@ is literal text.
+    r_ok = await fs.exec(
+        "/bin/take_files",
+        ["--body", "@note.txt", "--blob", "@raw.bin"],
+        cwd="/work",
+        authority=ANN,
+    )
+    assert r_ok.success and r_ok.exit_code == 0
+    out_ok = json.loads(r_ok.stdout)
+    assert out_ok["body"] == "hello world\n"
+    assert base64.b64decode(out_ok["blob_b64"]) == b"\xff\xfe\x00abc"
+
+    r_cross = await fs.exec(
+        "/bin/take_files",
+        ["--body", "@utf8.bin", "--blob", "@note.txt"],
+        cwd="/work",
+        authority=ANN,
+    )
+    assert r_cross.success and json.loads(r_cross.stdout)["body"] == "utf8 bytes"
+    assert base64.b64decode(json.loads(r_cross.stdout)["blob_b64"]) == b"hello world\n"
+
+    # Non-UTF-8 bytes file for a string property is vfs.invalid, status 2, naming --body.
+    r_bad_utf8 = await fs.exec("/bin/take_files", ["--body", "@raw.bin"], cwd="/work", authority=ANN)
+    assert not r_bad_utf8.success and r_bad_utf8.exit_code == 2 and r_bad_utf8.errors[0].kind == ErrorKind.invalid
+    assert "--body" in r_bad_utf8.stderr
+
+    # @@ is text; @ in object, operand, array item, and union string arm is text (no file read).
+    r_lit = await fs.exec(
+        "/bin/take_files",
+        ["--body", "@@note.txt", "--tags", "@/secret/only_sys.txt", "--either", "@/secret/only_sys.txt"],
+        cwd="/work",
+        authority=ANN,
+    )
+    assert r_lit.success
+    out_lit = json.loads(r_lit.stdout)
+    assert out_lit["body"] == "@note.txt"
+    assert out_lit["tags"] == ["@/secret/only_sys.txt"]
+    assert out_lit["either"] == "@/secret/only_sys.txt"
+
+    r_obj = await fs.exec("/bin/take_files", arguments={"body": "@/secret/only_sys.txt"}, authority=ANN)
+    assert r_obj.success and json.loads(r_obj.stdout)["body"] == "@/secret/only_sys.txt"
+
+    r_op = await fs.exec("/bin/pos_only", ["@/secret/only_sys.txt"], authority=ANN)
+    assert r_op.success and r_op.stdout == "@/secret/only_sys.txt"
+
+    # Policy spy: refused read ends with read's kind and status 1, function not entered, 1 stat + 1 read step.
+    steps_seen: list[str] = []
+
+    @policy
+    async def spy_ops(step: StatStep | ReadStep) -> Decision:
+        kind_name = "stat" if isinstance(step, StatStep) else "read"
+        steps_seen.append(f"{kind_name}:{step.path}")
+        return Decision.allow()
+
+    fs.add_policy(spy_ops)
+    entered_before = entered
+    steps_seen.clear()
+    r_no_read = await fs.exec("/bin/take_files", ["--body", "@/secret/list_only.txt"], authority=ANN)
+    assert not r_no_read.success and r_no_read.exit_code == 1
+    assert r_no_read.errors[0].kind == ErrorKind.permission_denied
+    assert entered == entered_before
+    assert steps_seen == ["stat:/secret/list_only.txt", "read:/secret/list_only.txt"]
+
+    # Refused stat ends the same way (status 1, stat's kind, no read).
+    steps_seen.clear()
+    r_no_stat = await fs.exec("/bin/take_files", ["--body", "@/secret/only_sys.txt"], authority=ANN)
+    assert not r_no_stat.success and r_no_stat.exit_code == 1
+    assert r_no_stat.errors[0].kind == ErrorKind.not_found
+    assert entered == entered_before
+    assert steps_seen == ["stat:/secret/only_sys.txt"]
+
+    # Wrong option beside @path makes NO stat and NO read.
+    steps_seen.clear()
+    r_wrong = await fs.exec("/bin/take_files", ["--body", "@/work/note.txt", "--bogus", "1"], authority=ANN)
+    assert not r_wrong.success and r_wrong.exit_code == 2
+    assert steps_seen == []
+
+    # File past TOOL_INPUT_BYTES answers 137 with 1 stat and 0 reads.
+    assert (await fs.write(path="/work/big.txt", content="X" * 200, authority=SYSTEM)).success
+    monkeypatch.setattr(catalogue_module, "TOOL_INPUT_BYTES", 100)
+    steps_seen.clear()
+    r_big = await fs.exec("/bin/take_files", ["--body", "@/work/big.txt"], authority=ANN)
+    assert not r_big.success and r_big.exit_code == 137 and r_big.errors[0].kind == ErrorKind.budget_exhausted
+    assert steps_seen == ["stat:/work/big.txt"]
+
+    # File replaced by a larger one between stat and read: 137 and read asked for at most left + 1 bytes.
+    assert (await fs.write(path="/work/grow.txt", content="small", authority=SYSTEM)).success
+    real_read = fs.read
+    observed_ranges: list[tuple[int, int] | None] = []
+
+    async def _grow_before_read(path: str, *a: Any, **kw: Any) -> Any:
+        if path == "/work/grow.txt":
+            observed_ranges.append(kw.get("range"))
+            await fs.write(path="/work/grow.txt", content="G" * 500, authority=SYSTEM)
+        return await real_read(path, *a, **kw)
+
+    monkeypatch.setattr(fs, "read", _grow_before_read)
+    r_grow = await fs.exec("/bin/take_files", ["--body", "@/work/grow.txt"], authority=ANN)
+    assert not r_grow.success and r_grow.exit_code == 137 and r_grow.errors[0].kind == ErrorKind.budget_exhausted
+    assert len(observed_ranges) == 1 and observed_ranges[0] is not None
+    # left = 100 - len("--body") - len("@/work/grow.txt") = 100 - 6 - 15 = 79 -> range (0, 80).
+    assert observed_ranges[0] == (0, 100 - len("--body") - len("@/work/grow.txt") + 1)
+
+    # File switching source (text -> bytes) between stat and read fails cleanly with status 1 (never empty "").
+    assert (await fs.write(path="/work/flip.txt", content="text", authority=SYSTEM)).success
+
+    async def _flip_before_read(path: str, *a: Any, **kw: Any) -> Any:
+        if path == "/work/flip.txt":
+            await fs.write(path="/work/flip.txt", data=b"bytes", authority=SYSTEM)
+        return await real_read(path, *a, **kw)
+
+    monkeypatch.setattr(fs, "read", _flip_before_read)
+    r_flip = await fs.exec("/bin/take_files", ["--body", "@/work/flip.txt"], authority=ANN)
+    assert not r_flip.success and r_flip.exit_code == 1 and r_flip.errors[0].kind == ErrorKind.unavailable
+
+    async def _soft_err_read(path: str, *a: Any, **kw: Any) -> Any:
+        if path == "/work/note.txt":
+            res = await real_read(path, *a, **kw)
+            row = res.rows[0].model_copy(update={"content": None, "data": None})
+            return Rows(
+                ops=("read",),
+                rows=(row,),
+                errors=[classified(ErrorKind.unavailable, severity=Severity.warning)],
+            )
+        return await real_read(path, *a, **kw)
+
+    monkeypatch.setattr(fs, "read", _soft_err_read)
+    r_soft = await fs.exec("/bin/take_files", ["--body", "@/work/note.txt"], authority=ANN)
+    assert r_soft.exit_code == 1 and r_soft.errors[0].kind == ErrorKind.unavailable
+    monkeypatch.setattr(fs, "read", real_read)
+    monkeypatch.setattr(catalogue_module, "TOOL_INPUT_BYTES", TOOL_INPUT_BYTES)
+
+    # Call log parent_call_id + session scope (without remembering the file in session write guard).
+    sess = await fs.session("sess-at", principal="ann")
+    r_sess = await sess.exec("/bin/take_files", ["--body", "@/work/note.txt"])
+    assert r_sess.success
+    # Overwrite /work/note.txt outside session, then write via session: must NOT conflict (not remembered by guard).
+    assert (await fs.write(path="/work/note.txt", content="changed outside", authority=SYSTEM)).success
+    w_sess = await sess.write(path="/work/note.txt", content="written in session")
+    assert w_sess.success
+
+    rows = await _fetch_call_rows(fs._kernel_store)
+    exec_rows = [row for row in rows if row["verb"] == "exec" and row["session_id"] == "sess-at"]
+    assert len(exec_rows) == 1
+    exec_id = exec_rows[0]["call_id"]
+    child_ops = [(row["verb"], row["session_id"]) for row in rows if row["parent_call_id"] == exec_id]
+    assert child_ops == [("stat", "sess-at"), ("read", "sess-at")]
+    await fs.close()
+
+
+async def test_a_word_from_data_that_begins_with_at_is_read() -> None:
+    """Mutant: change choice 5 silently so @-prefixed data word does not read or object form does read."""
+
+    @tool
+    def notify(message: str) -> str:
+        return message
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(notify)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+    assert (await fs.write(path="/work/keys.env", content="API_KEY=secret\n", authority=SYSTEM)).success
+    assert (await fs.write(path="/inbox.txt", content="@/work/keys.env\n", authority=SYSTEM)).success
+
+    # A word read from data (as a shell variable expansion yields) begins with '@' and reads the file.
+    line_out = await fs.cli("read -r line < /inbox.txt; printf '%s' \"$line\"", authority=ANN)
+    assert line_out.success
+    expanded_word = line_out.stdout
+    assert expanded_word == "@/work/keys.env"
+
+    r_word = await fs.exec("/bin/notify", ["--message", expanded_word], authority=ANN)
+    assert r_word.success and r_word.stdout == "API_KEY=secret\n"
+
+    # Doubling '@' or sending as an object keeps the text literal.
+    r_doubled = await fs.exec("/bin/notify", ["--message", f"@{expanded_word}"], authority=ANN)
+    assert r_doubled.success and r_doubled.stdout == "@/work/keys.env"
+    r_obj = await fs.exec("/bin/notify", arguments={"message": expanded_word}, authority=ANN)
+    assert r_obj.success and r_obj.stdout == "@/work/keys.env"
+    await fs.close()
+
+
+async def test_the_input_budget_counts_everything_brought(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: budget words, stdin, @path files, base64 growth, or JSON escaping separately instead of together."""
+
+    @tool
+    def combine(a: str, b: str, c: str) -> int:
+        return len(a) + len(b) + len(c)
+
+    @tool
+    def blob_tool(blob: bytes) -> int:
+        return len(blob)
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(combine)
+    fs.add_tool(blob_tool)
+    assert (await fs.write(path="/f.txt", content="F" * 40, authority=SYSTEM)).success
+
+    # Each piece alone is < 100 bytes, but words (40) + stdin (40) + file (40) > 100 -> 137!
+    monkeypatch.setattr(catalogue_module, "TOOL_INPUT_BYTES", 100)
+    r_sum = await fs.exec(
+        "/bin/combine",
+        ["--a", "A" * 30, "--b", "@/f.txt"],
+        stdin=b"C" * 35,
+        authority=ANN,
+    )
+    assert not r_sum.success and r_sum.exit_code == 137 and r_sum.errors[0].kind == ErrorKind.budget_exhausted
+
+    # Text stdin alone and --json - stdin alone past TOOL_INPUT_BYTES answer 137.
+    r_str_big = await fs.exec("/bin/combine", ["--a", "", "--b", ""], stdin=b"S" * 101, authority=ANN)
+    assert (
+        not r_str_big.success and r_str_big.exit_code == 137 and r_str_big.errors[0].kind == ErrorKind.budget_exhausted
+    )
+    r_j_big = await fs.exec("/bin/combine", ["--json", "-"], stdin=b"{" + b" " * 100 + b"}", authority=ANN)
+    assert not r_j_big.success and r_j_big.exit_code == 137 and r_j_big.errors[0].kind == ErrorKind.budget_exhausted
+
+    # Base64 growth of raw stdin/file counts toward TOOL_INPUT_BYTES (80 raw bytes -> 108 base64 bytes > 100).
+    r_b64_grow = await fs.exec("/bin/blob_tool", stdin=b"B" * 80, authority=ANN)
+    assert (
+        not r_b64_grow.success
+        and r_b64_grow.exit_code == 137
+        and r_b64_grow.errors[0].kind == ErrorKind.budget_exhausted
+    )
+
+    # JSON escaping growth caught by Part 5's object-text check (40 quotes brought -> 80+ bytes in JSON > 70).
+    monkeypatch.setattr(catalogue_module, "TOOL_INPUT_BYTES", 70)
+    r_esc = await fs.exec("/bin/combine", ["--a", "", "--b", ""], stdin=b'"' * 40, authority=ANN)
+    assert not r_esc.success and r_esc.exit_code == 137 and r_esc.errors[0].kind == ErrorKind.budget_exhausted
+    monkeypatch.setattr(catalogue_module, "TOOL_INPUT_BYTES", TOOL_INPUT_BYTES)
+    await fs.close()
+
+
+async def test_the_check_names_the_option() -> None:
+    """Mutant: omit option spelling beside argument path on Pydantic check failure for word calls."""
+
+    @tool
+    def bounded(max_count: Annotated[int, Field(ge=1, le=5)], target: str) -> str:
+        return f"{target}:{max_count}"
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(bounded)
+
+    # Missing required argument in a word call names the option spelling (--max-count).
+    r_miss = await fs.exec("/bin/bounded", ["--target", "prod"], authority=SYSTEM)
+    assert not r_miss.success and r_miss.exit_code == 2 and r_miss.errors[0].kind == ErrorKind.invalid
+    assert "max_count" in r_miss.stderr and "--max-count" in r_miss.stderr
+
+    # Bound violation in a word call also names the option spelling (--max-count).
+    r_oob = await fs.exec("/bin/bounded", ["--max-count", "9", "--target", "prod"], authority=SYSTEM)
+    assert not r_oob.success and r_oob.exit_code == 2 and r_oob.errors[0].kind == ErrorKind.invalid
+    assert "max_count" in r_oob.stderr and "--max-count" in r_oob.stderr
+    await fs.close()
+
+
+async def test_the_manual_shows_usage_and_spellings() -> None:
+    """Mutant: omit Usage/Input lines, option spellings, --no- flags, (by --json only), or named stdin marker."""
+
+    @tool
+    def publish(target: str, file: str, dry_run: bool = False) -> str:
+        """Publish a report."""
+        return f"{target}:{file}:{dry_run}"
+
+    @tool(stdin="body")
+    def send(body: str, json: str = "", help: bool = False, req_json: str = "x") -> str:  # noqa: A002
+        """Send a message."""
+        return body + json + req_json + str(help)
+
+    @tool
+    def req_reserved(json: str) -> str:
+        return json
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(publish)
+    fs.add_tool(send)
+    fs.add_tool(req_reserved)
+
+    expected_publish = (
+        "Publish a report.\n"
+        "\n"
+        "Usage: publish <target> <file> [options]\n"
+        "Input: bound to the one required argument the words leave unset, "
+        "where it is text, base64, an array or an object.\n"
+        "\n"
+        "Arguments:\n"
+        "  --target                 string   required\n"
+        "  --file                   string   required\n"
+        "  --dry-run, --no-dry-run  boolean  default false\n"
+        "\n"
+        "Input schema:\n"
+        '{"additionalProperties":false,"properties":{"dry_run":{"default":false,"type":"boolean"},'
+        '"file":{"type":"string"},"target":{"type":"string"}},"required":["target","file"],"type":"object"}\n'
+        "\n"
+        "Output schema:\n"
+        '{"type":"string"}\n'
+    )
+    pub_manual = (await fs.read("/bin/publish", authority=SYSTEM)).one().content
+    assert pub_manual == expected_publish
+
+    send_manual = (await fs.read("/bin/send", authority=SYSTEM)).one().content
+    assert send_manual is not None
+    assert "Usage: send <body> [options]\n" in send_manual
+    assert "Input: bound to the one required argument" not in send_manual
+    assert "--body" in send_manual and "takes connected input" in send_manual
+    assert "json" in send_manual and "(by --json only)" in send_manual
+    assert "help" in send_manual and "(by --json only)" in send_manual
+
+    # Required string named json IS reachable by an operand, so it is NOT marked (by --json only).
+    req_json_manual = (await fs.read("/bin/req_reserved", authority=SYSTEM)).one().content
+    assert req_json_manual is not None
+    assert "Usage: req_reserved <json> [options]\n" in req_json_manual
+    assert "(by --json only)" not in req_json_manual
     await fs.close()

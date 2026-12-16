@@ -740,6 +740,12 @@ class AsyncSession:
         cwd: str = "/",
         env: Mapping[str, str] | None = None,
     ) -> Run:
+        """Run the thing at ``path`` as the session's authority, cutting and saving long streams.
+
+        A tool's words are bound by its schema, and connected ``stdin`` is bound to one argument
+        or the call is refused with status ``2``. Any ``@path`` reads run on the file system inside
+        the session's scope without recording files in the session's write guard.
+        """
         asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
         return await self._fs.exec(path, args, authority=self._authority, **asked)
 
