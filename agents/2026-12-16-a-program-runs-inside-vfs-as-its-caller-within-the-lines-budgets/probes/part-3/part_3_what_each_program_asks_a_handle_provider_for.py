@@ -106,6 +106,11 @@ for _n in ("open", "read_at", "write", "set_size", "set_flags", "stat_handle", "
         return f
     setattr(SHP, _n, _mk(_n))
 
+class SHPL(SHP):
+    """The sync provider with a readlink that answers EINVAL, "not a symbolic link", for every path."""
+    def readlink(self, req):
+        self.seen.append(("readlink", req.get("path"))); return Errno.EINVAL
+
 class PP:
     def __init__(self): self.seen = []
     async def stat(self, path):
@@ -150,7 +155,7 @@ def summarise(seen, limit=40):
     return "\n".join(lines[:limit]) + (f"\n    ... {len(lines) - limit} more lines" if len(lines) > limit else "")
 
 async def act(label, argv, program, provider_cls=HP, **kw):
-    if program in ("utils", "jq"):
+    if program in ("utils", "jq") and provider_cls in (HP, PP):
         provider_cls = SHP if provider_cls is HP else SPP
     p = provider_cls()
     m = Mount(p, "/") if provider_cls in (PP, SPP) else HandleMount(p, "/")
@@ -188,14 +193,16 @@ async def main():
     await act("du -s /work/many (600 children)", ["du", "-s", "/work/many"], "utils", PP)
     await act("realpath /work/sub/../a.txt", ["realpath", "/work/sub/../a.txt"], "utils")
     await act("readlink /work/a.txt", ["readlink", "/work/a.txt"], "utils")
+    await act("realpath, readlink answering EINVAL", ["realpath", "/work/sub/../a.txt"], "utils", SHPL)
+    await act("readlink, readlink answering EINVAL", ["readlink", "/work/a.txt"], "utils", SHPL)
     await act("rev absent", ["rev", "/work/none.txt"], "utils")
     await act("rev denied (EACCES)", ["rev", "/secret.txt"], "utils")
     await act("rev a directory", ["rev", "/work"], "utils")
     await act("jq . d.json", ["jq", ".a", "/work/d.json"], "jq")
-    await act("perl opendir many", ["perl", "-e", "opendir(my $d, '/work/many') or die $!; my @n = grep {!/^\\./} readdir $d; print scalar(@n), qq(\\n)"], "perl")
-    await act("perl -e -d -s", ["perl", "-e", "print join(',', (-e '/work/a.txt')?1:0, (-d '/work')?1:0, (-s '/work/a.txt'), (-e '/work/none')?1:0), qq(\\n)"], "perl")
-    await act("perl read big in 64k chunks", ["perl", "-e", "open(my $f, '<:raw', '/work/big.bin') or die $!; my $n=0; while (read($f, my $b, 65536)) { $n += length $b } print $n, qq(\\n)"], "perl")
-    await act("perl absent and /dev/null", ["perl", "-e", "open(my $f, '<', '/work/none') or print qq(absent: $!\\n); open(my $g, '<', '/dev/null') and print qq(devnull ok\\n)"], "perl")
+    await act("perl opendir many", ["-e", "opendir(my $d, '/work/many') or die $!; my @n = grep {!/^\\./} readdir $d; print scalar(@n), qq(\\n)"], "perl")
+    await act("perl -e -d -s", ["-e", "print join(',', (-e '/work/a.txt')?1:0, (-d '/work')?1:0, (-s '/work/a.txt'), (-e '/work/none')?1:0), qq(\\n)"], "perl")
+    await act("perl read big in 64k chunks", ["-e", "open(my $f, '<:raw', '/work/big.bin') or die $!; my $n=0; while (read($f, my $b, 65536)) { $n += length $b } print $n, qq(\\n)"], "perl")
+    await act("perl absent and /dev/null", ["-e", "open(my $f, '<', '/work/none') or print qq(absent: $!\\n); open(my $g, '<', '/dev/null') and print qq(devnull ok\\n)"], "perl")
     for label, code in [("python read a.txt", PY_READ), ("python os.stat", PY_STAT), ("python listdir many", PY_LIST),
                         ("python absent", PY_ABSENT), ("python denied", PY_DENIED), ("python seek+read 100 of 3 MiB", PY_RANGE),
                         ("python read whole 3 MiB", PY_WHOLE), ("python os.walk", PY_WALK), ("python path forms", PY_PATHS),

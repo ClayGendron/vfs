@@ -123,6 +123,16 @@ calls {'stat_path': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0
 exit 1 trapped None  stdout b''
 calls {}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'readlink': 1} faults ()
 
+--- realpath, readlink answering EINVAL  [utils handle provider]
+exit 0 trapped None  stdout b'/work/a.txt\n'
+calls {'readlink': 2, 'stat_path': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'readlink': 2, 'stat_path': 1} faults ()
+    ('readlink', 'work')
+    ('readlink', 'work/a.txt')
+    ('stat_path', '/work/a.txt', False)
+--- readlink, readlink answering EINVAL  [utils handle provider]
+exit 1 trapped None  stdout b''
+calls {'readlink': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'readlink': 1} faults ()
+    ('readlink', 'work/a.txt')
 --- rev absent  [utils handle provider]
 exit 1 trapped None  stdout b''
 stderr b'rev: /work/none.txt: cannot read\n'
@@ -152,29 +162,34 @@ calls {'open': 2, 'stat_handle': 2, 'read_at': 2, 'close': 2}  files.calls {'sta
     ('close', '/work/d.json', True)
     ('close', '/work/d.json', True)
 --- perl opendir many  [perl handle provider]
-exit 2 trapped None  stdout b''
-stderr b'Can\'t open perl script "perl": No such file or directory\n'
-calls {'stat_path': 1, 'open': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 1, 'open': 1} faults ()
-    ('stat_path', '/perl', True)
-    ('open', '/perl', 'ro', {'follow_symlinks': True})
+exit 0 trapped None  stdout b'600\n'
+calls {'stat_path': 1, 'open': 1, 'readdir_page': 3, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 1, 'open': 1, 'readdir_page': 3, 'close': 1} faults ()
+    ('stat_path', '/work/many', True)
+    ('open', '/work/many', 'ro', {'folder_only': True, 'follow_symlinks': True, 'directory': True})
+    ('readdir_page', '/work/many', None, 256)
+    ('readdir_page', '/work/many', '256', 256)
+    ('readdir_page', '/work/many', '512', 256)
+    ('close', '/work/many', True)
 --- perl -e -d -s  [perl handle provider]
-exit 2 trapped None  stdout b''
-stderr b'Can\'t open perl script "perl": No such file or directory\n'
-calls {'stat_path': 1, 'open': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 1, 'open': 1} faults ()
-    ('stat_path', '/perl', True)
-    ('open', '/perl', 'ro', {'follow_symlinks': True})
+exit 0 trapped None  stdout b'1,1,13,0\n'
+calls {'stat_path': 4}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 4} faults ()
+    ('stat_path', '/work/a.txt', True)
+    ('stat_path', '/work', True)
+    ('stat_path', '/work/a.txt', True)
+    ('stat_path', '/work/none', True)
 --- perl read big in 64k chunks  [perl handle provider]
-exit 2 trapped None  stdout b''
-stderr b'Can\'t open perl script "perl": No such file or directory\n'
-calls {'stat_path': 1, 'open': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 1, 'open': 1} faults ()
-    ('stat_path', '/perl', True)
-    ('open', '/perl', 'ro', {'follow_symlinks': True})
+exit 0 trapped None  stdout b'3145728\n'
+calls {'stat_path': 1, 'open': 1, 'stat_handle': 1, 'read_at': 49, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 1, 'open': 1, 'stat_handle': 1, 'read_at': 49, 'close': 1} faults ()
+    ('stat_path', '/work/big.bin', True)
+    ('open', '/work/big.bin', 'ro', {'follow_symlinks': True})
+    ('stat_handle', '/work/big.bin')
+    ('read_at', '/work/big.bin', 0, 65536) ... 49 calls ... ('read_at', '/work/big.bin', 3145728, 65536)
+    ('close', '/work/big.bin', True)
 --- perl absent and /dev/null  [perl handle provider]
-exit 2 trapped None  stdout b''
-stderr b'Can\'t open perl script "perl": No such file or directory\n'
+exit 0 trapped None  stdout b'absent: No such file or directory\ndevnull ok\n'
 calls {'stat_path': 1, 'open': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 1, 'open': 1} faults ()
-    ('stat_path', '/perl', True)
-    ('open', '/perl', 'ro', {'follow_symlinks': True})
+    ('stat_path', '/work/none', True)
+    ('open', '/work/none', 'ro', {'follow_symlinks': True})
 --- python read a.txt  [python handle provider]
 exit 0 trapped None  stdout b'h\xc3\xa9llo\nworld\n'
 calls {'open': 1, 'stat_handle': 1, 'read_at': 2, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'read_at': 2, 'close': 1} faults ()
