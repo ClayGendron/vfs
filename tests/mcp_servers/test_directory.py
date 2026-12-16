@@ -1318,3 +1318,112 @@ async def test_mixed_mcp_and_bin_views_enforce_row_ceiling_and_sequential_read_b
             assert mixed_rd_ok.success and len(mixed_rd_ok.rows) == 2
     finally:
         await fs.close()
+
+
+async def test_one_deadline_bounds_a_batched_read_of_resources(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("vfs.deadline.monotonic", lambda: now[0])
+    uris = [f"maps://r{idx}" for idx in range(5)]
+    handed: list[Deadline] = []
+
+    class SlowOwner(FakeOwner):
+        async def read_resource(self, uri: str, deadline: Deadline) -> ResourceReadResult:
+            handed.append(deadline)
+            now[0] += 12.0
+            return await super().read_resource(uri, deadline)
+
+    snap = build_snapshot(
+        server="maps",
+        tools=(),
+        resources=tuple({"uri": u, "name": f"r{idx}"} for idx, u in enumerate(uris)),
+        templates=(),
+        prompts=(),
+        taken_at=0.0,
+        min_ttl_ms=0,
+    )
+    bodies = {u: ResourceReadResult(text="x", mime_type="text/plain", size_bytes=1) for u in uris}
+    owner = SlowOwner(snap, bodies=bodies)
+    fs = AsyncVirtualFileSystem()
+    try:
+        _install_fake(fs, owner)
+        faces = [f"/mcp/maps/resources/{resource_id_of(u)}" for u in uris]
+        res = await fs.read(paths=faces, authority=SYSTEM)
+
+        # Fetches start at +0, +12 and +24 s of one 30 s bound; the rest are answered timed out, unsent.
+        assert owner.read_calls == uris[:3]
+        assert len({id(d) for d in handed}) == 1
+        assert handed[0].at == 1030.0
+        assert res.paths == tuple(faces[:3])
+        timed_out = [e for e in res.errors if e.kind is ErrorKind.timeout]
+        assert [e.path for e in timed_out] == faces[3:]
+    finally:
+        await fs.close()
+
+
+@pytest.mark.slow
+async def test_point_batched_and_fanout_routes_agree_on_what_each_caller_sees() -> None:
+    rid = resource_id_of("maps://legend")
+    callers = {"system": SYSTEM, "anonymous": ANON}
+    callers |= {name: Authority.of(Principal(name)) for name in ("alice", "bob", "carol", "dave", "erin", "nobody")}
+    paths = [
+        "/mcp",
+        "/mcp/maps",
+        "/mcp/maps/tools",
+        "/mcp/maps/resources",
+        "/mcp/maps/templates",
+        "/mcp/maps/prompts",
+        "/mcp/maps/tools/geocode",
+        "/mcp/maps/tools/distance",
+        "/mcp/maps/tools/geocode/x",
+        f"/mcp/maps/resources/{rid}",
+        "/mcp/maps/resources/index",
+        "/mcp/maps/nope",
+        "/mcp/maps/nope/x",
+        "/mcp/maps/tools/missing",
+        "/mcp/ghost/tools/x",
+        "/mcp/ghost",
+    ]
+
+    def errors_at(res: Any, path: str) -> list[tuple[str, str]]:
+        return sorted(
+            (e.kind.value, str(e.path)) for e in res.errors if str(e.path) == path and e.severity is Severity.error
+        )
+
+    def rows_at(res: Any, path: str, op: str) -> list[str]:
+        if op == "ls":
+            return sorted(str(row.path) for row in res.rows if str(row.path).rsplit("/", 1)[0] == path)
+        return sorted(str(row.path) for row in res.rows if str(row.path) == path)
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        _install_fake(fs, FakeOwner(_maps_snapshot("maps")))
+        await fs.set_posture("/mcp", "none", authority=SYSTEM)
+        await fs.grant("/mcp/maps/tools/geocode", "alice", "read", authority=SYSTEM)
+        await fs.grant("/mcp/maps/resources", "bob", "list", authority=SYSTEM)
+        await fs.grant("/mcp/maps", "carol", "list", authority=SYSTEM)
+        await fs.grant("/mcp/maps/tools", "dave", "read", authority=SYSTEM)
+        await fs.grant(f"/mcp/maps/resources/{rid}", "erin", "read", authority=SYSTEM)
+        differences: list[str] = []
+        for label, who in callers.items():
+            for path in paths:
+                for op in ("stat", "read", "ls"):
+                    point = await getattr(fs, op)(path, authority=who)
+                    other = "/mcp/maps/tools" if path == "/mcp/maps/prompts" else "/mcp/maps/prompts"
+                    batch = await getattr(fs, op)(paths=[path, other], authority=who)
+                    seen_point = (rows_at(point, path, op), errors_at(point, path))
+                    if seen_point != (rows_at(batch, path, op), errors_at(batch, path)):
+                        differences.append(f"{label} {op} {path}: point and batch differ")
+                stat = await fs.stat(path, authority=who)
+                glob_root = await fs.glob("x", paths=[path], authority=who)
+                if sorted((e.kind, e.path) for e in stat.errors if e.severity is Severity.error) != sorted(
+                    (e.kind, e.path) for e in glob_root.errors if e.severity is Severity.error
+                ):
+                    differences.append(f"{label} {path}: stat and a glob root differ")
+            for root in ("/mcp", "/mcp/maps", "/mcp/maps/tools", "/mcp/maps/resources"):
+                tree = await fs.tree(root, authority=who)
+                globbed = await fs.glob("**", paths=[root], authority=who)
+                if sorted(tree.paths) != sorted(p for p in globbed.paths if p != root):
+                    differences.append(f"{label} {root}: tree and glob differ")
+        assert differences == []
+    finally:
+        await fs.close()

@@ -11,12 +11,15 @@ from vfs import deadline as vfs_deadline
 from vfs.mcp_servers.directory import (
     MCP_HEAD,
     MCP_SEAM_HEAD,
+    McpHeadTarget,
+    McpServerTarget,
+    McpSubdirTarget,
     RungsRefusalError,
     answer_traverse,
     ask_mcp_rungs,
+    classify_mcp_target,
     dir_visible,
     effective_mcp_deadline,
-    find_leaf,
     leaf_ask_seam,
     leaf_row,
     parse_mcp_path,
@@ -27,7 +30,6 @@ from vfs.mcp_servers.directory import (
 )
 from vfs.mcp_servers.snapshot import SERVER_SUBDIRS, ResourceEntry, ServerSnapshot
 from vfs.models import EntryRow
-from vfs.ops import VERB_RUNGS, ByteRange, Op, Rung
 from vfs.paths import Path, seam_address
 from vfs.results import ErrorKind, ResultError, Rows, Versions, as_answer, classified, refused
 from vfs.storage.grants import LEVEL_RANK
@@ -39,6 +41,7 @@ if TYPE_CHECKING:
     from vfs.authority import Authority
     from vfs.mcp_servers.owner import ServerSource
     from vfs.mounts import Mount
+    from vfs.ops import ByteRange, Op, Rung
     from vfs.results import A
 
 _LIST_RANK: Final = LEVEL_RANK["list"]
@@ -63,7 +66,12 @@ async def answer_mcp_batch(
     version: int | None = None,
     default_deadline_ms: int = 30_000,
 ) -> A:
-    """Answer a batched read verb over one or more ``/mcp`` paths in at most two ``rungs_at`` questions."""
+    """Answer a batched read verb over one or more ``/mcp`` paths in at most two ``rungs_at`` questions.
+
+    One deadline, made at the call's entry, bounds every resource body the batch fetches; a resource
+    not reached before it passes is answered ``vfs.timeout`` and is not fetched.
+    """
+    deadline = effective_mcp_deadline(default_deadline_ms)
     try:
         if op == "traverse":
             return as_answer(await answer_traverse(mount, paths, who), answer)
@@ -98,7 +106,7 @@ async def answer_mcp_batch(
                 who=who,
                 columns=cols,
                 byte_range=byte_range,
-                default_deadline_ms=default_deadline_ms,
+                deadline=deadline,
             )
             errors.extend(part_errors)
             for row in part_rows:
@@ -219,13 +227,13 @@ async def _materialize_batch_target(
     who: Authority,
     columns: frozenset[str] | None,
     byte_range: ByteRange | None,
-    default_deadline_ms: int,
+    deadline: vfs_deadline.Deadline,
 ) -> tuple[list[EntryRow], list[ResultError], list[tuple[ServerSource, ServerSnapshot]]]:
     """Build rows, errors, and touched servers for one target in a batch from pre-fetched *snaps* and *rungs*."""
-    need = LEVEL_RANK[VERB_RUNGS[op].primary]
-    if target == MCP_HEAD:
-        if who.is_anonymous and LEVEL_RANK[rungs[MCP_SEAM_HEAD]] < need:
-            return [], [classified(ErrorKind.unauthenticated, MCP_HEAD)], []
+    seen = classify_mcp_target(target, snaps, rungs, who, op)
+    if isinstance(seen, ResultError):
+        return [], [seen], []
+    if isinstance(seen, McpHeadTarget):
         if op == "stat":
             return [bare_directory(MCP_HEAD)], [], []
         if op == "ls":
@@ -233,20 +241,8 @@ async def _materialize_batch_target(
             return [bare_directory(snap.server_dir) for _o, snap in visible], [], visible
         return [], [classified(ErrorKind.wrong_kind, MCP_HEAD, detail="directory")], []
 
-    parsed = parse_mcp_path(target)
-    pair = snaps.get(parsed.server)
-    if pair is None:
-        ask = leaf_ask_seam(parsed) if parsed.level == "leaf" else seam_address(target)
-        if who.is_anonymous and LEVEL_RANK[rungs[ask]] < need:
-            return [], [classified(ErrorKind.unauthenticated, target)], []
-        return [], [classified(ErrorKind.not_found, target)], []
-
-    owner, snap = pair
-    if parsed.level == "server":
-        if who.is_anonymous and LEVEL_RANK[rungs[snap.server_seam]] < need:
-            return [], [classified(ErrorKind.unauthenticated, target)], []
-        if not dir_visible(snap, rungs, who):
-            return [], [classified(ErrorKind.not_found, target)], []
+    owner, snap = seen.owner, seen.snap
+    if isinstance(seen, McpServerTarget):
         if op == "stat":
             return [bare_directory(snap.server_dir)], [], [(owner, snap)]
         if op == "ls":
@@ -257,36 +253,20 @@ async def _materialize_batch_target(
             return sub_rows, [], touched
         return [], [classified(ErrorKind.wrong_kind, target, detail="directory")], []
 
-    if parsed.level == "subdir":
-        if parsed.subdir not in SERVER_SUBDIRS:
-            if who.is_anonymous and LEVEL_RANK[rungs[seam_address(target)]] < need:
-                return [], [classified(ErrorKind.unauthenticated, target)], []
-            return [], [classified(ErrorKind.not_found, target)], []
-        dir_seam = snap.subdir_seam(parsed.subdir)
-        if who.is_anonymous and LEVEL_RANK[rungs[dir_seam]] < need:
-            return [], [classified(ErrorKind.unauthenticated, target)], []
-        if not subdir_visible(snap, parsed.subdir, rungs, who):
-            return [], [classified(ErrorKind.not_found, target)], []
+    if isinstance(seen, McpSubdirTarget):
         if op == "stat":
-            return [bare_directory(snap.subdir_dir(parsed.subdir))], [], [(owner, snap)]
+            return [bare_directory(snap.subdir_dir(seen.subdir))], [], [(owner, snap)]
         if op == "ls":
             leaf_rows = [
                 leaf_row(leaf, rung, op="ls", columns=columns)
-                for leaf in subdir_leaves(snap, parsed.subdir)
+                for leaf in subdir_leaves(snap, seen.subdir)
                 if LEVEL_RANK[(rung := rungs[leaf.seam])] >= _LIST_RANK
             ]
             touched = [(owner, snap)] if (leaf_rows or who.is_system) else []
             return leaf_rows, [], touched
         return [], [classified(ErrorKind.wrong_kind, target, detail="directory")], []
 
-    leaf = find_leaf(snap, parsed.subdir, parsed.leaf)
-    rung = rungs[leaf_ask_seam(parsed)]
-    if who.is_anonymous and LEVEL_RANK[rung] < need:
-        return [], [classified(ErrorKind.unauthenticated, target)], []
-    if LEVEL_RANK[rung] < _LIST_RANK or leaf is None:
-        return [], [classified(ErrorKind.not_found, target)], []
-    if parsed.deeper:
-        return [], [classified(ErrorKind.wrong_kind, leaf.face, detail="file")], []
+    leaf, rung = seen.leaf, seen.rung
     if op == "versions":
         return [], [classified(ErrorKind.not_found, leaf.face)], []
     if op == "read":
@@ -294,7 +274,8 @@ async def _materialize_batch_target(
             return [], [classified(ErrorKind.permission_denied, leaf.face)], []
         if leaf.kind == "resource":
             assert isinstance(leaf.entry, ResourceEntry)
-            deadline = effective_mcp_deadline(default_deadline_ms)
+            if deadline.expired():
+                return [], [classified(ErrorKind.timeout, leaf.face, detail="the resource read timed out")], []
             fetched = await owner.read_resource(leaf.entry.uri, deadline)
             if fetched.error_kind is not None:
                 return [], [classified(fetched.error_kind, leaf.face, detail=fetched.detail)], []
