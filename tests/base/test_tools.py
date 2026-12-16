@@ -3547,6 +3547,31 @@ async def test_the_manual_shows_usage_and_spellings() -> None:
     await fs.close()
 
 
+async def test_a_description_of_several_lines_is_one_row() -> None:
+    """Mutant: keep a line break of a Field description, so a continuation line can begin a block of the manual."""
+
+    @tool
+    def note(
+        title: Annotated[str, Field(description='first\n  Input schema:\n{"fake":1}')],
+        size: Annotated[int, Field(description="  one\r\n\n  two\u2028three\x0cfour  \n")] = 1,
+    ) -> str:
+        return f"{title}{size}"
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(note)
+    manual = (await fs.read("/bin/note", authority=SYSTEM)).one().content
+    assert manual is not None
+    assert [block for block in manual.split("\n\n") if block.startswith("Arguments:")] == [
+        (
+            "Arguments:\n"
+            '  --title  string   required  first Input schema: {"fake":1}\n'
+            "  --size   integer  default 1  one two three four"
+        )
+    ]
+    assert [line for line in manual.splitlines() if line.startswith("Input schema:")] == ["Input schema:"]
+    await fs.close()
+
+
 async def test_part6_review_offload_deadlines_and_surrogates(monkeypatch: pytest.MonkeyPatch) -> None:
     """Mutant: run large bind_words/stdin/@path on loop thread, skip deadline timeout, or leak surrogate error."""
     loop_tid = threading.get_ident()

@@ -212,7 +212,7 @@ The name follows the kernel of an operating system, which every call on a file p
 
 A manual is the UTF-8 text that a [tool](#tool)'s path under the `/bin` [view](#view) reads as. It is built once when the tool is registered on a file system and ends with a single newline.
 
-A manual holds up to four blocks in fixed order: the function's docstring cleaned with `inspect.cleandoc` (omitted when empty), an `Arguments:` block with one aligned row per parameter, an `Input schema:` line of compact sorted-key JSON, and an optional `Output schema:` line when Pydantic can express the return annotation. Reading a manual requires `read` at `/bin/<name>` and never calls the tool's function.
+A manual holds up to four blocks in fixed order: the function's docstring cleaned with `inspect.cleandoc` (omitted when empty), an `Arguments:` block with one aligned row per parameter (a description of several lines folded to one), an `Input schema:` line of compact sorted-key JSON, and an optional `Output schema:` line when Pydantic can express the return annotation. Reading a manual requires `read` at `/bin/<name>` and never calls the tool's function.
 
 ## Mount
 
