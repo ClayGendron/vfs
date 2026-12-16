@@ -4412,6 +4412,43 @@ async def test_a_plain_tool_runs_a_plain_tool_under_one_place(monkeypatch: pytes
     await fs.close()
 
 
+@pytest.mark.parametrize("places", [1, 4])
+async def test_n_callers_of_a_plain_async_plain_chain_finish_at_n_places(
+    monkeypatch: pytest.MonkeyPatch, places: int
+) -> None:
+    """Mutant: the async hop drops its caller's place, so every outer plain call waits on a place nobody frees."""
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", places)
+    leaf_entries = 0
+    leaf_lock = threading.Lock()
+
+    @tool(deadline=2.0)
+    def chain_leaf(ctx: ToolContext) -> str:
+        nonlocal leaf_entries
+        with leaf_lock:
+            leaf_entries += 1
+        return "leaf"
+
+    @tool(deadline=2.0)
+    async def chain_middle(ctx: AsyncToolContext) -> str:
+        r = await ctx.exec("/bin/chain_leaf")
+        return f"middle:{r.exit_code}:{r.stdout}"
+
+    @tool(deadline=2.0)
+    def chain_top(ctx: ToolContext) -> str:
+        r = ctx.exec("/bin/chain_middle")
+        return f"top:{r.exit_code}:{r.stdout}"
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    for t in (chain_leaf, chain_middle, chain_top):
+        fs.add_tool(t)
+    runs = await asyncio.gather(*(fs.exec("/bin/chain_top", authority=ANN) for _ in range(places)))
+    assert [r.exit_code for r in runs] == [0] * places, [r.errors for r in runs]
+    assert {r.stdout for r in runs} == {"top:0:middle:0:leaf"}
+    assert leaf_entries == places
+    assert fs._tool_places.held_count == 0
+    await fs.close()
+
+
 async def test_ended_context_answers_cancelled_and_reaches_no_storage() -> None:
     """Mutant: allow verbs after call return/cancel, write log rows, ask policies, or break fs/session."""
     kept_plain: list[ToolContext] = []

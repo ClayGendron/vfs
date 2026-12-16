@@ -31,7 +31,14 @@ from vfs import (
 from vfs import offload as offload_module
 from vfs.deadline import Deadline
 from vfs.native import extension
-from vfs.offload import ToolPlaces, _wake_tool_waiter, run_in_tool_thread
+from vfs.offload import (
+    PlaceBorrow,
+    ToolPlaces,
+    _wake_tool_waiter,
+    forwarded_tool_place,
+    held_tool_place,
+    run_in_tool_thread,
+)
 from vfs.paths import MAX_SEGMENT_LENGTH
 from vfs.shell.manuals import SPELLINGS
 from vfs.shell.programs import PROGRAMS
@@ -1020,6 +1027,53 @@ async def test_tool_places_and_run_in_tool_thread_edges(
     closed_gate.set()
     await asyncio.to_thread(closed_done.wait, 2.0)
     assert dropped_closed == ["closed-drop"]
+
+
+async def test_a_lent_place_goes_back_once_and_a_hop_lends_only_while_live(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: give a lent place back while it is borrowed, give it back twice, or let a revoked hop lend it."""
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    places = ToolPlaces()
+
+    # An owner that finishes while its slot is lent keeps the place held until the borrower releases it.
+    lease = PlaceBorrow(places)
+    assert lease.try_acquire()
+    assert await run_in_tool_thread(places, lambda: "owner", Deadline.after(2.0), lends=lease) == "owner"
+    assert places.held_count == 1
+    assert not lease.try_acquire()
+    lease.release()
+    assert places.held_count == 0
+    lease.release()
+    assert places.held_count == 0
+
+    # An owner whose slot is not lent gives the place back as it finishes.
+    idle = PlaceBorrow(places)
+    assert await run_in_tool_thread(places, lambda: "idle", Deadline.after(2.0), lends=idle) == "idle"
+    assert places.held_count == 0 and not idle.try_acquire()
+
+    # A hop lends its parent's slot one borrower at a time, never while the parent is lent elsewhere.
+    parent = PlaceBorrow(places)
+    hop = PlaceBorrow(places, parent=parent)
+    assert hop.try_acquire() and not hop.try_acquire() and not parent.try_acquire()
+    hop.release()
+    assert parent.try_acquire() and not hop.try_acquire()
+    parent.release()
+    hop.revoke()
+    assert not hop.try_acquire() and parent.try_acquire()
+    parent.release()
+
+    # Through the context: a hop is bound only over an existing lease, and nested runs borrow through it.
+    with forwarded_tool_place(places) as none_hop:
+        assert none_hop is None
+    assert await places.acquire(Deadline.after(1.0))
+    with held_tool_place(places) as owner, forwarded_tool_place(places) as bound:
+        assert bound is not None and bound.parent is owner
+        assert await run_in_tool_thread(places, lambda: "nested", Deadline.after(2.0)) == "nested"
+        assert places.held_count == 1
+        bound.revoke()
+        with pytest.raises(TimeoutError):
+            await run_in_tool_thread(places, lambda: "late", Deadline.after(0.05))
+    places.release()
+    assert places.held_count == 0
 
 
 async def test_context_parameter_positions_exclusion_and_refusals() -> None:

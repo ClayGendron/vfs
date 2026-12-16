@@ -477,33 +477,56 @@ class ToolPlaces:
 
 
 class PlaceBorrow:
-    """Single-borrow lease on one held :class:`ToolPlaces` slot while its owning plain thread is blocked."""
+    """Single-borrow lease on one held :class:`ToolPlaces` slot while its owning plain thread is blocked.
 
-    __slots__ = ("_active", "_lock", "_revoked", "places")
+    A lease with a *parent* is the hop of an ``async`` tool body: it lends its parent's slot to
+    the body's nested plain calls, one at a time, until it is revoked as the body ends. A slot
+    the owner retires while it is lent goes back when the borrower releases it, never twice.
+    """
 
-    def __init__(self, places: ToolPlaces) -> None:
+    __slots__ = ("_active", "_give_back", "_lock", "_revoked", "parent", "places")
+
+    def __init__(self, places: ToolPlaces, parent: PlaceBorrow | None = None) -> None:
         self.places = places
+        self.parent = parent
         self._lock = threading.Lock()
         self._active = False
         self._revoked = False
+        self._give_back: Callable[[], None] | None = None
 
     def try_acquire(self) -> bool:
         """Claim the borrowed slot if it is still live and not currently borrowed by another thread."""
         with self._lock:
             if self._revoked or self._active:
                 return False
+            if self.parent is not None and not self.parent.try_acquire():
+                return False
             self._active = True
             return True
 
     def release(self) -> None:
-        """Return the borrowed slot to its owning plain thread."""
+        """Return the borrowed slot, giving the owner's place back if the owner retired meanwhile."""
         with self._lock:
             self._active = False
+            give_back, self._give_back = self._give_back, None
+        if self.parent is not None:
+            self.parent.release()
+        if give_back is not None:
+            give_back()
 
     def revoke(self) -> None:
-        """Prevent any further borrowing once the owning plain thread exits and releases its place."""
+        """Prevent any further borrowing once the owner has finished or its body has ended."""
         with self._lock:
             self._revoked = True
+
+    def retire(self, give_back: Callable[[], None]) -> None:
+        """Revoke the lease and run *give_back* now, or when the slot's current borrower releases it."""
+        with self._lock:
+            self._revoked = True
+            if self._active:
+                self._give_back = give_back
+                return
+        give_back()
 
 
 _HELD_TOOL_PLACES: Final[ContextVar[tuple[PlaceBorrow, ...]]] = ContextVar("vfs_held_tool_places", default=())
@@ -521,12 +544,19 @@ def held_tool_place(places: ToolPlaces) -> Generator[PlaceBorrow]:
 
 
 @contextmanager
-def clear_held_tool_place(places: ToolPlaces) -> Generator[None]:
-    """Clear any held-place leases on *places* for an async tool body."""
-    remaining = tuple(b for b in _HELD_TOOL_PLACES.get() if b.places is not places)
-    token = _HELD_TOOL_PLACES.set(remaining)
+def forwarded_tool_place(places: ToolPlaces) -> Generator[PlaceBorrow | None]:
+    """Bind, for an async tool body, a hop lease on the nearest lease on *places*, or none if there is none.
+
+    The caller revokes the yielded hop when the body ends, so nothing the body leaves running
+    borrows its caller's slot afterwards.
+    """
+    held = _HELD_TOOL_PLACES.get()
+    nearest = _nearest_lease(held, places)
+    hop = PlaceBorrow(places, parent=nearest) if nearest is not None else None
+    rest = tuple(b for b in held if b.places is not places)
+    token = _HELD_TOOL_PLACES.set(rest if hop is None else (*rest, hop))
     try:
-        yield
+        yield hop
     finally:
         _HELD_TOOL_PLACES.reset(token)
 
@@ -538,15 +568,18 @@ async def run_in_tool_thread(
     *,
     logger: logging.Logger = _log,
     on_drop: Callable[[T], None] | None = None,
+    lends: PlaceBorrow | None = None,
 ) -> T:
     """Run *work* on a dedicated daemon thread admitted by *places*, returning by *deadline*.
 
     The worker runs *work* inside a copy of the caller's ``contextvars`` context
     so call identity, session scope, and depth remain visible. When the caller
     holds an active, unborrowed :class:`PlaceBorrow` lease on *places* (entered
-    via :func:`held_tool_place`), one nested plain call at a time borrows that
+    via :func:`held_tool_place`, or forwarded through an ``async`` body by
+    :func:`forwarded_tool_place`), one nested plain call at a time borrows that
     place without awaiting a second slot; concurrent calls from spawned threads
-    acquire their own slots from *places*.
+    acquire their own slots from *places*. *lends* is the lease *work* lends to
+    its own nested calls: the slot goes back only once no nested call borrows it.
 
     Raises ``TimeoutError`` if *deadline* passes while waiting for a place or
     while *work* runs. When *deadline* fires while *work* is running, the
@@ -554,14 +587,20 @@ async def run_in_tool_thread(
     or exception is dropped (passing a late value to *on_drop* if provided) and
     logged at ``DEBUG`` on *logger*.
     """
-    lease = next((b for b in reversed(_HELD_TOOL_PLACES.get()) if b.places is places), None)
+    lease = _nearest_lease(_HELD_TOOL_PLACES.get(), places)
     borrowed = lease if (lease is not None and lease.try_acquire()) else None
 
-    def _release_place() -> None:
+    def _give_back() -> None:
         if borrowed is not None:
             borrowed.release()
         else:
             places.release()
+
+    def _release_place() -> None:
+        if lends is None:
+            _give_back()
+        else:
+            lends.retire(_give_back)
 
     if borrowed is None and not await places.acquire(deadline):
         raise TimeoutError
@@ -615,6 +654,11 @@ async def run_in_tool_thread(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _nearest_lease(held: tuple[PlaceBorrow, ...], places: ToolPlaces) -> PlaceBorrow | None:
+    """Return the innermost lease in *held* on *places*, or ``None``."""
+    return next((b for b in reversed(held) if b.places is places), None)
 
 
 class _ToolWaiter(NamedTuple):

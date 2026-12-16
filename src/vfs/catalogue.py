@@ -45,7 +45,7 @@ from vfs.offload import (
     MEASURE_OFFLOAD_ITEMS,
     ToolPlaces,
     call_offloaded,
-    clear_held_tool_place,
+    forwarded_tool_place,
     held_tool_place,
     offload_pool,
     run_in_tool_thread,
@@ -855,10 +855,11 @@ async def answer_bin_exec(
 
         lifecycle: ToolContextLifecycle | None = None
         place_borrow: PlaceBorrow | None = None
+        place_hop: PlaceBorrow | None = None
         body_kwargs = checked.kwargs
         if entry.context_param is not None:
             if entry.descriptor.is_async:
-                with clear_held_tool_place(runtime.places):
+                with forwarded_tool_place(runtime.places) as place_hop:
                     call_ctx = contextvars.copy_context()
             else:
                 with held_tool_place(runtime.places) as place_borrow:
@@ -886,6 +887,7 @@ async def answer_bin_exec(
                         deadline,
                         logger=_tools_log,
                         on_drop=_drop_plain_outcome,
+                        lends=place_borrow,
                     )
                 except TimeoutError:
                     return _streams_of(timeout_run(entry.name, parsed.face))
@@ -914,6 +916,8 @@ async def answer_bin_exec(
                 on_body_done=lifecycle.end if lifecycle is not None else None,
             )
         finally:
+            if place_hop is not None:
+                place_hop.revoke()
             if lifecycle is not None:
                 lifecycle.end()
 
