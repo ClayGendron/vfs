@@ -28,7 +28,7 @@ pub fn gram_fold(data: &[u8]) -> Vec<u8> {
 /// bytes written: never more than `data.len()`, since no image is longer than its source.
 pub fn gram_fold_into(data: &[u8], out: &mut [u8]) -> usize {
     if data.is_ascii() {
-        for (dst, &src) in out.iter_mut().zip(data) {
+        for (dst, &src) in out[..data.len()].iter_mut().zip(data) {
             *dst = src.to_ascii_lowercase();
         }
         return data.len();

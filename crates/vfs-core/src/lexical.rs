@@ -65,7 +65,8 @@
 //! maximum weight as a little-endian `f64`.
 
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 
 use rayon::prelude::*;
 
@@ -615,7 +616,25 @@ impl Hasher for FxHasher {
     }
 }
 
-type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+#[derive(Clone)]
+struct FxBuildHasher(u64);
+
+impl FxBuildHasher {
+    fn seeded() -> Self {
+        Self(RandomState::new().hash_one(0u64))
+    }
+}
+
+impl BuildHasher for FxBuildHasher {
+    type Hasher = FxHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        FxHasher(self.0)
+    }
+}
+
+type FxMap<K, V> = HashMap<K, V, FxBuildHasher>;
 
 #[inline]
 fn encode_varint_buf(mut value: u64, buf: &mut [u8; 10]) -> usize {
@@ -760,7 +779,7 @@ pub struct LexicalAccumulator {
 impl LexicalAccumulator {
     pub fn new() -> Self {
         Self {
-            interner: FxMap::default(),
+            interner: HashMap::with_hasher(FxBuildHasher::seeded()),
             lists: Vec::new(),
             touched: Vec::new(),
             chars: Vec::new(),
@@ -950,6 +969,7 @@ impl DrainedLexical {
     }
 
     /// Visit the next term-ordered batch of at most `row_cap` summary rows without cloning strings or blobs.
+    #[cfg(feature = "python")]
     pub(crate) fn visit_next_df(
         &mut self,
         row_cap: usize,

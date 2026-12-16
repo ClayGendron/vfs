@@ -342,11 +342,7 @@ async def collect_edge_drift(session: AsyncSession, tables: VFSTables, state: Ed
             if source_key not in parents or target_key not in parents:
                 state.dangling.append(row_id)
             elif edge_type == RESERVED_EDGE_TYPE:
-                bucket = held.get(target_key)
-                if bucket is None:
-                    held[target_key] = [(row_id, source_key)]
-                else:
-                    bucket.append((row_id, source_key))
+                held.setdefault(target_key, []).append((row_id, source_key))
     for entry_key, parent_key in parents.items():
         rows = held.get(entry_key)
         if rows is None:
