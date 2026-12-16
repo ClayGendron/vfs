@@ -1964,6 +1964,47 @@ async def test_http_sse_replies_ping_resumption_and_stateful_404_regression(
         await fs.close()
 
 
+async def test_every_spelling_refuses_the_same_nesting_depths(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``arguments=``, ``--json`` text and connected input share the parser's nesting limit and its one refusal."""
+    sent = [0]
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[_tool("act", schema={"type": "object"})])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        sent[0] += 1
+        return types.CallToolResult(content=[types.TextContent(type="text", text="ok")])
+
+    srv = Server("depth", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+    _patch_inproc(monkeypatch, lambda _t: srv)
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("srv", "https://srv.example/mcp")
+        await fs.grant("/mcp/srv/tools", "ann", "contribute", authority=SYSTEM)
+        # 200 is the parser's last depth; 10,000 is past what json.dumps itself can write.
+        for depth, sends in ((129, True), (200, True), (201, False), (10_000, False)):
+            obj: Any = 1
+            for _ in range(depth):
+                obj = {"k": obj}
+            text = '{"k":' * depth + "1" + "}" * depth
+            before = sent[0]
+            runs = [
+                await fs.exec("/mcp/srv/tools/act", arguments=obj, authority=ANN),
+                await fs.exec("/mcp/srv/tools/act", ["--json", text], authority=ANN),
+                await fs.exec("/mcp/srv/tools/act", ["--json", "-"], stdin=text.encode(), authority=ANN),
+            ]
+            answers = [(r.exit_code, [(e.kind, e.message) for e in r.errors]) for r in runs]
+            assert answers[0] == answers[1] == answers[2], (depth, answers)
+            if sends:
+                assert answers[0] == (0, []) and sent[0] == before + 3, depth
+            else:
+                assert answers[0] == (2, [(ErrorKind.invalid, "Invalid: arguments must be valid JSON")]), depth
+                assert sent[0] == before, depth
+    finally:
+        await fs.close()
+
+
 async def test_deep_json_shared_dag_key_naming_and_unsent_prep_timeout_regression(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1994,11 +2035,10 @@ async def test_deep_json_shared_dag_key_naming_and_unsent_prep_timeout_regressio
             deep = {"k": deep}
         r_deep_dict = await fs.exec("/mcp/srv/tools/act", arguments=deep, authority=ANN)
         assert (r_deep_dict.exit_code, r_deep_dict.errors[0].kind) == (2, ErrorKind.invalid)
-        assert "nesting depth" in r_deep_dict.errors[0].message
-
         deep_str = '{"k":' * 300 + "1" + "}" * 300
         r_deep_json = await fs.exec("/mcp/srv/tools/act", ["--json", deep_str], authority=ANN)
         assert (r_deep_json.exit_code, r_deep_json.errors[0].kind) == (2, ErrorKind.invalid)
+        assert r_deep_dict.errors[0].message == r_deep_json.errors[0].message
         assert sent[0] == 0 and await _claims(fs) == []
 
         # Bystander succeeds immediately on the same healthy connection.
