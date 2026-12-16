@@ -750,6 +750,11 @@ def view_root_of(path: Path) -> Path | None:
     return None if name is None else Path._brand(f"/{name}")
 
 
+def view_write_refusal(name: str) -> str:
+    """The one wording of a mutation refused at or beneath the root view *name*, ``"trash"`` for ``/trash``."""
+    return f"Cannot write beneath '/{name}': vfs serves what is there"
+
+
 def resolve_seam_address(path: Path) -> ResolvedPath:
     """Resolve *path* to its root-storage seam address under ``/.vfs`` when it lies in ``/bin`` or ``/mcp``.
 
@@ -1148,21 +1153,21 @@ def check_reserved_path(
     if restores_beneath or (path.startswith(METADATA_ROOT + "/") and stored is None):
         return False, f"Cannot mutate beneath the reserved tree '{METADATA_ROOT}'"
     if at_root and verb == "restore" and stored is not None and (inner := _first_segment(stored)) in VIEW_ROOT_NAMES:
-        return False, f"Cannot write beneath '/{inner}': vfs serves what is there"
+        return False, view_write_refusal(inner)
     if at_root and (view := view_name(path)) is not None:
         if view == "trash":
             if path == "/trash":
                 if verb == "destroy" and head_ok:
                     return True, ""
-                return False, "Cannot write beneath '/trash': vfs serves what is there"
+                return False, view_write_refusal("trash")
             if verb in TRASH_TARGET_VERBS:
                 rest = path[len("/trash") :]
                 if verb == "restore" and _under_meta_root(rest):
                     return False, f"Cannot mutate beneath the reserved tree '{METADATA_ROOT}'"
                 if verb == "restore" and (inner := _first_segment(rest)) in VIEW_ROOT_NAMES:
-                    return False, f"Cannot write beneath '/{inner}': vfs serves what is there"
+                    return False, view_write_refusal(inner)
                 return True, ""
-        return False, f"Cannot write beneath '/{view}': vfs serves what is there"
+        return False, view_write_refusal(view)
     return True, ""
 
 
@@ -1190,16 +1195,20 @@ def check_target_path(path: Path, *, verb: str, at_root: bool = False) -> tuple[
 
 
 def check_mount_target_path(rel: Path, mount: Path, *, verb: str) -> tuple[bool, str]:
-    """Check mount-local *rel* on *mount* for *verb*, wording any trash refusal with its face head.
+    """Check mount-local *rel* on *mount* for *verb*, wording a refusal at the trash view as the face says it.
 
     The one owner of face-worded target refusals shared by single-mount gating
-    and cross-mount copy gating so ``'/.vfs/trash'`` never leaks out of a face.
+    and cross-mount copy gating, so ``'/.vfs/trash'`` never leaks out of a face.
+    A mutation refused at a trash view's head or beneath it, every mount's
+    head under ``/trash`` included, takes :func:`view_write_refusal`'s words
+    for ``/trash``, the words the face's own grammar gives such a path.
     """
     ok, reason = check_target_path(rel, verb=verb, at_root=mount == ROOT)
     if ok or not is_trash_path(rel):
         return ok, reason
-    shown_head = face_trash_path_of(mount) if rel == TRASH_ROOT else TRASH_VIEW
-    return False, reason.replace(f"'{TRASH_ROOT}'", f"'{shown_head}'")
+    if rel == TRASH_ROOT or verb not in TRASH_TARGET_VERBS:
+        return False, view_write_refusal("trash")
+    return False, reason
 
 
 def absolute_from_cwd(cwd: str, path: str) -> str:

@@ -17,7 +17,7 @@ from tests.support.statements import recorded
 from vfs import AsyncVirtualFileSystem, Authority, Decision, Entry, InMemoryStorage, Principal, Step, policy
 from vfs.cursor import Cursor, _past_mount
 from vfs.models import EntryRow, VersionRow
-from vfs.paths import Path
+from vfs.paths import Path, is_face_trash_path
 from vfs.results import ErrorKind, Grant, Grants, Rows, Versions, classified, refused
 from vfs.results.kinds import TARGET_KEY
 
@@ -354,10 +354,11 @@ async def test_overlong_face_trash_paths_and_cursor_keys_are_refused_without_sea
         assert res.success is False
         assert [e.kind for e in res.errors] == [ErrorKind.invalid], res
 
-    # Gate refusals on a mount's trash head or beneath /trash name the face address, never /.vfs/trash.
+    # A gate refusal at a mount's trash head says the view refusal at the face address, never /.vfs/trash.
     head_refusal = await fs.restore("/trash/data", authority=SYSTEM)
     assert head_refusal.errors[0].kind is ErrorKind.invalid
-    assert "/trash/data" in head_refusal.errors[0].message
+    assert head_refusal.errors[0].path == "/trash/data"
+    assert "Cannot write beneath '/trash': vfs serves what is there" in head_refusal.errors[0].message
     assert "/.vfs/trash" not in head_refusal.errors[0].message
 
     edge_refusal = await fs.mkedge(
@@ -720,3 +721,103 @@ async def test_paging_trash_over_covered_outer_deleted_rows_uses_constant_statem
     assert tree_5 == tree_40
     assert glob_5 == glob_40
     assert paths_5 == paths_40 == [Path("/trash/data"), Path("/trash/data-keep.md"), Path("/trash/z-after.md")]
+
+
+# Each verb that takes a trash path, as a call on a file system, and the face addresses its refusals name.
+_TRASH_REFUSAL_CALLS: dict[str, tuple[Any, tuple[str, ...]]] = {
+    "ls head": (lambda fs, who: fs.ls("/trash", authority=who), ("/trash",)),
+    "ls mount head": (lambda fs, who: fs.ls("/trash/data", authority=who), ("/trash/data",)),
+    "ls directory": (lambda fs, who: fs.ls("/trash/docs", authority=who), ("/trash/docs",)),
+    "stat": (lambda fs, who: fs.stat("/trash/docs/a.md", authority=who), ("/trash/docs/a.md",)),
+    "stat batch": (
+        lambda fs, who: fs.stat(paths=["/trash/docs/a.md", "/trash/data/c.md"], authority=who),
+        ("/trash/docs/a.md", "/trash/data/c.md"),
+    ),
+    "read": (lambda fs, who: fs.read("/trash/data/c.md", authority=who), ("/trash/data/c.md",)),
+    "versions": (lambda fs, who: fs.versions("/trash/docs/a.md", authority=who), ("/trash/docs/a.md",)),
+    "tree": (lambda fs, who: fs.tree("/trash/docs", authority=who), ("/trash/docs",)),
+    "glob": (lambda fs, who: fs.glob("*.md", paths=["/trash/docs"], authority=who), ("/trash/docs",)),
+    "glob head": (lambda fs, who: fs.glob("**", paths=["/trash/data"], authority=who), ("/trash/data",)),
+    "grep": (lambda fs, who: fs.grep("needle", paths=["/trash/data"], authority=who), ("/trash/data",)),
+    # A search scope is also judged at its parent: the face form of that judged path is named too.
+    "search": (lambda fs, who: fs.search("needle", paths=["/trash/docs"], authority=who), ("/trash/docs", "/trash")),
+    "restore": (lambda fs, who: fs.restore("/trash/docs/a.md", authority=who), ("/trash/docs/a.md",)),
+    "restore batch": (
+        lambda fs, who: fs.restore(paths=["/trash/docs/a.md", "/trash/data/c.md"], authority=who),
+        ("/trash/docs/a.md", "/trash/data/c.md"),
+    ),
+    "restore to": (
+        lambda fs, who: fs.restore("/trash/data/c.md", to="/data/back.md", authority=who),
+        ("/trash/data/c.md", "/data/back.md"),
+    ),
+    "destroy": (lambda fs, who: fs.destroy("/trash/data/c.md", authority=who), ("/trash/data/c.md",)),
+}
+
+
+@pytest.mark.parametrize("call", sorted(_TRASH_REFUSAL_CALLS))
+@pytest.mark.parametrize("who", ["anonymous", "named"])
+async def test_a_refusal_of_a_trash_address_names_the_address_the_caller_sent(call: str, who: str) -> None:
+    """Mutant: name the live path a trash address stands for in a refusal the storage judged at that path.
+
+    A named caller holding nothing is refused at a face address, or answered empty at a head; the
+    anonymous caller under a closed posture is refused at exactly the address it sent.
+    """
+    fs, _root, _data, _inner = await _make_three_mount_trash_fs()
+    for head in ("/", "/data", "/top/inner"):
+        assert (await fs.set_posture(head, "none", authority=SYSTEM)).success
+    issue, expected = _TRASH_REFUSAL_CALLS[call]
+    found = await issue(fs, ANON if who == "anonymous" else ANN)
+    named = [err.path for err in found.errors]
+    assert all(path is not None and (is_face_trash_path(path) or path in expected) for path in named), named
+    if who == "anonymous":
+        assert found.success is False
+        assert {str(err.path) for err in found.errors} == set(expected)
+    await fs.close()
+
+
+async def test_a_busy_or_read_only_refusal_of_a_trash_address_names_the_address_the_caller_sent() -> None:
+    """Mutant: name the live path in the router's busy guard or in a mount rule's refusal of a trash address."""
+    fs, _root, _data, _inner = await _make_three_mount_trash_fs()
+    assert (await fs.delete("/top", authority=SYSTEM)).success is False
+    assert (await fs.write(path="/top/keep.md", content="k", authority=SYSTEM)).success
+    assert (await fs.delete("/top/keep.md", authority=SYSTEM)).success
+    busy_calls = {
+        "restore": fs.restore("/trash/top", authority=SYSTEM),
+        "restore to": fs.restore("/trash/top", to="/top2", authority=SYSTEM),
+        "restore batch": fs.restore(paths=["/trash/top", "/trash/docs/a.md"], authority=SYSTEM),
+        "destroy": fs.destroy("/trash/top", authority=SYSTEM),
+    }
+    for label, call in busy_calls.items():
+        found = await call
+        assert [(err.kind, str(err.path)) for err in found.errors] == [(ErrorKind.busy, "/trash/top")], label
+
+    await fs.update_mount("/data", permissions="read", authority=SYSTEM)
+    ruled = {
+        "restore": (fs.restore("/trash/data/c.md", authority=SYSTEM), "/trash/data/c.md"),
+        "restore batch": (fs.restore(paths=["/trash/data/c.md"], authority=SYSTEM), "/trash/data/c.md"),
+        "destroy": (fs.destroy("/trash/data/c.md", authority=SYSTEM), "/trash/data/c.md"),
+        "destroy head": (fs.destroy("/trash/data", authority=SYSTEM), "/trash/data"),
+    }
+    for label, (call, sent) in ruled.items():
+        found = await call
+        assert [(err.kind, str(err.path)) for err in found.errors] == [(ErrorKind.read_only, sent)], label
+    await fs.close()
+
+
+async def test_a_batch_that_names_a_path_live_and_through_the_trash_is_refused_at_each_address() -> None:
+    """Mutant: move a live path's refusal to the trash, or drop the live one where both addresses judge one path."""
+    fs, _root, _data, _inner = await _make_three_mount_trash_fs()
+    assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+    live = await fs.stat("/live.md", authority=ANON)
+    assert [(err.kind, str(err.path)) for err in live.errors] == [(ErrorKind.unauthenticated, "/live.md")]
+    apart = await fs.stat(paths=["/trash/docs/a.md", "/live.md"], authority=ANON)
+    assert {(err.kind, str(err.path)) for err in apart.errors} == {
+        (ErrorKind.unauthenticated, "/trash/docs/a.md"),
+        (ErrorKind.unauthenticated, "/live.md"),
+    }
+    both = await fs.stat(paths=["/trash/docs/a.md", "/docs/a.md"], authority=ANON)
+    assert {(err.kind, str(err.path)) for err in both.errors} == {
+        (ErrorKind.unauthenticated, "/trash/docs/a.md"),
+        (ErrorKind.unauthenticated, "/docs/a.md"),
+    }
+    await fs.close()

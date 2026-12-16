@@ -952,13 +952,21 @@ def pattern_arm(
     wanted or the set outgrows one chunk; a derived ext contradicting
     the caller's set makes the arm dead. A folded arm carries
     :func:`folded_terms` in place of the case-bearing LIKE and derived
-    extension, and is never dead by its derived extension.
+    extension, and is never dead by its derived extension. A path pattern
+    with no metacharacter is its own key: its arm carries an equality in
+    place of the LIKE, because SQLite's LIKE ignores ASCII case and so
+    cannot seek the bytewise path index, and walks every live row instead.
     """
     subject = entry.c.path if glob.by_path else entry.c.name
     like = glob_like(glob.pattern)
     prefilter = like if like is not None else escape_like(literal_prefix(glob.pattern), profile) + "%"
     terms: list[ColumnElement[bool]] = [entry.c.path != "/"]
-    terms += folded_terms(entry, glob, profile) if fold else [subject.like(prefilter, escape=LIKE_ESCAPE)]
+    if fold:
+        terms += folded_terms(entry, glob, profile)
+    elif glob.by_path and literal_prefix(glob.pattern) == glob.pattern:
+        terms.append(subject == glob.pattern)
+    else:
+        terms.append(subject.like(prefilter, escape=LIKE_ESCAPE))
     if after is not None:
         terms.append(seek(entry.c.path, after, trashed=trashed))
     if kind is not None:

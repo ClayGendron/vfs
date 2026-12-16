@@ -4,18 +4,29 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
+import pytest
+from sqlalchemy import event
+
 from tests.support.base_doubles import BindableStorage
-from tests.support.statements import recorded
+from tests.support.cursor_contract import plan_of
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
+from tests.support.statements import recorded, sqlite_steps
 from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal
+from vfs import base as base_module
 from vfs import views as views_module
+from vfs.models import Entry
 from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import TransportError
+from vfs.storage.backends.database import DatabaseStorage
 
 if TYPE_CHECKING:
-    import pytest
+    import pathlib
+    from collections.abc import AsyncGenerator
 
 SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
@@ -145,6 +156,36 @@ async def test_mutations_at_views_are_refused_invalid_with_zero_statements() -> 
     assert in_mount.success
     assert (await fs.copy("/data/bin/x", "/data/copied", authority=SYSTEM)).success
     assert (await fs.read("/data/copied", authority=SYSTEM)).one().content == "ok"
+    await fs.close()
+
+
+async def test_every_mutation_refused_at_the_trash_view_says_the_one_view_refusal() -> None:
+    """Mutant: word a copy out of /trash, or a restore at a mount's trash head, with the storage's own words."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    await fs.add_mount(InMemoryStorage(), "/data", authority=SYSTEM)
+    for path in ("/docs/a.md", "/data/c.md"):
+        assert (await fs.write(path=path, content="x", parents=True, authority=SYSTEM)).success
+        assert (await fs.delete(path, authority=SYSTEM)).success
+    assert (await fs.write(path="/live.md", content="x", authority=SYSTEM)).success
+
+    words = "Invalid: Cannot write beneath '/trash': vfs serves what is there"
+    for target in ("/trash", "/trash/data", "/trash/docs/a.md", "/trash/data/c.md"):
+        calls = [
+            fs.write(path=target, content="x", authority=SYSTEM),
+            fs.mkdir(target, authority=SYSTEM),
+            fs.delete(target, authority=SYSTEM),
+            fs.move(target, "/x.md", authority=SYSTEM),
+            fs.move("/live.md", target, authority=SYSTEM),
+            fs.copy(target, "/x.md", authority=SYSTEM),
+            fs.copy(target, "/data/x.md", authority=SYSTEM),
+            fs.copy("/live.md", target, authority=SYSTEM),
+            fs.edit(target, old="x", new="y", authority=SYSTEM),
+        ]
+        if target in ("/trash", "/trash/data"):
+            calls.append(fs.restore(target, authority=SYSTEM))
+        for coro in calls:
+            res = await coro
+            assert [(e.kind, str(e.path), e.message) for e in res.errors] == [(ErrorKind.invalid, target, words)]
     await fs.close()
 
 
@@ -318,6 +359,31 @@ async def test_proc_and_empty_views_answer_single_batch_and_fanout_reads(monkeyp
     await fs.close()
 
 
+@pytest.mark.parametrize("op", ["stat", "read"])
+async def test_a_mixed_root_batch_rebases_each_path_once_to_split_it(op: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: rebase a path again for each test of the split, and the calls grow faster than twice the batch."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    rebase = base_module.rebase_face_path
+    calls = 0
+
+    def counted(local: Path, mount: Path) -> Path:
+        nonlocal calls
+        calls += 1
+        return rebase(local, mount)
+
+    monkeypatch.setattr(base_module, "rebase_face_path", counted)
+    per_size = []
+    for size in (100, 200):
+        calls = 0
+        paths = ["/bin", *(f"/d/f{i}.md" for i in range(size)), "/trash/bin/x.md"]
+        answer = await getattr(fs, op)(paths=paths, authority=SYSTEM)
+        assert (ErrorKind.not_found, Path("/trash/bin/x.md")) in [(e.kind, e.path) for e in answer.errors]
+        per_size.append(calls)
+    # The gate rebases each path once and the split once more.
+    assert per_size[1] - per_size[0] == 2 * 100, per_size
+    await fs.close()
+
+
 async def test_views_enforce_anonymous_posture_hop_budget_and_transport_errors() -> None:
     """Mutant: hardcode level='list' or omit batch hop budget on views, and posture/budget rules break."""
     fs = AsyncVirtualFileSystem()
@@ -330,7 +396,7 @@ async def test_views_enforce_anonymous_posture_hop_budget_and_transport_errors()
         (fs.stat(paths=["/dev/null", "/bin"], authority=ANON), [Path("/dev/null"), Path("/bin")]),
         (fs.glob("*", paths=["/dev"], authority=ANON), [Path("/dev")]),
         (fs.traverse("outbound", "/dev", authority=ANON), [Path("/dev")]),
-        (fs.restore("/trash/a.md", authority=ANON), [Path("/a.md")]),
+        (fs.restore("/trash/a.md", authority=ANON), [Path("/trash/a.md")]),
     ):
         res = await coro
         assert res.success is False
@@ -523,6 +589,49 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
     await fs.close()
 
 
+async def test_callers_waiting_on_a_failing_shadowed_probe_share_its_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: each caller queued behind a failed probe runs its own, or a later call stops retrying."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    attempts = 0
+    release = asyncio.Event()
+
+    async def failing_glob(*args: Any, **kwargs: Any) -> Any:
+        nonlocal attempts
+        attempts += 1
+        await release.wait()
+        msg = "down"
+        raise TransportError(msg)
+
+    monkeypatch.setattr(storage, "glob", failing_glob)
+    release.set()
+    assert (await fs.write(path="/a.md", content="x", authority=SYSTEM)).success
+    assert attempts == 1
+    release.clear()
+    calls = [asyncio.create_task(fs.stat("/a.md", authority=SYSTEM)) for _ in range(20)]
+    for _ in range(100):
+        await asyncio.sleep(0)
+    release.set()
+    assert all(r.success for r in await asyncio.gather(*calls))
+    assert attempts == 2
+    assert (await fs.stat("/a.md", authority=SYSTEM)).success
+    assert attempts == 3
+    await fs.close()
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+async def test_shadowed_probe_seeks_five_keys_whatever_the_corpus(env_var: str | None, tmp_path: pathlib.Path) -> None:
+    """Mutant: probe the five names by a pattern the engine cannot key, and the first call walks every row."""
+    async with _root_storage(env_var, tmp_path) as storage:
+        costs = []
+        for start, end in ((0, 1_000), (1_000, 8_000)):
+            entries = [Entry(path=Path(f"/docs/f{i:05}.md"), content="x") for i in range(start, end)]
+            assert (await storage.write(entries=entries, parents=True)).success
+            costs.append(await _shadowed_probe_cost(storage, tmp_path / "root.db"))
+        small, large = costs
+        assert small == large and small[0] == [], costs
+
+
 async def test_unscoped_glob_and_grep_match_nothing_inside_a_view() -> None:
     """Mutant: match views in unscoped glob or grep, and /dev or deleted rows appear."""
     fs = AsyncVirtualFileSystem()
@@ -538,3 +647,53 @@ async def test_unscoped_glob_and_grep_match_nothing_inside_a_view() -> None:
     assert grepped.success
     assert grepped.paths == ("/docs/a.md",)
     await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+@asynccontextmanager
+async def _root_storage(env_var: str | None, tmp_path: pathlib.Path) -> AsyncGenerator[DatabaseStorage]:
+    """A root storage: a SQLite file at ``root.db`` under *tmp_path*, or a schema of its own on the named server."""
+    if env_var is None:
+        storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path / 'root.db'}")
+        try:
+            yield storage
+        finally:
+            await storage.close()
+        return
+    async with server_storage(env_var) as served:
+        yield served
+
+
+async def _shadowed_probe_cost(storage: DatabaseStorage, database: pathlib.Path) -> tuple[list[str], int]:
+    """A new file system's shadowed probe: the engine's walks of the entries table, and the work it does.
+
+    On SQLite the walks are the plan's steps that are no equality seek (a scan, or a range on a key) and the
+    work its hundreds of VM steps; on Postgres the walks are left to the work, the rows its scans visit.
+    """
+    sent: list[tuple[str, Any]] = []
+
+    def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+        sent.append((statement, parameters))
+
+    engine = storage._host.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    fs = AsyncVirtualFileSystem(storage=storage)
+    try:
+        assert (await fs.stat("/docs", authority=SYSTEM)).success
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+        await fs.close()
+    [(sql, parameters)] = [(s, p) for s, p in sent if "/proc" in tuple(p)]
+    if engine.dialect.name != "sqlite":
+        _indexes, visited = await plan_of(storage, sql, parameters)
+        assert visited is not None
+        return [], visited
+    async with storage._host.engine.connect() as conn:
+        plan = (await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + sql, parameters)).all()
+    details = [str(row[-1]) for row in plan]
+    walks = [d for d in details if d.startswith("SCAN") or (d.startswith("SEARCH") and re.search("[<>]", d))]
+    return walks, sqlite_steps(str(database), sql, tuple(parameters))

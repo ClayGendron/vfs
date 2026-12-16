@@ -270,7 +270,8 @@ async def test_a_dot_dot_mutation_into_a_read_only_sibling_is_refused_at_the_sib
     fs, mine, course = await _mine_and_read_only_course()
     result = await _mutate(fs, op, "/mine/../course")
     assert result.success is False
-    assert [(e.kind, e.path.startswith("/course/")) for e in result.errors] == [(ErrorKind.read_only, True)]
+    sibling = "/trash/course/" if op == "destroy" else "/course/"
+    assert [(e.kind, e.path.startswith(sibling)) for e in result.errors] == [(ErrorKind.read_only, True)]
     assert (mine.calls, course.calls) == ([], [])
 
 

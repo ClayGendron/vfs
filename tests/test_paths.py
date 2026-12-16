@@ -29,6 +29,7 @@ from vfs.paths import (
     ResolvedRelativePath,
     address_of,
     byte_length,
+    check_mount_target_path,
     check_mutable_path,
     check_reserved_path,
     check_target_path,
@@ -1080,6 +1081,19 @@ class TestRootLayoutAndAddresses:
         assert ok_seam_view is False and "'/bin'" in reason_seam_view
         assert check_reserved_path(Path("/.vfs/trash/bin/a"), verb="restore", at_root=False) == (True, "")
         assert check_reserved_path(Path("/trash/bin/a"), verb="destroy") == (True, "")
+
+    def test_check_mount_target_path_says_the_view_refusal_at_every_trash_head_and_beneath(self):
+        # Every mount's trash, head or beneath, is refused in the face's words; other refusals keep theirs.
+        view = (False, "Cannot write beneath '/trash': vfs serves what is there")
+        for mount in (Path("/"), Path("/data")):
+            assert check_mount_target_path(Path(TRASH_ROOT), mount, verb="restore") == view
+            assert check_mount_target_path(Path(TRASH_ROOT), mount, verb="copy") == view
+            assert check_mount_target_path(Path(TRASH_ROOT + "/a.md"), mount, verb="copy") == view
+            assert check_mount_target_path(Path(TRASH_ROOT + "/a.md"), mount, verb="restore") == (True, "")
+        into_bin = check_mount_target_path(Path(TRASH_ROOT + "/bin/a"), Path("/"), verb="restore")
+        assert into_bin == (False, "Cannot write beneath '/bin': vfs serves what is there")
+        live = check_mount_target_path(Path("/.vfs/x"), Path("/data"), verb="write")
+        assert live == (False, "Cannot mutate beneath the reserved tree '/.vfs'")
 
     def test_reserved_root_name_handles_root_and_ordinary_paths(self):
         assert paths_module.reserved_root_name(Path("/")) is None

@@ -460,6 +460,20 @@ async def test_destroy_region_containing_bind_site_is_busy() -> None:
     assert a.calls == []
 
 
+@pytest.mark.parametrize("path", ["/m", "/data"])
+async def test_destroy_of_a_live_path_holding_a_mount_names_the_trash_address_before_busy(path: str) -> None:
+    # A live path is no destroy address whether or not a mount stands there, so the address refusal comes first.
+    root = AsyncVirtualFileSystem()
+    a = RecorderStorage()
+    await root.add_mount(a, "/m")
+    await root.add_mount(RecorderStorage(), "/data/a", parents=True)
+    result = await root.destroy(path)
+    assert result.success is False
+    assert [(e.kind, e.path) for e in result.errors] == [(ErrorKind.invalid, path)]
+    assert "`/trash/<path>`" in (result.errors[0].message or "")
+    assert a.calls == []
+
+
 async def test_delete_region_containing_bind_site_is_busy() -> None:
     root = AsyncVirtualFileSystem()
     a = RecorderStorage()
