@@ -378,7 +378,8 @@ class TestTheStatement:
         compiled = filtered.compile(dialect=postgresql.asyncpg.dialect())
         sql = str(compiled)
         assert "set_config" in sql and "hnsw.iterative_scan" in compiled.params.values()
-        assert "hnsw.ef_search" in compiled.params.values() and "100" in compiled.params.values()
+        assert "hnsw.ef_search" in compiled.params.values() and "200" in compiled.params.values()
+        assert "hnsw.max_scan_tuples" in compiled.params.values() and "20000" in compiled.params.values()
         plain = search_module._vector_prelude_stmt(PGVECTOR_ITERATIVE_SCAN, 100, filtered_ann=False)
         assert str(plain) == PGVECTOR_ITERATIVE_SCAN
 
@@ -415,7 +416,7 @@ class TestReferee:
     async def test_partial_view_vector_leg_uses_single_statement_and_matches_model_validate(
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Partial views execute one vector query across narrow, wide exact, and wide native_ann, with valid hits."""
+        """Partial views use exact Rust cosine bypass below threshold and single-statement SQL above it."""
         system = Authority.system()
         bob = Authority.of(Principal("bob"))
         files = {
@@ -437,6 +438,13 @@ class TestReferee:
 
             event.listen(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
             try:
+                # 0. Below exact_vector_threshold: wide partial search uses exact Rust cosine_topk (0 vec SQL).
+                executed.clear()
+                bypass = await storage.search(query="alpha lantern", limit=5, authority=bob)
+                assert bypass.success is True and len(bypass.rows) == 5
+                assert all(p.startswith("/f") for p in _paths(bypass))
+                assert not [s for s in executed if "vec_distance_cosine" in s]
+
                 # 1. Narrow scope pushes row_predicate into a single vector statement.
                 executed.clear()
                 narrow = await storage.search(query="alpha lantern", globs=("/f00/**",), limit=5, authority=bob)
@@ -444,10 +452,13 @@ class TestReferee:
                 vec_sql = [s for s in executed if "vec_distance_cosine" in s]
                 assert len(vec_sql) == 1 and "json_each" in vec_sql[0]
 
-                # 2. Wide native_exact joins the materialized visible CTE in one statement.
+                # Disable exact bypass to pin above-threshold SQL native_exact and native_ann paths.
+                monkeypatch.setattr(storage._host, "_profile", replace(storage._host.profile, exact_vector_threshold=0))
+
+                # 2. Wide native_exact joins the materialized visible CTE in one statement and matches bypass order.
                 executed.clear()
                 wide = await storage.search(query="alpha lantern", limit=5, authority=bob)
-                assert wide.success is True and all(p.startswith("/f") for p in _paths(wide))
+                assert wide.success is True and _paths(wide) == _paths(bypass)
                 vec_sql = [s for s in executed if "vec_distance_cosine" in s]
                 assert len(vec_sql) == 1 and "WITH visible AS MATERIALIZED" in vec_sql[0]
 
@@ -478,5 +489,79 @@ class TestReferee:
                         assert reg == vreg and reg.model_fields_set == vreg.model_fields_set
             finally:
                 event.remove(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+        finally:
+            await storage.close()
+
+    async def test_exact_vector_bypass_handles_empty_zero_norm_holes_and_deepening(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Exact Rust cosine bypass skips 0-visible/zero-norm chunks, deepens on gate drops, and respects holes."""
+        system = Authority.system()
+        bob = Authority.of(Principal("bob"))
+        carol = Authority.of(Principal("carol"))
+        dave = Authority.of(Principal("dave"))
+        long_body = ("alpha lantern multi chunk paragraph line\n" * 80) + "tail marker\n"
+        files = {
+            "/shared/a.md": "alpha lantern bright\n",
+            "/shared/z.md": "alpha lantern calm\n",
+            "/shared/long.md": long_body,
+            "/shared/hole/secret.md": "alpha lantern secret\n",
+            "/shared/zero.md": "!!!\n",  # tokenless -> zero embedding vector
+        }
+        storage = await _indexed(tmp_path, files, embedder=HashEmbeddingProvider(16))
+        try:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=system)).success
+
+            # 1. Zero visible chunks for carol takes the zero-visible vector shortcut.
+            empty = await storage.search(query="alpha lantern", authority=carol)
+            assert empty.success is True and empty.rows == ()
+
+            # 2. All visible chunks zero-norm for dave skips exact cosine cleanly.
+            assert (
+                await storage.grant(path=Path("/shared/zero.md"), principal="dave", level="read", authority=system)
+            ).success
+            zero_only = await storage.search(query="alpha lantern", authority=dave)
+            assert zero_only.success is True and zero_only.rows == ()
+
+            assert (await storage.set_posture(path=Path("/shared"), posture="read", authority=system)).success
+            assert (await storage.set_posture(path=Path("/shared/hole"), posture="none", authority=system)).success
+
+            # 3. Pushdown filter returning zero vectors takes the empty fetched_vecs shortcut.
+            no_ext = await storage.search(query="alpha lantern", ext=("rs",), authority=bob)
+            assert no_ext.success is True and no_ext.rows == ()
+
+            # 4. Posture hole never leaks, zero-norm chunk never crashes, and multi-chunk file aggregates via MaxP.
+            monkeypatch.setattr(search_module, "_SINGLE_BIND_THRESHOLD", 1)
+            res = await storage.search(query="alpha lantern", limit=5, authority=bob)
+            assert res.success is True
+            assert sorted(_paths(res)) == ["/shared/a.md", "/shared/long.md", "/shared/z.md"]
+
+            # 5. Zero-norm embedding query skips exact cosine cleanly without NaN.
+            real_embed = storage._embed_query
+
+            async def zero_embed(_provider: Any, _text: str) -> list[float]:
+                return [0.0] * 16
+
+            monkeypatch.setattr(storage, "_embed_query", zero_embed)
+            zero_q = await storage.search(query="unmatched_token", limit=5, authority=bob)
+            assert zero_q.success is True and zero_q.rows == ()
+            monkeypatch.setattr(storage, "_embed_query", real_embed)
+
+            # 6. Force wide-path probe deepening inside _exact_vector_leg when depth=1 drops on post-gate filter.
+            async def wide_allow(*_args: Any, **_kwargs: Any) -> None:
+                return None
+
+            monkeypatch.setattr(search_module, "allow_list_ids", wide_allow)
+            monkeypatch.setattr(search_module, "VECTOR_DEPTH_FLOOR", 1)
+            monkeypatch.setattr(search_module, "VECTOR_DEPTH_FACTOR", 1)
+            deep = await storage.search(query="alpha lantern", globs=("**/*z.md",), limit=2, authority=bob)
+            assert deep.success is True and _paths(deep) == ["/shared/z.md"]
+
+            # 7. Anonymous caller on a partial-posture mount above exact_vector_threshold falls back to view.clauses().
+            assert (await storage.set_posture(path=Path("/"), posture="read", authority=system)).success
+            monkeypatch.setattr(storage._host, "_profile", replace(storage._host.profile, exact_vector_threshold=0))
+            fallback = await storage.search(query="alpha lantern", limit=5, authority=Authority.anonymous())
+            assert fallback.success is True
+            assert sorted(_paths(fallback)) == ["/shared/a.md", "/shared/long.md", "/shared/z.md"]
         finally:
             await storage.close()

@@ -80,6 +80,8 @@ TABLE_ATTRS = (
     "posting_list",
     "segments",
     "lex_docs",
+    "lex_entry_ranges",
+    "lex_drift",
     "lex_postings",
     "lex_df",
     "lex_stats",
@@ -222,6 +224,8 @@ class TestBuildVFSTables:
             "vfs_grams_posting_list",
             "vfs_segments",
             "vfs_lex_docs",
+            "vfs_lex_entry_ranges",
+            "vfs_lex_drift",
             "vfs_lex_postings",
             "vfs_lex_df",
             "vfs_lex_stats",
@@ -289,9 +293,9 @@ class TestBuildVFSTables:
             )
             assert not any(other in s for s in emitted)
 
-    def test_the_schema_format_is_43(self) -> None:
-        # Extends ix_vfs_edges_fwd and ix_vfs_edges_rev to covering adjacency indexes.
-        assert SCHEMA_FORMAT_VERSION == 43
+    def test_the_schema_format_is_44(self) -> None:
+        # Adds path-ordered lex_ordinal, prefix-summed vfs_lex_entry_ranges, and vfs_lex_drift.
+        assert SCHEMA_FORMAT_VERSION == 44
 
     def test_the_family_holds_the_session_changes_table_its_key_and_its_one_index(self, tables: VFSTables) -> None:
         changes = tables.session_changes
@@ -635,15 +639,22 @@ class TestBuildVFSTables:
         # terms are folded text, bytewise — an accent-unifying collation
         # would collide the key — and capped at the tokenizer's byte ceiling.
         assert [c.name for c in tables.lex_docs.primary_key.columns] == ["epoch", "chunk_id"]
+        assert [c.name for c in tables.lex_entry_ranges.primary_key.columns] == ["epoch", "entry_path"]
+        assert [c.name for c in tables.lex_drift.primary_key.columns] == ["epoch", "entry_id"]
         assert [c.name for c in tables.lex_postings.primary_key.columns] == ["epoch", "term", "block_no"]
         assert [c.name for c in tables.lex_df.primary_key.columns] == ["epoch", "term"]
         assert [c.name for c in tables.lex_stats.primary_key.columns] == ["epoch"]
         for table in (tables.lex_postings, tables.lex_df):
             assert isinstance(table.c.term.type, BytewiseString)
             assert table.c.term.type.length == MAX_TERM_BYTES
+        assert isinstance(tables.lex_entry_ranges.c.entry_path.type, BytewiseString)
         assert isinstance(tables.lex_docs.c.entry_id.type, ULIDKey)
+        assert tables.lex_docs.c.lex_ordinal.nullable is True
         by_name = {str(index.name): index for index in tables.lex_docs.indexes}
         assert [c.name for c in by_name["ix_vfs_lex_docs_entry"].columns] == ["epoch", "entry_id"]
+        assert [c.name for c in by_name["ix_vfs_lex_docs_ord"].columns] == ["epoch", "lex_ordinal"]
+        range_indexes = {str(index.name): index for index in tables.lex_entry_ranges.indexes}
+        assert [c.name for c in range_indexes["ix_vfs_lex_entry_ranges_entry"].columns] == ["epoch", "entry_id"]
         for column in (
             tables.lex_df.c.idf,
             tables.lex_df.c.max_weight,
@@ -660,12 +671,20 @@ class TestBuildVFSTables:
         )
         for column in blobs:
             assert isinstance(column.type, LargeBinary)
-        for table in (tables.lex_docs, tables.lex_postings, tables.lex_df, tables.lex_stats):
+        for table in (
+            tables.lex_docs,
+            tables.lex_entry_ranges,
+            tables.lex_drift,
+            tables.lex_postings,
+            tables.lex_df,
+            tables.lex_stats,
+        ):
             assert table.kwargs["sqlite_with_rowid"] is False
         assert "WITHOUT ROWID" in str(CreateTable(tables.lex_postings).compile(dialect=sqlite.dialect()))
         assert tables.epoch_scoped() == (
             tables.posting_list,
             tables.lex_docs,
+            tables.lex_entry_ranges,
             tables.lex_postings,
             tables.lex_df,
             tables.lex_stats,

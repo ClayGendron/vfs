@@ -6,6 +6,7 @@ probe, the batch budgets, and the BM25 fidelity referees on sqlite.
 from __future__ import annotations
 
 import inspect
+from dataclasses import replace
 from functools import partial
 from typing import Any
 
@@ -83,12 +84,29 @@ async def _seed_lexical_rows(storage: DatabaseStorage, epoch: int) -> None:
                 }
             ],
         )
-        await conn.execute(tables.lex_docs.insert(), [{"epoch": epoch, "chunk_id": 1, "entry_id": "0" * 26, "dl": 1}])
+        await conn.execute(
+            tables.lex_docs.insert(), [{"epoch": epoch, "chunk_id": 1, "entry_id": "0" * 26, "dl": 1, "lex_ordinal": 1}]
+        )
+        await conn.execute(
+            tables.lex_entry_ranges.insert(),
+            [
+                {
+                    "epoch": epoch,
+                    "entry_path": "/seeded.txt",
+                    "entry_id": "0" * 26,
+                    "ord_lo": 1,
+                    "ord_hi": 1,
+                    "entry_dl": 1,
+                    "prefix_chunks": 1,
+                    "prefix_dl": 1,
+                }
+            ],
+        )
 
 
 def _lexical_tables(storage: DatabaseStorage) -> tuple[Any, ...]:
     tables = storage._host.tables
-    return (tables.lex_docs, tables.lex_postings, tables.lex_df, tables.lex_stats)
+    return (tables.lex_docs, tables.lex_entry_ranges, tables.lex_postings, tables.lex_df, tables.lex_stats)
 
 
 class _Observed:
@@ -246,7 +264,7 @@ class TestBuild:
         """Guards: the build's page given back the entry terms, so the lexical feed re-tests the flags the
         posting scan already read."""
         assert "profile" not in inspect.signature(lexical_store.lexical_scan_page).parameters
-        page = lexical_store.lexical_scan_page(build_vfs_tables(), after=1_000)
+        page = lexical_store.lexical_scan_page(build_vfs_tables(), ["0" * 26])
         for dialect in (sqlite.dialect(), postgresql.dialect()):
             sql = str(page.compile(dialect=dialect))
             assert "vfs_chunks" in sql and "vfs_entries" not in sql, (dialect.name, sql)
@@ -313,7 +331,7 @@ class TestFingerprint:
         await storage.close()
 
     def test_the_declared_format_version(self) -> None:
-        assert indexing.INDEX_FORMAT_VERSION == 4
+        assert indexing.INDEX_FORMAT_VERSION == 5
         assert "tokenizer=1" in lexical_model.options_fingerprint()
 
 
@@ -431,6 +449,7 @@ class TestBatchBudgets:
             by_table.setdefault(table, []).append(rows)
         assert by_table["vfs_lex_stats"] == [1]
         assert by_table["vfs_lex_docs"] == [2, 1]  # three chunks at a budget of two
+        assert by_table["vfs_lex_entry_ranges"] == [2, 1]
         assert all(rows <= 2 for rows in by_table["vfs_lex_df"]) and len(by_table["vfs_lex_df"]) > 1
         assert all(rows <= 2 for rows in by_table["vfs_lex_postings"]) and len(by_table["vfs_lex_postings"]) > 1
         await storage.close()
@@ -462,8 +481,8 @@ class TestBatchBudgets:
                 pages.append(statement)
 
         assert (await storage.rebuild()).success is True
-        assert len(pages) == len(BODIES) + 1  # one row per page plus the empty page
-        assert all("LIMIT" in p and "vfs_chunks.id >" in p for p in pages)
+        assert len(pages) == len(BODIES)  # one entry slice per page from vfs_chunks alone
+        assert all("vfs_chunks" in p and "vfs_entries" not in p for p in pages)
         await storage.close()
 
     def test_the_declared_budgets(self) -> None:
@@ -537,23 +556,30 @@ class TestDeltaStatistics:
             slots = (await session.execute(select(df.c.epoch, df.c.term, df.c.idf, df.c.blocks))).all()
             blocks = (await session.execute(select(postings))).all()
         assert len(live) == 3 and stats.avg_dl == (await _corpus(storage, 1))[1]
+        base_epoch = live[0]
         held = [row for row in slots if row.term in present]
-        index = {(row.epoch, row.term): position for position, row in enumerate(held)}
-        maxima = {(row.epoch, row.term): decode_summary(bytes(row.blocks)).max_weights for row in slots}
-        oracle_blocks = [
-            lexical_model.ScoreBlock(
-                index[(row.epoch, row.term)],
-                maxima[(row.epoch, row.term)][row.block_no],
-                bytes(row.doc_ids),
-                bytes(row.tfs),
-                bytes(row.dls),
-            )
-            for row in blocks
-            if (row.epoch, row.term) in index
-        ]
-        idfs = [row.idf for row in held]
         assert len(held) > len(present)  # a term held by more than one segment is more than one slot
-        assert ranked == pure_score_blocks(oracle_blocks, idfs, stats.avg_dl, 10)
+        maxima = {(row.epoch, row.term): decode_summary(bytes(row.blocks)).max_weights for row in slots}
+
+        def oracle_for(is_base: bool) -> list[lexical_store.SegmentHit]:
+            seg = [row for row in held if (row.epoch == base_epoch) is is_base]
+            idx = {(row.epoch, row.term): pos for pos, row in enumerate(seg)}
+            seg_blocks = [
+                lexical_model.ScoreBlock(
+                    idx[(row.epoch, row.term)],
+                    maxima[(row.epoch, row.term)][row.block_no],
+                    bytes(row.doc_ids),
+                    bytes(row.tfs),
+                    bytes(row.dls),
+                )
+                for row in blocks
+                if (row.epoch, row.term) in idx
+            ]
+            hits = pure_score_blocks(seg_blocks, [row.idf for row in seg], stats.avg_dl, 10)
+            return [lexical_store.SegmentHit(is_base, doc_id, score) for doc_id, score in hits]
+
+        expected = sorted(oracle_for(True) + oracle_for(False), key=lambda h: (-h.score, not h.is_base, h.doc_id))[:10]
+        assert ranked == expected
         await storage.close()
 
     def test_a_slot_bound_fetches_a_superset_of_the_flat_bound(self) -> None:
@@ -587,3 +613,63 @@ class TestDeltaStatistics:
         assert "json_each" in sq_sql and "CROSS JOIN" in sq_sql
         assert "ANY (" in pg_sql
         assert " IN (" in gen_sql and "json_each" not in gen_sql and "ANY (" not in gen_sql
+
+
+class TestDriftTracking:
+    async def test_record_lex_drift_handles_upsert_generic_and_empty(self, tmp_path) -> None:
+        storage = await _seeded(tmp_path)
+        tables, host = storage._host.tables, storage._host
+        statements: list[str] = []
+        e1 = "01ARZ3NDEKTSV4RRFFQ69G5FA1"
+        e2 = "01ARZ3NDEKTSV4RRFFQ69G5FA2"
+        e3 = "01ARZ3NDEKTSV4RRFFQ69G5FA3"
+        e4 = "01ARZ3NDEKTSV4RRFFQ69G5FA4"
+
+        @event.listens_for(host.engine.sync_engine, "before_cursor_execute")
+        def record(conn, cursor, statement, parameters, context, executemany) -> None:
+            statements.append(statement)
+
+        async with host.session_factory() as session:
+            await lexical_store.record_lex_drift(session, tables, SQLITE, 10, [], epoch=0)
+            assert statements == []
+            # SQLite upsert path ignores duplicates both within and across calls.
+            await lexical_store.record_lex_drift(session, tables, SQLITE, 10, [e1, e1, e2], epoch=0)
+            await lexical_store.record_lex_drift(session, tables, SQLITE, 10, [e2, e3], epoch=0)
+            # GENERIC fallback probes existing keys and inserts only missing ones.
+            await lexical_store.record_lex_drift(session, tables, GENERIC, 10, [e2, e4], epoch=0)
+            await lexical_store.record_lex_drift(session, tables, GENERIC, 10, [e4], epoch=0)
+            await session.commit()
+        async with host.engine.connect() as conn:
+            rows = (await conn.execute(select(tables.lex_drift.c.entry_id).where(tables.lex_drift.c.epoch == 0))).all()
+        assert sorted(r[0] for r in rows) == [e1, e2, e3, e4]
+        await storage.close()
+
+    async def test_publish_delta_generic_fallback_and_append_skips_drift(self, tmp_path) -> None:
+        storage = await _seeded(tmp_path)
+        tables, host = storage._host.tables, storage._host
+        # Append-only refresh writes a brand-new file that was never in the base epoch: zero drift rows.
+        assert (await storage.write(entries=[Entry(path=Path("/new.txt"), content="fresh delta words\n")])).success
+        assert (await storage.refresh()).success
+        async with host.engine.connect() as conn:
+            after_append = (await conn.execute(select(tables.lex_drift.c.entry_id))).scalars().all()
+        assert after_append == []
+        # Overwriting a base-epoch file records exactly that entry in lex_drift under base epoch.
+        assert (await storage.write(entries=[Entry(path=Path("/a.py"), content="replaced alpha words\n")])).success
+        assert (await storage.refresh()).success
+        async with host.engine.connect() as conn:
+            a_id = (
+                await conn.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/a.py"))
+            ).scalar_one()
+            after_overwrite = (await conn.execute(select(tables.lex_drift.c.entry_id))).scalars().all()
+        assert after_overwrite == [a_id]
+        # Under GENERIC floor (non-upsert arbitration), publish_delta deletes without RETURNING and records posted ids.
+        host._profile = replace(GENERIC, statistics_listing=SQLITE.statistics_listing)
+        assert (await storage.write(entries=[Entry(path=Path("/gen.txt"), content="generic floor delta\n")])).success
+        assert (await storage.refresh()).success
+        async with host.engine.connect() as conn:
+            gen_id = (
+                await conn.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/gen.txt"))
+            ).scalar_one()
+            after_generic = (await conn.execute(select(tables.lex_drift.c.entry_id))).scalars().all()
+        assert sorted(after_generic) == sorted([a_id, gen_id])
+        await storage.close()

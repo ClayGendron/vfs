@@ -401,6 +401,8 @@ class DialectProfile:
     oldest the PostgreSQL project supports, moving with its window; ``None`` checks nothing.
     ``claim_lock_wait_ms``: how long a keyed call's claim waits, once, on another send of its key still
     running, set for that one statement; ``None`` where the wait is the writer lock's, as on SQLite.
+    ``exact_vector_threshold``: visible chunk ceiling below which a partial caller evaluates exact cosine
+    top-k via the Rust vector kernel directly instead of walking a filtered ANN index; zero disables the bypass.
     """
 
     name: str
@@ -447,6 +449,7 @@ class DialectProfile:
     bytewise_keys: bool = False
     oldest_server: tuple[int, ...] | None = None
     claim_lock_wait_ms: int | None = None
+    exact_vector_threshold: int = 0
 
 
 SQLITE_VEC_PROBE: Final = "SELECT vec_version()"
@@ -523,6 +526,7 @@ SQLITE: Final = DialectProfile(
     live_index_hint="INDEXED BY {index}",
     attempts_out_of_reach=True,
     bytewise_keys=True,
+    exact_vector_threshold=4_000,
 )
 
 POSTGRESQL: Final = DialectProfile(
@@ -578,6 +582,7 @@ POSTGRESQL: Final = DialectProfile(
     bytewise_keys=True,
     oldest_server=(15,),
     claim_lock_wait_ms=1_000,
+    exact_vector_threshold=4_000,
 )
 
 # The floor for every other engine: the tightest key and IN-list caps vfs

@@ -221,7 +221,7 @@ def visible_span_entries(
         not_in_spans: ColumnElement[bool] | None = None
         if spans.points or spans.opens:
             if mat_rank and caller_spans is not None and materialized is not None:
-                in_mat, _ = _in_materialized_spans_counted(
+                in_mat, _ = in_materialized_spans_counted(
                     column,
                     caller_spans,
                     materialized,
@@ -237,11 +237,11 @@ def visible_span_entries(
             if found.points or found.opens:
                 grouped.setdefault(found, []).append(owner)
         for found, group_owners in grouped.items():
-            conds: list[ColumnElement[bool]] = [_owner_in(entry.c.owner_id, group_owners, profile), not_everyone]
+            conds: list[ColumnElement[bool]] = [owner_in(entry.c.owner_id, group_owners, profile), not_everyone]
             conds.extend(within)
             if not_in_spans is not None:
                 conds.append(not_in_spans)
-            if (found.points, found.opens) != _FULL_PIECES_TUPLE:
+            if (found.points, found.opens) != FULL_PIECES_TUPLE:
                 conds.append(in_pieces(column, found, profile))
             branches.append(select(entry.c.entry_id).where(*conds))
     visible = union_all(*branches)
@@ -274,7 +274,7 @@ def hole_free(path: ColumnElement[Any], holes: Pieces, profile: DialectProfile) 
     return and_(*terms)
 
 
-_FULL_PIECES_TUPLE: tuple[tuple[str, ...], tuple[tuple[str, str], ...]] = (("/",), (("/", "0"),))
+FULL_PIECES_TUPLE: tuple[tuple[str, ...], tuple[tuple[str, str], ...]] = (("/",), (("/", "0"),))
 _INLINE_OPEN_LIMIT = 8
 
 
@@ -359,7 +359,7 @@ def row_visible(
     full_owners: list[str] = []
     partial_groups: dict[Pieces, list[str]] = {}
     for owner, found in owner_pieces:
-        if (found.points, found.opens) == _FULL_PIECES_TUPLE:
+        if (found.points, found.opens) == FULL_PIECES_TUPLE:
             full_owners.append(owner)
         elif found.points or found.opens:
             partial_groups.setdefault(found, []).append(owner)
@@ -369,7 +369,7 @@ def row_visible(
         terms.append(entry.c.everyone_level >= need)
         binds += 1
     if full_owners:
-        terms.append(_owner_in(entry.c.owner_id, full_owners, profile))
+        terms.append(owner_in(entry.c.owner_id, full_owners, profile))
         binds += 1
     if include_directories:
         terms.append(entry.c.kind == "directory")
@@ -379,7 +379,7 @@ def row_visible(
         binds += 1 + _hole_free_binds(holes, profile)
     for found, owners in partial_groups.items():
         pred, pred_binds = in_pieces_counted(entry.c.path, found, profile)
-        terms.append(and_(_owner_in(entry.c.owner_id, owners, profile), pred))
+        terms.append(and_(owner_in(entry.c.owner_id, owners, profile), pred))
         binds += 1 + pred_binds
     if span_pieces.points or span_pieces.opens:
         mat_rank = (
@@ -388,7 +388,7 @@ def row_visible(
             else 0
         )
         if mat_rank and caller_spans is not None and materialized is not None:
-            pred, pred_binds = _in_materialized_spans_counted(
+            pred, pred_binds = in_materialized_spans_counted(
                 entry.c.path,
                 caller_spans,
                 materialized,
@@ -403,7 +403,7 @@ def row_visible(
     return or_(*terms), binds
 
 
-def _in_materialized_spans_counted(
+def in_materialized_spans_counted(
     path: ColumnElement[Any],
     caller_spans: Table,
     materialized: MaterializedSpans,
@@ -619,7 +619,7 @@ def _range_select(
     return select(*columns).select_from(pinned_join(rows, entry, on, profile))
 
 
-def _owner_in(owner_col: ColumnElement[Any], owners: Sequence[str], profile: DialectProfile) -> ColumnElement[bool]:
+def owner_in(owner_col: ColumnElement[Any], owners: Sequence[str], profile: DialectProfile) -> ColumnElement[bool]:
     """``owner_col`` matches one of *owners*, using a single bound parameter for multi-group callers."""
     if len(owners) == 1:
         return owner_col == owners[0]

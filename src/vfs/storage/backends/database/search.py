@@ -16,6 +16,17 @@ else as OR arms each a full primary-key prefix
 (:func:`~vfs.storage.backends.database.lexical.tail_block_statements`) — then scores again. No scoring SQL
 runs on any dialect; every statement is a key fetch.
 
+Base-epoch postings carry dense path-ordered ``lex_ordinal`` ids assigned
+during full rebuild in ``(entry.path, chunk_index)`` order so each subtree
+span maps to one contiguous ordinal interval; delta epochs carry
+insertion-order ``chunk_id`` postings and score in a separate pass so the
+two id spaces never collide. Under a partial caller,
+:func:`~vfs.storage.backends.database.lexical.visible_lexicon` resolves
+visible corpus statistics and ordinal intervals in ``O(spans * log N)``
+seeks on ``vfs_lex_entry_ranges`` and prunes non-overlapping base blocks
+before fetching them; winning ordinals translate back to ``(chunk_id,
+entry_id)`` via ``ix_vfs_lex_docs_ord`` in a single bound parameter.
+
 The ladder has two rungs. The channel's allow-list (grep's nomination
 pruning: one path lookup for every literal path beneath a directory,
 the segment postings for every other arm) prices the scope, so a small
@@ -53,11 +64,13 @@ The **vector leg** is one in-engine statement on every supported
 dialect — ``ORDER BY <cosine distance> LIMIT k`` with the scope
 predicate inside it, only the distance function's spelling varying
 (:mod:`~vfs.storage.backends.database.distance`) — over the chunks of
-live, chunked entries that carry a vector. The backend embeds the
-query with the mount's own provider and hands the vector in; the leg
-takes the same ladder as the lexical one (an allow-list narrows it to
-per-chunk statements merged client-side; a wide scope fetches, gates,
-and deepens once).
+live, chunked entries that carry a vector. When a partial caller's wide
+search sees at most the dialect's ``exact_vector_threshold`` chunks
+(within the wire-byte cap) on a clean base epoch, the leg reads those
+chunks directly through their ordinal intervals and ranks exact cosine
+top-k in the Rust kernel (:func:`~vfs.models.vector.cosine_topk`); above
+the threshold, filtered ANN scans bound ``hnsw.max_scan_tuples`` and
+push the caller's visibility predicate directly into the scan.
 
 Entries out: each leg aggregates to entries by its best chunk (MaxP)
 and is normalised to the unit interval by its own law — cosine by its
@@ -70,12 +83,13 @@ with their line bounds and text.
 
 from __future__ import annotations
 
+import json
 import math
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from pydantic_core import PydanticUndefined
-from sqlalchemy import LargeBinary, cast, func, select, text
+from sqlalchemy import LargeBinary, and_, cast, func, select, text
 
 from vfs.batching import byte_chunked
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
@@ -90,6 +104,7 @@ from vfs.models.lexical import (
     term_weight,
     tokenize,
 )
+from vfs.models.vector import cosine_topk, pack_vector
 from vfs.offload import CONTENT_BYTE_BUDGET, call_offloaded, judge_rows, wall_truncation
 from vfs.paths import Path
 from vfs.pattern_matching import PatternError, compile_gates
@@ -102,9 +117,11 @@ from vfs.storage.backends.database.distance import cosine_distance, nearest
 from vfs.storage.backends.database.indexing import current_generation, live_set, pointer_with_overlay
 from vfs.storage.backends.database.lexical import (
     ChunkId,
-    ChunkRanking,
     Lexicon,
+    ScopedIds,
+    SegmentHit,
     TermStatistics,
+    _chunk_id_membership,
     chunk_ids_for,
     chunk_ranking,
     lexical_stats,
@@ -116,6 +133,7 @@ from vfs.storage.backends.database.ranges import pinned_join
 from vfs.storage.backends.database.reads import (
     CHANNEL_ARM_BINDS,
     DERIVED_FIELDS,
+    ENTRY_OBSERVATION_FIELDS,
     content_for_entries,
     effective_columns,
     kind_membership,
@@ -143,10 +161,10 @@ from vfs.storage.backends.database.slices import SQL_INT_MAX
 from vfs.storage.ranking import REFINE_GUIDANCE, SCORE_DECIMALS, TOP_CHUNKS, Ranker, min_max, unit_cosine
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from concurrent.futures import Executor
 
-    from sqlalchemy import ColumnElement
+    from sqlalchemy import ColumnElement, Select
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -173,6 +191,17 @@ SCOPE_ID_BUDGET: Final = 5_000
 
 PROBE_DEEPEN: Final = 4
 """The wide rung's second probe scores this many times the fusion depth."""
+
+# Wire-byte ceiling for the narrow-scope Rust exact-cosine bypass so high-dim vectors never bloat transfer.
+_EXACT_VECTOR_WIRE_BYTES: Final = 512 * 1024
+
+# Switch integer membership from plain IN to a single array/JSON bind above this list width.
+_SINGLE_BIND_THRESHOLD: Final = 32
+
+# Narrow candidate-phase projection; remaining observation fields hydrate only for the final top-limit winners.
+_CANDIDATE_FIELDS: Final[frozenset[str]] = (FETCH_RIDE - {"size_bytes"}) | {"entry_id", "path"}
+_CANDIDATE_FIELD_NAMES: Final[tuple[str, ...]] = tuple(sorted(_CANDIDATE_FIELDS))
+_DEFERRED_FIELDS: Final[tuple[str, ...]] = tuple(sorted(ENTRY_OBSERVATION_FIELDS - _CANDIDATE_FIELDS))
 
 _SEARCH_HIT_DEFAULTS: Final[dict[str, Any]] = {
     name: field.default for name, field in SearchHit.model_fields.items() if field.default is not PydanticUndefined
@@ -290,11 +319,12 @@ async def search_rows(
     Under a partial *view* the statistics are the visible set's — ``N``,
     mean length and every term's ``df`` counted over the rows the caller
     can see, so a hidden row never moves a visible score — and the
-    lexical leg scores only visible chunks; see :func:`~vfs.storage.backends.database.lexical.visible_lexicon`
-    for what that costs. Both legs and the overlay pass every row
-    through the view. *index_bounds* ride the pushdown of both ranked
-    legs and the overlay's nomination, so a row they leave out is
-    returned by no leg whatever index rows it holds.
+    lexical leg scores only visible chunks via path-ordered ordinal
+    intervals; see :func:`~vfs.storage.backends.database.lexical.visible_lexicon`.
+    Both legs and the overlay pass every row through the view.
+    *index_bounds* ride the pushdown of both ranked legs and the
+    overlay's nomination, so a row they leave out is returned by no leg
+    whatever index rows it holds.
     """
     ranker = ranker or Ranker()
     terms = list(dict.fromkeys(tokenize(query)))
@@ -348,16 +378,30 @@ async def search_rows(
             session, tables, profile, membership_budget, channel, fan_arms=fan_arms, deadline=deadline
         )
     if epoch is not None and present:
-        candidates: list[ChunkId] | None = None
+        scoped: ScopedIds | None = None
         if allow is not None and len(allow) <= SCOPE_ID_BUDGET:
-            candidates = await chunk_ids_for(session, tables, live, allow, profile, membership_budget)
+            scoped = await chunk_ids_for(session, tables, live, allow, profile, membership_budget)
         if lexicon is not None:
-            candidates = lexicon.visible if candidates is None else sorted(set(candidates) & set(lexicon.visible))
-        if candidates is None or candidates:
+            base_cands = None if scoped is None else scoped.base_ordinals
+            delta_cands = (
+                lexicon.delta_visible
+                if scoped is None
+                else sorted(set(scoped.delta_chunks) & set(lexicon.delta_visible))
+            )
+            has_base = bool(lexicon.base_blocks and lexicon.base_intervals and (base_cands is None or base_cands))
+            has_delta = bool(lexicon.delta_blocks and delta_cands)
+            has_work = has_base or has_delta
+        else:
+            base_cands, delta_cands, has_base, has_delta = None, [], False, False
+            has_work = scoped is None or bool(scoped.base_ordinals or scoped.delta_chunks)
+        is_scoped = scoped is not None
+        if has_work:
             depth, window_full = FUSION_K, False
             for _probe in range(2):
                 if lexicon is not None:
-                    ranking = score_blocks(lexicon.blocks, lexicon.idfs, stats.avg_dl, depth, candidates=candidates)
+                    ranking = _score_lexicon(
+                        lexicon, stats.avg_dl, depth, base_cands, delta_cands, has_base=has_base, has_delta=has_delta
+                    )
                 else:
                     ranking = await chunk_ranking(
                         session,
@@ -366,7 +410,7 @@ async def search_rows(
                         stats,
                         present,
                         depth,
-                        candidates,
+                        scoped,
                         profile,
                         membership_budget,
                     )
@@ -387,11 +431,11 @@ async def search_rows(
                     _record_wall(truncations)
                 window_full = len(ranking) >= depth
                 short = window_full and len(hits) < limit
-                if not short or candidates is not None or deadline.expired():
+                if not short or is_scoped or deadline.expired():
                     break
                 depth *= PROBE_DEEPEN
             if window_full and len(hits) < limit:
-                reason = "candidate window" if candidates is not None else "scope probe budget"
+                reason = "candidate window" if is_scoped else "scope probe budget"
                 truncations.append((reason, {"window": depth, "found": len(hits)}))
 
     vector_hits: dict[EntryId, _Hit] = {}
@@ -412,6 +456,10 @@ async def search_rows(
             executor,
             deadline,
             view,
+            epoch=epoch,
+            live=live,
+            overlay_empty=overlay_empty,
+            lexicon=lexicon,
         )
         if not completed:
             _record_wall(truncations)
@@ -472,11 +520,19 @@ async def search_rows(
     wanted = [chunk_id for entry_id, _ in ordered for chunk_id, _ in fused.chunks[entry_id]]
     await seam("search:before-chunk-texts")
     texts = await _chunk_texts(session, tables, wanted, profile, membership_budget)
+    hydrated: dict[EntryId, RowMapping] = {}
+    for eid, _ in ordered:
+        for cid, _ in fused.chunks[eid]:
+            if cid in texts:
+                hydrated[eid] = texts[cid]
+                break
     # An entry whose ranked chunk is gone was re-split or purged: its live body answers it whole, or it redrives.
     gone = [eid for eid, _ in ordered if any(cid >= 0 and cid not in texts for cid, _ in fused.chunks[eid])]
     resplit = await _resplit_bodies(session, tables, profile, membership_budget, gone, view)
     if len(resplit) < len(gone):
         raise StaleSnapshot("an entry the answer carries is gone since it was ranked")
+    if resplit:
+        hydrated.update(resplit.meta)
     fused.chunks.update({entry_id: [(-1, fused.chunks[entry_id][0][1])] for entry_id in resplit})
     answering = [entry_id for entry_id, _ in ordered if entry_id in overlay]
     bodies = {**await _overlay_bodies(session, tables, profile, membership_budget, answering), **resplit}
@@ -489,7 +545,13 @@ async def search_rows(
     carried = ranker.aggregate.chunks_per_entry
     observed = [
         _observe(
-            rows[eid], _Hit(fused.entries[eid], fused.chunks[eid][:carried]), score, sources, projected, mask, mint
+            _hydrated_row(rows[eid], hydrated.get(eid)),
+            _Hit(fused.entries[eid], fused.chunks[eid][:carried]),
+            score,
+            sources,
+            projected,
+            mask,
+            mint,
         )
         for eid, score in ordered
     ]
@@ -517,11 +579,44 @@ async def search_rows(
     return Ranking(ops=("search",), rows=observed, errors=errors, lexical_stats=export, legs=legs)
 
 
+def _score_lexicon(
+    lexicon: Lexicon,
+    avg_dl: float,
+    depth: int,
+    base_cands: Sequence[int] | None,
+    delta_cands: Sequence[ChunkId],
+    *,
+    has_base: bool,
+    has_delta: bool,
+) -> list[SegmentHit]:
+    """Score base ordinal blocks and delta chunk-id blocks separately and merge top-*depth* hits."""
+    base_hits: list[SegmentHit] = []
+    if has_base:
+        ranked_base = score_blocks(
+            lexicon.base_blocks,
+            lexicon.idfs,
+            avg_dl,
+            depth,
+            candidates=base_cands,
+            visible_intervals=lexicon.base_intervals,
+        )
+        base_hits = [SegmentHit(True, doc_id, score) for doc_id, score in ranked_base]
+    if not has_delta:
+        return base_hits
+    ranked_delta = score_blocks(lexicon.delta_blocks, lexicon.idfs, avg_dl, depth, candidates=delta_cands)
+    delta_hits = [SegmentHit(False, cid, score) for cid, score in ranked_delta]
+    if not base_hits:
+        return delta_hits
+    merged = base_hits + delta_hits
+    merged.sort(key=lambda hit: (-hit.score, not hit.is_base, hit.doc_id))
+    return merged[:depth]
+
+
 async def _entries_for_chunks(
     session: AsyncSession,
     tables: VFSTables,
     live: Sequence[int],
-    ranking: ChunkRanking,
+    ranking: Sequence[SegmentHit],
     fetched: frozenset[str],
     scope: _Gates,
     profile: DialectProfile,
@@ -530,64 +625,248 @@ async def _entries_for_chunks(
     deadline: Deadline,
     view: Visibility | None = None,
 ) -> tuple[dict[EntryId, _Hit], dict[EntryId, RowMapping], bool]:
-    """MaxP: the ranked chunks resolved to their live, encoded, admitted entries' rows.
+    """MaxP: ranked base ordinals and delta chunk ids resolved to their live, encoded, admitted entries' rows.
 
-    One join per id chunk — ``lex_docs`` names the chunk's entry and the
-    entry row supplies the facts — carrying the content-kind gate,
-    ``encoded`` and the scope's pushdown; the authoritative gate then
-    runs on every fetched entry, judged in one hop. Each entry keeps its
-    best :data:`TOP_CHUNKS` chunks; its score is the best one's. The
-    flag says whether every entry was judged before the wall.
+    Base hits translate ``lex_ordinal → (chunk_id, entry_id)`` via
+    ``ix_vfs_lex_docs_ord`` using a single array/JSON bind above
+    :data:`_SINGLE_BIND_THRESHOLD`; delta hits resolve by ``chunk_id``.
+    Each entry keeps its best :data:`TOP_CHUNKS` chunks; its score is the
+    best one's. The flag says whether every entry was judged before the wall.
     """
     entry, docs = tables.entry, tables.lex_docs
-    columns = [
-        docs.c.chunk_id,
-        *(entry.c[field] for field in sorted((fetched | FETCH_RIDE | {"entry_id"}) - {"content", "vid"})),
-    ]
+    entry_cols = [entry.c[field] for field in _CANDIDATE_FIELD_NAMES]
     kinds = kind_membership(entry)
     per_chunk = max(1, membership_budget - scope.pushdown.binds - kinds.binds)
-    score_of = dict(ranking)
-    owner: dict[ChunkId, EntryId] = {}
-    rows: dict[EntryId, RowMapping] = {}
+    base, deltas = live[0], live[1:]
+    base_ords = [hit.doc_id for hit in ranking if hit.is_base]
+    delta_cids = [hit.doc_id for hit in ranking if not hit.is_base]
     found: list[RowMapping] = []
-    for epochs, chunk in live_chunks(live, [chunk_id for chunk_id, _ in ranking], per_chunk):
-        stmt = (
-            select(*columns)
-            .select_from(docs.join(entry, entry.c.entry_id == docs.c.entry_id))
-            .where(
-                membership(docs.c.epoch, epochs, profile),
-                membership(docs.c.chunk_id, chunk, profile),
-                entry.c.encoded,
-                kinds.predicate,
-                *scope.pushdown.terms,
+    if base_ords:
+        base_cols = [docs.c.chunk_id, docs.c.lex_ordinal, *entry_cols]
+        joined = docs.join(entry, entry.c.entry_id == docs.c.entry_id)
+        if profile.range_source is not None and len(base_ords) > _SINGLE_BIND_THRESHOLD:
+            stmt = (
+                select(*base_cols)
+                .select_from(joined)
+                .where(
+                    docs.c.epoch == base,
+                    _chunk_id_membership(docs.c.lex_ordinal, base_ords, profile),
+                    entry.c.encoded,
+                    kinds.predicate,
+                    *scope.pushdown.terms,
+                )
             )
-        )
-        found.extend((await session.execute(stmt)).mappings())
+            found.extend((await session.execute(stmt)).mappings())
+        else:
+            for chunk in chunked(base_ords, max(1, per_chunk - 1)):
+                stmt = (
+                    select(*base_cols)
+                    .select_from(joined)
+                    .where(
+                        docs.c.epoch == base,
+                        membership(docs.c.lex_ordinal, chunk, profile),
+                        entry.c.encoded,
+                        kinds.predicate,
+                        *scope.pushdown.terms,
+                    )
+                )
+                found.extend((await session.execute(stmt)).mappings())
+    if delta_cids and deltas:
+        delta_cols = [docs.c.chunk_id, docs.c.lex_ordinal, *entry_cols]
+        joined = docs.join(entry, entry.c.entry_id == docs.c.entry_id)
+        for epochs, chunk in live_chunks(deltas, delta_cids, per_chunk):
+            stmt = (
+                select(*delta_cols)
+                .select_from(joined)
+                .where(
+                    membership(docs.c.epoch, epochs, profile),
+                    membership(docs.c.chunk_id, chunk, profile),
+                    entry.c.encoded,
+                    kinds.predicate,
+                    *scope.pushdown.terms,
+                )
+            )
+            found.extend((await session.execute(stmt)).mappings())
     verdicts, completed = await scope.judge(executor, found, deadline)
+    base_resolved: dict[int, tuple[ChunkId, EntryId]] = {}
+    delta_resolved: dict[ChunkId, EntryId] = {}
+    rows: dict[EntryId, RowMapping] = {}
     for mapping in found:
         entry_id = mapping["entry_id"]
         if entry_id not in rows and not (
             scope.admits(mapping, verdicts[entry_id]) and (view is None or view.holds(mapping, view.need))
         ):
             continue
-        owner[mapping["chunk_id"]] = entry_id
+        chunk_id = int(mapping["chunk_id"])
+        ordinal = mapping["lex_ordinal"]
+        if ordinal is not None:
+            base_resolved[int(ordinal)] = (chunk_id, entry_id)
+        else:
+            delta_resolved[chunk_id] = entry_id
         rows.setdefault(entry_id, mapping)
     hits: dict[EntryId, _Hit] = {}
-    for chunk_id, score in ranking:  # already best first
-        entry_id = owner.get(chunk_id)
-        if entry_id is None:
-            continue
-        hit = hits.get(entry_id)
-        if hit is None:
-            hits[entry_id] = _Hit(score_of[chunk_id], [(chunk_id, score)])
-        elif len(hit.chunks) < TOP_CHUNKS:
-            hit.chunks.append((chunk_id, score))
+    for hit in ranking:  # already best first
+        if hit.is_base:
+            resolved = base_resolved.get(hit.doc_id)
+            if resolved is None:
+                continue
+            chunk_id, entry_id = resolved
+        else:
+            entry_id = delta_resolved.get(hit.doc_id)
+            if entry_id is None:
+                continue
+            chunk_id = hit.doc_id
+        cur = hits.get(entry_id)
+        if cur is None:
+            hits[entry_id] = _Hit(hit.score, [(chunk_id, hit.score)])
+        elif len(cur.chunks) < TOP_CHUNKS:
+            cur.chunks.append((chunk_id, hit.score))
     return hits, {entry_id: rows[entry_id] for entry_id in hits}, completed
 
 
 # ---------------------------------------------------------------------------
-# The vector leg — one in-engine statement, the scope inside it
+# The vector leg — in-engine ANN/exact or narrow-scope Rust exact cosine
 # ---------------------------------------------------------------------------
+
+
+def _exact_vectors_stmt(
+    tables: VFSTables,
+    profile: DialectProfile,
+    epoch: int,
+    base_intervals: Sequence[tuple[int, int]],
+    kinds_predicate: ColumnElement[bool],
+    pushdown_terms: Sequence[ColumnElement[bool]],
+) -> Select[Any]:
+    """Fetch visible base-epoch ``(chunk_id, embedding)`` through ``ix_vfs_lex_docs_ord`` for Rust ``cosine_topk``."""
+    docs, chunks, entry = tables.lex_docs, tables.chunks, tables.entry
+    emb_col: Any = (
+        cast(chunks.c.embedding, LargeBinary).label("emb")
+        if profile.vector_distance == "exact"
+        else chunks.c.embedding.label("emb")
+    )
+    if profile.range_source == "unnest":
+        # Expand bounded intervals to ordinals so Postgres sees exact cardinality instead of ~11% per-range estimates.
+        ordinals = [ordinal for lo, hi in base_intervals for ordinal in range(lo, hi + 1)]
+        joined = docs.join(chunks, chunks.c.id == docs.c.chunk_id).join(entry, entry.c.entry_id == chunks.c.entry_id)
+        return (
+            select(chunks.c.id.label("chunk_id"), emb_col)
+            .select_from(joined)
+            .where(
+                docs.c.epoch == epoch,
+                _chunk_id_membership(docs.c.lex_ordinal, ordinals, profile),
+                chunks.c.embedding.isnot(None),
+                entry.c.chunked,
+                kinds_predicate,
+                *pushdown_terms,
+            )
+        )
+    iv = func.json_each(json.dumps([[lo, hi] for lo, hi in base_intervals])).table_valued("value", name="v_iv")
+    lo_col, hi_col = func.json_extract(iv.c.value, "$[0]"), func.json_extract(iv.c.value, "$[1]")
+    on_docs = and_(docs.c.epoch == epoch, docs.c.lex_ordinal >= lo_col, docs.c.lex_ordinal <= hi_col)
+    joined = (
+        pinned_join(iv, docs, on_docs, profile)
+        .join(chunks, chunks.c.id == docs.c.chunk_id)
+        .join(entry, entry.c.entry_id == chunks.c.entry_id)
+    )
+    return (
+        select(chunks.c.id.label("chunk_id"), emb_col)
+        .select_from(joined)
+        .where(chunks.c.embedding.isnot(None), entry.c.chunked, kinds_predicate, *pushdown_terms)
+    )
+
+
+async def _exact_vector_leg(
+    session: AsyncSession,
+    tables: VFSTables,
+    vector: VectorLeg,
+    depth: int,
+    limit: int,
+    fetched: frozenset[str],
+    scope: _Gates,
+    profile: DialectProfile,
+    membership_budget: int,
+    executor: Executor,
+    deadline: Deadline,
+    view: Visibility,
+    epoch: int,
+    base_intervals: Sequence[tuple[int, int]],
+) -> tuple[dict[EntryId, _Hit], dict[EntryId, RowMapping], bool]:
+    """Evaluate exact cosine top-k in Rust over visible base chunks, then fetch metadata only for top hits."""
+    if not any(vector.query):
+        return {}, {}, True
+    chunks, entry = tables.chunks, tables.entry
+    kinds = kind_membership(entry)
+    stmt = _exact_vectors_stmt(tables, profile, epoch, base_intervals, kinds.predicate, scope.pushdown.terms)
+    fetched_vecs = (await session.execute(stmt)).all()
+    if not fetched_vecs:
+        return {}, {}, True
+    zero_vec = b"\x00" * (len(vector.query) * 4)
+    ids: list[int] = []
+    packed_parts: list[bytes] = []
+    for row in fetched_vecs:
+        raw = bytes(row.emb) if isinstance(row.emb, (bytes, bytearray, memoryview)) else pack_vector(list(row.emb))
+        if raw == zero_vec:
+            continue
+        ids.append(int(row.chunk_id))
+        packed_parts.append(raw)
+    if not ids:
+        return {}, {}, True
+    max_window = min(len(ids), depth * PROBE_DEEPEN)
+    scored = [
+        (cid, float(score))
+        for cid, score in cosine_topk(vector.query, ids, b"".join(packed_parts), max_window)
+        if math.isfinite(score)
+    ]
+    entry_cols = [
+        chunks.c.id.label("chunk_id"),
+        *(entry.c[field] for field in _CANDIDATE_FIELD_NAMES),
+    ]
+    joined = chunks.join(entry, entry.c.entry_id == chunks.c.entry_id)
+    finished = True
+    window = depth
+    top: list[tuple[int, float]] = []
+    by_chunk: dict[int, RowMapping] = {}
+    verdicts: dict[EntryId, int | None] = {}
+
+    def passes(mapping: RowMapping) -> bool:
+        return scope.admits(mapping, verdicts[mapping["entry_id"]]) and view.holds(mapping, view.need)
+
+    for _probe in range(2):
+        top = scored[:window]
+        missing = [cid for cid, _ in top if cid not in by_chunk]
+        if missing:
+            if len(missing) > _SINGLE_BIND_THRESHOLD:
+                meta = (
+                    select(*entry_cols).select_from(joined).where(_chunk_id_membership(chunks.c.id, missing, profile))
+                )
+                for m in (await session.execute(meta)).mappings():
+                    by_chunk[int(m["chunk_id"])] = m
+            else:
+                for chunk in chunked(missing, membership_budget):
+                    meta = select(*entry_cols).select_from(joined).where(membership(chunks.c.id, chunk, profile))
+                    for m in (await session.execute(meta)).mappings():
+                        by_chunk[int(m["chunk_id"])] = m
+        present_rows = [by_chunk[cid] for cid, _ in top if cid in by_chunk]
+        verdicts, completed = await scope.judge(executor, present_rows, deadline)
+        finished = finished and completed
+        admitted = {m["entry_id"] for m in present_rows if passes(m)}
+        if len(admitted) >= limit or len(scored) <= window:
+            break
+        window *= PROBE_DEEPEN
+    hits: dict[EntryId, _Hit] = {}
+    rows: dict[EntryId, RowMapping] = {}
+    for cid, similarity in ((c, s) for c, s in top if c in by_chunk):
+        mapping = by_chunk[cid]
+        entry_id = mapping["entry_id"]
+        if entry_id not in rows and not passes(mapping):
+            continue
+        hit = hits.get(entry_id)
+        if hit is None:
+            hits[entry_id] = _Hit(similarity, [(cid, similarity)])
+            rows[entry_id] = mapping
+        else:
+            hit.chunks.append((cid, similarity))
+    return hits, rows, finished
 
 
 async def _vector_leg(
@@ -605,6 +884,11 @@ async def _vector_leg(
     executor: Executor,
     deadline: Deadline,
     view: Visibility | None = None,
+    *,
+    epoch: int | None = None,
+    live: Sequence[int] = (),
+    overlay_empty: bool = False,
+    lexicon: Lexicon | None = None,
 ) -> tuple[dict[EntryId, _Hit], dict[EntryId, RowMapping], bool]:
     """The *depth* nearest chunks by cosine, resolved to admitted entries and MaxP'd.
 
@@ -616,17 +900,58 @@ async def _vector_leg(
     version. A narrow allow-list runs it once per id chunk and merges the lists client-side (a per-chunk top-k is not
     the union's, so every chunk's list is kept whole); a wide scope runs it once, gates the rows it fetched, and deepens
     once when the gate leaves fewer entries than asked. Scores are similarities (``1 - distance``), best first. Under a
-    partial *view*, narrow scopes and wide ``native_ann`` queries push the caller's single-statement row predicate when
-    it fits the bind budget, wide exact dialects join the caller's materialized ``visible`` CTE, and the generic floor
-    or tight bind budgets fall back to one statement per visibility clause merged by distance. Each ranked set is judged
-    against the gates in one hop, and the flag says whether every hop judged all its entries before the wall.
+    partial *view*, clean base-epoch wide queries whose visible chunk count and vector wire bytes stay within the
+    dialect's exact-cosine bypass thresholds rank in Rust via :func:`cosine_topk`; otherwise narrow scopes and wide
+    ``native_ann`` queries push the caller's single-statement row predicate when it fits the bind budget, wide exact
+    dialects join the caller's materialized ``visible`` CTE, and the generic floor or tight bind budgets fall back to
+    one statement per visibility clause merged by distance.
     """
+    narrow = allow is not None and len(allow) <= SCOPE_ID_BUDGET
+    clean_base = (
+        view is not None
+        and lexicon is not None
+        and epoch is not None
+        and overlay_empty
+        and len(live) == 1
+        and not lexicon.drifted
+    )
+    if clean_base and lexicon is not None and lexicon.visible_chunks == 0:
+        return {}, {}, True
+    if (
+        not narrow
+        and clean_base
+        and view is not None
+        and lexicon is not None
+        and epoch is not None
+        and profile.range_source is not None
+        and profile.exact_vector_threshold > 0
+        and lexicon.base_intervals
+        and lexicon.visible_chunks <= profile.exact_vector_threshold
+        and lexicon.visible_chunks * len(vector.query) * 4 <= _EXACT_VECTOR_WIRE_BYTES
+    ):
+        return await _exact_vector_leg(
+            session,
+            tables,
+            vector,
+            depth,
+            limit,
+            fetched,
+            scope,
+            profile,
+            membership_budget,
+            executor,
+            deadline,
+            view,
+            epoch,
+            lexicon.base_intervals,
+        )
+
     chunks, entry = tables.chunks, tables.entry
     distance = cosine_distance(dialect_name, chunks.c.embedding, vector.query).label("distance")
     columns = [
         chunks.c.id.label("chunk_id"),
         distance,
-        *(entry.c[field] for field in sorted((fetched | FETCH_RIDE | {"entry_id"}) - {"content", "vid"})),
+        *(entry.c[field] for field in _CANDIDATE_FIELD_NAMES),
     ]
     kinds = kind_membership(entry)
     base = (
@@ -640,7 +965,6 @@ async def _vector_leg(
         )
     )
     window_of = partial(nearest, distance=distance, chunk_id=chunks.c.id, approximate=False)
-    narrow = allow is not None and len(allow) <= SCOPE_ID_BUDGET
     walked = False
     filtered_ann = False
     spend = 0
@@ -723,12 +1047,14 @@ async def _vector_leg(
 
 
 def _vector_prelude_stmt(prelude: str, depth: int, *, filtered_ann: bool) -> Any:
-    """Session prelude before a vector query, sizing ``hnsw.ef_search`` to *depth* on filtered ANN scans."""
+    """Session prelude before a vector query, sizing ``ef_search`` and ``max_scan_tuples`` on filtered ANN."""
     if filtered_ann and prelude == PGVECTOR_ITERATIVE_SCAN:
-        ef = str(min(max(depth, 40), 1000))
+        ef = str(min(max(depth * 2, 100), 1000))
+        max_tuples = str(max(depth * 200, 20_000))
         return select(
             func.set_config("hnsw.iterative_scan", "relaxed_order", True),
             func.set_config("hnsw.ef_search", ef, True),
+            func.set_config("hnsw.max_scan_tuples", max_tuples, True),
         )
     return text(prelude)
 
@@ -828,6 +1154,14 @@ async def _overlay_bodies(
     return {entry_id: _text(body) for entry_id, body in bodies.items()}
 
 
+class _ResplitBodies(dict[str, str]):
+    """Live bodies of resplit entries, carrying their deferred observation rows from the same read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.meta: dict[EntryId, RowMapping] = {}
+
+
 async def _resplit_bodies(
     session: AsyncSession,
     tables: VFSTables,
@@ -835,7 +1169,7 @@ async def _resplit_bodies(
     membership_budget: int,
     entry_ids: Sequence[EntryId],
     view: Visibility | None,
-) -> dict[EntryId, str]:
+) -> _ResplitBodies:
     """The live bodies of the answer's entries whose ranked chunks are gone, each a row *view* admits where it sits.
 
     At most the answer's entries, one read per membership chunk, none when no chunk is gone. An entry
@@ -843,14 +1177,23 @@ async def _resplit_bodies(
     """
     entry, content = tables.entry, tables.content
     body = cast(content.c.content, LargeBinary).label("content") if profile.content_bytes else content.c.content
-    columns = [entry.c.entry_id, body, entry.c.path, *(entry.c[name] for name in sorted(RIGHTS_FIELDS))]
-    out: dict[EntryId, str] = {}
+    columns = [
+        entry.c.entry_id,
+        body,
+        entry.c.path,
+        *(entry.c[name] for name in sorted(RIGHTS_FIELDS)),
+        *(entry.c[field] for field in _DEFERRED_FIELDS),
+    ]
+    out = _ResplitBodies()
     for chunk in chunked(list(entry_ids), membership_budget):
         stmt = select(*columns).select_from(tables.content_joined()).where(membership(entry.c.entry_id, chunk, profile))
         found = (await session.execute(stmt)).mappings()
         # A body that is missing or empty holds no text: absent, as a purged entry is.
         kept = [m for m in found if m["content"] and (view is None or view.holds(m, view.need))]
-        out.update({m["entry_id"]: _text(m["content"]) for m in kept})
+        for m in kept:
+            eid = m["entry_id"]
+            out[eid] = _text(m["content"])
+            out.meta[eid] = m
     return out
 
 
@@ -967,20 +1310,33 @@ async def _chunk_texts(
     profile: DialectProfile,
     membership_budget: int,
 ) -> dict[ChunkId, RowMapping]:
-    """The winning chunks' line bounds and text — only what the answer carries."""
-    chunks = tables.chunks
+    """The winning chunks' line bounds, text, and deferred entry metadata — only what the answer carries."""
+    chunks, entry = tables.chunks, tables.entry
     wanted = sorted({chunk_id for chunk_id in chunk_ids if chunk_id >= 0})
+    cols = [
+        chunks.c.id,
+        chunks.c.line_start,
+        chunks.c.line_end,
+        chunks.c.content,
+        *(entry.c[field] for field in _DEFERRED_FIELDS),
+    ]
+    joined = chunks.join(entry, entry.c.entry_id == chunks.c.entry_id)
     out: dict[ChunkId, RowMapping] = {}
     for page in chunked(wanted, membership_budget):
-        stmt = select(chunks.c.id, chunks.c.line_start, chunks.c.line_end, chunks.c.content).where(
-            membership(chunks.c.id, page, profile)
-        )
+        stmt = select(*cols).select_from(joined).where(membership(chunks.c.id, page, profile))
         out.update({mapping["id"]: mapping for mapping in (await session.execute(stmt)).mappings()})
     return out
 
 
+def _hydrated_row(base: RowMapping, extra: RowMapping | None) -> Mapping[Any, Any]:
+    """Combine a candidate entry row with its deferred observation fields when hydrated separately."""
+    if extra is None:
+        return base
+    return {**base, **{field: extra[field] for field in _DEFERRED_FIELDS}}
+
+
 def _observe(
-    mapping: RowMapping,
+    mapping: Mapping[Any, Any],
     hit: _Hit,
     score: float,
     sources: _Sources,

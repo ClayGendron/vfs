@@ -84,10 +84,11 @@ from vfs.storage.backends.database.dialects import (
     StaleSnapshot,
     chunked,
     is_unique_violation,
+    lock_rows,
     statement_budget,
     supports_values_update,
 )
-from vfs.storage.backends.database.lexical import build_lexical_delta, build_lexical_epoch
+from vfs.storage.backends.database.lexical import build_lexical_delta, build_lexical_epoch, record_lex_drift
 from vfs.storage.backends.database.links import LinkOutcome, LinkWork, extract_link_work, publish_links
 from vfs.storage.backends.database.membership import live_chunks, membership, rare
 from vfs.storage.backends.database.reads import kind_membership
@@ -106,7 +107,7 @@ if TYPE_CHECKING:
 
 # The format half of the epoch fingerprint: every extraction-grain, gram-extraction
 # or lexical-table change must hand-bump this to force the rebuild.
-INDEX_FORMAT_VERSION: Final = 4
+INDEX_FORMAT_VERSION: Final = 5
 
 # The digits of each half of the options hash: the gram half first, then the search half.
 OPTIONS_HALF: Final = 32
@@ -331,6 +332,8 @@ async def chunk_dirty(
     cursor.next_resplit = []
     cursor.done, cursor.next_links = len(fresh) < wanted and not cursor.next_pending, cursor.links
     if not kept:
+        if verb == "rebuild" and cursor.done:
+            await _seal_prebuild_drift(session, tables, profile, membership_budget)
         return Maintenance(ops=(verb,))
     dirty = (
         select(
@@ -344,6 +347,7 @@ async def chunk_dirty(
             entry.c.chunk_generation,
             entry.c.link_source_hash,
             entry.c.link_generation,
+            entry.c.indexed_epoch,
             content.c.content,
         )
         .select_from(tables.content_joined())
@@ -376,6 +380,9 @@ async def chunk_dirty(
     surrogate, unstamped = {row.entry_id: row.id for row in rows}, update(entry).values(indexed_epoch=None)
     for ids in chunked([surrogate[entry_id] for entry_id in work.resplit_ids], membership_budget):
         await session.execute(unstamped.where(membership(entry.c.id, ids, profile)))
+    resplit_set = set(work.resplit_ids)
+    previously_indexed = [row.entry_id for row in rows if row.entry_id in resplit_set and row.indexed_epoch is not None]
+    await record_lex_drift(session, tables, profile, membership_budget, previously_indexed, epoch=0)
     carried = await _carried_embeddings(session, chunks, work, profile, membership_budget) if carry_embeddings else {}
     for ids in chunked(work.resplit_ids, membership_budget):
         await session.execute(delete(chunks).where(membership(chunks.c.entry_id, ids, profile)))
@@ -391,7 +398,24 @@ async def chunk_dirty(
     links = await publish_links(session, tables, profile, membership_budget, work.links)
     cursor.next_links = LinkOutcome(*(total + count for total, count in zip(cursor.links, links, strict=True)))
     cursor.next_resplit = work.resplit_ids
+    if verb == "rebuild" and cursor.done:
+        await _seal_prebuild_drift(session, tables, profile, membership_budget)
     return Maintenance(ops=(verb,))
+
+
+async def _seal_prebuild_drift(
+    session: AsyncSession, tables: VFSTables, profile: DialectProfile, membership_budget: int
+) -> None:
+    """Seal pre-rebuild ``epoch=0`` drift rows onto the live epoch before ``build_epoch`` scans ``vfs_entries``."""
+    drift = tables.lex_drift
+    unsealed = list((await session.execute(lock_rows(select(drift.c.entry_id).where(drift.c.epoch == 0)))).scalars())
+    if not unsealed:
+        return
+    prev = await current_epoch(session, tables)
+    if prev is not None:
+        await record_lex_drift(session, tables, profile, membership_budget, unsealed, epoch=prev)
+    for chunk in chunked(unsealed, membership_budget):
+        await session.execute(delete(drift).where(drift.c.epoch == 0, membership(drift.c.entry_id, chunk, profile)))
 
 
 # ---------------------------------------------------------------------------
@@ -405,6 +429,8 @@ async def build_epoch(
     state: RebuildState,
     executor: Executor,
     index_bounds: Sequence[ColumnElement[bool]] = (),
+    *,
+    membership_budget: int = 1_000,
 ) -> Maintenance:
     """Build the full posting set under a fresh epoch, or no-op.
 
@@ -428,17 +454,17 @@ async def build_epoch(
     ascending row-id order, and the builder's gram-ordered drain feeds
     byte-capped inserts. The lexical index builds under the same epoch
     after the postings drain, from the chunk rows of exactly the entries
-    the posting scan covered, chosen by that set and never by their flags,
-    so both indexes hold one set of entries whatever commits between the
-    reads. The build's CPU — the fold-and-feed of each
-    batch and every drain call — hops through the process's offload
-    pool, so the loop keeps serving while the engine works — except
-    across a shutdown of the captured pool, after which the
-    remaining feeds and drains run inline, correct and classified.
-    Peak build memory is the accumulated posting set — compressed
-    delta blobs in the Rust engine, raw id lists in the pure fallback
-    — held for the whole build and paid whenever any entry is dirty. A
-    known
+    the posting scan covered, ordered by bytewise entry path and chunk
+    index so every subtree forms one contiguous ordinal interval, chosen
+    by that set and never by their flags, so both indexes hold one set
+    of entries whatever commits between the reads. The build's CPU — the
+    fold-and-feed of each batch and every drain call — hops through the
+    process's offload pool, so the loop keeps serving while the engine
+    works — except across a shutdown of the captured pool, after which
+    the remaining feeds and drains run inline, correct and classified.
+    Peak build memory is the accumulated posting set — compressed delta
+    blobs in the Rust engine, raw id lists in the pure fallback — held
+    for the whole build and paid whenever any entry is dirty. A known
     suboptimality, deliberately not converted into a designed corpus
     cap; gram-range partitioned passes are the future direction if a
     deployment ever needs a tighter bound.
@@ -450,17 +476,17 @@ async def build_epoch(
     built = (await session.execute(select(func.max(tables.gram_epochs.c.epoch)))).scalar_one()
     epoch = max(built or 0, state.previous_epoch or 0) + 1
     scan = (
-        select(entry.c.id, entry.c.entry_id, entry.c.version, tables.content.c.content)
+        select(entry.c.id, entry.c.entry_id, entry.c.version, entry.c.path, tables.content.c.content)
         .select_from(tables.content_joined())
         .where(entry.c.chunked, entry.c.indexable, entry.c.deleted_at.is_(None), tables.content.c.content.isnot(None))
         .where(*index_bounds)
         .order_by(entry.c.id)
     )
     try:
-        covered = await _post_epoch(session, tables, scan, epoch, executor)
+        covered, covered_paths = await _post_epoch(session, tables, scan, epoch, executor, with_paths=True)
         state.covered = list(covered.items())
         await seam("rebuild:before-lexical")
-        await build_lexical_epoch(session, tables, epoch, executor, covered)
+        await build_lexical_epoch(session, tables, epoch, executor, covered_paths, membership_budget)
         await session.execute(
             insert(tables.gram_epochs),
             [{"epoch": epoch, "format_version": INDEX_FORMAT_VERSION, "options_hash": index_options_hash()}],
@@ -494,7 +520,7 @@ async def build_delta(
     built = (await session.execute(select(func.max(tables.gram_epochs.c.epoch)))).scalar_one()
     epoch = max(built or 0, state.base) + 1
     try:
-        posted = await _post_epoch(session, tables, posting, epoch, executor)
+        posted, _posted_paths = await _post_epoch(session, tables, posting, epoch, executor, with_paths=False)
         state.posted = list(posted.items())
         if not posted:
             return Maintenance(ops=("refresh",))
@@ -621,6 +647,8 @@ async def publish_epoch(
     if result.rowcount != 1:
         detail = f"rebuild lost the index publish race for epoch {state.epoch}"
         return refused("rebuild", classified(ErrorKind.conflict, detail=detail))
+    # Seal any unsealed move/purge drift rows into the newly published epoch so later reclaims drop them.
+    await session.execute(update(tables.lex_drift).where(tables.lex_drift.c.epoch == 0).values(epoch=state.epoch))
     return Maintenance(ops=("rebuild",))
 
 
@@ -643,11 +671,19 @@ async def publish_delta(
     flip = partial(_flip_flags, session, entry, profile, parameter_budget, membership_budget)
     await flip(state.kept, assignments={"encoded": True})
     if state.epoch is not None:
+        assert state.base is not None
         await flip(state.posted, assignments={"encoded": True}, stamp={"indexed_epoch": state.epoch})
         posted = [entry_id for entry_id, _version in state.posted]
+        drifted_base: list[str] = []
         for epochs, ids in live_chunks(await live_set(session, tables, state.base), posted, membership_budget):
             where = (membership(docs.c.epoch, epochs, profile), membership(docs.c.entry_id, ids, profile))
-            await session.execute(delete(docs).where(*where))
+            if profile.arbitration == "upsert":
+                deleted = await session.execute(delete(docs).where(*where).returning(docs.c.epoch, docs.c.entry_id))
+                drifted_base.extend(entry_id for ep, entry_id in deleted if ep == state.base)
+            else:
+                await session.execute(delete(docs).where(*where))
+                drifted_base.extend(ids)
+        await record_lex_drift(session, tables, profile, membership_budget, drifted_base, epoch=state.base)
         marked = update(tables.gram_epochs).where(tables.gram_epochs.c.epoch == state.epoch)
         await session.execute(marked.values(published_at=datetime.now(UTC)))
     cas = update(index).where(index.c.id == 1, index.c.current_gram_epoch == state.base)
@@ -673,6 +709,8 @@ async def reclaim_epochs(session: AsyncSession, tables: VFSTables) -> Maintenanc
         return Maintenance(ops=("rebuild",))
     for table in tables.epoch_scoped():
         await session.execute(delete(table).where(table.c.epoch < current))
+    drift = tables.lex_drift
+    await session.execute(delete(drift).where(drift.c.epoch > 0, drift.c.epoch < current))
     return Maintenance(ops=("rebuild",))
 
 
@@ -683,6 +721,7 @@ async def reclaim_built_epoch(session: AsyncSession, tables: VFSTables, built: E
         return Maintenance(ops=("rebuild",))
     for table in tables.epoch_scoped():
         await session.execute(delete(table).where(table.c.epoch == built))
+    await session.execute(delete(tables.lex_drift).where(tables.lex_drift.c.epoch == built))
     return Maintenance(ops=("rebuild",))
 
 
@@ -866,20 +905,33 @@ async def _fingerprint_matches(session: AsyncSession, tables: VFSTables, epoch: 
 
 
 async def _post_epoch(
-    session: AsyncSession, tables: VFSTables, scan: Select[Any], epoch: Epoch, executor: Executor
-) -> dict[str, int]:
+    session: AsyncSession,
+    tables: VFSTables,
+    scan: Select[Any],
+    epoch: Epoch,
+    executor: Executor,
+    *,
+    with_paths: bool = False,
+) -> tuple[dict[str, int], dict[str, str]]:
     """Stream *scan*'s bodies into the postings builder in byte-bounded feeds and drain its grams under *epoch*.
 
-    Answers the posted ``entry_id → version``. Content length in characters
-    is the feed's byte proxy (exact for ASCII-dominant code); the fold
-    itself runs inside the hop.
+    Answers ``(entry_id → version, entry_id → path)``; *paths* is populated
+    only when *with_paths* is set (full rebuilds that build path-ordered
+    lexical ordinals). Content length in characters is the feed's byte proxy
+    (exact for ASCII-dominant code); the fold itself runs inside the hop.
     """
     builder = postings_builder()
     covered: dict[str, int] = {}
+    paths: dict[str, str] = {}
     batcher: ByteBatcher[tuple[int, str]] = ByteBatcher(_doc_size, _EXTRACT_BATCH_BYTES)
     rows = await session.stream(scan.execution_options(yield_per=_SCAN_YIELD_ROWS))
     async for partition in rows.partitions(_SCAN_YIELD_ROWS):
-        for row_id, entry_id, version, content in partition:
+        for row in partition:
+            if with_paths:
+                row_id, entry_id, version, path, content = row
+                paths[entry_id] = path
+            else:
+                row_id, entry_id, version, content = row
             covered[entry_id] = version
             full = batcher.add((row_id, content))
             if full is not None:
@@ -891,7 +943,7 @@ async def _post_epoch(
     drain = partial(native.next_posting_rows, epoch, ENCODING_DELTA_VARINT, _POSTING_BATCH_BYTES)
     while (drained := await call_offloaded(executor, drain)) is not None:
         await bulk_insert_tuples(session, tables.posting_list, _POSTING_COLUMNS, drained)
-    return covered
+    return covered, paths
 
 
 def _delta_scans(

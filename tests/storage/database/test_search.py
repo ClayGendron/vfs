@@ -18,7 +18,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import event, func, select, true
+from sqlalchemy import event, func, insert, select, true, update
 from sqlalchemy.dialects import postgresql, sqlite
 
 from tests.support.database_helpers import AllowListSpy, _url, purge, writer_engine
@@ -27,7 +27,7 @@ from tests.support.oracles.postings import decode_postings, decode_varints
 from tests.support.partial_callers import BOB, SYSTEM, partial_store
 from tests.support.statements import is_statistics_statement
 from vfs import deadline as deadline_module
-from vfs.authority import Authority
+from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
 from vfs.embedding import HashEmbeddingProvider
@@ -47,7 +47,7 @@ from vfs.storage.backends.database import lexical as lexical_module
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database import scope as scope_module
 from vfs.storage.backends.database import search as search_module
-from vfs.storage.backends.database.dialects import POSTGRESQL, SQLITE, membership_budget
+from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE, membership_budget
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.lexical import TermStatistics
 from vfs.storage.backends.database.reads import AdmittedScope
@@ -61,7 +61,7 @@ from vfs.storage.backends.database.rights import (
 )
 from vfs.storage.backends.database.seams import installed
 from vfs.storage.backends.memory import InMemoryStorage
-from vfs.storage.grants import GrantRow
+from vfs.storage.grants import GrantRow, pieces
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
@@ -1716,7 +1716,7 @@ async def _live_docs(storage: DatabaseStorage) -> list[Any]:
     async with storage._host.session_factory() as session:
         pointer = (await session.execute(select(tables.index_state.c.current_gram_epoch))).scalar_one()
         live = await indexing_module.live_set(session, tables, pointer)
-        stmt = select(docs.c.epoch, docs.c.chunk_id, docs.c.dl, entry.c.path).join(
+        stmt = select(docs.c.epoch, docs.c.chunk_id, docs.c.lex_ordinal, docs.c.dl, entry.c.path).join(
             entry, entry.c.entry_id == docs.c.entry_id
         )
         return [row for row in (await session.execute(stmt)).all() if row.epoch in live]
@@ -1890,16 +1890,36 @@ class TestLiveSet:
         visible = [row for row in await _live_docs(storage) if row.path.startswith("/d/")]
         n_v, avg_v = len(visible), sum(row.dl for row in visible) / len(visible)
         assert (lexicon.stats.n_docs, lexicon.stats.avg_dl) == (n_v, avg_v)
-        assert sorted(lexicon.visible) == sorted(row.chunk_id for row in visible)
+        assert lexicon.visible_chunks == n_v
+        base_epoch = min(row.epoch for row in visible)
+        visible_base_ords = sorted(int(row.lex_ordinal) for row in visible if row.epoch == base_epoch)
+        expanded_ords = [ord_id for lo, hi in lexicon.base_intervals for ord_id in range(lo, hi + 1)]
+        assert expanded_ords == visible_base_ords
+        visible_delta_ids = sorted(int(row.chunk_id) for row in visible if row.epoch != base_epoch)
+        assert sorted(lexicon.delta_visible) == visible_delta_ids
         export = result.lexical_stats
         assert export is not None
         assert (export["n_docs"], export["avg_dl"]) == (n_v, avg_v)
-        visible_ids = {row.chunk_id for row in visible}
+        visible_base_set = set(visible_base_ords)
+        visible_delta_set = set(visible_delta_ids)
         for term, summary in lexicon.stats.terms.items():
             blocks = [row for row in await _live_blocks(storage) if row.term == term]
-            holding = {cid for row in blocks for cid in decode_postings(bytes(row.doc_ids)) if cid in visible_ids}
-            assert summary.df == len(holding) == export["terms"][term]["df"], term
-        for block in lexicon.blocks:
+            base_holding = {
+                doc_id
+                for row in blocks
+                if row.epoch == base_epoch
+                for doc_id in decode_postings(bytes(row.doc_ids))
+                if doc_id in visible_base_set
+            }
+            delta_holding = {
+                doc_id
+                for row in blocks
+                if row.epoch != base_epoch
+                for doc_id in decode_postings(bytes(row.doc_ids))
+                if doc_id in visible_delta_set
+            }
+            assert summary.df == len(base_holding) + len(delta_holding) == export["terms"][term]["df"], term
+        for block in (*lexicon.base_blocks, *lexicon.delta_blocks):
             ids = decode_postings(block.doc_ids)
             weights = [
                 term_weight(tf, dl, avg_v, lexicon.idfs[block.term])
@@ -1907,9 +1927,19 @@ class TestLiveSet:
             ]
             assert len(ids) == len(weights) and block.bound >= max(weights) - 1e-12
         assert caps and all(cap >= union for cap, union in caps)
-        oracle = pure_score_blocks(lexicon.blocks, lexicon.idfs, avg_v, 10, candidates=lexicon.visible)
-        owner = {row.chunk_id: row.path for row in visible}
-        expected = list(dict.fromkeys(owner[chunk_id] for chunk_id, _score in oracle))
+        base_oracle = pure_score_blocks(
+            lexicon.base_blocks, lexicon.idfs, avg_v, 10, visible_intervals=lexicon.base_intervals
+        )
+        delta_oracle = pure_score_blocks(
+            lexicon.delta_blocks, lexicon.idfs, avg_v, 10, candidates=lexicon.delta_visible
+        )
+        base_owner = {int(row.lex_ordinal): row.path for row in visible if row.epoch == base_epoch}
+        delta_owner = {int(row.chunk_id): row.path for row in visible if row.epoch != base_epoch}
+        combined = [(base_owner[doc_id], score) for doc_id, score in base_oracle] + [
+            (delta_owner[cid], score) for cid, score in delta_oracle
+        ]
+        combined.sort(key=lambda item: (-item[1], item[0]))
+        expected = list(dict.fromkeys(path for path, _score in combined))
         assert _paths(result) == expected
         await storage.close()
 
@@ -2145,10 +2175,11 @@ async def test_chunk_id_membership_and_tight_visible_chunks_fallback(
         assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
         assert (await storage.set_posture(path=Path("/priv"), posture="none", authority=SYSTEM)).success is True
         assert (await storage.rebuild()).success is True
+        await _refreshed(storage, {"/pub/d.txt": "lantern delta", "/priv/d.txt": "lantern hidden delta"})
         monkeypatch.setattr(EngineHost, "membership_budget", property(lambda _self: 2))
         result = await storage.search(query="lantern", authority=anon)
         assert result.success is True, result.errors
-        assert _paths(result) == ["/pub/a.txt"]
+        assert sorted(_paths(result)) == ["/pub/a.txt", "/pub/d.txt"]
     finally:
         await storage.close()
 
@@ -2192,3 +2223,384 @@ async def test_visible_corpus_and_chunks_chunks_live_epochs_within_bind_budget(t
             assert (wide_count, wide_total, wide_kept) == (count, total, kept)
     finally:
         await storage.close()
+
+
+class TestPathOrderedOrdinals:
+    """Path-ordered ordinals: O(spans) visibility, hole isolation, drift reconciliation, and GENERIC parity."""
+
+    async def test_hole_splitting_leaks_zero_stats_or_hits(self, tmp_path: Any) -> None:
+        """A posture-narrowing (none) hole and sealed /tmp folder inside a visible tree never shift stats or hits."""
+        base_files = {
+            "/shared/a_before.txt": "kestrel aurora alpha\n",
+            "/shared/z_after.txt": "kestrel aurora omega\n",
+            "/solo.txt": "kestrel solo point grant\n",
+            "/other/hidden.txt": "kestrel secret hidden\n",
+        }
+        hole_files = {
+            "/shared/m_hole/secret1.txt": "kestrel aurora secret1\n",
+            "/shared/m_hole/secret2.txt": "kestrel secret2 extra words here\n",
+            "/tmp/alice/s1/note.txt": "kestrel aurora sealed tmp\n",
+        }
+        results: list[Any] = []
+        for name, extra in (("clean", {}), ("with_holes", hole_files)):
+            (tmp_path / name).mkdir()
+            storage = DatabaseStorage(url=_url(tmp_path / name))
+            try:
+                files = {**base_files, **extra}
+                entries = [Entry(path=Path(p), content=c) for p, c in files.items()]
+                assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+                assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+                assert (
+                    await storage.set_posture(path=Path("/shared/m_hole"), posture="none", authority=SYSTEM)
+                ).success is True
+                assert (
+                    await storage.grant(path=Path("/shared"), principal="bob", level="read", authority=SYSTEM)
+                ).success is True
+                assert (
+                    await storage.grant(path=Path("/solo.txt"), principal="bob", level="read", authority=SYSTEM)
+                ).success is True
+                # Carve an explicit none hole inside /shared via a subordinate posture (bob has no grant inside it
+                # once a separate principal/posture narrows; here we test everyone posture on /shared + none on m_hole).
+                assert (await storage.set_posture(path=Path("/shared"), posture="read", authority=SYSTEM)).success
+                assert (await storage.revoke(path=Path("/shared"), principal="bob", authority=SYSTEM)).success
+                assert (await storage.rebuild()).success is True
+                res = await storage.search(query="kestrel aurora", authority=BOB)
+                assert res.success is True, res.errors
+                results.append(res)
+            finally:
+                await storage.close()
+        clean_res, hole_res = results
+        assert _seen(clean_res) == _seen(hole_res)
+        assert sorted(_paths(hole_res)) == ["/shared/a_before.txt", "/shared/z_after.txt", "/solo.txt"]
+        assert hole_res.lexical_stats == clean_res.lexical_stats
+        assert hole_res.lexical_stats is not None and hole_res.lexical_stats["n_docs"] == 3
+
+    async def test_visible_lexicon_stays_o_spans_as_visible_chunks_quadruple(self, tmp_path: Any) -> None:
+        """visible_lexicon issues constant statements and touches zero vfs_lex_docs rows when a folder grows 4x."""
+        counts: dict[int, tuple[int, int]] = {}
+        for size in (20, 80):
+            (tmp_path / f"s{size}").mkdir()
+            storage = DatabaseStorage(url=_url(tmp_path / f"s{size}"))
+            try:
+                entries = [
+                    *(Entry(path=Path(f"/team/f{i:03}.txt"), content=f"quartz doc {i}\n") for i in range(size)),
+                    *(Entry(path=Path(f"/hidden/h{i:03}.txt"), content=f"quartz secret {i}\n") for i in range(20)),
+                ]
+                assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+                assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+                assert (
+                    await storage.grant(path=Path("/team"), principal="bob", level="read", authority=SYSTEM)
+                ).success is True
+                assert (await storage.rebuild()).success is True
+                with _recorded(storage) as stmts:
+                    res = await storage.search(query="quartz", limit=5, authority=BOB)
+                assert res.success is True and len(res.rows) == 5
+                assert res.lexical_stats is not None and res.lexical_stats["n_docs"] == size
+                lex_docs_scans = [
+                    s for s in stmts if "vfs_lex_docs" in s and "lex_ordinal IN" not in s and "json_each" not in s
+                ]
+                range_seeks = [s for s in stmts if "vfs_lex_entry_ranges" in s]
+                counts[size] = (len(lex_docs_scans), len(range_seeks))
+            finally:
+                await storage.close()
+        assert counts[20] == (0, 1) and counts[80] == (0, 1), counts
+
+    async def test_drift_reconciliation_across_move_restore_destroy_refresh_and_owner_floor(
+        self, tmp_path: Any
+    ) -> None:
+        """Post-rebuild move, moved restore, destroy, refresh, and owner-floor moves keep exact visible stats."""
+        bob = Authority.of(Principal("bob"))
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            assert (
+                await storage.grant(path=Path("/shared"), principal="bob", level="read_write", authority=SYSTEM)
+            ).success
+            assert (
+                await storage.write(
+                    entries=[
+                        Entry(path=Path("/shared/stay.txt"), content="kestrel stay one\n"),
+                        Entry(path=Path("/shared/out.txt"), content="kestrel move out two words\n"),
+                        Entry(path=Path("/shared/reloc.txt"), content="kestrel relocate inside\n"),
+                        Entry(path=Path("/shared/purge.txt"), content="kestrel destroy soon\n"),
+                        Entry(path=Path("/shared/upd.txt"), content="kestrel original body\n"),
+                        Entry(path=Path("/secret/in.txt"), content="kestrel move into shared\n"),
+                        Entry(path=Path("/secret/stay_hidden.txt"), content="kestrel never visible\n"),
+                    ],
+                    parents=True,
+                    authority=SYSTEM,
+                )
+            ).success
+            # Bob owns a file inside /shared, then system moves it outside /shared -> owner floor keeps it visible once.
+            assert (
+                await storage.write(
+                    entries=[Entry(path=Path("/shared/owned.txt"), content="kestrel bob owned\n")],
+                    parents=True,
+                    authority=bob,
+                )
+            ).success
+            assert (await storage.rebuild()).success is True
+
+            # 1. Overwrite /shared/out.txt (chunked=False, indexed_epoch still set) then move it out, plus other moves.
+            assert (
+                await storage.write(
+                    entries=[Entry(path=Path("/shared/out.txt"), content="kestrel edited before move\n")],
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (await storage.mkdir(path=Path("/shared/sub"), parents=True, authority=SYSTEM)).success
+            assert (await storage.mkdir(path=Path("/vault"), parents=True, authority=SYSTEM)).success
+            assert (
+                await storage.move(
+                    operations=[
+                        ResolvedPair(Path("/shared/out.txt"), Path("/secret/out.txt")),
+                        ResolvedPair(Path("/secret/in.txt"), Path("/shared/in.txt")),
+                        ResolvedPair(Path("/shared/reloc.txt"), Path("/shared/sub/reloc.txt")),
+                        ResolvedPair(Path("/shared/owned.txt"), Path("/vault/owned.txt")),
+                    ],
+                    authority=SYSTEM,
+                )
+            ).success
+            # 2. Delete + moved restore out of shared, and delete + destroy.
+            assert (await storage.delete(path=Path("/shared/purge.txt"), authority=SYSTEM)).success
+            assert (await storage.destroy(path=Path("/.vfs/trash/shared/purge.txt"), authority=SYSTEM)).success
+            assert (await storage.delete(path=Path("/shared/in.txt"), authority=SYSTEM)).success
+            assert (
+                await storage.restore(
+                    path=Path("/.vfs/trash/shared/in.txt"), to=Path("/shared/restored_in.txt"), authority=SYSTEM
+                )
+            ).success
+            # 3. Overwrite + refresh into a delta epoch (replaces base doc row).
+            await _refreshed(storage, {"/shared/upd.txt": "kestrel refreshed delta body\n"})
+
+            res = await storage.search(query="kestrel", limit=20, authority=bob)
+            assert res.success is True, res.errors
+            expected_visible = [
+                "/shared/restored_in.txt",
+                "/shared/stay.txt",
+                "/shared/sub/reloc.txt",
+                "/shared/upd.txt",
+                "/vault/owned.txt",
+            ]
+            assert sorted(_paths(res)) == expected_visible
+            assert res.lexical_stats is not None
+            assert res.lexical_stats["n_docs"] == len(expected_visible)
+            assert res.lexical_stats["terms"]["kestrel"]["df"] == len(expected_visible)
+
+            # Verify GENERIC fallback yields the exact same stats and hits.
+            real_profile = storage._host._profile
+            storage._host._profile = replace(GENERIC, statistics_listing=SQLITE.statistics_listing)
+            try:
+                gen = await storage.search(query="kestrel", limit=20, authority=bob)
+            finally:
+                storage._host._profile = real_profile
+            assert gen.success is True, gen.errors
+            assert _seen(gen) == _seen(res)
+            assert gen.lexical_stats == res.lexical_stats
+        finally:
+            await storage.close()
+
+    async def test_dialect_range_and_vector_builders_compile_on_sqlite_and_postgres(self, tmp_path: Any) -> None:
+        """_open_range_arm, _base_visible_stmt, _extra_ranges_stmt, and _exact_vectors_stmt compile per dialect."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            assert (await storage.set_posture(path=Path("/pub"), posture="read", authority=SYSTEM)).success is True
+            assert (
+                await storage.grant(path=Path("/d"), principal="bob", level="read", authority=SYSTEM)
+            ).success is True
+            assert (
+                await storage.grant(path=Path("/one.txt"), principal="bob", level="read", authority=SYSTEM)
+            ).success is True
+            host = storage._host
+            tables = host.tables
+            async with host.session_factory() as session:
+                resolved = await resolve_authority(
+                    session, tables, host.profile, host.membership_budget, BOB, cache=RightsCache()
+                )
+                assert isinstance(resolved, Resolution)
+                view_sq = Visibility(resolved, "read", tables, SQLITE, host.membership_budget, host.parameter_budget)
+                view_pg = Visibility(
+                    resolved, "read", tables, POSTGRESQL, host.membership_budget, host.parameter_budget
+                )
+                sq_sql = str(
+                    lexical_module._base_visible_stmt(tables, SQLITE, 1, view_sq).compile(dialect=sqlite.dialect())
+                )
+                pg_sql = str(
+                    lexical_module._base_visible_stmt(tables, POSTGRESQL, 1, view_pg).compile(
+                        dialect=postgresql.dialect()
+                    )
+                )
+                assert "MATERIALIZED" in sq_sql and "vfs_lex_entry_ranges" in sq_sql
+                assert "LATERAL" in pg_sql and "vfs_lex_entry_ranges" in pg_sql
+            extra_p = pieces((("/pub/", "/pub0"), ("/solo.txt", "/solo.txt\x00")))
+            ext_sq = str(
+                lexical_module._extra_ranges_stmt(tables, SQLITE, 1, extra_p).compile(dialect=sqlite.dialect())
+            )
+            ext_pg = str(
+                lexical_module._extra_ranges_stmt(tables, POSTGRESQL, 1, extra_p).compile(dialect=postgresql.dialect())
+            )
+            assert "UNION ALL" in ext_sq and "LATERAL" in ext_pg
+            vec_sq = str(
+                search_module._exact_vectors_stmt(tables, SQLITE, 1, [(1, 10)], true(), ()).compile(
+                    dialect=sqlite.dialect()
+                )
+            )
+            vec_pg = str(
+                search_module._exact_vectors_stmt(tables, POSTGRESQL, 1, [(1, 10)], true(), ()).compile(
+                    dialect=postgresql.dialect()
+                )
+            )
+            assert "json_each" in vec_sq and "CAST(" in vec_sq
+            assert "ANY (" in vec_pg and "CAST(" not in vec_pg
+        finally:
+            await storage.close()
+
+    async def test_owner_floor_interval_math_and_empty_delta_union(self, tmp_path: Any) -> None:
+        """Covers _subtract_intervals multi-cut math, undrifted owner-floor with sealed /tmp, and empty delta union."""
+        assert lexical_module._subtract_intervals([(1, 10), (20, 30)], [(2, 3), (25, 27)]) == [
+            (1, 1),
+            (4, 10),
+            (20, 24),
+            (28, 30),
+        ]
+        bob = Authority.of(Principal("bob"))
+        storage = DatabaseStorage(url=_url(tmp_path))
+        storage._host.keeps_folders = True
+        try:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+            assert (
+                await storage.grant(path=Path("/work"), principal="bob", level="read_write", authority=SYSTEM)
+            ).success
+            assert (
+                await storage.write(
+                    entries=[Entry(path=Path("/work/owned.txt"), content="kestrel owner_unique\n")],
+                    parents=True,
+                    authority=bob,
+                )
+            ).success
+            assert (
+                await storage.write(
+                    entries=[Entry(path=Path("/work/other.txt"), content="kestrel shared_only\n")],
+                    parents=True,
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (await storage.rebuild()).success
+            # Revoke /work so bob sees /work/owned.txt solely through his undrifted owner floor (with /tmp sealed).
+            assert (await storage.revoke(path=Path("/work"), principal="bob", authority=SYSTEM)).success
+            # Refresh an unrelated delta file so delta epoch exists while querying a base-only term (empty delta union).
+            await _refreshed(storage, {"/work/delta.txt": "unrelated_delta_word\n"})
+            res = await storage.search(query="owner_unique", authority=bob)
+            assert res.success is True and _paths(res) == ["/work/owned.txt"]
+            assert res.lexical_stats is not None and res.lexical_stats["n_docs"] == 1
+            # Delta hit dropped by ext pushdown covers unresolved delta hit skip in _entries_for_chunks.
+            dropped = await storage.search(query="unrelated_delta_word", ext=("md",), authority=SYSTEM)
+            assert dropped.success is True and dropped.rows == ()
+        finally:
+            await storage.close()
+
+    async def test_replace_copy_accept_body_and_rebuild_drift_cleanup(self, tmp_path: Any) -> None:
+        """copy(replace=True) and accept_body record lex_drift on flag clear; fresh rebuild clears prior drift."""
+        bob = Authority.of(Principal("bob"))
+        storage = DatabaseStorage(url=_url(tmp_path), embedder=HashEmbeddingProvider(16))
+        try:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+            assert (await storage.set_posture(path=Path("/shared"), posture="read", authority=SYSTEM)).success
+            assert (
+                await storage.write(
+                    entries=[
+                        Entry(path=Path("/shared/keep.txt"), content="kestrel steady anchor\n"),
+                        Entry(path=Path("/shared/move_me.txt"), content="kestrel move_canary_token alpha\n"),
+                        Entry(path=Path("/shared/kill_me.txt"), content="kestrel destroy_canary_token beta\n"),
+                        Entry(path=Path("/shared/accept_me.txt"), content="kestrel accept_canary_secret gamma\n"),
+                        Entry(path=Path("/vault/src.txt"), content="replacement text without canary\n"),
+                    ],
+                    parents=True,
+                    authority=SYSTEM,
+                )
+            ).success
+            # Seed a pre-first-rebuild epoch=0 drift row to cover _seal_prebuild_drift when prev is None.
+            tables = storage._host.tables
+            async with writer_engine(storage._host.engine).begin() as conn:
+                await conn.execute(insert(tables.lex_drift), [{"epoch": 0, "entry_id": "01ARZ3NDEKTSV4RRFFQ69G5FA1"}])
+            assert (await storage.rebuild()).success
+            async with storage._host.engine.connect() as conn:
+                assert (await conn.execute(select(tables.lex_drift))).all() == []
+
+            # 1. copy(replace=True) clears chunked & indexed_epoch, then move/destroy must never leak canary df.
+            assert (
+                await storage.copy(
+                    operations=[
+                        ResolvedPair(Path("/vault/src.txt"), Path("/shared/move_me.txt")),
+                        ResolvedPair(Path("/vault/src.txt"), Path("/shared/kill_me.txt")),
+                    ],
+                    replace=True,
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (
+                await storage.move(
+                    operations=[ResolvedPair(Path("/shared/move_me.txt"), Path("/vault/moved_out.txt"))],
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (await storage.delete(path=Path("/shared/kill_me.txt"), authority=SYSTEM)).success
+            assert (await storage.destroy(path=Path("/.vfs/trash/shared/kill_me.txt"), authority=SYSTEM)).success
+
+            # 2. accept_body clears chunked & indexed_epoch, then move to hidden /vault must never leak canary df.
+            async with writer_engine(storage._host.engine).begin() as conn:
+                acc_eid = (
+                    await conn.execute(
+                        select(tables.entry.c.entry_id).where(tables.entry.c.path == "/shared/accept_me.txt")
+                    )
+                ).scalar_one()
+                await conn.execute(
+                    update(tables.content)
+                    .where(tables.content.c.entry_id == acc_eid)
+                    .values(content="tampered body accepted later\n")
+                )
+            assert (await storage.accept_body(path=Path("/shared/accept_me.txt"), authority=SYSTEM)).success
+            assert (
+                await storage.move(
+                    operations=[ResolvedPair(Path("/shared/accept_me.txt"), Path("/vault/accepted_out.txt"))],
+                    authority=SYSTEM,
+                )
+            ).success
+
+            for q in ("kestrel", "move_canary_token", "destroy_canary_token", "accept_canary_secret"):
+                fast = await storage.search(query=q, authority=bob)
+                saved = storage._host._profile
+                storage._host._profile = replace(saved, range_source=None)
+                try:
+                    truth = await storage.search(query=q, authority=bob)
+                finally:
+                    storage._host._profile = saved
+                assert fast.success and truth.success
+                assert fast.lexical_stats == truth.lexical_stats, (q, fast.lexical_stats, truth.lexical_stats)
+                assert _paths(fast) == _paths(truth)
+                if q != "kestrel":
+                    assert fast.lexical_stats is not None and fast.lexical_stats["terms"] == {}
+
+            # 3. Full rebuild seals prior drift onto previous epoch and reclaims it, leaving lex_drift empty.
+            assert (await storage.rebuild()).success
+            async with storage._host.engine.connect() as conn:
+                assert (await conn.execute(select(tables.lex_drift))).all() == []
+            # Clean post-rebuild search uses exact cosine bypass (0 vec_distance_cosine SQL) and zero drift reconcile.
+            with _recorded(storage) as stmts:
+                clean = await storage.search(query="kestrel", authority=bob)
+            assert clean.success and _paths(clean) == ["/shared/keep.txt"]
+            assert not [s for s in stmts if "vec_distance_cosine" in s]
+            # 4. A no-op rebuild with zero dirty entries still seals pre-build drift onto the live epoch safely.
+            assert (
+                await storage.move(
+                    operations=[ResolvedPair(Path("/shared/keep.txt"), Path("/shared/keep2.txt"))],
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (await storage.rebuild()).success
+            moved_res = await storage.search(query="kestrel", authority=bob)
+            assert moved_res.success and _paths(moved_res) == ["/shared/keep2.txt"]
+            assert moved_res.lexical_stats is not None and moved_res.lexical_stats["n_docs"] == 1
+        finally:
+            await storage.close()

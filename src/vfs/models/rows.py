@@ -51,6 +51,13 @@ stamps are swept asynchronously during maintenance.
 (``ix_vfs_edges_fwd`` and ``ix_vfs_edges_rev``) over both endpoints and
 ``edge_type``, with ``INCLUDE (id, weight, distance, provenance)`` on
 Postgres so graph traversals resolve adjacency through index-only scans.
+
+Full-rebuild lexical epochs assign dense path-ordered ``lex_ordinal``
+values on ``vfs_lex_docs`` in ``(entry.path, chunk_index)`` order and
+write prefix-summed range rows to ``vfs_lex_entry_ranges`` so visibility
+spans resolve to ordinal intervals and corpus statistics in
+``O(spans * log N)`` seeks; post-rebuild moves, purges, and delta
+replacements record invalidated entries in ``vfs_lex_drift``.
 """
 
 from __future__ import annotations
@@ -165,7 +172,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 43
+SCHEMA_FORMAT_VERSION: Final = 44
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -413,6 +420,8 @@ class VFSTables(NamedTuple):
     posting_list: Table
     segments: Table
     lex_docs: Table
+    lex_entry_ranges: Table
+    lex_drift: Table
     lex_postings: Table
     lex_df: Table
     lex_stats: Table
@@ -451,7 +460,15 @@ class VFSTables(NamedTuple):
 
     def epoch_scoped(self) -> tuple[Table, ...]:
         """Every table keyed by gram epoch — what a build fills and a reclaim sweeps."""
-        return (self.posting_list, self.lex_docs, self.lex_postings, self.lex_df, self.lex_stats, self.gram_epochs)
+        return (
+            self.posting_list,
+            self.lex_docs,
+            self.lex_entry_ranges,
+            self.lex_postings,
+            self.lex_df,
+            self.lex_stats,
+            self.gram_epochs,
+        )
 
 
 def _not_sqlite_ddl(
@@ -941,7 +958,40 @@ def build_vfs_tables(
         Column("chunk_id", BigInteger, primary_key=True, autoincrement=False),
         Column("entry_id", ULIDKey(), nullable=False),
         Column("dl", Integer, nullable=False),
+        # Dense 1-based ordinal assigned in (entry.path, chunk_index) order on full rebuild; NULL on deltas.
+        Column("lex_ordinal", BigInteger, nullable=True),
         Index("ix_vfs_lex_docs_entry", "epoch", "entry_id"),
+        Index(
+            "ix_vfs_lex_docs_ord",
+            "epoch",
+            "lex_ordinal",
+            postgresql_include=["chunk_id", "entry_id", "dl"],
+        ),
+        schema=schema,
+        sqlite_with_rowid=False,
+    )
+    # Prefix-summed per-entry ordinal ranges in bytewise path order for O(spans * log N) visible statistics.
+    lex_entry_ranges = Table(
+        "vfs_lex_entry_ranges",
+        metadata,
+        Column("epoch", Integer, primary_key=True, autoincrement=False),
+        Column("entry_path", BytewiseString(MAX_PATH_LENGTH), primary_key=True),
+        Column("entry_id", ULIDKey(), nullable=False),
+        Column("ord_lo", BigInteger, nullable=False),
+        Column("ord_hi", BigInteger, nullable=False),
+        Column("entry_dl", Integer, nullable=False),
+        Column("prefix_chunks", BigInteger, nullable=False),
+        Column("prefix_dl", BigInteger, nullable=False),
+        Index("ix_vfs_lex_entry_ranges_entry", "epoch", "entry_id"),
+        schema=schema,
+        sqlite_with_rowid=False,
+    )
+    # Entries moved, purged, or delta-replaced after a base epoch built (epoch 0 = unsealed, tagged on publish).
+    lex_drift = Table(
+        "vfs_lex_drift",
+        metadata,
+        Column("epoch", Integer, primary_key=True, autoincrement=False),
+        Column("entry_id", ULIDKey(), primary_key=True),
         schema=schema,
         sqlite_with_rowid=False,
     )
@@ -1242,6 +1292,8 @@ def build_vfs_tables(
         posting_list=posting_list,
         segments=segments,
         lex_docs=lex_docs,
+        lex_entry_ranges=lex_entry_ranges,
+        lex_drift=lex_drift,
         lex_postings=lex_postings,
         lex_df=lex_df,
         lex_stats=lex_stats,

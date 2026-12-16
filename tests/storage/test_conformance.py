@@ -26,12 +26,12 @@ import json
 import os
 import shutil
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
 import pytest
-from sqlalchemy import event, func, insert, inspect, select, text
+from sqlalchemy import event, func, insert, inspect, select, text, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.ext.compiler import compiles
@@ -64,6 +64,7 @@ from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import rights as rights_module
+from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database.bulk import bulk_insert, bulk_insert_mode
 from vfs.storage.backends.database.dialects import PGVECTOR_ITERATIVE_SCAN
 from vfs.storage.backends.database.embed import unit_vector
@@ -984,6 +985,8 @@ class TestPostgresVectorPlan:
         """
         async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
             await _load(storage, _planned_entries(), grants=True)
+            # Pin the above-threshold SQL vector plan; exact Rust bypass is tested in TestPostgresPathOrderedSearch.
+            storage._host._profile = replace(storage._host.profile, exact_vector_threshold=0)
             searches = [{"globs": NARROW_SCOPE}, {"authority": BOB}, {"authority": BOB, "ext": ("txt",)}]
             found = await _vector_statements(storage, searches)
             assert "vfs_entries.id IN" in found[0][0]
@@ -1496,3 +1499,140 @@ class TestPostgresRecursiveCteTraverse:
                         sample_root=long_path,
                     )
                 )
+
+
+@pytest.mark.postgres
+class TestPostgresPathOrderedSearch:
+    """Path-ordered ordinals, posture-hole isolation, drift, and exact cosine bypass on Postgres."""
+
+    async def test_postgres_hole_isolation_exact_vector_bypass_and_drift_reconciliation(self) -> None:
+        bob = Authority.of(Principal("bob"))
+        async with server_storage("VFS_TEST_POSTGRES_URL", embedder=HashEmbeddingProvider(16)) as storage:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+            assert (await storage.set_posture(path=Path("/shared"), posture="read", authority=SYSTEM)).success
+            assert (await storage.set_posture(path=Path("/shared/hole"), posture="none", authority=SYSTEM)).success
+            assert (
+                await storage.grant(path=Path("/solo.txt"), principal="bob", level="read", authority=SYSTEM)
+            ).success
+            entries = [
+                Entry(path=Path("/shared/a_before.txt"), content="kestrel lantern alpha\n"),
+                Entry(path=Path("/shared/hole/secret.txt"), content="kestrel lantern secret hidden\n"),
+                Entry(path=Path("/shared/z_after.txt"), content="kestrel lantern omega\n"),
+                Entry(path=Path("/solo.txt"), content="kestrel lantern solo\n"),
+                Entry(path=Path("/vault/hidden.txt"), content="kestrel lantern vault\n"),
+            ]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success
+            assert (await storage.rebuild()).success
+
+            # 1. Clean base: exact Rust cosine bypass (0 '<=>' SQL) matches SQL path identically with zero hole leak.
+            executed: list[str] = []
+
+            def on_exec(_conn: Any, _cur: Any, stmt: str, _params: Any, _ctx: Any, _em: Any) -> None:
+                executed.append(stmt)
+
+            event.listen(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+            try:
+                bypass = await storage.search(query="kestrel lantern", limit=10, authority=bob)
+                assert bypass.success is True
+                assert sorted(str(o.path) for o in bypass.rows) == [
+                    "/shared/a_before.txt",
+                    "/shared/z_after.txt",
+                    "/solo.txt",
+                ]
+                assert bypass.lexical_stats is not None and bypass.lexical_stats["n_docs"] == 3
+                assert not [s for s in executed if "<=>" in s]
+
+                executed.clear()
+                saved_profile = storage._host._profile
+                storage._host._profile = replace(saved_profile, exact_vector_threshold=0)
+                try:
+                    sql_vec = await storage.search(query="kestrel lantern", limit=10, authority=bob)
+                finally:
+                    storage._host._profile = saved_profile
+                assert sql_vec.success is True
+                assert [str(o.path) for o in sql_vec.rows] == [str(o.path) for o in bypass.rows]
+                assert [s for s in executed if "<=>" in s]
+            finally:
+                event.remove(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+
+            # 2. Post-rebuild move, destroy, and delta refresh keep visible stats and hits exact on Postgres.
+            assert (
+                await storage.move(
+                    operations=[
+                        ResolvedPair(Path("/shared/a_before.txt"), Path("/vault/out.txt")),
+                        ResolvedPair(Path("/vault/hidden.txt"), Path("/shared/in.txt")),
+                    ],
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (await storage.delete(path=Path("/solo.txt"), authority=SYSTEM)).success
+            assert (await storage.destroy(path=Path("/.vfs/trash/solo.txt"), authority=SYSTEM)).success
+            assert (
+                await storage.write(
+                    entries=[Entry(path=Path("/shared/z_after.txt"), content="kestrel lantern refreshed\n")],
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (await storage.refresh()).success
+
+            after = await storage.search(query="kestrel lantern", limit=10, authority=bob)
+            assert after.success is True
+            assert sorted(str(o.path) for o in after.rows) == ["/shared/in.txt", "/shared/z_after.txt"]
+            assert after.lexical_stats is not None and after.lexical_stats["n_docs"] == 2
+
+            # 3. Full rebuild clears prior drift; copy(replace=True) + move to hidden /vault never leaks canary df.
+            assert (
+                await storage.write(
+                    entries=[
+                        Entry(path=Path("/shared/copy_victim.txt"), content="kestrel pg_secret_canary unique\n"),
+                        Entry(path=Path("/vault/replacer.txt"), content="plain replacement text\n"),
+                    ],
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (await storage.rebuild()).success
+            tables = storage._host.tables
+            async with storage._host.engine.connect() as conn:
+                assert (await conn.execute(select(tables.lex_drift))).all() == []
+            assert (
+                await storage.copy(
+                    operations=[ResolvedPair(Path("/vault/replacer.txt"), Path("/shared/copy_victim.txt"))],
+                    replace=True,
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (
+                await storage.move(
+                    operations=[ResolvedPair(Path("/shared/copy_victim.txt"), Path("/vault/copy_hidden.txt"))],
+                    authority=SYSTEM,
+                )
+            ).success
+            leak_check = await storage.search(query="pg_secret_canary", authority=bob)
+            assert leak_check.success is True
+            assert leak_check.legs is not None and leak_check.legs["lexical"]["hits"] == 0
+            assert "/vault/copy_hidden.txt" not in [str(o.path) for o in leak_check.rows]
+            assert leak_check.lexical_stats is not None and leak_check.lexical_stats["terms"] == {}
+            assert leak_check.lexical_stats["n_docs"] == 2
+
+    async def test_postgres_exact_vectors_stmt_uses_index_scans_without_seq_scan(self) -> None:
+        async with server_storage("VFS_TEST_POSTGRES_URL", embedder=HashEmbeddingProvider(16)) as storage:
+            entries = [
+                Entry(path=Path(f"/corpus/f{i:04d}.txt"), content=f"token_{i} shared corpus body text line {i}\n")
+                for i in range(400)
+            ]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success
+            assert (await storage.rebuild()).success
+            tables = storage._host.tables
+            async with storage._host.session_factory() as session:
+                await session.execute(text("ANALYZE"))
+                epoch = (await session.execute(select(tables.index_state.c.current_gram_epoch))).scalar_one()
+                stmt = search_module._exact_vectors_stmt(
+                    tables, storage._host.profile, epoch, [(5, 5), (200, 202)], true(), ()
+                )
+                # Verify exact cardinality estimate (rows=4, not ~11% per interval) and index-only/index scan plan.
+                default_plan = "\n".join((await session.execute(_PgExplainAnalyze(stmt))).scalars())
+                assert "rows=4 " in default_plan, default_plan
+                await session.execute(text("SET LOCAL enable_seqscan = off"))
+                idx_plan = "\n".join((await session.execute(_PgExplainAnalyze(stmt))).scalars())
+            assert "ix_vfs_lex_docs_ord" in idx_plan, idx_plan
+            assert "Seq Scan" not in idx_plan, idx_plan

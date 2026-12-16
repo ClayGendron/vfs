@@ -41,6 +41,7 @@ from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refu
 from vfs.storage.backends.database.descent import tombstone_side
 from vfs.storage.backends.database.dialects import StaleSnapshot, lock_rows
 from vfs.storage.backends.database.integrity import UNDECODABLE_TEXT, BodyCheck, Finding, FindingReason, integrity_error
+from vfs.storage.backends.database.lexical import record_lex_drift
 from vfs.storage.backends.database.revision import read_revision
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.session_changes import ChangeNote, notes_of
@@ -262,7 +263,8 @@ async def _commit_acceptance(
     candidate: _Candidate,
 ) -> Rows[Change]:
     tables, profile = host.tables, host.profile
-    if not await _lock_entry(session, tables, candidate):
+    was_indexed = await _lock_entry(session, tables, candidate)
+    if was_indexed is None:
         return refused("accept_body", _conflict(candidate.path))
     if not await _lock_body(session, tables, profile, candidate):
         return refused("accept_body", _conflict(candidate.path))
@@ -277,6 +279,8 @@ async def _commit_acceptance(
         session, tables, candidate, new_version=new_version, who=who, revision=revision, now=now, call_id=call_id
     )
     await _update_entry(session, tables, candidate, new_version=new_version, now=now)
+    if was_indexed:
+        await record_lex_drift(session, tables, profile, host.membership_budget, [candidate.entry_id], epoch=0)
     if candidate.source == "bytes":
         await session.execute(delete(tables.content).where(tables.content.c.entry_id == candidate.entry_id))
 
@@ -319,7 +323,7 @@ async def _commit_acceptance(
     return Rows[Change](ops=("accept_body",), rows=(obs,), errors=[integrity_error(finding, severity=Severity.warning)])
 
 
-async def _lock_entry(session: AsyncSession, tables: VFSTables, candidate: _Candidate) -> bool:
+async def _lock_entry(session: AsyncSession, tables: VFSTables, candidate: _Candidate) -> bool | None:
     entry = tables.entry
     body_ver_pred = (
         entry.c.body_version.is_(None)
@@ -327,7 +331,7 @@ async def _lock_entry(session: AsyncSession, tables: VFSTables, candidate: _Cand
         else entry.c.body_version == candidate.body_version
     )
     stmt = lock_rows(
-        select(entry.c.entry_id).where(
+        select(entry.c.chunked, entry.c.indexed_epoch).where(
             entry.c.entry_id == candidate.entry_id,
             tombstone_side(entry, trashed=False),
             entry.c.path == str(candidate.path),
@@ -337,7 +341,10 @@ async def _lock_entry(session: AsyncSession, tables: VFSTables, candidate: _Cand
             entry.c.content_hash == candidate.old_hash,
         )
     )
-    return (await session.execute(stmt)).scalar_one_or_none() is not None
+    row = (await session.execute(stmt)).one_or_none()
+    if row is None:
+        return None
+    return bool(row.chunked) or row.indexed_epoch is not None
 
 
 async def _lock_body(

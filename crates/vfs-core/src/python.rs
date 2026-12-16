@@ -37,7 +37,7 @@ use crate::verify::{Matcher, count_batch, hits_batch};
 
 /// Bumped on any change to the seam's shapes or semantics; the Python side
 /// refuses to import on a mismatch rather than guessing.
-const PROTOCOL_VERSION: u32 = 23;
+const PROTOCOL_VERSION: u32 = 24;
 
 static GATE: OnceLock<Mutex<GramExtractor>> = OnceLock::new();
 
@@ -719,11 +719,31 @@ impl LexicalBuilder {
     }
 }
 
+/// Unpack packed native-endian int64 `(lo, hi)` pairs, rejecting torn, inverted, or unsorted ranges.
+fn unpack_intervals(raw: &[u8]) -> PyResult<Vec<(i64, i64)>> {
+    if raw.len() % 16 != 0 {
+        return Err(PyValueError::new_err("visible_intervals bytes are not whole int64 pairs"));
+    }
+    let mut intervals = Vec::with_capacity(raw.len() / 16);
+    let mut prev_hi: Option<i64> = None;
+    for chunk in raw.chunks_exact(16) {
+        let lo = i64::from_ne_bytes(chunk[..8].try_into().expect("8 bytes"));
+        let hi = i64::from_ne_bytes(chunk[8..].try_into().expect("8 bytes"));
+        if lo > hi || prev_hi.is_some_and(|prev| prev >= lo) {
+            return Err(PyValueError::new_err("visible_intervals must be sorted, disjoint, and non-empty"));
+        }
+        prev_hi = Some(hi);
+        intervals.push((lo, hi));
+    }
+    Ok(intervals)
+}
+
 /// BM25 top-`k` over fetched blocks `(term index, bound, doc_ids, tfs,
 /// dls)` with `idfs` by term index; `candidates` is a sorted array of
-/// native-endian int64 ids the result is restricted to.
+/// native-endian int64 ids and `visible_intervals` is packed native-endian
+/// `(lo, hi)` int64 pairs restricting the ranking.
 #[pyfunction]
-#[pyo3(signature = (blocks, idfs, avg_dl, k, candidates=None))]
+#[pyo3(signature = (blocks, idfs, avg_dl, k, candidates=None, visible_intervals=None))]
 fn lexical_score(
     py: Python<'_>,
     blocks: Vec<(usize, f64, PyBackedBytes, PyBackedBytes, PyBackedBytes)>,
@@ -731,16 +751,30 @@ fn lexical_score(
     avg_dl: f64,
     k: usize,
     candidates: Option<PyBackedBytes>,
+    visible_intervals: Option<PyBackedBytes>,
 ) -> PyResult<Vec<(i64, f64)>> {
     if blocks.iter().any(|b| b.0 >= idfs.len()) {
         return Err(PyValueError::new_err("block term index outside idfs"));
     }
     let set: Option<Vec<i64>> = candidates.map(|raw| unpack_i64(&raw));
+    let intervals: Option<Vec<(i64, i64)>> = visible_intervals.as_deref().map(unpack_intervals).transpose()?;
     let views: Vec<ScoreBlock> = blocks
         .iter()
         .map(|(term, bound, ids, tfs, dls)| ScoreBlock { term: *term, bound: *bound, doc_ids: ids, tfs, dls })
         .collect();
-    Ok(py.detach(|| lexical::score(&views, &idfs, avg_dl, k, set.as_deref())))
+    Ok(py.detach(|| lexical::score(&views, &idfs, avg_dl, k, set.as_deref(), intervals.as_deref())))
+}
+
+/// Count per-term postings whose doc ids fall inside packed sorted disjoint `visible_intervals`.
+#[pyfunction]
+fn lexical_count_in_intervals(
+    py: Python<'_>,
+    term_blocks: Vec<Vec<PyBackedBytes>>,
+    visible_intervals: PyBackedBytes,
+) -> PyResult<Vec<u64>> {
+    let intervals = unpack_intervals(&visible_intervals)?;
+    let views: Vec<Vec<&[u8]>> = term_blocks.iter().map(|group| group.iter().map(|b| b.as_ref()).collect()).collect();
+    Ok(py.detach(|| lexical::count_in_intervals(&views, &intervals)))
 }
 
 /// A term's summary blob decoded to packed native-endian arrays: the
@@ -754,27 +788,30 @@ fn decode_summary<'py>(py: Python<'py>, blob: PyBackedBytes) -> PyResult<(Bound<
 
 /// Per-query block selection over packed native-endian arrays: every
 /// term's summary as its `(first_ids, max_weights)` int64/f64 bytes, the
-/// sorted round-one `candidates` (int64) with their `scores` (f64), and
-/// the current k-th score `theta`. The arrays are viewed in place when
-/// their bytes are aligned (always, for `bytes` objects) and copied
-/// otherwise; the answer is one block list per summary, in input order
-/// (`select_blocks` in the crate).
+/// sorted round-one `candidates` (int64) with their `scores` (f64), the
+/// current k-th score `theta`, and optional packed `(lo, hi)` int64
+/// `visible_intervals`. The arrays are viewed in place when aligned and
+/// copied otherwise; the answer is one block list per summary, in input
+/// order (`select_blocks` in the crate).
 #[pyfunction]
+#[pyo3(signature = (summaries, candidates, scores, theta, visible_intervals=None))]
 fn select_blocks(
     py: Python<'_>,
     summaries: Vec<(PyBackedBytes, PyBackedBytes)>,
     candidates: PyBackedBytes,
     scores: PyBackedBytes,
     theta: f64,
-) -> Vec<Vec<usize>> {
+    visible_intervals: Option<PyBackedBytes>,
+) -> PyResult<Vec<Vec<usize>>> {
+    let intervals: Option<Vec<(i64, i64)>> = visible_intervals.as_deref().map(unpack_intervals).transpose()?;
     let views: Vec<(Cow<'_, [i64]>, Cow<'_, [f64]>)> =
         summaries.iter().map(|(firsts, maxes)| (view_i64(firsts), view_f64(maxes))).collect();
     let ids = view_i64(&candidates);
     let weights = view_f64(&scores);
-    py.detach(|| {
+    Ok(py.detach(|| {
         let borrowed: Vec<(&[i64], &[f64])> = views.iter().map(|(f, m)| (f.as_ref(), m.as_ref())).collect();
-        lexical::select_blocks(&borrowed, &ids, &weights, theta)
-    })
+        lexical::select_blocks(&borrowed, &ids, &weights, theta, intervals.as_deref())
+    }))
 }
 
 /// Cosine top-`k` over one fetched page: `query` as packed little-endian
@@ -966,6 +1003,7 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lexical_char_classes, m)?)?;
     m.add_function(wrap_pyfunction!(lexical_casefolds, m)?)?;
     m.add_function(wrap_pyfunction!(lexical_score, m)?)?;
+    m.add_function(wrap_pyfunction!(lexical_count_in_intervals, m)?)?;
     m.add_function(wrap_pyfunction!(candidate_ids, m)?)?;
     m.add_function(wrap_pyfunction!(decode_summary, m)?)?;
     m.add_function(wrap_pyfunction!(select_blocks, m)?)?;
