@@ -22,6 +22,7 @@ from vfs.mcp_servers.directory import (
     ask_mcp_rungs,
     dir_visible,
     find_leaf,
+    is_executable_leaf,
     leaf_ask_seam,
     leaf_row,
     manual_text_and_bytes,
@@ -652,7 +653,7 @@ def _grep_hit(
         "source": "text",
         "mime_type": "text/plain",
         "size_bytes": len(text_bytes),
-        "executable": leaf.kind == "tool" and LEVEL_RANK[rung] >= LEVEL_RANK["contribute"],
+        "executable": is_executable_leaf(leaf, rung),
     }
     fields, populated = project_fields(leaf.face, available, columns)
     if columns is not None and "content" in columns and output_mode == "lines":

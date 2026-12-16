@@ -146,54 +146,76 @@ class HttpObservation:
     """Per-request HTTP transport facts recorded without inspecting SDK exception text."""
 
     is_http: bool = False
+    track_call_reply: bool = False
     status_code: int | None = None
     content_type: str = ""
     had_session_id: bool = False
-    session_expired: bool = False
     frame_exceeded: bool = False
     stream_failed: bool = False
     transport_failed: bool = False
+    resumption_failed: bool = False
+    sse_invalid_json: bool = False
+    sse_unreadable_json: bool = False
+    sse_has_result: bool = False
+    sse_has_jsonrpc_error: bool = False
     body_chunks: list[bytes] = field(default_factory=list)
+    _parsed_body_ready: bool = False
+    _parsed_body_ok: bool = False
+    _parsed_body: Any = None
 
     def reset(self) -> None:
-        """Clear prior-request fields before issuing a new HTTP POST."""
+        """Clear prior-request fields before issuing a new HTTP JSON-RPC request POST."""
         self.is_http = True
         self.status_code = None
         self.content_type = ""
         self.had_session_id = False
-        self.session_expired = False
         self.frame_exceeded = False
         self.stream_failed = False
         self.transport_failed = False
+        self.resumption_failed = False
+        self.sse_invalid_json = False
+        self.sse_unreadable_json = False
+        self.sse_has_result = False
+        self.sse_has_jsonrpc_error = False
+        self.clear_body()
+
+    def clear_body(self) -> None:
+        """Release captured response chunks and any cached parsed JSON payload."""
         self.body_chunks.clear()
+        self._parsed_body_ready = False
+        self._parsed_body_ok = False
+        self._parsed_body = None
 
-    def body_is_valid_json(self) -> bool:
-        """Whether the captured HTTP response body is complete, parseable JSON."""
+    def _parse_body(self) -> tuple[bool, Any]:
+        if self._parsed_body_ready:
+            return self._parsed_body_ok, self._parsed_body
+        self._parsed_body_ready = True
         if not self.body_chunks or self.stream_failed:
-            return False
-        try:
-            json.loads(b"".join(self.body_chunks))
-        except (ValueError, UnicodeDecodeError):
-            return False
-        return True
-
-    def body_has_jsonrpc_error(self) -> bool:
-        """Whether the captured JSON response body parses as a JSON-RPC 2.0 error object."""
-        if not self.body_chunks or self.stream_failed:
-            return False
+            self._parsed_body_ok = False
+            self._parsed_body = None
+            return False, None
         try:
             parsed = json.loads(b"".join(self.body_chunks))
         except (ValueError, UnicodeDecodeError):
-            return False
-        if not isinstance(parsed, dict) or parsed.get("jsonrpc") != "2.0":
-            return False
-        error = parsed.get("error")
-        return (
-            isinstance(error, dict)
-            and isinstance(error.get("code"), int)
-            and not isinstance(error.get("code"), bool)
-            and isinstance(error.get("message"), str)
-        )
+            self._parsed_body_ok = False
+            self._parsed_body = None
+            return False, None
+        self._parsed_body_ok = True
+        self._parsed_body = parsed
+        return True, parsed
+
+    def body_is_valid_json(self) -> bool:
+        """Whether the captured HTTP response body is complete, parseable JSON."""
+        return self._parse_body()[0]
+
+    def body_has_jsonrpc_error(self) -> bool:
+        """Whether the captured JSON response body parses as a JSON-RPC 2.0 error object."""
+        ok, parsed = self._parse_body()
+        return ok and _is_jsonrpc_error_obj(parsed)
+
+    def is_session_expired(self) -> bool:
+        """Whether a stateful HTTP 404 carried no JSON-RPC error body (expired MCP session)."""
+        return self.status_code == 404 and self.had_session_id and not self.body_has_jsonrpc_error()
 
 
 # ---------------------------------------------------------------------------
@@ -400,6 +422,7 @@ def make_observed_transport(
             line_bytes = 0
             line_is_comment = False
             prev_cr = False
+            tracker = _SseEventTracker() if self._obs.track_call_reply else None
             try:
                 async for chunk in self._stream:
                     if self._obs.frame_exceeded or not chunk:
@@ -414,6 +437,10 @@ def make_observed_transport(
                         line_bytes += len(normalized)
                         if not line_is_comment and event_bytes + line_bytes > max_sse_event_size:
                             self._obs.frame_exceeded = True
+                            if tracker is not None:
+                                tracker.clear()
+                        elif tracker is not None:
+                            tracker.append_partial(normalized)
                         yield chunk
                         continue
 
@@ -430,6 +457,11 @@ def make_observed_transport(
                             self._obs.frame_exceeded = True
                     line_bytes = 0
                     line_is_comment = False
+                    if tracker is not None:
+                        if self._obs.frame_exceeded:
+                            tracker.clear()
+                        else:
+                            tracker.finish_line(first, self._obs)
 
                     for mid in parts[1:-1]:
                         if not mid:
@@ -438,6 +470,11 @@ def make_observed_transport(
                             event_bytes += len(mid)
                             if event_bytes > max_sse_event_size:
                                 self._obs.frame_exceeded = True
+                        if tracker is not None:
+                            if self._obs.frame_exceeded:
+                                tracker.clear()
+                            else:
+                                tracker.feed_line(mid, self._obs)
 
                     tail = parts[-1]
                     if tail:
@@ -445,6 +482,11 @@ def make_observed_transport(
                         line_bytes = len(tail)
                         if not line_is_comment and event_bytes + line_bytes > max_sse_event_size:
                             self._obs.frame_exceeded = True
+                        if tracker is not None:
+                            if self._obs.frame_exceeded:
+                                tracker.clear()
+                            else:
+                                tracker.append_partial(tail)
                     yield chunk
             except BaseException:
                 self._obs.stream_failed = True
@@ -456,14 +498,17 @@ def make_observed_transport(
     class _ObservedTransport(httpx_mod.AsyncBaseTransport):
         async def handle_async_request(self, request: Any) -> Any:
             obs = ACTIVE_HTTP_OBS.get()
-            is_rpc_request = request.method == "POST" and not _is_notification_post(request)
+            is_rpc_request = request.method == "POST" and _is_rpc_request_post(request)
             if is_rpc_request and obs is not None:
                 obs.reset()
             try:
                 response = await inner.handle_async_request(request)
             except BaseException:
-                if is_rpc_request and obs is not None:
-                    obs.transport_failed = True
+                if obs is not None:
+                    if is_rpc_request:
+                        obs.transport_failed = True
+                    elif request.method == "GET" and request.headers.get("last-event-id") is not None:
+                        obs.resumption_failed = True
                 raise
             if obs is None:
                 return response
@@ -474,8 +519,6 @@ def make_observed_transport(
                 obs.status_code = response.status_code
                 obs.content_type = media_type
                 obs.had_session_id = had_session
-                if response.status_code == 404 and had_session:
-                    obs.session_expired = True
                 if response.status_code == 200 and media_type == "text/event-stream":
                     return httpx_mod.Response(
                         status_code=response.status_code,
@@ -485,7 +528,7 @@ def make_observed_transport(
                         request=request,
                     )
                 if media_type == "application/json" and (
-                    response.status_code == 200 or 400 <= response.status_code < 500
+                    (response.status_code == 200 and obs.track_call_reply) or 400 <= response.status_code < 500
                 ):
                     return httpx_mod.Response(
                         status_code=response.status_code,
@@ -494,14 +537,21 @@ def make_observed_transport(
                         extensions=response.extensions,
                         request=request,
                     )
-            elif request.method == "GET" and response.status_code == 200 and media_type == "text/event-stream":
-                return httpx_mod.Response(
-                    status_code=response.status_code,
-                    headers=response.headers,
-                    stream=_ObservedSseStream(response.stream, obs),
-                    extensions=response.extensions,
-                    request=request,
-                )
+            elif request.method == "GET":
+                is_resumption = request.headers.get("last-event-id") is not None
+                if response.status_code == 200 and media_type == "text/event-stream":
+                    if is_resumption:
+                        obs.stream_failed = False
+                        obs.resumption_failed = False
+                    return httpx_mod.Response(
+                        status_code=response.status_code,
+                        headers=response.headers,
+                        stream=_ObservedSseStream(response.stream, obs),
+                        extensions=response.extensions,
+                        request=request,
+                    )
+                if is_resumption:
+                    obs.resumption_failed = True
             return response
 
         async def aclose(self) -> None:
@@ -531,7 +581,7 @@ def breaks_connection_exc(exc: BaseException) -> bool:
 
 def breaks_connection(exc: BaseException, obs: HttpObservation) -> bool:
     """Whether *exc* and *obs* indicate a broken connection by the structural rules."""
-    if obs.session_expired or obs.frame_exceeded or obs.transport_failed:
+    if obs.is_session_expired() or obs.frame_exceeded or obs.transport_failed:
         return True
     return breaks_connection_exc(exc)
 
@@ -585,13 +635,13 @@ def classify_call_error(sdk: SdkModules, exc: BaseException, obs: HttpObservatio
             )
         if 400 <= status < 500:
             if obs.body_has_jsonrpc_error() and isinstance(exc, sdk.MCPError):
-                return _classify_jsonrpc_error(exc, force_break=obs.session_expired)
+                return _classify_jsonrpc_error(exc, force_break=False)
             return CallErrorClassification(
                 error_kind=ErrorKind.backend_unavailable,
                 exit_code=1,
                 detail=REFUSED_REQUEST_DETAIL,
                 settled=True,
-                breaks_connection=obs.session_expired,
+                breaks_connection=obs.is_session_expired(),
             )
         if status != 200 or obs.content_type not in ("application/json", "text/event-stream"):
             return CallErrorClassification(
@@ -627,6 +677,32 @@ def classify_call_error(sdk: SdkModules, exc: BaseException, obs: HttpObservatio
                 settled=True,
                 breaks_connection=False,
             )
+        # HTTP 200 text/event-stream: classify strictly from observed SSE events, never SDK text.
+        if obs.resumption_failed or obs.sse_invalid_json:
+            return CallErrorClassification(
+                error_kind=ErrorKind.in_doubt,
+                exit_code=1,
+                detail=IN_DOUBT_DETAIL,
+                settled=False,
+                breaks_connection=False,
+            )
+        if obs.sse_has_jsonrpc_error and isinstance(exc, sdk.MCPError):
+            return _classify_jsonrpc_error(exc, force_break=False)
+        if obs.sse_unreadable_json or obs.sse_has_result:
+            return CallErrorClassification(
+                error_kind=ErrorKind.backend_unavailable,
+                exit_code=1,
+                detail=UNREADABLE_REPLY_DETAIL,
+                settled=True,
+                breaks_connection=False,
+            )
+        return CallErrorClassification(
+            error_kind=ErrorKind.in_doubt,
+            exit_code=1,
+            detail=IN_DOUBT_DETAIL,
+            settled=False,
+            breaks_connection=True,
+        )
 
     if any(isinstance(leaf, ValidationError) for leaf in unwrap_exceptions(exc)):
         return CallErrorClassification(
@@ -724,8 +800,86 @@ def decode_resource_reply(sdk: SdkModules, reply: Any, resource_bytes: int) -> R
 # ---------------------------------------------------------------------------
 
 
-def _is_notification_post(request: Any) -> bool:
-    """Whether an HTTP POST carries a JSON-RPC notification (no ``id`` field)."""
+def _is_jsonrpc_error_obj(parsed: Any) -> bool:
+    """Whether *parsed* is a JSON-RPC 2.0 error object with integer ``code`` and string ``message``."""
+    if not isinstance(parsed, dict) or parsed.get("jsonrpc") != "2.0":
+        return False
+    error = parsed.get("error")
+    return (
+        isinstance(error, dict)
+        and isinstance(error.get("code"), int)
+        and not isinstance(error.get("code"), bool)
+        and isinstance(error.get("message"), str)
+    )
+
+
+def _observe_sse_message(obs: HttpObservation, payload: bytes) -> None:
+    """Classify one complete SSE ``message`` data payload onto *obs* without retaining bytes."""
+    try:
+        parsed = json.loads(payload)
+    except (ValueError, UnicodeDecodeError):
+        obs.sse_invalid_json = True
+        return
+    if _is_jsonrpc_error_obj(parsed):
+        obs.sse_has_jsonrpc_error = True
+    elif isinstance(parsed, dict) and parsed.get("jsonrpc") == "2.0":
+        if "method" in parsed:
+            return
+        if "result" in parsed and "id" in parsed:
+            obs.sse_has_result = True
+            return
+        obs.sse_unreadable_json = True
+    else:
+        obs.sse_unreadable_json = True
+
+
+class _SseEventTracker:
+    """Lightweight incremental SSE event parser used only while tracking an HTTP ``tools/call``."""
+
+    __slots__ = ("_data_lines", "_event_type", "_line_buf")
+
+    def __init__(self) -> None:
+        self._line_buf = bytearray()
+        self._event_type = ""
+        self._data_lines: list[bytes] = []
+
+    def clear(self) -> None:
+        self._line_buf.clear()
+        self._event_type = ""
+        self._data_lines.clear()
+
+    def append_partial(self, data: bytes) -> None:
+        self._line_buf.extend(data)
+
+    def finish_line(self, tail: bytes, obs: HttpObservation) -> None:
+        if self._line_buf:
+            self._line_buf.extend(tail)
+            line = bytes(self._line_buf)
+            self._line_buf.clear()
+        else:
+            line = tail
+        self.feed_line(line, obs)
+
+    def feed_line(self, line: bytes, obs: HttpObservation) -> None:
+        if not line:
+            if self._data_lines and self._event_type in ("", "message"):
+                _observe_sse_message(obs, b"\n".join(self._data_lines))
+            self._event_type = ""
+            self._data_lines.clear()
+            return
+        if line[0] == 0x3A:
+            return
+        field, _sep, value = line.partition(b":")
+        if value.startswith(b" "):
+            value = value[1:]
+        if field == b"event":
+            self._event_type = value.decode("utf-8", errors="replace")
+        elif field == b"data":
+            self._data_lines.append(value)
+
+
+def _is_rpc_request_post(request: Any) -> bool:
+    """Whether an HTTP POST carries a JSON-RPC request (both ``id`` and ``method`` present)."""
     try:
         raw = request.content
     except Exception:
@@ -736,7 +890,7 @@ def _is_notification_post(request: Any) -> bool:
         parsed = json.loads(raw)
     except (ValueError, UnicodeDecodeError):
         return False
-    return isinstance(parsed, dict) and "id" not in parsed
+    return isinstance(parsed, dict) and "id" in parsed and "method" in parsed
 
 
 def _classify_jsonrpc_error(exc: Any, *, force_break: bool) -> CallErrorClassification:

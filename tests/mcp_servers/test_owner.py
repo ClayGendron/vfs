@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from mcp import Client
 from vfs import AsyncVirtualFileSystem, Authority, Principal
 from vfs.deadline import Deadline
+from vfs.mcp_servers import call as call_module
 from vfs.mcp_servers import owner as owner_module
 from vfs.mcp_servers import transport as transport_module
 from vfs.mcp_servers.reply import UnknownReplyBlock
@@ -799,7 +800,10 @@ async def test_owner_transport_helpers_sse_crlf_and_exception_classification() -
                 ),
             )
         )
-        resp1 = await observed.handle_async_request(httpx2.Request("POST", "https://maps.example/mcp"))
+        rpc_post = b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+        resp1 = await observed.handle_async_request(
+            httpx2.Request("POST", "https://maps.example/mcp", content=rpc_post)
+        )
         body1 = b"".join([chunk async for chunk in resp1.stream])
         await resp1.stream.aclose()
         assert b"hello" in body1 and obs.frame_exceeded is False
@@ -812,7 +816,9 @@ async def test_owner_transport_helpers_sse_crlf_and_exception_classification() -
                 stream=_ChunkedStream([b"data: ok\ndata: " + b"a" * 40 + b"\n", b"data: after\n\n"]),
             )
         )
-        resp2 = await observed.handle_async_request(httpx2.Request("POST", "https://maps.example/mcp"))
+        resp2 = await observed.handle_async_request(
+            httpx2.Request("POST", "https://maps.example/mcp", content=rpc_post)
+        )
         _ = b"".join([chunk async for chunk in resp2.stream])
         await resp2.stream.aclose()
         assert obs.frame_exceeded is True
@@ -825,7 +831,9 @@ async def test_owner_transport_helpers_sse_crlf_and_exception_classification() -
                 stream=_ChunkedStream([b"data: 1234567890", b"1234567890123456789012345"]),
             )
         )
-        resp3 = await observed.handle_async_request(httpx2.Request("POST", "https://maps.example/mcp"))
+        resp3 = await observed.handle_async_request(
+            httpx2.Request("POST", "https://maps.example/mcp", content=rpc_post)
+        )
         assert obs.frame_exceeded is False
         _ = b"".join([chunk async for chunk in resp3.stream])
         await resp3.stream.aclose()
@@ -858,7 +866,15 @@ async def test_owner_transport_helpers_sse_crlf_and_exception_classification() -
         await resp5.stream.aclose()
         assert obs.frame_exceeded is True
         assert transport_module.breaks_connection(
-            RuntimeError("x"), transport_module.HttpObservation(session_expired=True)
+            RuntimeError("x"), transport_module.HttpObservation(status_code=404, had_session_id=True)
+        )
+        assert not transport_module.breaks_connection(
+            RuntimeError("x"),
+            transport_module.HttpObservation(
+                status_code=404,
+                had_session_id=True,
+                body_chunks=[b'{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"missing"}}'],
+            ),
         )
     finally:
         transport_module.ACTIVE_HTTP_OBS.reset(token)
@@ -1203,7 +1219,7 @@ async def test_call_tool_and_freshness_edge_branches(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(owner_module, "open_mcp_client", _open)
 
-    async def _noop_commit() -> None:
+    async def _noop_commit(_deadline: Deadline) -> None:
         return None
 
     owner = owner_module.create_owner("edge", owner_module.HttpTarget("https://edge.example/mcp"), in_flight=1)
@@ -1330,15 +1346,29 @@ async def test_call_tool_and_freshness_edge_branches(monkeypatch: pytest.MonkeyP
         await owner._run_call_cmd(None, owner._generation, exp_call_cmd)
         assert (await exp_call_cmd.reply).error_kind is ErrorKind.timeout
 
-        # _run_claim_commit unexpected Exception (lines 987-988).
-        async def _boom_commit() -> None:
+        # _run_claim_commit unexpected Exception -> unavailable (126).
+        async def _boom_commit(*_a: Any, **_kw: Any) -> None:
             raise RuntimeError("boom")
 
-        boom_outcome = await owner_module._run_claim_commit(_boom_commit, Deadline.after(5.0))
+        monkeypatch.setattr(call_module, "commit_claim", _boom_commit)
+        boom_outcome = await call_module._run_claim_commit(
+            None,  # ty: ignore[invalid-argument-type]
+            call_id="01TEST",
+            server="edge",
+            tool="act",
+            actor="ann",
+            actor_kind="user",
+            session_owner_id=None,
+            session_id=None,
+            deadline=Deadline.after(5.0),
+        )
         assert boom_outcome is not None and (boom_outcome.error_kind, boom_outcome.exit_code) == (
             ErrorKind.unavailable,
             126,
         )
+        monkeypatch.undo()
+        monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+        monkeypatch.setattr("vfs.deadline.monotonic", lambda: now[0])
 
         # _fail_disconnected_cmd for _CallCmd: caller_cancelled, entered=True, entered=False (lines 1001-1014).
         c_cancel = owner_module._CallCmd(
@@ -1453,7 +1483,7 @@ async def test_transport_call_classification_and_observation_edges(monkeypatch: 
             )
 
     observed = transport_module.make_observed_transport(httpx2, _Inner(), max_sse_event_size=1024)
-    obs = transport_module.HttpObservation()
+    obs = transport_module.HttpObservation(track_call_reply=True)
     tok = transport_module.ACTIVE_HTTP_OBS.set(obs)
     try:
         resp = await observed.handle_async_request(
@@ -1465,14 +1495,33 @@ async def test_transport_call_classification_and_observation_edges(monkeypatch: 
     finally:
         transport_module.ACTIVE_HTTP_OBS.reset(tok)
 
-    # 3. _is_notification_post edge cases: unread stream content raises, non-JSON bytes -> False.
+    # 3. _is_rpc_request_post edges: unread stream, empty/non-JSON/response -> False, request -> True.
     class _BadContentReq:
         @property
         def content(self) -> bytes:
             raise RuntimeError("streaming")
 
-    assert transport_module._is_notification_post(_BadContentReq()) is False
-    assert transport_module._is_notification_post(httpx2.Request("POST", "https://x", content=b"not-json")) is False
+    assert transport_module._is_rpc_request_post(_BadContentReq()) is False
+    assert transport_module._is_rpc_request_post(httpx2.Request("POST", "https://x")) is False
+    assert transport_module._is_rpc_request_post(httpx2.Request("POST", "https://x", content=b"not-json")) is False
+    assert (
+        transport_module._is_rpc_request_post(
+            httpx2.Request("POST", "https://x", content=b'{"jsonrpc":"2.0","id":1,"result":{}}')
+        )
+        is False
+    )
+    assert (
+        transport_module._is_rpc_request_post(
+            httpx2.Request("POST", "https://x", content=b'{"jsonrpc":"2.0","method":"notifications/initialized"}')
+        )
+        is False
+    )
+    assert (
+        transport_module._is_rpc_request_post(
+            httpx2.Request("POST", "https://x", content=b'{"jsonrpc":"2.0","id":1,"method":"tools/call"}')
+        )
+        is True
+    )
 
     # 4. classify_call_error branches: frame_exceeded, transport_failed, 4xx+jsonrpc, 200+stream_failed,
     # non-HTTP ValidationError, and non-HTTP generic RuntimeError.
@@ -1553,3 +1602,201 @@ async def test_transport_call_classification_and_observation_edges(monkeypatch: 
     ) as cli:
         assert isinstance(cli, _FakeStdioClient)
     assert len(seen_params) == 1 and seen_params[0][0].command == "/bin/echo"
+
+
+async def test_sse_tracker_resumption_zero_walk_buffering_and_owner_race_edges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cover _SseEventTracker, GET resumption, zero walk buffering, post-sem walk fail, and same-tick done."""
+
+    class _ChunkedStream(httpx2.AsyncByteStream):
+        def __init__(self, chunks: list[bytes], *, fail_after: bool = False) -> None:
+            self._chunks = chunks
+            self._fail_after = fail_after
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            for item in self._chunks:
+                yield item
+            if self._fail_after:
+                raise httpx2.ReadError("sse drop")
+
+        async def aclose(self) -> None:
+            return None
+
+    responses: list[Any] = []
+
+    class _SeqTransport(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            nxt = responses.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            nxt.request = request
+            return nxt
+
+    observed = transport_module.make_observed_transport(httpx2, _SeqTransport(), max_sse_event_size=64)
+    rpc_post = b'{"jsonrpc":"2.0","id":1,"method":"tools/call"}'
+
+    # 1. Walk observation (track_call_reply=False) does NOT buffer 200 application/json bodies.
+    walk_obs = transport_module.HttpObservation(track_call_reply=False)
+    tok = transport_module.ACTIVE_HTTP_OBS.set(walk_obs)
+    try:
+        responses.append(
+            httpx2.Response(
+                200,
+                headers={"content-type": "application/json"},
+                stream=_ChunkedStream([b'{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}']),
+            )
+        )
+        r_walk = await observed.handle_async_request(
+            httpx2.Request("POST", "https://t.example/mcp", content=b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+        )
+        _ = await r_walk.aread()
+        assert walk_obs.body_chunks == []
+    finally:
+        transport_module.ACTIVE_HTTP_OBS.reset(tok)
+
+    # 2. Call observation (track_call_reply=True) parses SSE events across chunks, comments, non-message events,
+    # invalid JSON, unreadable JSON-RPC, frame breach tracker clears, and GET resumption transport error.
+    call_obs = transport_module.HttpObservation(track_call_reply=True)
+    tok = transport_module.ACTIVE_HTTP_OBS.set(call_obs)
+    try:
+        responses.append(
+            httpx2.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_ChunkedStream(
+                    [
+                        b": keepalive\n",
+                        b"event: custom\ndata: ignored\n\n",
+                        b'event: message\ndata: {"jsonrpc":"2.0",',
+                        b'"id":',
+                        b"9}\n\n",
+                        b'data: {"jsonrpc":"2.0","id":1,"result":{"content":[]}}\n\n',
+                    ]
+                ),
+            )
+        )
+        r_sse = await observed.handle_async_request(httpx2.Request("POST", "https://t.example/mcp", content=rpc_post))
+        _ = b"".join([c async for c in r_sse.stream])
+        await r_sse.stream.aclose()
+        assert call_obs.sse_unreadable_json is True and call_obs.sse_has_result is True
+
+        # Frame breach in partial, first line, mid line, and tail clears tracker cleanly without crashing.
+        for chunks in (
+            [b"data: " + b"x" * 70],
+            [b"data: " + b"x" * 70 + b"\n"],
+            [b"data: ok\ndata: " + b"y" * 70 + b"\n"],
+            [b"data: ok\ndata: " + b"z" * 70],
+        ):
+            responses.append(
+                httpx2.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    stream=_ChunkedStream(chunks),
+                )
+            )
+            r_over = await observed.handle_async_request(
+                httpx2.Request("POST", "https://t.example/mcp", content=rpc_post)
+            )
+            _ = b"".join([c async for c in r_over.stream])
+            await r_over.stream.aclose()
+            assert call_obs.frame_exceeded is True
+
+        # SSE stream read exception sets stream_failed; GET resumption exception sets resumption_failed.
+        responses.append(
+            httpx2.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_ChunkedStream([b"id: e1\n"], fail_after=True),
+            )
+        )
+        r_drop = await observed.handle_async_request(httpx2.Request("POST", "https://t.example/mcp", content=rpc_post))
+        with pytest.raises(httpx2.ReadError):
+            _ = [c async for c in r_drop.stream]
+        assert call_obs.stream_failed is True
+
+        responses.append(httpx2.ConnectError("down"))
+        with pytest.raises(httpx2.ConnectError):
+            await observed.handle_async_request(
+                httpx2.Request("GET", "https://t.example/mcp", headers={"last-event-id": "e1"})
+            )
+        assert call_obs.resumption_failed is True
+
+        # GET without last-event-id raising leaves resumption_failed False after reset.
+        call_obs.reset()
+        responses.append(httpx2.ConnectError("unsolicited"))
+        with pytest.raises(httpx2.ConnectError):
+            await observed.handle_async_request(httpx2.Request("GET", "https://t.example/mcp"))
+        assert call_obs.resumption_failed is False and call_obs.transport_failed is False
+
+        # Non-200 GET without last-event-id leaves resumption_failed False.
+        responses.append(httpx2.Response(405))
+        r_405 = await observed.handle_async_request(httpx2.Request("GET", "https://t.example/mcp"))
+        assert r_405.status_code == 405 and call_obs.resumption_failed is False
+    finally:
+        transport_module.ACTIVE_HTTP_OBS.reset(tok)
+
+    # 3. Owner call_tool re-checks _last_walk_failed after _call_sem, and returns completed reply on same-tick timeout.
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[types.Tool(name="act", input_schema={"type": "object"})])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        return types.CallToolResult(content=[types.TextContent(type="text", text="done")])
+
+    srv = Server("race-edges", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+
+    @asynccontextmanager
+    async def _open(_target: Any, *, frame_bytes: int) -> AsyncGenerator[Any, None]:
+        async with Client(srv, cache=None, input_required_max_rounds=0) as client:
+            yield client
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+
+    async def _noop_commit(_dl: Deadline) -> None:
+        return None
+
+    owner = owner_module.create_owner("race", owner_module.HttpTarget("https://race.example/mcp"))
+    await owner.start()
+    try:
+        digest = owner.snapshot.tools["act"].descriptor_digest
+
+        # Post-semaphore _last_walk_failed refuses unsent (126).
+        owner._last_walk_failed = True
+        r_fail = await owner.call_tool(
+            tool_name="act",
+            expected_digest=digest,
+            arguments={},
+            deadline=Deadline.after(5.0),
+            commit_claim=_noop_commit,
+        )
+        assert (r_fail.error_kind, r_fail.exit_code, r_fail.claim_committed) == (
+            ErrorKind.backend_unavailable,
+            126,
+            False,
+        )
+        owner._last_walk_failed = False
+
+        # Same-tick reply.done() when asyncio.timeout raises TimeoutError returns the completed reply.
+        real_timeout = asyncio.timeout
+        call_count = [0]
+
+        @asynccontextmanager
+        async def _only_reply_timeout(delay: float | None) -> AsyncGenerator[None, None]:
+            call_count[0] += 1
+            if call_count[0] == 2:
+                yield
+                raise TimeoutError
+            async with real_timeout(delay):
+                yield
+
+        monkeypatch.setattr(owner_module.asyncio, "timeout", _only_reply_timeout)
+        r_same_tick = await owner.call_tool(
+            tool_name="act",
+            expected_digest=digest,
+            arguments={},
+            deadline=Deadline.after(5.0),
+            commit_claim=_noop_commit,
+        )
+        assert r_same_tick.reply is not None and r_same_tick.error_kind is None
+    finally:
+        await owner.stop(timeout=2.0)

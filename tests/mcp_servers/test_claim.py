@@ -14,8 +14,8 @@ from mcp.server.lowlevel.server import Server
 from sqlalchemy import DateTime, Integer, String, inspect, select
 
 from mcp import Client
-from tests.support.server_schemas import server_storage
-from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal, SQLiteStorage
+from tests.support.server_schemas import absent_schema, server_storage
+from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, PostgresStorage, Principal, SQLiteStorage
 from vfs.call_ids import ulid_at
 from vfs.kernel_store.claims import claims_destroyer, commit_claim
 from vfs.kernel_store.destroy import PassCursor
@@ -71,7 +71,7 @@ async def _engine_fs(
             await fs.close()
         return
 
-    async with server_storage("postgres") as pg:
+    async with server_storage("VFS_TEST_POSTGRES_URL") as pg:
         fs = AsyncVirtualFileSystem(storage=pg, log=log, log_lifetime=log_lifetime)
         if clock is not None:
             fs._kernel_store.clock = clock
@@ -425,8 +425,8 @@ async def test_a_process_that_ends_after_the_send_leaves_a_claim_in_doubt(
             await fs2.close()
         return
 
-    async with server_storage("postgres") as pg1:
-        fs1 = AsyncVirtualFileSystem(storage=pg1)
+    async with absent_schema("VFS_TEST_POSTGRES_URL") as (url, schema):
+        fs1 = AsyncVirtualFileSystem(storage=PostgresStorage(url=url, schema=schema))
         try:
             await fs1.add_mcp("srv", "https://srv.example/mcp")
             await fs1.grant("/mcp/srv/tools", "ann", "contribute", authority=SYSTEM)
@@ -436,10 +436,16 @@ async def test_a_process_that_ends_after_the_send_leaves_a_claim_in_doubt(
             run = await task
             assert (run.success, run.exit_code) == (False, 1)
             assert run.errors[0].kind is ErrorKind.in_doubt
-            rows = await _read_claims(fs1)
-            assert len(rows) == 1 and rows[0]["answered_at"] is None
         finally:
             await fs1.close()
+
+        fs2 = AsyncVirtualFileSystem(storage=PostgresStorage(url=url, schema=schema))
+        try:
+            rows = await _read_claims(fs2)
+            assert len(rows) == 1
+            assert rows[0]["answered_at"] is None and rows[0]["exit_code"] is None and rows[0]["error_kind"] is None
+        finally:
+            await fs2.close()
 
 
 async def test_a_failed_settle_is_a_warning_and_the_run_is_whole(

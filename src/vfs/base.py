@@ -3734,64 +3734,12 @@ class AsyncVirtualFileSystem(Kernel):
         full = self._resolve_face_path(path)
         if isinstance(full, ResultError):
             return ExecStreams((), run_of(refused("exec", full)))
-        if view_name(full) == "mcp":
+        view = view_name(full)
+        if view in ("mcp", "bin"):
             if "exec" in root_mount.deny_ops:
                 detail = "exec is disabled on this mount"
                 return ExecStreams((), run_of(refused("exec", classified(ErrorKind.unsupported, full, detail=detail))))
-            ctx = decisions.current_context()
-            who = caller_for(authority, self._default_authority, op="exec")
-            if self in ctx.consulting and not who.is_system:
-                return ExecStreams(
-                    (), run_of(refused("exec", classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)))
-                )
-            note_current_mount(self, str(ROOT))
-
-            async def _admit_mcp_exec(policy_call: Mapping[str, object]) -> Run | None:
-                admitted = await self._admit("exec", Run, policy_call, plan=())
-                return admitted.answer
-
-            async def _mcp_stat_file(target: str) -> Rows[EntryRow]:
-                return await self.stat(target, authority=who)
-
-            async def _mcp_read_file(target: str, byte_range: ByteRange, columns: frozenset[str]) -> Rows[EntryRow]:
-                return await self.read(target, range=byte_range, columns=columns, authority=who)
-
-            async def _write_blocks(planned: PlannedBlockSave) -> Outcome:
-                entries = [
-                    Entry(path=Path(target_path), data=block.data, mime_type=block.media_type)
-                    for target_path, block in zip(planned.paths, planned.blocks, strict=True)
-                ]
-                return await self.write(entries, if_absent=True, parents=True, authority=who)
-
-            mcp_runtime = McpExecRuntime(
-                kernel=self,
-                store=self._kernel_store,
-                places=self._tool_places,
-                default_deadline_ms=self.shell_deadline_ms(),
-                hop_budget=self._hop_budget_default,
-                has_exec_policy=lambda: bool(self._matching_policies("exec", who)),
-                admit_exec=_admit_mcp_exec,
-                stat_file=_mcp_stat_file,
-                read_file=_mcp_read_file,
-                write_blocks=_write_blocks,
-            )
-            return await answer_mcp_exec(
-                self._mcp.servers,
-                root_mount,
-                full,
-                who=who,
-                words=words,
-                arguments=arguments,
-                stdin=stdin,
-                cwd=directory.path,
-                call_template=call,
-                runtime=mcp_runtime,
-            )
-        if view_name(full) == "bin":
-            if "exec" in root_mount.deny_ops:
-                detail = "exec is disabled on this mount"
-                return ExecStreams((), run_of(refused("exec", classified(ErrorKind.unsupported, full, detail=detail))))
-            if full == BIN_HEAD:
+            if view == "bin" and full == BIN_HEAD:
                 return ExecStreams(
                     (), run_of(refused("exec", classified(ErrorKind.unsupported, BIN_HEAD, detail="is a directory")))
                 )
@@ -3812,6 +3760,40 @@ class AsyncVirtualFileSystem(Kernel):
 
             async def _read_file(target: str, byte_range: ByteRange, columns: frozenset[str]) -> Rows[EntryRow]:
                 return await self.read(target, range=byte_range, columns=columns, authority=who)
+
+            if view == "mcp":
+
+                async def _write_blocks(planned: PlannedBlockSave) -> Outcome:
+                    entries = [
+                        Entry(path=Path(target_path), data=block.data, mime_type=block.media_type)
+                        for target_path, block in zip(planned.paths, planned.blocks, strict=True)
+                    ]
+                    return await self.write(entries, if_absent=True, parents=True, authority=who)
+
+                mcp_runtime = McpExecRuntime(
+                    kernel=self,
+                    store=self._kernel_store,
+                    places=self._tool_places,
+                    default_deadline_ms=self.shell_deadline_ms(),
+                    hop_budget=self._hop_budget_default,
+                    has_exec_policy=lambda: bool(self._matching_policies("exec", who)),
+                    admit_exec=_admit_exec,
+                    stat_file=_stat_file,
+                    read_file=_read_file,
+                    write_blocks=_write_blocks,
+                )
+                return await answer_mcp_exec(
+                    self._mcp.servers,
+                    root_mount,
+                    full,
+                    who=who,
+                    words=words,
+                    arguments=arguments,
+                    stdin=stdin,
+                    cwd=directory.path,
+                    call_template=call,
+                    runtime=mcp_runtime,
+                )
 
             runtime = ToolExecRuntime(
                 fs=self,
@@ -4090,7 +4072,7 @@ class AsyncVirtualFileSystem(Kernel):
         ctx = decisions.current_context()
         authority = call.get("authority")
         assert authority is None or isinstance(authority, Authority)
-        who = caller_for(authority, self._default_authority, op=op)
+        who = effective_caller(authority, self._default_authority)
         if self in ctx.consulting and not who.is_system:
             refusal = classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)
             return _Admitted(answer=refused(op, refusal, answer=answer))

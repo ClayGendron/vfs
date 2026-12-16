@@ -21,13 +21,14 @@ from sqlalchemy import select
 from mcp import Client
 from tests.support.statements import recorded as recorded_statements
 from vfs import AsyncVirtualFileSystem, Authority, Decision, ExecStep, Principal, SQLiteStorage, policy
+from vfs import tool_input as tool_input_module
 from vfs.mcp.verb_tool import VerbCall
 from vfs.mcp_servers import call as call_module
 from vfs.mcp_servers import owner as owner_module
 from vfs.mcp_servers import transport as transport_module
 from vfs.mcp_servers.directory import RungsRefusalError
 from vfs.paths import Path
-from vfs.results import ErrorKind, Severity, classified
+from vfs.results import ErrorKind, Severity, classified, refused
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
@@ -989,12 +990,18 @@ async def test_a_call_beside_a_walk_sends_no_list(monkeypatch: pytest.MonkeyPatc
 
 async def test_the_code_minus_32000_is_in_doubt_whoever_sent_it(monkeypatch: pytest.MonkeyPatch) -> None:
     """Both a server returning -32000 and a killed connection answer vfs.unavailable.in_doubt (1), unsettled."""
+    entered = asyncio.Event()
+    mode = ["server"]
 
     async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
         return types.ListToolsResult(tools=[_tool("fail")])
 
     async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
-        raise MCPError(code=-32000, message="custom server -32000")
+        if mode[0] == "server":
+            raise MCPError(code=-32000, message="custom server -32000")
+        entered.set()
+        await asyncio.Event().wait()
+        return types.CallToolResult(content=[])
 
     srv = Server("m32000", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
     _patch_inproc(monkeypatch, lambda _t: srv)
@@ -1004,11 +1011,22 @@ async def test_the_code_minus_32000_is_in_doubt_whoever_sent_it(monkeypatch: pyt
         await fs.add_mcp("srv", "https://srv.example/mcp")
         await fs.grant("/mcp/srv/tools", "ann", "contribute", authority=SYSTEM)
 
-        run = await fs.exec("/mcp/srv/tools/fail", authority=ANN)
-        assert (run.success, run.exit_code) == (False, 1)
-        assert run.errors[0].kind is ErrorKind.in_doubt
+        run1 = await fs.exec("/mcp/srv/tools/fail", authority=ANN)
+        assert (run1.success, run1.exit_code) == (False, 1)
+        assert run1.errors[0].kind is ErrorKind.in_doubt
+
+        # Second half: connection killed mid-call (SDK surfaces -32000 connection closed).
+        mode[0] = "kill"
+        task = asyncio.create_task(fs.exec("/mcp/srv/tools/fail", authority=ANN))
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+        owner = fs._mcp.servers["srv"]
+        owner._request_break(owner._generation)
+        run2 = await task
+        assert (run2.success, run2.exit_code) == (False, 1)
+        assert run2.errors[0].kind is ErrorKind.in_doubt
+
         rows = await _claims(fs)
-        assert len(rows) == 1 and rows[0]["answered_at"] is None
+        assert len(rows) == 2 and all(row["answered_at"] is None for row in rows)
     finally:
         await fs.close()
 
@@ -1501,7 +1519,7 @@ async def test_takes_stdin_edges_and_offload(monkeypatch: pytest.MonkeyPatch) ->
         async def _timeout_thread(*_a: Any, **_kw: Any) -> Any:
             raise TimeoutError
 
-        monkeypatch.setattr(call_module, "run_in_tool_thread", _timeout_thread)
+        monkeypatch.setattr(tool_input_module, "run_in_tool_thread", _timeout_thread)
         assert (
             await call_module.answer_mcp_takes_stdin(
                 servers,
@@ -1718,5 +1736,357 @@ async def test_json_text_and_three_checks_edges_and_offload(monkeypatch: pytest.
         assert (r_to1.exit_code, r_to1.errors[0].kind) == (124, ErrorKind.timeout)
         r_to2 = await fs.exec("/mcp/srv/tools/act", arguments={"a": 1, "b": 2}, authority=ANN)
         assert (r_to2.exit_code, r_to2.errors[0].kind) == (124, ErrorKind.timeout)
+    finally:
+        await fs.close()
+
+
+async def test_http_sse_replies_ping_resumption_and_stateful_404_regression(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cover HTTP SSE truncated/unreadable/EOF, ping response POST, Last-Event-ID resumption, and stateful 404 RPC."""
+    mode = ["ok"]
+    init_count = [0]
+
+    class _Stream(httpx2.AsyncByteStream):
+        def __init__(self, chunks: list[bytes], *, drop: bool = False) -> None:
+            self._chunks = chunks
+            self._drop = drop
+
+        async def __aiter__(self) -> AsyncGenerator[bytes, None]:
+            for item in self._chunks:
+                yield item
+            if self._drop:
+                raise httpx2.ReadError("sse drop")
+
+        async def aclose(self) -> None:
+            return None
+
+    class _MockHttp(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            if request.method == "GET":
+                if request.headers.get("last-event-id") == "ev-ok":
+                    payload = (
+                        b'event: message\ndata: {"jsonrpc":"2.0","id":'
+                        + str(last_call_id[0]).encode()
+                        + b',"error":{"code":-32602,"message":"resumed invalid"}}\n\n'
+                    )
+                    return httpx2.Response(
+                        200,
+                        headers={"content-type": "text/event-stream"},
+                        stream=_Stream([payload]),
+                        request=request,
+                    )
+                if request.headers.get("last-event-id") == "ev-500":
+                    return httpx2.Response(500, request=request)
+                return httpx2.Response(405, request=request)
+            if request.method == "DELETE":
+                return httpx2.Response(204, request=request)
+            body = json.loads(request.content.decode("utf-8"))
+            method = body.get("method")
+            req_id = body.get("id")
+            if method is None:
+                # Server-to-client ping response POST answered with 202 Accepted.
+                return httpx2.Response(202, request=request)
+            if method == "server/discover":
+                return httpx2.Response(
+                    200,
+                    headers={"content-type": "application/json"},
+                    content=_jsonrpc_err(req_id, -32601, "Method not found"),
+                    request=request,
+                )
+            if method == "initialize":
+                init_count[0] += 1
+                return httpx2.Response(
+                    200,
+                    headers={"content-type": "application/json", "mcp-session-id": f"sess-{init_count[0]}"},
+                    content=_jsonrpc_ok(
+                        req_id,
+                        {
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "sse-mock", "version": "1.0"},
+                        },
+                    ),
+                    request=request,
+                )
+            if method in ("notifications/initialized", "notifications/cancelled"):
+                return httpx2.Response(202, request=request)
+            if method == "tools/list":
+                return httpx2.Response(
+                    200,
+                    headers={"content-type": "application/json"},
+                    content=_jsonrpc_ok(req_id, {"tools": [{"name": "act", "inputSchema": {"type": "object"}}]}),
+                    request=request,
+                )
+            if method == "tools/call":
+                last_call_id[0] = req_id
+                m = mode[0]
+                if m == "ok":
+                    return httpx2.Response(
+                        200,
+                        headers={"content-type": "application/json"},
+                        content=_jsonrpc_ok(req_id, {"content": [{"type": "text", "text": "ok"}]}),
+                        request=request,
+                    )
+                if m == "sse_truncated":
+                    trunc_line = b'event: message\ndata: {"jsonrpc":"2.0","id":' + str(req_id).encode() + b',"res\n\n'
+                    return httpx2.Response(
+                        200,
+                        headers={"content-type": "text/event-stream"},
+                        stream=_Stream([trunc_line]),
+                        request=request,
+                    )
+                if m == "sse_non_rpc_json":
+                    return httpx2.Response(
+                        200,
+                        headers={"content-type": "text/event-stream"},
+                        stream=_Stream([b'event: message\ndata: {"foo":1}\n\n']),
+                        request=request,
+                    )
+                if m == "sse_bad_block":
+                    bad = json.dumps(
+                        {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "bogus"}]}}
+                    ).encode()
+                    return httpx2.Response(
+                        200,
+                        headers={"content-type": "text/event-stream"},
+                        stream=_Stream([b"event: message\ndata: " + bad + b"\n\n"]),
+                        request=request,
+                    )
+                if m == "sse_eof":
+                    return httpx2.Response(
+                        200,
+                        headers={"content-type": "text/event-stream"},
+                        stream=_Stream([b": keepalive\n\n"]),
+                        request=request,
+                    )
+                if m == "404_rpc":
+                    return httpx2.Response(
+                        404,
+                        headers={"content-type": "application/json"},
+                        content=_jsonrpc_err(req_id, -32601, "missing on server"),
+                        request=request,
+                    )
+                if m == "sse_ping_then_err":
+                    ping = b'event: message\ndata: {"jsonrpc":"2.0","id":77,"method":"ping"}\n\n'
+                    err = (
+                        b'event: message\ndata: {"jsonrpc":"2.0","id":'
+                        + str(req_id).encode()
+                        + b',"error":{"code":-32602,"message":"bad after ping"}}\n\n'
+                    )
+                    return httpx2.Response(
+                        200,
+                        headers={"content-type": "text/event-stream"},
+                        stream=_Stream([ping, err]),
+                        request=request,
+                    )
+                if m == "sse_resume_ok":
+                    return httpx2.Response(
+                        200,
+                        headers={"content-type": "text/event-stream"},
+                        stream=_Stream([b"id: ev-ok\nretry: 1\n\n"], drop=True),
+                        request=request,
+                    )
+                if m == "sse_resume_500":
+                    return httpx2.Response(
+                        200,
+                        headers={"content-type": "text/event-stream"},
+                        stream=_Stream([b"id: ev-500\nretry: 1\n\n"], drop=True),
+                        request=request,
+                    )
+            return httpx2.Response(204, request=request)
+
+    last_call_id: list[Any] = [0]
+    monkeypatch.setattr(transport_module, "build_http_transport", _MockHttp)
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("srv", "https://sse-reg.example/mcp")
+        await fs.grant("/mcp/srv/tools", "ann", "contribute", authority=SYSTEM)
+        owner = fs._mcp.servers["srv"]
+        assert init_count[0] == 1
+
+        # 1. Stateful HTTP 404 carrying JSON-RPC -32601 -> not_found (127), settled, keeps session healthy!
+        mode[0] = "404_rpc"
+        r_404 = await fs.exec("/mcp/srv/tools/act", authority=ANN)
+        assert (r_404.exit_code, r_404.errors[0].kind) == (127, ErrorKind.not_found)
+        assert owner.is_connected is True
+        mode[0] = "ok"
+        r_after_404 = await fs.exec("/mcp/srv/tools/act", authority=ANN)
+        assert r_after_404.success and init_count[0] == 1
+
+        # 2. HTTP 200 text/event-stream truncated JSON -> in_doubt (1), unsettled, no SDK/Pydantic leak.
+        mode[0] = "sse_truncated"
+        r_trunc = await fs.exec("/mcp/srv/tools/act", authority=ANN)
+        assert (r_trunc.exit_code, r_trunc.errors[0].kind) == (1, ErrorKind.in_doubt)
+        assert transport_module.IN_DOUBT_DETAIL in r_trunc.errors[0].message
+        assert "Pydantic" not in r_trunc.errors[0].message and "parse" not in r_trunc.errors[0].message.lower()
+
+        # 3. HTTP 200 text/event-stream valid non-JSON-RPC JSON -> backend_unavailable (1), settled.
+        mode[0] = "sse_non_rpc_json"
+        r_nonrpc = await fs.exec("/mcp/srv/tools/act", authority=ANN)
+        assert (r_nonrpc.exit_code, r_nonrpc.errors[0].kind) == (1, ErrorKind.backend_unavailable)
+        assert transport_module.UNREADABLE_REPLY_DETAIL in r_nonrpc.errors[0].message
+
+        # 4. HTTP 200 text/event-stream valid result with bad content block -> backend_unavailable (1), settled.
+        mode[0] = "sse_bad_block"
+        r_badblk = await fs.exec("/mcp/srv/tools/act", authority=ANN)
+        assert (r_badblk.exit_code, r_badblk.errors[0].kind) == (1, ErrorKind.backend_unavailable)
+        assert transport_module.UNREADABLE_REPLY_DETAIL in r_badblk.errors[0].message
+
+        # 5. Server-to-client ping on POST SSE followed by -32602 -> invalid (2), settled (not 202 in_doubt).
+        mode[0] = "sse_ping_then_err"
+        r_ping = await fs.exec("/mcp/srv/tools/act", authority=ANN)
+        assert (r_ping.exit_code, r_ping.errors[0].kind) == (2, ErrorKind.invalid)
+        assert "bad after ping" in r_ping.errors[0].message
+
+        # 6. Last-Event-ID resumption succeeding with -32602 -> invalid (2), settled.
+        mode[0] = "sse_resume_ok"
+        r_res_ok = await fs.exec("/mcp/srv/tools/act", authority=ANN)
+        assert (r_res_ok.exit_code, r_res_ok.errors[0].kind) == (2, ErrorKind.invalid)
+        assert "resumed invalid" in r_res_ok.errors[0].message
+
+        # 7. Last-Event-ID resumption failing (500) -> in_doubt (1), unsettled.
+        mode[0] = "sse_resume_500"
+        r_res_500 = await fs.exec("/mcp/srv/tools/act", authority=ANN)
+        assert (r_res_500.exit_code, r_res_500.errors[0].kind) == (1, ErrorKind.in_doubt)
+
+        # 8. HTTP 200 text/event-stream clean EOF with no reply -> in_doubt (1), unsettled, breaks connection.
+        mode[0] = "sse_eof"
+        r_eof = await fs.exec("/mcp/srv/tools/act", authority=ANN)
+        assert (r_eof.exit_code, r_eof.errors[0].kind) == (1, ErrorKind.in_doubt)
+
+        claims = await _claims(fs)
+        settled_flags = [row["answered_at"] is not None for row in claims]
+        # Calls: 404_rpc(T), ok(T), sse_trunc(F), non_rpc(T), bad_block(T), ping(T), res_ok(T), res_500(F), eof(F).
+        assert settled_flags == [True, True, False, True, True, True, True, False, False]
+    finally:
+        await fs.close()
+
+
+async def test_deep_json_shared_dag_key_naming_and_unsent_prep_timeout_regression(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cover depth-300 refusal, shared-ref DAG offload/budget, key-naming, unsent prep timeout, and failed-save cap."""
+    sent = [0]
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[_tool("act", schema={"type": "object"})])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        sent[0] += 1
+        if (params.arguments or {}).get("mode") == "img":
+            img_b64 = base64.b64encode(b"img").decode()
+            return types.CallToolResult(content=[types.ImageContent(type="image", data=img_b64, mime_type="image/png")])
+        return types.CallToolResult(content=[types.TextContent(type="text", text="ok")])
+
+    srv = Server("input-reg", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+    _patch_inproc(monkeypatch, lambda _t: srv)
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("srv", "https://srv.example/mcp")
+        await fs.grant("/mcp/srv/tools", "ann", "contribute", authority=SYSTEM)
+
+        # 1. Depth-300 JSON via arguments= and --json refused before claim commit; connection stays healthy.
+        deep: dict[str, Any] = {"leaf": 1}
+        for _ in range(300):
+            deep = {"k": deep}
+        r_deep_dict = await fs.exec("/mcp/srv/tools/act", arguments=deep, authority=ANN)
+        assert (r_deep_dict.exit_code, r_deep_dict.errors[0].kind) == (2, ErrorKind.invalid)
+        assert "nesting depth" in r_deep_dict.errors[0].message
+
+        deep_str = '{"k":' * 300 + "1" + "}" * 300
+        r_deep_json = await fs.exec("/mcp/srv/tools/act", ["--json", deep_str], authority=ANN)
+        assert (r_deep_json.exit_code, r_deep_json.errors[0].kind) == (2, ErrorKind.invalid)
+        assert sent[0] == 0 and await _claims(fs) == []
+
+        # Bystander succeeds immediately on the same healthy connection.
+        r_bystander = await fs.exec("/mcp/srv/tools/act", arguments={"t": (1, 2)}, authority=ANN)
+        assert r_bystander.success and sent[0] == 1
+
+        # 2. Single-key huge string and 30-level shared-ref DAG offload to tool thread; DAG hits budget_exhausted (137).
+        offloads = [0]
+        orig_run_thread = call_module.run_in_tool_thread
+
+        async def _spy_thread(*args: Any, **kwargs: Any) -> Any:
+            offloads[0] += 1
+            return await orig_run_thread(*args, **kwargs)
+
+        monkeypatch.setattr(call_module, "run_in_tool_thread", _spy_thread)
+        r_big_str = await fs.exec("/mcp/srv/tools/act", arguments={"blob": "x" * 300_000}, authority=ANN)
+        assert r_big_str.success and offloads[0] == 1
+
+        dag: dict[str, Any] = {"x": "a"}
+        for _ in range(30):
+            dag = {"a": dag, "b": dag}
+        r_dag = await fs.exec("/mcp/srv/tools/act", arguments=dag, authority=ANN)
+        assert (r_dag.exit_code, r_dag.errors[0].kind) == (137, ErrorKind.budget_exhausted)
+        assert offloads[0] == 2
+
+        # Escaped control bytes pass lower-bound walk_arguments and hit post-dumps TOOL_INPUT_BYTES check;
+        # container boundary hits walk_arguments max_bytes directly.
+        r_escaped = await fs.exec(
+            "/mcp/srv/tools/act",
+            arguments={"s": "\x01" * (call_module.TOOL_INPUT_BYTES // 5 + 1)},
+            authority=ANN,
+        )
+        assert (r_escaped.exit_code, r_escaped.errors[0].kind) == (137, ErrorKind.budget_exhausted)
+        container_issue = tool_input_module.walk_arguments({"a": {}}, value_cap=None, char_cap=None, max_bytes=6)
+        assert container_issue == tool_input_module.ArgumentIssue((), "input_budget")
+        monkeypatch.setattr(call_module, "run_in_tool_thread", orig_run_thread)
+
+        # 3. Key-naming on --json NaN, surrogate value, surrogate key (no value leak), and >4300-digit int.
+        r_nan = await fs.exec("/mcp/srv/tools/act", ["--json", '{"bad_key": NaN}'], authority=ANN)
+        assert (r_nan.exit_code, r_nan.errors[0].kind) == (2, ErrorKind.invalid)
+        assert "'bad_key'" in r_nan.errors[0].message and "NaN" not in r_nan.errors[0].message
+
+        r_sur_val = await fs.exec("/mcp/srv/tools/act", arguments={"bad_key": "\ud800"}, authority=ANN)
+        assert (r_sur_val.exit_code, r_sur_val.errors[0].kind) == (2, ErrorKind.invalid)
+        assert "'bad_key'" in r_sur_val.errors[0].message
+
+        r_sur_key = await fs.exec("/mcp/srv/tools/act", arguments={"\ud800": "top-secret"}, authority=ANN)
+        assert (r_sur_key.exit_code, r_sur_key.errors[0].kind) == (2, ErrorKind.invalid)
+        assert "top-secret" not in r_sur_key.errors[0].message
+
+        r_big_int = await fs.exec("/mcp/srv/tools/act", arguments={"huge_key": 10**5000}, authority=ANN)
+        assert (r_big_int.exit_code, r_big_int.errors[0].kind) == (2, ErrorKind.invalid)
+        assert "'huge_key'" in r_big_int.errors[0].message
+
+        # 4. Pre-send offload timeout in prepare_call_input says "the call was not sent" (never "may still be running").
+        async def _timeout_prep(*_a: Any, **_kw: Any) -> Any:
+            raise TimeoutError
+
+        monkeypatch.setattr(tool_input_module, "run_in_tool_thread", _timeout_prep)
+        r_prep_to = await fs.exec(
+            "/mcp/srv/tools/act",
+            ["--json", "-"],
+            stdin=b'{"x":"' + b"a" * 300_000 + b'"}',
+            authority=ANN,
+        )
+        assert (r_prep_to.exit_code, r_prep_to.errors[0].kind) == (124, ErrorKind.timeout)
+        assert "the call was not sent" in r_prep_to.errors[0].message
+        monkeypatch.undo()
+        _patch_inproc(monkeypatch, lambda _t: srv)
+
+        # 5. Failed block save whose save_failed fallback exceeds output limit settles claim and returns 137.
+        session = await fs.session("s-fail-cap", principal="ann")
+
+        async def _fail_write(*_a: Any, **_kw: Any) -> Any:
+            return refused("write", classified(ErrorKind.unavailable, detail="disk full"))
+
+        orig_render = call_module.render_reply_stream
+
+        def _cap_on_fail(parsed: Any, **kw: Any) -> Any:
+            if kw.get("save_failed"):
+                return orig_render(parsed, **kw, output_limit=5)
+            return orig_render(parsed, **kw)
+
+        monkeypatch.setattr(fs, "write", _fail_write)
+        monkeypatch.setattr(call_module, "render_reply_stream", _cap_on_fail)
+        r_fail_cap = await session.exec("/mcp/srv/tools/act", arguments={"mode": "img"})
+        assert (r_fail_cap.exit_code, r_fail_cap.errors[0].kind) == (137, ErrorKind.budget_exhausted)
+        claims = await _claims(fs)
+        assert claims[-1]["answered_at"] is not None and claims[-1]["exit_code"] == 137
     finally:
         await fs.close()

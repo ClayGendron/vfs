@@ -12,25 +12,29 @@ This module is not public.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
-from vfs.binding import words_take_stdin
+import pydantic_core
+
 from vfs.call_ids import current_call, current_session
 from vfs.deadline import Deadline, current_exec_depth, exec_depth
-from vfs.kernel_store.claims import commit_claim, settle_claim
+from vfs.kernel_store.claims import ClaimConflictError, commit_claim, settle_claim
+from vfs.kernel_store.store import KernelStoreUnavailable
 from vfs.mcp_servers.directory import (
     MCP_HEAD,
     MCP_SEAM_HEAD,
     RungsRefusalError,
     ask_mcp_rungs,
+    effective_mcp_deadline,
     find_leaf,
     leaf_ask_seam,
     parse_mcp_path,
 )
+from vfs.mcp_servers.owner import CallOutcome
 from vfs.mcp_servers.reply import (
     PlannedBlockSave,
     ReplyRefusal,
@@ -43,15 +47,19 @@ from vfs.offload import ToolPlaces, run_in_tool_thread
 from vfs.paths import Path, seam_address
 from vfs.results import ErrorKind, Outcome, ResultError, Run, SavedBlock, Severity, classified, refused
 from vfs.results.execution import ExecStreams, run_of, writes_from_run
-from vfs.shell.budgets import ShellBudgets
-from vfs.shell.host import active_line_budget
 from vfs.storage.grants import LEVEL_RANK
 from vfs.tool_input import (
+    MAX_JSON_DEPTH,
+    TOOL_CHECK_OFFLOAD_BYTES,
+    TOOL_CHECK_OFFLOAD_VALUES,
+    TOOL_INPUT_BYTES,
+    ArgumentIssue,
     bind_refusal_run,
     input_budget_run,
     prepare_call_input,
-    timeout_run,
-    total_words_bytes,
+    unsent_timeout_run,
+    walk_arguments,
+    words_take_stdin_checked,
 )
 
 if TYPE_CHECKING:
@@ -75,10 +83,9 @@ MCP_CALL_RUNG: Final[Rung] = "contribute"
 _LIST_RANK: Final = LEVEL_RANK["list"]
 _CONTRIBUTE_RANK: Final = LEVEL_RANK[MCP_CALL_RUNG]
 
-# Input byte ceiling and offload thresholds aligned with registered tool calls.
-TOOL_INPUT_BYTES: Final[int] = ShellBudgets.from_mapping().memory_bytes
-_CHECK_OFFLOAD_BYTES: Final = 262_144
-_CHECK_OFFLOAD_VALUES: Final = 4_096
+# Shared offload thresholds referenced via module attributes so tests can narrow them.
+_CHECK_OFFLOAD_BYTES: Final = TOOL_CHECK_OFFLOAD_BYTES
+_CHECK_OFFLOAD_VALUES: Final = TOOL_CHECK_OFFLOAD_VALUES
 
 _ONLY_TOOL_DETAIL: Final = "only a tool is run"
 _LIST_UNREADABLE_DETAIL: Final = "the server's list could not be read again; the call was not sent"
@@ -134,17 +141,16 @@ async def answer_mcp_takes_stdin(
     entry = owner.snapshot.tools.get(parsed.leaf)
     if entry is None:
         return False
-    words_bytes = total_words_bytes(words)
-    if words_bytes is None or words_bytes > TOOL_INPUT_BYTES:
-        return False
-    binding = entry.binding
-    if places is not None and (words_bytes >= _CHECK_OFFLOAD_BYTES or len(words) >= _CHECK_OFFLOAD_VALUES):
-        deadline = Deadline.after(default_deadline_ms / 1000.0)
-        try:
-            return await run_in_tool_thread(places, lambda: words_take_stdin(binding, words), deadline, logger=_log)
-        except TimeoutError:
-            return False
-    return words_take_stdin(binding, words)
+    return await words_take_stdin_checked(
+        entry.binding,
+        words,
+        input_budget=TOOL_INPUT_BYTES,
+        offload_bytes=_CHECK_OFFLOAD_BYTES,
+        offload_values=_CHECK_OFFLOAD_VALUES,
+        places=places,
+        default_deadline_ms=default_deadline_ms,
+        logger=_log,
+    )
 
 
 async def answer_mcp_exec(
@@ -226,6 +232,7 @@ async def answer_mcp_exec(
         return _streams_of(run_of(refused("exec", classified(ErrorKind.budget_exhausted, leaf.face, detail=detail))))
 
     with exec_depth():
+        prep_deadline = effective_mcp_deadline(runtime.default_deadline_ms)
         prepared = await prepare_call_input(
             entry.binding,
             leaf.face,
@@ -241,6 +248,8 @@ async def answer_mcp_exec(
             logger=_log,
             stat_file=runtime.stat_file,
             read_file=runtime.read_file,
+            deadline=prep_deadline,
+            unsent_timeout=True,
         )
         if isinstance(prepared, Run):
             return _streams_of(prepared)
@@ -251,8 +260,7 @@ async def answer_mcp_exec(
             prepared.raw_text,
             entry=entry,
             face=leaf.face,
-            deadline=prepared.deadline,
-            timeout_seconds=runtime.default_deadline_ms / 1000.0,
+            deadline=prep_deadline,
             places=runtime.places,
         )
         if isinstance(checked, Run):
@@ -281,7 +289,7 @@ async def answer_mcp_exec(
         actor = str.__str__(who.actor.sub)
         actor_kind = str.__str__(who.actor.kind)
 
-        call_deadline = _call_deadline(runtime.default_deadline_ms)
+        call_deadline = effective_mcp_deadline(runtime.default_deadline_ms)
         freshness = await owner.ensure_fresh_snapshot(call_deadline)
         if freshness == "disconnected":
             return _streams_of(
@@ -290,18 +298,14 @@ async def answer_mcp_exec(
                 )
             )
         if freshness == "timeout":
-            return _streams_of(
-                _fixed_refusal(
-                    ErrorKind.timeout, leaf.face, exit_code=124, detail="the call timed out; the call was not sent"
-                )
-            )
+            return _streams_of(unsent_timeout_run(leaf.face))
         if freshness in ("walk_failed", "walk_blocked"):
             return _streams_of(
                 _fixed_refusal(ErrorKind.backend_unavailable, leaf.face, exit_code=126, detail=_LIST_UNREADABLE_DETAIL)
             )
 
-        async def _commit_claim() -> None:
-            await commit_claim(
+        async def _commit_claim(deadline: Deadline) -> CallOutcome | None:
+            return await _run_claim_commit(
                 runtime.store,
                 call_id=call_id,
                 server=parsed.server,
@@ -310,6 +314,7 @@ async def answer_mcp_exec(
                 actor_kind=actor_kind,
                 session_owner_id=session_owner_id,
                 session_id=session_id,
+                deadline=deadline,
             )
 
         outcome = await owner.call_tool(
@@ -352,7 +357,8 @@ async def answer_mcp_exec(
                 saved_blocks = planned.saved_entries
             else:
                 failed_text = render_reply_stream(parsed_reply, saved_paths=None, save_failed=True)
-                assert isinstance(failed_text, str)
+                if isinstance(failed_text, ReplyRefusal):
+                    return await _settle_reply_refusal(runtime.store, call_id, leaf.face, failed_text)
                 stream_text = failed_text
                 warnings.append(write_outcome.failures[0].model_copy(update={"severity": Severity.warning}))
         else:
@@ -385,6 +391,52 @@ def _fixed_refusal(kind: ErrorKind, path: Path, *, exit_code: int, detail: str) 
     return Run(ops=("exec",), errors=[classified(kind, path, detail=detail)], stdout="", stderr="", exit_code=exit_code)
 
 
+def _unsent_outcome(kind: ErrorKind, exit_code: int, detail: str) -> CallOutcome:
+    return CallOutcome(error_kind=kind, exit_code=exit_code, detail=detail, settled=False, claim_committed=False)
+
+
+async def _run_claim_commit(
+    store: KernelStore,
+    *,
+    call_id: str,
+    server: str,
+    tool: str,
+    actor: str,
+    actor_kind: str,
+    session_owner_id: str | None,
+    session_id: str | None,
+    deadline: Deadline,
+) -> CallOutcome | None:
+    """Commit the call claim under *deadline*, translating every store failure into an unsent :class:`CallOutcome`."""
+    try:
+        async with asyncio.timeout(deadline.remaining()):
+            await commit_claim(
+                store,
+                call_id=call_id,
+                server=server,
+                tool=tool,
+                actor=actor,
+                actor_kind=actor_kind,
+                session_owner_id=session_owner_id,
+                session_id=session_id,
+            )
+    except ClaimConflictError as exc:
+        return _unsent_outcome(ErrorKind.conflict, 126, str(exc))
+    except KernelStoreUnavailable as exc:
+        if exc.error.kind is ErrorKind.schema_mismatch:
+            return _unsent_outcome(ErrorKind.schema_mismatch, 126, exc.error.message)
+        if exc.error.kind is ErrorKind.in_doubt:
+            return _unsent_outcome(ErrorKind.unavailable, 126, "the call was not sent")
+        return _unsent_outcome(ErrorKind.unavailable, 126, exc.error.message or "the call was not sent")
+    except TimeoutError:
+        return _unsent_outcome(ErrorKind.timeout, 124, "the call was not sent")
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return _unsent_outcome(ErrorKind.unavailable, 126, "the call was not sent")
+    return None
+
+
 async def _refuse_head_exec(mount: Mount, who: Authority) -> ExecStreams:
     try:
         rungs = await ask_mcp_rungs(mount, (MCP_SEAM_HEAD,), who)
@@ -405,15 +457,6 @@ def _refuse_non_tool(path: Path, rung: Rung, who: Authority) -> ExecStreams:
     return _streams_of(run_of(refused("exec", classified(ErrorKind.unsupported, path, detail=_ONLY_TOOL_DETAIL))))
 
 
-def _call_deadline(default_deadline_ms: int) -> Deadline:
-    """Start the call deadline at the file system ceiling, or the active line's deadline where sooner."""
-    own = Deadline.after(default_deadline_ms / 1000.0)
-    active = active_line_budget()
-    if active is not None and active.deadline.at is not None and (own.at is None or active.deadline.at < own.at):
-        return active.deadline
-    return own
-
-
 async def _settle_reply_refusal(
     store: KernelStore,
     call_id: str,
@@ -427,11 +470,6 @@ async def _settle_reply_refusal(
     return _streams_of(Run(ops=("exec",), errors=errors, stdout="", stderr="", exit_code=refusal.exit_code))
 
 
-def _reject_json_constant(token: str) -> Any:
-    msg = f"non-standard JSON constant {token!r}"
-    raise ValueError(msg)
-
-
 async def _check_prepared_arguments(
     mode: str,
     arguments: dict[str, Any] | None,
@@ -439,113 +477,133 @@ async def _check_prepared_arguments(
     *,
     entry: ToolEntry,
     face: Path,
-    deadline: Deadline | None,
-    timeout_seconds: float,
+    deadline: Deadline,
     places: ToolPlaces,
 ) -> dict[str, Any] | Run:
-    """Parse JSON text if needed and apply the three host-side argument checks, offloading large payloads."""
-    effective_deadline = deadline if deadline is not None else Deadline.after(timeout_seconds)
+    """Parse JSON text or walk ``arguments=`` and apply the three host-side checks, offloading large payloads."""
     if mode == "json_text":
         assert raw_text is not None
         text_bytes = len(raw_text.encode("utf-8"))
 
         def _parse_and_check() -> dict[str, Any] | Run:
-            try:
-                parsed_obj = json.loads(raw_text, parse_constant=_reject_json_constant)
-            except ValueError:
-                return _fixed_refusal(ErrorKind.invalid, face, exit_code=2, detail="arguments must be valid JSON")
-            return _validate_three_checks(parsed_obj, entry=entry, face=face)
+            return _parse_json_text_object(raw_text, entry=entry, face=face)
 
         if text_bytes >= _CHECK_OFFLOAD_BYTES:
             try:
-                return await run_in_tool_thread(places, _parse_and_check, effective_deadline, logger=_log)
+                return await run_in_tool_thread(places, _parse_and_check, deadline, logger=_log)
             except TimeoutError:
-                return timeout_run(entry.name, face)
+                return unsent_timeout_run(face)
         return _parse_and_check()
 
     assert arguments is not None
-    if len(arguments) >= _CHECK_OFFLOAD_VALUES:
+    pre = walk_arguments(
+        arguments,
+        value_cap=_CHECK_OFFLOAD_VALUES,
+        char_cap=_CHECK_OFFLOAD_BYTES,
+        max_depth=MAX_JSON_DEPTH,
+        check_utf8_and_int=True,
+        allow_tuples=True,
+    )
+    if isinstance(pre, ArgumentIssue):
+        return _issue_run(pre, entry=entry, face=face)
+
+    offload = pre == "offload"
+
+    def _validate_dict() -> dict[str, Any] | Run:
+        return _clean_and_check_dict(arguments, walk_full=offload, entry=entry, face=face)
+
+    if offload:
         try:
-            return await run_in_tool_thread(
-                places,
-                lambda: _validate_three_checks(arguments, entry=entry, face=face),
-                effective_deadline,
-                logger=_log,
-            )
+            return await run_in_tool_thread(places, _validate_dict, deadline, logger=_log)
         except TimeoutError:
-            return timeout_run(entry.name, face)
-    return _validate_three_checks(arguments, entry=entry, face=face)
+            return unsent_timeout_run(face)
+    return _validate_dict()
 
 
-def _validate_three_checks(obj: Any, *, entry: ToolEntry, face: Path) -> dict[str, Any] | Run:
-    """Enforce the three host-side checks: finite JSON object within budget, required keys, additionalProperties."""
-    if not isinstance(obj, dict):
-        return _fixed_refusal(ErrorKind.invalid, face, exit_code=2, detail="arguments must be a JSON object")
-
-    bad_detail = _check_json_value_tree(obj)
-    if bad_detail is not None:
-        return _fixed_refusal(ErrorKind.invalid, face, exit_code=2, detail=bad_detail)
-
+def _parse_json_text_object(raw_text: str, *, entry: ToolEntry, face: Path) -> dict[str, Any] | Run:
+    """Parse strict JSON text with bounded depth and enforce required/additional keys without re-serializing."""
     try:
-        encoded = json.dumps(obj, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
-        encoded_bytes = encoded.encode("utf-8")
-    except (TypeError, ValueError, UnicodeEncodeError):
-        return _fixed_refusal(ErrorKind.invalid, face, exit_code=2, detail="arguments must be a JSON object")
+        parsed_obj = pydantic_core.from_json(raw_text, allow_inf_nan=False)
+    except ValueError:
+        try:
+            loose = pydantic_core.from_json(raw_text, allow_inf_nan=True)
+        except ValueError:
+            loose = None
+        if isinstance(loose, dict):
+            issue = walk_arguments(loose, value_cap=None, char_cap=None, max_depth=MAX_JSON_DEPTH)
+            if isinstance(issue, ArgumentIssue):
+                return _issue_run(issue, entry=entry, face=face)
+        return _fixed_refusal(ErrorKind.invalid, face, exit_code=2, detail="arguments must be valid JSON")
 
+    if not isinstance(parsed_obj, dict):
+        return _fixed_refusal(ErrorKind.invalid, face, exit_code=2, detail="arguments must be a JSON object")
+    return _check_object_keys(parsed_obj, entry=entry, face=face)
+
+
+def _clean_and_check_dict(
+    obj: dict[str, Any],
+    *,
+    walk_full: bool,
+    entry: ToolEntry,
+    face: Path,
+) -> dict[str, Any] | Run:
+    """Validate an ``arguments=`` mapping, round-trip into plain JSON types within budget, and check keys."""
+    if walk_full:
+        issue = walk_arguments(
+            obj,
+            value_cap=None,
+            char_cap=None,
+            max_depth=MAX_JSON_DEPTH,
+            check_utf8_and_int=True,
+            allow_tuples=True,
+            max_bytes=TOOL_INPUT_BYTES,
+        )
+        if isinstance(issue, ArgumentIssue):
+            return _issue_run(issue, entry=entry, face=face)
+
+    encoded = json.dumps(obj, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
+    encoded_bytes = encoded.encode("utf-8")
     if len(encoded_bytes) > TOOL_INPUT_BYTES:
         return input_budget_run(entry.name, face, TOOL_INPUT_BYTES)
 
-    clean_obj: dict[str, Any] = json.loads(encoded)
+    clean_obj: dict[str, Any] = pydantic_core.from_json(encoded_bytes, allow_inf_nan=False)
+    return _check_object_keys(clean_obj, entry=entry, face=face)
 
+
+def _check_object_keys(clean_obj: dict[str, Any], *, entry: ToolEntry, face: Path) -> dict[str, Any] | Run:
+    """Enforce required keys and ``additionalProperties: false`` naming only the offending key."""
     for req in entry.required:
         if req not in clean_obj:
             return _fixed_refusal(ErrorKind.invalid, face, exit_code=2, detail=f"missing required argument {req!r}")
-
     if entry.forbid_additional:
         for key in sorted(clean_obj):
             if key not in entry.declared_properties:
                 return _fixed_refusal(ErrorKind.invalid, face, exit_code=2, detail=f"unexpected argument {key!r}")
-
     return clean_obj
 
 
-def _check_json_value_tree(root: dict[str, Any]) -> str | None:
-    """Iteratively verify every key and value is finite JSON without formatting any caller value in errors."""
-    # Stack entries are (key_label, value, leaving_container_id).
-    stack: list[tuple[str, Any, int | None]] = [("", root, None)]
-    active_ids: set[int] = set()
+def _issue_run(issue: ArgumentIssue, *, entry: ToolEntry, face: Path) -> Run:
+    """Convert one :class:`ArgumentIssue` into a refusal ``Run`` naming the key path and never any caller value."""
+    if issue.err_type == "input_budget":
+        return input_budget_run(entry.name, face, TOOL_INPUT_BYTES)
+    label = ".".join(str(part) for part in issue.loc if isinstance(part, str))
+    detail = _format_issue_detail(label, issue.err_type)
+    return _fixed_refusal(ErrorKind.invalid, face, exit_code=2, detail=detail)
 
-    while stack:
-        label, value, leave_id = stack.pop()
-        if leave_id is not None:
-            active_ids.discard(leave_id)
-            continue
 
-        if value is None or isinstance(value, (bool, int, str)):
-            continue
-        if isinstance(value, float):
-            if not math.isfinite(value):
-                return f"argument {label!r} must be a finite JSON value"
-            continue
-        if isinstance(value, dict):
-            obj_id = id(value)
-            if obj_id in active_ids:
-                return f"argument {label!r} contains a circular reference" if label else "arguments contain a cycle"
-            active_ids.add(obj_id)
-            stack.append((label, None, obj_id))
-            for k, v in value.items():
-                if not isinstance(k, str):
-                    return f"argument {label!r} keys must be strings" if label else "argument keys must be strings"
-                child_label = f"{label}.{k}" if label else k
-                stack.append((child_label, v, None))
-            continue
-        if isinstance(value, (list, tuple)):
-            seq_id = id(value)
-            if seq_id in active_ids:
-                return f"argument {label!r} contains a circular reference"
-            active_ids.add(seq_id)
-            stack.append((label, None, seq_id))
-            stack.extend((label, item, None) for item in value)
-            continue
-        return f"argument {label!r} is not JSON-serializable"
-    return None
+def _format_issue_detail(label: str, code: str) -> str:
+    """Format a safe ``vfs.invalid`` message naming *label* (when non-empty) and *code*, never a value."""
+    target = f"argument {label!r}" if label else "arguments"
+    if code == "finite_number":
+        return f"{target} must be a finite JSON value"
+    if code == "circular_reference":
+        return f"{target} contains a circular reference"
+    if code == "key_type":
+        return f"{target} keys must be strings"
+    if code == "invalid_utf8":
+        return f"{target} must be valid UTF-8"
+    if code == "int_too_large":
+        return f"{target} is not a representable JSON integer"
+    if code == "nesting_depth":
+        return f"{target} exceeds maximum JSON nesting depth of {MAX_JSON_DEPTH}"
+    return f"{target} is not JSON-serializable"

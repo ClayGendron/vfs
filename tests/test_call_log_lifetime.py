@@ -40,7 +40,8 @@ from vfs.call_log import LOG_LIFETIME
 from vfs.decisions import Decision
 from vfs.kernel_store import DESTROY_CHUNK, KernelStore, PassCursor
 from vfs.kernel_store import destroy as destroy_mod
-from vfs.kernel_store.calls import _cutoff_and_floor, call_writers_destroyer
+from vfs.kernel_store.calls import call_writers_destroyer
+from vfs.kernel_store.destroy import cutoff_and_ulid_floor as _cutoff_and_floor
 from vfs.results import ResultError, Severity
 from vfs.steps import Step
 from vfs.storage.backends.database import seams
@@ -937,7 +938,7 @@ async def test_losses_and_writers_go_after_their_calls(place: RecordPlace) -> No
 
     fs, _, _ = _make_fs(place, start=now, log_lifetime=lifetime)
     try:
-        assert list(fs._kernel_store._destroyers) == ["call_claims", "calls", "call_writers"]
+        assert list(fs._kernel_store._destroyers) == ["calls", "call_writers", "call_claims"]
 
         w_ended_expired = ulid_at(old_t)
         w_ended_recent = ulid_at(old_t + timedelta(seconds=1))

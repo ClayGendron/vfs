@@ -15,7 +15,7 @@ from vfs.mcp_servers.directory import (
     answer_traverse,
     ask_mcp_rungs,
     dir_visible,
-    effective_resource_deadline,
+    effective_mcp_deadline,
     find_leaf,
     leaf_ask_seam,
     leaf_row,
@@ -294,7 +294,7 @@ async def _materialize_batch_target(
             return [], [classified(ErrorKind.permission_denied, leaf.face)], []
         if leaf.kind == "resource":
             assert isinstance(leaf.entry, ResourceEntry)
-            deadline = effective_resource_deadline(default_deadline_ms)
+            deadline = effective_mcp_deadline(default_deadline_ms)
             fetched = await owner.read_resource(leaf.entry.uri, deadline)
             if fetched.error_kind is not None:
                 return [], [classified(fetched.error_kind, leaf.face, detail=fetched.detail)], []

@@ -19,8 +19,6 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, runtime_checkable
 
 from vfs.deadline import Deadline
-from vfs.kernel_store.claims import ClaimConflictError
-from vfs.kernel_store.store import KernelStoreUnavailable
 from vfs.mcp_servers.snapshot import (
     MCP_CATALOGUE_BYTES,
     MCP_CONNECT_MS,
@@ -349,7 +347,7 @@ class ServerOwner:
         expected_digest: str,
         arguments: dict[str, Any],
         deadline: Deadline,
-        commit_claim: Callable[[], Awaitable[None]],
+        commit_claim: Callable[[Deadline], Awaitable[CallOutcome | None]],
     ) -> CallOutcome:
         """Acquire a call place, verify descriptor digest, commit the claim, and send exactly one ``tools/call``."""
         if self._stopped:
@@ -373,6 +371,10 @@ class ServerOwner:
                     return _unsent_outcome(ErrorKind.backend_unavailable, 126, "the server could not be reached")
 
             # No await between reading the latest descriptor digest and starting the claim commit.
+            if self._last_walk_failed:
+                return _unsent_outcome(
+                    ErrorKind.backend_unavailable, 126, "the server's list could not be read; the call was not sent"
+                )
             snap = self._snapshot
             assert snap is not None
             latest = snap.tools.get(tool_name)
@@ -389,7 +391,7 @@ class ServerOwner:
             if deadline.expired():
                 return _unsent_outcome(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
 
-            commit_refusal = await _run_claim_commit(commit_claim, deadline)
+            commit_refusal = await commit_claim(deadline)
             if commit_refusal is not None:
                 return commit_refusal
 
@@ -409,6 +411,8 @@ class ServerOwner:
                 async with asyncio.timeout(deadline.remaining()):
                     return await asyncio.shield(reply)
             except TimeoutError:
+                if reply.done() and not reply.cancelled():
+                    return reply.result()
                 cmd.timed_out = True
                 cmd.cancel()
                 detail = (
@@ -585,6 +589,7 @@ class ServerOwner:
                 self._reconnect_waiter.set_result(False)
             return None
         finally:
+            obs.clear_body()
             self._active_connect_scope = None
             ACTIVE_HTTP_OBS.reset(token)
 
@@ -680,6 +685,7 @@ class ServerOwner:
             if breaks_connection(exc, obs):
                 self._request_break(generation)
         finally:
+            obs.clear_body()
             ACTIVE_HTTP_OBS.reset(token)
             self._walking = False
             self._resolve_walk_waiters(succeeded)
@@ -706,7 +712,7 @@ class ServerOwner:
         except Exception as exc:
             if isinstance(exc, sdk.InputRequiredRoundsExceededError):
                 result = ResourceReadResult(error_kind=ErrorKind.unsupported, detail="the server asked for input")
-            elif isinstance(exc, sdk.MCPError) and not breaks_connection_exc(exc) and not obs.session_expired:
+            elif isinstance(exc, sdk.MCPError) and not breaks_connection_exc(exc) and not obs.is_session_expired():
                 # Whole connection, server JSON-RPC error reply: mark snapshot due for next read.
                 self._forced_due = True
                 self._last_walk_attempt_at = None
@@ -724,7 +730,7 @@ class ServerOwner:
                 )
                 self._request_break(generation)
         finally:
-            obs.body_chunks.clear()
+            obs.clear_body()
             ACTIVE_HTTP_OBS.reset(token)
             if result is not None and not cmd.reply.done():
                 cmd.reply.set_result(result)
@@ -744,11 +750,11 @@ class ServerOwner:
             return
 
         sdk = require_mcp_sdk()
-        obs = HttpObservation()
+        obs = HttpObservation(track_call_reply=True)
         token = ACTIVE_HTTP_OBS.set(obs)
-        request = sdk.CallToolRequest(params=sdk.CallToolRequestParams(name=cmd.tool_name, arguments=cmd.arguments))
         outcome: CallOutcome | None = None
         try:
+            request = sdk.CallToolRequest(params=sdk.CallToolRequestParams(name=cmd.tool_name, arguments=cmd.arguments))
             # No await between setting entered and invoking session.send_request.
             cmd.entered = True
             raw = await client.session.send_request(request, sdk.call_tool_adapter)
@@ -784,7 +790,7 @@ class ServerOwner:
                 claim_committed=True,
             )
         finally:
-            obs.body_chunks.clear()
+            obs.clear_body()
             ACTIVE_HTTP_OBS.reset(token)
             if outcome is not None and not cmd.reply.done():
                 cmd.reply.set_result(outcome)
@@ -962,31 +968,6 @@ def _unsent_outcome(kind: ErrorKind, exit_code: int, detail: str) -> CallOutcome
 def _committed_unsent(kind: ErrorKind, exit_code: int, detail: str) -> CallOutcome:
     """Build a post-claim-commit refusal outcome whose request was not sent (or timed out)."""
     return CallOutcome(error_kind=kind, exit_code=exit_code, detail=detail, settled=False, claim_committed=True)
-
-
-async def _run_claim_commit(
-    commit_claim: Callable[[], Awaitable[None]],
-    deadline: Deadline,
-) -> CallOutcome | None:
-    """Commit the call claim under *deadline*, translating every failure into an unsent :class:`CallOutcome`."""
-    try:
-        async with asyncio.timeout(deadline.remaining()):
-            await commit_claim()
-    except ClaimConflictError as exc:
-        return _unsent_outcome(ErrorKind.conflict, 126, str(exc))
-    except KernelStoreUnavailable as exc:
-        if exc.error.kind is ErrorKind.schema_mismatch:
-            return _unsent_outcome(ErrorKind.schema_mismatch, 126, exc.error.message)
-        if exc.error.kind is ErrorKind.in_doubt:
-            return _unsent_outcome(ErrorKind.unavailable, 126, "the call was not sent")
-        return _unsent_outcome(ErrorKind.unavailable, 126, exc.error.message or "the call was not sent")
-    except TimeoutError:
-        return _unsent_outcome(ErrorKind.timeout, 124, "the call was not sent")
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        return _unsent_outcome(ErrorKind.unavailable, 126, "the call was not sent")
-    return None
 
 
 def _fail_disconnected_cmd(cmd: _ReadCmd | _CallCmd) -> None:

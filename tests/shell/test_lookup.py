@@ -28,7 +28,7 @@ from vfs import (
     policy,
     tool,
 )
-from vfs import catalogue as catalogue_mod
+from vfs import tool_input as tool_input_mod
 from vfs.mcp_servers import owner as owner_module
 from vfs.models import EntryRow
 from vfs.results import ErrorKind, Rows, classified, refused
@@ -1309,7 +1309,7 @@ async def test_meta_paths_dotdot_trailing_slash_and_anonymous_budget_in_lookup(
         async def _timeout_offload(*_args: Any, **_kwargs: Any) -> Any:
             raise TimeoutError
 
-        monkeypatch.setattr(catalogue_mod, "run_in_tool_thread", _timeout_offload)
+        monkeypatch.setattr(tool_input_mod, "run_in_tool_thread", _timeout_offload)
         assert await fs.exec_takes_input("/bin/takes_text", big_words, authority=ANN) is False
     finally:
         await fs.close()

@@ -263,7 +263,7 @@ def leaf_row(
         "source": "text",
         "mime_type": "text/plain",
         "size_bytes": len(text_bytes),
-        "executable": leaf.kind == "tool" and LEVEL_RANK[rung] >= _CONTRIBUTE_RANK,
+        "executable": is_executable_leaf(leaf, rung),
     }
     fields, populated = project_fields(leaf.face, available, columns)
     if (columns is None and op == "read") or (columns is not None and "content" in columns):
@@ -278,6 +278,11 @@ def leaf_row(
     if op == "read" and byte_range is not None:
         row = cut_row(row, byte_range, account=False, verified=False)
     return row
+
+
+def is_executable_leaf(leaf: LeafRef, rung: Rung) -> bool:
+    """Whether *leaf* is an executable MCP tool at the caller's *rung*."""
+    return leaf.kind == "tool" and LEVEL_RANK[rung] >= _CONTRIBUTE_RANK
 
 
 # ---------------------------------------------------------------------------
@@ -403,12 +408,13 @@ def resource_body_row(
     return row
 
 
-def effective_resource_deadline(default_deadline_ms: int) -> vfs_deadline.Deadline:
-    """Return the active shell line deadline if inside a shell line, else *default_deadline_ms* from now."""
+def effective_mcp_deadline(default_deadline_ms: int) -> vfs_deadline.Deadline:
+    """Return *default_deadline_ms* from now, or the active shell line's deadline where sooner."""
+    own = vfs_deadline.Deadline.after(default_deadline_ms / 1000.0)
     active = active_line_budget()
-    if active is not None:
+    if active is not None and active.deadline.at is not None and (own.at is None or active.deadline.at < own.at):
         return active.deadline
-    return vfs_deadline.Deadline.after(default_deadline_ms / 1000.0)
+    return own
 
 
 async def answer_traverse(mount: Mount, paths: Sequence[Path], who: Authority) -> Graph:
@@ -813,7 +819,7 @@ async def _answer_leaf(
             return refused("read", classified(ErrorKind.not_found, leaf.face), answer=answer)
         if leaf.kind == "resource":
             assert isinstance(leaf.entry, ResourceEntry)
-            deadline = effective_resource_deadline(default_deadline_ms)
+            deadline = effective_mcp_deadline(default_deadline_ms)
             fetched = await owner.read_resource(leaf.entry.uri, deadline)
             if fetched.error_kind is not None:
                 return refused("read", classified(fetched.error_kind, leaf.face, detail=fetched.detail), answer=answer)

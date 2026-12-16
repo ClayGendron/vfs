@@ -17,7 +17,6 @@ import asyncio
 import contextvars
 import inspect
 import json
-import math
 import threading
 import traceback
 from bisect import bisect_left, bisect_right
@@ -29,7 +28,6 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 import pydantic_core
 from pydantic import BaseModel, ValidationError
 
-from vfs.binding import words_take_stdin
 from vfs.call_ids import current_session
 from vfs.chain import judge_in_hand
 from vfs.deadline import (
@@ -70,17 +68,22 @@ from vfs.results import (
     refused,
 )
 from vfs.results.execution import ExecStreams, run_of, writes_from_run
-from vfs.shell.budgets import ShellBudgets
 from vfs.storage import SupportsRungsAt
 from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.slicing import cut_row
 from vfs.tool_context import build_tool_context
 from vfs.tool_input import (
+    TOOL_CHECK_OFFLOAD_BYTES,
+    TOOL_CHECK_OFFLOAD_VALUES,
+    TOOL_INPUT_BYTES,
+    TOOL_OUTPUT_BYTES,
+    ArgumentIssue,
     bind_refusal_run,
     input_budget_run,
     prepare_call_input,
     timeout_run,
-    total_words_bytes,
+    walk_arguments,
+    words_take_stdin_checked,
 )
 from vfs.tools import TOOLS_LOGGER, CompiledTool, Tool, ToolError, check_tool_name_available, compile_tool
 from vfs.views import (
@@ -100,7 +103,7 @@ from vfs.views import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Coroutine, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Collection, Coroutine, Iterable, Mapping, Sequence
     from typing import TypeAlias
 
     from vfs.authority import Authority
@@ -125,15 +128,6 @@ CATALOGUE_SLICE: Final = 256
 
 # Rung required to invoke a registered tool through exec.
 TOOL_CALL_RUNG: Final[Rung] = "contribute"
-
-# Input and output byte ceilings for tool calls, read from the shell budget owner.
-_DEFAULT_SHELL_BUDGETS: Final[ShellBudgets] = ShellBudgets.from_mapping()
-TOOL_INPUT_BYTES: Final[int] = _DEFAULT_SHELL_BUDGETS.memory_bytes
-TOOL_OUTPUT_BYTES: Final[int] = _DEFAULT_SHELL_BUDGETS.output_bytes
-
-# Offload thresholds for checking tool arguments and converting async tool returns off the event loop.
-TOOL_CHECK_OFFLOAD_BYTES: Final[int] = 262_144
-TOOL_CHECK_OFFLOAD_VALUES: Final[int] = 4_096
 
 _tools_log: Final = TOOLS_LOGGER
 
@@ -694,19 +688,16 @@ async def answer_bin_takes_stdin(
     entry = catalogue.entries.get(parsed.name)
     if entry is None:
         return False
-    words_bytes = total_words_bytes(words)
-    if words_bytes is None or words_bytes > TOOL_INPUT_BYTES:
-        return False
-    binding = entry.binding
-    if places is not None and (words_bytes >= TOOL_CHECK_OFFLOAD_BYTES or len(words) >= TOOL_CHECK_OFFLOAD_VALUES):
-        deadline = Deadline.after(default_deadline_ms / 1000.0)
-        try:
-            return await run_in_tool_thread(
-                places, lambda: words_take_stdin(binding, words), deadline, logger=_tools_log
-            )
-        except TimeoutError:
-            return False
-    return words_take_stdin(binding, words)
+    return await words_take_stdin_checked(
+        entry.binding,
+        words,
+        input_budget=TOOL_INPUT_BYTES,
+        offload_bytes=TOOL_CHECK_OFFLOAD_BYTES,
+        offload_values=TOOL_CHECK_OFFLOAD_VALUES,
+        places=places,
+        default_deadline_ms=default_deadline_ms,
+        logger=_tools_log,
+    )
 
 
 async def answer_bin_exec(
@@ -1500,11 +1491,8 @@ def _split_bin_target(path: Path) -> _BinTarget:
     return _BinTarget(name=name, face=face, seam=seam_address(face), deeper=len(parts) > 2)
 
 
-class _ArgumentIssue(NamedTuple):
-    """One argument validation failure naming only its path and error type (never any value)."""
-
-    loc: tuple[str | int, ...]
-    err_type: str
+_ArgumentIssue = ArgumentIssue
+_walk_arguments = walk_arguments
 
 
 class _CheckedArgs(NamedTuple):
@@ -1548,92 +1536,6 @@ class _BodyOutcome(NamedTuple):
     value: Any = None
     failed_tb: str | None = None
     reraise_kb: KeyboardInterrupt | None = None
-
-
-class _WalkFrame(NamedTuple):
-    """One active container iterator on the iterative walk stack."""
-
-    obj_id: int
-    entries: Iterator[tuple[Any, Any]]
-    is_dict: bool
-
-
-def _walk_arguments(
-    root: Mapping[str, Any],
-    *,
-    value_cap: int | None,
-    char_cap: int | None,
-) -> Literal["offload"] | _ArgumentIssue | None:
-    """Walk *root* iteratively: reject bad keys/values/non-finite floats/cycles, or request offload at caps."""
-    active: set[int] = set()
-    values = 0
-    chars = 0
-    path: list[str | int] = []
-    frames: list[_WalkFrame] = []
-
-    def _enter(obj: Any) -> Literal["offload", "pushed"] | _ArgumentIssue | None:
-        nonlocal values, chars
-        values += 1
-        if value_cap is not None and values >= value_cap:
-            return "offload"
-        if obj is None or isinstance(obj, (bool, int)):
-            return None
-        if isinstance(obj, float):
-            if not math.isfinite(obj):
-                return _ArgumentIssue(tuple(path), "finite_number")
-            return None
-        if isinstance(obj, str):
-            chars += len(obj)
-            if char_cap is not None and chars >= char_cap:
-                return "offload"
-            return None
-        if isinstance(obj, dict):
-            if value_cap is not None and values + len(obj) >= value_cap:
-                return "offload"
-            obj_id = id(obj)
-            if obj_id in active:
-                return _ArgumentIssue(tuple(path), "circular_reference")
-            active.add(obj_id)
-            frames.append(_WalkFrame(obj_id, iter(obj.items()), is_dict=True))
-            return "pushed"
-        if isinstance(obj, list):
-            if value_cap is not None and values + len(obj) >= value_cap:
-                return "offload"
-            obj_id = id(obj)
-            if obj_id in active:
-                return _ArgumentIssue(tuple(path), "circular_reference")
-            active.add(obj_id)
-            frames.append(_WalkFrame(obj_id, iter(enumerate(obj)), is_dict=False))
-            return "pushed"
-        return _ArgumentIssue(tuple(path), "value_type")
-
-    first = _enter(root)
-    if first != "pushed":
-        return first
-    while frames:
-        frame = frames[-1]
-        try:
-            key, val = next(frame.entries)
-        except StopIteration:
-            frames.pop()
-            active.discard(frame.obj_id)
-            if path:
-                path.pop()
-            continue
-        if frame.is_dict:
-            if not isinstance(key, str):
-                return _ArgumentIssue(tuple(path), "key_type")
-            chars += len(key)
-            if char_cap is not None and chars >= char_cap:
-                return "offload"
-        path.append(key)
-        step = _enter(val)
-        if step == "pushed":
-            continue
-        if step is not None:
-            return step
-        path.pop()
-    return None
 
 
 def _check_and_prepare(

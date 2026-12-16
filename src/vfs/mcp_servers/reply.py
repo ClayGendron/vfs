@@ -20,16 +20,13 @@ from typing import TYPE_CHECKING, Any, Final
 from vfs.mcp_servers.snapshot import clean_peer_text
 from vfs.results import ErrorKind, SavedBlock
 from vfs.session_folders import block_output_path, new_output_stem
-from vfs.shell.budgets import ShellBudgets
+from vfs.tool_input import TOOL_OUTPUT_BYTES
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
 MCP_BLOCK_LIMIT: Final = 1_024
 """Maximum number of content blocks accepted from a single connected-server tool reply."""
-
-TOOL_OUTPUT_BYTES: Final[int] = ShellBudgets.from_mapping().output_bytes
-"""Maximum combined text and decoded block bytes kept for one tool reply (16 MiB)."""
 
 # Exact media-type grammar (re.fullmatch rejects trailing newlines and parameters).
 _MEDIA_TYPE_RE: Final = re.compile(r"[a-z0-9!#$&^_.+-]{1,63}/[a-z0-9!#$&^_.+-]{1,63}")

@@ -55,7 +55,7 @@ One row for each call to a routed verb, `cli`, or a mount-table mutation on an o
 
 ## `vfs_call_claims`
 
-One row committed before each `tools/call` sent to a connected MCP server, and settled when a reply or known pre-send refusal completes. Written for every caller — including the system actor, anonymous callers, and file systems constructed with `log=False` — so calls still in doubt are always discoverable by whoever may read the root database.
+One row committed before each `tools/call` sent to a connected MCP server, and settled when a reply is read (and only then). Written for every caller — including the system actor, anonymous callers, and file systems constructed with `log=False` — so calls still in doubt are always discoverable by whoever may read the root database.
 
 | Column | Type | Null | What it holds |
 |---|---|---|---|

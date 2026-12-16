@@ -11,16 +11,15 @@ This module is not public.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from sqlalchemy import and_, delete, insert, select, update
+from sqlalchemy import insert, update
 from sqlalchemy.exc import IntegrityError
 
-from vfs.call_ids import floor_ulid
+from vfs.kernel_store.destroy import cutoff_and_ulid_floor, delete_ulid_chunk
 
 if TYPE_CHECKING:
-    from sqlalchemy import Table
+    from datetime import datetime, timedelta
 
     from vfs.kernel_store.destroy import Destroyer, PassCursor
     from vfs.kernel_store.store import KernelStore, Transaction
@@ -97,60 +96,13 @@ def claims_destroyer(lifetime: timedelta) -> Destroyer:
     async def destroy(
         store: KernelStore, transaction: Transaction, now: datetime, limit: int, cursor: PassCursor
     ) -> int:
-        floor = _floor_for(now, lifetime)
-        if floor is None:
+        bounds = cutoff_and_ulid_floor(now, lifetime)
+        if bounds is None:
             return 0
+        _cutoff, floor = bounds
         claims = store.tables.call_claims
-
-        after = cursor.after
-        oldest = await _oldest_expired_claim_id(transaction, claims, floor, after=after)
-        if oldest is None and after is not None:
-            oldest = await _oldest_expired_claim_id(transaction, claims, floor)
-        if oldest is None:
-            return 0
-
-        last = (
-            await transaction.execute(
-                select(claims.c.call_id)
-                .where(claims.c.call_id >= oldest, claims.c.call_id < floor)
-                .order_by(claims.c.call_id)
-                .limit(1)
-                .offset(limit - 1)
-            )
-        ).scalar_one_or_none()
-
-        if last is None:
-            claim_range = and_(claims.c.call_id >= oldest, claims.c.call_id < floor)
-        else:
-            claim_range = and_(claims.c.call_id >= oldest, claims.c.call_id <= last)
-
-        deleted = delete(claims).where(claim_range).execution_options(preserve_rowcount=True)
-        cursor.stage(last)
-        return (await transaction.execute(deleted)).rowcount  # ty: ignore[missing-attribute]
+        return await delete_ulid_chunk(
+            transaction, table=claims, key=claims.c.call_id, floor=floor, limit=limit, cursor=cursor
+        )
 
     return destroy
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
-
-def _floor_for(now: datetime, lifetime: timedelta) -> str | None:
-    """Return ``floor_ulid(now - lifetime)`` in UTC, or ``None`` if subtraction underflows ``datetime.min``."""
-    utc = now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
-    try:
-        cutoff = utc - lifetime
-    except OverflowError:
-        return None
-    return floor_ulid(cutoff)
-
-
-async def _oldest_expired_claim_id(
-    transaction: Transaction, claims: Table, floor: str, *, after: str | None = None
-) -> str | None:
-    """Return the smallest ``call_id`` in ``vfs_call_claims`` below *floor* (and above *after* when set)."""
-    predicate = claims.c.call_id < floor if after is None else and_(claims.c.call_id > after, claims.c.call_id < floor)
-    return (
-        await transaction.execute(select(claims.c.call_id).where(predicate).order_by(claims.c.call_id).limit(1))
-    ).scalar_one_or_none()

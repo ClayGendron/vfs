@@ -12,9 +12,10 @@ This module is not public.
 from __future__ import annotations
 
 import base64
+import math
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 import pydantic_core
 
@@ -26,6 +27,7 @@ from vfs.binding import (
     FileReadRequest,
     PropertyBinding,
     bind_words,
+    words_take_stdin,
 )
 from vfs.deadline import Deadline
 from vfs.offload import ToolPlaces, run_in_tool_thread
@@ -33,16 +35,169 @@ from vfs.ops import ByteRange
 from vfs.paths import Path, absolute_from_cwd
 from vfs.results import ErrorKind, Rows, Run, Severity, classified, refused
 from vfs.results.execution import run_of
+from vfs.shell.budgets import ShellBudgets
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Callable, Coroutine, Mapping, Sequence
+    from collections.abc import Callable, Coroutine, Iterator, Mapping, Sequence
     from typing import TypeAlias
 
     from vfs.models import EntryRow
 
     StatFile: TypeAlias = Callable[[str], Coroutine[Any, Any, Rows[EntryRow]]]
     ReadFile: TypeAlias = Callable[[str, ByteRange, frozenset[str]], Coroutine[Any, Any, Rows[EntryRow]]]
+
+
+# ---------------------------------------------------------------------------
+# Shared tool budgets, offload thresholds, and bounded argument walk
+# ---------------------------------------------------------------------------
+
+_DEFAULT_SHELL_BUDGETS: Final[ShellBudgets] = ShellBudgets.from_mapping()
+TOOL_INPUT_BYTES: Final[int] = _DEFAULT_SHELL_BUDGETS.memory_bytes
+TOOL_OUTPUT_BYTES: Final[int] = _DEFAULT_SHELL_BUDGETS.output_bytes
+TOOL_CHECK_OFFLOAD_BYTES: Final[int] = 262_144
+TOOL_CHECK_OFFLOAD_VALUES: Final[int] = 4_096
+MAX_JSON_DEPTH: Final[int] = 128
+
+_BIG_INT_BITS: Final[int] = 14_000
+
+
+class ArgumentIssue(NamedTuple):
+    """One host-side argument check failure naming its field path and error type (never the value)."""
+
+    loc: tuple[str | int, ...]
+    err_type: str
+
+
+def walk_arguments(
+    root: Mapping[str, Any],
+    *,
+    value_cap: int | None,
+    char_cap: int | None,
+    max_depth: int | None = None,
+    check_utf8_and_int: bool = False,
+    allow_tuples: bool = False,
+    max_bytes: int | None = None,
+) -> Literal["offload"] | ArgumentIssue | None:
+    """Walk *root* iteratively: reject bad keys/values/cycles/depth/budget, or request offload at caps."""
+    active: set[int] = set()
+    values = 0
+    chars = 0
+    byte_floor = 0
+    path: list[str | int] = []
+    frames: list[_WalkFrame] = []
+    container_types: tuple[type[Any], ...] = (dict, list, tuple) if allow_tuples else (dict, list)
+
+    def _charge_bytes(add: int) -> ArgumentIssue | None:
+        nonlocal byte_floor
+        byte_floor += add
+        if max_bytes is not None and byte_floor > max_bytes:
+            return ArgumentIssue((), "input_budget")
+        return None
+
+    def _enter(obj: Any) -> Literal["offload", "pushed"] | ArgumentIssue | None:
+        nonlocal values, chars
+        values += 1
+        if value_cap is not None and values >= value_cap:
+            return "offload"
+        if obj is None or isinstance(obj, bool):
+            return _charge_bytes(4)
+        if isinstance(obj, int):
+            if check_utf8_and_int and obj.bit_length() > _BIG_INT_BITS:
+                try:
+                    str(obj)
+                except ValueError:
+                    return ArgumentIssue(tuple(path), "int_too_large")
+            return _charge_bytes(1)
+        if isinstance(obj, float):
+            if not math.isfinite(obj):
+                return ArgumentIssue(tuple(path), "finite_number")
+            return _charge_bytes(1)
+        if isinstance(obj, str):
+            chars += len(obj)
+            if char_cap is not None and chars >= char_cap:
+                return "offload"
+            if check_utf8_and_int:
+                try:
+                    obj.encode("utf-8")
+                except UnicodeEncodeError:
+                    return ArgumentIssue(tuple(path), "invalid_utf8")
+            return _charge_bytes(len(obj) + 2)
+        if isinstance(obj, container_types):
+            if value_cap is not None and values + len(obj) >= value_cap:
+                return "offload"
+            if max_depth is not None and len(frames) >= max_depth:
+                return ArgumentIssue(tuple(path), "nesting_depth")
+            if (over := _charge_bytes(2)) is not None:
+                return over
+            obj_id = id(obj)
+            if obj_id in active:
+                return ArgumentIssue(tuple(path), "circular_reference")
+            active.add(obj_id)
+            is_dict = isinstance(obj, dict)
+            entries = iter(obj.items()) if is_dict else iter(enumerate(obj))
+            frames.append(_WalkFrame(obj_id, entries, is_dict=is_dict))
+            return "pushed"
+        return ArgumentIssue(tuple(path), "value_type")
+
+    first = _enter(root)
+    if first != "pushed":
+        return first
+    while frames:
+        frame = frames[-1]
+        try:
+            key, val = next(frame.entries)
+        except StopIteration:
+            frames.pop()
+            active.discard(frame.obj_id)
+            if path:
+                path.pop()
+            continue
+        if frame.is_dict:
+            if not isinstance(key, str):
+                return ArgumentIssue(tuple(path), "key_type")
+            chars += len(key)
+            if char_cap is not None and chars >= char_cap:
+                return "offload"
+            if check_utf8_and_int:
+                try:
+                    key.encode("utf-8")
+                except UnicodeEncodeError:
+                    return ArgumentIssue(tuple(path), "invalid_utf8")
+            if (over := _charge_bytes(len(key) + 3)) is not None:
+                return over
+        path.append(key)
+        step = _enter(val)
+        if step == "pushed":
+            continue
+        if step is not None:
+            return step
+        path.pop()
+    return None
+
+
+async def words_take_stdin_checked(
+    binding: BindingTable,
+    words: Sequence[str],
+    *,
+    input_budget: int,
+    offload_bytes: int,
+    offload_values: int,
+    places: ToolPlaces | None,
+    default_deadline_ms: int,
+    logger: logging.Logger,
+) -> bool:
+    """Check whether *words* consume connected ``stdin``, enforcing *input_budget* and offloading large inputs."""
+    words_bytes = total_words_bytes(words)
+    if words_bytes is None or words_bytes > input_budget:
+        return False
+    if places is not None and (words_bytes >= offload_bytes or len(words) >= offload_values):
+        deadline = Deadline.after(default_deadline_ms / 1000.0)
+        try:
+            return await run_in_tool_thread(places, lambda: words_take_stdin(binding, words), deadline, logger=logger)
+        except TimeoutError:
+            return False
+    return words_take_stdin(binding, words)
 
 
 # ---------------------------------------------------------------------------
@@ -95,6 +250,12 @@ def timeout_run(tool_name: str, face: Path) -> Run:
     return run_of(refused("exec", classified(ErrorKind.timeout, face, detail=detail)))
 
 
+def unsent_timeout_run(face: Path) -> Run:
+    """Build a status-124 timeout ``Run`` stating that nothing was sent to the remote server."""
+    detail = "the call timed out; the call was not sent"
+    return run_of(refused("exec", classified(ErrorKind.timeout, face, detail=detail)))
+
+
 async def prepare_call_input(
     table: BindingTable,
     face: Path,
@@ -111,12 +272,16 @@ async def prepare_call_input(
     logger: logging.Logger,
     stat_file: StatFile,
     read_file: ReadFile,
+    deadline: Deadline | None = None,
+    unsent_timeout: bool = False,
 ) -> PreparedCallInput | Run:
     """Bind words, connected ``stdin``, and ``@path`` reads into :class:`PreparedCallInput` or a refusal ``Run``."""
     if arguments is not None:
         if stdin is not None:
             return bind_refusal_run(face, table.format_refusal("standard input was not read"))
-        return PreparedCallInput(mode="arguments", arguments=arguments, raw_text="", option_labels=None, deadline=None)
+        return PreparedCallInput(
+            mode="arguments", arguments=arguments, raw_text="", option_labels=None, deadline=deadline
+        )
 
     is_json_text_word = len(words) == 2 and words[0] == "--json" and words[1] != "-"
     words_bytes = total_words_bytes((words[1],) if is_json_text_word else words)
@@ -125,9 +290,10 @@ async def prepare_call_input(
     if words_bytes > input_budget:
         return input_budget_run(table.tool_name, face, input_budget)
 
-    deadline: Deadline | None = None
+    on_timeout = (lambda: unsent_timeout_run(face)) if unsent_timeout else (lambda: timeout_run(table.tool_name, face))
+
     if not is_json_text_word and (words_bytes >= offload_bytes or len(words) >= offload_values):
-        deadline = Deadline.after(timeout_seconds)
+        deadline = deadline or Deadline.after(timeout_seconds)
         try:
             bound = await run_in_tool_thread(
                 places,
@@ -136,7 +302,7 @@ async def prepare_call_input(
                 logger=logger,
             )
         except TimeoutError:
-            return timeout_run(table.tool_name, face)
+            return on_timeout()
     else:
         bound = bind_words(table, words, stdin_connected=stdin is not None)
 
@@ -155,7 +321,7 @@ async def prepare_call_input(
                         places, partial(_decode_json_stdin, table, face, stdin), deadline, logger=logger
                     )
                 except TimeoutError:
-                    return timeout_run(table.tool_name, face)
+                    return on_timeout()
             else:
                 decoded = _decode_json_stdin(table, face, stdin)
             if isinstance(decoded, Run):
@@ -181,7 +347,7 @@ async def prepare_call_input(
                     logger=logger,
                 )
             except TimeoutError:
-                return timeout_run(table.tool_name, face)
+                return on_timeout()
         else:
             stdin_bound = _bind_stdin_value(table, face, bound.stdin_target, stdin, total_brought, input_budget)
         if isinstance(stdin_bound, Run):
@@ -204,6 +370,7 @@ async def prepare_call_input(
             logger=logger,
             stat_file=stat_file,
             read_file=read_file,
+            on_timeout=on_timeout,
         )
         if isinstance(file_bound, Run):
             return file_bound
@@ -222,6 +389,14 @@ async def prepare_call_input(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+class _WalkFrame(NamedTuple):
+    """One active container iterator on the iterative argument walk stack."""
+
+    obj_id: int
+    entries: Iterator[tuple[Any, Any]]
+    is_dict: bool
 
 
 def _invalid_json_run(tool_name: str, face: Path) -> Run:
@@ -301,6 +476,7 @@ async def _read_at_path(
     logger: logging.Logger,
     stat_file: StatFile,
     read_file: ReadFile,
+    on_timeout: Callable[[], Run],
 ) -> tuple[str, int, Deadline | None] | Run:
     """Resolve one ``@path`` via public ``stat`` and bounded ranged ``read`` as the caller."""
     target_path = absolute_from_cwd(str(cwd), req.raw_path)
@@ -350,7 +526,7 @@ async def _read_at_path(
                 logger=logger,
             )
         except TimeoutError:
-            return timeout_run(table.tool_name, face)
+            return on_timeout()
     else:
         finalized = _finalize_file_bytes(table, face, req, raw_bytes, text_val, total_brought)
 

@@ -502,8 +502,6 @@ class CallLog:
         self._warned_failure = False
         self._account: CallAccount | None = None
         self._kind: BehindKind | None = None
-        if self._lifetime is not None:
-            self._store.register_destroyer("call_claims", claims_destroyer(self._lifetime))
         if self._enabled:
             account = CallAccount(safe_now=self._safe_now)
             kind = calls_kind(account)
@@ -514,6 +512,8 @@ class CallLog:
                 self._store.register_destroyer("calls", calls_destroyer(self._lifetime))
                 self._store.register_destroyer("call_writers", call_writers_destroyer(self._lifetime))
             _LIVE_LOGS.add(self)
+        if self._lifetime is not None:
+            self._store.register_destroyer("call_claims", claims_destroyer(self._lifetime))
 
     @property
     def enabled(self) -> bool:

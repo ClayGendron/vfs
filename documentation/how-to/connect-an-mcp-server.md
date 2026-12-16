@@ -155,18 +155,19 @@ run = await fs.exec(
 
 ### Exit Statuses and Single-Send Guarantee
 
-Every tool call commits a claim row in `vfs_call_claims` **before** sending one `tools/call` request, and settles that row once a reply or known pre-send failure is observed. **VFS never sends a tool call twice** — not on disconnect, not on HTTP 5xx, and not on timeout. Even with `log=False`, the first call to a connected server's tool initializes the kernel store tables and writes the claim row. On SQLite, a claim behind a long batch waits for the busy timeout (about 20 seconds across retries) and is then refused unsent (`vfs.unavailable`, exit `126`).
+Every tool call commits a claim row in `vfs_call_claims` **before** sending one `tools/call` request, and settles that row when a reply is read (and only then; pre-send refusals after commit leave `answered_at` null). **VFS never sends a tool call twice** — not on disconnect, not on HTTP 5xx, and not on timeout. Even with `log=False`, the first call to a connected server's tool initializes the kernel store tables and writes the claim row. On SQLite, a claim behind a long batch waits for the busy timeout (about 20 seconds across retries) and is then refused unsent (`vfs.unavailable`, exit `126`).
 
 | Status | `success` | Meaning |
 |---|---|---|
 | `0` | `True` | Tool ran and answered without `isError`. |
-| `1` | `True` | Tool ran and reported its own error (`isError=True`, printed to `stderr`), or the server returned a JSON-RPC tool/argument error after the call was received. |
-| `2` | `False` | Bad arguments or options refused before sending (nothing sent). |
-| `124` | `False` | Call deadline passed (`vfs.timeout`). If the detail says `"the tool may have run"`, check external state before acting again. |
-| `126` | `False` | Refused before sending (permission, unauthenticated, masked `exec`, stale/failed list, unavailable claim store, or server busy) or failed after sending (`vfs.unavailable.in_doubt` / `vfs.unsupported` / `vfs.budget_exhausted`). |
-| `127` | `False` | Tool not found or hidden below `list` (nothing sent). |
-| `130` | `False` | Cancelled before sending or while awaiting reply. |
-| `137` | `False` | Input or output byte budget exceeded. |
+| `1` | `True` or `False` | Tool reported its own error (`isError=True`, printed to `stderr`, `success=True`), or the call failed after sending (`vfs.unavailable.in_doubt`, unreadable reply, or a server JSON-RPC error other than `-32602`/`-32601`, `success=False`). |
+| `2` | `False` | Bad arguments or options refused before sending (nothing sent), or server JSON-RPC `-32602` invalid params (settled). |
+| `124` | `False` | Call deadline passed (`vfs.timeout`). Before sending (including waiting for a busy `in_flight` call place or snapshot walk) the detail says `"the call was not sent"`; after sending it says `"the tool may have run"`. |
+| `126` | `False` | Refused before sending (permission, unauthenticated, masked `exec`, stale/failed list, unavailable claim store, disconnected server, or changed descriptor) or `vfs.unsupported` when a tool asks a question. |
+| `127` | `False` | Tool not found or hidden below `list` (nothing sent), or server JSON-RPC `-32601` method/tool not found (settled). |
+| `137` | `False` | Input or output byte budget or block count budget exceeded (`vfs.budget_exhausted`). |
+
+Caller cancellation propagates `asyncio.CancelledError` out of `exec` (a shell line interrupted by cancel exits `130`).
 
 Whenever an error detail says **`"the tool may have run"`** (for example `vfs.unavailable.in_doubt` on a lost connection, HTTP 5xx, truncated JSON, or `vfs.timeout` after send), the call left the host and no complete reply was read. Do not blindly retry: inspect the external system or query unsettled rows in `vfs_call_claims` (`WHERE answered_at IS NULL`) before deciding whether to run the tool again. See [Call Log](../reference/call-log.md#vfs_call_claims) for the claim table and query.
 
@@ -174,7 +175,7 @@ Note that if an OpenTelemetry span is active when the MCP SDK sends the request,
 
 ### Tool Output, Empty Replies, and Binary Blocks
 
-Text blocks and embedded text resources are written to `stdout` (or `stderr` when `isError` is true). A tool that returns no content blocks prints `{"result":null}` followed by a newline on `stdout`.
+Text blocks and embedded text resources are written to `stdout` (or `stderr` when `isError` is true). A tool that returns no content blocks with `structuredContent={"result": null}` prints `{"result":null}` followed by a newline on `stdout` (empty content with no `structuredContent` prints nothing).
 
 Image, audio, and binary embedded resource blocks are handled according to whether the call runs through a [session](../reference/glossary.md#session) on a root that keeps session folders:
 
