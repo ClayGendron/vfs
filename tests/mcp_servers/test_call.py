@@ -1971,6 +1971,40 @@ async def test_http_sse_replies_ping_resumption_and_stateful_404_regression(
         await fs.close()
 
 
+async def test_a_successful_sse_reply_is_parsed_only_by_the_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """vfs's observer parses no byte of an SSE reply that answers the call; the SDK's parse is the only one."""
+    text = "x" * 200_000
+
+    def on_call(req_id: Any, _params: dict[str, Any], request: httpx2.Request) -> httpx2.Response:
+        note = {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "hi"}}
+        ping = b"event: message\ndata: " + json.dumps(note).encode() + b"\n\n"
+        reply = b"event: message\ndata: " + _jsonrpc_ok(req_id, {"content": [{"type": "text", "text": text}]})
+        return httpx2.Response(
+            200, headers={"content-type": "text/event-stream"}, content=ping + reply + b"\n\n", request=request
+        )
+
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: _make_http_mock(on_call))
+    parsed_sizes: list[int] = []
+
+    class _CountingJson:
+        @staticmethod
+        def loads(data: Any) -> Any:
+            parsed_sizes.append(len(data))
+            return json.loads(data)
+
+    monkeypatch.setattr(transport_module, "json", _CountingJson)
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("srv", "https://sse-ok.example/mcp")
+        await fs.grant("/mcp/srv/tools", "ann", "contribute", authority=SYSTEM)
+        parsed_sizes.clear()
+        r = await fs.exec("/mcp/srv/tools/act", authority=ANN)
+        assert r.success and r.stdout == text + "\n"
+        assert parsed_sizes and max(parsed_sizes) < 1_000
+    finally:
+        await fs.close()
+
+
 async def test_deep_json_shared_dag_key_naming_and_unsent_prep_timeout_regression(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

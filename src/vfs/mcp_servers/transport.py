@@ -143,7 +143,12 @@ class CallErrorClassification:
 
 @dataclass(slots=True)
 class HttpObservation:
-    """Per-request HTTP transport facts recorded without inspecting SDK exception text."""
+    """Per-request HTTP transport facts recorded without inspecting SDK exception text.
+
+    The ``sse_*`` facts are read only to classify a failed call. A completed SSE
+    ``message`` event is parsed only once a later one completes or a fact is read,
+    so the event that answers a successful call is never parsed beside the SDK.
+    """
 
     is_http: bool = False
     track_call_reply: bool = False
@@ -154,10 +159,11 @@ class HttpObservation:
     stream_failed: bool = False
     transport_failed: bool = False
     resumption_failed: bool = False
-    sse_invalid_json: bool = False
-    sse_unreadable_json: bool = False
-    sse_has_result: bool = False
-    sse_has_jsonrpc_error: bool = False
+    _sse_invalid_json: bool = False
+    _sse_unreadable_json: bool = False
+    _sse_has_result: bool = False
+    _sse_has_jsonrpc_error: bool = False
+    _sse_pending: list[bytes] | None = None
     body_chunks: list[bytes] = field(default_factory=list)
     _parsed_body_ready: bool = False
     _parsed_body_ok: bool = False
@@ -173,18 +179,54 @@ class HttpObservation:
         self.stream_failed = False
         self.transport_failed = False
         self.resumption_failed = False
-        self.sse_invalid_json = False
-        self.sse_unreadable_json = False
-        self.sse_has_result = False
-        self.sse_has_jsonrpc_error = False
+        self._sse_invalid_json = False
+        self._sse_unreadable_json = False
+        self._sse_has_result = False
+        self._sse_has_jsonrpc_error = False
         self.clear_body()
 
     def clear_body(self) -> None:
-        """Release captured response chunks and any cached parsed JSON payload."""
+        """Release captured response chunks, any held SSE event, and any cached parsed JSON payload."""
         self.body_chunks.clear()
+        self._sse_pending = None
         self._parsed_body_ready = False
         self._parsed_body_ok = False
         self._parsed_body = None
+
+    def hold_sse_message(self, data_lines: list[bytes]) -> None:
+        """Hold one completed SSE ``message`` event's data lines unparsed, observing the one held before it."""
+        self._observe_pending_sse()
+        self._sse_pending = data_lines
+
+    @property
+    def sse_invalid_json(self) -> bool:
+        """Whether an observed SSE ``message`` event's data was not parseable JSON."""
+        self._observe_pending_sse()
+        return self._sse_invalid_json
+
+    @property
+    def sse_unreadable_json(self) -> bool:
+        """Whether an observed SSE ``message`` event was JSON but no JSON-RPC message this client reads."""
+        self._observe_pending_sse()
+        return self._sse_unreadable_json
+
+    @property
+    def sse_has_result(self) -> bool:
+        """Whether an observed SSE ``message`` event carried a JSON-RPC result with an id."""
+        self._observe_pending_sse()
+        return self._sse_has_result
+
+    @property
+    def sse_has_jsonrpc_error(self) -> bool:
+        """Whether an observed SSE ``message`` event carried a JSON-RPC error object."""
+        self._observe_pending_sse()
+        return self._sse_has_jsonrpc_error
+
+    def _observe_pending_sse(self) -> None:
+        pending = self._sse_pending
+        if pending is not None:
+            self._sse_pending = None
+            _observe_sse_message(self, b"\n".join(pending))
 
     def _parse_body(self) -> tuple[bool, Any]:
         if self._parsed_body_ready:
@@ -818,19 +860,19 @@ def _observe_sse_message(obs: HttpObservation, payload: bytes) -> None:
     try:
         parsed = json.loads(payload)
     except (ValueError, UnicodeDecodeError, RecursionError):
-        obs.sse_invalid_json = True
+        obs._sse_invalid_json = True
         return
     if _is_jsonrpc_error_obj(parsed):
-        obs.sse_has_jsonrpc_error = True
+        obs._sse_has_jsonrpc_error = True
     elif isinstance(parsed, dict) and parsed.get("jsonrpc") == "2.0":
         if "method" in parsed:
             return
         if "result" in parsed and "id" in parsed:
-            obs.sse_has_result = True
+            obs._sse_has_result = True
             return
-        obs.sse_unreadable_json = True
+        obs._sse_unreadable_json = True
     else:
-        obs.sse_unreadable_json = True
+        obs._sse_unreadable_json = True
 
 
 class _SseEventTracker:
@@ -863,9 +905,11 @@ class _SseEventTracker:
     def feed_line(self, line: bytes, obs: HttpObservation) -> None:
         if not line:
             if self._data_lines and self._event_type in ("", "message"):
-                _observe_sse_message(obs, b"\n".join(self._data_lines))
+                obs.hold_sse_message(self._data_lines)
+                self._data_lines = []
+            else:
+                self._data_lines.clear()
             self._event_type = ""
-            self._data_lines.clear()
             return
         if line[0] == 0x3A:
             return
