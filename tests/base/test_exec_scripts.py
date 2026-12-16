@@ -352,20 +352,22 @@ async def test_the_refusals_of_a_stored_file(monkeypatch: pytest.MonkeyPatch) ->
         below = await fs.exec("/hidden.sh", authority=ANN)
         for ans in (missing, below):
             assert (ans.success, ans.exit_code, ans.stdout, ans.stderr) == (False, 127, "", "")
-            assert ans.errors[0].kind == ErrorKind.not_found
-        assert missing.errors[0].kind == below.errors[0].kind
+            assert len(ans.errors) == 1 and ans.errors[0].kind == ErrorKind.not_found
+        assert missing.errors[0].message == below.errors[0].message
 
-        # At list -> permission_denied 126.
+        # At list -> permission_denied 126 without leaking the executable bit.
         at_list = await fs.exec("/listed/s.sh", authority=ANN)
         assert (at_list.success, at_list.exit_code, at_list.stdout, at_list.stderr) == (False, 126, "", "")
-        assert at_list.errors[0].kind == ErrorKind.permission_denied
+        assert len(at_list.errors) == 1 and at_list.errors[0].kind == ErrorKind.permission_denied
+        assert "executable bit" not in (at_list.errors[0].message or "")
 
         # Anonymous below read -> unauthenticated 126, identical at existing and missing paths.
         anon_exist = await fs.exec("/hidden.sh", authority=ANON)
         anon_miss = await fs.exec("/nowhere.sh", authority=ANON)
         for ans in (anon_exist, anon_miss):
             assert (ans.success, ans.exit_code, ans.stdout, ans.stderr) == (False, 126, "", "")
-            assert ans.errors[0].kind == ErrorKind.unauthenticated
+            assert len(ans.errors) == 1 and ans.errors[0].kind == ErrorKind.unauthenticated
+        assert anon_exist.errors[0].message == anon_miss.errors[0].message
 
         # Directory -> wrong_kind 126.
         on_dir = await fs.exec("/pub/dir", authority=ANN)
@@ -668,6 +670,37 @@ async def test_a_script_stored_as_bytes_runs(monkeypatch: pytest.MonkeyPatch) ->
         assert r.errors[0].kind == ErrorKind.budget_exhausted
     finally:
         await nosize_bytes.close()
+
+    # 4b. Short #! interpreter carrying a lone surrogate from a custom storage is sanitized and JSON-serializable.
+    class EngineRangeRowStorage(CustomRowStorage):
+        def traits(self) -> dict[str, str]:
+            return {**super().traits(), "read_range": "engine"}
+
+    surrogate_shebang = AsyncVirtualFileSystem(
+        storage=EngineRangeRowStorage(
+            lambda *a, **kw: Rows[EntryRow](
+                ops=("read",),
+                rows=[
+                    EntryRow(
+                        path=Path("/x.sh"),
+                        kind="file",
+                        executable=True,
+                        source="text",
+                        content="#!/usr/bin/py\ud800\n",
+                        size_bytes=16,
+                    )
+                ],
+            )
+        )
+    )
+    try:
+        r = await surrogate_shebang.exec("/x.sh", authority=ANN)
+        assert (r.success, r.exit_code) == (False, 126)
+        assert r.errors[0].kind == ErrorKind.wrong_kind
+        assert "/usr/bin/py?: bad interpreter: No such file or directory" in (r.errors[0].message or "")
+        assert r.model_dump_json()
+    finally:
+        await surrogate_shebang.close()
 
     assert machines == 0
 

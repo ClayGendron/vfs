@@ -125,13 +125,14 @@ class Run(Outcome):
     """``$?``: the last command's status, or the status of the refusal when nothing ran. For a line, 2 when it
     could not run as written, 124 when its deadline passed, 130 when it was cancelled and 137 when a budget ended it."""
     statuses: tuple[tuple[int, ...], ...] = ()
-    """``PIPESTATUS`` after each pipeline of a line's top level that set it, in order: ``((1, 0),)`` for
-    ``cat /nope | wc -l``. A pipeline inside a loop, a function or a compound command adds no entry
-    of its own, so the tuple is bounded by the line's text. A pipeline that did not run, a function
-    definition and a compound command that ran no pipeline set none and add no entry. Empty for ``exec``."""
+    """``PIPESTATUS`` after each top-level pipeline of a ``cli`` line or a stored script run through ``exec``,
+    in order: ``((1, 0),)`` for ``cat /nope | wc -l``. A pipeline inside a loop, a function or a compound
+    command adds no entry of its own, so the tuple is bounded by the source text. A pipeline that did not run,
+    a function definition and a compound command that ran no pipeline set none and add no entry. Empty for
+    ``exec`` of a tool or a storage that reports none."""
     fuel_used: int = 0
-    """The instructions a line executed inside the machine's module, a function of the line and its replies.
-    0 for ``exec``."""
+    """The instructions a ``cli`` line or a stored script run through ``exec`` executed inside the machine's
+    module, a function of the source and its replies. 0 for ``exec`` of a tool or a storage that reports none."""
 
     @field_validator("exit_code", "fuel_used", mode="before")
     @classmethod

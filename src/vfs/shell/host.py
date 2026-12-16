@@ -40,6 +40,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, TypeVar, cast
 
 from vfs import decisions
@@ -455,7 +456,7 @@ async def run_session_cli(
 # What the machine reports of a line that ran to its end: its directory, the bytes counted, the variables kept.
 _End = tuple[str, int, list[tuple[str, str]] | None]
 
-_NOT_UNICODE: Final = "the line and its directory are Unicode text, and one holds a lone surrogate"
+_NOT_UNICODE: Final = "the line, directory, arguments, and environment are Unicode text, and one holds a lone surrogate"
 _SYSTEM_ACTOR_DETAIL: Final = "a line never runs as the system actor; name the caller's authority"
 
 
@@ -548,7 +549,8 @@ async def _line_run(
     via = Line(text=line, cwd=cwd)
 
     async def _run_bound() -> tuple[Run, _End | None]:
-        budget_token = _LINE_CEILINGS.set(ActiveLineBudget(limits=dict(limits), fuel=fuel, deadline=deadline))
+        active = ActiveLineBudget(limits=MappingProxyType(dict(limits)), fuel=fuel, deadline=deadline)
+        budget_token = _LINE_CEILINGS.set(active)
         try:
             with decisions.in_line(via):
                 return await _driven(fs, line, authority, start, limits, deadline, name=name)

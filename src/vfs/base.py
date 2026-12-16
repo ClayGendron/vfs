@@ -266,21 +266,13 @@ from vfs.session_records import (
 )
 from vfs.shell.host import (
     START_STATE,
-    effective_script_source_bytes,
     line_refusal,
     refused_line,
     router_lines,
     run_cli,
-    run_script,
     run_session_cli,
 )
-from vfs.shell.scripts import (
-    NO_BODY_DETAIL,
-    SCRIPT_BYTES_COLUMNS,
-    SCRIPT_TEXT_COLUMNS,
-    check_script_row,
-    script_read_range,
-)
+from vfs.shell.scripts import run_stored_script
 from vfs.steps import STEPS, Mutation
 from vfs.storage import (
     StorageBackend,
@@ -310,7 +302,6 @@ if TYPE_CHECKING:
     from vfs.ops import Op
     from vfs.paths import ObjectKind
     from vfs.session_records import Rewind, SessionScope
-    from vfs.shell.invocation import Router
     from vfs.storage import FolderLeft
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.tools import Tool
@@ -3578,28 +3569,12 @@ class AsyncVirtualFileSystem(Kernel):
         admitted = await self._admit("exec", Run, call, plan=())
         if admitted.answer is not None:
             return admitted.answer
-        router: Router = self if guard is None else guard
-        source_bytes = effective_script_source_bytes(self._lines)
-        byte_range = script_read_range(source_bytes)
         with exec_depth():
-            first = await _fetch_script_row(router, full, SCRIPT_TEXT_COLUMNS, byte_range, who)
-            if isinstance(first, Run):
-                return first
-            checked = check_script_row(first, path=full, source_bytes=source_bytes, from_bytes_read=False)
-            if checked.need_bytes_read:
-                second = await _fetch_script_row(router, full, SCRIPT_BYTES_COLUMNS, byte_range, who)
-                if isinstance(second, Run):
-                    return second
-                checked = check_script_row(second, path=full, source_bytes=source_bytes, from_bytes_read=True)
-            if checked.refusal is not None:
-                return refused("exec", checked.refusal, answer=Run)
-            assert checked.text is not None
-            return await run_script(
-                router,
-                checked.text,
-                who,
-                self._lines,
-                name=str(full),
+            return await run_stored_script(
+                self if guard is None else guard,
+                full,
+                authority=who,
+                lines=self._lines,
                 args=words,
                 cwd=str(cwd),
                 stdin=stdin,
@@ -5846,19 +5821,3 @@ def _enforce_grep_budget(result: Rows[GrepHit], budget: ReadBudget) -> Rows[Grep
             return result.model_copy(update={"rows": tuple(kept), "errors": [*result.errors, warning]})
         kept.append(row)
     return result
-
-
-async def _fetch_script_row(
-    router: Router,
-    path: Path,
-    columns: frozenset[str],
-    byte_range: tuple[int, int],
-    authority: Authority,
-) -> EntryRow | Run:
-    """Read one bounded row for a stored script through *router*, or a failed ``exec`` :class:`Run`."""
-    answer = await router.read(str(path), columns=columns, range=byte_range, authority=authority)
-    if not answer.success:
-        return refused("exec", *answer.errors, answer=Run)
-    if not answer.rows:
-        return refused("exec", classified(ErrorKind.wrong_kind, path, detail=NO_BODY_DETAIL), answer=Run)
-    return answer.rows[0]
