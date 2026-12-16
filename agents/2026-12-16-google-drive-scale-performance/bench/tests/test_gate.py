@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from ..gate import HARNESS_VERSION, Refused, check_comparable
+from ..gate import HARNESS_VERSION, RefusedError, check_comparable
 
 
 def _meta(**changes: Any) -> dict[str, Any]:
@@ -27,7 +27,7 @@ def _result(meta: dict[str, Any], workloads: list[dict[str, Any]] | None = None)
 
 @pytest.mark.parametrize("field", ["kernel_commit", "scale", "engine", "harness_version"])
 def test_refuses_files_that_measured_different_things(field: str) -> None:
-    with pytest.raises(Refused, match=field):
+    with pytest.raises(RefusedError, match=field):
         check_comparable(_result(_meta()), _result(_meta(**{field: "other"})))
 
 

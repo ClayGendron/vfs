@@ -17,15 +17,20 @@ import json
 import os
 import pathlib
 import platform
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
-from typing import Any, cast
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, cast
+
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import create_async_engine
 
 import vfs
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
 from vfs.models.rows import SCHEMA_FORMAT_VERSION
 
 from .corpus import (
@@ -36,17 +41,29 @@ from .corpus import (
     build_snapshot,
     snapshot_manifest_path,
 )
-from .gate import HARNESS_VERSION, Refused, check_comparable
+from .gate import HARNESS_VERSION, RefusedError, check_comparable
 from .meter import compare_results
 from .workloads import ALL_FRONTS, run_front_workloads
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
 
 ENV_LINUX_DIR = "VFS_BENCH_LINUX_DIR"
 ENV_SNAPSHOT_DIR = "VFS_BENCH_SNAPSHOT_DIR"
 ENV_PG_URL = "VFS_BENCH_PG_URL"
 
 
-class Usage(Exception):
+class UsageError(Exception):
     """A command line the harness refuses, with the reason and what to do instead."""
+
+
+@dataclass(frozen=True)
+class RunningProxy:
+    """The proxy child of one run: its process id and its two ports."""
+
+    pid: int
+    listen: int
+    stats: int
 
 
 # ---------------------------------------------------------------------------
@@ -77,7 +94,9 @@ async def run(args: argparse.Namespace) -> int:
     admin_url = _pg_url(args, engine)
     manifest_path = snapshot_manifest_path(engine, scale, snapshot_dir)
     if not manifest_path.exists():
-        raise Usage(f"no snapshot for {engine}/{scale} at schema {SCHEMA_FORMAT_VERSION} ({manifest_path}); run build")
+        raise UsageError(
+            f"no snapshot for {engine}/{scale} at schema {SCHEMA_FORMAT_VERSION} ({manifest_path}); run build"
+        )
     manifest = CorpusManifest.load(manifest_path)
     records: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="vfs-bench-", dir=snapshot_dir) as tmp:
@@ -108,12 +127,40 @@ def compare(args: argparse.Namespace) -> int:
     current = _load(args.current)
     try:
         check_comparable(baseline, current)
-    except Refused as exc:
+    except RefusedError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
     table, ok = compare_results(baseline["workloads"], current["workloads"])
     print(table)
     return 0 if ok or not args.strict_gate else 1
+
+
+@contextmanager
+def proxy_for(admin_url: str) -> Generator[RunningProxy, None, None]:
+    """Start the latency proxy in front of *admin_url*'s server; stop it by process id however the run ends."""
+    url = make_url(admin_url)
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "bench.latency_proxy",
+            "--upstream-host",
+            url.host or "127.0.0.1",
+            "--upstream-port",
+            str(url.port or 5432),
+        ],
+        cwd=pathlib.Path(__file__).resolve().parent.parent,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert child.stdout is not None
+        ports = json.loads(child.stdout.readline() or "{}")
+        if "listen" not in ports:
+            raise UsageError("the latency proxy did not start; run `python -m bench.latency_proxy` to see why")
+        yield RunningProxy(child.pid, ports["listen"], ports["stats"])
+    finally:
+        _stop(child)
 
 
 # ---------------------------------------------------------------------------
@@ -183,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "run":
             return asyncio.run(run(args))
         return compare(args)
-    except Usage as exc:
+    except UsageError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
 
@@ -196,14 +243,14 @@ def main(argv: list[str] | None = None) -> int:
 def _required_dir(given: str | None, env: str, hint: str) -> pathlib.Path:
     raw = given or os.environ.get(env)
     if not raw:
-        raise Usage(f"no directory given: pass it on the command line or set ${env}; {hint}")
+        raise UsageError(f"no directory given: pass it on the command line or set ${env}; {hint}")
     return pathlib.Path(raw)
 
 
 def _pg_url(args: argparse.Namespace, engine: str) -> str:
     url = args.pg_url or os.environ.get(ENV_PG_URL) or ""
     if engine in ("postgres", "both") and not url:
-        raise Usage(f"no PostgreSQL URL: pass --pg-url or set ${ENV_PG_URL}")
+        raise UsageError(f"no PostgreSQL URL: pass --pg-url or set ${ENV_PG_URL}")
     return url
 
 
@@ -211,8 +258,8 @@ def _engines(raw: str) -> list[EngineKind]:
     if raw == "both":
         return ["sqlite", "postgres"]
     if raw not in ("sqlite", "postgres"):
-        raise Usage(f"unknown engine {raw!r}")
-    return [cast("EngineKind", raw)]
+        raise UsageError(f"unknown engine {raw!r}")
+    return [raw]
 
 
 def _fronts(raw: str) -> list[str]:
@@ -221,14 +268,26 @@ def _fronts(raw: str) -> list[str]:
     names = [part.strip() for part in raw.split(",") if part.strip()]
     unknown = [name for name in names if name not in ALL_FRONTS]
     if unknown:
-        raise Usage(f"unknown fronts {unknown}; the fronts are {', '.join(ALL_FRONTS)}")
+        raise UsageError(f"unknown fronts {unknown}; the fronts are {', '.join(ALL_FRONTS)}")
     return names
+
+
+def _stop(child: subprocess.Popen[str]) -> None:
+    if child.poll() is None:
+        os.kill(child.pid, signal.SIGTERM)
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.kill(child.pid, signal.SIGKILL)
+            child.wait(timeout=10)
+    if child.stdout is not None:
+        child.stdout.close()
 
 
 def _load(path: str) -> dict[str, Any]:
     data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
     if not isinstance(data, dict) or "meta" not in data:
-        raise Usage(f"{path} carries no metadata; it was written by an older harness and cannot be compared")
+        raise UsageError(f"{path} carries no metadata; it was written by an older harness and cannot be compared")
     return data
 
 
