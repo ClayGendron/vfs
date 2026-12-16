@@ -1218,6 +1218,32 @@ async def test_a_line_run_on_a_file_system_is_bounded_by_its_hop_budget() -> Non
             await fs.close()
 
 
+async def test_a_script_of_a_bare_line_takes_no_place_of_lines(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``bash FILE`` under ``run_line`` takes no place of ``lines``; under ``cli`` it shares the one its line holds."""
+    asked: list[asyncio.Semaphore | None] = []
+    real = host_module._line_run
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        asked.append(kwargs["turns"])
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(host_module, "_line_run", spy)
+    fs = AsyncVirtualFileSystem(log=False)
+    try:
+        assert (await fs.write(path="/w/s.sh", content="echo in\n", parents=True, authority=SYSTEM)).success
+        given = asyncio.Semaphore(1)
+        for ran in (
+            await run_line(fs, "bash /w/s.sh", ANN),
+            await run_line(fs, "bash /w/s.sh", ANN, turns=given),
+            await fs.cli("bash /w/s.sh", authority=ANN),
+        ):
+            assert (ran.exit_code, ran.stdout) == (0, "in\n"), ran.stderr
+        shared = fs._lines.turns
+        assert asked == [None, None, given, None, shared, shared]
+    finally:
+        await fs.close()
+
+
 async def test_a_script_run_counts_the_statements_of_one_read() -> None:
     """For a named caller on a warm storage, exec issues exactly the three SQL statements of one read before running."""
     storage = InMemoryStorage()

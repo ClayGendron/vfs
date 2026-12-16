@@ -120,10 +120,14 @@ class ShellBudgets(NamedTuple):
 
 
 class RouterLines:
-    """A router's shell side: typed budgets and a lazily created concurrency semaphore."""
+    """A router's shell side: typed budgets and a lazily created concurrency semaphore.
 
-    def __init__(self, budgets: ShellBudgets) -> None:
+    ``bounded=False`` gives budgets that share no bound: their lines take no place of ``lines``.
+    """
+
+    def __init__(self, budgets: ShellBudgets, *, bounded: bool = True) -> None:
         self.budgets = budgets
+        self.bounded = bounded
         self._turns: asyncio.Semaphore | None = None
 
     @property
@@ -161,9 +165,10 @@ def host_budgets(given: Mapping[str, int] | None = None) -> dict[str, int]:
     return ShellBudgets.from_mapping(given)._asdict()
 
 
-def router_lines(given: Mapping[str, int] | None = None) -> RouterLines:
-    """The budgets :class:`ShellBudgets` gives for ``given``, and a lazy turn semaphore for its ``lines``."""
-    return RouterLines(ShellBudgets.from_mapping(given))
+def router_lines(given: Mapping[str, int] | None = None, *, bounded: bool = True) -> RouterLines:
+    """The budgets :class:`ShellBudgets` gives for ``given``, and a lazy turn semaphore for its ``lines``,
+    or none when not ``bounded``."""
+    return RouterLines(ShellBudgets.from_mapping(given), bounded=bounded)
 
 
 def _budget_parts(ended: Mapping[str, Any] | None) -> tuple[str, int | None] | None:

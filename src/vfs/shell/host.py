@@ -288,7 +288,9 @@ async def run_line(
     instant it must end by, ``DEADLINE_SECONDS`` from the call when not given. ``name`` sets
     ``$0`` and the prefix of the shell's diagnostics (``SHELL_NAME`` by default), and ``args``
     sets the positional parameters ``$1`` onward. A script the line runs by ``bash FILE`` nests no
-    deeper than ``fs``'s own ``hop_budget()``, as it would under ``cli``.
+    deeper than ``fs``'s own ``hop_budget()``, as it would under ``cli``. It runs under the shell's default
+    budgets, lowered where the line's ``limits``, ``fuel`` or ``deadline`` are lower, since this call is
+    given no router's budgets, and it takes no place of ``turns``: it runs inside the line.
 
     ``turns`` bounds how many lines run at once, as a router's ``lines`` budget does: the line takes
     one before its machine is made and gives it back however it ends. While it waits it holds no
@@ -541,7 +543,7 @@ async def _cli_run(
         limits=run_limits,
         fuel=run_fuel,
         deadline=run_deadline,
-        turns=lines.turns,
+        turns=lines.turns if lines.bounded else None,
         name=name,
         args=args,
         lines=lines,
@@ -970,7 +972,8 @@ class _Host:
             return ExecStreams(
                 (), run_of(refused("exec", classified(ErrorKind.budget_exhausted, target, detail=detail)))
             )
-        effective_lines = self._lines if self._lines is not None else router_lines()
+        # A bare run_line knows no router's budgets or bound: its script runs under the defaults and takes no place.
+        effective_lines = self._lines if self._lines is not None else router_lines(bounded=False)
         source_bytes = effective_script_source_bytes(effective_lines)
         loaded = await read_stored_script(
             self._fs,
