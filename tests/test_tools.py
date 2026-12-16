@@ -926,11 +926,12 @@ async def test_tool_places_and_run_in_tool_thread_edges(
     assert await live_task2 is True
     assert places.held_count == 1 and places.waiting_count == 0
 
-    # _remove_waiter when already popped and _wake_tool_waiter on a done waiter nudge remaining waiters cleanly.
+    # Leaving when already passed over and waking a waiter that already left change nothing.
     ghost = offload_module._ToolWaiter(running_loop, running_loop.create_future())
     ghost.future.set_result(None)
-    places._remove_waiter(ghost)
-    _wake_tool_waiter(places, ghost.future)
+    places._leave(ghost)
+    _wake_tool_waiter(ghost.future)
+    assert places.held_count == 1 and places.waiting_count == 0
     places.release()
     assert places.held_count == 0
 
@@ -1027,6 +1028,93 @@ async def test_tool_places_and_run_in_tool_thread_edges(
     closed_gate.set()
     await asyncio.to_thread(closed_done.wait, 2.0)
     assert dropped_closed == ["closed-drop"]
+
+
+async def test_a_given_back_place_goes_to_the_longest_waiter_and_a_leaver_passes_it_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutant: let a newcomer take a place a waiter is owed, requeue a woken waiter, or strand a handed place."""
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    places = ToolPlaces()
+    order: list[str] = []
+
+    async def _wait(name: str, deadline: Deadline) -> None:
+        if await places.acquire(deadline):
+            order.append(name)
+
+    async def _settle() -> None:
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+    # Each round gives the place back and a newcomer arrives in the same tick: the place goes in arrival order.
+    assert await places.acquire(Deadline.never())
+    waiters = [
+        asyncio.create_task(_wait("W1", Deadline.never())),
+        asyncio.create_task(_wait("W2", Deadline.after(5.0))),
+    ]
+    await _settle()
+    newcomers = []
+    for round_no in range(50):
+        places.release()
+        newcomers.append(asyncio.create_task(_wait(f"N{round_no}", Deadline.after(5.0))))
+        await _settle()
+    assert order == ["W1", "W2", *(f"N{n}" for n in range(48))]
+    assert places.held_count == 1 and places.waiting_count == 2
+    places.release()
+    places.release()
+    places.release()
+    await asyncio.gather(*waiters, *newcomers)
+    assert places.held_count == 0 and places.waiting_count == 0
+
+    # A waiter handed the place but cancelled before it runs passes it on to the next waiter in line.
+    order.clear()
+    assert await places.acquire(Deadline.never())
+    first = asyncio.create_task(_wait("first", Deadline.after(5.0)))
+    second = asyncio.create_task(_wait("second", Deadline.never()))
+    await _settle()
+    places.release()
+    first.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await first
+    await second
+    assert order == ["second"] and places.held_count == 1 and places.waiting_count == 0
+
+    # A waiter cancelled while queued leaves the queue; one whose deadline passes answers False and leaves it too.
+    unbounded = asyncio.create_task(_wait("unbounded", Deadline.never()))
+    last = asyncio.create_task(_wait("last", Deadline.never()))
+    bounded = asyncio.create_task(_wait("bounded", Deadline.after(0.05)))
+    await _settle()
+    unbounded.cancel()
+    places.release()
+    with contextlib.suppress(asyncio.CancelledError):
+        await unbounded
+    await last
+    assert order == ["second", "last"] and places.held_count == 1
+    late = asyncio.create_task(_wait("late", Deadline.after(0.05)))
+    await bounded
+    assert await places.acquire(Deadline.after(0.01)) is False
+    await late
+    assert order == ["second", "last"] and places.held_count == 1 and places.waiting_count == 0
+
+    # A place handed to a waiter whose loop then closes before it runs is taken back by the next caller.
+    def _strand_on_a_closed_loop() -> asyncio.Task[bool]:
+        other = asyncio.new_event_loop()
+        stranded = other.create_task(places.acquire(Deadline.never()))
+        other.run_until_complete(asyncio.sleep(0))
+        places.release()
+        other.close()
+        return stranded
+
+    stranded = await asyncio.to_thread(_strand_on_a_closed_loop)
+    assert places.held_count == 1 and places.waiting_count == 0
+    assert await places.acquire(Deadline.after(1.0)) is True
+    places.release()
+    assert places.held_count == 0
+    # The stranded waiter's coroutine closed afterwards gives back nothing a second time.
+    coro = stranded.get_coro()
+    assert coro is not None
+    coro.close()
+    assert places.held_count == 0 and places.waiting_count == 0
 
 
 async def test_a_lent_place_goes_back_once_and_a_hop_lends_only_while_live(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -78,7 +78,7 @@ import threading
 import weakref
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeVar
@@ -378,6 +378,13 @@ _tool_places: weakref.WeakSet[ToolPlaces] = weakref.WeakSet()
 class ToolPlaces:
     """Loop-independent count of concurrent plain tool threads admitted for one file system.
 
+    Places are handed out first-come: a place given back goes straight to the
+    longest live waiter, whatever its loop, so a newcomer never takes a place
+    while a waiter is queued, and a woken waiter never queues again. A waiter
+    that leaves by its deadline or by cancellation drops out of the queue, and
+    passes on a place handed to it before it ran. A place handed to a waiter
+    whose loop closed before it ran is taken back by the next acquire or release.
+
     Guarded by its own lock so a file system may be used from one event loop
     after another, and tracked weakly so a forked child resets every live
     instance to zero held places when parent threads vanish.
@@ -387,12 +394,13 @@ class ToolPlaces:
         self._lock = threading.Lock()
         self._held = 0
         self._waiters: deque[_ToolWaiter] = deque()
+        self._handed: list[_ToolWaiter] = []
         with _places_lock:
             _tool_places.add(self)
 
     @property
     def held_count(self) -> int:
-        """Number of tool thread places currently held."""
+        """Number of tool thread places currently held, counting those handed to a waiter not yet woken."""
         with self._lock:
             return self._held
 
@@ -403,77 +411,87 @@ class ToolPlaces:
             return len(self._waiters)
 
     async def acquire(self, deadline: Deadline) -> bool:
-        """Acquire one place within *deadline*; return ``False`` on timeout without holding a place."""
+        """Acquire one place within *deadline*, after every caller already waiting; ``False`` on timeout."""
         loop = asyncio.get_running_loop()
-        while True:
-            with self._lock:
-                if self._held < TOOL_WORKERS:
-                    self._held += 1
-                    return True
-                remaining = deadline.remaining()
-                if remaining is not None and remaining <= 0:
-                    return False
-                waiter = _ToolWaiter(loop, loop.create_future())
-                self._waiters.append(waiter)
-
-            try:
-                if remaining is None:
-                    await waiter.future
-                else:
-                    await asyncio.wait_for(asyncio.shield(waiter.future), timeout=remaining)
-            except TimeoutError:
-                self._remove_waiter(waiter)
+        self._reclaim_stranded()
+        with self._lock:
+            if self._held < TOOL_WORKERS:
+                self._held += 1
+                return True
+            remaining = deadline.remaining()
+            if remaining is not None and remaining <= 0:
                 return False
-            except BaseException:
-                self._remove_waiter(waiter)
-                raise
+            waiter = _ToolWaiter(loop, loop.create_future())
+            self._waiters.append(waiter)
+        try:
+            if remaining is None:
+                await waiter.future
+            else:
+                await asyncio.wait_for(asyncio.shield(waiter.future), timeout=remaining)
+        except TimeoutError:
+            self._leave(waiter)
+            return False
+        except BaseException:
+            self._leave(waiter)
+            raise
+        with self._lock:
+            self._handed.remove(waiter)
+        return True
 
     def release(self) -> None:
-        """Return one held place and wake the front live waiter on each distinct waiting loop."""
-        with self._lock:
-            self._held = max(0, self._held - 1)
-        self._notify_waiters()
+        """Hand one held place to the longest live waiter, or return it to the count when none waits."""
+        self._reclaim_stranded()
+        self._hand_on()
 
-    def _notify_waiters(self) -> None:
-        """Pop and schedule wakeups for the front live waiter of each distinct event loop."""
-        to_wake: list[_ToolWaiter] = []
-        seen_loops: set[int] = set()
-        kept: deque[_ToolWaiter] = deque()
-        with self._lock:
-            if self._held >= TOOL_WORKERS or not self._waiters:
-                return
-            while self._waiters:
-                waiter = self._waiters.popleft()
-                if waiter.loop.is_closed() or waiter.future.done():
-                    continue
-                loop_id = id(waiter.loop)
-                if loop_id not in seen_loops:
-                    seen_loops.add(loop_id)
-                    to_wake.append(waiter)
-                else:
-                    kept.append(waiter)
-            self._waiters = kept
-        for waiter in to_wake:
+    def _hand_on(self) -> None:
+        """Pass one held place to the front live waiter, skipping waiters whose loop closed or who left."""
+        while True:
+            with self._lock:
+                waiter = None
+                while self._waiters and waiter is None:
+                    front = self._waiters.popleft()
+                    if not (front.loop.is_closed() or front.future.done()):
+                        waiter = front
+                if waiter is None:
+                    self._held = max(0, self._held - 1)
+                    return
+                waiter.granted = True
+                self._handed.append(waiter)
             try:
-                waiter.loop.call_soon_threadsafe(_wake_tool_waiter, self, waiter.future)
+                waiter.loop.call_soon_threadsafe(_wake_tool_waiter, waiter.future)
             except RuntimeError:  # pragma: no cover - loop closed between is_closed() and call_soon_threadsafe
+                with self._lock:
+                    self._handed.remove(waiter)
                 continue
+            return
 
-    def _remove_waiter(self, waiter: _ToolWaiter) -> None:
-        """Remove *waiter* from the queue; if it was already popped to wake, nudge remaining waiters."""
+    def _leave(self, waiter: _ToolWaiter) -> None:
+        """Take *waiter* out of the queue, passing on the place if one was already handed to it."""
         with self._lock:
-            try:
-                self._waiters.remove(waiter)
+            if not waiter.granted:
+                with suppress(ValueError):
+                    self._waiters.remove(waiter)
                 return
-            except ValueError:
-                pass
-        self._notify_waiters()
+            if waiter not in self._handed:  # its loop closed and the place was already taken back
+                return
+            self._handed.remove(waiter)
+        self._hand_on()
+
+    def _reclaim_stranded(self) -> None:
+        """Pass on every place handed to a waiter whose loop closed before the waiter could run."""
+        with self._lock:
+            stranded = [w for w in self._handed if w.loop.is_closed()]
+            for waiter in stranded:
+                self._handed.remove(waiter)
+        for _ in stranded:
+            self._hand_on()
 
     def _reset_after_fork(self) -> None:  # pragma: no cover - runs only in a forked child
         """Reset lock, held count, and waiters in a forked child where no parent thread runs."""
         self._lock = threading.Lock()
         self._held = 0
         self._waiters = deque()
+        self._handed = []
 
 
 class PlaceBorrow:
@@ -661,11 +679,15 @@ def _nearest_lease(held: tuple[PlaceBorrow, ...], places: ToolPlaces) -> PlaceBo
     return next((b for b in reversed(held) if b.places is places), None)
 
 
-class _ToolWaiter(NamedTuple):
-    """One queued waiter awaiting a :class:`ToolPlaces` slot on its own event loop."""
+class _ToolWaiter:
+    """One queued waiter awaiting a :class:`ToolPlaces` slot on its own event loop; *granted* once handed one."""
 
-    loop: asyncio.AbstractEventLoop
-    future: asyncio.Future[None]
+    __slots__ = ("future", "granted", "loop")
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, future: asyncio.Future[None]) -> None:
+        self.loop = loop
+        self.future = future
+        self.granted = False
 
 
 class _ThreadOutcome(NamedTuple):
@@ -675,12 +697,10 @@ class _ThreadOutcome(NamedTuple):
     payload: Any
 
 
-def _wake_tool_waiter(places: ToolPlaces, waiter: asyncio.Future[None]) -> None:
-    """Wake *waiter* to re-check for a free place, or nudge the next waiter if *waiter* already left."""
-    if waiter.done():
-        places._notify_waiters()
-        return
-    waiter.set_result(None)
+def _wake_tool_waiter(waiter: asyncio.Future[None]) -> None:
+    """Wake *waiter*, which holds the place handed to it, unless it already left and passed the place on."""
+    if not waiter.done():
+        waiter.set_result(None)
 
 
 def _deliver_tool_result(
