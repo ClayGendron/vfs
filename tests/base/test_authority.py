@@ -305,6 +305,9 @@ async def test_locate_probes_existence_as_the_caller_not_the_system() -> None:
     # exists: the probe runs as the caller, else the default, else anonymous.
     storage = RecordingMemory()
     fs = AsyncVirtualFileSystem(storage=storage, default_authority=ALICE)
+    # Warm the one-time root shadowed-row probe before measuring locate calls.
+    await fs.stat("/", authority=SYSTEM)
+    storage.seen.clear()
     bob = Authority.of(Principal("bob"))
     await fs.locate("/x", exists=True, authority=bob)
     await fs.locate_edge("/x", "/y", exists=True)

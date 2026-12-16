@@ -518,8 +518,8 @@ async def test_long_mount_and_high_unicode_shadowed_rows_skip_in_bounded_queries
     ok(await parent_store.write(entries=shadow_entries, parents=True, authority=SYSTEM))
 
     parent_store.listings.clear()
-    page = ok(await fs.tree("/", after=long_mount, limit=1, authority=SYSTEM))
-    assert page.paths == ("/z.txt",)
+    page = ok(await fs.tree("/", after=long_mount, limit=2, authority=SYSTEM))
+    assert page.paths == ("/trash", "/z.txt")
     assert page.next_after is None
     assert len(parent_store.listings) <= 2
 
@@ -537,8 +537,8 @@ async def test_long_mount_and_high_unicode_shadowed_rows_skip_in_bounded_queries
         )
     )
     parent2.listings.clear()
-    resumed = ok(await fs2.tree("/", after="/sub/a.txt", limit=1, authority=SYSTEM))
-    assert resumed.paths == ("/z.txt",)
+    resumed = ok(await fs2.tree("/", after="/sub/a.txt", limit=2, authority=SYSTEM))
+    assert resumed.paths == ("/trash", "/z.txt")
     assert len(parent2.listings) == 1
     await fs.close()
     await fs2.close()

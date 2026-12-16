@@ -14,7 +14,8 @@ from vfs import AsyncVirtualFileSystem, Entry, InMemoryStorage, Path
 from vfs import pairs as pairs_mod
 from vfs.authority import Authority, Principal
 from vfs.models import Change, EntryRow
-from vfs.results import ErrorKind, Rows, Severity, classified
+from vfs.models.entry import BodyMetrics
+from vfs.results import ErrorKind, ResultError, Rows, Severity, classified
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -491,11 +492,21 @@ async def test_directory_source_duplicate_source_and_reserved_agents() -> None:
     assert len([c for c in src.log if c[0] == "read"]) == 2  # 1 sizing + 1 body read
     assert all(c[1]["paths"] == [Path("/f.txt")] for c in src.log if c[0] == "read")
 
-    # Reserved /.agents destination returns invalid cleanly (no raw ValidationError).
+    # /.agents is an ordinary path: copying onto /dst/.agents succeeds and reads back.
     ag = await fs.copy("/src/f.txt", "/dst/.agents", authority=ALICE)
-    assert ag.success is False and ag.errors[0].kind is ErrorKind.invalid
-    assert ag.errors[0].path == Path("/dst/.agents")
+    assert ag.success is True
+    assert (await fs.read("/dst/.agents", authority=ALICE)).one().content == "hi"
     await fs.close()
+
+
+def test_dest_entry_converts_validation_error_into_invalid_at_global_dest() -> None:
+    """Mutant: drop the except arm of _dest_entry, and a raw ValidationError escapes on a bad dest entry."""
+    pair = pairs_mod.CrossPair(
+        src_full=Path("/src/f.txt"), src_rel=Path("/f.txt"), dest_full=Path("/dst"), dest_rel=Path("/")
+    )
+    err = pairs_mod._dest_entry(pair, {"content": "hi"}, BodyMetrics(size_bytes=2, lines=1, content_hash="0" * 64))
+    assert isinstance(err, ResultError)
+    assert (err.kind, err.path) == (ErrorKind.invalid, Path("/dst"))
 
 
 async def test_non_db_source_edge_cases() -> None:

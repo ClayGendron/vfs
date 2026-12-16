@@ -127,15 +127,20 @@ Every verb returns an answer on one envelope, `Outcome`: a verb that finds or ch
 
 ## Everything is a file
 
-Files and directories live in one namespace. vfs keeps one directory in it for what it serves itself:
+Files and directories live in one namespace. The root keeps seven Unix names for what vfs serves itself; every other name at the root, and every name inside a mount, is the host's:
 
 ```
-/enterprise/auth.py                      the file
-/.vfs/                                   kept by vfs; nothing is written beneath it
-/.vfs/trash/enterprise/auth.py           the same file after a delete, until it is restored
+/bin/                                    tools the caller may see, served by the router
+/dev/                                    the four streams of a line (null, stderr, stdin, stdout)
+/home/                                   each caller's own files, held by the root storage
+/mcp/                                    one directory per connected server, served by the router
+/proc/                                   reserved for the mount table and running work
+/tmp/                                    each session's folder, held by the root storage
+/trash/                                  deleted files across every mount, served by the router
+/enterprise/auth.py                      an ordinary file in the host's tree
 ```
 
-A deleted file is still a path: read it through the trash view, and `restore` brings it back. Chunks, versions and edges belong to their file and are reached through it, never by a path of their own.
+Five of the seven (`bin`, `dev`, `mcp`, `proc`, `trash`) are views answered by the router and stored in no storage; `home` and `tmp` are held by the root storage. A deleted file stays addressable through the trash view, and `restore` brings it back. Chunks, versions and edges belong to their file and are reached through it, never by a path of their own.
 
 ## Storage is composed, not inherited
 

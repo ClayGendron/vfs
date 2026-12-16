@@ -95,6 +95,11 @@
     "types": []
   },
   {
+    "term": "Reserved name",
+    "summary": "One of the seven Unix names kept at the root of a file tree (bin, dev, home, mcp, proc, tmp, trash); ordinary inside a mount.",
+    "types": []
+  },
+  {
     "term": "Rewind",
     "summary": "Taking a session back to before one of its turns, and, when asked, putting back the files it changed since, all or nothing.",
     "types": ["Rewind"]
@@ -153,5 +158,10 @@
     "term": "Vid",
     "summary": "A short code, named for version and id, that stands for one file at one version, so a change can require it.",
     "types": ["Vid"]
+  },
+  {
+    "term": "View",
+    "summary": "A reserved root name (bin, dev, mcp, proc, trash) answered directly by the kernel and stored in no storage.",
+    "types": []
   }
 ]

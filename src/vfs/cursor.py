@@ -141,14 +141,16 @@ class Cursor:
             return Rows[EntryRow](ops=(self.op,))
         if pages_itself(mount):
             start_key = local.key
-            may_jump = not _touches_trash(kwargs)
+            may_jump = self.op != "ls" and not _touches_trash(kwargs)
             if (
                 may_jump
                 and covering is not None
                 and start_key is not None
                 and (start_cover := covering(start_key, mount)) is not None
             ):
-                start_key = _past_mount(start_cover.without_mount(mount.path), start_key)
+                local_cover = start_cover.without_mount(mount.path)
+                if start_key != local_cover:
+                    start_key = _past_mount(local_cover, start_key)
             answer = await ask(
                 mount, self.op, Rows[EntryRow], authority=authority, after=start_key, limit=self.limit, **kwargs
             )
@@ -191,7 +193,8 @@ class Cursor:
                     errors.append(wall_truncation("listing reached the wall-time budget while skipping covered mounts"))
                 key = None
                 break
-            jump = _past_mount(cover.without_mount(mount.path), key) if may_jump else key
+            local_cover = cover.without_mount(mount.path)
+            jump = _past_mount(local_cover, key) if may_jump and key != local_cover else key
             remaining = None if self.limit is None else max(1, self.limit - len(kept))
             step = await ask(mount, self.op, Rows[EntryRow], authority=authority, after=jump, limit=remaining, **kwargs)
             if not step.success:

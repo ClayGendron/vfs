@@ -92,7 +92,7 @@
     },
     {
       "title": "Explanation",
-      "groups": [{ "title": null, "pages": ["/explanation/why-vfs-stores-files-in-a-database", "/explanation/how-jobs-sessions-and-turns-fit-together"] }]
+      "groups": [{ "title": null, "pages": ["/explanation/why-vfs-stores-files-in-a-database", "/explanation/the-root-of-a-file-system", "/explanation/how-jobs-sessions-and-turns-fit-together"] }]
     },
     {
       "title": "Maintainers",

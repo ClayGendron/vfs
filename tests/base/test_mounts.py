@@ -25,7 +25,7 @@ from tests.support.base_doubles import (
     SpyCloseStorage,
     TransportFailStorage,
 )
-from vfs.authority import Authority
+from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import MountError
 from vfs.models import Change, EdgeRow, Entry, EntryRow, Node
@@ -1014,7 +1014,7 @@ async def test_shadow_filter_drops_ls_rows_beneath_a_deeper_mount() -> None:
     await root.add_mount(RecorderStorage(), "/a")
     result = await root.ls("/")
     assert "/a/ghost.txt" not in result.paths
-    assert result.paths == ("/a",)  # the row at the mount point is the mounted root, and it is the only one
+    assert result.paths == ("/a", "/bin", "/dev", "/mcp", "/trash")
 
 
 async def test_shadow_filter_drops_tree_rows_beneath_a_deeper_mount() -> None:
@@ -1164,13 +1164,13 @@ async def test_tree_budgets_depth_across_mounted_regions() -> None:
 
     # A mount deeper than the listing goes is not asked at all.
     depth1 = await root.tree("/", max_depth=1)
-    assert set(depth1.paths) == {"/data"}
+    assert set(depth1.paths) == {"/bin", "/data", "/dev", "/mcp", "/trash"}
     assert child.calls == []
 
     # A mount exactly at the depth shows its own row, which one stat gives, and is not listed.
     head = ("stat", {"path": "/", "columns": None})
     depth2 = await root.tree("/", max_depth=2)
-    assert set(depth2.paths) == {"/data", "/data/a"}
+    assert set(depth2.paths) == {"/bin", "/data", "/data/a", "/dev", "/mcp", "/trash"}
     assert child.calls == [head]
 
     child.calls.clear()
@@ -1321,3 +1321,64 @@ async def test_close_reraises_cancellation_from_a_storage_close() -> None:
     with pytest.raises(asyncio.CancelledError):
         await fs.close()
     assert fs._match_mount(Path("/m")) is None
+
+
+# ----------------------------------------------------------------------
+# Root layout: reserved root names and views listed at /
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "reserved"),
+    [
+        ("/bin", "bin"),
+        ("/bin/x", "bin"),
+        ("/dev", "dev"),
+        ("/home", "home"),
+        ("/mcp", "mcp"),
+        ("/proc", "proc"),
+        ("/trash", "trash"),
+    ],
+)
+async def test_add_mount_refuses_every_reserved_root_name_with_zero_statements(path: str, reserved: str) -> None:
+    """Mutant: drop the reserved-name check in add_mount, and a mount lands under a reserved root name."""
+    storage = RecorderStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    with pytest.raises(MountError) as refused_mount:
+        await fs.add_mount(InMemoryStorage(name="child"), path, parents=True, authority=Authority.system())
+    assert refused_mount.value.result is not None
+    [error] = refused_mount.value.result.errors
+    assert error.kind is ErrorKind.invalid
+    assert error.path == Path(path)
+    assert reserved in str(refused_mount.value)
+    assert storage.calls == []
+    assert [mount.path for mount in fs.mounts()] == [Path("/")]
+    await fs.close()
+
+
+async def test_add_mount_admits_reserved_name_inside_a_mount() -> None:
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mount(InMemoryStorage(), "/data", authority=Authority.system())
+    await fs.add_mount(InMemoryStorage(), "/data/bin", parents=True, authority=Authority.system())
+    assert Path("/data/bin") in [mount.path for mount in fs.mounts()]
+    await fs.close()
+
+
+async def test_ls_root_lists_views_mounts_and_session_tmp() -> None:
+    """Mutant: omit views from ls / or show /tmp outside a session, and the root listing drifts."""
+    fs = AsyncVirtualFileSystem()
+    system = Authority.system()
+    ann = Authority.of(Principal("ann"))
+    await fs.add_mount(InMemoryStorage(), "/data", authority=system)
+
+    listed = await fs.ls("/", authority=system)
+    assert listed.success
+    assert listed.paths == ("/bin", "/data", "/dev", "/mcp", "/trash")
+    assert all(row.kind == "directory" for row in listed.rows)
+    assert (await fs.stat("/proc", authority=system)).errors[0].kind is ErrorKind.not_found
+
+    session = await fs.session("s1", principal="ann")
+    assert (await fs.ls("/", authority=system)).paths == ("/bin", "/data", "/dev", "/mcp", "/tmp", "/trash")
+    assert (await fs.ls("/", authority=ann)).paths == ("/bin", "/data", "/dev", "/mcp", "/trash")
+    assert (await session.ls("/")).paths == ("/bin", "/data", "/dev", "/mcp", "/tmp", "/trash")
+    await fs.close()

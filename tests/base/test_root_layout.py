@@ -1,0 +1,396 @@
+"""Tests for the Unix root layout: views, mutation grammar, /dev, /proc, and shadowed rows."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import TYPE_CHECKING, Any
+
+from tests.support.base_doubles import BindableStorage
+from tests.support.statements import recorded
+from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal
+from vfs import views as views_module
+from vfs.paths import Path
+from vfs.results import ErrorKind
+from vfs.storage import TransportError
+
+if TYPE_CHECKING:
+    import pytest
+
+SYSTEM = Authority.system()
+ANN = Authority.of(Principal("ann"))
+ANON = Authority.anonymous()
+
+BARE = frozenset({"path", "kind"})
+VIEW_PATHS = ("/bin", "/dev", "/mcp", "/trash")
+DEV_STREAMS = ("/dev/null", "/dev/stderr", "/dev/stdin", "/dev/stdout")
+
+
+# ---------------------------------------------------------------------------
+# Root listing and tree
+# ---------------------------------------------------------------------------
+
+
+async def test_ls_root_shows_the_four_views_to_system_and_named_caller_under_none_posture() -> None:
+    """Mutant: withhold the four view rows or check rights on them, and ann under posture none sees no views."""
+    fs = AsyncVirtualFileSystem()
+    assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+
+    for who in (SYSTEM, ANN):
+        listed = await fs.ls("/", authority=who)
+        assert listed.success
+        assert listed.paths == VIEW_PATHS
+        assert all((row.kind, row.populated) == ("directory", BARE) for row in listed.rows)
+
+    anon = await fs.ls("/", authority=ANON)
+    assert anon.success is False
+    assert [e.kind for e in anon.errors] == [ErrorKind.unauthenticated]
+    await fs.close()
+
+
+async def test_ls_root_pages_at_limit_one_with_each_view_once() -> None:
+    """Mutant: merge views after paging or drop a frontier key, and limit=1 repeats or skips a view."""
+    fs = AsyncVirtualFileSystem()
+    assert (await fs.write(path="/a.txt", content="a", authority=SYSTEM)).success
+    assert (await fs.write(path="/z.txt", content="z", authority=SYSTEM)).success
+
+    whole = await fs.ls("/", authority=SYSTEM)
+    assert whole.success
+    assert whole.paths == ("/a.txt", "/bin", "/dev", "/mcp", "/trash", "/z.txt")
+
+    drained: list[Path] = []
+    after: str | None = None
+    while True:
+        page = await fs.ls("/", after=after, limit=1, authority=SYSTEM)
+        assert page.success
+        assert len(page.rows) <= 1
+        drained.extend(page.paths)
+        if page.next_after is None:
+            break
+        after = str(page.next_after)
+    assert tuple(drained) == whole.paths
+    await fs.close()
+
+
+async def test_tree_root_lists_each_view_once_and_never_walks_beneath_it() -> None:
+    """Mutant: walk beneath /dev in tree /, and /dev/null appears in tree /."""
+    fs = AsyncVirtualFileSystem()
+    assert (await fs.write(path="/docs/a.md", content="hi", parents=True, authority=SYSTEM)).success
+
+    treed = await fs.tree("/", authority=SYSTEM)
+    assert treed.success
+    assert treed.paths == ("/bin", "/dev", "/docs", "/docs/a.md", "/mcp", "/trash")
+    for view in VIEW_PATHS:
+        [row] = [r for r in treed.rows if r.path == view]
+        assert (row.kind, row.populated) == ("directory", BARE)
+    await fs.close()
+
+
+async def test_ls_root_adds_no_storage_statement() -> None:
+    """Mutant: query the storage for views on ls /, and the router issues more statements than storage.ls."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    assert (await fs.write(path="/docs/a.md", content="hi", parents=True, authority=SYSTEM)).success
+
+    # Warm the first-use shadowed-row check before measuring steady-state ls /.
+    assert (await fs.ls("/", authority=SYSTEM)).success
+
+    via_router = recorded(storage)
+    assert (await fs.ls("/", authority=SYSTEM)).success
+    router_count = len(via_router.verbs())
+
+    via_storage = recorded(storage)
+    assert (await storage.ls(path=Path("/"), authority=SYSTEM)).success
+    storage_count = len(via_storage.verbs())
+
+    assert router_count == storage_count
+    await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# Mutation grammar at views and inside mounts
+# ---------------------------------------------------------------------------
+
+
+async def test_mutations_at_views_are_refused_invalid_with_zero_statements() -> None:
+    """Mutant: drop the root-view grammar check, and writes beneath /bin reach storage."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    assert (await fs.write(path="/seed.txt", content="seed", authority=SYSTEM)).success
+    await fs.add_mount(InMemoryStorage(), "/data", authority=SYSTEM)
+
+    stmts = recorded(storage)
+    calls = [
+        fs.write(path="/bin/x", content="x", parents=True, authority=SYSTEM),
+        fs.mkdir("/bin/x", parents=True, authority=SYSTEM),
+        fs.delete("/bin/x", authority=SYSTEM),
+        fs.move("/seed.txt", "/bin/x", authority=SYSTEM),
+        fs.copy("/seed.txt", "/bin/x", authority=SYSTEM),
+        fs.copy("/bin/x", "/copied.txt", authority=SYSTEM),
+        fs.edit("/bin/x", old="a", new="b", authority=SYSTEM),
+    ]
+    for coro in calls:
+        res = await coro
+        assert res.success is False
+        assert [e.kind for e in res.errors] == [ErrorKind.invalid]
+        assert "Cannot write beneath '/bin': vfs serves what is there" in (res.error_message or "")
+    assert stmts == []
+
+    # Inside a mount, /data/bin/x is ordinary (including copy out of it).
+    in_mount = await fs.write(path="/data/bin/x", content="ok", parents=True, authority=SYSTEM)
+    assert in_mount.success
+    assert (await fs.copy("/data/bin/x", "/data/copied", authority=SYSTEM)).success
+    assert (await fs.read("/data/copied", authority=SYSTEM)).one().content == "ok"
+    await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# /dev, /proc, empty views, batches, fanout, and posture
+# ---------------------------------------------------------------------------
+
+
+async def test_dev_lists_the_four_streams_and_answers_reads_and_shell_lines() -> None:
+    """Mutant: omit /dev handling, and ls /dev or read /dev/null fails or hits storage."""
+    fs = AsyncVirtualFileSystem()
+
+    listed = await fs.ls("/dev", authority=ANN)
+    assert listed.success
+    assert listed.paths == DEV_STREAMS
+    assert all((row.kind, row.populated) == ("file", BARE) for row in listed.rows)
+    assert (await fs.stat("/dev", authority=ANN)).one().kind == "directory"
+    assert (await fs.tree("/dev", authority=ANN)).paths == DEV_STREAMS
+    assert (await fs.tree("/dev", max_depth=0, authority=ANN)).paths == ()
+
+    for stream in DEV_STREAMS:
+        st = await fs.stat(stream, authority=ANN)
+        assert st.success
+        assert (st.one().path, st.one().kind, st.one().populated) == (Path(stream), "file", BARE)
+
+    null = await fs.read("/dev/null", authority=ANN)
+    assert null.success
+    assert null.one().content == ""
+    assert null.one().size_bytes == 0
+
+    null_bytes = await fs.read("/dev/null", columns=frozenset({"data", "mime_type"}), range=(0, 10), authority=ANN)
+    assert null_bytes.success
+    row = null_bytes.one()
+    assert (row.data, row.mime_type, row.range_start, row.range_length, row.range_verified) == (
+        b"",
+        "text/plain",
+        0,
+        0,
+        False,
+    )
+
+    assert [e.kind for e in (await fs.read("/dev/null", version=1, authority=ANN)).errors] == [ErrorKind.not_found]
+    assert [e.kind for e in (await fs.read("/dev", authority=ANN)).errors] == [ErrorKind.wrong_kind]
+    assert [e.kind for e in (await fs.versions("/dev", authority=ANN)).errors] == [ErrorKind.wrong_kind]
+    assert [e.kind for e in (await fs.versions("/dev/null", authority=ANN)).errors] == [ErrorKind.not_found]
+    assert [e.kind for e in (await fs.stat("/dev/missing", authority=ANN)).errors] == [ErrorKind.not_found]
+    assert [e.kind for e in (await fs.versions("/dev/missing", authority=ANN)).errors] == [ErrorKind.not_found]
+    assert [e.kind for e in (await fs.stat("/dev/null/sub", authority=ANN)).errors] == [ErrorKind.wrong_kind]
+    assert [e.kind for e in (await fs.versions("/dev/null/sub", authority=ANN)).errors] == [ErrorKind.wrong_kind]
+
+    for stream in ("/dev/stdin", "/dev/stdout", "/dev/stderr"):
+        res = await fs.read(stream, authority=ANN)
+        assert res.success is False
+        assert [(e.kind, e.path) for e in res.errors] == [(ErrorKind.invalid, Path(stream))]
+        assert "a stream belongs to a line of the shell" in (res.error_message or "")
+
+    # Inside a line, ls /dev lists the four streams and redirections behave as Unix.
+    ls_line = await fs.cli("ls /dev", authority=ANN)
+    assert ls_line.success and ls_line.exit_code == 0
+    assert ls_line.stdout.splitlines() == ["null", "stderr", "stdin", "stdout"]
+
+    cat_null = await fs.cli("cat /dev/null", authority=ANN)
+    assert cat_null.success and cat_null.exit_code == 0 and cat_null.stdout == ""
+
+    red_null = await fs.cli("echo x > /dev/null", authority=ANN)
+    assert red_null.success and red_null.exit_code == 0 and red_null.stdout == ""
+
+    cat_stdin = await fs.cli("cat < /dev/stdin", stdin=b"hello\n", authority=ANN)
+    assert cat_stdin.success and cat_stdin.exit_code == 0 and cat_stdin.stdout == "hello\n"
+    await fs.close()
+
+
+async def test_proc_and_empty_views_answer_single_batch_and_fanout_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: route view reads to storage, and empty views or mixed batches fail or hit storage."""
+    fs = AsyncVirtualFileSystem()
+    assert (await fs.write(path="/docs/a.md", content="hello", parents=True, authority=SYSTEM)).success
+
+    # /proc is held and absent.
+    assert "/proc" not in (await fs.ls("/", authority=SYSTEM)).paths
+    assert [(e.kind, e.path) for e in (await fs.stat("/proc", authority=SYSTEM)).errors] == [
+        (ErrorKind.not_found, Path("/proc"))
+    ]
+
+    # Empty listed views answer as empty directories.
+    assert (await fs.stat("/bin", authority=ANN)).one().kind == "directory"
+    assert (await fs.ls("/bin", authority=ANN)).paths == ()
+    assert (await fs.tree("/mcp", authority=ANN)).paths == ()
+    assert [e.kind for e in (await fs.read("/bin", authority=ANN)).errors] == [ErrorKind.wrong_kind]
+    assert [e.kind for e in (await fs.versions("/bin", authority=ANN)).errors] == [ErrorKind.wrong_kind]
+    assert [e.kind for e in (await fs.stat("/bin/nope", authority=ANN)).errors] == [ErrorKind.not_found]
+    assert [e.kind for e in (await fs.versions("/bin/nope", authority=ANN)).errors] == [ErrorKind.not_found]
+
+    # Batched view-only and mixed view + stored reads.
+    batch_stat = await fs.stat(paths=["/dev/null", "/bin", "/proc"], authority=ANN)
+    assert batch_stat.paths == ("/dev/null", "/bin")
+    assert [(e.kind, e.path) for e in batch_stat.errors] == [(ErrorKind.not_found, Path("/proc"))]
+
+    mixed_read = await fs.read(paths=["/dev/null", "/docs/a.md"], authority=SYSTEM)
+    assert mixed_read.success
+    assert {str(r.path): r.content for r in mixed_read.rows} == {"/dev/null": "", "/docs/a.md": "hello"}
+
+    batch_versions = await fs.versions(paths=["/dev/null", "/bin/nope"], authority=ANN)
+    assert [e.kind for e in batch_versions.errors] == [ErrorKind.not_found, ErrorKind.not_found]
+
+    # Scoped fanout over views alone and mixed with stored roots.
+    glob_dev = await fs.glob("*", paths=["/dev"], authority=ANN)
+    assert glob_dev.success and glob_dev.paths == DEV_STREAMS
+    glob_cap = await fs.glob("*", paths=["/dev"], max_count=2, authority=ANN)
+    assert glob_cap.success and len(glob_cap.rows) == 2
+    glob_mixed = await fs.glob("*", paths=["/dev", "/docs"], authority=SYSTEM)
+    assert glob_mixed.success and set(glob_mixed.paths) == {*DEV_STREAMS, "/docs", "/docs/a.md"}
+
+    glob_multi = await fs.glob(
+        "*",
+        paths=["/dev", "/dev/null", "/dev/null/sub", "/dev/missing", "/proc", "/bin", "/bin/missing"],
+        authority=ANN,
+    )
+    assert glob_multi.paths == DEV_STREAMS
+    assert [e.kind for e in glob_multi.errors] == [
+        ErrorKind.wrong_kind,
+        ErrorKind.not_found,
+        ErrorKind.not_found,
+        ErrorKind.not_found,
+    ]
+    assert (await fs.grep("hello", paths=["/dev"], authority=ANN)).paths == ()
+    assert (await fs.grep("hello", paths=["/dev", "/docs"], authority=SYSTEM)).paths == ("/docs/a.md",)
+
+    # Wall-time truncation in view fanout adds a truncated warning.
+    async def timed_out(*_args: Any) -> tuple[list[Any], bool]:
+        return [], False
+
+    monkeypatch.setattr(views_module, "judge_in_hand", timed_out)
+    cut = await fs.glob("*", paths=["/dev"], authority=ANN)
+    assert [e.kind for e in cut.errors] == [ErrorKind.truncated]
+    await fs.close()
+
+
+async def test_views_enforce_anonymous_posture_hop_budget_and_transport_errors() -> None:
+    """Mutant: skip anonymous posture or hop budget on views, and closed roots leak /dev."""
+    fs = AsyncVirtualFileSystem()
+    assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+
+    for coro in (
+        fs.ls("/dev", authority=ANON),
+        fs.stat(paths=["/dev/null", "/bin"], authority=ANON),
+        fs.glob("*", paths=["/dev"], authority=ANON),
+    ):
+        res = await coro
+        assert res.success is False
+        assert [e.kind for e in res.errors] == [ErrorKind.unauthenticated]
+    await fs.close()
+
+    # Hop budget exhaustion refuses view listing before answering.
+    zero_hop = AsyncVirtualFileSystem(hop_budget=0)
+    assert [e.kind for e in (await zero_hop.ls("/dev", authority=ANN)).errors] == [ErrorKind.budget_exhausted]
+    await zero_hop.close()
+
+    # A TransportError from holds() during anonymous view check surfaces as backend_unavailable.
+    class BrokenHolds(BindableStorage):
+        async def holds(self, *, authority: Authority | None = None, **kwargs: Any) -> Any:
+            msg = "down"
+            raise TransportError(msg)
+
+    broken = AsyncVirtualFileSystem(storage=BrokenHolds())
+    assert [e.kind for e in (await broken.ls("/dev", authority=ANON)).errors] == [ErrorKind.backend_unavailable]
+    await broken.close()
+
+    # A root storage without glob refuses scoped glob on a view with unsupported.
+    no_glob = BindableStorage(caps=frozenset({"read", "stat", "ls", "tree"}))
+    limited = AsyncVirtualFileSystem(storage=no_glob)
+    assert [e.kind for e in (await limited.glob("*", paths=["/dev"], authority=ANN)).errors] == [ErrorKind.unsupported]
+    await limited.close()
+
+
+# ---------------------------------------------------------------------------
+# Shadowed rows in a root storage and unscoped pattern verbs
+# ---------------------------------------------------------------------------
+
+
+async def test_shadowed_root_row_is_hidden_and_logged_once(caplog: pytest.LogCaptureFixture) -> None:
+    """Mutant: skip the first-use shadowed probe or repeat it on every call, and the warning or count fails."""
+    reused = InMemoryStorage()
+    setup = AsyncVirtualFileSystem()
+    await setup.add_mount(reused, "/data", owned=False, authority=SYSTEM)
+    assert (await setup.write(path="/data/bin/x.md", content="hidden", parents=True, authority=SYSTEM)).success
+    assert (await setup.write(path="/data/bin-foo.md", content="sibling", authority=SYSTEM)).success
+    assert (await setup.write(path="/data/docs/a.md", content="visible", parents=True, authority=SYSTEM)).success
+    await setup.close()
+
+    fs = AsyncVirtualFileSystem(storage=reused)
+    stmts = recorded(reused)
+    with caplog.at_level(logging.WARNING, logger="vfs.base"):
+        first_read, second_concurrent = await asyncio.gather(
+            fs.read("/docs/a.md", authority=SYSTEM),
+            fs.read("/bin-foo.md", authority=SYSTEM),
+        )
+    assert first_read.success and first_read.one().content == "visible"
+    assert second_concurrent.success and second_concurrent.one().content == "sibling"
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "bin" in warnings[0]
+    assert "mount this storage beneath the root to read it" in warnings[0]
+
+    # First call issued one extra SELECT for the five view names; subsequent calls issue none.
+    stmts.clear()
+    second_read = await fs.read("/docs/a.md", authority=SYSTEM)
+    assert second_read.success
+    steady_selects = len([s for s in stmts.verbs() if s == "SELECT"])
+
+    fresh_fs = AsyncVirtualFileSystem(storage=reused)
+    stmts.clear()
+    with caplog.at_level(logging.WARNING, logger="vfs.base"):
+        assert (await fresh_fs.read("/docs/a.md", authority=SYSTEM)).success
+    first_selects = len([s for s in stmts.verbs() if s == "SELECT"])
+    assert first_selects == steady_selects + 1
+
+    # Shadowed row is never shown, while sibling /bin-foo.md survives paged tree / and ls /.
+    ls_bin = await fs.ls("/bin", authority=SYSTEM)
+    assert ls_bin.success and ls_bin.paths == ()
+    assert "/bin/x.md" not in (await fs.tree("/", authority=SYSTEM)).paths
+    assert (await fs.glob("**", authority=SYSTEM)).paths == ("/bin-foo.md", "/docs", "/docs/a.md")
+    assert (await fs.grep("hidden", authority=SYSTEM)).paths == ()
+
+    drained_tree: list[Path] = []
+    after: str | None = None
+    while True:
+        page = await fs.tree("/", after=after, limit=1, authority=SYSTEM)
+        assert page.success
+        drained_tree.extend(page.paths)
+        if page.next_after is None:
+            break
+        after = str(page.next_after)
+    assert tuple(drained_tree) == ("/bin", "/bin-foo.md", "/dev", "/docs", "/docs/a.md", "/mcp", "/trash")
+    await fresh_fs.close()
+    await fs.close()
+
+
+async def test_unscoped_glob_and_grep_match_nothing_inside_a_view() -> None:
+    """Mutant: match views in unscoped glob or grep, and /dev or deleted rows appear."""
+    fs = AsyncVirtualFileSystem()
+    assert (await fs.write(path="/docs/a.md", content="needle", parents=True, authority=SYSTEM)).success
+    assert (await fs.write(path="/docs/gone.md", content="needle", authority=SYSTEM)).success
+    assert (await fs.delete("/docs/gone.md", authority=SYSTEM)).success
+
+    globbed = await fs.glob("**", authority=SYSTEM)
+    assert globbed.success
+    assert globbed.paths == ("/docs", "/docs/a.md")
+
+    grepped = await fs.grep("needle", authority=SYSTEM)
+    assert grepped.success
+    assert grepped.paths == ("/docs/a.md",)
+    await fs.close()

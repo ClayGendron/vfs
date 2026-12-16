@@ -19,7 +19,7 @@ from vfs.results.kinds import Severity
 from vfs.storage import TransportError
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
 
     from vfs.ops import Op
 
@@ -31,6 +31,7 @@ GRACE = Authority.of(Principal("grace"))
 ANONYMOUS = Authority.anonymous()
 
 BARE = frozenset({"path", "kind"})
+VIEWS = frozenset({"/bin", "/dev", "/mcp", "/trash"})
 MARK = 7
 
 A = TypeVar("A", bound=Outcome)
@@ -40,6 +41,11 @@ E = TypeVar("E", bound=EntryRow)
 def ok(result: A) -> A:
     assert result.success is True, result.error_message
     return result
+
+
+def non_views(rows: Sequence[E]) -> list[E]:
+    """Return *rows* without the four listed root views (``/bin``, ``/dev``, ``/mcp``, ``/trash``)."""
+    return [row for row in rows if row.path not in VIEWS]
 
 
 async def world(*, mounted: bool) -> AsyncVirtualFileSystem:
@@ -114,14 +120,15 @@ async def test_a_mount_lists_as_a_directory_with_the_same_contents_does(share: S
 async def test_a_caller_granted_read_in_the_mounted_storage_sees_the_mount_with_no_grant_above_it() -> None:
     fs = await world(mounted=True)
     await read_at_the_top(fs)
-    assert ok(await fs.ls("/", authority=ADA)).paths == ("/data",)
+    assert ok(await fs.ls("/", authority=ADA)).paths == ("/bin", "/data", "/dev", "/mcp", "/trash")
     assert set(ok(await fs.tree("/", authority=ADA)).paths) == {
+        *VIEWS,
         "/data",
         "/data/report.md",
         "/data/sub",
         "/data/sub/deep.md",
     }
-    assert ok(await fs.tree("/", max_depth=1, authority=ADA)).paths == ("/data",)
+    assert ok(await fs.tree("/", max_depth=1, authority=ADA)).paths == ("/bin", "/dev", "/mcp", "/trash", "/data")
     assert ok(await fs.glob("/*", authority=ADA)).paths == ("/data",)
 
 
@@ -131,14 +138,14 @@ async def test_a_caller_with_no_rights_at_the_mounted_root_sees_the_mount_as_a_b
     if share is not None:
         await share(fs)
     for listing in (fs.ls("/", authority=ADA), fs.tree("/", max_depth=1, authority=ADA), fs.glob("/*", authority=ADA)):
-        [row] = ok(await listing).rows
+        [row] = non_views(ok(await listing).rows)
         assert (row.path, row.kind, row.populated) == ("/data", "directory", BARE)
 
 
 async def test_a_caller_who_holds_nothing_sees_a_mount_and_does_not_see_a_directory() -> None:
     # The one place a mount and a directory differ: a mount's path is not a secret.
-    assert (await listings(await world(mounted=False), GRACE))["ls"] == set()
-    assert (await listings(await world(mounted=True), GRACE))["ls"] == {"/data"}
+    assert (await listings(await world(mounted=False), GRACE))["ls"] == set(VIEWS)
+    assert (await listings(await world(mounted=True), GRACE))["ls"] == set(VIEWS) | {"/data"}
 
 
 @pytest.mark.parametrize("who", [SYSTEM, ADA], ids=["system", "named"])
@@ -209,7 +216,7 @@ async def test_ls_puts_the_mount_in_name_order() -> None:
     for name in ("/a.md", "/z.md"):
         ok(await fs.write(path=name, content="x"))
     await fs.add_mount(InMemoryStorage(), "/m")
-    assert ok(await fs.ls("/")).paths == ("/a.md", "/m", "/z.md")
+    assert ok(await fs.ls("/")).paths == ("/a.md", "/bin", "/dev", "/m", "/mcp", "/trash", "/z.md")
 
 
 # ----------------------------------------------------------------------
@@ -231,7 +238,7 @@ async def deep_mount() -> AsyncVirtualFileSystem:
 @pytest.mark.parametrize("who", [ADA, GRACE], ids=["granted in the mount", "holds nothing"])
 async def test_a_caller_can_walk_down_to_a_mount_through_directories_they_hold_nothing_on(who: Authority) -> None:
     fs = await deep_mount()
-    [top] = ok(await fs.ls("/", authority=who)).rows
+    [top] = non_views(ok(await fs.ls("/", authority=who)).rows)
     assert (top.path, top.kind, top.populated) == ("/a", "directory", BARE)
     assert ok(await fs.ls("/a", authority=who)).paths == ("/a/b",)
     assert ok(await fs.stat("/a", authority=who)).one() == top
@@ -241,18 +248,18 @@ async def test_a_caller_can_walk_down_to_a_mount_through_directories_they_hold_n
 
 async def test_tree_shows_the_directories_above_a_mount_it_reaches() -> None:
     fs = await deep_mount()
-    assert ok(await fs.tree("/", authority=ADA)).paths == ("/a", "/a/b", "/a/b/n.md")
+    assert ok(await fs.tree("/", authority=ADA)).paths == ("/a", "/bin", "/dev", "/mcp", "/trash", "/a/b", "/a/b/n.md")
     assert ok(await fs.tree("/a", authority=ADA)).paths == ("/a/b", "/a/b/n.md")
-    assert ok(await fs.tree("/", max_depth=2, authority=ADA)).paths == ("/a", "/a/b")
+    assert ok(await fs.tree("/", max_depth=2, authority=ADA)).paths == ("/a", "/bin", "/dev", "/mcp", "/trash", "/a/b")
     # A mount deeper than the listing goes brings no directory above it into the listing.
-    assert ok(await fs.tree("/", max_depth=1, authority=ADA)).paths == ()
+    assert ok(await fs.tree("/", max_depth=1, authority=ADA)).paths == ("/bin", "/dev", "/mcp", "/trash")
 
 
 async def test_a_directory_above_a_mount_that_the_caller_may_see_keeps_its_own_row() -> None:
     fs = await deep_mount()
     stored = ok(await fs.stat("/a", authority=SYSTEM)).one()
     assert stored.populated > BARE
-    assert ok(await fs.ls("/", authority=SYSTEM)).rows == (stored,)
+    assert non_views(ok(await fs.ls("/", authority=SYSTEM)).rows) == [stored]
     assert row_at(ok(await fs.tree("/", authority=SYSTEM)), "/a") == stored
 
 
@@ -293,7 +300,7 @@ async def test_a_mount_that_refuses_the_caller_still_shows_its_name_and_says_not
     ok(await fs.set_posture("/data", "none", authority=SYSTEM))
     assert (await fs.stat("/data")).errors[0].kind is ErrorKind.unauthenticated
     listed = ok(await fs.ls("/"))
-    assert [(row.path, row.populated) for row in listed.rows] == [("/data", BARE)]
+    assert [(row.path, row.populated) for row in non_views(listed.rows)] == [("/data", BARE)]
     assert listed.errors == []
 
 
@@ -303,7 +310,7 @@ async def test_a_mount_that_cannot_answer_shows_bare_with_one_warning_that_names
     await fs.add_mount(TransportFailStorage(), "/dead")
     for listing in (fs.ls("/"), fs.tree("/"), fs.glob("/*")):
         result = ok(await listing)
-        assert set(result.paths) == {"/dead", "/z.md"}
+        assert {row.path for row in non_views(result.rows)} == {"/dead", "/z.md"}
         assert row_at(result, "/dead").populated == BARE
         [warning] = result.errors
         assert (warning.kind, warning.severity) == (ErrorKind.backend_unavailable, Severity.warning)
@@ -314,7 +321,7 @@ async def test_a_mounted_storage_that_returns_no_row_for_its_root_shows_bare() -
     fs = AsyncVirtualFileSystem(storage=BindableStorage())
     await fs.add_mount(RecorderStorage(), "/quiet")
     listed = ok(await fs.ls("/"))
-    assert [(row.path, row.kind, row.populated) for row in listed.rows] == [("/quiet", "directory", BARE)]
+    assert [(row.path, row.kind, row.populated) for row in non_views(listed.rows)] == [("/quiet", "directory", BARE)]
     assert listed.errors == []
 
 
@@ -322,7 +329,7 @@ async def test_a_mount_that_cannot_stat_shows_bare_and_is_not_asked() -> None:
     fs = AsyncVirtualFileSystem(storage=BindableStorage())
     child = RecorderStorage(caps=frozenset({"read", "ls", "tree"}))
     await fs.add_mount(child, "/mute")
-    assert [(row.path, row.populated) for row in ok(await fs.ls("/")).rows] == [("/mute", BARE)]
+    assert [(row.path, row.populated) for row in non_views(ok(await fs.ls("/")).rows)] == [("/mute", BARE)]
     assert child.calls == []
 
 
@@ -390,7 +397,8 @@ async def test_a_batch_lists_a_directory_once_for_each_time_it_is_named() -> Non
     ok(await fs.write(path="/plain/p.md", content="p", parents=True))
     await fs.add_mount(InMemoryStorage(), "/data")
     listed = await fs.ls(paths=["/", "/plain", "/", "/missing"])
-    assert listed.paths == ("/plain/p.md", "/data", "/plain", "/z.md", "/data", "/plain", "/z.md")
+    root_rows = ("/bin", "/data", "/dev", "/mcp", "/plain", "/trash", "/z.md")
+    assert listed.paths == ("/plain/p.md", *root_rows, *root_rows)
     assert [(error.kind, error.path) for error in listed.errors] == [(ErrorKind.not_found, "/missing")]
 
 
@@ -422,7 +430,7 @@ async def test_listing_a_directory_makes_one_more_call_for_each_mount_point_in_i
         await fs.add_mount(child, path)
     for storage in (parent, *children.values()):
         storage.calls.clear()
-    assert ok(await fs.ls("/")).paths == ("/a", "/b", "/c")
+    assert ok(await fs.ls("/")).paths == ("/a", "/b", "/bin", "/c", "/dev", "/mcp", "/trash")
     assert parent.calls == [("ls", {"path": "/", "columns": None})]
     for child in children.values():
         assert child.calls == [("stat", {"path": "/", "columns": None})]
@@ -435,7 +443,7 @@ async def test_a_nested_mount_is_listed_by_the_mount_that_holds_its_mount_point(
     await fs.add_mount(inner, "/m/n")
     for storage in (parent, outer, inner):
         storage.calls.clear()
-    assert ok(await fs.ls("/")).paths == ("/m",)
+    assert ok(await fs.ls("/")).paths == ("/bin", "/dev", "/m", "/mcp", "/trash")
     assert inner.calls == []
     assert ok(await fs.ls("/m")).paths == ("/m/n",)
     assert parent.calls == [("ls", {"path": "/", "columns": None})]
@@ -808,7 +816,7 @@ async def test_a_mount_that_refuses_the_caller_in_any_way_shows_bare_with_no_rec
     await fs.add_mount(Refusing(), "/m")
     for listing in (fs.ls("/"), fs.tree("/", max_depth=1), fs.glob("/*")):
         listed = ok(await listing)
-        assert [(row.path, row.populated) for row in listed.rows] == [("/m", BARE)]
+        assert [(row.path, row.populated) for row in non_views(listed.rows)] == [("/m", BARE)]
         assert listed.errors == []
 
 
@@ -822,9 +830,9 @@ async def test_a_named_caller_who_holds_nothing_is_told_the_first_missing_part_o
 
 async def test_a_directory_above_a_removed_mount_is_no_longer_shown() -> None:
     fs = await deep_mount()
-    assert ok(await fs.ls("/", authority=GRACE)).paths == ("/a",)
+    assert ok(await fs.ls("/", authority=GRACE)).paths == ("/a", "/bin", "/dev", "/mcp", "/trash")
     await fs.remove_mount("/a/b", authority=SYSTEM)
-    assert ok(await fs.ls("/", authority=GRACE)).paths == ()
+    assert ok(await fs.ls("/", authority=GRACE)).paths == ("/bin", "/dev", "/mcp", "/trash")
 
 
 async def test_a_missing_plain_path_is_refused_by_tree_on_a_kernel_with_mounts() -> None:
@@ -875,7 +883,7 @@ async def test_a_mount_whose_root_is_not_a_directory_shows_bare() -> None:
     fs = AsyncVirtualFileSystem(storage=BindableStorage())
     await fs.add_mount(FileAtRoot(), "/m")
     for listing in (fs.ls("/"), fs.tree("/", max_depth=1), fs.glob("/*")):
-        assert [(row.path, row.populated) for row in ok(await listing).rows] == [("/m", BARE)]
+        assert [(row.path, row.populated) for row in non_views(ok(await listing).rows)] == [("/m", BARE)]
 
 
 class FailedWithRow(RootedStorage):
@@ -890,7 +898,7 @@ async def test_a_row_that_comes_with_a_failure_is_not_shown_at_a_mount_point() -
     await fs.add_mount(FailedWithRow(), "/m")
     for listing in (fs.ls("/"), fs.tree("/", max_depth=1), fs.glob("/*")):
         listed = ok(await listing)
-        assert [(row.path, row.populated) for row in listed.rows] == [("/m", BARE)]
+        assert [(row.path, row.populated) for row in non_views(listed.rows)] == [("/m", BARE)]
         assert [(error.kind, error.severity) for error in listed.errors] == [
             (ErrorKind.backend_unavailable, Severity.warning)
         ]
@@ -915,7 +923,7 @@ async def test_tree_reports_a_mount_that_fails_once() -> None:
     fs = AsyncVirtualFileSystem(storage=BindableStorage())
     await fs.add_mount(Down(), "/m")
     listed = ok(await fs.tree("/"))
-    assert listed.paths == ("/m",)
+    assert listed.paths == ("/bin", "/dev", "/mcp", "/trash", "/m")
     [warning] = listed.errors
     assert "tree timed out" in warning.message
 
@@ -1301,7 +1309,7 @@ async def test_a_mount_added_while_a_listing_waits_leaves_that_listing_as_it_beg
     await fs.add_mount(RootedStorage(), "/site")
     parent.release.set()
     listed = ok(await pending)
-    assert {(row.path, row.version) for row in listed.rows} == {("/anchor", 3), ("/site", 17)}
+    assert {(row.path, row.version) for row in non_views(listed.rows)} == {("/anchor", 3), ("/site", 17)}
 
 
 @pytest.mark.parametrize("verb", ["ls", "tree"])
@@ -1313,7 +1321,7 @@ async def test_a_kernel_closed_as_a_listing_starts_asks_no_mounted_storage(verb:
     listed = ok(await pending)
     assert anchor.calls == []
     # The mount is still listed as a mount.
-    assert {(row.path, row.version) for row in listed.rows} == {("/anchor", None), ("/site", 17)}
+    assert {(row.path, row.version) for row in non_views(listed.rows)} == {("/anchor", None), ("/site", 17)}
     assert [(error.kind, error.severity) for error in listed.errors] == [
         (ErrorKind.backend_unavailable, Severity.warning)
     ]
@@ -1550,7 +1558,7 @@ async def test_a_mount_that_loops_back_on_its_kernel_shows_bare_with_the_budget_
     await fs.add_mount(Loop(fs), "/loop")
     for listing in (fs.ls("/"), fs.tree("/"), fs.glob("/*")):
         listed = ok(await listing)
-        assert [(row.path, row.populated) for row in listed.rows] == [("/loop", BARE)]
+        assert [(row.path, row.populated) for row in non_views(listed.rows)] == [("/loop", BARE)]
         assert [(error.kind, error.severity, error.path) for error in listed.errors] == [
             (ErrorKind.budget_exhausted, Severity.warning, "/loop")
         ]
@@ -1654,7 +1662,7 @@ async def ordered_world() -> AsyncVirtualFileSystem:
 
 async def test_tree_lists_the_addressed_storage_first_and_then_each_mount_from_its_own_row() -> None:
     fs = await ordered_world()
-    assert ok(await fs.tree("/")).paths == ("/a.md", "/m", "/m/x.md", "/n", "/n/y.md")
+    assert ok(await fs.tree("/")).paths == ("/a.md", "/bin", "/dev", "/mcp", "/trash", "/m", "/m/x.md", "/n", "/n/y.md")
 
 
 async def test_glob_returns_the_mount_points_and_the_directories_above_them_first() -> None:
@@ -1697,8 +1705,16 @@ class TreeAnswers(BindableStorage):
 @pytest.mark.parametrize(
     ("error", "paths", "kinds"),
     [
-        (classified(ErrorKind.backend_unavailable, Path("/")), ("/box",), [ErrorKind.backend_unavailable]),
-        (classified(ErrorKind.not_found, Path("/")), ("/box", "/box/road", "/box/road/m"), []),
+        (
+            classified(ErrorKind.backend_unavailable, Path("/")),
+            ("/bin", "/dev", "/mcp", "/trash", "/box"),
+            [ErrorKind.backend_unavailable],
+        ),
+        (
+            classified(ErrorKind.not_found, Path("/")),
+            ("/bin", "/dev", "/mcp", "/trash", "/box", "/box/road", "/box/road/m"),
+            [],
+        ),
     ],
     ids=["a failure", "a miss"],
 )
@@ -1720,4 +1736,4 @@ async def test_tree_puts_a_directory_above_a_mount_under_the_mount_that_holds_it
     fs = AsyncVirtualFileSystem(storage=parent)
     await fs.add_mount(BindableStorage(caps=parent.capabilities() - {"tree"}), "/outer")
     await fs.add_mount(BindableStorage(), "/outer/road/m", parents=True)
-    assert ok(await fs.tree("/")).paths == ("/outer", "/outer/road", "/outer/road/m")
+    assert ok(await fs.tree("/")).paths == ("/bin", "/dev", "/mcp", "/trash", "/outer", "/outer/road", "/outer/road/m")

@@ -5,23 +5,28 @@ Every caller-supplied path enters through the gate — :class:`Path` (or
 it into a canonical form safe to route and store. The namespace holds authored
 content only — files and directories; derived per-file metadata (chunks,
 versions, edges) is entry-scoped and addressed by owning file + discriminator,
-never by a path. ``/.vfs`` is the tree vfs keeps for what it serves, the
-trash view now, and no verb writes beneath it; ``/.agents`` is the capability
-tree, an ordinary directory structurally.
+never by a path.
+
+The root reserves seven Unix names (:data:`RESERVED_ROOT_NAMES`): ``bin``,
+``dev``, ``mcp``, ``proc`` and ``trash`` are views answered by the router and
+stored in no storage, while ``home`` and ``tmp`` are held by the root storage.
+Inside a mount those names are ordinary. ``/.vfs`` is each storage's own tree
+at the seam; :func:`seam_address` and :func:`face_address` map between a view's
+face address (``/bin/...``, ``/mcp/...``) and its seam address beneath ``/.vfs``.
 
 Examples:
 
     /src/auth.py                     file
-    /.vfs/trash/src/auth.py          the trash view of a deleted /src/auth.py
-    /.agents/tools/clone-repo        directory (a tool's unit)
-    /.agents/skills/pdf-processing   directory (a skill's unit)
+    /bin/publish                     tool in the /bin view (seam: /.vfs/bin/publish)
+    /dev/null                        stream in the /dev view
+    /.vfs/trash/src/auth.py          seam trash address of a deleted /src/auth.py
 """
 
 from __future__ import annotations
 
 import posixpath
 import unicodedata
-from typing import TYPE_CHECKING, Literal, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple, TypeVar
 
 from pydantic_core import core_schema
 
@@ -55,15 +60,19 @@ _CREATING_VERBS: frozenset[str | None] = frozenset({None, "write", "mkdir"})
 # Why destroy refuses an address outside the trash view: it acts only on what is already deleted.
 DESTROY_ADDRESS = "destroy acts on the trash: delete the entry, then destroy `/.vfs/trash/<path>`"
 
-# Reserved user-space capability root. Unlike METADATA_ROOT (derived, no indexable
-# content), /.agents holds real files, so a tool's/skill's manifest indexes normally.
-AGENTS_ROOT = "/.agents"
+# The seven Unix names reserved as the first segment at the root of a file system, and nowhere else.
+RESERVED_ROOT_NAMES: Final[frozenset[str]] = frozenset({"bin", "dev", "home", "mcp", "proc", "tmp", "trash"})
+# The five reserved root names that are views answered by the router and stored in no storage.
+VIEW_ROOT_NAMES: Final[frozenset[str]] = frozenset({"bin", "dev", "mcp", "proc", "trash"})
+# The four views listed as bare directories at the root; /proc is held and unlisted until served.
+LISTED_VIEW_NAMES: Final[tuple[str, ...]] = ("bin", "dev", "mcp", "trash")
+# The four shell stream names listed under /dev in byte order.
+DEV_STREAMS: Final[tuple[str, ...]] = ("null", "stderr", "stdin", "stdout")
+# The views whose root-storage rights and anchors live beneath /.vfs/<name>.
+_SEAM_VIEW_NAMES: Final[frozenset[str]] = frozenset({"bin", "mcp"})
 
 # The one directory of a root storage that holds every session's folder; no storage is mounted at or beneath it.
 TMP_ROOT = "/tmp"
-AGENT_FAMILIES = frozenset({"tools", "skills"})
-TOOL_MANIFEST = "TOOL.md"
-SKILL_MANIFEST = "SKILL.md"
 
 EXTENSIONLESS_FILES = frozenset(
     {
@@ -237,7 +246,9 @@ class Path(str):
         is proven: :func:`resolve_path` (on a string it has just normalized and
         validated), the rebase helpers :meth:`with_mount`, :meth:`without_mount`,
         and :func:`local_after` (canonical-absolute concat/strip of branded
-        paths, length checked explicitly), the router's trash-path rewrite
+        paths, length checked explicitly), the view-address helpers
+        :func:`view_root_of` and :func:`face_address` (stripping or framing a
+        known prefix on a branded path), the router's trash-path rewrite
         (``vfs.mounts.gated_rel``, stripping the known ``TRASH_ROOT`` prefix off
         a branded path), branded constants minted from ``TRASH_ROOT``, and
         backend row hydration (a stored path passed the gate at write time, so
@@ -670,33 +681,68 @@ def validate_relative_path(path: str) -> tuple[bool, str]:
 
 
 # ---------------------------------------------------------------------------
-# Agent namespace construction
+# Root views and seam addresses
 # ---------------------------------------------------------------------------
 
 
-def tool_path(name: str) -> Path:
-    """Build a tool's unit directory: ``/.agents/tools/<name>``.
+def reserved_root_name(path: str) -> str | None:
+    """Return the reserved root name *path* lies at or beneath, or ``None``.
 
-    The directory is the tool; its ``TOOL.md`` manifest is a plain indexable file.
+    Only the first segment from the root of the file system counts, so
+    ``/bin/publish`` returns ``"bin"`` while ``/data/bin/publish`` and
+    ``/binx`` return ``None``.
     """
-    validate_segment(name, "tool name")
-    return Path(f"{AGENTS_ROOT}/tools/{name}")
+    if path == "/":
+        return None
+    first = path.split("/", 2)[1]
+    return first if first in RESERVED_ROOT_NAMES else None
 
 
-def skill_path(name: str) -> Path:
-    """Build a skill's unit directory: ``/.agents/skills/<name>``."""
-    validate_segment(name, "skill name")
-    return Path(f"{AGENTS_ROOT}/skills/{name}")
+def view_name(path: str) -> str | None:
+    """Return the root view name *path* lies at or beneath, or ``None``.
+
+    True only for the five views the router answers (``bin``, ``dev``, ``mcp``,
+    ``proc``, ``trash``) at the root of the file system.
+    """
+    if path == "/":
+        return None
+    first = path.split("/", 2)[1]
+    return first if first in VIEW_ROOT_NAMES else None
 
 
-def tool_manifest_path(name: str) -> Path:
-    """Build the indexable manifest path ``/.agents/tools/<name>/TOOL.md``."""
-    return tool_path(name).joinpath(TOOL_MANIFEST)
+def view_root_of(path: str) -> Path | None:
+    """Return the branded root path of the view *path* lies at or beneath, or ``None``."""
+    name = view_name(path)
+    return None if name is None else Path._brand(f"/{name}")
 
 
-def skill_manifest_path(name: str) -> Path:
-    """Build the indexable manifest path ``/.agents/skills/<name>/SKILL.md``."""
-    return skill_path(name).joinpath(SKILL_MANIFEST)
+def seam_address(path: str) -> Path:
+    """Map a face address beneath ``/bin`` or ``/mcp`` to its root-storage seam address beneath ``/.vfs``.
+
+    ``/bin/publish`` maps to ``/.vfs/bin/publish`` and ``/mcp/gh/tools/x`` maps to
+    ``/.vfs/mcp/gh/tools/x``. Every other path returns itself unchanged as a :class:`Path`.
+    """
+    canonical = path if isinstance(path, Path) else Path(path)
+    first = view_name(canonical)
+    if first in _SEAM_VIEW_NAMES:
+        return Path(METADATA_ROOT + canonical)
+    return canonical
+
+
+def face_address(path: str) -> Path:
+    """Map a root-storage seam address beneath ``/.vfs/bin`` or ``/.vfs/mcp`` back to its face address.
+
+    Inverse of :func:`seam_address`. ``/.vfs/bin/publish`` maps to ``/bin/publish``
+    and ``/.vfs/mcp/gh/tools/x`` maps to ``/mcp/gh/tools/x``. Every other path,
+    including ``/.vfs/trash/...``, returns itself unchanged as a :class:`Path`.
+    """
+    canonical = path if isinstance(path, Path) else Path(path)
+    if not canonical.startswith(METADATA_ROOT + "/"):
+        return canonical
+    rest = canonical[len(METADATA_ROOT) :]
+    if view_name(rest) in _SEAM_VIEW_NAMES:
+        return Path._brand(rest)
+    return canonical
 
 
 # ---------------------------------------------------------------------------
@@ -712,15 +758,15 @@ def compute_parent_dir(path: Path) -> Path:
 def parse_kind(path: Path) -> ObjectKind:
     """Detect ``file`` or ``directory`` from a canonical path.
 
-    Structural spots classify ``directory`` outright — the ``/.vfs`` meta root
-    and the ``/.agents`` skeleton — since their dotted or extensionless names
-    must not fall into the name lottery. Everything else, including everything
-    deeper under ``/.vfs``, takes the ordinary rules: dotted or well-known
-    extensionless leaves are files, the rest directories.
+    Structural spots classify ``directory`` outright — the root and the
+    ``/.vfs`` meta root — since their dotted names must not fall into the name
+    lottery. Everything else, including paths beneath ``/.vfs``, takes the
+    ordinary rules: dotted or well-known extensionless leaves are files, the
+    rest directories.
 
     Takes a :class:`Path` (canonical by construction) and does not re-normalize.
     """
-    if path == METADATA_ROOT or is_reserved_directory(path):
+    if is_reserved_directory(path):
         return "directory"
 
     _, name = split_path(path)
@@ -743,17 +789,11 @@ def parse_kind(path: Path) -> ObjectKind:
 def is_reserved_directory(path: Path) -> bool:
     """Whether *path* is a structurally-directory reserved spot.
 
-    True for the root, the ``/.vfs`` meta root, and the ``/.agents`` skeleton
-    (root, family roots, unit directories). These classify ``directory``
-    regardless of their leaf's shape, and content aimed at them is a caller
-    error rather than a reclassify-to-file.
+    True for the root and the ``/.vfs`` meta root alone. These classify
+    ``directory`` regardless of their leaf's shape, and content aimed at them
+    is a caller error rather than a reclassify-to-file.
     """
-    if path in {"/", METADATA_ROOT, AGENTS_ROOT}:
-        return True
-    if not path.startswith(AGENTS_ROOT + "/"):
-        return False
-    family, *unit = path[len(AGENTS_ROOT) + 1 :].split("/")
-    return len(unit) <= 1 and family in AGENT_FAMILIES
+    return path in {"/", METADATA_ROOT}
 
 
 def extract_extension(path: Path) -> str | None:
@@ -929,7 +969,9 @@ def check_mutable_path(path: Path, *, verb: str | None = None) -> tuple[bool, st
     return True, ""
 
 
-def check_reserved_path(path: Path, *, head_ok: bool = True, verb: str | None = None) -> tuple[bool, str]:
+def check_reserved_path(
+    path: Path, *, head_ok: bool = True, verb: str | None = None, at_root: bool = True
+) -> tuple[bool, str]:
     """The reserved-space half of the mutation grammar, returning ``(ok, reason)``.
 
     The ``/.vfs`` meta root itself is refused, and so is every path
@@ -942,9 +984,14 @@ def check_reserved_path(path: Path, *, head_ok: bool = True, verb: str | None = 
     at or beneath ``/.vfs`` is refused as a write there is; a
     ``destroy`` of the same row writes nothing live and passes. The
     head itself passes only while *head_ok* holds — ``destroy``
-    addresses it, nothing else may. The rules hold in every mount's own
-    coordinates, so the router runs them on the mount-local path as
-    well as the global one.
+    addresses it, nothing else may.
+
+    When *at_root* is true (a path from the root of the file system),
+    each of the five root views (``/bin``, ``/dev``, ``/mcp``, ``/proc``,
+    ``/trash``) and every path beneath one is refused too, except
+    ``restore`` and ``destroy`` beneath ``/trash`` and ``destroy`` at
+    ``/trash`` while *head_ok* holds. Inside a mount (*at_root* false),
+    those names are ordinary and only ``/.vfs`` is refused.
     """
     if path == METADATA_ROOT:
         return False, "Cannot mutate reserved metadata root '/.vfs'"
@@ -956,21 +1003,36 @@ def check_reserved_path(path: Path, *, head_ok: bool = True, verb: str | None = 
     restores_beneath = verb == "restore" and stored is not None and _under_meta_root(stored)
     if restores_beneath or (path.startswith(METADATA_ROOT + "/") and stored is None):
         return False, f"Cannot mutate beneath the reserved tree '{METADATA_ROOT}'"
+    if at_root and (view := view_name(path)) is not None:
+        if view == "trash":
+            if path == "/trash":
+                if verb == "destroy" and head_ok:
+                    return True, ""
+                return False, "Cannot write beneath '/trash': vfs serves what is there"
+            if verb in TRASH_TARGET_VERBS:
+                rest = path[len("/trash") :]
+                if verb == "restore" and _under_meta_root(rest):
+                    return False, f"Cannot mutate beneath the reserved tree '{METADATA_ROOT}'"
+                if verb == "restore" and (inner := view_name(rest)) is not None:
+                    return False, f"Cannot write beneath '/{inner}': vfs serves what is there"
+                return True, ""
+        return False, f"Cannot write beneath '/{view}': vfs serves what is there"
     return True, ""
 
 
-def check_target_path(path: Path, *, verb: str) -> tuple[bool, str]:
+def check_target_path(path: Path, *, verb: str, at_root: bool = False) -> tuple[bool, str]:
     """The reserved-space and stored-length rules for *verb*'s target, returning ``(ok, reason)``.
 
     :func:`check_reserved_path`, the head passing for ``destroy`` alone,
     ``destroy``'s own address (the trash view's head or a trash path
     beneath it, and nothing else, so no address of a live row reaches it),
     and ``MAX_STORED_PATH_LENGTH`` for creating verbs so stored rows stay
-    addressable once deleted.
+    addressable once deleted. *at_root* defaults to ``False`` because most
+    callers pass a mount-local path, where the root's view names are ordinary.
     """
     if verb == "destroy" and not is_trash_path(path):
         return False, DESTROY_ADDRESS
-    ok, reason = check_reserved_path(path, head_ok=verb == "destroy", verb=verb)
+    ok, reason = check_reserved_path(path, head_ok=verb == "destroy", verb=verb, at_root=at_root)
     if not ok:
         return False, reason
     if verb in _CREATING_VERBS and byte_length(path) > MAX_STORED_PATH_LENGTH:

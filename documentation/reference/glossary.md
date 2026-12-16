@@ -261,6 +261,12 @@ When a [storage](#storage) declaring the `replay` trait commits a keyed call, it
 
 A request key is scoped per caller and per [mount](#mount): an anonymous caller cannot send one, another caller reusing the same key learns nothing of the first caller's receipt, and a batch spanning two mounts replays only the mount that committed.
 
+## Reserved name
+
+A reserved name is one of the seven Unix names kept as the first segment at the root of a file tree: `bin`, `dev`, `home`, `mcp`, `proc`, `tmp`, and `trash`.
+
+Five of the seven (`bin`, `dev`, `mcp`, `proc`, and `trash`) are [views](#view) answered by the [kernel](#kernel) and stored in no [storage](#storage); `home` and `tmp` are held by the root storage. No storage may be mounted at or beneath a reserved name, and no file mutation writes beneath a view. The same names inside a mount — such as `/data/bin` or `/data/trash` — are ordinary. See [The Root of a File System](../explanation/the-root-of-a-file-system.md).
+
 ## Rewind
 
 A rewind takes a [session](#session) back to before one of its [turns](#turn). `session.rewind(before_turn=turn_id)` removes that turn and every later one. The session then remembers what it remembered when the turn before it ended: each [stamp](#stamp) of the removed turns is gone, and the shell is where the last kept turn left it. What was done outside every turn is kept. A rewind cannot be undone, so a [fork](#fork) made first is how the old line of a conversation is kept.
@@ -408,3 +414,9 @@ A vid is only for comparing. A caller cannot read a version number out of it, an
 No change has to carry a vid. A change sent without one is made as it is sent.
 
 Every [row](#row) a call returns with a version carries its vid, as `EntryRow.vid`. `write`, `edit`, `delete`, `move`, `copy`, and `restore` take one back as `if_vid`, and a batch as `if_vids`; `move` and `copy` with `replace=True` also take `if_dest_vid` and `if_dest_vids` for the destination being replaced. [`AsyncVirtualFileSystem`](python-api/async-virtual-file-system.md) has each verb's details, and [`Vid`](python-api/entry.md#vfs.Vid) the value itself.
+
+## View
+
+A view is one of the five [reserved names](#reserved-name) at the root that the [kernel](#kernel) answers directly and no [storage](#storage) stores: `bin`, `dev`, `mcp`, `proc`, and `trash`.
+
+The four served views (`bin`, `dev`, `mcp`, and `trash`) appear as bare directories in `ls /` and `tree /` at zero storage statement cost; `/proc` is held and answers `not_found` until served. Mutations beneath a view are refused by the path grammar (except `restore` and `destroy` beneath `/trash`), and any shadowed rows stored at those names in a root storage are hidden at every face. See [The Root of a File System](../explanation/the-root-of-a-file-system.md).

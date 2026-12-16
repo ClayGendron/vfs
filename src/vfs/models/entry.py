@@ -188,9 +188,8 @@ class Entry(BaseModel):
         overrides a name-lottery inference that would land ``directory`` — and
         an *explicit* ``directory`` alongside explicit content is a
         contradiction that raises rather than destroying either statement.
-        Structurally content-free places — the root, the ``/.vfs`` meta root,
-        the ``/.agents`` skeleton — refuse content outright instead of being
-        reclassified.
+        Structurally content-free places — the root and the ``/.vfs`` meta
+        root — refuse content outright instead of being reclassified.
 
         Operates on a copy — the caller's mapping is never mutated. Inject
         *only* the identity projections, never a field whose

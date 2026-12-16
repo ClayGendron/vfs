@@ -92,7 +92,13 @@ async def test_a_directory_the_router_supplies_between_mounts_is_listed_and_not_
     await fs.add_mount(await _filled(), "/a/b", authority=SYSTEM)
     # ann holds nothing in the root mount: the router shows her the way to the mount, bare.
     shown = await fs.ls("/", columns=CALLER, authority=ANN)
-    assert _rights(shown) == {"/a": (True, False)}
+    assert _rights(shown) == {
+        "/a": (True, False),
+        "/bin": (True, False),
+        "/dev": (True, False),
+        "/mcp": (True, False),
+        "/trash": (True, False),
+    }
 
 
 async def test_a_call_that_does_not_name_the_fields_is_left_as_the_storage_answered() -> None:

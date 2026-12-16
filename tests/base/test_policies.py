@@ -185,7 +185,7 @@ async def test_reads_skip_step_build_under_mutation_policies(monkeypatch: pytest
     storage = BindableStorage()
     runner = RunnerStorage()
     fs = AsyncVirtualFileSystem(storage=storage, policies=[mut_only])
-    await fs.add_mount(runner, "/bin", authority=SYSTEM)
+    await fs.add_mount(runner, "/runners", authority=SYSTEM)
     storage.calls.clear()
 
     await fs.read("/a.md", authority=ALICE)
@@ -197,7 +197,7 @@ async def test_reads_skip_step_build_under_mutation_policies(monkeypatch: pytest
     await fs.search("x", authority=ALICE)
     await fs.traverse("outbound", "/a.md", authority=ALICE)
     await fs.grants("/", authority=ALICE)
-    await fs.exec("/bin/tool", authority=ALICE)
+    await fs.exec("/runners/tool", authority=ALICE)
 
     assert policy_calls == 0
     assert build_calls == 0
@@ -412,24 +412,11 @@ async def test_a_cross_mount_copy_the_destination_refuses_reaches_no_policy() ->
     assert seen == []
 
 
-async def test_a_cross_mount_copy_onto_a_path_no_file_takes_reaches_no_policy() -> None:
-    plain, guarded, seen = await _cross_copy_parity(lambda fs: fs.copy("/d/a.txt", "/m2/.agents", authority=BOB))
-    assert plain.success is False and [(e.kind, e.path) for e in plain.errors] == [
-        (ErrorKind.invalid, Path("/m2/.agents"))
-    ]
-    assert guarded.errors == plain.errors
-    assert seen == []
-
-
 _STALE = "0" * 20
 _REFUSED_WITH_A_STALE_SOURCE: dict[str, tuple[Callable[[AsyncVirtualFileSystem], Any], Path]] = {
     "the_destination_refuses": (
         lambda fs: fs.copy("/m2/d/z.txt", "/d/new.txt", if_vid=_STALE, authority=BOB),
         Path("/m2/d/z.txt"),
-    ),
-    "the_destination_takes_no_file": (
-        lambda fs: fs.copy("/d/a.txt", "/m2/.agents", if_vid=_STALE, authority=BOB),
-        Path("/d/a.txt"),
     ),
     "a_batch_the_destination_refuses": (
         lambda fs: fs.copy(
@@ -1343,7 +1330,7 @@ async def test_the_system_authority_is_shown_to_no_policy(caplog: pytest.LogCapt
     with caplog.at_level(logging.WARNING, logger="vfs.authority"):
         fs = AsyncVirtualFileSystem(storage=storage, default_authority=SYSTEM, policies=[deny_everything])
     assert any("and is shown to no policy" in r.message for r in caplog.records)
-    await fs.add_mount(runner, "/bin", authority=SYSTEM)
+    await fs.add_mount(runner, "/runners", authority=SYSTEM)
     storage.calls.clear()
 
     invocations: dict[Op, Any] = {
@@ -1368,7 +1355,7 @@ async def test_the_system_authority_is_shown_to_no_policy(caplog: pytest.LogCapt
         "grep": fs.grep("x", authority=SYSTEM),
         "search": fs.search("x", authority=SYSTEM),
         "traverse": fs.traverse("outbound", "/a", authority=SYSTEM),
-        "exec": fs.exec("/bin/tool", authority=SYSTEM),
+        "exec": fs.exec("/runners/tool", authority=SYSTEM),
         "grant": fs.grant("/", "alice", "read", authority=SYSTEM),
         "revoke": fs.revoke("/", "alice", authority=SYSTEM),
         "grants": fs.grants("/", authority=SYSTEM),

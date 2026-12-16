@@ -38,7 +38,7 @@ from vfs.models import (
     measure_text,
 )
 from vfs.models.version import line_count
-from vfs.paths import Path, skill_path, tool_path
+from vfs.paths import Path
 
 # ---------------------------------------------------------------------------
 # model_fields_set — the repo-wide explicitness contract
@@ -146,17 +146,6 @@ class TestConstructionValidation:
         assert Entry(path=Path("/a/b.txt"), content="x").parent_dir == Path("/a")
         assert Entry(path=Path("/top.txt"), content="x").parent_dir == Path("/")
 
-    def test_tool_and_skill_units_are_plain_directories(self) -> None:
-        for path in (tool_path("clone-repo"), skill_path("pdf-processing")):
-            entry = Entry(path=path)
-            assert entry.kind == "directory"
-            assert entry.content is None
-            assert entry.ext is None
-
-    def test_with_content_rejected_on_a_unit_directory(self) -> None:
-        with pytest.raises(ValueError, match="Cannot set content on a directory"):
-            Entry(path=tool_path("clone-repo")).with_content("x")
-
     def test_directory_with_dotted_name_carries_its_ext(self) -> None:
         entry = Entry(path=Path("/a/foo.bar"), kind="directory")
         assert entry.kind == "directory"
@@ -227,14 +216,8 @@ class TestAuthoringIntent:
     def test_reserved_directories_refuse_content(self) -> None:
         # Structural spots are never the name lottery: content aimed at them
         # is a caller error, not a file in disguise.
-        for path in (
-            Path("/.vfs"),
-            Path("/.agents"),
-            tool_path("clone-repo"),
-            skill_path("pdf-processing"),
-        ):
-            with pytest.raises(ValidationError, match="structurally a directory"):
-                Entry(path=path, content="x")
+        with pytest.raises(ValidationError, match="structurally a directory"):
+            Entry(path=Path("/.vfs"), content="x")
 
     def test_unhashable_kind_is_a_clean_validation_error(self) -> None:
         for bad_kind in (["directory"], {"directory": 1}):

@@ -4,17 +4,17 @@ A :class:`Skill` is the pure, validated value for one Agent Skill — the open
 ``SKILL.md`` format (https://agentskills.io/specification). It enforces the
 spec's naming and length rules at construction, renders the ``SKILL.md``
 manifest, and projects to the entry set that materializes the skill under
-``/.agents/skills/<name>``:
+a caller-chosen container directory:
 
     Skill(
         name="pdf-processing",
         description="Extract text and fill PDF forms. Use when working with PDFs.",
         instructions="## Steps\\n1. ...",
-    ).to_entries()
+    ).to_entries(at="/skills")
 
-The skill *directory* is the unit — a plain directory whose location under
-``/.agents/skills`` is what makes it a skill (discovery is by path, never by
-kind); its ``SKILL.md`` is a plain indexable file, and any bundled
+The skill *directory* is the unit — a plain directory holding a well-formed
+``SKILL.md`` manifest at ``<at>/<name>/SKILL.md``, wherever the caller stores
+it; its ``SKILL.md`` is a plain indexable file, and any bundled
 ``scripts``/``references``/``assets`` ride along as further files.
 Intermediate directories are materialized by the write chokepoint, so only
 the unit directory and the leaf files are emitted here.
@@ -28,7 +28,9 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from vfs.models import Entry
-from vfs.paths import SKILL_MANIFEST, RelativePath, skill_manifest_path, skill_path
+from vfs.paths import Path, RelativePath
+
+SKILL_MANIFEST = "SKILL.md"
 
 # Constraints from the Agent Skills spec. The name must also match its parent
 # directory — free here, since the directory is derived from the name.
@@ -189,18 +191,19 @@ class Skill(BaseModel):
             manifest += f"\n{body}\n"
         return manifest
 
-    def to_entries(self) -> list[Entry]:
-        """Project to the entries that create this skill, unit directory first.
+    def to_entries(self, *, at: str) -> list[Entry]:
+        """Project to the entries that create this skill beneath *at*, unit directory first.
 
-        The unit is a plain directory under ``/.agents/skills``; the
-        ``SKILL.md`` manifest — which carries the name and ``description`` in
-        its frontmatter — and every bundled resource are ordinary indexable
-        files under it.
+        *at* is the caller-chosen container directory, validated and normalized
+        through :class:`~vfs.paths.Path`. The unit is ``<at>/<name>`` with
+        ``kind="directory"``; the ``SKILL.md`` manifest — carrying the name and
+        ``description`` in its frontmatter — and every bundled resource are
+        ordinary indexable files under it.
         """
-        root = skill_path(self.name)
+        root = Path(at).joinpath(self.name)
         entries = [
             Entry(path=root, kind="directory"),
-            Entry(path=skill_manifest_path(self.name), kind="file", content=self.render_manifest()),
+            Entry(path=root.joinpath(SKILL_MANIFEST), kind="file", content=self.render_manifest()),
         ]
         for resource in self.resources:
             entry_path = root.joinpath(resource.path)

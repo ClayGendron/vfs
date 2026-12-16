@@ -6,7 +6,7 @@ This page says how the folder of a [session](../reference/glossary.md#session) i
 
 A [session folder](../reference/glossary.md#session-folder) is the directory `/tmp/<owner's segment>/<id>` in the root storage. The owner's segment is the session's [owner id](../reference/glossary.md#owner-id) written as one path segment by `owner_segment` in `vfs.session_folders`: a common id is its own segment, any other character is written `%XX`, and an id too long to escape is a digest. The rule is frozen by a test that holds the segment of a list of ids as literal strings, because a change to it would move every folder that stands.
 
-The root storage is the keeper. It keeps folders when it has the five members of `SupportsSessionFolders`, and both built-in storages do. A root without them keeps none: `session.temp_path` is `None`, no `TMPDIR` is set, and `/tmp` there is an ordinary directory. No storage is ever mounted at `/tmp` or beneath it, so every folder is in one storage and one judgement covers them all.
+The root storage is the keeper. It keeps folders when it has the five members of `SupportsSessionFolders`, and both built-in storages do. A root without them keeps none: `session.temp_path` is `None`, no `TMPDIR` is set, and `/tmp` there is an ordinary directory. No storage is ever mounted at `/tmp` or beneath it — the same rule holds for every [reserved name](../reference/glossary.md#reserved-name) at the root — so every folder is in one storage and one judgement covers them all.
 
 ## Who reaches a folder
 
@@ -20,7 +20,7 @@ The seal is told to the storage object, by `keep_session_folders`, when a file s
 
 Because the answer comes from the one judgement, every verb answers at another session's folder as it does at any path its caller cannot see. `tests/base/test_session_folder_leak.py` walks every op of `ALL_OPS` there for five callers, at a folder that stands and at one that never stood, and holds the two answers equal. It fails when a verb is added with no case.
 
-Three things are refused whatever a caller holds. A session cannot delete, move or `chmod` its own folder, its owner's directory or `/tmp`: the rights judgement refuses them, because a session holds what is in its folder and not the folder's own row, which is the kernel's record that a session stands. No right is stored at or beneath `/tmp` by any caller, the system authority included, since a grant row there would admit nobody and mislead whoever listed it: the kernel refuses the rights verbs there before it dispatches them. And no storage is mounted there.
+Three things are refused whatever a caller holds. A session cannot delete, move or `chmod` its own folder, its owner's directory or `/tmp`: the rights judgement refuses them, because a session holds what is in its folder and not the folder's own row, which is the kernel's record that a session stands. No right is stored at or beneath `/tmp` by any caller, the system authority included, since a grant row there would admit nobody and mislead whoever listed it: the kernel refuses the rights verbs there before it dispatches them. And no storage is mounted there, or at or beneath any other reserved name at the root.
 
 ## The hint
 

@@ -55,7 +55,7 @@ def _judged_row(row: EntryRow, listing: MountListing) -> EntryRow:
     assert holder is not None, "a routed row lies under a mount"
     refused = (
         "write" not in holder.caps
-        or not check_target_path(row.path, verb="write")[0]
+        or not check_target_path(row.path, verb="write", at_root=True)[0]
         or not check_target_path(row.path.without_mount(holder.path), verb="write")[0]
         or check_writable_composed(listing.permission_layers(row.path), "write") is not None
     )

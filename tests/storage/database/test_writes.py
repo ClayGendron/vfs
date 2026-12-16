@@ -1488,6 +1488,17 @@ class TestBytesBodies:
         assert row.mime_type == "application/pdf" and row.lines == 0
         await storage.close()
 
+    async def test_wasm_core_module_reads_back_application_wasm(self, tmp_path) -> None:
+        """Mutant: omit the core-module magic row, and a written .wasm reads back application/octet-stream."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        body = b"\x00asm\x01\x00\x00\x00"
+        written = await storage.write(entries=[Entry(path=Path("/prog.wasm"), data=body)])
+        assert written.success is True
+        stated = await storage.stat(path=Path("/prog.wasm"))
+        assert stated.success is True
+        assert stated.one().mime_type == "application/wasm"
+        await storage.close()
+
     async def test_switching_the_source_leaves_one_body_and_clears_the_other(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         tables = storage._host.tables

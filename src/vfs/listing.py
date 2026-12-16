@@ -26,7 +26,7 @@ from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.exceptions import raise_lone_or_group
 from vfs.models import EntryRow
 from vfs.offload import wall_truncation
-from vfs.paths import ROOT, Path, parent_of
+from vfs.paths import LISTED_VIEW_NAMES, ROOT, Path, parent_of, view_name, view_root_of
 from vfs.pattern_matching import ScopeChannel, compile_gates
 from vfs.permissions import PermissionLayer
 from vfs.results import ErrorKind, Graph, Outcome, ResultError, Rows, classified
@@ -81,6 +81,10 @@ class PathFilters(NamedTuple):
 def bare_directory(path: Path) -> EntryRow:
     """Return a row that says a directory is at ``path`` and nothing more."""
     return EntryRow.model_validate({"path": path, "kind": "directory", "populated": BARE_FIELDS})
+
+
+# The four listed root views, merged as bare rows into ``ls /`` and ``tree /`` at zero statement cost.
+_VIEW_ROWS: Final[tuple[EntryRow, ...]] = tuple(bare_directory(Path(f"/{name}")) for name in LISTED_VIEW_NAMES)
 
 
 async def gather_settled(coros: Iterable[Coroutine[Any, Any, A]]) -> list[A]:
@@ -228,11 +232,13 @@ class MountListing:
         return [self.mounts[key] for key in sorted(keys, key=self.rank.__getitem__)]
 
     def covering_local(self, local_path: Path, mount: Mount) -> Path | None:
-        """Return the shallowest mount beneath ``mount`` that hides ``local_path``, or ``None``.
+        """Return the shallowest mount or root view that hides ``local_path``, or ``None``.
 
         Walks prefixes of ``local_path`` without rebasing the whole path, so a shadowed row whose
         global path would exceed ``MAX_PATH_LENGTH`` is still recognized as covered.
         """
+        if mount.path == ROOT and (view := view_root_of(local_path)) is not None:
+            return view
         if mount.path not in self.above or local_path == ROOT:
             return None
         parent = parent_of(local_path)
@@ -262,10 +268,10 @@ class MountListing:
         ``answer`` is the type ``op`` answers with, and the result is of that type.
 
         The mount's path is put in front of every path the answer holds, once: a row's, a node's,
-        both ends of an edge, a grant's prefix. The rows that lie beneath a deeper mount are dropped,
-        and so are a walk's nodes there and the edges that leave them. They belong to that mount's
-        storage whatever the storage above holds there, and they can be left by a crash or written
-        by another client of a shared storage.
+        both ends of an edge, a grant's prefix. The rows that lie beneath a deeper mount or under a
+        root view are dropped, and so are a walk's nodes there and the edges that leave them. They
+        belong to that mount's storage or to the router's view whatever the storage above holds
+        there, and they can be left by a crash or written by another client of a shared storage.
         """
         return self._without_hidden(
             (await ask(mount, op, answer, authority=authority, **kwargs)).with_mount(mount.path), mount
@@ -297,10 +303,11 @@ class MountListing:
         """Answer ``ls``, ``stat`` or ``tree`` for one path or one batch that ``mount`` holds.
 
         :meth:`tree` answers ``tree``. For the other two, a target that is not a directory above a
-        mount point is answered by the storage alone. A call with no such target is one storage call,
-        as it is with no mounts. ``stat`` is one storage call for the whole batch. A directory above a
-        mount point is there, so a bare row stands in for a ``not_found`` of it and for nothing else.
-        Each target is judged on its own errors, as :func:`_with_roads` says. ``ls`` answers each such
+        mount point (or ``/`` itself for ``ls``, which merges the four listed root views) is
+        answered by the storage alone. A call with no such target is one storage call, as it is with
+        no mounts. ``stat`` is one storage call for the whole batch. A directory above a mount point
+        is there, so a bare row stands in for a ``not_found`` of it and for nothing else. Each
+        target is judged on its own errors, as :func:`_with_roads` says. ``ls`` answers each such
         directory on its own, once however often the batch names it. Its rows come after the rows of
         the other targets, once for each time the batch names it, and its errors are kept once. One
         path is answered with the storage's own envelope.
@@ -310,17 +317,19 @@ class MountListing:
             return await self.tree(ask, mount, path, max_depth=max_depth, columns=columns, authority=authority)
         held = self.held.get(mount.path, {})
         targets = [path] if path is not None else list(paths or ())
-        special = dict.fromkeys(target for target in targets if target in held)
+        special = dict.fromkeys(
+            target for target in targets if target in held or (op == "ls" and mount.path == ROOT and target == ROOT)
+        )
         target: dict[str, Any] = {"path": path} if path is not None else {"paths": paths}
         if op == "stat" or not special:
             answer = await self.called(ask, mount, op, Rows[EntryRow], columns=columns, authority=authority, **target)
             roads = [held[rel] for rel in targets if rel in special]
             return _with_roads(answer, roads, mount.path, len(set(targets)) == 1) if roads else answer
         if path is not None:
-            return await self._directory(ask, mount, path, held[path], columns, authority)
+            return await self._directory(ask, mount, path, path.with_mount(mount.path), columns, authority)
         plain = [rel for rel in paths or () if rel not in special]
         calls: list[Coroutine[Any, Any, Rows[EntryRow]]] = [
-            self._directory(ask, mount, rel, held[rel], columns, authority) for rel in special
+            self._directory(ask, mount, rel, rel.with_mount(mount.path), columns, authority) for rel in special
         ]
         if plain:
             calls.append(self.called(ask, mount, op, Rows[EntryRow], paths=plain, columns=columns, authority=authority))
@@ -392,7 +401,7 @@ class MountListing:
             ]
         )
         if not own.success:
-            kept = _recovered(own) if full in self.above else None
+            kept = _recovered(own) if full in self.above or full == ROOT else None
             if kept is None:
                 return self._uncovered(own, mount)
             own = kept
@@ -408,6 +417,8 @@ class MountListing:
         for node in sorted(between):
             if (owner := self._owner(node)) not in failed:
                 roads.setdefault(owner, []).append(bare_directory(node))
+        if full == ROOT and (max_depth is None or max_depth >= 1):
+            roads.setdefault(ROOT, []).extend(_VIEW_ROWS)
         records = [
             record
             for record in heads.errors
@@ -656,37 +667,43 @@ class MountListing:
         columns: frozenset[str] | None,
         authority: Authority | None,
     ) -> Rows[EntryRow]:
-        """Answer ``ls`` of one directory that lies above a mount point.
+        """Answer ``ls`` of one directory above a mount point, or of ``/`` with its listed root views.
 
-        The directory is there because a mount lies beneath it. So a ``not_found`` only says the
-        caller holds nothing on it, and the listing shows what the mount table knows, beside the
-        storage's other rows and records. Any other refusal stands. The answer is then returned with
-        its rows and records, less the directory beneath each mount. Otherwise the listing adds the
-        row of each mount point in the directory, and a bare row for each directory in it that leads
-        to a mount, in path order among the storage's own rows. The answer keeps the storage's own
-        envelope.
+        The directory is there because a mount or a root view lies beneath it. So a ``not_found``
+        only says the caller holds nothing on it, and the listing shows what the mount table and
+        views know, beside the storage's other rows and records. Any other refusal stands. The
+        answer is then returned with its rows and records, less the directory beneath each mount.
+        Otherwise the listing adds the row of each mount point in the directory, a bare row for
+        each directory in it that leads to a mount, and at ``/`` the four listed root views, in
+        path order among the storage's own rows. The answer keeps the storage's own envelope.
         """
-        own, heads = await gather_settled(
-            [
-                self.called(ask, mount, "ls", Rows[EntryRow], path=rel, columns=columns, authority=authority),
-                self._heads(ask, self.inside.get(full, ()), columns, authority),
-            ]
-        )
+        inside = self.inside.get(full, ())
+        if inside:
+            own, heads = await gather_settled(
+                [
+                    self.called(ask, mount, "ls", Rows[EntryRow], path=rel, columns=columns, authority=authority),
+                    self._heads(ask, inside, columns, authority),
+                ]
+            )
+        else:
+            own = await self.called(ask, mount, "ls", Rows[EntryRow], path=rel, columns=columns, authority=authority)
+            heads = Rows[EntryRow]()
         own = self._uncovered(own, mount)
         kept = _recovered(own)
         if kept is None:
             return own
-        rows = _in_path_order(kept.rows, [*heads.rows, *self.roads.get(full, ())])
+        extras = [*heads.rows, *self.roads.get(full, ()), *(_VIEW_ROWS if full == ROOT else ())]
+        rows = _in_path_order(kept.rows, extras)
         return kept.model_copy(update={"rows": tuple(rows), "errors": [*kept.errors, *heads.errors]})
 
     def _without_hidden(self, result: A, mount: Mount) -> A:
-        """Return ``result``, which ``mount`` gave, without the rows that lie beneath a deeper mount.
+        """Return ``result``, which ``mount`` gave, without rows beneath a deeper mount or under a root view.
 
         A walk loses its nodes there and the edges whose source is there. An answer that holds no
         row, node or edge is returned as it is. Each row costs a walk up its own path, so the cost
         grows with the depth of the path and not with the number of mounts.
         """
-        if mount.path not in self.above:
+        if mount.path != ROOT and mount.path not in self.above:
             return result
         if isinstance(result, Rows):
             # The rows pass as the storage gave them, whatever their type: only their paths are read.
@@ -700,7 +717,9 @@ class MountListing:
         return result
 
     def _shown(self, path: Path, mount: Mount) -> bool:
-        """Whether ``path``, in an answer of ``mount``, is the mount's own or lies beneath no deeper mount."""
+        """Whether ``path``, in an answer of ``mount``, lies beneath no deeper mount and under no root view."""
+        if mount.path == ROOT and view_name(path) is not None:
+            return False
         return path == mount.path or self._owner(parent_of(path), mount.path) == mount.path
 
     def _uncovered(self, result: Rows[EntryRow], mount: Mount) -> Rows[EntryRow]:

@@ -8,7 +8,9 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from vfs.paths import RelativePath, skill_manifest_path, skill_path
+from vfs import AsyncVirtualFileSystem, Authority
+from vfs.paths import Path, RelativePath
+from vfs.results import ErrorKind
 from vfs.skills import Skill, SkillResource
 
 
@@ -122,16 +124,34 @@ class TestRenderManifest:
 class TestToEntries:
     def test_unit_dir_and_manifest(self) -> None:
         skill = Skill(name="pdf", description="do pdf")
-        entries = skill.to_entries()
+        entries = skill.to_entries(at="/skills")
         assert len(entries) == 2
         unit, manifest = entries
-        assert unit.path == skill_path("pdf")
+        assert unit.path == Path("/skills/pdf")
         assert unit.kind == "directory"
         assert unit.content is None
-        assert manifest.path == skill_manifest_path("pdf")
+        assert manifest.path == Path("/skills/pdf/SKILL.md")
         assert manifest.kind == "file"
         assert _frontmatter(manifest.content)["name"] == "pdf"
         assert _frontmatter(manifest.content)["description"] == "do pdf"
+
+    def test_extensionless_filename_skill_projects_unit_as_directory(self) -> None:
+        """Mutant: omit kind='directory' on the unit entry, and 'readme' reads as a file."""
+        entries = Skill(name="readme", description="read me").to_entries(at="/skills")
+        assert entries[0].path == Path("/skills/readme")
+        assert entries[0].kind == "directory"
+
+    def test_missing_at_raises_type_error(self) -> None:
+        skill = Skill(name="pdf", description="do pdf")
+        with pytest.raises(TypeError):
+            skill.to_entries()  # ty: ignore[missing-argument]
+
+    def test_at_is_normalized_and_validated_through_path_gate(self) -> None:
+        skill = Skill(name="pdf", description="do pdf")
+        assert skill.to_entries(at="skills")[0].path == Path("/skills/pdf")
+        assert skill.to_entries(at="/a/../b")[0].path == Path("/b/pdf")
+        with pytest.raises(ValueError, match="null bytes"):
+            skill.to_entries(at="/skills/\x00bad")
 
     def test_resources_emitted_under_the_skill_root(self) -> None:
         skill = Skill(
@@ -142,13 +162,13 @@ class TestToEntries:
                 SkillResource(path=RelativePath("references/REFERENCE.md"), content="# ref"),
             ),
         )
-        entries = skill.to_entries()
+        entries = skill.to_entries(at="/skills")
         paths = [e.path for e in entries]
         assert paths == [
-            skill_path("pdf"),
-            skill_manifest_path("pdf"),
-            "/.agents/skills/pdf/scripts/extract.py",
-            "/.agents/skills/pdf/references/REFERENCE.md",
+            "/skills/pdf",
+            "/skills/pdf/SKILL.md",
+            "/skills/pdf/scripts/extract.py",
+            "/skills/pdf/references/REFERENCE.md",
         ]
         assert all(e.kind == "file" for e in entries[2:])
 
@@ -156,7 +176,22 @@ class TestToEntries:
         # The raw, non-canonical str must reach the model boundary itself.
         resource = SkillResource(path="scripts//a/./b.py", content="x")
         skill = Skill(name="pdf", description="d", resources=(resource,))
-        assert skill.to_entries()[-1].path == "/.agents/skills/pdf/scripts/a/b.py"
+        assert skill.to_entries(at="/skills")[-1].path == "/skills/pdf/scripts/a/b.py"
+
+    async def test_written_skill_through_face_and_refused_beneath_view(self) -> None:
+        fs = AsyncVirtualFileSystem()
+        system = Authority.system()
+        skill = Skill(name="readme", description="read me")
+
+        written = await fs.write(entries=skill.to_entries(at="/skills"), parents=True, authority=system)
+        assert written.success
+        stated = await fs.stat("/skills/readme", authority=system)
+        assert stated.success and stated.one().kind == "directory"
+
+        refused_write = await fs.write(entries=skill.to_entries(at="/bin/skills"), parents=True, authority=system)
+        assert refused_write.success is False
+        assert [e.kind for e in refused_write.errors] == [ErrorKind.invalid]
+        await fs.close()
 
 
 # ---------------------------------------------------------------------------
@@ -195,14 +230,14 @@ class TestResourceSafety:
         evil = good.model_copy(update={"path": "../../etc/passwd"})
         skill = Skill(name="demo", description="d").model_copy(update={"resources": (evil,)})
         with pytest.raises(ValueError, match="escapes the skill directory"):
-            skill.to_entries()
+            skill.to_entries(at="/skills")
 
     def test_sink_rejects_a_model_copy_bypassed_absolute(self) -> None:
         good = SkillResource(path=RelativePath("scripts/x.py"), content="x")
         evil = good.model_copy(update={"path": "/etc/passwd"})
         skill = Skill(name="demo", description="d").model_copy(update={"resources": (evil,)})
         with pytest.raises(ValueError, match="escapes the skill directory"):
-            skill.to_entries()
+            skill.to_entries(at="/skills")
 
 
 # ---------------------------------------------------------------------------

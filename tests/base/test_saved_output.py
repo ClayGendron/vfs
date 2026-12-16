@@ -290,10 +290,10 @@ async def test_a_member_added_to_an_audience_reads_its_saved_files_and_other_peo
 async def test_exec_through_a_session_saves_its_cut_streams(fs: AsyncVirtualFileSystem, session: AsyncSession) -> None:
     printed = "".join(f"tool row {n}\n" for n in range(1, 10_001))
     tool = RunnerStorage(answer=Run(ops=("exec",), stdout=printed, stderr="tool: 3 rows skipped\n"))
-    await fs.add_mount(tool, "/bin", authority=SYSTEM)
+    await fs.add_mount(tool, "/runners", authority=SYSTEM)
 
-    run = await session.exec("/bin/tool")
-    whole = await fs.exec("/bin/tool", authority=ANN)
+    run = await session.exec("/runners/tool")
+    whole = await fs.exec("/runners/tool", authority=ANN)
 
     (saved,) = run.saved
     assert (whole.stdout, whole.saved) == (printed, ())
@@ -309,10 +309,10 @@ async def test_a_storages_exec_answer_cannot_claim_a_saved_file(
     """Guards a mounted storage naming a path in the caller's folder as a file the kernel wrote."""
     claimed = SavedStream(stream="stdout", path=f"{FOLDER}/planted.txt", characters_removed=9, rows_remaining=1)
     tool = RunnerStorage(answer=Run(ops=("exec",), stdout="short\n", saved=(claimed,)))
-    await fs.add_mount(tool, "/bin", authority=SYSTEM)
+    await fs.add_mount(tool, "/runners", authority=SYSTEM)
 
-    through = await session.exec("/bin/tool")
-    direct = await fs.exec("/bin/tool", authority=ANN)
+    through = await session.exec("/runners/tool")
+    direct = await fs.exec("/runners/tool", authority=ANN)
 
     assert (through.stdout, through.saved) == ("short\n", ())
     assert direct.saved == ()
@@ -325,9 +325,9 @@ async def test_an_exec_stream_no_file_can_hold_is_cut_and_one_warning_says_it_wa
     """Guards a tool that has run and whose reply is lost to an exception raised while its file was built."""
     printed = f"row {stray}\n" * 9_000
     tool = RunnerStorage(answer=Run(ops=("exec",), stdout=printed))
-    await fs.add_mount(tool, "/bin", authority=SYSTEM)
+    await fs.add_mount(tool, "/runners", authority=SYSTEM)
 
-    run = await session.exec("/bin/tool")
+    run = await session.exec("/runners/tool")
 
     (warning,) = run.errors
     assert (warning.kind, warning.severity, run.saved) == (ErrorKind.invalid, Severity.warning, ())
@@ -345,11 +345,11 @@ async def test_a_reply_of_exactly_reply_characters_is_whole_and_one_more_is_cut(
     at = line * (REPLY_CHARACTERS // 64)
     tool = RunnerStorage(answer=Run(ops=("exec",), stdout=at))
     over = RunnerStorage(answer=Run(ops=("exec",), stdout=at + "y"))
-    await fs.add_mount(tool, "/bin", authority=SYSTEM)
+    await fs.add_mount(tool, "/runners", authority=SYSTEM)
     await fs.add_mount(over, "/sbin", authority=SYSTEM)
 
     writes = spied_writes(fs, monkeypatch)
-    whole = await session.exec("/bin/tool")
+    whole = await session.exec("/runners/tool")
     assert writes == []
     cut = await session.exec("/sbin/tool")
 

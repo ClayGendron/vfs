@@ -29,6 +29,7 @@ LAWFUL = {
     "cjk": "会話",
     "emoji": "\U0001f600",
     "dotfile": ".x",
+    "agents name": ".agents",
     "star": "*",
     "quote": "it's",
     "255 ascii": "a" * SESSION_ID_MAX_BYTES,
@@ -46,7 +47,6 @@ UNLAWFUL = {
     "dot": ".",
     "dotdot": "..",
     "metadata root": ".vfs",
-    "agents root": ".agents",
     "256 ascii": "a" * (SESSION_ID_MAX_BYTES + 1),
     "128 e acute": "é" * 128,
 }

@@ -1,0 +1,38 @@
+# The Root of a File System
+
+When an agent runs `ls /` on a VFS file system, it sees a layout it already knows: a Unix root. VFS reserves seven names at the root of the file tree and leaves every other name at the root, and every name inside a [mount](../reference/glossary.md#mount), to the host.
+
+## The Seven Reserved Names
+
+Each [reserved name](../reference/glossary.md#reserved-name) is kept as the first segment of a path from `/`:
+
+| Name | What it holds | Who answers it |
+|---|---|---|
+| `/bin` | Every tool the caller may see | The router, as a [view](../reference/glossary.md#view) |
+| `/dev` | The four streams of a shell line (`null`, `stderr`, `stdin`, `stdout`) | The router, as a [view](../reference/glossary.md#view) |
+| `/home` | Each caller's own files and what others shared with them | The root [storage](../reference/glossary.md#storage) |
+| `/mcp` | One directory for each connected server | The router, as a [view](../reference/glossary.md#view) |
+| `/proc` | Held for the mount table and running work (currently absent) | The router, as a [view](../reference/glossary.md#view) |
+| `/tmp` | Each [session's folder](../reference/glossary.md#session-folder) | The root [storage](../reference/glossary.md#storage) |
+| `/trash` | Deleted files from every mount, each at its old path | The router, as a [view](../reference/glossary.md#view) |
+
+Five of the seven (`bin`, `dev`, `mcp`, `proc`, and `trash`) are **views**: the router answers reads there directly and no storage stores rows at those paths. `ls /` lists the four served views (`bin`, `dev`, `mcp`, `trash`) as bare directories at zero storage statement cost, alongside the root storage's entries and submounts. `/proc` is reserved now so a future release can serve it without colliding with host directories, and answers `not_found` until then.
+
+The remaining two (`home` and `tmp`) are directories held in the root storage under their own access rules. `/tmp` is created on the first session folder and is listed only to the system authority and to calls made through a session as the road to that session's folder.
+
+## Reserved at the Root Alone
+
+**A name is reserved only as the first segment at `/` and nowhere else.** Inside a mount, the same names are ordinary: `/data/bin`, `/data/trash`, `/data/tmp`, and `/docs/dev` hold ordinary files and directories, and a host can mount a storage at `/data/bin` without restriction. A storage populated with a code repository that already has a `bin` or `tmp` directory works unchanged as soon as it is mounted beneath `/`.
+
+## What a Host May Not Do at a Reserved Name
+
+Two rules keep the root unambiguous:
+
+- **No storage may be mounted at or beneath a reserved name.** `add_mount` refuses `/bin`, `/bin/x`, `/dev`, `/home`, `/mcp`, `/proc`, `/tmp`, `/trash`, and any path beneath them with `MountError` carrying `vfs.invalid` before issuing any storage statement.
+- **No file mutation may target a view.** `write`, `mkdir`, `delete`, `move`, `copy`, `edit`, `chmod`, and `accept_body` at or beneath `/bin`, `/dev`, `/mcp`, `/proc`, or `/trash` are refused by the path grammar with `vfs.invalid` before touching storage. Only `restore` and `destroy` beneath `/trash` pass, since they act on deleted entries.
+
+If an existing storage that already contains live rows at a view's name (for example, written while it was mounted at `/data`) is opened as the root storage, the router checks once on first use, logs one `WARNING` naming each shadowed directory and advising that the storage be mounted beneath the root to read it, and hides those shadowed rows from every listing, read, glob, grep, search, and traversal.
+
+## `/.vfs` Is the Storage Seam
+
+Each storage keeps `/.vfs` as its own internal tree at the storage seam — for its per-mount trash view (`/.vfs/trash/...`), for view grant prefixes (`/.vfs/bin/...`, `/.vfs/mcp/...`), and for derived internal rows that live scans hide. That tree is plumbing between the router and its storages, not an address an agent needs to learn. Callers work with the Unix root addresses (`/bin`, `/dev`, `/mcp`, `/trash`), and the router translates between a view's face address and its seam address underneath.

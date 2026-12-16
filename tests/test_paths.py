@@ -14,11 +14,13 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+import vfs.paths as paths_module
 from vfs.ops import MUTATING_OPS
 from vfs.paths import (
     MAX_PATH_LENGTH,
     MAX_SEGMENT_LENGTH,
     METADATA_ROOT,
+    RESERVED_ROOT_NAMES,
     TRASH_ROOT,
     LocalAfter,
     Path,
@@ -32,6 +34,7 @@ from vfs.paths import (
     check_target_path,
     compute_parent_dir,
     extract_extension,
+    face_address,
     is_meta_path,
     is_reserved_directory,
     local_after,
@@ -42,11 +45,8 @@ from vfs.paths import (
     rebase_overflows,
     resolve_path,
     resolve_relative_path,
-    skill_manifest_path,
-    skill_path,
+    seam_address,
     split_path,
-    tool_manifest_path,
-    tool_path,
     validate_path,
     validate_relative_path,
     validate_segment,
@@ -1004,18 +1004,7 @@ class TestParseKind:
 
 
 class TestIsReservedDirectory:
-    @pytest.mark.parametrize(
-        "path",
-        [
-            "/",
-            "/.vfs",
-            "/.agents",
-            "/.agents/tools",
-            "/.agents/skills",
-            "/.agents/tools/clone-repo",
-            "/.agents/skills/pdf-processing",
-        ],
-    )
+    @pytest.mark.parametrize("path", ["/", "/.vfs"])
     def test_structural_spots(self, path):
         assert is_reserved_directory(Path(path)) is True
 
@@ -1024,9 +1013,11 @@ class TestIsReservedDirectory:
         [
             "/src",
             "/.vfs/trash",
-            "/.agents/memories",  # unknown family
-            "/.agents/tools/clone-repo/scripts",  # deeper than the unit
-            "/.agents-archive/tools/x",  # lookalike root
+            "/.agents",
+            "/.agents/skills",
+            "/.agents/skills/pdf-processing",
+            "/.agents/memories",
+            "/.agents-archive/tools/x",
         ],
     )
     def test_ordinary_spots(self, path):
@@ -1034,70 +1025,75 @@ class TestIsReservedDirectory:
 
 
 # =========================================================================
-# Agent namespace (/.agents tools + skills)
+# Root reserved names, seam/face addresses, and retired /.agents helpers
 # =========================================================================
 
 
-class TestAgentNamespace:
-    # --- parse_kind: units are plain directories, discovered by path ---
+class TestRootLayoutAndAddresses:
+    def test_reserved_root_names_are_the_seven_unix_names(self):
+        expected = frozenset({"bin", "dev", "home", "mcp", "proc", "tmp", "trash"})
+        assert expected == RESERVED_ROOT_NAMES
 
-    def test_tool_unit_is_a_directory(self):
-        assert parse_kind(Path("/.agents/tools/clone-repo")) == "directory"
+    def test_agents_is_an_ordinary_name(self):
+        assert parse_kind(Path("/.agents")) == "file"
 
-    def test_skill_unit_is_a_directory(self):
-        assert parse_kind(Path("/.agents/skills/pdf-processing")) == "directory"
+    def test_retired_agents_helpers_are_absent_from_paths(self):
+        for gone in (
+            "AGENTS_ROOT",
+            "AGENT_FAMILIES",
+            "TOOL_MANIFEST",
+            "SKILL_MANIFEST",
+            "tool_path",
+            "skill_path",
+            "tool_manifest_path",
+            "skill_manifest_path",
+        ):
+            assert not hasattr(paths_module, gone), f"vfs.paths still exposes {gone}"
 
-    def test_agents_root_is_a_directory(self):
-        # Its dotfile leaf would otherwise read as a file.
-        assert parse_kind(Path("/.agents")) == "directory"
+    @pytest.mark.parametrize("path", ["/bin", "/bin/x", "/mcp/x", "/dev/x", "/proc/x", "/trash/x"])
+    @pytest.mark.parametrize("verb", ["write", "mkdir"])
+    def test_check_reserved_path_refuses_views_for_writes(self, path, verb):
+        ok, reason = check_reserved_path(Path(path), verb=verb)
+        assert ok is False
+        first = path.split("/")[1]
+        assert reason == f"Cannot write beneath '/{first}': vfs serves what is there"
 
-    @pytest.mark.parametrize("path", ["/.agents/tools", "/.agents/skills"])
-    def test_family_roots_are_directories(self, path):
-        assert parse_kind(path) == "directory"
+    @pytest.mark.parametrize("verb", ["restore", "destroy"])
+    def test_check_reserved_path_admits_trash_for_restore_and_destroy(self, verb):
+        assert check_reserved_path(Path("/trash/x"), verb=verb) == (True, "")
 
-    def test_dotted_unit_name_stays_a_directory(self):
-        # The structural pin keeps a dotted unit name out of the name lottery.
-        assert parse_kind(Path("/.agents/tools/clone.repo")) == "directory"
+    def test_check_reserved_path_trash_head_and_forbidden_restore_targets(self):
+        assert check_reserved_path(Path("/trash"), verb="destroy", head_ok=True) == (True, "")
+        assert check_reserved_path(Path("/trash"), verb="destroy", head_ok=False)[0] is False
+        assert check_reserved_path(Path("/trash"), verb="restore", head_ok=True)[0] is False
+        ok_meta, reason_meta = check_reserved_path(Path("/trash/.vfs/a"), verb="restore")
+        assert ok_meta is False and "/.vfs" in reason_meta
+        ok_view, reason_view = check_reserved_path(Path("/trash/bin/a"), verb="restore")
+        assert ok_view is False and "'/bin'" in reason_view
+        assert check_reserved_path(Path("/trash/bin/a"), verb="destroy") == (True, "")
 
-    def test_tool_manifest_is_a_plain_indexable_file(self):
-        # The manifest is a file, not the unit — so it chunks/indexes like any file.
-        assert parse_kind(Path("/.agents/tools/clone-repo/TOOL.md")) == "file"
+    def test_reserved_root_name_handles_root_and_ordinary_paths(self):
+        assert paths_module.reserved_root_name("/") is None
+        assert paths_module.reserved_root_name("/bin/x") == "bin"
+        assert paths_module.reserved_root_name("/data/bin/x") is None
 
-    def test_skill_manifest_is_a_plain_indexable_file(self):
-        assert parse_kind(Path("/.agents/skills/pdf-processing/SKILL.md")) == "file"
+    @pytest.mark.parametrize("path", ["/data/bin/x", "/docs/trash", "/binx"])
+    def test_check_reserved_path_admits_non_root_or_lookalike_names(self, path):
+        assert check_reserved_path(Path(path), verb="write") == (True, "")
+        assert check_reserved_path(Path(path), verb="mkdir") == (True, "")
 
-    def test_bundled_resource_is_a_plain_file(self):
-        assert parse_kind(Path("/.agents/tools/clone-repo/scripts/run.py")) == "file"
-
-    def test_unknown_family_is_a_plain_directory(self):
-        assert parse_kind(Path("/.agents/memories/notes")) == "directory"
-
-    def test_agents_lookalike_user_path_not_misclassified(self):
-        assert parse_kind(Path("/.agents-archive/tools/x")) == "directory"
-
-    # --- builders ---
-
-    def test_tool_path(self):
-        assert tool_path("clone-repo") == "/.agents/tools/clone-repo"
-
-    def test_skill_path(self):
-        assert skill_path("pdf-processing") == "/.agents/skills/pdf-processing"
-
-    def test_tool_manifest_path(self):
-        assert tool_manifest_path("clone-repo") == "/.agents/tools/clone-repo/TOOL.md"
-
-    def test_skill_manifest_path(self):
-        assert skill_manifest_path("pdf-processing") == "/.agents/skills/pdf-processing/SKILL.md"
-
-    def test_builder_kind_roundtrip(self):
-        assert parse_kind(tool_path("x")) == "directory"
-        assert parse_kind(skill_path("y")) == "directory"
-        assert parse_kind(tool_manifest_path("x")) == "file"
-
-    @pytest.mark.parametrize("bad", ["", "a/b", ".", ".."])
-    def test_builders_reject_bad_names(self, bad):
-        with pytest.raises(ValueError):
-            tool_path(bad)
+    def test_seam_and_face_address_are_inverses_on_views_and_identity_elsewhere(self):
+        assert seam_address("/bin") == Path("/.vfs/bin")
+        assert seam_address("/bin/publish") == Path("/.vfs/bin/publish")
+        assert seam_address("/mcp") == Path("/.vfs/mcp")
+        assert seam_address("/mcp/gh/tools/search") == Path("/.vfs/mcp/gh/tools/search")
+        assert face_address("/.vfs/bin") == Path("/bin")
+        assert face_address("/.vfs/bin/publish") == Path("/bin/publish")
+        assert face_address("/.vfs/mcp") == Path("/mcp")
+        assert face_address("/.vfs/mcp/gh/tools/search") == Path("/mcp/gh/tools/search")
+        for ordinary in ("/", "/docs/a.md", "/binx", "/data/bin/x", "/.vfs", "/.vfs/trash/a.md", "/.vfs/binx"):
+            assert seam_address(ordinary) == Path(ordinary)
+            assert face_address(ordinary) == Path(ordinary)
 
 
 # =========================================================================

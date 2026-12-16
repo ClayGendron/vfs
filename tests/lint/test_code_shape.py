@@ -87,7 +87,7 @@ LAYERS: Ladder = (
     ("vfs.session_records", "vfs.session_folders"),
     ("vfs.kernel_store",),
     ("vfs.mounts",),
-    ("vfs.listing", "vfs.cursor", "vfs.shell", "vfs.preconditions", "vfs.pairs", "vfs.call_log"),
+    ("vfs.listing", "vfs.cursor", "vfs.shell", "vfs.preconditions", "vfs.pairs", "vfs.call_log", "vfs.views"),
     ("vfs.caller_rights",),
     ("vfs.session_guard", "vfs.rewind"),
     ("vfs.base",),
@@ -344,6 +344,19 @@ def test_src_names_no_removed_answer_type() -> None:
     """
     sources = {str(path.relative_to(SRC)): path.read_text() for path in sorted(SRC.rglob("*.py"))}
     hits = _line_hits(sources, REMOVED_ANSWER_NAMES, "src/vfs", "names a removed answer type")
+    assert not hits, "\n".join(hits)
+
+
+def test_src_and_readme_hold_no_agents_namespace() -> None:
+    """No file under ``src/`` and no line of ``README.md`` holds ``/.agents`` or its retired constants.
+
+    Guards ``/.agents``, ``".agents"``, ``AGENTS_ROOT`` and ``AGENT_FAMILIES`` without banning attribute ``agents``.
+    """
+    pattern = r"/\.agents|[\"']\.agents[\"']|\b(?:AGENTS_ROOT|AGENT_FAMILIES)\b"
+    sources = {str(path.relative_to(SRC)): path.read_text() for path in sorted(SRC.rglob("*.py"))}
+    hits = _line_hits(sources, pattern, "src/vfs", "names retired /.agents namespace")
+    readme = {"README.md": (REPO / "README.md").read_text()}
+    hits += _line_hits(readme, pattern, ".", "names retired /.agents namespace")
     assert not hits, "\n".join(hits)
 
 

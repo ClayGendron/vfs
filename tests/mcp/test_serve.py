@@ -1155,7 +1155,7 @@ async def test_verbs_endpoint_reflects_mounted_exec_capability(
     dual_endpoint_env: tuple[InMemoryStorage, AsyncVirtualFileSystem, Any, str],
 ) -> None:
     _, fs, app, tok = dual_endpoint_env
-    await fs.add_mount(_ExecStorage(), "/bin", authority=SYSTEM)
+    await fs.add_mount(_ExecStorage(), "/runners", authority=SYSTEM)
     async with app.lifespan(), _mcp_session(app, "/mcp/verbs", token=tok) as sess:
         verbs_23 = await sess.list_tools()
     assert len(verbs_23.tools) == 23
@@ -2083,7 +2083,14 @@ async def test_room_hides_files_missing_any_member_grant(
     assert [r["path"] for r in ls_after["result"]["structuredContent"]["rows"]] == [
         r["path"] for r in ls_before["result"]["structuredContent"]["rows"]
     ]
-    assert {r["path"] for r in ls_after["result"]["structuredContent"]["rows"]} == {"/public", "/shared.txt"}
+    assert {r["path"] for r in ls_after["result"]["structuredContent"]["rows"]} == {
+        "/bin",
+        "/dev",
+        "/mcp",
+        "/public",
+        "/shared.txt",
+        "/trash",
+    }
     assert denied_a["result"]["structuredContent"] == missing_a["result"]["structuredContent"]
     assert denied_b["result"]["structuredContent"] == missing_b["result"]["structuredContent"]
 
