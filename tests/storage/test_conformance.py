@@ -1424,8 +1424,15 @@ class TestPostgresRecursiveCteTraverse:
             assert schema is not None
             async with storage._host.engine.connect() as conn:
                 ac = await conn.execution_options(isolation_level="AUTOCOMMIT")
-                await ac.execute(text(f"VACUUM ANALYZE {schema}.vfs_edges"))
-                await ac.execute(text(f"VACUUM ANALYZE {schema}.vfs_entries"))
+                vis_q = text("SELECT relpages, relallvisible FROM pg_class WHERE oid = to_regclass(:rel)")
+                for _ in range(30):
+                    await ac.execute(text(f"VACUUM ANALYZE {schema}.vfs_edges"))
+                    await ac.execute(text(f"VACUUM ANALYZE {schema}.vfs_entries"))
+                    e_pages, e_vis = (await ac.execute(vis_q, {"rel": f"{schema}.vfs_edges"})).one()
+                    n_pages, n_vis = (await ac.execute(vis_q, {"rel": f"{schema}.vfs_entries"})).one()
+                    if e_pages > 0 and e_vis >= e_pages and n_pages > 0 and n_vis >= n_pages:
+                        break
+                    await asyncio.sleep(0.2)
 
             async with storage._host.session_factory() as session:
                 entry = storage._host.tables.entry

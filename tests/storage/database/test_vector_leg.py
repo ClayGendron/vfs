@@ -450,7 +450,7 @@ class TestReferee:
                 narrow = await storage.search(query="alpha lantern", globs=("/f00/**",), limit=5, authority=bob)
                 assert narrow.success is True and _paths(narrow) == ["/f00/doc.md"]
                 vec_sql = [s for s in executed if "vec_distance_cosine" in s]
-                assert len(vec_sql) == 1 and "json_each" in vec_sql[0]
+                assert len(vec_sql) == 1 and ("json_each" in vec_sql[0] or "vfs_rights_spans" in vec_sql[0])
 
                 # Disable exact bypass to pin above-threshold SQL native_exact and native_ann paths.
                 monkeypatch.setattr(storage._host, "_profile", replace(storage._host.profile, exact_vector_threshold=0))

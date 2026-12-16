@@ -567,8 +567,8 @@ class TestBulkInsertTuples:
         self._pin_mode(monkeypatch, mode)
         df_cols = ("epoch", "term", "df", "idf", "max_weight", "blocks")
         df_rows = [(1, "alpha", 2, 1.25, 2.5, b"\x01\x02"), (1, "beta", 1, 1.75, 3.0, b"\x03")]
-        doc_cols = ("epoch", "chunk_id", "entry_id", "dl")
-        doc_rows = [(1, 10, _ULID_A, 12), (1, 11, _ULID_B, 24)]
+        doc_cols = ("epoch", "chunk_id", "entry_id", "dl", "lex_ordinal")
+        doc_rows = [(1, 10, _ULID_A, 12, 1), (1, 11, _ULID_B, 24, 2)]
         async with storage._host.session_factory() as session, session.begin():
             await begin_as_writer(session)
             await bulk_insert_tuples(session, storage._host.tables.lex_df, df_cols, df_rows)

@@ -2107,8 +2107,8 @@ class StorageContract:
         taking the probe its JIT turns into a regression.
 
         The build's page reads the chunk table alone on every engine, on
-        Postgres one range on the chunk primary key. Of the embed step's, a
-        profile that declares the probe reads it and no filter step; one that
+        Postgres one index scan on the chunk entry-id key. Of the embed step's,
+        a profile that declares the probe reads it and no filter step; one that
         keeps the join reads the join, Postgres as the chunk primary-key range
         and no subplan, and the others' plans are what the landing notes read
         for a per-page build.
@@ -2121,7 +2121,15 @@ class StorageContract:
             if page == "build":
                 assert "vfs_entries" not in statement, statement
                 if plan_store.engine == "postgresql":
-                    assert sum("Index Scan using vfs_chunks_pkey" in line for line in lines) == 1, plan
+                    assert (
+                        sum(
+                            "Index Scan using ix_vfs_chunks_entry_id" in line
+                            or "Index Scan using uq_vfs_chunks_entry_index" in line
+                            for line in lines
+                        )
+                        == 1
+                    ), plan
+                    assert not any("Seq Scan on vfs_chunks" in line for line in lines), plan
                 continue
             if plan_store.probes:
                 assert "JOIN" not in statement, statement

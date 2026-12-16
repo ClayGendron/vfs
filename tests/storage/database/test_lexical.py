@@ -19,12 +19,14 @@ from tests.support.loop_ticks import LoopTicker
 from tests.support.oracles.lexical import pure_score_blocks, pure_tokenize
 from tests.support.oracles.postings import decode_postings, decode_varints
 from tests.support.statements import is_statistics_statement
+from vfs.authority import Authority, Principal
 from vfs.models import Entry
 from vfs.models import lexical as lexical_model
 from vfs.models.lexical import BM25_B, BM25_K1, SummaryRow, decode_summary, idf, term_weight
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import Path
 from vfs.results import ErrorKind
+from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, indexing
 from vfs.storage.backends.database import lexical as lexical_store
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE
@@ -647,21 +649,29 @@ class TestDriftTracking:
     async def test_publish_delta_generic_fallback_and_append_skips_drift(self, tmp_path) -> None:
         storage = await _seeded(tmp_path)
         tables, host = storage._host.tables, storage._host
+        base = await _epoch(storage)
+        assert base is not None
         # Append-only refresh writes a brand-new file that was never in the base epoch: zero drift rows.
         assert (await storage.write(entries=[Entry(path=Path("/new.txt"), content="fresh delta words\n")])).success
         assert (await storage.refresh()).success
         async with host.engine.connect() as conn:
             after_append = (await conn.execute(select(tables.lex_drift.c.entry_id))).scalars().all()
         assert after_append == []
-        # Overwriting a base-epoch file records exactly that entry in lex_drift under base epoch.
+        # Overwriting a base-epoch file records it in lex_drift under base (plus epoch 0 on resplit).
         assert (await storage.write(entries=[Entry(path=Path("/a.py"), content="replaced alpha words\n")])).success
         assert (await storage.refresh()).success
         async with host.engine.connect() as conn:
             a_id = (
                 await conn.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/a.py"))
             ).scalar_one()
-            after_overwrite = (await conn.execute(select(tables.lex_drift.c.entry_id))).scalars().all()
-        assert after_overwrite == [a_id]
+            after_overwrite_base = (
+                (await conn.execute(select(tables.lex_drift.c.entry_id).where(tables.lex_drift.c.epoch == base)))
+                .scalars()
+                .all()
+            )
+            after_overwrite_all = (await conn.execute(select(tables.lex_drift.c.entry_id))).scalars().all()
+        assert after_overwrite_base == [a_id]
+        assert set(after_overwrite_all) == {a_id}
         # Under GENERIC floor (non-upsert arbitration), publish_delta deletes without RETURNING and records posted ids.
         host._profile = replace(GENERIC, statistics_listing=SQLITE.statistics_listing)
         assert (await storage.write(entries=[Entry(path=Path("/gen.txt"), content="generic floor delta\n")])).success
@@ -670,6 +680,36 @@ class TestDriftTracking:
             gen_id = (
                 await conn.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/gen.txt"))
             ).scalar_one()
-            after_generic = (await conn.execute(select(tables.lex_drift.c.entry_id))).scalars().all()
+            after_generic = (
+                (await conn.execute(select(tables.lex_drift.c.entry_id).where(tables.lex_drift.c.epoch == base)))
+                .scalars()
+                .all()
+            )
         assert sorted(after_generic) == sorted([a_id, gen_id])
+        await storage.close()
+
+    async def test_reconcile_drift_returns_early_when_drifted_entries_not_in_base(self, tmp_path) -> None:
+        storage = await _seeded(tmp_path)
+        tables, host = storage._host.tables, storage._host
+        system = Authority.system()
+        bob = Authority.of(Principal("bob"))
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=system)).success
+        assert (await storage.grant(path=Path("/a.py"), principal="bob", level="read", authority=system)).success
+        assert (await storage.grant(path=Path("/delta.py"), principal="bob", level="read", authority=system)).success
+        # Write and refresh a delta-only file, then move it so lex_drift holds an entry absent from base ranges.
+        assert (
+            await storage.write(entries=[Entry(path=Path("/delta.py"), content="delta_only_token\n")], authority=system)
+        ).success
+        assert (await storage.refresh()).success
+        assert (
+            await storage.move(
+                operations=[ResolvedPair(src=Path("/delta.py"), dest=Path("/delta_moved.py"))], authority=system
+            )
+        ).success
+        async with host.engine.connect() as conn:
+            drifted = (await conn.execute(select(tables.lex_drift.c.entry_id))).scalars().all()
+        assert len(drifted) == 1
+        res = await storage.search(query="PostingsBuilder", limit=5, authority=bob)
+        assert res.success is True
+        assert [str(hit.path) for hit in res.rows] == ["/a.py"]
         await storage.close()
