@@ -90,6 +90,11 @@ class CallOutcome:
     settled: bool = True
     claim_committed: bool = True
 
+    @classmethod
+    def unsent(cls, kind: ErrorKind, exit_code: int, detail: str) -> CallOutcome:
+        """Build a refusal answered before the call claim was committed: nothing was sent and nothing is settled."""
+        return cls(error_kind=kind, exit_code=exit_code, detail=detail, settled=False, claim_committed=False)
+
 
 @runtime_checkable
 class ServerSource(Protocol):
@@ -351,45 +356,45 @@ class ServerOwner:
     ) -> CallOutcome:
         """Acquire a call place, verify descriptor digest, commit the claim, and send exactly one ``tools/call``."""
         if self._stopped:
-            return _unsent_outcome(ErrorKind.backend_unavailable, 126, "the server is disconnected")
+            return CallOutcome.unsent(ErrorKind.backend_unavailable, 126, "the server is disconnected")
         if deadline.expired():
-            return _unsent_outcome(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
+            return CallOutcome.unsent(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
         try:
             async with asyncio.timeout(deadline.remaining()):
                 await self._call_sem.acquire()
         except TimeoutError:
-            return _unsent_outcome(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
+            return CallOutcome.unsent(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
 
         try:
             if self._stopped:
-                return _unsent_outcome(ErrorKind.backend_unavailable, 126, "the server is disconnected")
+                return CallOutcome.unsent(ErrorKind.backend_unavailable, 126, "the server is disconnected")
             if not self._connected:
                 reconnected = await self._join_or_start_reconnect(deadline)
                 if reconnected is None:
-                    return _unsent_outcome(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
+                    return CallOutcome.unsent(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
                 if not reconnected or not self._connected:
-                    return _unsent_outcome(ErrorKind.backend_unavailable, 126, "the server could not be reached")
+                    return CallOutcome.unsent(ErrorKind.backend_unavailable, 126, "the server could not be reached")
 
             # No await between reading the latest descriptor digest and starting the claim commit.
             if self._last_walk_failed:
-                return _unsent_outcome(
+                return CallOutcome.unsent(
                     ErrorKind.backend_unavailable, 126, "the server's list could not be read; the call was not sent"
                 )
             snap = self._snapshot
             assert snap is not None
             latest = snap.tools.get(tool_name)
             if latest is None:
-                return _unsent_outcome(ErrorKind.not_found, 127, "tool not found")
+                return CallOutcome.unsent(ErrorKind.not_found, 127, "tool not found")
             if latest.descriptor_digest != expected_digest:
-                return _unsent_outcome(
+                return CallOutcome.unsent(
                     ErrorKind.conflict,
                     126,
                     "the tool changed while the call was prepared; read its manual again",
                 )
             if self._stopped or not self._connected or self._break_requested:
-                return _unsent_outcome(ErrorKind.backend_unavailable, 126, "the server is disconnected")
+                return CallOutcome.unsent(ErrorKind.backend_unavailable, 126, "the server is disconnected")
             if deadline.expired():
-                return _unsent_outcome(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
+                return CallOutcome.unsent(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
 
             commit_refusal = await commit_claim(deadline)
             if commit_refusal is not None:
@@ -958,11 +963,6 @@ def _now() -> float:
 def _all_cancelled(exc: BaseException) -> bool:
     """Whether every leaf of *exc* (or a nested exception group) is ``asyncio.CancelledError``."""
     return all(isinstance(leaf, asyncio.CancelledError) for leaf in unwrap_exceptions(exc))
-
-
-def _unsent_outcome(kind: ErrorKind, exit_code: int, detail: str) -> CallOutcome:
-    """Build a pre-claim-commit refusal outcome."""
-    return CallOutcome(error_kind=kind, exit_code=exit_code, detail=detail, settled=False, claim_committed=False)
 
 
 def _committed_unsent(kind: ErrorKind, exit_code: int, detail: str) -> CallOutcome:

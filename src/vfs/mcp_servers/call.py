@@ -391,10 +391,6 @@ def _fixed_refusal(kind: ErrorKind, path: Path, *, exit_code: int, detail: str) 
     return Run(ops=("exec",), errors=[classified(kind, path, detail=detail)], stdout="", stderr="", exit_code=exit_code)
 
 
-def _unsent_outcome(kind: ErrorKind, exit_code: int, detail: str) -> CallOutcome:
-    return CallOutcome(error_kind=kind, exit_code=exit_code, detail=detail, settled=False, claim_committed=False)
-
-
 async def _run_claim_commit(
     store: KernelStore,
     *,
@@ -421,19 +417,19 @@ async def _run_claim_commit(
                 session_id=session_id,
             )
     except ClaimConflictError as exc:
-        return _unsent_outcome(ErrorKind.conflict, 126, str(exc))
+        return CallOutcome.unsent(ErrorKind.conflict, 126, str(exc))
     except KernelStoreUnavailable as exc:
         if exc.error.kind is ErrorKind.schema_mismatch:
-            return _unsent_outcome(ErrorKind.schema_mismatch, 126, exc.error.message)
+            return CallOutcome.unsent(ErrorKind.schema_mismatch, 126, exc.error.message)
         if exc.error.kind is ErrorKind.in_doubt:
-            return _unsent_outcome(ErrorKind.unavailable, 126, "the call was not sent")
-        return _unsent_outcome(ErrorKind.unavailable, 126, exc.error.message or "the call was not sent")
+            return CallOutcome.unsent(ErrorKind.unavailable, 126, "the call was not sent")
+        return CallOutcome.unsent(ErrorKind.unavailable, 126, exc.error.message or "the call was not sent")
     except TimeoutError:
-        return _unsent_outcome(ErrorKind.timeout, 124, "the call was not sent")
+        return CallOutcome.unsent(ErrorKind.timeout, 124, "the call was not sent")
     except asyncio.CancelledError:
         raise
     except Exception:
-        return _unsent_outcome(ErrorKind.unavailable, 126, "the call was not sent")
+        return CallOutcome.unsent(ErrorKind.unavailable, 126, "the call was not sent")
     return None
 
 
