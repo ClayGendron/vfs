@@ -238,19 +238,17 @@ class DialectProfile:
     on the composite index and scans the ranges per row (90 ms against
     1 ms at 1,000 users), so it takes ``CROSS JOIN`` with the ranges
     driving; Postgres plans the plain ``JOIN`` correctly.
-    ``range_settings`` are statements issued in the
-    transaction before a partial caller's read: Postgres turns JIT off
-    for it, because the range branch is misestimated by orders of
-    magnitude and JIT compilation then costs a hundred milliseconds a
-    statement. ``range_fence`` names the common-table-expression prefix
+    ``range_settings`` are statements issued in the transaction before a
+    partial caller's read where a dialect cannot pin them at connect time
+    via ``session_settings`` (Postgres pins ``jit = off`` and
+    ``plan_cache_mode = force_custom_plan`` once per connection so range
+    joins avoid JIT overhead and generic-plan switches after five
+    executions). ``range_fence`` names the common-table-expression prefix
     that keeps the visible set from being pushed down into the statement
-    that joins it: SQLite otherwise pushes the outer table into every
-    branch of the union and drives each from it, scanning the unpacked
-    ranges once per outer row (3.9 s against 35 ms for a 52,000-row
-    tree at 10,000 users); ``MATERIALIZED`` computes the union once,
-    every piece a seek, and the outer statement probes it. ``None``
-    joins the visible set as a plain derived table, the measured shape
-    on Postgres.
+    that joins it: both SQLite and Postgres use ``MATERIALIZED`` so the
+    union is computed once and probed rather than pushing an outer scan
+    into every branch; ``None`` joins the visible set as a plain derived
+    table on the generic floor.
 
     ``share_lock`` declares the shared lock a mint proves its label under
     (:class:`ShareLock`).
@@ -564,9 +562,10 @@ POSTGRESQL: Final = DialectProfile(
             DurabilityColumn(full=frozenset({"on"}), relaxed=frozenset({"off"})),
         ),
     ),
+    session_settings=("SET jit = off", "SET plan_cache_mode = force_custom_plan"),
     range_source="unnest",
     body_slice="convert_to",
-    range_settings=("SET LOCAL jit = off",),
+    range_fence="MATERIALIZED",
     ann_honours_scope=True,
     # Plan-pinned: a BitmapOr of path-index scans with the facts beside the OR, as without them.
     scope_facts_beside_fan=True,

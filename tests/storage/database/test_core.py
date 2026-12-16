@@ -8,6 +8,7 @@ host's own lifecycle is pinned in ``test_engine.py``.
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -269,6 +270,35 @@ class TestSessionSettings:
             level = await conn.run_sync(lambda sync: cast("Any", sync.connection.dbapi_connection).isolation_level)
         assert level is None
         await core.close()
+
+    async def test_non_sqlite_session_settings_run_on_connect_and_commit(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Non-SQLite profiles install connect-time session settings and commit them so rollbacks keep them."""
+        custom = replace(SQLITE, name="custom", session_settings=("PRAGMA temp_store = MEMORY",))
+        monkeypatch.setattr(core_module, "profile_for", lambda _name: custom)
+        core = EngineCore(url=_file_url(tmp_path), vector=False)
+        async with core.session_factory() as session:
+            mode = (await session.execute(text("PRAGMA temp_store"))).scalar_one()
+            await session.rollback()
+        async with core.session_factory() as session:
+            after = (await session.execute(text("PRAGMA temp_store"))).scalar_one()
+        assert (mode, after) == (2, 2)
+        await core.close()
+
+    @pytest.mark.postgres
+    async def test_postgres_session_settings_survive_read_rollbacks(self) -> None:
+        """Postgres session settings (jit=off, plan_cache_mode=force_custom_plan) persist across pool checkouts."""
+        core = EngineCore(url=os.environ["VFS_TEST_POSTGRES_URL"])
+        try:
+            for _ in range(3):
+                async with core.session_factory() as session:
+                    jit = (await session.execute(text("SHOW jit"))).scalar_one()
+                    mode = (await session.execute(text("SHOW plan_cache_mode"))).scalar_one()
+                    assert (jit, mode) == ("off", "force_custom_plan")
+                    await session.rollback()
+        finally:
+            await core.close()
 
 
 # ---------------------------------------------------------------------------

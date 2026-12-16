@@ -72,12 +72,27 @@ hint.
 from __future__ import annotations
 
 import sys
+from bisect import bisect_left
 from collections import OrderedDict
 from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
-from sqlalchemy import and_, column, delete, insert, or_, select, text, update, values
+from sqlalchemy import (
+    and_,
+    collate,
+    column,
+    delete,
+    func,
+    insert,
+    null,
+    or_,
+    select,
+    text,
+    union_all,
+    update,
+    values,
+)
 
 from vfs.authority import (
     ANONYMOUS_NAME,
@@ -104,6 +119,7 @@ from vfs.storage.backends.database.descent import (
 )
 from vfs.storage.backends.database.dialects import arm_budget, chunked, membership_budget
 from vfs.storage.backends.database.labels import (
+    Mark,
     inflight_marks,
     inflight_postures,
     label_of,
@@ -112,7 +128,7 @@ from vfs.storage.backends.database.labels import (
     posture_rows_for_chunks,
 )
 from vfs.storage.backends.database.membership import membership
-from vfs.storage.backends.database.ranges import hole_free, visible_entries
+from vfs.storage.backends.database.ranges import hole_free, in_pieces, point_rows, visible_entries
 from vfs.storage.backends.database.revision import (
     bump_revision,
     principal_revision,
@@ -127,11 +143,12 @@ from vfs.storage.grants import (
     MAX_GROUP_DEPTH,
     GrantRow,
     GroupClosures,
+    Pieces,
     Rights,
     ancestors_and_self,
     pieces,
     postures_of,
-    resolve,
+    resolve_rungs,
     subtract,
 )
 from vfs.storage.request_keys import plain
@@ -147,13 +164,12 @@ if TYPE_CHECKING:
     from vfs.models.rows import VFSTables
     from vfs.ops import Rung
     from vfs.storage.backends.database.dialects import DialectProfile
-    from vfs.storage.backends.database.labels import Mark
-    from vfs.storage.grants import GrantLevel, Pieces, Posture, PostureRows
+    from vfs.storage.grants import GrantLevel, Posture, PostureRows
 
 JOINED_FOLDERS: Final = 8
 """The joins with a session's folder one cached resolution remembers, oldest dropped."""
 
-RIGHTS_CACHE: Final = 1_024
+RIGHTS_CACHE: Final = 16_384
 """Resolved authorities remembered per mount at most, one per subject set."""
 
 RIGHTS_CACHE_BYTES: Final = 64 * 2**20
@@ -179,6 +195,17 @@ _SUBTREE_PAGE: Final = 1_000
 
 # Everyone rows read per page when a grant or revoke checks beneath its path.
 _POSTURE_PAGE: Final = 1_000
+
+# Base CPython sizes used by weight() without recursive sys.getsizeof() traversal.
+_TUPLE_BASE: Final = sys.getsizeof(())
+_STR_BASE: Final = sys.getsizeof("")
+_PTR_SIZE: Final = 8
+_SPAN_OVERHEAD: Final = _PTR_SIZE + sys.getsizeof(("", "")) + 2 * _STR_BASE
+_SPAN_ESTIMATE: Final = _SPAN_OVERHEAD + 64
+
+# The exact piece form of FULL — every path beneath any candidate directory satisfies it.
+_FULL_PIECES: Final = Pieces((ROOT,), ((ROOT, "0"),))
+_MAX_RANK: Final = max(LEVEL_RANK.values())
 
 # Why an anonymous scoped call is refused whole when its posture gate reaches the wall.
 POSTURE_WALL_DETAIL: Final = (
@@ -213,16 +240,7 @@ class Resolution:
         cls, closures: GroupClosures, rows: Sequence[GrantRow], *, owner_floor: bool, pending: Sequence[str]
     ) -> Resolution:
         """The rungs compiled from ``read_write`` down, each lower rung aliased unless a row sits at it."""
-        present = {row.level for row in rows if row.principal_id != EVERYONE_NAME or row.path_prefix in pending}
-        by_rung: dict[GrantLevel, Rights] = {}
-        above: Rights | None = None
-        for level in reversed(GRANTABLE_LEVELS):
-            if above is None or level in present:
-                above = resolve(closures, rows, level, owner_floor=owner_floor, pending=pending)
-            else:
-                above = above.at_level(level)
-            by_rung[level] = above
-        return cls(by_rung)
+        return cls(resolve_rungs(closures, rows, owner_floor=owner_floor, pending=pending))
 
     @classmethod
     def everything(cls) -> Resolution:
@@ -391,22 +409,39 @@ class RightsCache:
 
 
 def weight(resolution: Resolution) -> int:
-    """A byte estimate of *resolution*: its rights' spans, roots, holes, owner arms and pieces, strings included.
+    """A byte estimate of *resolution*: its rights' spans, roots, holes, owner arms and deferred pieces.
 
-    The pieces are computed here if they were not yet, so the estimate
-    counts what a view will hold, not only what the compile made. A
-    tuple two compiles share — an aliased rung's spans or pieces — is
-    counted once. The joins the resolution remembers are counted with
-    it, a string they share with it once.
+    Shared tuples across aliased rungs are counted once, and joins the
+    resolution remembers are counted with it. Lazy range-piece caches
+    are budgeted directly from the spans and owner arms without forcing
+    eager piece compilation on cold cache fills.
     """
     held = 0
     seen: set[int] = set()
-    compiles = [rights for found in (resolution, *resolution.joined()) for rights in found.compiled()]
-    # The arm tuples are built here; holding them keeps their ids from being reused mid-count.
-    kept = [tuple((arm.owner, arm.prefixes) for arm in rights.owner_arms) for rights in compiles]
-    for rights, arms in zip(compiles, kept, strict=True):
-        for part in (rights.spans, rights.roots, rights.holes, rights.sealed, arms, rights.ranges()):
-            held += _size(part, seen)
+    budgeted_ranges: set[tuple[int, int, int, int]] = set()
+    for found in (resolution, *resolution.joined()):
+        for rights in found.compiled():
+            spans_size = _spans_weight(rights.spans, seen)
+            held += spans_size
+            held += _strings_weight(rights.roots, seen)
+            holes_size = _spans_weight(rights.holes, seen)
+            held += holes_size
+            sealed_size = _spans_weight(rights.sealed, seen)
+            held += sealed_size
+            arms_id = id(rights.owner_arms)
+            if arms_id not in seen:
+                seen.add(arms_id)
+                held += _TUPLE_BASE + len(rights.owner_arms) * _PTR_SIZE
+                for arm in rights.owner_arms:
+                    held += _STR_BASE + len(arm.owner) + _strings_weight(arm.prefixes, seen)
+            key = (id(rights.spans), arms_id, id(rights.holes), id(rights.sealed))
+            if key not in budgeted_ranges:
+                budgeted_ranges.add(key)
+                # Budget the piece tuples ranges() will hold when materialized.
+                raw_spans = len(rights.spans) * _SPAN_ESTIMATE
+                held += (
+                    raw_spans * (1 + len(rights.owner_arms)) + (len(rights.holes) + len(rights.sealed)) * _SPAN_ESTIMATE
+                )
     return held
 
 
@@ -427,23 +462,22 @@ async def resolve_authority(
     compile is cached, and an authority that carries a session's folder
     is then joined with that one folder, in memory.
 
-    A held entry is revalidated by its own ids' stamps, read before the
-    relabel marks so a write that lands between the two is one the next
-    call sees whole. On a miss the subjects' closures are walked per
-    member and never pooled: a member's groups are that member's own,
-    and the meet across members runs after each member's union is
-    finished. Only the rows naming the subjects and their groups are
-    read — the everyone rows live on the entry rows — plus the root
-    posture row, which the anonymous refusal judges, and the posture
-    rows still being relabelled, which compile as covers and holes until
-    they settle. Anonymous holds the posture alone, so its key reads the
-    everyone principal's stamp too. The mount revision is read first and
-    last, and a compile the two reads disagree over is answered but not
-    remembered: an admin write landed between its statements, and the
-    next call reads settled state. *cache* is ``None`` for a resolution
-    made inside an admin write: its transaction may yet roll back, and a
-    compile keyed on stamps that never committed would serve rights
-    that never held.
+    A held entry is revalidated by its own ids' stamps and the relabel
+    marks in one statement, reading one consistent snapshot. On a miss
+    the subjects' closures are walked per member and never pooled: a
+    member's groups are that member's own, and the meet across members
+    runs after each member's union is finished. Only the rows naming the
+    subjects and their groups are read — the everyone rows live on the
+    entry rows — plus the root posture row, which the anonymous refusal
+    judges, and the posture rows still being relabelled, which compile
+    as covers and holes until they settle. Anonymous holds the posture
+    alone, so its key reads the everyone principal's stamp too. The
+    mount revision is read first and last, and a compile the two reads
+    disagree over is answered but not remembered: an admin write landed
+    between its statements, and the next call reads settled state.
+    *cache* is ``None`` for a resolution made inside an admin write: its
+    transaction may yet roll back, and a compile keyed on stamps that
+    never committed would serve rights that never held.
     """
     if authority.is_system:
         return Resolution.everything()
@@ -474,8 +508,8 @@ async def _sealed_resolution(
     subjects = authority.subject_names
     known = cache.ids(subjects) if cache is not None else None
     if cache is not None and known is not None:
-        stamp = await principal_revision(session, tables, profile, membership_budget, known)
-        cached = cache.get(RightsKey(subjects, stamp, await inflight_marks(session, tables)))
+        stamp, marks = await _revalidate(session, tables, profile, membership_budget, known)
+        cached = cache.get(RightsKey(subjects, stamp, marks))
         if cached is not None:
             return cached
     opened = await read_revision(session, tables)
@@ -488,8 +522,7 @@ async def _sealed_resolution(
         closures = walked
     ids = sorted({*subjects, *(group for groups in closures.values() for group in groups)})
     stamped = [*ids, EVERYONE_NAME] if authority.is_anonymous else ids
-    stamp = await principal_revision(session, tables, profile, membership_budget, stamped)
-    marks = await inflight_marks(session, tables)
+    stamp, marks = await _revalidate(session, tables, profile, membership_budget, stamped)
     rows = await _grant_rows(session, tables, profile, membership_budget, ids)
     postures = await inflight_postures(session, tables, profile, membership_budget, marks)
     rows += [GrantRow(EVERYONE_NAME, prefix, level) for prefix, level in postures.items()]
@@ -667,7 +700,7 @@ class Visibility:
         self._membership_budget = membership_budget
         self._parameter_budget = parameter_budget
         self._road = road
-        self._roots: dict[bool, set[str]] = {}
+        self._root_exists: dict[bool, dict[str, bool]] = {}
 
     @property
     def derives_road(self) -> bool:
@@ -751,10 +784,9 @@ class Visibility:
         if not wanted or not self._road:
             return found
         entry, budget, listing = self._tables.entry, self._membership_budget, self._listing
-        for root in await self._existing_roots(session, trashed=trashed):
-            found.update(ancestor for ancestor in ancestors_and_self(root)[1:] if ancestor in wanted)
+        found |= await self._road_from_roots(session, wanted, trashed=trashed)
         rest = wanted - found
-        for owner, held in listing.ranges().owners:
+        for owner, held in listing.owner_road_pieces():
             if not rest:
                 break
             owned = await _owned_beneath(session, entry, self._profile, budget, owner, held, rest, trashed=trashed)
@@ -779,14 +811,77 @@ class Visibility:
         visible[ROOT] = "directory"
         return visible
 
-    async def _existing_roots(self, session: AsyncSession, *, trashed: bool) -> set[str]:
-        """The caller's root prefixes that hold a row on the side the road is read on, read once a side."""
-        if trashed not in self._roots:
-            entry, budget, side = self._tables.entry, self._membership_budget, "newest_deleted" if trashed else "live"
-            roots = [prefix for prefix in self._listing.roots if prefix != ROOT]
-            found = await rows_by_path(session, entry, roots, [entry.c.path], self._profile, budget, side=side)
-            self._roots[trashed] = set(found)
-        return self._roots[trashed]
+    async def _road_from_roots(self, session: AsyncSession, candidates: set[str], *, trashed: bool) -> set[str]:
+        """The *candidates* strictly above an existing grant root on the requested side.
+
+        Grant roots are bisected per candidate so candidates with no grant
+        roots beneath them issue no read; when many unprobed roots lie under
+        a candidate, one root per candidate is probed first and remaining
+        roots are only queried if the first probe missed a dangling grant.
+        """
+        sorted_roots = self._listing.sorted_roots()
+        if not sorted_roots:
+            return set()
+        cache = self._root_exists.setdefault(trashed, {})
+        found: set[str] = set()
+        pending: dict[str, list[str]] = {}
+        for candidate in candidates:
+            lo = bisect_left(sorted_roots, candidate + "/")
+            hi = bisect_left(sorted_roots, candidate + "0")
+            if lo == hi:
+                continue
+            unprobed: list[str] = []
+            hit = False
+            for root in sorted_roots[lo:hi]:
+                known = cache.get(root)
+                if known is True:
+                    hit = True
+                    break
+                if known is None:
+                    unprobed.append(root)
+            if hit:
+                found.add(candidate)
+            elif unprobed:
+                pending[candidate] = unprobed
+        if not pending:
+            return found
+
+        entry, budget = self._tables.entry, self._membership_budget
+        side: Literal["live", "newest_deleted"] = "newest_deleted" if trashed else "live"
+        all_unprobed = {root for roots in pending.values() for root in roots}
+        if len(all_unprobed) <= 32:
+            probe: set[str] = all_unprobed
+        else:
+            probe = set()
+            # Process deeper candidates first so one root satisfies every ancestor candidate.
+            for candidate in sorted(pending, key=len, reverse=True):
+                roots = pending[candidate]
+                if not any(root in probe for root in roots):
+                    probe.add(roots[0])
+
+        present = set(await rows_by_path(session, entry, probe, [entry.c.path], self._profile, budget, side=side))
+        for root in probe:
+            cache[root] = root in present
+        for root in present:
+            found.update(ancestor for ancestor in ancestors_and_self(root)[1:] if ancestor in candidates)
+
+        if len(all_unprobed) > 32:
+            fallback = {
+                root
+                for candidate, roots in pending.items()
+                if candidate not in found
+                for root in roots
+                if root not in cache
+            }
+            if fallback:
+                extra = set(
+                    await rows_by_path(session, entry, fallback, [entry.c.path], self._profile, budget, side=side)
+                )
+                for root in fallback:
+                    cache[root] = root in extra
+                for root in extra:
+                    found.update(ancestor for ancestor in ancestors_and_self(root)[1:] if ancestor in candidates)
+        return found
 
 
 # ---------------------------------------------------------------------------
@@ -931,7 +1026,7 @@ class WriteGate:
         unlabelled = [entry.c.everyone_level < rights.need]
         unlabelled += [
             and_(entry.c.everyone_level >= rights.need, or_(*(unit.predicate for unit in chunk)))
-            for chunk in chunked(_piece_units(entry.c.path, rights.ranges().holes), per_chunk)
+            for chunk in chunked(_piece_units(entry.c.path, rights.hole_pieces()), per_chunk)
         ]
         for root in dict.fromkeys(roots):
             known = None if trash_root_id is not None else self._known.get(str(root))
@@ -1500,18 +1595,52 @@ async def _grant_rows(
     return rows
 
 
-def _size(value: object, seen: set[int]) -> int:
-    """*value*'s own bytes plus, through every tuple, its items' — strings and ints are the leaves.
+async def _revalidate(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    ids: Sequence[str],
+) -> tuple[int, tuple[Mark, ...]]:
+    """The greatest stamp over *ids* and every pending relabel mark — one statement within budget."""
+    unique = sorted(set(ids))
+    if not unique or len(unique) > membership_budget:
+        stamp = await principal_revision(session, tables, profile, membership_budget, unique)
+        return stamp, await inflight_marks(session, tables)
+    revisions = tables.principal_revisions
+    relabels = tables.relabels
+    stamp_leg = select(
+        null().label("path_prefix"),
+        func.max(revisions.c.revision).label("revision"),
+    ).where(membership(revisions.c.principal_id, unique, profile))
+    marks_leg = select(relabels.c.path_prefix, relabels.c.revision)
+    stamp = 0
+    marks: list[Mark] = []
+    for row in await session.execute(union_all(stamp_leg, marks_leg)):
+        if row.path_prefix is None:
+            stamp = int(row.revision or 0)
+        else:
+            marks.append(Mark(row.path_prefix, int(row.revision)))
+    marks.sort(key=lambda mark: mark.path)
+    return stamp, tuple(marks)
 
-    A tuple already in *seen* counts nothing: the compiles at aliased
-    rungs share their tuples, and the cache weighs a shared one once.
-    """
-    if isinstance(value, tuple):
-        if id(value) in seen:
-            return 0
-        seen.add(id(value))
-        return sys.getsizeof(value) + sum(_size(item, seen) for item in value)
-    return sys.getsizeof(value)
+
+def _spans_weight(spans: tuple[tuple[str, str], ...], seen: set[int]) -> int:
+    """Estimated bytes of a tuple of string pairs, counting each shared tuple once."""
+    key = id(spans)
+    if key in seen:
+        return 0
+    seen.add(key)
+    return _TUPLE_BASE + len(spans) * _SPAN_OVERHEAD + sum(len(lo) + len(hi) for lo, hi in spans)
+
+
+def _strings_weight(items: tuple[str, ...], seen: set[int]) -> int:
+    """Estimated bytes of a tuple of strings, counting each shared tuple once."""
+    key = id(items)
+    if key in seen:
+        return 0
+    seen.add(key)
+    return _TUPLE_BASE + len(items) * (_PTR_SIZE + _STR_BASE) + sum(len(item) for item in items)
 
 
 def _units(entry: Table, rights: Rights, bind_cap: int) -> list[Clause]:
@@ -1559,9 +1688,17 @@ async def _owned_beneath(
     trashed: bool,
 ) -> set[str]:
     """The *candidates* holding a row *owner* owns whose path lies within the pieces *found*."""
+    if not found.points and not found.opens:
+        return set()
     row = entry.alias("r")
+    base = and_(row.c.owner_id == owner, tombstone_side(row, trashed=trashed))
+    if found == _FULL_PIECES:
+        return await _beneath(session, entry, profile, max(1, membership_budget - 3), row, [base], candidates)
+    if profile.range_source is not None and len(found.points) + len(found.opens) > 10:
+        test = and_(base, in_pieces(row.c.path, found, profile))
+        return await _beneath(session, entry, profile, max(1, membership_budget - 6), row, [test], candidates)
     tests = [
-        and_(row.c.owner_id == owner, tombstone_side(row, trashed=trashed), or_(*(unit.predicate for unit in group)))
+        and_(base, or_(*(unit.predicate for unit in group)))
         for group in chunked(_piece_units(row.c.path, found), _OWNER_PIECES_PER_UNIT)
     ]
     per_chunk = max(1, membership_budget - 3 - 2 * _OWNER_PIECES_PER_UNIT)
@@ -1583,9 +1720,11 @@ async def _open_beneath(
     A row inside a hole does not count: its label is not yet the truth.
     """
     row = entry.alias("r")
-    unholed = hole_free(row.c.path, rights.ranges().holes, profile)
-    test = and_(row.c.everyone_level >= rights.need, tombstone_side(row, trashed=trashed), unholed)
-    return await _beneath(session, entry, profile, max(1, membership_budget - 3), row, [test], candidates)
+    unholed = hole_free(row.c.path, rights.hole_pieces(), profile)
+    levels = tuple(range(int(rights.need), int(_MAX_RANK) + 1))
+    everyone = row.c.everyone_level == levels[0] if len(levels) == 1 else row.c.everyone_level.in_(levels)
+    test = and_(everyone, tombstone_side(row, trashed=trashed), unholed)
+    return await _beneath(session, entry, profile, max(1, membership_budget - 8), row, [test], candidates)
 
 
 async def _beneath(
@@ -1601,11 +1740,24 @@ async def _beneath(
 
     One ``EXISTS`` per test per chunk of candidates. The byte range
     ``(d/, d0)`` is every path under ``d`` in bytewise order — sargable
-    where a LIKE on a joined column is not. The candidates drive the
-    statement as a list of values and no row at a candidate's own path
-    is read, so the deleted rows a path holds cost nothing.
+    where a LIKE on a joined column is not. Where the dialect declares a
+    range source, candidates travel in one bound value unpacked into rows
+    so statement text stays fixed at any candidate count; otherwise they
+    ride as a ``VALUES`` CTE. No row at a candidate's own path is read,
+    so the deleted rows a path holds cost nothing.
     """
     hits: set[str] = set()
+    if profile.range_source is not None:
+        for chunk in chunked(sorted(candidates), per_chunk):
+            rows, door = point_rows(chunk, profile.range_source, alias="doors")
+            raw = rows.c["value"]
+            lo = collate(raw.concat("/"), "C") if profile.range_source == "unnest" else door.concat("/")
+            hi = collate(raw.concat("0"), "C") if profile.range_source == "unnest" else door.concat("0")
+            for test in tests:
+                beneath = and_(row.c.path > lo, row.c.path < hi, test)
+                stmt = select(raw).select_from(rows).where(select(row.c.id).where(beneath).exists())
+                hits.update((await session.execute(stmt)).scalars())
+        return hits
     for chunk in chunked(sorted(candidates), per_chunk):
         directory = values(column("p", entry.c.path.type), name="candidates").data([(path,) for path in chunk])
         doors = directory.cte("doors")

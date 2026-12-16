@@ -8,6 +8,7 @@ too. Row-exact parity on a live engine is ``test_rights.py``'s.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -20,6 +21,7 @@ from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE
 from vfs.storage.backends.database.ranges import (
     VISIBLE_ALIAS,
     hole_free,
+    in_pieces,
     range_counts,
     visible_entries,
 )
@@ -67,19 +69,22 @@ def test_each_dialect_renders_its_measured_spelling(
 
 
 def test_sqlite_fences_the_visible_set_as_a_materialized_cte() -> None:
-    # Joined as a plain subquery, SQLite pushes the outer table into every
-    # branch and scans the ranges per row; the fence computes it once.
-    sql = _render(Ranges(BOTH, ()), SQLITE, sqlite.dialect())
-    assert sql.startswith(f"WITH {VISIBLE_ALIAS} AS MATERIALIZED \n(SELECT"), sql
-    for profile, dialect, _ in SPELLINGS[1:]:
-        other = _render(Ranges(BOTH, ()), profile, dialect)
-        assert "MATERIALIZED" not in other and not other.startswith("WITH") and f"{VISIBLE_ALIAS}.entry_id" in other
+    # Both SQLite and Postgres materialize the visible CTE so outer tables
+    # probe it once rather than pushing outer scans into every union branch;
+    # an unfenced profile renders a plain derived table.
+    for profile, dialect, _ in SPELLINGS:
+        sql = _render(Ranges(BOTH, ()), profile, dialect)
+        assert sql.startswith(f"WITH {VISIBLE_ALIAS} AS MATERIALIZED \n(SELECT"), sql
+    unfenced = _render(Ranges(BOTH, ()), replace(POSTGRESQL, range_fence=None), postgresql.dialect())
+    assert (
+        "MATERIALIZED" not in unfenced and not unfenced.startswith("WITH") and f"{VISIBLE_ALIAS}.entry_id" in unfenced
+    )
 
 
 def test_a_caller_without_pieces_is_the_everyone_branch_alone() -> None:
     sql = _render(Ranges(NONE, ()), POSTGRESQL, postgresql.dialect())
     assert "UNION" not in sql and "unnest" not in sql
-    assert f"AS {VISIBLE_ALIAS}" in sql and "vfs_entries.everyone_level >= " in sql
+    assert f"WITH {VISIBLE_ALIAS} AS MATERIALIZED" in sql and "vfs_entries.everyone_level >= " in sql
 
 
 def test_a_scope_narrows_every_branch_to_the_subtree() -> None:
@@ -133,3 +138,9 @@ def test_the_generic_floor_spells_the_hole_as_a_literal_negation() -> None:
 def test_range_counts_groups_each_range_by_its_bounds() -> None:
     sql = str(range_counts(ENTRY, [("/a/", "/a0"), ("/b/", "/b0")], POSTGRESQL).compile(dialect=postgresql.dialect()))
     assert "count(" in sql and "GROUP BY" in sql and "unnest(" in sql
+
+
+@pytest.mark.parametrize(("profile", "dialect"), [(s[0], s[1]) for s in SPELLINGS], ids=[s[0].name for s in SPELLINGS])
+def test_in_pieces_unpacks_points_and_opens(profile: DialectProfile, dialect: Dialect) -> None:
+    sql = str(in_pieces(ENTRY.c.path, BOTH, profile).compile(dialect=dialect))
+    assert "EXISTS" in sql and "vfs_entries.path = " in sql and "vfs_entries.path > " in sql

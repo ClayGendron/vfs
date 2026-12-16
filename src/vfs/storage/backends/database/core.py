@@ -168,6 +168,8 @@ class EngineCore:
         self.session_factory = sessions
         if self._profile.name == "sqlite":
             _install_sqlite_transaction_control(bind, self._profile, vector=vector)
+        elif self._profile.session_settings:
+            _install_session_settings(bind, self._profile)
         self._retry_attempts = retry_attempts
         self._retry_base_delay = retry_base_delay
 
@@ -380,6 +382,21 @@ def _install_sqlite_transaction_control(sync_engine: Engine, profile: DialectPro
             pooled = conn.connection
             _lower_busy_timeout(pooled.dbapi_connection, pooled.info, int(cap))
         conn.exec_driver_sql(begin_statement(writer=bool(options.get("vfs_writer")), tag=options.get(BEGIN_TAG)))
+
+
+def _install_session_settings(sync_engine: Engine, profile: DialectProfile) -> None:
+    """Send each dialect session setting once when a connection opens."""
+
+    @event.listens_for(sync_engine, "connect")
+    def _on_connect(dbapi_connection, _record) -> None:  # noqa: ANN001
+        cursor = dbapi_connection.cursor()
+        try:
+            for statement in profile.session_settings:
+                cursor.execute(statement)
+        finally:
+            cursor.close()
+        # Commit so a read session's rollback on pool checkin cannot undo session SET statements.
+        dbapi_connection.commit()
 
 
 def _lower_busy_timeout(dbapi_connection: Any, info: dict[Any, Any], cap: int) -> None:

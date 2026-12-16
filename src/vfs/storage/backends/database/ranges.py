@@ -143,6 +143,20 @@ def hole_free(path: ColumnElement[Any], holes: Pieces, profile: DialectProfile) 
     return and_(*terms)
 
 
+def in_pieces(path: ColumnElement[Any], found: Pieces, profile: DialectProfile) -> ColumnElement[bool]:
+    """``path`` lies in one of *found*'s pieces — unpacked through the dialect's range source."""
+    source = profile.range_source
+    assert source is not None, "in_pieces requires a dialect range source"
+    terms: list[ColumnElement[bool]] = []
+    if found.points:
+        rows, value = point_rows(found.points, source)
+        terms.append(select(literal(1)).select_from(rows).where(path == value).exists())
+    if found.opens:
+        rows, lo, hi = open_rows(found.opens, source)
+        terms.append(select(literal(1)).select_from(rows).where(path > lo, path < hi).exists())
+    return or_(*terms)
+
+
 def range_counts(entry: Table, opens: Sequence[Open], profile: DialectProfile) -> Select[Any]:
     """``(lo, hi, rows)`` for every open range of *opens* — the ranges drive, one seek each.
 
@@ -186,13 +200,15 @@ def _render_range_join(element: _RangeJoin, compiler: SQLCompiler, **kw: Any) ->
 # ---------------------------------------------------------------------------
 
 
-def point_rows(points: Sequence[str], source: RangeSource) -> tuple[FromClause, ColumnElement[Any]]:
+def point_rows(
+    points: Sequence[str], source: RangeSource, *, alias: str = _POINTS_ALIAS
+) -> tuple[FromClause, ColumnElement[Any]]:
     """*points* as rows from one bind, and the column holding each path."""
     if source == "unnest":
         unpacked = func.unnest(bindparam(None, list(points), type_=ARRAY(Text)))
-        rows = unpacked.table_valued("value", name=_POINTS_ALIAS).render_derived()
+        rows = unpacked.table_valued("value", name=alias).render_derived()
         return rows, collate(rows.c.value, "C")
-    rows = func.json_each(json.dumps(list(points))).table_valued("value", name=_POINTS_ALIAS)
+    rows = func.json_each(json.dumps(list(points))).table_valued("value", name=alias)
     return rows, rows.c.value
 
 

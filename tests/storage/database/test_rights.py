@@ -647,8 +647,8 @@ async def test_a_posture_change_retires_the_anonymous_compile(
 
 
 async def test_a_cached_caller_costs_its_stamps_and_the_marks_per_call(storage: InMemoryStorage) -> None:
-    # The hit path: one read of the subjects' and groups' stamps, one of
-    # the relabel marks, then the row read itself — never the closures.
+    # The hit path: one combined read of the subjects' and groups' stamps
+    # plus the relabel marks, then the row read itself — never the closures.
     ann = Authority.of(Principal("ann"))
     await storage.write(entries=[Entry(path=Path("/d/f.md"), content="x")], parents=True, authority=SYSTEM)
     assert (await storage.add_member(group="group:g", member="ann", authority=SYSTEM)).success is True
@@ -662,8 +662,8 @@ async def test_a_cached_caller_costs_its_stamps_and_the_marks_per_call(storage: 
     assert (await storage.stat(path=Path("/d/f.md"), authority=ann)).success is True
     selects = [s for s in statements if s.startswith("SELECT") and not is_statistics_statement(s)]
     tables = storage._host.tables
-    assert len(selects) == 3, selects
-    assert tables.principal_revisions.name in selects[0] and tables.relabels.name in selects[1]
+    assert len(selects) == 2, selects
+    assert tables.principal_revisions.name in selects[0] and tables.relabels.name in selects[0]
     assert tables.memberships.name not in "".join(selects)
 
 
@@ -1001,17 +1001,15 @@ def _set_posture(world: GrantWorld, path: str, level: GrantLevel) -> None:
 def _recompiles(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     """The subject sets the resolver compiles from here on, in order — one entry per cache miss."""
     compiled: list[tuple[str, ...]] = []
-    real = rights_module.resolve
+    real = rights_module.resolve_rungs
 
     def counting(
-        closures: Mapping[str, frozenset[str]], rows: Sequence[GrantRow], level: GrantLevel, **kw: Any
-    ) -> Rights:
-        # The read_write compile is never aliased, so it is the one call per miss.
-        if level == "read_write":
-            compiled.append(tuple(sorted(closures)))
-        return real(closures, rows, level, **kw)
+        closures: Mapping[str, frozenset[str]], rows: Sequence[GrantRow], **kw: Any
+    ) -> dict[GrantLevel, Rights]:
+        compiled.append(tuple(sorted(closures)))
+        return real(closures, rows, **kw)
 
-    monkeypatch.setattr(rights_module, "resolve", counting)
+    monkeypatch.setattr(rights_module, "resolve_rungs", counting)
     return compiled
 
 
@@ -1328,6 +1326,106 @@ class TestHiddenRoadCost:
         (answered, statements, returned, steps), (answered_after, statements_after, returned_after, steps_after) = costs
         assert (answered, statements, returned) == (answered_after, statements_after, returned_after)
         assert steps_after - steps < _DELETED // 10
+
+    async def test_road_statement_count_stays_flat_with_many_disjoint_grants(self, tmp_path: pathlib.Path) -> None:
+        """150 disjoint file shares and 40 hidden user homes cost O(1) road statements, never ceil(P/50)."""
+        async with _engine_storage("sqlite", tmp_path / "flat") as storage:
+            entries = [Entry(path=Path(f"/users/u{n:03d}/f.txt"), content="x") for n in range(200)]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            assert (
+                await storage.grant(path=Path("/users/u000"), principal="ann", level="read_write", authority=SYSTEM)
+            ).success
+            for n in range(1, 151):
+                assert (
+                    await storage.grant(
+                        path=Path(f"/users/u{n:03d}/f.txt"), principal="ann", level="read", authority=SYSTEM
+                    )
+                ).success
+            # Warm cache.
+            assert (await storage.stat(path=Path("/users/u000/f.txt"), authority=_ANN)).success is True
+            stmts = recorded(storage)
+            listed = await storage.ls(path=Path("/users"), authority=_ANN)
+            assert listed.success is True and len(listed.rows) == 151
+            # Revalidation (1) + target lookup (1) + children (1) + existing roots (1) + owned (1) + open (1).
+            assert len(stmts.verbs()) <= 7, stmts.verbs()
+
+            # Reading hidden paths with no grant roots beneath skips the grant-roots probe completely.
+            stmts_hidden = recorded(storage)
+            hidden_targets = [Path(f"/users/u{n:03d}/f.txt") for n in range(160, 180)]
+            denied_res = await storage.read(paths=hidden_targets, authority=_ANN)
+            assert denied_res.success is False
+            assert len(stmts_hidden.verbs()) <= 6, stmts_hidden.verbs()
+
+    async def test_road_dangling_grant_fallback_finds_real_grant(self, tmp_path: pathlib.Path) -> None:
+        """When the first probed grant root under a hidden dir is dangling, the fallback finds real deeper grants."""
+        async with _engine_storage("sqlite", tmp_path / "dangling") as storage:
+            assert (
+                await storage.write(
+                    entries=[Entry(path=Path("/d/z_real.txt"), content="ok")], parents=True, authority=SYSTEM
+                )
+            ).success
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+            for n in range(35):
+                assert (
+                    await storage.grant(
+                        path=Path(f"/d/a_missing_{n:02d}.txt"), principal="ann", level="read", authority=SYSTEM
+                    )
+                ).success
+            assert (
+                await storage.grant(path=Path("/d/z_real.txt"), principal="ann", level="read", authority=SYSTEM)
+            ).success
+            listed = await storage.ls(path=Path("/"), authority=_ANN)
+            assert listed.success is True
+            assert [str(row.path) for row in listed.rows] == ["/d"]
+
+    async def test_road_multi_subject_owner_arm_pieces(self, tmp_path: pathlib.Path) -> None:
+        """Multi-subject owner arms with many disjoint pieces and sealed-empty pieces derive exact roads."""
+        async with _engine_storage("sqlite", tmp_path / "multi_owner") as storage:
+            owner_a = Authority.of(Principal("ann"))
+            entries = [Entry(path=Path(f"/p/d{n:02d}/f.txt"), content="x") for n in range(15)]
+            assert (await storage.write(entries=entries, parents=True, authority=owner_a)).success
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+            # Give bob 12 disjoint file grants so /p/dNN dirs are hidden and ann's owner arm has >10 pieces.
+            for n in range(12):
+                assert (
+                    await storage.grant(
+                        path=Path(f"/p/d{n:02d}/f.txt"), principal="bob", level="read", authority=SYSTEM
+                    )
+                ).success
+            # Give bob a grant only inside /tmp so a sealed resolution has an empty owner piece set.
+            assert (
+                await storage.grant(path=Path("/tmp/only"), principal="bob", level="read", authority=SYSTEM)
+            ).success
+            both = Authority.on_behalf_of({Principal("ann"), Principal("bob")}, actor=Principal("ann"))
+            listed = await storage.ls(path=Path("/p"), authority=both)
+            assert listed.success is True
+            assert sorted(str(row.path) for row in listed.rows) == [f"/p/d{n:02d}" for n in range(12)]
+            # Exercise empty owner_road_pieces when sealed removes every owner-arm span.
+            host = storage._host
+            async with host.session_factory() as session:
+                empty = await rights_module._owned_beneath(
+                    session,
+                    host.tables.entry,
+                    host.profile,
+                    host.membership_budget,
+                    "ann",
+                    rights_module.Pieces((), ()),
+                    {"/p"},
+                    trashed=False,
+                )
+            assert empty == set()
+
+
+def test_rights_cache_holds_enterprise_user_working_set() -> None:
+    """Default RightsCache holds 2,500 ordinary callers without thrashing while respecting its byte budget."""
+    cache = RightsCache()
+    value = _nothing()
+    for i in range(2_500):
+        sub = (f"u{i:04d}",)
+        cache.put(RightsKey(sub, 1, ()), sub, value)
+    assert cache.get(RightsKey(("u0000",), 1, ())) is value
+    assert cache.get(RightsKey(("u2499",), 1, ())) is value
 
 
 @asynccontextmanager
