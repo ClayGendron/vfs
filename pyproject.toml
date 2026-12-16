@@ -34,7 +34,10 @@ classifiers = [
 ]
 dependencies = [
     "pydantic>=2.0",
-    "sqlalchemy[asyncio]>=2.0",
+    # SQLAlchemy 2.1 reuses one aiosqlite cursor per adapter cursor and turns commit() on a closed
+    # aiosqlite connection into a silent no-op (dropping writes instead of raising in_doubt); admit 2.1
+    # once the upstream commit() bug is fixed and VFS's 2.1 adaptations land.
+    "sqlalchemy[asyncio]>=2.0,<2.1",
     "aiosqlite>=0.20",
     "unidiff>=0.7",
     "pyyaml>=6.0.3",
