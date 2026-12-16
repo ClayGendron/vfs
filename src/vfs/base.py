@@ -184,6 +184,7 @@ from vfs.ops import (
 from vfs.pairs import coerce_pairs, cross_copy_refusal, plan_two_path, run_cross_groups
 from vfs.params import param_violation
 from vfs.paths import (
+    DESTROY_ADDRESS,
     MAX_STORED_PATH_LENGTH,
     METADATA_ROOT,
     ROOT,
@@ -2549,9 +2550,10 @@ class AsyncVirtualFileSystem(Kernel):
         caller remove none of them.
 
         The call returns a :class:`Rows` whose rows have status ``destroyed`` at their face trash paths
-        (``/trash/<path>``). A path that is a mount point, or holds one, is refused with ``busy``. When the kernel's
-        records could not be removed, the result carries one error of severity ``warning`` and the trash's own
-        outcome is kept.
+        (``/trash/<path>``). A trash path whose live path is a mount point, or holds one, is refused with
+        ``busy``; a path that is no trash address is refused with ``invalid`` first, even where a mount stands.
+        When the kernel's records could not be removed, the result carries one error of severity ``warning`` and
+        the trash's own outcome is kept.
 
         Every committed destroy and every expired-root retention slice records its caller and destroyed roots in the
         mount's trash history, kept for the mount's ``history_days`` (365 by default, and never shorter than
@@ -4228,8 +4230,9 @@ class AsyncVirtualFileSystem(Kernel):
         check of its arguments has already refused anything else. With ``paths``, the paths are grouped by
         :term:`mount` and the mounts are asked at the same time. With ``path``, one mount is found and
         the gate is asked. The storage is then called once, unless a listing reaches the mounts beneath
-        the path, as :meth:`_dispatch_read` says. A delete, a restore or a destroy is refused with
-        ``busy`` first when the path is a mount point or holds one. A ``cursor`` asks each storage for its
+        the path, as :meth:`_dispatch_read` says. A destroy of a path that is no trash address is refused
+        with ``invalid`` first. A delete, a restore or a destroy is then refused with ``busy`` when the path
+        is a mount point or holds one. A ``cursor`` asks each storage for its
         page, which the verb then cuts to one page of the listing, and a key that cannot resume the
         listing is refused with ``invalid`` before any storage is called. ``required``
         holds the vids the call requires, by path; each storage is handed the keys of its own rows.
@@ -4249,6 +4252,8 @@ class AsyncVirtualFileSystem(Kernel):
         if op == "traverse" and is_face_trash_path(full):
             detail = f"traverse seeds must be live paths outside '{TRASH_VIEW}'"
             return refused(op, classified(ErrorKind.invalid, full, detail=detail), answer=answer)
+        if op == "destroy" and not is_face_trash_path(full):
+            return refused(op, classified(ErrorKind.invalid, full, detail=DESTROY_ADDRESS), answer=answer)
         terminal = self._resolve_terminal(full)
         if op in _BUSY_GUARDED_OPS:
             gated = gated_rel(op, terminal.rel).with_mount(terminal.mount.path)
