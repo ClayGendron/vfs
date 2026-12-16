@@ -14,6 +14,7 @@
 //! and its slice, never held in one string.
 
 use crate::machine::Flow;
+use crate::machine::exec::Runnable;
 
 use super::{OptKey, Parsed, Prog, describe, usage};
 
@@ -544,7 +545,8 @@ pub(super) async fn print_exported(prog: &mut Prog<'_>, names: &[String]) -> Res
 
 /// `which NAME...` prints the runnable file each NAME resolves to on `PATH` (or at a slash path).
 /// Keywords, functions and builtins have no file path here and print nothing. Exits 0 when every
-/// given NAME resolved to a runnable file, 1 when any did not or no NAME was given.
+/// given NAME resolved to a runnable file, 1 when any did not or no NAME was given. A lookup the
+/// host refused prints `which: NAME: WORDS` on standard error and counts as a NAME not resolved.
 pub async fn which(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     if parsed.operands.is_empty() {
         return Ok(1);
@@ -552,8 +554,12 @@ pub async fn which(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut status = 0;
     for name in &parsed.operands {
         match prog.lookup_which(name).await? {
-            Some(path) => prog.out(format!("{path}\n").as_bytes()).await?,
-            None => status = 1,
+            Runnable::Found(Some(path)) => prog.out(format!("{path}\n").as_bytes()).await?,
+            Runnable::Found(None) => status = 1,
+            Runnable::Refused(words) => {
+                prog.err(&format!("{name}: {words}")).await?;
+                status = 1;
+            }
         }
     }
     Ok(status)

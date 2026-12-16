@@ -25,7 +25,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::machine::exec::{
-    BROKEN_PIPE, absolute, read_whole, read_whole_terminal, sync_path, write_or_die,
+    BROKEN_PIPE, Runnable, absolute, read_whole, read_whole_terminal, sync_path, write_or_die,
 };
 use crate::machine::shell::Fd;
 use crate::machine::{Ctx, Flow, HostError, Reply, Request, Shell, io};
@@ -431,14 +431,15 @@ impl Prog<'_> {
         crate::machine::children::run(ctx, self.sh, words, stdin, exports).await
     }
 
-    /// Look up the runnable file path for `name` as `which` reports it; returns `None` for
-    /// keywords, functions, builtins, and names with no runnable file.
-    pub async fn lookup_which(&mut self, name: &str) -> Result<Option<String>, Flow> {
+    /// Look up the runnable file path for `name` as `which` reports it; answers no path for
+    /// keywords, functions, builtins, and names with no runnable file, and the host's words for
+    /// a lookup it refused.
+    pub async fn lookup_which(&mut self, name: &str) -> Result<Runnable<Option<String>>, Flow> {
         if crate::syntax::KEYWORDS.contains(&name)
             || self.sh.functions.contains_key(name)
             || crate::machine::builtins::is_shell_builtin(self.sh, name)
         {
-            return Ok(None);
+            return Ok(Runnable::Found(None));
         }
         crate::machine::exec::lookup_first_runnable(self.sh, name, false).await
     }

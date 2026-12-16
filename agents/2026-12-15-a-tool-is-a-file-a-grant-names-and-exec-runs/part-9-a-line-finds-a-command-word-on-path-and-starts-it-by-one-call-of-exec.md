@@ -124,22 +124,24 @@ The search must not become a second way to learn what a caller may not see. A ba
 
 23. **Each reports what the lookup of decisions 3 to 9 finds, and runs nothing.**
 
-    | The command | For a keyword, a function or a builtin | For a runnable file | For nothing found |
-    |---|---|---|---|
-    | `type name` | as today | "`name` is `<path>`" | "not found", status 1, as today |
-    | `type -t name` | as today | `file` | nothing, status 1 |
-    | `type -p name` | nothing | the path | nothing, status 1 |
-    | `type -P name` | the path of a file, if one is found | the path | nothing, status 1 |
-    | `type -a name` | as today, then each runnable file | each runnable file, in the order of `PATH` | "not found", status 1 |
-    | `command -v name` | as today | the path | nothing, status 1 |
-    | `command -V name` | as today | "`name` is `<path>`" | "not found", status 1 |
-    | `which name` | nothing, status 1, as today | the path | nothing, status 1 |
+    | The command | For a keyword, a function or a builtin | For a runnable file | For nothing found | For a lookup refused by decision 9 |
+    |---|---|---|---|---|
+    | `type name` | as today | "`name` is `<path>`" | "not found", status 1, as today | "type: `name`: `<words>`", status 1 |
+    | `type -t name` | as today | `file` | nothing, status 1 | "type: `name`: `<words>`", status 1 |
+    | `type -p name` | nothing | the path | nothing, status 1 | "type: `name`: `<words>`", status 1 |
+    | `type -P name` | the path of a file, if one is found | the path | nothing, status 1 | "type: `name`: `<words>`", status 1 |
+    | `type -a name` | as today, then each runnable file | each runnable file, in the order of `PATH` | "not found", status 1 | what was found before the lookup, then "type: `name`: `<words>`"; status 1 where nothing was found |
+    | `command -v name` | as today | the path | nothing, status 1 | "command: `name`: `<words>`", status 1 |
+    | `command -V name` | as today | "`name` is `<path>`" | "not found", status 1 | "command: `name`: `<words>`", status 1 |
+    | `which name` | nothing, status 1, as today | the path | nothing, status 1 | "which: `name`: `<words>`", status 1 |
+
+    A lookup refused by decision 9 is not a miss, so it is never reported "not found". The line goes to standard error in every form, after "bash: line N: " for a builtin of bash, and `<words>` are the words of the `Refused` reply, "Permission denied" for a policy's denial and the error's own words for a storage that could not answer, as a refused `stat` is said in its own words elsewhere in a line. The status is what a miss gives, since 1 is the only failure status these commands have, and the warning decision 9 keeps is kept.
 
     The first column is amended for a word of the shell by part 19's decision 16: once that part lists the word in `/bin`, `which` prints its path, and `type` still names it a builtin.
 
     A word with a slash is reported as itself where it is runnable. A file that is seen and is not runnable is not reported. `type -a` prints a file once where `PATH` names its directory twice; bash prints it twice.
 24. **`command name` passes over a function and then resolves as any word does.** It reaches `run_program` today (`control.rs:543`), so it gains the lookup with no change of its own.
-25. **`hash` remembers nothing and reports what is found now.** `hash name` looks the name up, prints nothing, and answers 0 where a runnable file is found and 1 with "not found" where none is. A name that is a function or a builtin is passed over: nothing is printed and the status is 0, as in bash. `hash -t name` prints the path, and for a miss prints "hash: `name`: not found", status 1. `hash -r` does nothing, status 0. `hash` alone prints "hash: hash table empty" on standard output, as bash does for an empty table, status 0. Reason: decision 10.
+25. **`hash` remembers nothing and reports what is found now.** `hash name` looks the name up, prints nothing, and answers 0 where a runnable file is found and 1 with "not found" where none is. A name that is a function or a builtin is passed over: nothing is printed and the status is 0, as in bash. `hash -t name` prints the path, and for a miss prints "hash: `name`: not found", status 1. A lookup refused by decision 9 prints "hash: `name`: `<words>`" in place of "not found" for both forms, status 1, as decision 23 has it. `hash -r` does nothing, status 0. `hash` alone prints "hash: hash table empty" on standard output, as bash does for an empty table, status 0. Reason: decision 10.
 
 ### `bash` and `sh`
 

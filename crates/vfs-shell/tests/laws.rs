@@ -1201,6 +1201,96 @@ fn type_command_which_and_hash_report_what_a_command_would_run() {
     assert!(stderr.is_empty(), "unexpected stderr: {stderr}");
 }
 
+/// Run `source` on a host that misses every `Start` and answers every `Lookup` with `refusal`.
+fn run_refused_lookup(source: &str, refusal: &Reply) -> (i32, String) {
+    use shell::machine::HostError;
+    use shell::programs;
+
+    let cfg = Config {
+        cwd: "/work".to_owned(),
+        env: vec![("PATH".to_owned(), "/w".to_owned())],
+        programs: programs::NAMES
+            .iter()
+            .map(|n| ((*n).to_owned(), ProgramKind::Library))
+            .collect(),
+        ..Config::default()
+    };
+    let mut m = Machine::with_library(source, cfg, Some(programs::run_boxed)).unwrap();
+    let mut replies = Vec::new();
+    let mut stdout = Vec::new();
+    loop {
+        let step = m.step(std::mem::take(&mut replies));
+        for (stream, bytes) in step.output {
+            if stream == shell::machine::Stream::Stdout {
+                stdout.extend_from_slice(&bytes);
+            }
+        }
+        match step.status {
+            Status::Running => {
+                for (key, req) in step.requests {
+                    let reply = match req {
+                        Request::Start { .. } => Reply::Error(HostError::NotFound),
+                        Request::Lookup { .. } => refusal.clone(),
+                        _ => Reply::Done,
+                    };
+                    replies.push((key, reply));
+                }
+            }
+            Status::Done(code) | Status::Ended(_, code) => {
+                return (code, String::from_utf8_lossy(&stdout).into_owned());
+            }
+        }
+    }
+}
+
+#[test]
+fn type_command_which_and_hash_say_a_refused_lookup_was_refused() {
+    use shell::machine::HostError;
+
+    let script = concat!(
+        "type s.sh 2>&1; echo t=$?\n",
+        "type -t s.sh 2>&1; echo tt=$?\n",
+        "type -P s.sh 2>&1; echo tp=$?\n",
+        "type -a echo 2>&1; echo ta=$?\n",
+        "command -v s.sh 2>&1; echo cv=$?\n",
+        "command -V s.sh 2>&1; echo cw=$?\n",
+        "which s.sh 2>&1; echo w=$?\n",
+        "hash -t s.sh 2>&1; echo ht=$?\n",
+        "hash s.sh 2>&1; echo h=$?\n",
+    );
+    let refusals = [
+        (
+            Reply::Refused {
+                status: 126,
+                message: "Permission denied".to_owned(),
+            },
+            "Permission denied",
+        ),
+        (Reply::Error(HostError::Io), "Input/output error"),
+    ];
+    for (refusal, words) in &refusals {
+        let (status, stdout) = run_refused_lookup(script, refusal);
+        assert_eq!(status, 0, "{stdout}");
+        assert!(!stdout.contains("not found"), "{stdout}");
+        for (command, marker) in [
+            ("type", "t=1"),
+            ("type", "tt=1"),
+            ("type", "tp=1"),
+            ("command", "cv=1"),
+            ("command", "cw=1"),
+            ("which", "w=1"),
+            ("hash", "ht=1"),
+            ("hash", "h=1"),
+        ] {
+            let said = format!("{command}: s.sh: {words}\n{marker}\n");
+            assert!(stdout.contains(&said), "{said:?} in {stdout}");
+        }
+        // A builtin found before the lookup keeps its line and status; the refusal is said after it.
+        let said = format!("echo is a shell builtin\nbash: line 4: type: echo: {words}\nta=0\n");
+        assert!(stdout.contains(&said), "{said:?} in {stdout}");
+    }
+}
+
 #[test]
 fn xargs_env_and_timeout_resolve_a_command_as_a_line_does() {
     let mut host = MemoryHost::new();

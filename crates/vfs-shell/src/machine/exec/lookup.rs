@@ -55,6 +55,13 @@ pub enum LookupOutcome {
     },
 }
 
+/// What a lookup of runnable files answered: the files, or the host's words for a lookup it
+/// could not finish, which is never a miss.
+pub enum Runnable<T> {
+    Found(T),
+    Refused(String),
+}
+
 /// Form deduplicated candidate absolute paths for `name`, preserving first appearance order.
 ///
 /// A word with a slash names one candidate resolved against `sh.cwd`. A bare word searches each
@@ -127,19 +134,20 @@ pub async fn lookup_candidates(
     }
 }
 
-/// Every runnable file path for `name` in `PATH` order (or `[name]` itself for a runnable slash word).
+/// Every runnable file path for `name` in `PATH` order (or `[name]` itself for a runnable slash
+/// word); a lookup the host refused answers its words.
 pub async fn lookup_all_runnable(
     sh: &mut Shell,
     name: &str,
     use_default_path: bool,
-) -> Result<Vec<String>, Flow> {
+) -> Result<Runnable<Vec<String>>, Flow> {
     let has_slash = name.contains('/');
     if !has_slash && sh.refused_programs.contains(name) {
-        return Ok(Vec::new());
+        return Ok(Runnable::Found(Vec::new()));
     }
     // A trailing slash demands a directory, so no regular file can be runnable there.
     if name.len() > 1 && name.ends_with('/') {
-        return Ok(Vec::new());
+        return Ok(Runnable::Found(Vec::new()));
     }
     let candidates = candidates_for(sh, name, use_default_path);
     match lookup_candidates(sh, candidates, None).await? {
@@ -161,22 +169,24 @@ pub async fn lookup_all_runnable(
                     }
                 }
             }
-            Ok(found)
+            Ok(Runnable::Found(found))
         }
-        LookupOutcome::Refused { .. } => Ok(Vec::new()),
+        LookupOutcome::Refused { message, .. } => Ok(Runnable::Refused(message)),
     }
 }
 
-/// First runnable file path for `name`, if any.
+/// First runnable file path for `name`, if any; a lookup the host refused answers its words.
 pub async fn lookup_first_runnable(
     sh: &mut Shell,
     name: &str,
     use_default_path: bool,
-) -> Result<Option<String>, Flow> {
-    Ok(lookup_all_runnable(sh, name, use_default_path)
-        .await?
-        .into_iter()
-        .next())
+) -> Result<Runnable<Option<String>>, Flow> {
+    Ok(
+        match lookup_all_runnable(sh, name, use_default_path).await? {
+            Runnable::Found(files) => Runnable::Found(files.into_iter().next()),
+            Runnable::Refused(message) => Runnable::Refused(message),
+        },
+    )
 }
 
 /// Send one `Execute` request and drive its `Feed` loop to completion.
