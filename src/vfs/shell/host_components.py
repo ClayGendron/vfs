@@ -319,7 +319,13 @@ class CommandLookup:
         self._draw = draw
 
     async def lookup(self, candidates: Sequence[str], command: str | None) -> tuple[str, object]:
-        """Resolve *candidates* in order, returning ``found`` entries or a 126/127 ``refused`` reply."""
+        """Resolve *candidates* in order, returning ``found`` entries or a 126/127 ``refused`` reply.
+
+        A ``found`` reply keeps no warning, even with no runnable entry: the ``stat``
+        answered, so the machine's 126 or 127 and bash's line are the whole answer. A
+        ``stat`` refused whole is kept as a warning before the 126 ``refused`` reply, and
+        a miss of a hinted name keeps one ``vfs.unrecognized`` warning before its 127.
+        """
         by_path: dict[str, int] = {}
         for index, raw in enumerate(candidates):
             valid = _lookup_candidate(raw)
