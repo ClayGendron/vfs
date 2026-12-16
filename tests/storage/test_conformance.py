@@ -404,7 +404,8 @@ def _inserts(storage: DatabaseStorage, tables: tuple[Table, ...]) -> _Inserts:
         for table in tables:
             if statement.startswith(f"INSERT INTO {table.fullname} "):
                 inserts.pages[table.name] += 1
-                binds = max(len(row) for row in parameters) if executemany else len(parameters or ())
+                nested = executemany and parameters and isinstance(parameters[0], (list, tuple, dict))
+                binds = max(len(row) for row in parameters) if nested else len(parameters or ())
                 inserts.widest = max(inserts.widest, binds)
 
     return inserts
