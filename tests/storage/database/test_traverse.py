@@ -774,6 +774,11 @@ def test_traverse_hop_deducts_visibility_binds_under_multi_subject_and_generic_f
         for s in g_stmts
     )
 
+    # Whole views add zero binds and pass the statement through unmodified.
+    whole_view = Visibility(Resolution.everything(), "list", tables, SQLITE, g_mb, cap)
+    assert whole_view.filter_binds(include_directories=True) == 0
+    assert whole_view.filter_rows(g_stmt, include_directories=True) == ([g_stmt], True)
+
 
 # ---------------------------------------------------------------------------
 # Recursive CTE traversal: constant queries, security opacity, parity & plans
