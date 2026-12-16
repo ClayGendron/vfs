@@ -1,0 +1,18 @@
+== A. vfs today
+python running this probe: 3.13.18
+core dependencies: ['pydantic>=2.0', 'sqlalchemy[asyncio]>=2.0', 'aiosqlite>=0.20', 'unidiff>=0.7', 'pyyaml>=6.0.3', 'python-ulid>=3.1.0', 'sqlite-vec>=0.1.6']
+any core dependency named wasiverse: False
+tool.uv.sources present: False
+packages in uv.lock: 162 ; wasiverse among them: False
+wasiverse importable in this environment: False
+vfs.programs importable: False
+vfs's published wheel platforms: [('linux-x86_64', '2_28'), ('linux-aarch64', '2_28'), ('macos-aarch64', ''), ('macos-x86_64', ''), ('windows-x64', '')]
+wheel budget line: WHEEL_BUDGET_MB=50  # half of PyPI's 100 MB file cap; publish.yml enforces the same budget
+
+== B. The built wasiverse wheel
+wasiverse version, requires-python, dependencies: 0.1.0 >=3.11 []
+wheel bytes: 7,292,214
+wheel Tag: cp311-abi3-manylinux_2_38_x86_64
+files in the wheel: 26 ; any program file (.wasm, .cwasm, stdlib zip): False
+highest glibc symbol versions the native module needs: ['2.33', '2.34', '2.38']
+symbols needing glibc 2.38: ['__isoc23_sscanf', '__isoc23_strtol']
