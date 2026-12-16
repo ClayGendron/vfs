@@ -37,6 +37,8 @@ if TYPE_CHECKING:
 SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
 ANON = Authority.anonymous()
+# A body nested past the stdlib JSON parser's recursion bound on every interpreter.
+_DEEP_JSON = b"[" * 1_000_000 + b"]" * 1_000_000
 
 
 def _tool(
@@ -612,6 +614,10 @@ async def test_each_end_has_one_answer(monkeypatch: pytest.MonkeyPatch) -> None:
             )
         if sc == "404":
             return httpx2.Response(404, headers={"content-type": "text/plain"}, text="gone", request=request)
+        if sc == "400_deep_json":
+            return httpx2.Response(
+                400, headers={"content-type": "application/json"}, content=_DEEP_JSON, request=request
+            )
         if sc == "malformed_block":
             return httpx2.Response(
                 200,
@@ -682,6 +688,7 @@ async def test_each_end_has_one_answer(monkeypatch: pytest.MonkeyPatch) -> None:
                 "the call was sent and no reply was read; the tool may have run",
             ),
             ("404", False, 1, ErrorKind.backend_unavailable, True, "the server refused the request"),
+            ("400_deep_json", False, 1, ErrorKind.backend_unavailable, True, "the server refused the request"),
             ("malformed_block", False, 1, ErrorKind.backend_unavailable, True, "the server's reply could not be read"),
             (
                 "lost_post",
@@ -1960,6 +1967,40 @@ async def test_http_sse_replies_ping_resumption_and_stateful_404_regression(
         settled_flags = [row["answered_at"] is not None for row in claims]
         # Calls: 404_rpc(T), ok(T), sse_trunc(F), non_rpc(T), bad_block(T), ping(T), res_ok(T), res_500(F), eof(F).
         assert settled_flags == [True, True, False, True, True, True, True, False, False]
+    finally:
+        await fs.close()
+
+
+async def test_a_successful_sse_reply_is_parsed_only_by_the_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """vfs's observer parses no byte of an SSE reply that answers the call; the SDK's parse is the only one."""
+    text = "x" * 200_000
+
+    def on_call(req_id: Any, _params: dict[str, Any], request: httpx2.Request) -> httpx2.Response:
+        note = {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "hi"}}
+        ping = b"event: message\ndata: " + json.dumps(note).encode() + b"\n\n"
+        reply = b"event: message\ndata: " + _jsonrpc_ok(req_id, {"content": [{"type": "text", "text": text}]})
+        return httpx2.Response(
+            200, headers={"content-type": "text/event-stream"}, content=ping + reply + b"\n\n", request=request
+        )
+
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: _make_http_mock(on_call))
+    parsed_sizes: list[int] = []
+
+    class _CountingJson:
+        @staticmethod
+        def loads(data: Any) -> Any:
+            parsed_sizes.append(len(data))
+            return json.loads(data)
+
+    monkeypatch.setattr(transport_module, "json", _CountingJson)
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("srv", "https://sse-ok.example/mcp")
+        await fs.grant("/mcp/srv/tools", "ann", "contribute", authority=SYSTEM)
+        parsed_sizes.clear()
+        r = await fs.exec("/mcp/srv/tools/act", authority=ANN)
+        assert r.success and r.stdout == text + "\n"
+        assert parsed_sizes and max(parsed_sizes) < 1_000
     finally:
         await fs.close()
 

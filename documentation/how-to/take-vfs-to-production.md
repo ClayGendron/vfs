@@ -109,7 +109,7 @@ A connected server's tool acts outside VFS — it may send messages, mutate exte
 
 Over Streamable HTTP and stdio, the MCP Python SDK reads a plain JSON HTTP reply or a child-process line whole into memory before VFS's descriptor or resource byte bounds apply. Connecting a server is therefore also an act of trust in the size of replies it sends.
 
-Finally, the SDK logs the server URL at `DEBUG` and the MCP session id at `INFO` on its own logger (`mcp.client.streamable_http`). Keep that logger configured above `INFO` (for example `WARNING`) in production so session identifiers and query strings are not written to application logs.
+Finally, two loggers write a server's URL, query string included. The SDK logs the URL at `DEBUG` and the MCP session id at `INFO` on its own logger, `mcp.client.streamable_http`. The HTTP library the SDK uses logs every request's full URL at `INFO` on the `httpx2` logger. Keep both loggers configured above `INFO` (for example `WARNING`) in production, so session identifiers and query strings are not written to application logs. VFS leaves both loggers as your logging configuration sets them, because that configuration is yours. A URL in `add_mcp` may carry a query, and a key in that query is still a secret in a string: VFS takes no credential for a server yet, so prefer a server that needs none in its URL.
 
 ## Step 9: Rebuild After You Upgrade
 

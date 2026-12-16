@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import stat as os_stat
 import sys
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path as FsPath
 from typing import TYPE_CHECKING, Any
 
 import httpx2
@@ -30,8 +32,9 @@ from vfs.results import ErrorKind
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Callable
-    from pathlib import Path as FsPath
 
+
+_PRODUCTION_PAGE = FsPath(__file__).resolve().parents[2] / "documentation" / "how-to" / "take-vfs-to-production.md"
 
 _CHILD_ENV_SCRIPT = """
 import json, os, sys
@@ -686,6 +689,34 @@ async def test_a_server_over_http_is_made_again(monkeypatch: pytest.MonkeyPatch)
         assert init_count == 2
     finally:
         await fs.close()
+
+
+async def test_the_loggers_the_production_page_names_are_the_ones_that_write_a_query(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: _build_mock_http_transport())
+    page = _PRODUCTION_PAGE.read_text(encoding="utf-8")
+    url = "http://mock.example/mcp?api_key=QUERY-SECRET"
+    res_path = f"/mcp/srv/resources/{resource_id_of('http://mock/doc')}"
+
+    async def _carrying_loggers() -> set[str]:
+        caplog.clear()
+        fs = AsyncVirtualFileSystem()
+        try:
+            await fs.add_mcp("srv", url)
+            assert (await fs.read(res_path, authority=Authority.system())).success
+        finally:
+            await fs.close()
+        return {record.name for record in caplog.records if "QUERY-SECRET" in record.getMessage()}
+
+    caplog.set_level(logging.DEBUG)
+    carrying = await _carrying_loggers()
+    assert "httpx2" in carrying
+    for name in carrying:
+        assert f"`{name}`" in page, f"the production page does not name the {name} logger"
+        caplog.set_level(logging.WARNING, logger=name)
+    # With every named logger above INFO and the rest at DEBUG, no record carries the query.
+    assert await _carrying_loggers() == set()
 
 
 async def test_an_event_past_the_frame_bound_is_budget_exhausted(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1602,6 +1633,96 @@ async def test_transport_call_classification_and_observation_edges(monkeypatch: 
     ) as cli:
         assert isinstance(cli, _FakeStdioClient)
     assert len(seen_params) == 1 and seen_params[0][0].command == "/bin/echo"
+
+
+def test_json_nested_past_the_parser_bound_is_a_body_that_cannot_be_parsed() -> None:
+    """Every parse of HTTP bytes classifies a body too deep to parse as unparseable and raises nothing."""
+    deep = b"[" * 1_000_000 + b"]" * 1_000_000
+
+    refusal = transport_module.HttpObservation(status_code=400, body_chunks=[deep])
+    assert refusal.body_is_valid_json() is False
+    assert refusal.body_has_jsonrpc_error() is False
+    expired = transport_module.HttpObservation(status_code=404, had_session_id=True, body_chunks=[deep])
+    assert expired.is_session_expired() is True
+
+    event = transport_module.HttpObservation()
+    transport_module._observe_sse_message(event, deep)
+    assert event.sse_invalid_json is True
+
+    assert transport_module._is_rpc_request_post(httpx2.Request("POST", "https://x", content=deep)) is False
+
+
+async def test_a_refusal_body_is_kept_only_to_its_bound_and_a_call_reply_whole() -> None:
+    """A 4xx body is kept to the refusal bound and dropped past it; a call's 200 reply is kept whole to classify it."""
+    sdk = transport_module.require_mcp_sdk()
+    bound = transport_module.MCP_REFUSAL_BODY_BYTES
+    small_error = b'{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad arg"}}'
+    large_error = small_error[:-2] + b',"data":"' + b"x" * bound + b'"}}'
+    large_reply = b'{"jsonrpc":"2.0","id":1,"result":{"pad":"' + b"y" * bound + b'"}}'
+
+    class _Chunks(httpx2.AsyncByteStream):
+        def __init__(self, body: bytes) -> None:
+            self._body = body
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            for start in range(0, len(self._body), 4096):
+                yield self._body[start : start + 4096]
+
+        async def aclose(self) -> None:
+            return None
+
+    replies: list[tuple[int, bytes]] = []
+
+    class _Inner(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            status, body = replies.pop(0)
+            return httpx2.Response(status, headers={"content-type": "application/json"}, stream=_Chunks(body))
+
+    observed = transport_module.make_observed_transport(httpx2, _Inner(), max_sse_event_size=1024)
+    rpc_post = b'{"jsonrpc":"2.0","id":1,"method":"tools/call"}'
+
+    async def observe(status: int, body: bytes, *, session: bool = False) -> transport_module.HttpObservation:
+        obs = transport_module.HttpObservation(track_call_reply=True)
+        replies.append((status, body))
+        headers = {"mcp-session-id": "s"} if session else {}
+        tok = transport_module.ACTIVE_HTTP_OBS.set(obs)
+        try:
+            resp = await observed.handle_async_request(
+                httpx2.Request("POST", "https://t.example/mcp", content=rpc_post, headers=headers)
+            )
+            assert await resp.aread() == body
+        finally:
+            transport_module.ACTIVE_HTTP_OBS.reset(tok)
+        return obs
+
+    within = await observe(400, small_error)
+    assert within.body_has_jsonrpc_error() is True
+    c_within = transport_module.classify_call_error(sdk, MCPError(-32602, "bad arg"), within)
+    assert (c_within.error_kind, c_within.exit_code, c_within.settled) == (ErrorKind.invalid, 2, True)
+
+    past = await observe(400, large_error)
+    assert sum(len(chunk) for chunk in past.body_chunks) == 0
+    assert past.body_has_jsonrpc_error() is False
+    c_past = transport_module.classify_call_error(sdk, MCPError(-32602, "bad arg"), past)
+    assert (c_past.error_kind, c_past.detail, c_past.settled, c_past.breaks_connection) == (
+        ErrorKind.backend_unavailable,
+        transport_module.REFUSED_REQUEST_DETAIL,
+        True,
+        False,
+    )
+    past_404 = await observe(404, large_error, session=True)
+    assert past_404.is_session_expired() is True
+
+    whole = await observe(200, large_reply)
+    assert b"".join(whole.body_chunks) == large_reply
+    c_whole = transport_module.classify_call_error(sdk, MCPError(-32603, "invalid"), whole)
+    assert (c_whole.error_kind, c_whole.detail, c_whole.settled) == (
+        ErrorKind.backend_unavailable,
+        transport_module.UNREADABLE_REPLY_DETAIL,
+        True,
+    )
+    whole.reset()
+    assert whole.body_chunks == []
 
 
 async def test_sse_tracker_resumption_zero_walk_buffering_and_owner_race_edges(

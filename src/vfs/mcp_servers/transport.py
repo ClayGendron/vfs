@@ -10,6 +10,15 @@ replies and stdio child lines are read whole on the event loop by the SDK before
 vfs applies its descriptor and resource byte bounds. Future direction: a bounded
 transport reader that stops at the ceiling before buffering the full reply.
 
+What the observing transport keeps of a body, until the request's command ends: of
+a 4xx JSON body, at most ``MCP_REFUSAL_BODY_BYTES``, enough to find a JSON-RPC error
+in it, and nothing of a longer one, which then classifies as carrying none; of a
+call's 200 JSON reply, a reference to each chunk the SDK reads, since whether that
+reply parses decides a failed call's classification; that reply is joined and
+parsed a second time only when the call failed; and of a call's streamed reply, the
+event being read and the last one completed, each within the event bound. Nothing
+else of a body is kept.
+
 This module is not public.
 """
 
@@ -63,6 +72,8 @@ CODE_UNSUPPORTED_PROTOCOL: Final = -32022
 IN_DOUBT_DETAIL: Final = "the call was sent and no reply was read; the tool may have run"
 UNREADABLE_REPLY_DETAIL: Final = "the server's reply could not be read"
 REFUSED_REQUEST_DETAIL: Final = "the server refused the request"
+# Bytes of a 4xx JSON body kept to find a JSON-RPC error in it (64 KiB); a longer body is dropped.
+MCP_REFUSAL_BODY_BYTES: Final = 65_536
 
 # Active per-task HTTP transport observation set around one MCP request.
 ACTIVE_HTTP_OBS: Final[contextvars.ContextVar[HttpObservation | None]] = contextvars.ContextVar(
@@ -143,7 +154,14 @@ class CallErrorClassification:
 
 @dataclass(slots=True)
 class HttpObservation:
-    """Per-request HTTP transport facts recorded without inspecting SDK exception text."""
+    """Per-request HTTP transport facts recorded without inspecting SDK exception text.
+
+    The ``sse_*`` facts are read only to classify a failed call. A completed SSE
+    ``message`` event is parsed only once a later one completes or a fact is read,
+    so the event that answers a successful call is never parsed beside the SDK.
+    ``body_chunks`` holds a JSON body only where the transport keeps one, and
+    ``body_dropped`` says a 4xx body passed ``MCP_REFUSAL_BODY_BYTES`` and was let go.
+    """
 
     is_http: bool = False
     track_call_reply: bool = False
@@ -154,11 +172,13 @@ class HttpObservation:
     stream_failed: bool = False
     transport_failed: bool = False
     resumption_failed: bool = False
-    sse_invalid_json: bool = False
-    sse_unreadable_json: bool = False
-    sse_has_result: bool = False
-    sse_has_jsonrpc_error: bool = False
+    _sse_invalid_json: bool = False
+    _sse_unreadable_json: bool = False
+    _sse_has_result: bool = False
+    _sse_has_jsonrpc_error: bool = False
+    _sse_pending: list[bytes] | None = None
     body_chunks: list[bytes] = field(default_factory=list)
+    body_dropped: bool = False
     _parsed_body_ready: bool = False
     _parsed_body_ok: bool = False
     _parsed_body: Any = None
@@ -173,30 +193,67 @@ class HttpObservation:
         self.stream_failed = False
         self.transport_failed = False
         self.resumption_failed = False
-        self.sse_invalid_json = False
-        self.sse_unreadable_json = False
-        self.sse_has_result = False
-        self.sse_has_jsonrpc_error = False
+        self._sse_invalid_json = False
+        self._sse_unreadable_json = False
+        self._sse_has_result = False
+        self._sse_has_jsonrpc_error = False
         self.clear_body()
 
     def clear_body(self) -> None:
-        """Release captured response chunks and any cached parsed JSON payload."""
+        """Release captured response chunks, any held SSE event, and any cached parsed JSON payload."""
         self.body_chunks.clear()
+        self.body_dropped = False
+        self._sse_pending = None
         self._parsed_body_ready = False
         self._parsed_body_ok = False
         self._parsed_body = None
+
+    def hold_sse_message(self, data_lines: list[bytes]) -> None:
+        """Hold one completed SSE ``message`` event's data lines unparsed, observing the one held before it."""
+        self._observe_pending_sse()
+        self._sse_pending = data_lines
+
+    @property
+    def sse_invalid_json(self) -> bool:
+        """Whether an observed SSE ``message`` event's data was not parseable JSON."""
+        self._observe_pending_sse()
+        return self._sse_invalid_json
+
+    @property
+    def sse_unreadable_json(self) -> bool:
+        """Whether an observed SSE ``message`` event was JSON but no JSON-RPC message this client reads."""
+        self._observe_pending_sse()
+        return self._sse_unreadable_json
+
+    @property
+    def sse_has_result(self) -> bool:
+        """Whether an observed SSE ``message`` event carried a JSON-RPC result with an id."""
+        self._observe_pending_sse()
+        return self._sse_has_result
+
+    @property
+    def sse_has_jsonrpc_error(self) -> bool:
+        """Whether an observed SSE ``message`` event carried a JSON-RPC error object."""
+        self._observe_pending_sse()
+        return self._sse_has_jsonrpc_error
+
+    def _observe_pending_sse(self) -> None:
+        pending = self._sse_pending
+        if pending is not None:
+            self._sse_pending = None
+            _observe_sse_message(self, b"\n".join(pending))
 
     def _parse_body(self) -> tuple[bool, Any]:
         if self._parsed_body_ready:
             return self._parsed_body_ok, self._parsed_body
         self._parsed_body_ready = True
-        if not self.body_chunks or self.stream_failed:
+        if not self.body_chunks or self.stream_failed or self.body_dropped:
             self._parsed_body_ok = False
             self._parsed_body = None
             return False, None
         try:
             parsed = json.loads(b"".join(self.body_chunks))
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             self._parsed_body_ok = False
             self._parsed_body = None
             return False, None
@@ -395,15 +452,22 @@ def make_observed_transport(
     """Wrap *inner* ``httpx2.AsyncBaseTransport`` to record HTTP status, content type, JSON body, and SSE breaches."""
 
     class _ObservedBodyStream(httpx_mod.AsyncByteStream):
-        def __init__(self, stream: Any, obs: HttpObservation) -> None:
+        def __init__(self, stream: Any, obs: HttpObservation, limit: int | None) -> None:
             self._stream = stream
             self._obs = obs
+            self._limit = limit
 
         async def __aiter__(self) -> AsyncIterator[bytes]:
+            kept = 0
             try:
                 async for chunk in self._stream:
-                    if chunk:
-                        self._obs.body_chunks.append(chunk)
+                    if chunk and not self._obs.body_dropped:
+                        kept += len(chunk)
+                        if self._limit is not None and kept > self._limit:
+                            self._obs.body_dropped = True
+                            self._obs.body_chunks.clear()
+                        else:
+                            self._obs.body_chunks.append(chunk)
                     yield chunk
             except BaseException:
                 self._obs.stream_failed = True
@@ -533,7 +597,9 @@ def make_observed_transport(
                     return httpx_mod.Response(
                         status_code=response.status_code,
                         headers=response.headers,
-                        stream=_ObservedBodyStream(response.stream, obs),
+                        stream=_ObservedBodyStream(
+                            response.stream, obs, None if response.status_code == 200 else MCP_REFUSAL_BODY_BYTES
+                        ),
                         extensions=response.extensions,
                         request=request,
                     )
@@ -817,20 +883,20 @@ def _observe_sse_message(obs: HttpObservation, payload: bytes) -> None:
     """Classify one complete SSE ``message`` data payload onto *obs* without retaining bytes."""
     try:
         parsed = json.loads(payload)
-    except (ValueError, UnicodeDecodeError):
-        obs.sse_invalid_json = True
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        obs._sse_invalid_json = True
         return
     if _is_jsonrpc_error_obj(parsed):
-        obs.sse_has_jsonrpc_error = True
+        obs._sse_has_jsonrpc_error = True
     elif isinstance(parsed, dict) and parsed.get("jsonrpc") == "2.0":
         if "method" in parsed:
             return
         if "result" in parsed and "id" in parsed:
-            obs.sse_has_result = True
+            obs._sse_has_result = True
             return
-        obs.sse_unreadable_json = True
+        obs._sse_unreadable_json = True
     else:
-        obs.sse_unreadable_json = True
+        obs._sse_unreadable_json = True
 
 
 class _SseEventTracker:
@@ -863,9 +929,11 @@ class _SseEventTracker:
     def feed_line(self, line: bytes, obs: HttpObservation) -> None:
         if not line:
             if self._data_lines and self._event_type in ("", "message"):
-                _observe_sse_message(obs, b"\n".join(self._data_lines))
+                obs.hold_sse_message(self._data_lines)
+                self._data_lines = []
+            else:
+                self._data_lines.clear()
             self._event_type = ""
-            self._data_lines.clear()
             return
         if line[0] == 0x3A:
             return
@@ -888,7 +956,7 @@ def _is_rpc_request_post(request: Any) -> bool:
         return False
     try:
         parsed = json.loads(raw)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return False
     return isinstance(parsed, dict) and "id" in parsed and "method" in parsed
 
