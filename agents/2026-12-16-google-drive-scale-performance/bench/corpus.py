@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-from datetime import UTC, datetime
 import json
 import os
 import pathlib
@@ -11,8 +9,10 @@ import random
 import re
 import shutil
 import sqlite3
+import subprocess
 import time
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import text
@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from vfs import Authority, Edge, Entry, Path, Principal
 from vfs.embedding.hashing import HashEmbeddingProvider
+from vfs.models.rows import SCHEMA_FORMAT_VERSION
 from vfs.storage.backends.postgres import PostgresStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
 
@@ -35,15 +36,8 @@ NUM_TEAMS = 100
 NUM_DIVISIONS = 10
 EMBED_DIM = 64
 
-DEFAULT_PG_ADMIN_URL = "postgresql+asyncpg://vfs:vfs@localhost:15419/vfs"
-DEFAULT_LINUX_DIR = pathlib.Path(
-    "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox"
-    "/120c4750-8b60-4b0d-aaf8-958fa0f1e9b9/scratch/linux"
-)
-DEFAULT_SNAPSHOT_DIR = pathlib.Path(
-    "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox"
-    "/120c4750-8b60-4b0d-aaf8-958fa0f1e9b9/scratch/snapshots"
-)
+CLONE_HINT = "git clone --depth 1 https://github.com/torvalds/linux.git <dir>"
+"""How to get the corpus: any checkout of the Linux kernel tree, read and never copied."""
 
 
 @dataclass(frozen=True)
@@ -61,25 +55,25 @@ class ScaleSpec:
 SCALES: dict[ScaleKind, ScaleSpec] = {
     "small": ScaleSpec(
         name="small",
-        files_per_user=1,      # 2,500 user files across 2,500 homes
-        files_per_team=25,     # 2,500 team files across 100 teams
-        public_files=1_000,    # 1,000 public docs -> 6,000 indexed files total
+        files_per_user=1,  # 2,500 user files across 2,500 homes
+        files_per_team=25,  # 2,500 team files across 100 teams
+        public_files=1_000,  # 1,000 public docs -> 6,000 indexed files total
         dirty_overlay_files=60,
         extra_edges=3_000,
     ),
     "medium": ScaleSpec(
         name="medium",
-        files_per_user=3,      # 7,500 user files across 2,500 homes
-        files_per_team=120,    # 12,000 team files across 100 teams
-        public_files=2_500,    # 2,500 public docs -> 22,000 indexed files total
+        files_per_user=3,  # 7,500 user files across 2,500 homes
+        files_per_team=120,  # 12,000 team files across 100 teams
+        public_files=2_500,  # 2,500 public docs -> 22,000 indexed files total
         dirty_overlay_files=200,
         extra_edges=8_000,
     ),
     "large": ScaleSpec(
         name="large",
-        files_per_user=6,      # 15,000 user files across 2,500 homes
-        files_per_team=300,    # 30,000 team files across 100 teams
-        public_files=5_000,    # 5,000 public docs -> 50,000 indexed files total
+        files_per_user=6,  # 15,000 user files across 2,500 homes
+        files_per_team=300,  # 30,000 team files across 100 teams
+        public_files=5_000,  # 5,000 public docs -> 50,000 indexed files total
         dirty_overlay_files=500,
         extra_edges=15_000,
     ),
@@ -101,6 +95,8 @@ class CorpusManifest:
 
     engine: str
     scale: str
+    kernel_commit: str
+    schema_version: int
     total_files: int
     total_grants: int
     total_memberships: int
@@ -129,7 +125,9 @@ class CorpusManifest:
         return cls(**data)
 
 
-def _scan_linux_files(linux_dir: pathlib.Path, needed: int, seed: int = 20261216) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+def _scan_linux_files(
+    linux_dir: pathlib.Path, needed: int, seed: int = 20261216
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """Read deterministic UTF-8 text files from *linux_dir*, split into Documentation and code/other pools."""
     if not linux_dir.exists():
         msg = f"Linux corpus directory not found: {linux_dir}"
@@ -201,19 +199,34 @@ def _sanitize_rel(rel: str, idx: int) -> str:
     return "/".join(parts)
 
 
-def snapshot_sqlite_path(scale: ScaleKind, snapshot_dir: pathlib.Path = DEFAULT_SNAPSHOT_DIR) -> pathlib.Path:
-    return snapshot_dir / f"sqlite_{scale}.sqlite"
+def kernel_commit(linux_dir: pathlib.Path) -> str:
+    """The commit the corpus checkout stands at, read with git in that directory."""
+    if not linux_dir.is_dir():
+        msg = f"Linux corpus directory not found: {linux_dir}; clone it with `{CLONE_HINT}`"
+        raise FileNotFoundError(msg)
+    done = subprocess.run(
+        ["git", "-C", str(linux_dir), "rev-parse", "HEAD"], capture_output=True, text=True, check=True, timeout=30
+    )
+    return done.stdout.strip()
 
 
-def snapshot_manifest_path(engine: EngineKind, scale: ScaleKind, snapshot_dir: pathlib.Path = DEFAULT_SNAPSHOT_DIR) -> pathlib.Path:
-    return snapshot_dir / f"{engine}_{scale}.manifest.json"
+def snapshot_sqlite_path(scale: ScaleKind, snapshot_dir: pathlib.Path) -> pathlib.Path:
+    """The SQLite snapshot of *scale* for the schema of the vfs this interpreter imports."""
+    return snapshot_dir / f"sqlite_{scale}_s{SCHEMA_FORMAT_VERSION}.sqlite"
+
+
+def snapshot_manifest_path(engine: EngineKind, scale: ScaleKind, snapshot_dir: pathlib.Path) -> pathlib.Path:
+    """The manifest of one snapshot; a head of another schema version reads its own."""
+    return snapshot_dir / f"{engine}_{scale}_s{SCHEMA_FORMAT_VERSION}.manifest.json"
 
 
 def pg_template_db_name(scale: ScaleKind) -> str:
-    return f"vfs_bench_tpl_{scale}"
+    """The PostgreSQL template database a run clones, one per scale and schema version."""
+    return f"vfs_bench_tpl_{scale}_s{SCHEMA_FORMAT_VERSION}"
 
 
-def pg_url_for_db(db_name: str, admin_url: str = DEFAULT_PG_ADMIN_URL) -> str:
+def pg_url_for_db(db_name: str, admin_url: str) -> str:
+    """*admin_url* pointed at database *db_name*."""
     base, _ = admin_url.rsplit("/", 1)
     return f"{base}/{db_name}"
 
@@ -235,7 +248,7 @@ def open_storage(
     return PostgresStorage(url=pg_url, embedder=embedder, posture=posture)
 
 
-async def _pg_recreate_db(db_name: str, *, template: str | None = None, admin_url: str = DEFAULT_PG_ADMIN_URL) -> None:
+async def _pg_recreate_db(db_name: str, *, template: str | None = None, admin_url: str) -> None:
     """Drop and recreate a Postgres database (optionally cloned from *template*)."""
     eng = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
     try:
@@ -274,8 +287,8 @@ async def clone_snapshot(
     work_dir: pathlib.Path,
     *,
     run_tag: str = "run",
-    snapshot_dir: pathlib.Path = DEFAULT_SNAPSHOT_DIR,
-    admin_url: str = DEFAULT_PG_ADMIN_URL,
+    snapshot_dir: pathlib.Path,
+    admin_url: str,
     with_embedder: bool = True,
 ) -> tuple[DatabaseStorage, pathlib.Path | None, str | None]:
     """Clone a pre-built snapshot into a fresh disposable database and return opened storage."""
@@ -306,7 +319,7 @@ async def clone_snapshot(
     return storage, None, db_name
 
 
-async def drop_pg_clone(db_name: str, admin_url: str = DEFAULT_PG_ADMIN_URL) -> None:
+async def drop_pg_clone(db_name: str, admin_url: str) -> None:
     """Remove a disposable Postgres benchmark clone."""
     eng = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
     try:
@@ -327,15 +340,22 @@ async def build_snapshot(
     engine: EngineKind,
     scale: ScaleKind,
     *,
-    linux_dir: pathlib.Path = DEFAULT_LINUX_DIR,
-    snapshot_dir: pathlib.Path = DEFAULT_SNAPSHOT_DIR,
-    admin_url: str = DEFAULT_PG_ADMIN_URL,
+    linux_dir: pathlib.Path,
+    snapshot_dir: pathlib.Path,
+    admin_url: str,
 ) -> CorpusManifest:
     """Build and snapshot a full Linux + 2,500-user / 100-team Google Drive mount."""
     t_start = time.perf_counter()
+    commit = kernel_commit(linux_dir)
     spec = SCALES[scale]
     snapshot_dir.mkdir(parents=True, exist_ok=True)
-    needed_files = NUM_USERS * spec.files_per_user + NUM_TEAMS * spec.files_per_team + spec.public_files + spec.dirty_overlay_files + 2_200
+    needed_files = (
+        NUM_USERS * spec.files_per_user
+        + NUM_TEAMS * spec.files_per_team
+        + spec.public_files
+        + spec.dirty_overlay_files
+        + 2_200
+    )
     print(f"[{engine}/{scale}] Scanning Linux corpus ({needed_files} files needed)...", flush=True)
     doc_pool, code_pool = _scan_linux_files(linux_dir, needed_files)
     all_pool = code_pool + doc_pool
@@ -443,7 +463,9 @@ async def build_snapshot(
         pres = await storage.set_posture(path=Path("/public"), posture="read", authority=sys_auth)
         assert pres.success, pres.errors
         for u in range(50, 55):
-            pres = await storage.set_posture(path=Path(f"/users/u{u:04d}/shared_public"), posture="read", authority=sys_auth)
+            pres = await storage.set_posture(
+                path=Path(f"/users/u{u:04d}/shared_public"), posture="read", authority=sys_auth
+            )
             assert pres.success, pres.errors
 
         # Seed memberships and grants directly through vfs API (or batched SQL? Use vfs API for 100% fidelity).
@@ -549,7 +571,9 @@ async def build_snapshot(
             team_roots_map[pname] = [f"/teams/team-{t:03d}" for t in sorted(my_teams)]
 
             # Own home grant
-            gres = await storage.grant(path=Path(f"/users/{uid}"), principal=uid, level="read_write", authority=sys_auth)
+            gres = await storage.grant(
+                path=Path(f"/users/{uid}"), principal=uid, level="read_write", authority=sys_auth
+            )
             assert gres.success, gres.errors
             total_grants += 1
 
@@ -626,12 +650,16 @@ async def build_snapshot(
                     for i in range(0, len(share_rows), 500):
                         await sess.execute(tables.grants.insert(), share_rows[i : i + 500])
             # Issue one real storage.grant at own home to stamp revision cleanly.
-            gres = await storage.grant(path=Path(f"/users/{uid}"), principal=uid, level="read_write", authority=sys_auth)
+            gres = await storage.grant(
+                path=Path(f"/users/{uid}"), principal=uid, level="read_write", authority=sys_auth
+            )
             assert gres.success, gres.errors
             total_grants += len(share_rows)
 
             # Ensure readable shared files list only includes >= read shares
-            readable_shared = [fp for idx_f, fp in enumerate(chosen_files) if idx_f < 60 or levels[idx_f % len(levels)] != "list"]
+            readable_shared = [
+                fp for idx_f, fp in enumerate(chosen_files) if idx_f < 60 or levels[idx_f % len(levels)] != "list"
+            ]
             shared_files_map[pname] = readable_shared[:100]
             shared_dirs_map[pname] = chosen_dirs[:50]
             # Pick largest readable shared file for byte-range read benchmark
@@ -653,9 +681,7 @@ async def build_snapshot(
         # Hidden files (inside u2400..u2499, not granted to u0001/u0002/u0003)
         all_shared_sets = {p for lst in shared_files_map.values() for p in lst}
         hidden_files = [
-            user_files[u][0]
-            for u in range(2400, 2450)
-            if user_files[u] and user_files[u][0] not in all_shared_sets
+            user_files[u][0] for u in range(2400, 2450) if user_files[u] and user_files[u][0] not in all_shared_sets
         ][:30]
 
         # 3. Seed realistic multi-hop graph edges for traverse
@@ -747,6 +773,8 @@ async def build_snapshot(
         manifest = CorpusManifest(
             engine=engine,
             scale=scale,
+            kernel_commit=commit,
+            schema_version=SCHEMA_FORMAT_VERSION,
             total_files=len(entries) + len(dirty_entries) + 15,
             total_grants=total_grants,
             total_memberships=total_memberships,

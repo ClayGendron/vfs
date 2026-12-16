@@ -8,8 +8,6 @@ from typing import TYPE_CHECKING, Any
 from vfs import Authority, ByteRange, Entry, Path, Principal, ScopeChannel
 
 from .corpus import (
-    DEFAULT_PG_ADMIN_URL,
-    DEFAULT_SNAPSHOT_DIR,
     GDRIVE_PROFILES,
     CorpusManifest,
     EngineKind,
@@ -110,8 +108,8 @@ async def run_front_workloads(
     scale: ScaleKind,
     manifest: CorpusManifest,
     work_dir: pathlib.Path,
-    snapshot_dir: pathlib.Path = DEFAULT_SNAPSHOT_DIR,
-    admin_url: str = DEFAULT_PG_ADMIN_URL,
+    snapshot_dir: pathlib.Path,
+    admin_url: str,
     profile: bool = False,
     fast_iters: bool = False,
 ) -> list[WorkloadResult]:
