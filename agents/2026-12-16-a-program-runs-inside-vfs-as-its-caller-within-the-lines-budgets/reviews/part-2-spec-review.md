@@ -117,18 +117,18 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-1. H1:
-2. H2:
-3. H3:
-4. M1:
-5. M2:
-6. L1:
-7. L2:
-8. L3:
-9. L4:
-10. L5:
-11. L6:
-12. L7:
+1. H1: fixed: "Builds on" now says the eight other programs are checked against the wheel's digests and the Python set against the `SHA256SUMS` beside it (READ `_artifacts.py:203-232`, the review's probe confirmed); new decision 15 has vfs check that `SHA256SUMS` against the pinned digest (`PYTHON_SUMS_SHA256`, held by `test_the_python_sums_digest_is_the_pinned_releases`) before every Python run, off the loop, and refuse a mismatch with decision 16's answer; it states that the check-to-read window closes only if wasiverse checks the sums itself (item 4 of the new "What this part asks of wasiverse"), and decision 29's production page says the store and cache are writable by the host's user alone.
+2. H2: fixed: confirmed (READ `_runner.py:1181-1184`; the review's loop probe); new decision 21 requires the release to prepare a run on its executor (item 3 of "What this part asks of wasiverse", held by `test_a_first_run_leaves_the_loop_free`), states the bound (the bytes a default run needs; a compile unbounded by vfs, fixed by the fill step), and names the seam to part 5 for what a caller whose deadline passes during it is answered; the false sentence of old decision 20 is gone and the Cost row moved off the loop.
+3. H3: fixed: the Linux floor is no longer a choice; it is a condition on the release, stated under "Builds on" with its state today and as item 2 of the new section "What this part asks of wasiverse", and decision 3 says the build waits on it; old choice 2 is removed.
+4. M1: fixed: decision 16 adds the child kind `vfs.unavailable.program` with `RetryClass.never` and the hint "a retry will fail until the host restores them", status 126 through its parent, on the precedent of `vfs.unavailable.integrity` (`result_errors.py:374-379`); `test_files_gone_answers_program_unavailable_126_and_never_retry` holds the rendered hint and the absence of "Retry shortly", and a law test is added in `tests/results/test_result_laws.py`.
+5. M2: fixed: decision 24 moves the required check to `pytest_configure` on the controller (no `workerinput`), naming every absent program of the nine and `wasiverse-py download --all`; `test_with_programs_required_an_absent_program_is_named_under_xdist` runs a project under `-n 2` in a subprocess and finds the names, no `INTERNALERROR`, exit 4.
+6. L1: fixed: the Terms define the program store and the compiled cache as separate directories, in the review's words.
+7. L2: fixed: decision 12 holds `words` as a `types.MappingProxyType` built once, and the dataclass is `frozen=True, slots=True, eq=False`.
+8. L3: fixed: decision 8 names `WASI_PYTHON_ARTIFACTS` and `WASI_PYTHON_CACHE`, says vfs reads neither, and the production page tells a host to set only the two new names.
+9. L4: fixed: the test is now `test_no_module_of_vfs_downloads_or_reads_wasiverses_private_names`, covering `download`, any `_` name of wasiverse or a submodule, the string `wasiverse-py`, and any `WASIVERSE` or `WASI_PYTHON` environment key, as decision 7 now promises.
+10. L5: fixed: `test_the_tests_job_and_the_gate_fill_the_same_store` also holds that `check_wheel_size` and the "Wheel size gate" each name `.wasm` and `.cwasm`.
+11. L6: fixed: the Cost table's first row states about 31 host `stat` calls and 9 native calls, citing the review's emulation.
+12. L7: fixed: the section "What the docs must say" is removed; decision 29 is the one list and carries the glossary sentence; the spec went from 8,756 to about 7,400 words.
 
 ## Verdict
 
