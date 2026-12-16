@@ -3995,6 +3995,49 @@ async def test_a_relative_path_is_joined_to_the_directory() -> None:
     await fs.close()
 
 
+async def test_an_entry_or_edge_built_by_its_constructor_names_an_absolute_path() -> None:
+    """Mutant: rejoin a constructed Entry or Edge to ctx.cwd, or fail to place ``ctx.cwd / name`` under it."""
+
+    @tool
+    async def place_async(ctx: AsyncToolContext) -> dict[str, Any]:
+        bare = Entry(path="bare.txt", content="bare")
+        here = Entry(path=ctx.cwd / "here.txt", content="here")
+        wrote = await ctx.write([bare, here])
+        linked = await ctx.mkedge([Edge(source=ctx.cwd / "here.txt", target="/bare.txt", edge_type="links")])
+        bare_edge = await ctx.mkedge([Edge(source="here.txt", target="bare.txt", edge_type="links")])
+        return {
+            "bare_path": str(bare.path),
+            "wrote": sorted(str(row.path) for row in wrote.rows),
+            "linked": linked.success,
+            "bare_edge": [str(e.kind) for e in bare_edge.errors],
+        }
+
+    @tool
+    def place_plain(ctx: ToolContext) -> dict[str, Any]:
+        wrote = ctx.write([Entry(path="plain.txt", content="p"), Entry(path=ctx.cwd / "plain.txt", content="p")])
+        linked = ctx.mkedge([Edge(source=ctx.cwd / "plain.txt", target="/plain.txt", edge_type="links")])
+        return {"wrote": sorted(str(row.path) for row in wrote.rows), "linked": linked.success}
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(place_async)
+    fs.add_tool(place_plain)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+
+    r = await fs.exec("/bin/place_async", cwd="/work", authority=SYSTEM)
+    assert r.success, r.stderr
+    data = json.loads(r.stdout)
+    assert data["bare_path"] == "/bare.txt"
+    assert data["wrote"] == ["/bare.txt", "/work/here.txt"]
+    assert data["linked"] is True
+    # The constructor rooted both endpoints at /, where /here.txt does not exist.
+    assert data["bare_edge"] == [str(ErrorKind.not_found)]
+
+    r = await fs.exec("/bin/place_plain", cwd="/work", authority=SYSTEM)
+    assert r.success, r.stderr
+    assert json.loads(r.stdout) == {"wrote": ["/plain.txt", "/work/plain.txt"], "linked": True}
+    await fs.close()
+
+
 @pytest.mark.slow
 async def test_a_batch_of_relative_paths_costs_what_absolute_ones_cost() -> None:
     """Mutant: resolve relative batch entries one by one with extra queries instead of one pass."""
