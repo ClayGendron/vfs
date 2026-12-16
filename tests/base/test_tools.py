@@ -14,7 +14,7 @@ import sys
 import threading
 import warnings
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 import mcp.types as types
 import pytest
@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from vfs.ops import Op
     from vfs.session import AsyncSession
     from vfs.storage.backends.database import DatabaseStorage
+    from vfs.tool_context import VerbHost
 
 SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
@@ -3714,6 +3715,76 @@ def test_a_context_has_the_routed_verbs_and_cli() -> None:
             assert ctx_params == fs_params, (cls.__name__, name, ctx_params, fs_params)
 
 
+class _Mark:
+    """A distinct argument value a context must hand to the kernel verb unchanged."""
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+
+    def __repr__(self) -> str:
+        return f"<mark {self.label}>"
+
+
+class _KernelSpy:
+    """Stands in for the kernel behind a context and records every verb it is handed."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+        self.answer = _Mark("answer")
+
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        async def record(*args: Any, **kwargs: Any) -> Any:
+            self.calls.append((name, args, kwargs))
+            return self.answer
+
+        return record
+
+
+@pytest.mark.parametrize("env", [None, {"LANG": "fr"}], ids=["no-env", "env"])
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_a_context_forwards_every_keyword_of_every_verb(is_async: bool, env: dict[str, str] | None) -> None:
+    """Mutant: a context verb drops, renames or swaps a keyword, or the kernel verb gains one it never sends."""
+    spy = _KernelSpy()
+    ctx, lifecycle = build_tool_context(
+        fs=cast("VerbHost", spy),
+        authority=ANN,
+        cwd=Path("/work"),
+        env=env,
+        session=None,
+        is_async=is_async,
+        loop=asyncio.get_running_loop(),
+    )
+    for name in sorted(_SESSION_METHODS):
+        fs_params = [p for p in inspect.signature(getattr(AsyncVirtualFileSystem, name)).parameters if p != "self"]
+        ctx_params = set(inspect.signature(getattr(type(ctx), name)).parameters) - {"self"}
+        # Every kernel parameter is the caller's to pass, except the authority the context fills in itself.
+        forwarded = [p for p in fs_params if p != "authority"]
+        assert set(forwarded) == ctx_params, (name, "context and kernel verb disagree", forwarded, ctx_params)
+        marks = {p: _Mark(f"{name}.{p}") for p in forwarded}
+        method = getattr(ctx, name)
+        spy.calls.clear()
+        if is_async:
+            answer = await method(**marks)
+        else:
+            answer = await asyncio.to_thread(method, **marks)
+        assert answer is spy.answer, name
+        assert len(spy.calls) == 1, (name, spy.calls)
+        called, args, kwargs = spy.calls[0]
+        withheld: dict[str, Any] = {"authority": ANN}
+        if name == "cli" and env:
+            assert called == "_tool_cli", name
+            withheld["env"] = lifecycle._env
+        else:
+            assert called == name, (name, called)
+        bound = inspect.signature(getattr(AsyncVirtualFileSystem, called)).bind(None, *args, **kwargs)
+        received = {p: v for p, v in bound.arguments.items() if p != "self"}
+        assert set(received) == set(marks) | set(withheld), (name, sorted(received), sorted(marks))
+        for p, mark in marks.items():
+            assert received[p] is mark, (name, p, received[p])
+        for p, value in withheld.items():
+            assert received[p] == value, (name, p, received[p])
+
+
 def test_a_context_has_no_way_to_ask_or_to_configure() -> None:
     """Mutant: expose session lifecycle, interrupt/job, or kernel configuration methods on contexts."""
     forbidden = (
@@ -3992,6 +4063,49 @@ async def test_a_relative_path_is_joined_to_the_directory() -> None:
     assert len(exec_calls) == 1
     assert str(exec_calls[0]["path"]) == "/local_prog"
     assert str(exec_calls[0]["cwd"]) == "/runner"
+    await fs.close()
+
+
+async def test_an_entry_or_edge_built_by_its_constructor_names_an_absolute_path() -> None:
+    """Mutant: rejoin a constructed Entry or Edge to ctx.cwd, or fail to place ``ctx.cwd / name`` under it."""
+
+    @tool
+    async def place_async(ctx: AsyncToolContext) -> dict[str, Any]:
+        bare = Entry(path="bare.txt", content="bare")
+        here = Entry(path=ctx.cwd / "here.txt", content="here")
+        wrote = await ctx.write([bare, here])
+        linked = await ctx.mkedge([Edge(source=ctx.cwd / "here.txt", target="/bare.txt", edge_type="links")])
+        bare_edge = await ctx.mkedge([Edge(source="here.txt", target="bare.txt", edge_type="links")])
+        return {
+            "bare_path": str(bare.path),
+            "wrote": sorted(str(row.path) for row in wrote.rows),
+            "linked": linked.success,
+            "bare_edge": [str(e.kind) for e in bare_edge.errors],
+        }
+
+    @tool
+    def place_plain(ctx: ToolContext) -> dict[str, Any]:
+        wrote = ctx.write([Entry(path="plain.txt", content="p"), Entry(path=ctx.cwd / "plain.txt", content="p")])
+        linked = ctx.mkedge([Edge(source=ctx.cwd / "plain.txt", target="/plain.txt", edge_type="links")])
+        return {"wrote": sorted(str(row.path) for row in wrote.rows), "linked": linked.success}
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(place_async)
+    fs.add_tool(place_plain)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+
+    r = await fs.exec("/bin/place_async", cwd="/work", authority=SYSTEM)
+    assert r.success, r.stderr
+    data = json.loads(r.stdout)
+    assert data["bare_path"] == "/bare.txt"
+    assert data["wrote"] == ["/bare.txt", "/work/here.txt"]
+    assert data["linked"] is True
+    # The constructor rooted both endpoints at /, where /here.txt does not exist.
+    assert data["bare_edge"] == [str(ErrorKind.not_found)]
+
+    r = await fs.exec("/bin/place_plain", cwd="/work", authority=SYSTEM)
+    assert r.success, r.stderr
+    assert json.loads(r.stdout) == {"wrote": ["/plain.txt", "/work/plain.txt"], "linked": True}
     await fs.close()
 
 

@@ -5,7 +5,10 @@ one parameter annotated as :class:`ToolContext` (for a plain ``def`` function)
 or :class:`AsyncToolContext` (for an ``async def`` function). The parameter is
 omitted from the tool's schema, manual, and options. For each call, VFS hands
 the function a fresh :term:`context` carrying the 29 verbs of the file system
-as the caller of that call, with relative paths joined to ``ctx.cwd``.
+as the caller of that call, with relative path strings joined to ``ctx.cwd``.
+An :class:`Entry` or :class:`Edge` is rooted at ``/`` when it is built, so
+``Entry(path="x")`` names ``/x`` wherever the tool runs; a tool places one under
+its directory with ``Entry(path=ctx.cwd / "x")``.
 
 Every nested call made through a context is a verb call of its own: it passes
 the path and parameter gate, is judged by matching policies, leaves a call-log
@@ -1011,9 +1014,10 @@ class AsyncToolContext:
     :class:`SessionLabel` bound when called through a :term:`session`, or
     ``None``).
 
-    Verbs (29, matching the file system less ``authority``, with relative paths
-    resolved against ``cwd`` and ``glob``/``grep``/``search`` defaulting to
-    ``cwd``): ``read``, ``stat``, ``versions``, ``ls``, ``tree``, ``write``,
+    Verbs (29, matching the file system less ``authority``, with relative path
+    strings resolved against ``cwd`` and ``glob``/``grep``/``search`` defaulting
+    to ``cwd``; an ``Entry`` or ``Edge`` already names an absolute path, so build
+    it from ``ctx.cwd`` to place it there): ``read``, ``stat``, ``versions``, ``ls``, ``tree``, ``write``,
     ``edit``, ``delete``, ``restore``, ``destroy``, ``accept_body``, ``mkdir``,
     ``mkedge``, ``rmedge``, ``move``, ``copy``, ``chmod``, ``glob``, ``grep``,
     ``search``, ``traverse``, ``cli``, ``exec``, ``grant``, ``revoke``,
@@ -1536,9 +1540,10 @@ class ToolContext:
     :class:`SessionLabel` bound when called through a :term:`session`, or
     ``None``).
 
-    Verbs (29, matching the file system less ``authority``, with relative paths
-    resolved against ``cwd`` and ``glob``/``grep``/``search`` defaulting to
-    ``cwd``): ``read``, ``stat``, ``versions``, ``ls``, ``tree``, ``write``,
+    Verbs (29, matching the file system less ``authority``, with relative path
+    strings resolved against ``cwd`` and ``glob``/``grep``/``search`` defaulting
+    to ``cwd``; an ``Entry`` or ``Edge`` already names an absolute path, so build
+    it from ``ctx.cwd`` to place it there): ``read``, ``stat``, ``versions``, ``ls``, ``tree``, ``write``,
     ``edit``, ``delete``, ``restore``, ``destroy``, ``accept_body``, ``mkdir``,
     ``mkedge``, ``rmedge``, ``move``, ``copy``, ``chmod``, ``glob``, ``grep``,
     ``search``, ``traverse``, ``cli``, ``exec``, ``grant``, ``revoke``,
@@ -2243,7 +2248,11 @@ def _join_path_seq(cwd: str, raw: Sequence[str] | None) -> Sequence[str] | None:
 
 
 def _join_entries(cwd: str, entries: Iterable[Entry] | None) -> Iterable[Entry] | None:
-    """Join relative ``Entry.path`` fields against *cwd* in one pass without copying all-absolute batches."""
+    """Join relative ``Entry.path`` fields against *cwd* in one pass without copying all-absolute batches.
+
+    An entry built by its constructor is already rooted at ``/`` and passes unchanged; only one
+    made by ``model_construct`` with a relative path is joined.
+    """
     if entries is None or isinstance(entries, (str, bytes)) or not isinstance(entries, Iterable):
         return entries
     if isinstance(entries, Sequence):
@@ -2267,7 +2276,11 @@ def _join_entries(cwd: str, entries: Iterable[Entry] | None) -> Iterable[Entry] 
 
 
 def _join_edges(cwd: str, edges: Sequence[Edge] | None) -> Sequence[Edge] | None:
-    """Join relative ``Edge.source`` and ``Edge.target`` fields against *cwd* in one pass, branding valid paths."""
+    """Join relative ``Edge.source`` and ``Edge.target`` fields against *cwd* in one pass, branding valid paths.
+
+    An edge built by its constructor is already rooted at ``/`` and passes unchanged; only one
+    made by ``model_construct`` with a relative endpoint is joined.
+    """
     if edges is None or isinstance(edges, (str, bytes)) or not isinstance(edges, Sequence):
         return edges
     needs_copy = any(

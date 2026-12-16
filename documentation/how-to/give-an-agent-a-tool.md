@@ -172,7 +172,7 @@ async def list_titles(ctx: AsyncToolContext) -> list[str]:
 
 **A tool does through its context only what its caller may do.** Every verb called on the context carries the caller's authority, passes path validation and matching host policies, and leaves a call-log entry whose parent is the enclosing `exec`.
 
-- **Relative paths.** Any relative path passed to a context verb is joined to `ctx.cwd`, the directory the tool was started in; `glob`, `grep`, and `search` default to `ctx.cwd` when `paths` is omitted.
+- **Relative paths.** A relative path passed to a context verb as a string is joined to `ctx.cwd`, the directory the tool was started in: a `path` or `paths` argument, `src`/`dest` and each pair of `moves` and `copies`, `to=` of `restore`, `source=`/`target=` of `mkedge` and `rmedge`, and `cwd=` of `cli` and `exec`. `glob`, `grep`, and `search` default to `ctx.cwd` when `paths` is omitted. An `Entry` or an `Edge` is different: it is rooted at `/` when it is built, so `Entry(path="notes.md")` names `/notes.md` wherever the tool runs. Build it from the directory to place it there: `Entry(path=ctx.cwd / "notes.md", content=...)`.
 - **Call facts.** Read `ctx.authority`, `ctx.cwd`, `ctx.env` (immutable), and `ctx.session` (a `SessionLabel` when run through a session, or `None`).
 - **Call lifetime.** A context lives only for that one call. When the call returns, raises, times out, or is cancelled, VFS cancels every nested call in flight through it and any further call on the context answers `vfs.cancelled` without touching storage, policies, or the call log.
 
