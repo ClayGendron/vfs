@@ -97,18 +97,18 @@ The first paragraph's commit and the facts of "What the code does today" (the sp
 
 ## Disposition
 
-1. M1:
-2. M2:
-3. M3:
-4. L1:
-5. L2:
-6. L3:
-7. L4:
-8. L5:
-9. L6:
-10. L7:
-11. L8:
-12. L9:
+1. M1: fixed: checked against `slices.py:25-37`; the Cost section now has a table of what the engine reads for a window by engine and source, states that a body of S bytes read in 1 MiB windows costs about S²/2W of engine reads wherever a window reads a prefix or the whole value (between about 512 GiB and 2 TiB for a 1 GiB text log on Postgres under `pglz`; 1,024 loads of 1 GiB on SQLite, each held in the engine for its statement) and about S for a bytes body on Postgres, that decision 7's count and part 5's deadline bound it and no size is refused, and names storing text `EXTERNAL` on Postgres and an incremental slice on SQLite as storage work outside this part; the outcome bullet says "fetches", decision 27 points to the Cost section, choice 4 says a larger window does not remove the quadratic, and Not checked says the engine's reads were not measured.
+2. M2: fixed: checked against `_mounts.py:1072`, `:1094` and `_runner.py:1039`; decision 7 names both counts, the run's verb calls (one charge before each verb call) and wasiverse's file calls (every provider call, limited by `max_file_calls`), takes "charge each file call" as each file call that needs the store as a decision of 2026-12-16, gives the ratio (about 16 to 1 a MiB, 51 to 4 for 3 MiB and 1 byte) and the 625 MiB consequence of 10,000, and leaves both figures to part 5; the Cost table has a row for each count, Scope's Out names both, and the from-memory test pins 51 calls against 4 charges.
+3. M3: fixed: checked against `session_guard.py:653-662`; new decision 6 says each `read` through a session leaves the guard's stamp, at the `vid` or null for `not_found` and `wrong_kind`, that a stamp is not evidence the body was read whole, and that this part guarantees part 4 `vid` and a new `read_to` on each `Opened` (decision 16) and leaves to part 4 whether a write of a file read only in part is held; the Cost table's "all reads" is replaced by a stamp row, and the session test counts the stamps.
+4. L1: fixed: decision 9 now answers a `vfs.wrong_kind` with no `kind` in its data by one charged `stat` (a directory handle, else `ENOTDIR`), naming `/dev`, `/bin` and `/mcp`; decision 8 says such an open makes two verb calls; `test_opening_a_directory` adds `/dev`.
+5. L2: fixed: Security states that a rights change is met at the next fetch, with the review's text.
+6. L3: fixed: the Cost section says one page is held where `sort_readdir` is off, that part 6 passes no `determinism` that sets it, and that wasiverse keeps one cursor a page of an open directory.
+7. L4: fixed: the Cost row and the vfs facts say 3 to 7 statements by the caller's grants and the depth of what exists, the Bound says about 300,000 to 525,000 statements, and Security carries the review's text on the verb's own cost channel.
+8. L5: fixed: the Cost table has the row for five or more files read in turn, with the review's text.
+9. L6: fixed: the four tests are added by the fix text, the evidence test names its count, and the step-and-row test is made inside an `exec` of a registered async host tool, run directly and by a line.
+10. L7: fixed: the memory row adds one `Opened` a handle up to `max_open_files`, about 1.3 MiB at 1,024 handles of 1,024-byte paths, set by part 5.
+11. L8: fixed: decision 8's table has the row for `set_times`, `symlink` and `link`, and decision 24 says creating a link is answered `ENOTSUP` by wasiverse.
+12. L9: fixed: decision 21 says a run of `python` keeps its three `/sys/fs/cgroup` refusals and part 6 decides whether a `Run` shows them.
 
 ## Verdict
 
