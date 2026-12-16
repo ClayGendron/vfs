@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 LADDER = ("gdrive_50", "gdrive_250", "gdrive_1000")
 SEARCH_QUERY = "memory allocation lock mutex page"
+MEET_LIMIT = 5
+"""Below the 6 and 7 nodes where 4 seeds meet within 3 hops in the two clusters, so both answers hold 5."""
 
 VERB_CALLS = "Agent verb calls"
 RIGHTS = "Rights"
@@ -299,7 +301,8 @@ def graph(m: CorpusManifest) -> list[Workload]:
     """Neighbourhoods from a hub, two dense clusters and a small star; meets in each cluster; a walk of a chain.
 
     The two clusters differ only in size, so the 4-seed meet and the depth-6 neighbourhood of limit 10
-    are run in both: their answers are the same size, and their cost should be too.
+    are run in both, each with a limit below what either cluster holds: their answers are the same size,
+    and their cost should be too.
     """
     who = Authority.of(Principal(m.shapes["reader"]))
     hub, star = Path(f"{shapes.GRAPH}/hub.md"), Path(f"{shapes.GRAPH}/star.md")
@@ -319,7 +322,7 @@ def graph(m: CorpusManifest) -> list[Workload]:
     out.append(walk(f"graph_neighborhood_d6_l10_{large}", "neighborhood", Path(shapes.cluster_node(0, large)), 6, 10))
     for name in shapes.CLUSTERS:
         nodes = [Path(shapes.cluster_node(i, name)) for i in range(4)]
-        meet = _meet(nodes, 3, 128, who)
+        meet = _meet(nodes, 3, MEET_LIMIT, who)
         out.append(Workload(f"graph_meet_4_seeds_{name}", "graph", "reader", GRAPH_ROWS, meet, ordered=False))
     out.append(walk("graph_chain_walk_d12", "outbound", Path(shapes.chain_node(0)), shapes.CHAIN_DEPTH, 128))
     return out
