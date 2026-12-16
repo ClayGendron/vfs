@@ -26,10 +26,11 @@ so the loop keeps serving while it runs.
 
 from __future__ import annotations
 
+import json
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
-from sqlalchemy import and_, func, insert, or_, select, tuple_
+from sqlalchemy import ARRAY, BigInteger, and_, any_, bindparam, func, insert, literal, or_, select, tuple_, union_all
 
 from vfs.batching import ByteBatcher
 from vfs.models.lexical import (
@@ -48,13 +49,14 @@ from vfs.offload import call_offloaded
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import live_chunks, membership
+from vfs.storage.backends.database.ranges import pinned_join
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Container, Mapping, Sequence
     from concurrent.futures import Executor
 
-    from sqlalchemy import Column, ColumnElement, Select, Table
+    from sqlalchemy import CTE, Column, ColumnElement, Select, Subquery, Table
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.models.lexical import LexicalBuilder
@@ -395,8 +397,6 @@ async def visible_lexicon(
     with what the caller sees. Numbering chunks in path order, so a
     folder is one id range, is the known way to make it flat.
     """
-    n_docs, total_dl = await _visible_corpus(session, tables, profile, live, view, membership_budget)
-    avg_dl = total_dl / n_docs if n_docs else 0.0
     probed = [term for term in terms if term in stats.terms]
     by_slot = await _all_blocks(session, tables, profile, live, probed, membership_budget)
     engine = extension()
@@ -405,7 +405,16 @@ async def visible_lexicon(
         groups = [[bytes(block.doc_ids)] for fetched in by_slot.values() for block in fetched]
         cap = sum(row.df for term in probed for _epoch, row in stats.slots[term])
         union, _count = engine.candidate_ids(groups, None, cap)
-    visible = sorted(await _visible_chunks(session, tables, profile, membership_budget, live, union, view))
+    entries = view.entries()
+    if entries is not None:
+        n_docs, total_dl, visible_set = await _visible_corpus_and_chunks(
+            session, tables, profile, live, entries, union, membership_budget
+        )
+    else:
+        n_docs, total_dl = await _visible_corpus(session, tables, profile, live, view, membership_budget)
+        visible_set = await _visible_chunks(session, tables, profile, membership_budget, live, union, view)
+    avg_dl = total_dl / n_docs if n_docs else 0.0
+    visible = sorted(visible_set)
     kept: dict[str, SummaryRow] = {}
     blocks: list[ScoreBlock] = []
     idfs: list[float] = []
@@ -560,6 +569,70 @@ def _packed_arms(
     return statements
 
 
+def _chunk_id_membership(
+    column: Column[Any], chunk_ids: Sequence[ChunkId], profile: DialectProfile
+) -> ColumnElement[bool]:
+    """Single-bind membership predicate on integer *chunk_ids* using the dialect's range source."""
+    if profile.range_source == "unnest":
+        ids_param = bindparam("union_ids", list(chunk_ids), type_=ARRAY(BigInteger))
+        return column == any_(ids_param)
+    u_rows = func.json_each(json.dumps(list(chunk_ids))).table_valued("value", name="u_ids")
+    return column.in_(select(u_rows.c.value).select_from(u_rows))
+
+
+async def _visible_corpus_and_chunks(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    live: Sequence[int],
+    visible: Subquery | CTE,
+    chunk_ids: Sequence[ChunkId],
+    membership_budget: int,
+) -> tuple[int, int, set[ChunkId]]:
+    """Visible ``(chunk count, total length, visible subset of chunk_ids)`` in one CTE statement per live slice.
+
+    The aggregate branch drives from *visible* via :func:`pinned_join` so SQLite
+    seeks ``ix_vfs_lex_docs_entry`` in proportion to visible entries rather than
+    scanning the whole epoch; the chunk-filter branch passes *chunk_ids* as a
+    single bound array/JSON parameter and probes the same materialized CTE.
+    """
+    docs = tables.lex_docs
+    on_agg = pinned_join(visible, docs, docs.c.entry_id == visible.c.entry_id, profile)
+    on_ids = docs.join(visible, visible.c.entry_id == docs.c.entry_id)
+    in_union = _chunk_id_membership(docs.c.chunk_id, chunk_ids, profile) if chunk_ids else None
+    count, total = 0, 0
+    kept: set[ChunkId] = set()
+    slice_width = max(1, membership_budget - (1 if in_union is not None else 0))
+    for epochs in chunked(list(live), slice_width):
+        in_live = membership(docs.c.epoch, epochs, profile)
+        arm_agg = (
+            select(
+                literal(-1).label("cid"),
+                func.count().label("n"),
+                func.coalesce(func.sum(docs.c.dl), 0).label("dl"),
+            )
+            .select_from(on_agg)
+            .where(in_live)
+        )
+        if in_union is not None:
+            arm_ids = (
+                select(docs.c.chunk_id.label("cid"), literal(0).label("n"), literal(0).label("dl"))
+                .select_from(on_ids)
+                .where(in_live, in_union)
+            )
+            for row in await session.execute(union_all(arm_agg, arm_ids)):
+                if row.cid < 0:
+                    count += int(row.n)
+                    total += int(row.dl)
+                else:
+                    kept.add(int(row.cid))
+        else:
+            row = (await session.execute(arm_agg)).one()
+            count += int(row.n)
+            total += int(row.dl)
+    return count, total, kept
+
+
 async def _visible_corpus(
     session: AsyncSession,
     tables: VFSTables,
@@ -568,35 +641,23 @@ async def _visible_corpus(
     view: Visibility,
     membership_budget: int,
 ) -> tuple[int, int]:
-    """``(chunk count, total length)`` over the live set's chunks whose entry the view admits.
-
-    One aggregate over the chunks joined to the visible entries where the
-    dialect joins a range list; otherwise one aggregate when the
-    predicate fits one statement, or each clause's rows read and
-    deduplicated here, since clauses overlap and a per-clause count
-    would double one. Each runs once per slice of the live set, summed.
-    """
+    """``(chunk count, total length)`` for callers without a range CTE (empty grants or generic floor)."""
     docs, entry = tables.lex_docs, tables.entry
     aggregate = (func.count(), func.coalesce(func.sum(docs.c.dl), 0))
-    visible = view.entries()
     joined = docs.join(entry, entry.c.entry_id == docs.c.entry_id)
     clauses = view.clauses() or []
     fields = (docs.c.chunk_id, docs.c.dl, entry.c.path, *(entry.c[field] for field in sorted(RIGHTS_FIELDS)))
     count, total, lengths = 0, 0, {}
     for epochs in chunked(list(live), membership_budget):
         in_live = membership(docs.c.epoch, epochs, profile)
-        if visible is not None:
-            on_visible = docs.join(visible, visible.c.entry_id == docs.c.entry_id)
-            stmt = select(*aggregate).select_from(on_visible).where(in_live)
-        elif len(clauses) == 1:
+        if len(clauses) == 1:
             stmt = select(*aggregate).select_from(joined).where(in_live, clauses[0].predicate)
+            slice_count, slice_total = (await session.execute(stmt)).one()
+            count, total = count + int(slice_count), total + int(slice_total)
         else:
             for clause in clauses:
                 rows = await session.execute(select(*fields).select_from(joined).where(in_live, clause.predicate))
                 lengths.update((m["chunk_id"], m["dl"]) for m in rows.mappings() if view.holds(m, view.need))
-            continue
-        slice_count, slice_total = (await session.execute(stmt)).one()
-        count, total = count + int(slice_count), total + int(slice_total)
     return count + len(lengths), total + sum(lengths.values())
 
 
@@ -631,14 +692,20 @@ async def _visible_chunks(
     chunk_ids: Sequence[ChunkId],
     view: Visibility,
 ) -> set[ChunkId]:
-    """The *chunk_ids* whose entry the view admits, resolved through the live set's doc rows."""
+    """The *chunk_ids* whose entry the view admits, for callers without a range CTE."""
     docs, entry = tables.lex_docs, tables.entry
+    vis_filter = view.row_predicate(include_directories=False)
+    if vis_filter is not None and vis_filter[1] > max(0, membership_budget - 2) // 2:
+        vis_filter = None
+    vis_terms = (vis_filter[0],) if vis_filter is not None else ()
+    vis_binds = vis_filter[1] if vis_filter is not None else 0
+    room = max(2, membership_budget - vis_binds)
     visible: set[ChunkId] = set()
-    for epochs, chunk in live_chunks(live, list(chunk_ids), membership_budget):
+    for epochs, chunk in live_chunks(live, list(chunk_ids), room):
         stmt = (
             select(docs.c.chunk_id, entry.c.path, *(entry.c[field] for field in sorted(RIGHTS_FIELDS)))
             .select_from(docs.join(entry, entry.c.entry_id == docs.c.entry_id))
-            .where(membership(docs.c.epoch, epochs, profile), membership(docs.c.chunk_id, chunk, profile))
+            .where(membership(docs.c.epoch, epochs, profile), membership(docs.c.chunk_id, chunk, profile), *vis_terms)
         )
         visible.update(m["chunk_id"] for m in (await session.execute(stmt)).mappings() if view.holds(m, view.need))
     return visible

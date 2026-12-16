@@ -8,13 +8,14 @@ from dataclasses import replace
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Column, Float, Integer, MetaData, Table, select
+from sqlalchemy import Column, Float, Integer, MetaData, Table, event, select
 from sqlalchemy.dialects import postgresql, sqlite
 
 from tests.support.database_helpers import _url
 from tests.support.embedding_doubles import ScriptedProvider
+from vfs.authority import Authority, Principal
 from vfs.embedding import Embedded, HashEmbeddingProvider, estimate_tokens
-from vfs.models import Entry
+from vfs.models import Entry, SearchHit
 from vfs.models.vector import cosine_topk, pack_vector
 from vfs.paths import Path
 from vfs.results import ErrorKind, Severity
@@ -238,6 +239,24 @@ class TestTheLeg:
         assert len(reads) == 1
         await storage.close()
 
+    async def test_zero_norm_chunk_embeddings_never_crash_or_poison_scores(self, tmp_path: Any) -> None:
+        """Guards: tokenless chunks storing all-zero hash vectors causing NULL/NaN distances to crash _nearest."""
+        files = {
+            **FILES,
+            "/tokenless/a.yaml": "---\n...\n",
+            "/tokenless/b.yaml": "!!! ??? ---\n",
+        }
+        storage = await _indexed(tmp_path, files, embedder=HashEmbeddingProvider(16))
+        try:
+            result = await storage.search(query="alpha bravo", limit=6)
+            assert result.success is True, result.errors
+            assert "/notes/one.md" in _paths(result)
+            assert "/tokenless/a.yaml" not in _paths(result)
+            assert "/tokenless/b.yaml" not in _paths(result)
+            assert all(0.0 <= row.score <= 1.0 for row in result.rows)
+        finally:
+            await storage.close()
+
 
 class TestRecords:
     async def test_no_provider_is_an_info_record_and_a_lexical_answer(self, tmp_path: Any) -> None:
@@ -351,8 +370,17 @@ class TestTheStatement:
 
     def test_an_exact_engine_keeps_its_two_key_order(self) -> None:
         sql, _ = self._compiled("sqlite", approximate=False)
-        assert "ORDER BY distance, vfs_chunks.id LIMIT" in sql
+        assert "ORDER BY distance NULLS LAST, vfs_chunks.id LIMIT" in sql
         assert "FETCH" not in sql and "nearest" not in sql
+
+    def test_vector_prelude_stmt_sizes_ef_search_for_filtered_ann(self) -> None:
+        filtered = search_module._vector_prelude_stmt(PGVECTOR_ITERATIVE_SCAN, 100, filtered_ann=True)
+        compiled = filtered.compile(dialect=postgresql.asyncpg.dialect())
+        sql = str(compiled)
+        assert "set_config" in sql and "hnsw.iterative_scan" in compiled.params.values()
+        assert "hnsw.ef_search" in compiled.params.values() and "100" in compiled.params.values()
+        plain = search_module._vector_prelude_stmt(PGVECTOR_ITERATIVE_SCAN, 100, filtered_ann=False)
+        assert str(plain) == PGVECTOR_ITERATIVE_SCAN
 
 
 class TestReferee:
@@ -383,3 +411,70 @@ class TestReferee:
         assert all(earlier >= later - 1e-6 for earlier, later in pairwise(scores))
         await storage.close()
         await vector_only.close()
+
+    async def test_partial_view_vector_leg_uses_single_statement_and_matches_model_validate(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Partial views execute one vector query across narrow, wide exact, and wide native_ann, with valid hits."""
+        system = Authority.system()
+        bob = Authority.of(Principal("bob"))
+        files = {
+            **{f"/f{i:02}/doc.md": f"alpha lantern topic {i}\n" for i in range(20)},
+            **{f"/h{i:02}/secret.md": f"alpha lantern secret {i}\n" for i in range(10)},
+        }
+        storage = await _indexed(tmp_path, files, embedder=HashEmbeddingProvider(16))
+        try:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=system)).success is True
+            for i in range(20):
+                assert (
+                    await storage.grant(path=Path(f"/f{i:02}"), principal="bob", level="read", authority=system)
+                ).success
+
+            executed: list[str] = []
+
+            def on_exec(_conn: Any, _cur: Any, stmt: str, _params: Any, _ctx: Any, _em: Any) -> None:
+                executed.append(stmt)
+
+            event.listen(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+            try:
+                # 1. Narrow scope pushes row_predicate into a single vector statement.
+                executed.clear()
+                narrow = await storage.search(query="alpha lantern", globs=("/f00/**",), limit=5, authority=bob)
+                assert narrow.success is True and _paths(narrow) == ["/f00/doc.md"]
+                vec_sql = [s for s in executed if "vec_distance_cosine" in s]
+                assert len(vec_sql) == 1 and "json_each" in vec_sql[0]
+
+                # 2. Wide native_exact joins the materialized visible CTE in one statement.
+                executed.clear()
+                wide = await storage.search(query="alpha lantern", limit=5, authority=bob)
+                assert wide.success is True and all(p.startswith("/f") for p in _paths(wide))
+                vec_sql = [s for s in executed if "vec_distance_cosine" in s]
+                assert len(vec_sql) == 1 and "WITH visible AS MATERIALIZED" in vec_sql[0]
+
+                # 3. Wide native_ann pushes row_predicate directly onto the single vector statement.
+                real_leg = storage._vector_leg_for
+
+                async def as_ann(query: str, *, scoped: bool):
+                    leg, recs = await real_leg(query, scoped=scoped)
+                    assert leg is not None
+                    return leg._replace(tier="native_ann", prelude=None), recs
+
+                monkeypatch.setattr(storage, "_vector_leg_for", as_ann)
+                executed.clear()
+                ann = await storage.search(query="alpha lantern", limit=5, authority=bob)
+                assert ann.success is True and _paths(ann) == _paths(wide)
+                vec_sql = [s for s in executed if "vec_distance_cosine" in s]
+                assert (
+                    len(vec_sql) == 1 and "json_each" in vec_sql[0] and "WITH visible AS MATERIALIZED" not in vec_sql[0]
+                )
+
+                # 4. model_construct SearchHit and SearchRegion match full model_validate parity.
+                for hit in wide.rows:
+                    validated = SearchHit.model_validate(hit.model_dump(exclude_unset=True))
+                    assert hit == validated and hit.model_fields_set == validated.model_fields_set
+                    for reg, vreg in zip(hit.regions, validated.regions, strict=True):
+                        assert reg == vreg and reg.model_fields_set == vreg.model_fields_set
+            finally:
+                event.remove(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+        finally:
+            await storage.close()

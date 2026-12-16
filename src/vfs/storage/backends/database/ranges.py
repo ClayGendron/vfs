@@ -121,6 +121,71 @@ def visible_entries(
     return visible.cte(VISIBLE_ALIAS).prefix_with(profile.range_fence, dialect=profile.name)
 
 
+def visible_span_entries(
+    entry: Table,
+    spans: Pieces,
+    owners: Sequence[tuple[str, Pieces]],
+    holes: Pieces,
+    need: Rank,
+    profile: DialectProfile,
+    scope: str | None = None,
+) -> Subquery | CTE:
+    """Disjoint ``entry_id`` union from raw span/owner/hole pieces without subtracting spans from owners.
+
+    Every branch stays mutually disjoint for ``UNION ALL``: ``everyone`` takes
+    unholed rows at ``everyone_level >= need``; span branches take rows in
+    *spans* not admitted by ``everyone`` (using ``path = ANY(...)`` on Postgres
+    so point grants stay on an index seek); owner branches seek ``owner_id``
+    directly and exclude ``everyone`` and *spans* instead of scanning the
+    complement of *spans* across the table.
+    """
+    source = profile.range_source
+    assert source is not None, "the clause fan serves a dialect without a range source"
+    within = _scoped(entry, scope)
+    column = entry.c.path
+    has_holes = bool(holes.points or holes.opens)
+    unholed = hole_free(column, holes, profile)
+    everyone = select(entry.c.entry_id).where(entry.c.everyone_level >= need, unholed, *within)
+    not_everyone: ColumnElement[bool] = (
+        or_(entry.c.everyone_level < need, in_pieces(column, holes, profile))
+        if has_holes
+        else (entry.c.everyone_level < need)
+    )
+    branches: list[Select[Any]] = [everyone]
+    if spans.points:
+        if source == "unnest":
+            pts = bindparam(None, list(spans.points), type_=ARRAY(Text))
+            branches.append(select(entry.c.entry_id).where(column == any_(pts), not_everyone, *within))
+        else:
+            rows, value = point_rows(spans.points, source)
+            branches.append(
+                _range_select(entry, rows, and_(column == value, not_everyone, *within), profile, entry.c.entry_id)
+            )
+    if spans.opens:
+        rows, lo, hi = open_rows(spans.opens, source)
+        branches.append(
+            _range_select(entry, rows, and_(column > lo, column < hi, not_everyone, *within), profile, entry.c.entry_id)
+        )
+    if owners:
+        not_in_spans = not_(in_pieces(column, spans, profile)) if (spans.points or spans.opens) else None
+        grouped: dict[Pieces, list[str]] = {}
+        for owner, found in owners:
+            if found.points or found.opens:
+                grouped.setdefault(found, []).append(owner)
+        for found, group_owners in grouped.items():
+            conds: list[ColumnElement[bool]] = [_owner_in(entry.c.owner_id, group_owners, profile), not_everyone]
+            conds.extend(within)
+            if not_in_spans is not None:
+                conds.append(not_in_spans)
+            if (found.points, found.opens) != _FULL_PIECES_TUPLE:
+                conds.append(in_pieces(column, found, profile))
+            branches.append(select(entry.c.entry_id).where(*conds))
+    visible = union_all(*branches)
+    if profile.range_fence is None:
+        return visible.subquery(VISIBLE_ALIAS)
+    return visible.cte(VISIBLE_ALIAS).prefix_with(profile.range_fence, dialect=profile.name)
+
+
 def hole_free(path: ColumnElement[Any], holes: Pieces, profile: DialectProfile) -> ColumnElement[bool]:
     """``path`` lies in none of *holes* — true outright when there are none.
 

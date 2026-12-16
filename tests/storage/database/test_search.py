@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import event, func, select, true
-from sqlalchemy.dialects import sqlite
+from sqlalchemy.dialects import postgresql, sqlite
 
 from tests.support.database_helpers import AllowListSpy, _url, purge, writer_engine
 from tests.support.oracles.lexical import pure_overlay_postings, pure_score_blocks
@@ -27,6 +27,7 @@ from tests.support.oracles.postings import decode_postings, decode_varints
 from tests.support.partial_callers import BOB, SYSTEM, partial_store
 from tests.support.statements import is_statistics_statement
 from vfs import deadline as deadline_module
+from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
 from vfs.embedding import HashEmbeddingProvider
@@ -46,7 +47,7 @@ from vfs.storage.backends.database import lexical as lexical_module
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database import scope as scope_module
 from vfs.storage.backends.database import search as search_module
-from vfs.storage.backends.database.dialects import SQLITE, membership_budget
+from vfs.storage.backends.database.dialects import POSTGRESQL, SQLITE, membership_budget
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.lexical import TermStatistics
 from vfs.storage.backends.database.reads import AdmittedScope
@@ -65,7 +66,6 @@ from vfs.storage.grants import GrantRow
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
 
-    from vfs.authority import Authority
     from vfs.models import GrepHit
     from vfs.results import Ranking, Rows
 
@@ -2113,4 +2113,41 @@ class TestUnrendered:
         result = await storage.search(query="tokens")
         assert _walls(result)
         assert _pending_records(result) == []
+        await storage.close()
+
+
+async def test_chunk_id_membership_and_tight_visible_chunks_fallback(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_chunk_id_membership renders per-dialect binds and _visible_chunks falls back on tight budgets."""
+    tables = build_vfs_tables()
+    pg_sql = str(
+        select(tables.lex_docs.c.chunk_id)
+        .where(lexical_module._chunk_id_membership(tables.lex_docs.c.chunk_id, [1, 2, 3], POSTGRESQL))
+        .compile(dialect=postgresql.dialect())
+    )
+    assert "= ANY" in pg_sql
+    sq_sql = str(
+        select(tables.lex_docs.c.chunk_id)
+        .where(lexical_module._chunk_id_membership(tables.lex_docs.c.chunk_id, [1, 2, 3], SQLITE))
+        .compile(dialect=sqlite.dialect())
+    )
+    assert "json_each" in sq_sql
+
+    # Anonymous caller has empty personal grants -> takes _visible_chunks; membership_budget=2 drops row_predicate.
+    anon = Authority.anonymous()
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        entries = [
+            Entry(path=Path("/pub/a.txt"), content="lantern public"),
+            Entry(path=Path("/priv/b.txt"), content="lantern secret"),
+        ]
+        assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/priv"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.rebuild()).success is True
+        monkeypatch.setattr(EngineHost, "membership_budget", property(lambda _self: 2))
+        result = await storage.search(query="lantern", authority=anon)
+        assert result.success is True, result.errors
+        assert _paths(result) == ["/pub/a.txt"]
+    finally:
         await storage.close()

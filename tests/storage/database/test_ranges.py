@@ -26,6 +26,7 @@ from vfs.storage.backends.database.ranges import (
     range_counts,
     row_visible,
     visible_entries,
+    visible_span_entries,
 )
 from vfs.storage.grants import LEVEL_RANK, Pieces, Ranges
 
@@ -221,3 +222,33 @@ def test_row_visible_counts_generic_floor_holes() -> None:
     pred, binds = row_visible(ENTRY, NONE, (), HOLE, LEVEL_RANK["list"], GENERIC, include_directories=False)
     compiled = select(ENTRY.c.entry_id).where(pred).compile(dialect=sqlite.dialect())
     assert binds == len(compiled.params)
+
+
+@pytest.mark.parametrize(("profile", "dialect"), [(s[0], s[1]) for s in SPELLINGS], ids=[s[0].name for s in SPELLINGS])
+def test_visible_span_entries_compiles_with_owners_holes_and_unfenced(
+    profile: DialectProfile, dialect: Dialect
+) -> None:
+    """visible_span_entries seeks owners directly, uses path = ANY on Postgres, and honours holes and range_fence."""
+    cte = visible_span_entries(
+        ENTRY,
+        BOTH,
+        [("ann", FULL), ("bob", BOTH), ("empty", NONE)],
+        HOLE,
+        LEVEL_RANK["read"],
+        profile,
+        scope="/a",
+    )
+    sql = str(select(cte).compile(dialect=dialect))
+    assert f"WITH {VISIBLE_ALIAS} AS MATERIALIZED" in sql
+    assert sql.count("UNION ALL") == 4 and " UNION SELECT" not in sql
+    assert "vfs_entries.owner_id = " in sql
+    if profile.name == "postgresql":
+        assert "vfs_entries.path = ANY" in sql
+    else:
+        assert "AS pts CROSS JOIN vfs_entries ON" in sql
+
+    unfenced = visible_span_entries(
+        ENTRY, BOTH, [("ann", FULL)], NONE, LEVEL_RANK["read"], replace(profile, range_fence=None)
+    )
+    unfenced_sql = str(select(unfenced).compile(dialect=dialect))
+    assert "MATERIALIZED" not in unfenced_sql and not unfenced_sql.startswith("WITH")
