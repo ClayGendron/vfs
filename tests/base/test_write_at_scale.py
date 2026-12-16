@@ -38,7 +38,7 @@ SHRUNKEN_BUDGET = 480
 FAMILIES: tuple[tuple[str, str], ...] = (
     ("begin", "BEGIN IMMEDIATE"),
     ("revision", "SELECT vfs_meta.grant_revision"),
-    ("revalidate", "SELECT NULL AS path_prefix, max(vfs_principal_revisions.revision)"),
+    ("revalidate", "SELECT CAST(NULL AS VARCHAR) AS path_prefix, max(vfs_principal_revisions.revision)"),
     ("grants", "SELECT vfs_grants."),
     ("principal revision", "SELECT max(vfs_principal_revisions.revision)"),
     ("everyone stamp", "SELECT vfs_principal_revisions.revision"),

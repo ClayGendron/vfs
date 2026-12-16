@@ -411,7 +411,7 @@ class RightsCache:
     replaces the entry. *entries* caps how many are held and *budget*
     how many bytes, by :func:`weight`; the newest entry always stays.
     Cached resolutions stay immutable; server-side materialization in
-    ``vfs_caller_span_state`` is probed inside each transaction's own
+    ``vfs_rights_span_state`` is probed inside each transaction's own
     snapshot on revalidation and cold resolution.
     """
 

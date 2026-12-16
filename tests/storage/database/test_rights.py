@@ -2451,7 +2451,7 @@ class TestGrantMaterialization:
             assert len(glob_records) <= 2, glob_records
             assert sum(b for _, b in glob_records) < 1_024, glob_records
 
-            # Warm materialized grep and recursive glob reuse vfs_caller_spans (< 1 KB visibility binds).
+            # Warm materialized grep and recursive glob reuse vfs_rights_spans (< 1 KB visibility binds).
             grep_records, detach_grep = _capture_sql_and_binds(storage)
             try:
                 grepped = await storage.grep(pattern="own needle", authority=caller)
@@ -2459,7 +2459,7 @@ class TestGrantMaterialization:
                 detach_grep()
             assert grepped.success is True
             assert [str(r.path) for r in grepped.rows] == ["/users/alice/home.txt"]
-            span_queries = [(sql, b) for sql, b in grep_records if "vfs_caller_spans" in sql]
+            span_queries = [(sql, b) for sql, b in grep_records if "vfs_rights_spans" in sql]
             assert span_queries and sum(b for _, b in span_queries) < 1_024, grep_records
 
             rec_records, detach_rec = _capture_sql_and_binds(storage)
@@ -2470,7 +2470,7 @@ class TestGrantMaterialization:
             assert rec_glob.success is True and len(rec_glob.rows) == share_count + 1
             assert sum(b for _, b in rec_records) < 1_024, rec_records
 
-            # Cold worker resolve after cache clear hits vfs_caller_span_state in 2 SQL (+ 1 read = <= 3 SQL).
+            # Cold worker resolve after cache clear hits vfs_rights_span_state in 2 SQL (+ 1 read = <= 3 SQL).
             storage._rights._cached.clear()
             storage._rights._held = 0
             cold_records, detach_cold = _capture_sql_and_binds(storage)
@@ -2772,7 +2772,7 @@ class TestGrantMaterialization:
             materialized=mat,
             level="list",
         )
-        assert "vfs_caller_spans" in str(vse_pg.compile(dialect=pg_dialect))
+        assert "vfs_rights_spans" in str(vse_pg.compile(dialect=pg_dialect))
         rv_pred, rv_binds = row_visible(
             tables.entry,
             list_rights.span_pieces(),
@@ -2784,7 +2784,7 @@ class TestGrantMaterialization:
             materialized=mat,
             level="list",
         )
-        assert rv_binds > 0 and "vfs_caller_spans" in str(rv_pred.compile(dialect=pg_dialect))
+        assert rv_binds > 0 and "vfs_rights_spans" in str(rv_pred.compile(dialect=pg_dialect))
 
         # Idempotent materialize_caller (with and without tag), empty _insert_ignore, and host queue edges.
         storage = InMemoryStorage()

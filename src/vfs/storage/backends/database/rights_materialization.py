@@ -1,9 +1,9 @@
 """Server-side grant span and road materialization for high-share callers.
 
 Callers holding more than :data:`SPAN_MATERIALIZE_THRESHOLD` normalized path
-spans project their per-rung spans into ``vfs_caller_spans`` and their
-grant-root ancestor edges into ``vfs_caller_roads``, finalized atomically by a
-commit-marker row in ``vfs_caller_span_state`` keyed on
+spans project their per-rung spans into ``vfs_rights_spans`` and their
+grant-root ancestor edges into ``vfs_rights_roads``, finalized atomically by a
+commit-marker row in ``vfs_rights_span_state`` keyed on
 ``(principal_id, stamp, keeps_folders)``.
 
 Reads never write: a read verb checks whether the caller's current stamp is
@@ -84,7 +84,7 @@ class MaterializedSpans(NamedTuple):
     rung_ranks: tuple[tuple[GrantLevel, int], ...]
 
     def rank_for(self, level: GrantLevel) -> int:
-        """Canonical stored ``level_rank`` in ``vfs_caller_spans`` for *level*, or ``0`` when empty."""
+        """Canonical stored ``level_rank`` in ``vfs_rights_spans`` for *level*, or ``0`` when empty."""
         for rung, rank in self.rung_ranks:
             if rung == level:
                 return rank
@@ -101,7 +101,7 @@ def parse_state_ranks(
     contribute_rank: int,
     read_write_rank: int,
 ) -> MaterializedSpans:
-    """Build a :class:`MaterializedSpans` handle from one ``vfs_caller_span_state`` row."""
+    """Build a :class:`MaterializedSpans` handle from one ``vfs_rights_span_state`` row."""
     ranks: tuple[tuple[GrantLevel, int], ...] = (
         ("list", int(list_rank)),
         ("read", int(read_rank)),
@@ -150,7 +150,7 @@ def materialized_handle(principal_id: str, stamp: int, keeps_folders: int, resol
 
 
 def stamp_with_materialized_bit(tables: VFSTables, rev_subq: FromClause) -> ColumnElement[Any]:
-    """Encode ``rev`` as ``-(rev + 1)`` when ``vfs_caller_span_state`` is visible in the current snapshot."""
+    """Encode ``rev`` as ``-(rev + 1)`` when ``vfs_rights_span_state`` is visible in the current snapshot."""
     state = tables.caller_span_state
     visible = (
         select(literal_column("1"))
@@ -253,8 +253,8 @@ async def materialize_caller(
 ) -> MaterializedSpans:
     """Idempotently persist *resolution*'s spans and roads under ``(principal_id, stamp, keeps_folders)``.
 
-    Writes ``vfs_caller_spans`` and ``vfs_caller_roads`` first and inserts the
-    ``vfs_caller_span_state`` commit marker last inside the caller's writer
+    Writes ``vfs_rights_spans`` and ``vfs_rights_roads`` first and inserts the
+    ``vfs_rights_span_state`` commit marker last inside the caller's writer
     transaction, using ``ON CONFLICT DO NOTHING`` so concurrent workers never
     fail or block readers.
     """
@@ -395,7 +395,7 @@ def visible_children_select(
     """Build one statement returning visible and road-candidate direct children of *parent_path*.
 
     Combines three bounded index-seek sources:
-    1. Materialized grant and grant-road children from ``vfs_caller_roads``
+    1. Materialized grant and grant-road children from ``vfs_rights_roads``
        (with inline ``sample_root`` existence confirmation).
     2. Recursive skip-scan over ``ix_vfs_entries_owner_id (owner_id, path)``
        for *owner_id* (when provided).

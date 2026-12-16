@@ -40,8 +40,8 @@ nothing else, and is removed only when that life is ended.
 
 ``vfs_principal_closure`` holds the synchronously maintained transitive
 group closure for each member so cold rights resolution reads membership
-in one query. ``vfs_caller_span_state``, ``vfs_caller_spans``, and
-``vfs_caller_roads`` hold idempotent, out-of-band materialized visibility
+in one query. ``vfs_rights_span_state``, ``vfs_rights_spans``, and
+``vfs_rights_roads`` hold idempotent, out-of-band materialized visibility
 spans and grant-road edges per ``(principal_id, stamp, keeps_folders)`` for
 high-share callers so read verbs join server-side indexes without writing
 inside read transactions or re-binding large span lists per call; stale
@@ -1016,7 +1016,7 @@ def build_vfs_tables(
 
     # Commit markers for materialized per-caller span/road projections; written last in one transaction.
     caller_span_state = Table(
-        "vfs_caller_span_state",
+        "vfs_rights_span_state",
         metadata,
         Column("principal_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
         Column("stamp", BigInteger, primary_key=True, autoincrement=False),
@@ -1033,7 +1033,7 @@ def build_vfs_tables(
 
     # Materialized normalized grant spans (points and open ranges) per (principal, stamp, rung).
     caller_spans = Table(
-        "vfs_caller_spans",
+        "vfs_rights_spans",
         metadata,
         Column("principal_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
         Column("stamp", BigInteger, primary_key=True, autoincrement=False),
@@ -1048,7 +1048,7 @@ def build_vfs_tables(
 
     # Materialized parent -> child grant/road edges with a sample grant root for single-query confirmation.
     caller_roads = Table(
-        "vfs_caller_roads",
+        "vfs_rights_roads",
         metadata,
         Column("principal_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
         Column("stamp", BigInteger, primary_key=True, autoincrement=False),
@@ -1057,7 +1057,7 @@ def build_vfs_tables(
         Column("child_name", BytewiseString(MAX_SEGMENT_LENGTH), primary_key=True),
         Column("child_path", BytewiseString(MAX_PATH_LENGTH), nullable=False),
         Column("sample_root", BytewiseString(MAX_PATH_LENGTH), nullable=False),
-        Index("ix_vfs_caller_roads_child", "principal_id", "stamp", "keeps_folders", "child_path"),
+        Index("ix_vfs_rights_roads_child", "principal_id", "stamp", "keeps_folders", "child_path"),
         schema=schema,
         sqlite_with_rowid=False,
     )

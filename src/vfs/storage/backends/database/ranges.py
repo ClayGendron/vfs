@@ -139,7 +139,7 @@ def visible_span_entries(
 
     Every branch stays mutually disjoint for ``UNION ALL``: ``everyone`` takes
     unholed rows at ``everyone_level >= need``; span branches take rows in
-    *spans* not admitted by ``everyone`` (joining server-side ``vfs_caller_spans``
+    *spans* not admitted by ``everyone`` (joining server-side ``vfs_rights_spans``
     when *materialized* is present, otherwise binding client span arrays); owner
     branches seek ``owner_id`` directly and exclude ``everyone`` and *spans*
     instead of scanning the complement of *spans* across the table.
@@ -412,7 +412,7 @@ def _in_materialized_spans_counted(
     has_points: bool,
     has_opens: bool,
 ) -> tuple[ColumnElement[bool], int]:
-    """Server-side point/range membership against ``vfs_caller_spans`` — strictly 2-valued for ``NOT (...)``."""
+    """Server-side point/range membership against ``vfs_rights_spans`` — strictly 2-valued for ``NOT (...)``."""
     terms: list[ColumnElement[bool]] = []
     binds = 0
     if has_points:

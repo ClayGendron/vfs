@@ -230,9 +230,9 @@ class TestBuildVFSTables:
             "vfs_grants",
             "vfs_memberships",
             "vfs_principal_closure",
-            "vfs_caller_span_state",
-            "vfs_caller_spans",
-            "vfs_caller_roads",
+            "vfs_rights_span_state",
+            "vfs_rights_spans",
+            "vfs_rights_roads",
             "vfs_rights_history",
             "vfs_rights_history_subjects",
             "vfs_trash_history",
@@ -265,7 +265,7 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_owner_id"] == ["owner_id", "path"]
 
     def test_the_schema_format_is_42(self) -> None:
-        # Adds vfs_principal_closure, vfs_caller_span_state, vfs_caller_spans, and vfs_caller_roads.
+        # Adds vfs_principal_closure, vfs_rights_span_state, vfs_rights_spans, and vfs_rights_roads.
         assert SCHEMA_FORMAT_VERSION == 42
 
     def test_the_family_holds_the_session_changes_table_its_key_and_its_one_index(self, tables: VFSTables) -> None:

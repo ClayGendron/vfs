@@ -465,7 +465,9 @@ class TestReferee:
                 assert ann.success is True and _paths(ann) == _paths(wide)
                 vec_sql = [s for s in executed if "vec_distance_cosine" in s]
                 assert (
-                    len(vec_sql) == 1 and "json_each" in vec_sql[0] and "WITH visible AS MATERIALIZED" not in vec_sql[0]
+                    len(vec_sql) == 1
+                    and ("json_each" in vec_sql[0] or "vfs_rights_spans" in vec_sql[0])
+                    and "WITH visible AS MATERIALIZED" not in vec_sql[0]
                 )
 
                 # 4. model_construct SearchHit and SearchRegion match full model_validate parity.

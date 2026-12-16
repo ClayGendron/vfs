@@ -471,7 +471,7 @@ class EngineHost(EngineCore):
             await task
 
     async def _materialize_rights_loop(self) -> None:
-        """Drain queued high-share callers into ``vfs_caller_spans`` and ``vfs_caller_roads``."""
+        """Drain queued high-share callers into ``vfs_rights_spans`` and ``vfs_rights_roads``."""
         while self._rights_mat_queue:
             key = next(iter(self._rights_mat_queue))
             resolution = self._rights_mat_queue.pop(key)
