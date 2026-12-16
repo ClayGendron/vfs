@@ -30,10 +30,12 @@ from vfs.offload import at_the_wall
 from vfs.paths import Path
 from vfs.results import ErrorKind, Severity
 from vfs.storage.backends.database import traverse as traverse_module
-from vfs.storage.backends.database.dialects import PROFILES
+from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, PROFILES, SQLITE, membership_budget
 from vfs.storage.backends.database.engine import EngineHost
-from vfs.storage.backends.database.traverse import TRAVERSE_OPS, GraphRequest, Site, hop_statement
+from vfs.storage.backends.database.rights import Resolution, Visibility
+from vfs.storage.backends.database.traverse import TRAVERSE_OPS, GraphRequest, Site, frontier_budget, hop_statement
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.grants import OwnerArm, Rights, cover
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Generator
@@ -718,3 +720,40 @@ async def test_traverse_ancestor_prefix_and_sealed_carved_opens_agree(storage: I
         "/g/open/a/b/ok.md": 1,
         "/g/open/日本語/ファイル.md": 1,
     }
+
+
+def test_traverse_hop_deducts_visibility_binds_under_multi_subject_and_generic_floor() -> None:
+    """Full-chunk hops deduct row_visible/clause binds so 64-subject partial views stay under parameter_budget."""
+    tables = build_vfs_tables()
+    cap = 32_700
+    request = GraphRequest("outbound", 1, (), (), False, None, frozenset({"path", "kind"}))
+    # 64 subjects, each with 8 distinct opens (worst-case multi-subject partial owners).
+    arms = tuple(OwnerArm(f"g{s:02d}", tuple(f"/s{s:02d}/p{k}" for k in range(8))) for s in range(64))
+    rights = Rights("list", cover("/grant"), arms)
+    resolution = Resolution({rights.level: rights})
+    cols = [tables.entry.c.entry_id, tables.entry.c.path, tables.entry.c.kind]
+    for profile, dialect in ((SQLITE, sqlite.dialect()), (POSTGRESQL, postgresql.dialect())):
+        mb = membership_budget(profile, cap)
+        view = Visibility(resolution, "list", tables, profile, mb, cap)
+        site = Site(tables, profile, mb, mint=TEST_MINT)
+        extra = view.filter_binds(include_directories=True)
+        budget = frontier_budget(site, request, extra_binds=extra)
+        assert budget < mb
+        stmt = hop_statement(site, request, "outbound", [f"id{i}" for i in range(budget)], cols)
+        stmts, folded = view.filter_rows(stmt, include_directories=True)
+        assert folded is True and len(stmts) == 1
+        compiled = stmts[0].compile(dialect=dialect)
+        assert len(compiled.params) <= cap
+
+    # Generic floor with tight budget also deducts clause binds cleanly.
+    g_cap = 80
+    g_mb = membership_budget(GENERIC, g_cap)
+    g_view = Visibility(resolution, "list", tables, GENERIC, g_mb, g_cap)
+    g_site = Site(tables, GENERIC, g_mb, mint=TEST_MINT)
+    g_extra = g_view.filter_binds(include_directories=True)
+    g_budget = frontier_budget(g_site, request, extra_binds=g_extra)
+    assert g_extra > 0 and g_budget >= 1
+    g_stmt = hop_statement(g_site, request, "outbound", [f"id{i}" for i in range(g_budget)], cols)
+    g_stmts, g_folded = g_view.filter_rows(g_stmt, include_directories=True)
+    assert g_folded is False
+    assert all(len(s.compile(dialect=sqlite.dialect()).params) <= g_cap for s in g_stmts)

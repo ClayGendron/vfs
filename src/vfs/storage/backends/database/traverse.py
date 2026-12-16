@@ -278,9 +278,9 @@ async def resolve_seeds(
 # ---------------------------------------------------------------------------
 
 
-def frontier_budget(site: Site, request: GraphRequest) -> int:
-    """Frontier ids per hop statement: the membership budget net of the type lists bound beside them."""
-    return max(1, site.membership_budget - len(request.edge_types) - len(request.edge_types_not))
+def frontier_budget(site: Site, request: GraphRequest, *, extra_binds: int = 0) -> int:
+    """Frontier ids per hop statement: membership budget net of type lists and visibility predicate binds."""
+    return max(1, site.membership_budget - len(request.edge_types) - len(request.edge_types_not) - extra_binds)
 
 
 def type_filter(site: Site, request: GraphRequest) -> list[ColumnElement[bool]]:
@@ -338,10 +338,12 @@ async def hop(
     entry = site.tables.entry
     fields = sorted((request.fetched - BODY_FIELDS - DERIVED_FIELDS) | RIGHTS_FIELDS)
     columns: list[ColumnElement[object]] = [entry.c.entry_id, *(entry.c[name] for name in fields)]
+    extra_binds = view.filter_binds(include_directories=True) if view is not None else 0
+    chunk_size = frontier_budget(site, request, extra_binds=extra_binds)
     rows: list[HopRow] = []
     hidden_dirs: list[tuple[Direction, RowMapping]] = []
     for direction in request.directions:
-        for chunk in chunked(frontier, frontier_budget(site, request)):
+        for chunk in chunked(frontier, chunk_size):
             if deadline is not None and deadline.expired():
                 return rows
             stmt = hop_statement(site, request, direction, chunk, columns)

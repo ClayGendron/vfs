@@ -131,7 +131,7 @@ from vfs.storage.backends.database.labels import (
     watch_postures,
 )
 from vfs.storage.backends.database.membership import membership
-from vfs.storage.backends.database.ranges import hole_free, in_pieces, point_rows, row_visible, visible_entries
+from vfs.storage.backends.database.ranges import hole_free, in_pieces_counted, point_rows, row_visible, visible_entries
 from vfs.storage.backends.database.revision import (
     bump_revision,
     principal_revision,
@@ -711,7 +711,7 @@ class Visibility:
         self._parameter_budget = parameter_budget
         self._road = road
         self._root_exists: dict[bool, dict[str, bool]] = {}
-        self._row_predicates: dict[bool, ColumnElement[bool]] = {}
+        self._row_predicates: dict[bool, tuple[ColumnElement[bool], int]] = {}
 
     @property
     def derives_road(self) -> bool:
@@ -778,6 +778,32 @@ class Visibility:
         clauses = self.clauses()
         return [stmt] if clauses is None else [stmt.where(clause.predicate) for clause in clauses]
 
+    def _row_filter(self, *, fold_road: bool) -> tuple[ColumnElement[bool], int]:
+        """Cached ``(predicate, binds)`` for :meth:`row_visible`, built once per view and *fold_road* flag."""
+        cached = self._row_predicates.get(fold_road)
+        if cached is None:
+            cached = row_visible(
+                self._tables.entry,
+                self.rights.span_pieces(),
+                self.rights.owner_road_pieces(),
+                self.rights.hole_pieces(),
+                self.rights.need,
+                self._profile,
+                include_directories=fold_road,
+            )
+            self._row_predicates[fold_road] = cached
+        return cached
+
+    def filter_binds(self, *, include_directories: bool = False) -> int:
+        """Maximum bind parameters :meth:`filter_rows` adds to any single statement."""
+        if self.rights.whole:
+            return 0
+        if self._profile.range_source is not None or self.rights.empty:
+            return self._row_filter(fold_road=include_directories and self._road)[1]
+        clauses = self.clauses()
+        assert clauses is not None
+        return max((clause.binds for clause in clauses), default=0)
+
     def filter_rows(self, stmt: Select[Any], *, include_directories: bool = False) -> tuple[list[Select[Any]], bool]:
         """*stmt*, already selective on entries, filtered by a row predicate without materializing ``visible_entries``.
 
@@ -791,18 +817,7 @@ class Visibility:
             return [stmt], True
         if self._profile.range_source is not None or self.rights.empty:
             fold_road = include_directories and self._road
-            predicate = self._row_predicates.get(fold_road)
-            if predicate is None:
-                predicate = row_visible(
-                    self._tables.entry,
-                    self.rights.span_pieces(),
-                    self.rights.owner_road_pieces(),
-                    self.rights.hole_pieces(),
-                    self.rights.need,
-                    self._profile,
-                    include_directories=fold_road,
-                )
-                self._row_predicates[fold_road] = predicate
+            predicate, _ = self._row_filter(fold_road=fold_road)
             return [stmt.where(predicate)], fold_road
         clauses = self.clauses()
         assert clauses is not None
@@ -1781,8 +1796,11 @@ async def _owned_beneath(
     if found == _FULL_PIECES:
         return await _beneath(session, entry, profile, max(1, membership_budget - 3), row, [base], candidates)
     if profile.range_source is not None and len(found.points) + len(found.opens) > 10:
-        test = and_(base, in_pieces(row.c.path, found, profile))
-        return await _beneath(session, entry, profile, max(1, membership_budget - 6), row, [test], candidates)
+        pred, pred_binds = in_pieces_counted(row.c.path, found, profile)
+        test = and_(base, pred)
+        return await _beneath(
+            session, entry, profile, max(1, membership_budget - 4 - pred_binds), row, [test], candidates
+        )
     tests = [
         and_(base, or_(*(unit.predicate for unit in group)))
         for group in chunked(_piece_units(row.c.path, found), _OWNER_PIECES_PER_UNIT)

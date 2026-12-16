@@ -38,7 +38,6 @@ measured to plan badly, so it is not offered.
 
 from __future__ import annotations
 
-import functools
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -152,26 +151,42 @@ _INLINE_OPEN_LIMIT = 8
 
 def in_pieces(path: ColumnElement[Any], found: Pieces, profile: DialectProfile) -> ColumnElement[bool]:
     """``path`` lies in one of *found*'s pieces — unpacked once through the dialect's range source."""
+    return in_pieces_counted(path, found, profile)[0]
+
+
+def in_pieces_counted(
+    path: ColumnElement[Any], found: Pieces, profile: DialectProfile
+) -> tuple[ColumnElement[bool], int]:
+    """Like :func:`in_pieces`, also returning the exact bind-parameter count emitted."""
     source = profile.range_source
     assert source is not None, "in_pieces requires a dialect range source"
     pg_points: BindParameter[Any] | None = None
+    sqlite_points_json: str | None = None
     terms: list[ColumnElement[bool]] = []
+    binds = 0
     if found.points:
         if source == "unnest":
             pg_points = bindparam(None, list(found.points), type_=ARRAY(Text))
             terms.append(path == any_(pg_points))
         else:
-            rows, value = point_rows(found.points, source)
-            terms.append(path.in_(select(value).select_from(rows)))
+            sqlite_points_json = json.dumps(list(found.points))
+            rows = func.json_each(sqlite_points_json).table_valued("value", name=_POINTS_ALIAS)
+            terms.append(path.in_(select(rows.c.value).select_from(rows)))
+        binds += 1
     opens = found.opens
     if len(opens) > _INLINE_OPEN_LIMIT:
         prefix_roots, opens = _split_pieces(found)
         if prefix_roots:
-            shared = pg_points if prefix_roots == found.points else None
-            terms.append(_ancestor_in(path, prefix_roots, source, shared))
+            same_as_points = prefix_roots == found.points
+            shared_pg = pg_points if same_as_points else None
+            shared_json = sqlite_points_json if same_as_points else None
+            terms.append(_ancestor_in(path, prefix_roots, source, shared_pg, shared_json))
+            if shared_pg is None:
+                binds += 1
     if opens:
         if len(opens) <= _INLINE_OPEN_LIMIT:
             terms.extend(and_(path > lo, path < hi) for lo, hi in opens)
+            binds += 2 * len(opens)
         else:
             rows, lo, hi = open_rows(opens, source)
             if source == "json_each":
@@ -181,10 +196,14 @@ def in_pieces(path: ColumnElement[Any], found: Pieces, profile: DialectProfile) 
                     .cte()
                     .prefix_with("MATERIALIZED", dialect="sqlite")
                 )
-                terms.append(select(literal(1)).select_from(cte).where(path > cte.c.lo, path < cte.c.hi).exists())
+                terms.append(
+                    select(literal_column("1")).select_from(cte).where(path > cte.c.lo, path < cte.c.hi).exists()
+                )
+                binds += 3
             else:
-                terms.append(select(literal(1)).select_from(rows).where(path > lo, path < hi).exists())
-    return or_(*terms)
+                terms.append(select(literal_column("1")).select_from(rows).where(path > lo, path < hi).exists())
+                binds += 2
+    return or_(*terms), binds
 
 
 def row_visible(
@@ -196,8 +215,8 @@ def row_visible(
     profile: DialectProfile,
     *,
     include_directories: bool = False,
-) -> ColumnElement[bool]:
-    """Row-level visibility predicate on *entry* without materializing ``visible_entries``.
+) -> tuple[ColumnElement[bool], int]:
+    """Row-level visibility predicate on *entry* and its exact bind count, without materializing ``visible_entries``.
 
     Evaluates the exact same law as :meth:`~vfs.storage.grants.Rights.admits`
     directly on already-selected rows, ordering scalar short-circuits before
@@ -213,19 +232,28 @@ def row_visible(
         elif found.points or found.opens:
             partial_groups.setdefault(found, []).append(owner)
     terms: list[ColumnElement[bool]] = []
+    binds = 0
     if not has_holes:
         terms.append(entry.c.everyone_level >= need)
+        binds += 1
     if full_owners:
         terms.append(_owner_in(entry.c.owner_id, full_owners, profile))
+        binds += 1
     if include_directories:
         terms.append(entry.c.kind == "directory")
+        binds += 1
     if has_holes:
         terms.append(and_(entry.c.everyone_level >= need, hole_free(entry.c.path, holes, profile)))
+        binds += 1 + _hole_free_binds(holes, profile)
     for found, owners in partial_groups.items():
-        terms.append(and_(_owner_in(entry.c.owner_id, owners, profile), in_pieces(entry.c.path, found, profile)))
+        pred, pred_binds = in_pieces_counted(entry.c.path, found, profile)
+        terms.append(and_(_owner_in(entry.c.owner_id, owners, profile), pred))
+        binds += 1 + pred_binds
     if span_pieces.points or span_pieces.opens:
-        terms.append(in_pieces(entry.c.path, span_pieces, profile))
-    return or_(*terms)
+        pred, pred_binds = in_pieces_counted(entry.c.path, span_pieces, profile)
+        terms.append(pred)
+        binds += pred_binds
+    return or_(*terms), binds
 
 
 def range_counts(entry: Table, opens: Sequence[Open], profile: DialectProfile) -> Select[Any]:
@@ -279,8 +307,7 @@ def point_rows(
         unpacked = func.unnest(bindparam(None, list(points), type_=ARRAY(Text)))
         rows = unpacked.table_valued("value", name=alias).render_derived()
         return rows, collate(rows.c.value, "C")
-    payload = _points_json(points if isinstance(points, tuple) else tuple(points))
-    rows = func.json_each(payload).table_valued("value", name=alias)
+    rows = func.json_each(json.dumps(list(points))).table_valued("value", name=alias)
     return rows, rows.c.value
 
 
@@ -291,8 +318,7 @@ def open_rows(opens: Sequence[Open], source: RangeSource) -> tuple[FromClause, C
         highs = bindparam(None, [hi for _, hi in opens], type_=ARRAY(Text))
         rows = func.unnest(lows, highs).table_valued("lo", "hi", name=_OPENS_ALIAS).render_derived()
         return rows, collate(rows.c.lo, "C"), collate(rows.c.hi, "C")
-    payload = _opens_json(opens if isinstance(opens, tuple) else tuple(opens))
-    rows = func.json_each(payload).table_valued("value", name=_OPENS_ALIAS)
+    rows = func.json_each(json.dumps([list(pair) for pair in opens])).table_valued("value", name=_OPENS_ALIAS)
     return rows, func.json_extract(rows.c.value, "$[0]"), func.json_extract(rows.c.value, "$[1]")
 
 
@@ -301,14 +327,15 @@ def open_rows(opens: Sequence[Open], source: RangeSource) -> tuple[FromClause, C
 # ---------------------------------------------------------------------------
 
 
-@functools.lru_cache(maxsize=256)
-def _points_json(points: tuple[str, ...]) -> str:
-    return json.dumps(list(points))
-
-
-@functools.lru_cache(maxsize=256)
-def _opens_json(opens: tuple[Open, ...]) -> str:
-    return json.dumps([list(pair) for pair in opens])
+def _hole_free_binds(holes: Pieces, profile: DialectProfile) -> int:
+    """Exact bind-parameter count emitted by :func:`hole_free` for non-empty *holes*."""
+    source = profile.range_source
+    if source is None:
+        return len(holes.points) + 2 * len(holes.opens)
+    binds = 2 if holes.points else 0
+    if holes.opens:
+        binds += 4 if source == "json_each" else 3
+    return binds
 
 
 def _split_pieces(found: Pieces) -> tuple[tuple[str, ...], tuple[Open, ...]]:
@@ -331,6 +358,7 @@ def _ancestor_in(
     roots: tuple[str, ...],
     source: RangeSource,
     pg_array: BindParameter[Any] | None = None,
+    sqlite_json: str | None = None,
 ) -> ColumnElement[bool]:
     """Whether any proper path-segment ancestor of *path* lies in *roots* — O(depth) hash/Bloom probes."""
     pos_fn = func.strpos if source == "unnest" else func.instr
@@ -352,8 +380,9 @@ def _ancestor_in(
         arr = pg_array if pg_array is not None else bindparam(None, list(roots), type_=ARRAY(Text))
         matched = prefix == any_(arr)
     else:
-        rows, value = point_rows(roots, source, alias="pfx")
-        matched = prefix.in_(select(value).select_from(rows))
+        payload = sqlite_json if sqlite_json is not None else json.dumps(list(roots))
+        rows = func.json_each(payload).table_valued("value", name="pfx")
+        matched = prefix.in_(select(rows.c.value).select_from(rows))
     return select(one).select_from(rec).correlate_except(rec).where(rec.c.pos > zero, matched).exists()
 
 

@@ -22,6 +22,7 @@ from vfs.storage.backends.database.ranges import (
     VISIBLE_ALIAS,
     hole_free,
     in_pieces,
+    in_pieces_counted,
     range_counts,
     row_visible,
     visible_entries,
@@ -142,14 +143,30 @@ def test_range_counts_groups_each_range_by_its_bounds() -> None:
 
 
 MANY_PREFIX_OPENS = Pieces(tuple(f"/d{i}" for i in range(10)), tuple((f"/d{i}/", f"/d{i}0") for i in range(10)))
+MANY_MIXED_OPENS = Pieces(
+    ("/extra", *(f"/d{i}" for i in range(10))),
+    (("/c/", "/c/sealed"), *((f"/d{i}/", f"/d{i}0") for i in range(10))),
+)
 MANY_CARVED_OPENS = Pieces(("/a",), tuple((f"/d{i}/", f"/d{i}/sealed") for i in range(10)))
 FULL = Pieces(("/",), (("/", "0"),))
 
 
 @pytest.mark.parametrize(("profile", "dialect"), [(s[0], s[1]) for s in SPELLINGS], ids=[s[0].name for s in SPELLINGS])
 def test_in_pieces_unpacks_points_and_opens(profile: DialectProfile, dialect: Dialect) -> None:
-    small = str(select(ENTRY.c.entry_id).where(in_pieces(ENTRY.c.path, BOTH, profile)).compile(dialect=dialect))
+    small_pred, small_binds = in_pieces_counted(ENTRY.c.path, BOTH, profile)
+    small_compiled = select(ENTRY.c.entry_id).where(small_pred).compile(dialect=dialect)
+    small = str(small_compiled)
+    assert small_binds == len(small_compiled.params)
     assert "vfs_entries.path > " in small and "vfs_entries.path < " in small
+
+    # Direct in_pieces wrapper matches in_pieces_counted[0].
+    assert str(select(ENTRY.c.entry_id).where(in_pieces(ENTRY.c.path, BOTH, profile)).compile(dialect=dialect)) == small
+
+    for pieces_set in (MANY_PREFIX_OPENS, MANY_MIXED_OPENS, MANY_CARVED_OPENS):
+        pred, binds = in_pieces_counted(ENTRY.c.path, pieces_set, profile)
+        compiled = select(ENTRY.c.entry_id).where(pred).compile(dialect=dialect)
+        assert binds == len(compiled.params), (profile.name, pieces_set)
+
     prefix = str(
         select(ENTRY.c.entry_id).where(in_pieces(ENTRY.c.path, MANY_PREFIX_OPENS, profile)).compile(dialect=dialect)
     )
@@ -168,7 +185,7 @@ def test_in_pieces_unpacks_points_and_opens(profile: DialectProfile, dialect: Di
 
 @pytest.mark.parametrize(("profile", "dialect"), [(s[0], s[1]) for s in SPELLINGS], ids=[s[0].name for s in SPELLINGS])
 def test_row_visible_covers_owners_holes_spans_and_directories(profile: DialectProfile, dialect: Dialect) -> None:
-    pred = row_visible(
+    pred, binds = row_visible(
         ENTRY,
         BOTH,
         [("ann", FULL), ("team-a", FULL), ("bob", BOTH), ("team-b", BOTH), ("empty", NONE)],
@@ -177,7 +194,9 @@ def test_row_visible_covers_owners_holes_spans_and_directories(profile: DialectP
         profile,
         include_directories=True,
     )
-    sql = str(select(ENTRY.c.entry_id).where(pred).compile(dialect=dialect))
+    compiled = select(ENTRY.c.entry_id).where(pred).compile(dialect=dialect)
+    sql = str(compiled)
+    assert binds == len(compiled.params)
     assert "vfs_entries.everyone_level >= " in sql
     assert "NOT (EXISTS" in sql or "NOT EXISTS" in sql
     assert "vfs_entries.kind = " in sql
@@ -188,7 +207,17 @@ def test_row_visible_covers_owners_holes_spans_and_directories(profile: DialectP
         assert sql.count("vfs_entries.owner_id = ANY") == 2
         assert "vfs_entries.path = ANY" in sql
 
-    plain = row_visible(ENTRY, NONE, [("ann", FULL)], NONE, LEVEL_RANK["list"], profile, include_directories=False)
-    plain_sql = str(select(ENTRY.c.entry_id).where(plain).compile(dialect=dialect))
+    plain, plain_binds = row_visible(
+        ENTRY, NONE, [("ann", FULL)], NONE, LEVEL_RANK["list"], profile, include_directories=False
+    )
+    plain_compiled = select(ENTRY.c.entry_id).where(plain).compile(dialect=dialect)
+    plain_sql = str(plain_compiled)
+    assert plain_binds == len(plain_compiled.params)
     assert "vfs_entries.owner_id = " in plain_sql and "vfs_entries.kind = " not in plain_sql
     assert "EXISTS" not in plain_sql and "IN (SELECT" not in plain_sql and "= ANY" not in plain_sql
+
+
+def test_row_visible_counts_generic_floor_holes() -> None:
+    pred, binds = row_visible(ENTRY, NONE, (), HOLE, LEVEL_RANK["list"], GENERIC, include_directories=False)
+    compiled = select(ENTRY.c.entry_id).where(pred).compile(dialect=sqlite.dialect())
+    assert binds == len(compiled.params)
