@@ -4396,23 +4396,25 @@ class AsyncVirtualFileSystem(Kernel):
     ) -> A:
         """Dispatch one grouped batch slot, splitting router-served view and shadowed root-trash paths off storage."""
         batch: Sequence[Path] = slot.arguments["paths"]
-        view_paths = (
-            [full for p in batch if _is_router_view(full := rebase_face_path(p, slot.mount.path))]
-            if op in _VIEW_READ_OPS
-            else []
-        )
-        shadow_trash = (
-            [full for p in batch if _is_shadowed_root_trash(full := rebase_face_path(p, slot.mount.path))]
-            if slot.mount.path == ROOT
-            else []
-        )
+        split_views = op in _VIEW_READ_OPS
+        split_trash = slot.mount.path == ROOT
+        view_paths: list[Path] = []
+        shadow_trash: list[Path] = []
+        stored_paths: list[Path] = []
+        first_is_view = False
+        if split_views or split_trash:
+            for index, p in enumerate(batch):
+                full = rebase_face_path(p, slot.mount.path)
+                is_view = split_views and _is_router_view(full)
+                is_trash = split_trash and _is_shadowed_root_trash(full)
+                if is_view:
+                    view_paths.append(full)
+                    first_is_view = first_is_view or index == 0
+                if is_trash:
+                    shadow_trash.append(full)
+                if not (is_view or is_trash):
+                    stored_paths.append(p)
         if view_paths or shadow_trash:
-            stored_paths = [
-                p
-                for p in batch
-                if not (op in _VIEW_READ_OPS and _is_router_view(rebase_face_path(p, slot.mount.path)))
-                and not (slot.mount.path == ROOT and _is_shadowed_root_trash(rebase_face_path(p, slot.mount.path)))
-            ]
             parts: list[A] = []
             coros: list[Coroutine[Any, Any, A]] = []
             if stored_paths:
@@ -4434,7 +4436,6 @@ class AsyncVirtualFileSystem(Kernel):
                     )
                 )
             if op == "read" and (budget := current_read_budget()) is not None:
-                first_is_view = _is_router_view(rebase_face_path(batch[0], slot.mount.path))
                 ordered = list(reversed(coros)) if first_is_view and len(coros) == 2 else coros
                 for coro in ordered:
                     if budget.truncated:

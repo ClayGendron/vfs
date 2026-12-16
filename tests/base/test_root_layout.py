@@ -16,6 +16,7 @@ from tests.support.cursor_contract import plan_of
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import recorded, sqlite_steps
 from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal
+from vfs import base as base_module
 from vfs import views as views_module
 from vfs.models import Entry
 from vfs.paths import Path
@@ -355,6 +356,31 @@ async def test_proc_and_empty_views_answer_single_batch_and_fanout_reads(monkeyp
     monkeypatch.setattr(views_module, "judge_in_hand", timed_out)
     cut = await fs.glob("*", paths=["/dev"], authority=ANN)
     assert [e.kind for e in cut.errors] == [ErrorKind.truncated]
+    await fs.close()
+
+
+@pytest.mark.parametrize("op", ["stat", "read"])
+async def test_a_mixed_root_batch_rebases_each_path_once_to_split_it(op: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: rebase a path again for each test of the split, and the calls grow faster than twice the batch."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    rebase = base_module.rebase_face_path
+    calls = 0
+
+    def counted(local: Path, mount: Path) -> Path:
+        nonlocal calls
+        calls += 1
+        return rebase(local, mount)
+
+    monkeypatch.setattr(base_module, "rebase_face_path", counted)
+    per_size = []
+    for size in (100, 200):
+        calls = 0
+        paths = ["/bin", *(f"/d/f{i}.md" for i in range(size)), "/trash/bin/x.md"]
+        answer = await getattr(fs, op)(paths=paths, authority=SYSTEM)
+        assert (ErrorKind.not_found, Path("/trash/bin/x.md")) in [(e.kind, e.path) for e in answer.errors]
+        per_size.append(calls)
+    # The gate rebases each path once and the split once more.
+    assert per_size[1] - per_size[0] == 2 * 100, per_size
     await fs.close()
 
 
