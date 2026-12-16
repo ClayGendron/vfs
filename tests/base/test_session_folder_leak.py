@@ -40,7 +40,6 @@ SECRETS: Final = {
 NOT_FOUND: Final = (ErrorKind.not_found,)
 DENIED: Final = (ErrorKind.permission_denied,)
 INVALID: Final = (ErrorKind.invalid,)
-UNSUPPORTED: Final = (ErrorKind.unsupported,)
 NO_ROW: Final = ()
 
 ENGINES = [pytest.param(None, id="sqlite"), *ENGINE_LEGS]
@@ -158,7 +157,7 @@ CASES: Final = (
     Case("revoke", "revoke", lambda fs, who, at: fs.revoke(at, "dee", authority=who), INVALID),
     Case("set_posture", "set_posture", lambda fs, who, at: fs.set_posture(at, "read", authority=who), INVALID),
     Case("grants", "grants", lambda fs, who, at: fs.grants(at, authority=who), INVALID),
-    Case("exec", "exec", lambda fs, who, at: fs.exec(f"{at}/xyzzy.txt", authority=who), UNSUPPORTED),
+    Case("exec", "exec", lambda fs, who, at: fs.exec(f"{at}/xyzzy.txt", authority=who), NOT_FOUND),
     Case("accept_body", "accept_body", lambda fs, who, at: fs.accept_body(f"{at}/xyzzy.txt", authority=who), DENIED),
     Case(
         "add_member", "add_member", lambda fs, who, at: fs.add_member("readers", "dee", path=at, authority=who), DENIED

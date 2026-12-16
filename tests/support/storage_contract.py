@@ -69,7 +69,7 @@ from vfs.models import (
     measure_bytes,
     measure_text,
 )
-from vfs.paths import TRASH_ROOT, Path
+from vfs.paths import TRASH_ROOT, TRASH_VIEW, Path
 from vfs.pattern_matching import ScopeChannel, canonical_pattern, composed_pattern, escape_glob
 from vfs.results import ErrorKind, Graph, Ranking, Rows, Severity
 from vfs.storage import (
@@ -4968,14 +4968,14 @@ class StorageContract:
             assert (await fs.delete("/t1.txt", authority=system)).success
             assert (await fs.restore("/t1.txt", authority=system)).success
             assert (await fs.move(src="/t2.txt", dest="/t1.txt", replace=True, authority=system)).success
-            assert (await fs.destroy("/.vfs/trash/t1.txt", authority=system)).success
+            assert (await fs.destroy(f"{TRASH_VIEW}/t1.txt", authority=system)).success
             assert (await fs.delete("/t3.txt", authority=system)).success
 
             entry = storage._host.tables.entry
             aged = datetime.now(UTC) - timedelta(days=100)
             async with storage._host.session_factory() as session, session.begin():
                 await session.execute(update(entry).where(entry.c.deleted_at.is_not(None)).values(deleted_at=aged))
-            assert (await fs.destroy(TRASH_ROOT, authority=system)).success
+            assert (await fs.destroy(TRASH_VIEW, authority=system)).success
 
             # Multi-mount batch write stamps the same call_id on both mounts' version rows, while child's
             # lazy first_touch inside the call keeps call_id=None.
@@ -5047,7 +5047,7 @@ class StorageContract:
             ("add_member", call_ids_by_idx[3]),
             ("remove_member", call_ids_by_idx[4]),
         ]
-        # Trash changes match delete, restore, move(replace=True), destroy(path), delete, destroy(TRASH_ROOT).
+        # Trash changes match delete, restore, move(replace=True), destroy(path), delete, destroy(TRASH_VIEW).
         assert [(str(v), cid) for v, cid in trash_rows] == [
             ("delete", call_ids_by_idx[8]),
             ("restore", call_ids_by_idx[9]),

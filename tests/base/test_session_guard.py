@@ -21,7 +21,7 @@ from vfs.kernel_store.stamps import STAMP_TRIMS, STAMPS, Stamp, TurnStamps, stam
 from vfs.kernel_store.store import KernelStoreUnavailable
 from vfs.kernel_store.turns import SESSION_NOT_STORED
 from vfs.models import Change
-from vfs.ops import TwoPathOperation
+from vfs.ops import LINE_METHODS, TwoPathOperation
 from vfs.paths import Path
 from vfs.result_errors import KIND_CONTRACTS, classified
 from vfs.results import ErrorKind, Rows, Severity
@@ -1222,7 +1222,7 @@ async def test_every_other_verb_of_a_line_is_the_file_systems_own(op: Op) -> Non
 
 def test_the_guard_answers_every_verb_a_line_can_ask() -> None:
     asked = {name for name in vars(Router) if not name.startswith("_")}
-    assert asked == {"read", "write", "edit", "delete", "move", "copy", "chmod", *FORWARDED, *RIGHTS}
+    assert asked == {"read", "write", "edit", "delete", "move", "copy", "chmod", *FORWARDED, *RIGHTS, *LINE_METHODS}
     assert asked <= set(vars(SessionGuard))
 
 
