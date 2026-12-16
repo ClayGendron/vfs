@@ -23,6 +23,7 @@ from vfs.storage.backends.database.ranges import (
     hole_free,
     in_pieces,
     range_counts,
+    row_visible,
     visible_entries,
 )
 from vfs.storage.grants import LEVEL_RANK, Pieces, Ranges
@@ -140,7 +141,54 @@ def test_range_counts_groups_each_range_by_its_bounds() -> None:
     assert "count(" in sql and "GROUP BY" in sql and "unnest(" in sql
 
 
+MANY_PREFIX_OPENS = Pieces(tuple(f"/d{i}" for i in range(10)), tuple((f"/d{i}/", f"/d{i}0") for i in range(10)))
+MANY_CARVED_OPENS = Pieces(("/a",), tuple((f"/d{i}/", f"/d{i}/sealed") for i in range(10)))
+FULL = Pieces(("/",), (("/", "0"),))
+
+
 @pytest.mark.parametrize(("profile", "dialect"), [(s[0], s[1]) for s in SPELLINGS], ids=[s[0].name for s in SPELLINGS])
 def test_in_pieces_unpacks_points_and_opens(profile: DialectProfile, dialect: Dialect) -> None:
-    sql = str(in_pieces(ENTRY.c.path, BOTH, profile).compile(dialect=dialect))
-    assert "EXISTS" in sql and "vfs_entries.path = " in sql and "vfs_entries.path > " in sql
+    small = str(select(ENTRY.c.entry_id).where(in_pieces(ENTRY.c.path, BOTH, profile)).compile(dialect=dialect))
+    assert "vfs_entries.path > " in small and "vfs_entries.path < " in small
+    prefix = str(
+        select(ENTRY.c.entry_id).where(in_pieces(ENTRY.c.path, MANY_PREFIX_OPENS, profile)).compile(dialect=dialect)
+    )
+    assert "WITH RECURSIVE anc" in prefix and "EXISTS" in prefix
+    carved = str(
+        select(ENTRY.c.entry_id).where(in_pieces(ENTRY.c.path, MANY_CARVED_OPENS, profile)).compile(dialect=dialect)
+    )
+    assert "EXISTS" in carved and "WITH RECURSIVE anc" not in carved
+    if profile.name == "sqlite":
+        assert "vfs_entries.path IN (SELECT" in small
+        assert "MATERIALIZED" in carved
+    else:
+        assert "vfs_entries.path = ANY" in small
+        assert "unnest(" in carved
+
+
+@pytest.mark.parametrize(("profile", "dialect"), [(s[0], s[1]) for s in SPELLINGS], ids=[s[0].name for s in SPELLINGS])
+def test_row_visible_covers_owners_holes_spans_and_directories(profile: DialectProfile, dialect: Dialect) -> None:
+    pred = row_visible(
+        ENTRY,
+        BOTH,
+        [("ann", FULL), ("team-a", FULL), ("bob", BOTH), ("team-b", BOTH), ("empty", NONE)],
+        HOLE,
+        LEVEL_RANK["list"],
+        profile,
+        include_directories=True,
+    )
+    sql = str(select(ENTRY.c.entry_id).where(pred).compile(dialect=dialect))
+    assert "vfs_entries.everyone_level >= " in sql
+    assert "NOT (EXISTS" in sql or "NOT EXISTS" in sql
+    assert "vfs_entries.kind = " in sql
+    if profile.name == "sqlite":
+        assert sql.count("vfs_entries.owner_id IN (SELECT") == 2
+        assert "vfs_entries.path IN (SELECT" in sql
+    else:
+        assert sql.count("vfs_entries.owner_id = ANY") == 2
+        assert "vfs_entries.path = ANY" in sql
+
+    plain = row_visible(ENTRY, NONE, [("ann", FULL)], NONE, LEVEL_RANK["list"], profile, include_directories=False)
+    plain_sql = str(select(ENTRY.c.entry_id).where(plain).compile(dialect=dialect))
+    assert "vfs_entries.owner_id = " in plain_sql and "vfs_entries.kind = " not in plain_sql
+    assert "EXISTS" not in plain_sql and "IN (SELECT" not in plain_sql and "= ANY" not in plain_sql

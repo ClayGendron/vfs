@@ -466,6 +466,7 @@ class Rights:
     _road_owners: tuple[tuple[str, Pieces], ...] | None = field(
         init=False, default=None, repr=False, compare=False, hash=False
     )
+    _span_pieces: Pieces | None = field(init=False, default=None, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
         # Each owner arm less the sealed region; spans are already checked before _owned in admits().
@@ -506,6 +507,7 @@ class Rights:
         object.__setattr__(twin, "_ranges_box", self._ranges_box)
         object.__setattr__(twin, "_sorted_roots", self._sorted_roots)
         object.__setattr__(twin, "_road_owners", self._road_owners)
+        object.__setattr__(twin, "_span_pieces", self._span_pieces)
         return twin
 
     def restates(self, other: Rights) -> bool:
@@ -560,6 +562,7 @@ class Rights:
         object.__setattr__(joined, "_ranges_box", [None])
         object.__setattr__(joined, "_sorted_roots", None)
         object.__setattr__(joined, "_road_owners", self._road_owners)
+        object.__setattr__(joined, "_span_pieces", None)
         return joined
 
     @property
@@ -588,6 +591,14 @@ class Rights:
             object.__setattr__(self, "_sorted_roots", ordered)
         assert self._sorted_roots is not None
         return self._sorted_roots
+
+    def span_pieces(self) -> Pieces:
+        """``spans`` as path pieces, cached without forcing full owner-subtracted range compilation."""
+        if self._span_pieces is None:
+            computed = pieces(self.spans) if self.spans else Pieces((), ())
+            object.__setattr__(self, "_span_pieces", computed)
+        assert self._span_pieces is not None
+        return self._span_pieces
 
     def hole_pieces(self) -> Pieces:
         """The unlabelled region as path pieces, without forcing full range compilation."""

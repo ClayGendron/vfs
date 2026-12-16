@@ -131,7 +131,7 @@ from vfs.storage.backends.database.labels import (
     watch_postures,
 )
 from vfs.storage.backends.database.membership import membership
-from vfs.storage.backends.database.ranges import hole_free, in_pieces, point_rows, visible_entries
+from vfs.storage.backends.database.ranges import hole_free, in_pieces, point_rows, row_visible, visible_entries
 from vfs.storage.backends.database.revision import (
     bump_revision,
     principal_revision,
@@ -711,6 +711,7 @@ class Visibility:
         self._parameter_budget = parameter_budget
         self._road = road
         self._root_exists: dict[bool, dict[str, bool]] = {}
+        self._row_predicates: dict[bool, ColumnElement[bool]] = {}
 
     @property
     def derives_road(self) -> bool:
@@ -776,6 +777,36 @@ class Visibility:
             return [stmt.join(visible, visible.c.entry_id == self._tables.entry.c.entry_id)]
         clauses = self.clauses()
         return [stmt] if clauses is None else [stmt.where(clause.predicate) for clause in clauses]
+
+    def filter_rows(self, stmt: Select[Any], *, include_directories: bool = False) -> tuple[list[Select[Any]], bool]:
+        """*stmt*, already selective on entries, filtered by a row predicate without materializing ``visible_entries``.
+
+        Returns ``(statements, road_folded)``: when *include_directories* is
+        true and the caller derives a road, the predicate admits hidden
+        directories in the same query so callers need no separate road probe.
+        On dialects without a range source (and non-empty grants), falls back
+        to the clause fan with ``road_folded=False``.
+        """
+        if self.rights.whole:
+            return [stmt], True
+        if self._profile.range_source is not None or self.rights.empty:
+            fold_road = include_directories and self._road
+            predicate = self._row_predicates.get(fold_road)
+            if predicate is None:
+                predicate = row_visible(
+                    self._tables.entry,
+                    self.rights.span_pieces(),
+                    self.rights.owner_road_pieces(),
+                    self.rights.hole_pieces(),
+                    self.rights.need,
+                    self._profile,
+                    include_directories=fold_road,
+                )
+                self._row_predicates[fold_road] = predicate
+            return [stmt.where(predicate)], fold_road
+        clauses = self.clauses()
+        assert clauses is not None
+        return [stmt.where(clause.predicate) for clause in clauses], False
 
     async def road(self, session: AsyncSession, candidates: Iterable[str], *, trashed: bool = False) -> set[str]:
         """The *candidates* (directory paths) a row the caller may name lies beneath; the root always.

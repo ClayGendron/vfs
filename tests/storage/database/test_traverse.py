@@ -222,8 +222,8 @@ class TestRights:
         assert _edges(walked) == {("/", "/r", "fs"), ("/r", "/r/deep", "fs"), ("/r/deep", "/r/deep/file.md", "fs")}
         treed = await storage.tree(path=Path("/"), authority=BOB)
         assert {str(o.path) for o in treed.rows} | {"/"} == set(_nodes(walked))
-        # one directories-only probe rides each of the four hops under the partial named view
-        assert len(recorded.probes()) == 4 and len(recorded.hops()) == 8
+        # Each of the four hops folds its road directory check into the hop statement itself (4 hops, not 8).
+        assert len(recorded.probes()) == 4 and len(recorded.hops()) == 4
 
     async def test_anonymous_is_judged_at_the_seed_at_list(self, storage: InMemoryStorage) -> None:
         # A list posture lets anonymous walk and see bare nodes; a none
@@ -597,3 +597,124 @@ async def test_traverse_minimal_prune_and_induced_edges_stop_when_deadline_expir
     for u, v in (("s1", "p1"), ("p1", "p2"), ("p2", "p3")):
         walk.see(traverse_module.WalkEdge(u, v, "cites", None, None))
     assert traverse_module._strip_leaves(walk, {"s1", "p1", "p2", "p3"}, {"s1"}) == {"s1"}
+
+
+async def test_traverse_hop_uses_row_predicate_without_materializing_visible_entries(
+    storage: InMemoryStorage,
+) -> None:
+    """Partial named traverse filters reached far nodes directly per hop and folds road directories into one query."""
+    entries = [
+        Entry(path=Path("/u/seed.md"), content="seed"),
+        Entry(path=Path("/u/vis.md"), content="vis"),
+        Entry(path=Path("/h/secret.md"), content="secret"),
+        Entry(path=Path("/h/road_dir/child.md"), content="child"),
+        Entry(path=Path("/h/dead_dir/hidden.md"), content="hidden"),
+        *(Entry(path=Path(f"/s/f{i:03d}.md"), content="x") for i in range(40)),
+    ]
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    for path in ("/u/seed.md", "/u/vis.md", "/h/road_dir/child.md", *(f"/s/f{i:03d}.md" for i in range(40))):
+        assert (await storage.grant(path=Path(path), principal="bob", level="read", authority=SYSTEM)).success is True
+    edges = [
+        Edge(source=Path("/u/seed.md"), target=Path("/u/vis.md"), edge_type="refs"),
+        Edge(source=Path("/u/seed.md"), target=Path("/h/secret.md"), edge_type="refs"),
+        Edge(source=Path("/u/seed.md"), target=Path("/h/road_dir"), edge_type="refs"),
+        Edge(source=Path("/u/seed.md"), target=Path("/h/dead_dir"), edge_type="refs"),
+        Edge(source=Path("/h/secret.md"), target=Path("/s/f000.md"), edge_type="refs"),
+        Edge(source=Path("/h/road_dir"), target=Path("/h/road_dir/child.md"), edge_type="refs"),
+    ]
+    assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+    assert (await storage.stat(path=Path("/u/seed.md"), authority=BOB)).success is True
+
+    with recording(storage) as rec:
+        walked = await storage.traverse(method="outbound", path=Path("/u/seed.md"), depth=2, authority=BOB)
+    assert walked.success is True
+    assert _nodes(walked) == {
+        "/u/seed.md": 0,
+        "/u/vis.md": 1,
+        "/h/road_dir": 1,
+        "/h/road_dir/child.md": 2,
+    }
+    assert _edges(walked) == {
+        ("/u/seed.md", "/u/vis.md", "refs"),
+        ("/u/seed.md", "/h/road_dir", "refs"),
+        ("/h/road_dir", "/h/road_dir/child.md", "refs"),
+    }
+    # Two hops, one statement per hop (road check folded in) and no full-corpus visible_entries CTE.
+    assert len(rec.hops()) == 2, rec.hops()
+    assert not any("WITH visible" in sql for sql in rec.hops()), rec.hops()
+
+
+async def test_traverse_road_directories_under_whole_folded_and_generic_views(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whole views pass unmodified; folded and generic-floor road probes both respect wall-time expiry."""
+    entries = [
+        Entry(path=Path("/u/seed.md"), content="seed"),
+        Entry(path=Path("/h/road_dir/child.md"), content="child"),
+    ]
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    edges = [
+        Edge(source=Path("/u/seed.md"), target=Path("/h/road_dir"), edge_type="refs"),
+        Edge(source=Path("/h/road_dir"), target=Path("/h/road_dir/child.md"), edge_type="refs"),
+    ]
+    assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+
+    # Whole view at list (mount-wide list grant, no read at /): filter_rows leaves stmt unchanged, nodes come back bare.
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    assert (await storage.grant(path=Path("/"), principal="bob", level="list", authority=SYSTEM)).success is True
+    whole_list = await storage.traverse(method="outbound", path=Path("/u/seed.md"), depth=2, authority=BOB)
+    assert _nodes(whole_list) == {"/u/seed.md": 0, "/h/road_dir": 1, "/h/road_dir/child.md": 2}
+    assert all(node.populated == {"path", "kind", "depth"} for node in whole_list.nodes)
+    assert (await storage.revoke(path=Path("/"), principal="bob", authority=SYSTEM)).success is True
+
+    for path in ("/u/seed.md", "/h/road_dir/child.md"):
+        assert (await storage.grant(path=Path(path), principal="bob", level="read", authority=SYSTEM)).success is True
+
+    async def walk_bob() -> Graph:
+        return await storage.traverse(method="outbound", path=Path("/u/seed.md"), depth=2, authority=BOB)
+
+    # Folded road check cut at every deadline read.
+    cuts = await answers_cut_at_each_read(monkeypatch, walk_bob)
+    assert all(cut.success and any(at_the_wall(e) for e in cut.errors) for cut in cuts)
+
+    # Generic floor (no range source): separate _road_rows probe resolves /h/road_dir and respects deadlines.
+    unjoined = replace(storage._host.profile, range_source=None)
+    monkeypatch.setattr(EngineHost, "profile", property(lambda _self: unjoined))
+    generic = await walk_bob()
+    assert _nodes(generic) == {"/u/seed.md": 0, "/h/road_dir": 1, "/h/road_dir/child.md": 2}
+    generic_cuts = await answers_cut_at_each_read(monkeypatch, walk_bob)
+    assert all(cut.success and any(at_the_wall(e) for e in cut.errors) for cut in generic_cuts)
+
+
+async def test_traverse_ancestor_prefix_and_sealed_carved_opens_agree(storage: InMemoryStorage) -> None:
+    """With >8 subtree grants plus a /tmp seal, deep/UTF-8 descendants pass while siblings and sealed paths cut."""
+    storage.keep_session_folders()
+    entries = [
+        Entry(path=Path("/g/seed.md"), content="seed"),
+        Entry(path=Path("/g/open/a/b/ok.md"), content="ok"),
+        Entry(path=Path("/g/open/日本語/ファイル.md"), content="utf8"),
+        Entry(path=Path("/g/open-nope/x.md"), content="nope"),
+        Entry(path=Path("/g/open.c"), content="nope"),
+        Entry(path=Path("/tmp/secret.md"), content="secret"),
+        *(Entry(path=Path(f"/extra/d{i:02d}/f.md"), content="x") for i in range(12)),
+    ]
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    for path in ("/g/seed.md", "/g/open", *(f"/extra/d{i:02d}" for i in range(12))):
+        assert (await storage.grant(path=Path(path), principal="bob", level="read", authority=SYSTEM)).success is True
+    edges = [
+        Edge(source=Path("/g/seed.md"), target=Path("/g/open/a/b/ok.md"), edge_type="refs"),
+        Edge(source=Path("/g/seed.md"), target=Path("/g/open/日本語/ファイル.md"), edge_type="refs"),
+        Edge(source=Path("/g/seed.md"), target=Path("/g/open-nope/x.md"), edge_type="refs"),
+        Edge(source=Path("/g/seed.md"), target=Path("/g/open.c"), edge_type="refs"),
+        Edge(source=Path("/g/seed.md"), target=Path("/tmp/secret.md"), edge_type="refs"),
+    ]
+    assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+    walked = await storage.traverse(method="outbound", path=Path("/g/seed.md"), depth=2, authority=BOB)
+    assert walked.success is True
+    assert _nodes(walked) == {
+        "/g/seed.md": 0,
+        "/g/open/a/b/ok.md": 1,
+        "/g/open/日本語/ファイル.md": 1,
+    }
