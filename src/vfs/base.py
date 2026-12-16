@@ -1632,6 +1632,10 @@ class AsyncVirtualFileSystem(Kernel):
         arguments started with no shell and only the inherited host environment variables ``HOME``,
         ``LOGNAME``, ``PATH``, ``SHELL``, ``TERM``, and ``USER``.
 
+        A query in the URL is sent as written, and the ``httpx2`` and ``mcp.client.streamable_http``
+        loggers write the whole URL, so a URL that carries a key puts it in the host's logs unless
+        both loggers are kept above ``INFO``.
+
         The four optional bounds default to ``MCP_LIST_FLOOR_MS`` (30,000 ms), ``MCP_CATALOGUE_BYTES``
         (16 MiB), ``MCP_RESOURCE_BYTES`` (16 MiB), and ``MCP_IN_FLIGHT`` (16).
 

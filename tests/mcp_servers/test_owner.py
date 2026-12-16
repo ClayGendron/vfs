@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import stat as os_stat
 import sys
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path as FsPath
 from typing import TYPE_CHECKING, Any
 
 import httpx2
@@ -30,8 +32,9 @@ from vfs.results import ErrorKind
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Callable
-    from pathlib import Path as FsPath
 
+
+_PRODUCTION_PAGE = FsPath(__file__).resolve().parents[2] / "documentation" / "how-to" / "take-vfs-to-production.md"
 
 _CHILD_ENV_SCRIPT = """
 import json, os, sys
@@ -686,6 +689,34 @@ async def test_a_server_over_http_is_made_again(monkeypatch: pytest.MonkeyPatch)
         assert init_count == 2
     finally:
         await fs.close()
+
+
+async def test_the_loggers_the_production_page_names_are_the_ones_that_write_a_query(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: _build_mock_http_transport())
+    page = _PRODUCTION_PAGE.read_text(encoding="utf-8")
+    url = "http://mock.example/mcp?api_key=QUERY-SECRET"
+    res_path = f"/mcp/srv/resources/{resource_id_of('http://mock/doc')}"
+
+    async def _carrying_loggers() -> set[str]:
+        caplog.clear()
+        fs = AsyncVirtualFileSystem()
+        try:
+            await fs.add_mcp("srv", url)
+            assert (await fs.read(res_path, authority=Authority.system())).success
+        finally:
+            await fs.close()
+        return {record.name for record in caplog.records if "QUERY-SECRET" in record.getMessage()}
+
+    caplog.set_level(logging.DEBUG)
+    carrying = await _carrying_loggers()
+    assert "httpx2" in carrying
+    for name in carrying:
+        assert f"`{name}`" in page, f"the production page does not name the {name} logger"
+        caplog.set_level(logging.WARNING, logger=name)
+    # With every named logger above INFO and the rest at DEBUG, no record carries the query.
+    assert await _carrying_loggers() == set()
 
 
 async def test_an_event_past_the_frame_bound_is_budget_exhausted(monkeypatch: pytest.MonkeyPatch) -> None:
