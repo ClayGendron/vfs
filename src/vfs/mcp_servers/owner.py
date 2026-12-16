@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 from collections import deque
 from dataclasses import dataclass
@@ -863,9 +864,14 @@ class ServerOwner:
         *,
         allow_method_not_found: bool = False,
     ) -> tuple[list[dict[str, Any]], int, int | None]:
+        """Page one list to its end, adding its descriptors' compact-JSON bytes to ``total_bytes``.
+
+        Each cursor seen is kept as a fixed-size digest, never as its text, so beyond its
+        descriptors a walk holds a constant per page and the one cursor it sends next.
+        """
         sdk = require_mcp_sdk()
         collected: list[dict[str, Any]] = []
-        seen_cursors: set[str] = set()
+        seen_cursors: set[bytes] = set()
         cursor: str | None = None
         pages = 0
 
@@ -897,9 +903,11 @@ class ServerOwner:
             if next_cursor is not None:
                 if not items:
                     raise _WalkRejectedError("non-last page added no entries")
-                if next_cursor in seen_cursors or next_cursor == cursor:
+                # A digest, not the cursor, so what a walk keeps a page is a constant a server cannot grow.
+                cursor_digest = hashlib.sha256(next_cursor.encode("utf-8", "surrogatepass")).digest()
+                if cursor_digest in seen_cursors:
                     raise _WalkRejectedError("repeated pagination cursor")
-                seen_cursors.add(next_cursor)
+                seen_cursors.add(cursor_digest)
 
             for item in items:
                 dumped = item.model_dump(exclude_none=True, by_alias=True, mode="json")

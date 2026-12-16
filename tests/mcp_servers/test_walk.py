@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import logging
+import tracemalloc
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -406,6 +407,34 @@ async def test_a_list_of_several_pages_is_listed_whole(monkeypatch: pytest.Monke
         assert listed.paths == tuple(f"/mcp/paged/tools/{n}" for n in names)
     finally:
         await fs.close()
+
+
+async def _walk_peak_bytes(monkeypatch: pytest.MonkeyPatch, pages: int, cursor_bytes: int) -> int:
+    async def on_list_tools(ctx: Any, params: types.PaginatedRequestParams | None) -> types.ListToolsResult:
+        idx = int(params.cursor.split(":", 1)[0]) if params and params.cursor else 0
+        nxt = f"{idx + 1}:" + "x" * cursor_bytes if idx + 1 < pages else None
+        return types.ListToolsResult(tools=[_tool(f"t{idx}")], next_cursor=nxt)
+
+    srv = Server("cursors", on_list_tools=on_list_tools)
+    _patch_server(monkeypatch, lambda _t: srv)
+    fs = AsyncVirtualFileSystem()
+    tracemalloc.start()
+    try:
+        await fs.add_mcp("cursors", "https://cursors.example/mcp", catalogue_bytes=8192)
+        assert len((await fs.ls("/mcp/cursors/tools", authority=Authority.system())).paths) == pages
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+        await fs.close()
+
+
+@pytest.mark.slow
+async def test_a_walk_keeps_no_page_cursor_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    cursor_bytes = 1 << 20
+    few = await _walk_peak_bytes(monkeypatch, 2, cursor_bytes)
+    many = await _walk_peak_bytes(monkeypatch, 16, cursor_bytes)
+    # Fourteen more pages of 1 MiB cursors must not raise the walk's peak by more than a few cursors' worth.
+    assert many - few < 4 * cursor_bytes
 
 
 async def test_a_page_that_adds_nothing_rejects_the_walk(monkeypatch: pytest.MonkeyPatch) -> None:
