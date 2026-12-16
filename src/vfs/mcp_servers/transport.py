@@ -196,7 +196,7 @@ class HttpObservation:
             return False, None
         try:
             parsed = json.loads(b"".join(self.body_chunks))
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             self._parsed_body_ok = False
             self._parsed_body = None
             return False, None
@@ -817,7 +817,7 @@ def _observe_sse_message(obs: HttpObservation, payload: bytes) -> None:
     """Classify one complete SSE ``message`` data payload onto *obs* without retaining bytes."""
     try:
         parsed = json.loads(payload)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         obs.sse_invalid_json = True
         return
     if _is_jsonrpc_error_obj(parsed):
@@ -888,7 +888,7 @@ def _is_rpc_request_post(request: Any) -> bool:
         return False
     try:
         parsed = json.loads(raw)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return False
     return isinstance(parsed, dict) and "id" in parsed and "method" in parsed
 

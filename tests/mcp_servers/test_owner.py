@@ -1604,6 +1604,23 @@ async def test_transport_call_classification_and_observation_edges(monkeypatch: 
     assert len(seen_params) == 1 and seen_params[0][0].command == "/bin/echo"
 
 
+def test_json_nested_past_the_parser_bound_is_a_body_that_cannot_be_parsed() -> None:
+    """Every parse of HTTP bytes classifies a body too deep to parse as unparseable and raises nothing."""
+    deep = b"[" * 1_000_000 + b"]" * 1_000_000
+
+    refusal = transport_module.HttpObservation(status_code=400, body_chunks=[deep])
+    assert refusal.body_is_valid_json() is False
+    assert refusal.body_has_jsonrpc_error() is False
+    expired = transport_module.HttpObservation(status_code=404, had_session_id=True, body_chunks=[deep])
+    assert expired.is_session_expired() is True
+
+    event = transport_module.HttpObservation()
+    transport_module._observe_sse_message(event, deep)
+    assert event.sse_invalid_json is True
+
+    assert transport_module._is_rpc_request_post(httpx2.Request("POST", "https://x", content=deep)) is False
+
+
 async def test_sse_tracker_resumption_zero_walk_buffering_and_owner_race_edges(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

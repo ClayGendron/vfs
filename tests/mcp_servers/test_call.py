@@ -37,6 +37,8 @@ if TYPE_CHECKING:
 SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
 ANON = Authority.anonymous()
+# A body nested past the stdlib JSON parser's recursion bound on every interpreter.
+_DEEP_JSON = b"[" * 1_000_000 + b"]" * 1_000_000
 
 
 def _tool(
@@ -612,6 +614,10 @@ async def test_each_end_has_one_answer(monkeypatch: pytest.MonkeyPatch) -> None:
             )
         if sc == "404":
             return httpx2.Response(404, headers={"content-type": "text/plain"}, text="gone", request=request)
+        if sc == "400_deep_json":
+            return httpx2.Response(
+                400, headers={"content-type": "application/json"}, content=_DEEP_JSON, request=request
+            )
         if sc == "malformed_block":
             return httpx2.Response(
                 200,
@@ -682,6 +688,7 @@ async def test_each_end_has_one_answer(monkeypatch: pytest.MonkeyPatch) -> None:
                 "the call was sent and no reply was read; the tool may have run",
             ),
             ("404", False, 1, ErrorKind.backend_unavailable, True, "the server refused the request"),
+            ("400_deep_json", False, 1, ErrorKind.backend_unavailable, True, "the server refused the request"),
             ("malformed_block", False, 1, ErrorKind.backend_unavailable, True, "the server's reply could not be read"),
             (
                 "lost_post",
