@@ -612,6 +612,7 @@ class AsyncVirtualFileSystem(Kernel):
         self._default_authority = default_authority
         self._mount_lock = asyncio.Lock()
         self._shadowed_lock = asyncio.Lock()
+        self._shadowed_attempts = 0
         self._posture_writes: set[int] = set()
         self._removals = Removals()
         self._stranded_disposals: dict[int, StorageBackend | KernelStore] = {}
@@ -5902,19 +5903,25 @@ class AsyncVirtualFileSystem(Kernel):
         """Warn once per database root storage for each live row stored at a root view's name.
 
         The question is one glob of the five literal names, each arm an equality on the path key: five keys,
-        whatever the size of the storage.
+        whatever the size of the storage. An attempt that fails is tried again by the next call; the calls
+        that waited on it share its outcome rather than each asking in turn.
         """
         if self._shadowed_checked or mount.path != ROOT:
             return
+        # A caller that finds the count moved once it holds the lock waited on an attempt that has ended.
+        attempt = self._shadowed_attempts
         async with self._shadowed_lock:
-            if self._shadowed_checked:
+            if self._shadowed_checked or self._shadowed_attempts != attempt:
                 return
-            found = await dispatch_storage(
-                mount.storage,
-                "glob",
-                _ADMIN_AUTHORITY,
-                {"patterns": _SHADOWED_VIEW_PATHS, "columns": frozenset({"kind"})},
-            )
+            try:
+                found = await dispatch_storage(
+                    mount.storage,
+                    "glob",
+                    _ADMIN_AUTHORITY,
+                    {"patterns": _SHADOWED_VIEW_PATHS, "columns": frozenset({"kind"})},
+                )
+            finally:
+                self._shadowed_attempts += 1
             if not (isinstance(found, Rows) and found.success):
                 return
             self._shadowed_checked = True

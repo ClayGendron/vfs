@@ -533,6 +533,36 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
     await fs.close()
 
 
+async def test_callers_waiting_on_a_failing_shadowed_probe_share_its_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: each caller queued behind a failed probe runs its own, or a later call stops retrying."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    attempts = 0
+    release = asyncio.Event()
+
+    async def failing_glob(*args: Any, **kwargs: Any) -> Any:
+        nonlocal attempts
+        attempts += 1
+        await release.wait()
+        msg = "down"
+        raise TransportError(msg)
+
+    monkeypatch.setattr(storage, "glob", failing_glob)
+    release.set()
+    assert (await fs.write(path="/a.md", content="x", authority=SYSTEM)).success
+    assert attempts == 1
+    release.clear()
+    calls = [asyncio.create_task(fs.stat("/a.md", authority=SYSTEM)) for _ in range(20)]
+    for _ in range(100):
+        await asyncio.sleep(0)
+    release.set()
+    assert all(r.success for r in await asyncio.gather(*calls))
+    assert attempts == 2
+    assert (await fs.stat("/a.md", authority=SYSTEM)).success
+    assert attempts == 3
+    await fs.close()
+
+
 @pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
 async def test_shadowed_probe_seeks_five_keys_whatever_the_corpus(env_var: str | None, tmp_path: pathlib.Path) -> None:
     """Mutant: probe the five names by a pattern the engine cannot key, and the first call walks every row."""
