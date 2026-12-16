@@ -783,6 +783,55 @@ async def test_each_end_has_one_answer(monkeypatch: pytest.MonkeyPatch) -> None:
         await fs.close()
 
 
+async def test_a_call_still_queued_when_the_connection_drops_was_not_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call queued behind one in flight when the connection drops answers 126 unsent; the one in flight, in doubt."""
+    sent = collections.Counter[str]()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[_tool("act")])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        started.set()
+        await release.wait()
+        return types.CallToolResult(content=[types.TextContent(type="text", text="ok")])
+
+    srv = Server("queued", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+    _patch_inproc(monkeypatch, lambda _t: srv, method_counts=sent)
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("srv", "https://srv.example/mcp")
+        await fs.grant("/mcp/srv/tools", "ann", "contribute", authority=SYSTEM)
+        owner = fs._mcp.servers["srv"]
+        first = asyncio.create_task(fs.exec("/mcp/srv/tools/act", authority=ANN))
+        await started.wait()
+        orig_commit = fs._kernel_store.commit
+
+        async def drop_once_queued(fn: Any, **kw: Any) -> Any:
+            res = await orig_commit(fn, **kw)
+            # Runs after the call is queued and before the owner's loop can take it.
+            asyncio.get_running_loop().call_soon(owner._request_break, owner._generation)
+            return res
+
+        monkeypatch.setattr(fs._kernel_store, "commit", drop_once_queued)
+        queued = await fs.exec("/mcp/srv/tools/act", authority=ANN)
+        in_flight = await first
+
+        assert (queued.success, queued.exit_code) == (False, 126)
+        assert queued.errors[0].kind is ErrorKind.backend_unavailable
+        assert "the call was not sent" in queued.errors[0].message
+        assert (in_flight.exit_code, in_flight.errors[0].kind) == (1, ErrorKind.in_doubt)
+        assert sent["tools/call"] == 1
+        claims = await _claims(fs)
+        assert len(claims) == 2
+        assert [c["answered_at"] for c in claims] == [None, None]
+    finally:
+        release.set()
+        await fs.close()
+
+
 async def test_a_tool_that_changed_under_a_policy_is_a_conflict(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
