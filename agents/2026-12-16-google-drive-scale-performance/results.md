@@ -8,7 +8,7 @@ Every benchmark runs serially on an otherwise idle host against a snapshot built
 
 Three Google-Drive-like caller profiles test the grant-scaling ladder: `gdrive_50` (3 teams, 40 single-file shares, 10 directory shares), `gdrive_250` (5 teams, 200 file shares, 50 directory shares), and `gdrive_1000` (10 teams, 800 single-file shares, 200 directory shares).
 
-Two corpus scales were measured: `small` (6,000 indexed files, 3,910 grants, 3,000 extra edges, 60 dirty overlay files; baseline recorded at `84a28ee` in [`results/baseline_small.json`](results/baseline_small.json), final recorded at `b2eb80e` in [`results/final_small.json`](results/final_small.json)) and `medium` (22,215 indexed files — 3.67× corpus size — 3,910 grants, 8,129 edges, 200 dirty overlay files; recorded in [`results/final_medium.json`](results/final_medium.json)).
+Two corpus scales were measured: `small` (6,000 indexed files, 3,910 grants, 3,000 extra edges, 60 dirty overlay files; baseline recorded at `84a28ee` in [`results/baseline_small.json`](results/baseline_small.json), final recorded at `b2eb80e` in [`results/final_small.json`](results/final_small.json)) and `medium` (22,215 indexed files — 3.70× corpus size, 22,000 target plus overlay — 3,910 grants, 8,129 edges, 200 dirty overlay files; recorded in [`results/final_medium.json`](results/final_medium.json)).
 
 ## Hard verification gates
 
@@ -63,9 +63,9 @@ Every optimization landed on `perf/google-drive-scale-performance` passed `--str
 | traverse | `traverse_neighborhood_d2_gdrive_1000` | 135.9 → 27.8 ms (4.9×) | 14→9 | 3,570.8 → 41.4 ms (86.2×) | 14→9 | 1.22× / 0.97× |
 | traverse | `traverse_meet_gdrive_1000` | 81.7 → 15.9 ms (5.1×) | 8→5 | 197.6 → 22.1 ms (8.9×) | 8→5 | 1.35× / 0.95× |
 
-## Key scaling observations across the 3.67× corpus jump (`small` → `medium`)
+## Key scaling observations across the 3.70× corpus jump (`small` → `medium`)
 
-All Google-Drive permission, listing, read, write (Postgres), glob, and traverse workloads remained flat (`0.84×–1.17×`) when total indexed files increased 3.67× from 6,000 to 22,215 (`gdrive_1000` cold rights `28.0 → 27.0 ms`, `ls /users` `112.5 → 104.9 ms`, `read_hidden_20` `16.8 → 19.7 ms`, `glob /users/*` `104.1 → 97.3 ms`, `traverse_outbound_d3` `37.1 → 32.7 ms`, `write_single_overwrite` `20.3 → 20.9 ms` on Postgres).
+The `gdrive_1000` permission, root-listing, read, write, root-glob, and traverse workloads on Postgres remained flat (`0.84×–1.17×`) when total indexed files increased 3.70× from 6,000 to 22,215 (`gdrive_1000` cold rights `28.0 → 27.0 ms`, `ls /users` `112.5 → 104.9 ms`, `read_hidden_20` `16.8 → 19.7 ms`, `glob /users/*` `104.1 → 97.3 ms`, `traverse_outbound_d3` `37.1 → 32.7 ms`, `write_single_overwrite` `20.3 → 20.9 ms`), while team-scoped globs and greps grew sub-linearly in proportion to visible matches.
 
 On SQLite `medium`, `write_single_overwrite_gdrive_1000` measured `88.5 ms` vs `31.0 ms` on `small`; direct per-statement timing showed every SQL statement remained 0.19–1.65 ms (total SQL ~9 ms), with the difference coming from OS WAL `fsync()` on the larger 450 MB cloned database file.
 

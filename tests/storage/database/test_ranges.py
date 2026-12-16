@@ -72,8 +72,7 @@ def test_each_dialect_renders_its_measured_spelling(
 
 
 def test_sqlite_fences_the_visible_set_as_a_materialized_cte() -> None:
-    # Both SQLite and Postgres materialize the visible CTE so outer tables
-    # probe it once rather than pushing outer scans into every union branch;
+    # Both SQLite and Postgres materialize the visible CTE so outer scans probe it once;
     # an unfenced profile renders a plain derived table.
     for profile, dialect, _ in SPELLINGS:
         sql = _render(Ranges(BOTH, ()), profile, dialect)

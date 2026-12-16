@@ -8,7 +8,7 @@ A hybrid lexical + vector `search` issued by a caller with 1,000 Google-Drive sh
 
 ## Builds on
 
-- `perf/google-drive-scale-performance` (`b2eb80e`, open branch): combined single-CTE `_visible_corpus_and_chunks` (`src/vfs/storage/backends/database/lexical.py:586`), `visible_span_entries` (`src/vfs/storage/backends/database/ranges.py:124`), and single-pass `visible_lexicon` (`src/vfs/storage/backends/database/lexical.py:402`), which already accelerated `search_hybrid_unscoped_gdrive_1000` by 13.5× SQLite / 15.2× Postgres and `search_scoped_narrow_gdrive_1000` by 20.4× / 23.5×.
+- `perf/google-drive-scale-performance` (`b2eb80e`, open branch): combined single-CTE `_visible_corpus_and_chunks` (`src/vfs/storage/backends/database/lexical.py:585`), `visible_span_entries` (`src/vfs/storage/backends/database/ranges.py:124`), and single-pass `visible_lexicon` (`src/vfs/storage/backends/database/lexical.py:402`), which already accelerated `search_hybrid_unscoped_gdrive_1000` by 13.5× SQLite / 15.2× Postgres and `search_scoped_narrow_gdrive_1000` by 20.4× / 23.5×.
 - [`server-side-visible-set-and-grant-materialization.md`](server-side-visible-set-and-grant-materialization.md) (draft, not built): supplies server-side normalized visibility spans without re-binding 1,000 paths per call.
 
 ## Terms
@@ -20,7 +20,7 @@ A hybrid lexical + vector `search` issued by a caller with 1,000 Google-Drive sh
 
 - `vfs_chunks.id` is an insertion-order `Identity()` key (`src/vfs/models/rows.py`). Chunks belonging to a single directory subtree `/teams/t01/**` or a user's home `/users/u0003/**` are scattered across the entire `id` space.
 - Because visible chunk IDs are scattered, `visible_lexicon` (`src/vfs/storage/backends/database/lexical.py:402`) must materialize every visible chunk's `entry_id -> (chunk_id, dl)` via `vfs_lex_docs` and sum lengths across all visible chunks, and must check individual candidate chunk IDs against the visible entry set.
-- On `small` (6,000 files), `search_hybrid_unscoped_gdrive_1000` runs in 153.8 ms SQLite / 187.0 ms Postgres (`search_lexical_only_gdrive_1000`: 113.6 ms / 144.6 ms). When the corpus grows 3.67× to `medium` (22,215 files), latency grows 1.69×–2.17× (`260.5 ms` SQLite / `340.1 ms` Postgres; `search_scoped_wide_gdrive_1000` visits 30,190 rows).
+- On `small` (6,000 files), `search_hybrid_unscoped_gdrive_1000` runs in 153.8 ms SQLite / 187.0 ms Postgres (`search_lexical_only_gdrive_1000`: 113.6 ms / 144.6 ms). When the corpus grows 3.70× to `medium` (22,215 files), latency grows 1.69×–2.17× (`260.5 ms` SQLite / `340.1 ms` Postgres; `search_scoped_wide_gdrive_1000` visits 30,190 rows).
 - `_vector_leg` (`src/vfs/storage/backends/database/search.py:593`) runs pgvector iterative HNSW scan (`hnsw.iterative_scan = relaxed_order`) or `sqlite-vec` KNN over the whole chunk table and post-filters against the caller's visibility predicate, visiting excessive hidden neighbors when the caller can see a small fraction of the 10,000,000-file corpus.
 
 ## The problem
@@ -49,9 +49,9 @@ At `AGENTS.md`'s reference deployment (10,000,000 files, 100,000,000 chunks, 1,0
 
 ## Tests
 
-- Parity tests in `tests/storage/database/test_search.py` and `tests/test_native.py` proving interval-pruned Rust `select_blocks` + `score` produces scores and rankings identical to `PureLexicalBuilder` across multi-span callers, deny holes, and mixed base + delta epochs.
+- Parity tests in `tests/storage/database/test_search.py` and `tests/test_native.py` proving interval-pruned Rust `select_blocks` + `score` produces scores and rankings identical to `PureLexicalBuilder` across multi-span callers, posture-narrowing holes, and mixed base + delta epochs.
 - Operation-count test in `tests/storage/database/test_search.py` proving `visible_lexicon` visits `O(spans)` rows (constant as visible chunks grow 4× under a shared team directory).
-- Security leak test on SQLite and Postgres verifying chunks inside a deny hole carved out of a shared directory (splitting one ordinal interval into two) are never scored and never alter `n_docs`, `avg_dl`, or IDF.
+- Security leak test on SQLite and Postgres verifying chunks inside a posture-narrowing (`none`) or sealed (`/tmp`) hole carved out of a shared directory (splitting one ordinal interval into two) are never scored and never alter `n_docs`, `avg_dl`, or IDF.
 
 ## Scope
 

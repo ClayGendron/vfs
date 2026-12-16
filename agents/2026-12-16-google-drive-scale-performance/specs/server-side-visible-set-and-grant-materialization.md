@@ -14,7 +14,7 @@ A caller holding 1,000 single-file and directory shares lists `/users`, globs `/
 ## Terms
 
 - **Principal closure**: the transitive set of principals (the caller plus every ancestor group) whose grants apply to one caller, versioned by a single monotonic revision.
-- **Grant span table**: a database-resident table (or per-principal materialized index) mapping `(principal_id, grant_revision)` to normalized disjoint visibility spans and explicit deny holes so SQL joins read server-side rows instead of client-bound JSON/array literals.
+- **Grant span table**: a database-resident table (or per-principal materialized index) mapping `(principal_id, grant_revision)` to normalized disjoint visibility spans and posture-narrowing holes (regions narrowed by `none` posture, sealed `/tmp` regions, or in-flight relabels) so SQL joins read server-side rows instead of client-bound JSON/array literals.
 - **Road ancestor**: a non-readable directory that must appear as a traversal stub because at least one descendant holds an explicit share.
 
 ## What the code does today
@@ -45,13 +45,13 @@ At `AGENTS.md`'s reference deployment (10,000,000 files, 1,000,000 directories, 
 
 ## Left as it is
 
-- Effective permission resolution semantics (`src/vfs/storage/grants.py:751`), grant precedence, deny-overrides, and posture rules are unchanged; `vfs_caller_spans` is a pure materialized projection of the existing `RightsView`.
+- Effective permission resolution semantics (`src/vfs/storage/grants.py:751`), grant precedence, posture narrowing, and sealed-region rules are unchanged; `vfs_caller_spans` is a pure materialized projection of the existing `RightsView`.
 - Inline predicates for callers with `<= 32` spans stay untouched so single-user and small-share mounts pay zero materialization overhead.
 
 ## Tests
 
 - Operation-count test in `tests/storage/database/test_rights.py` proving a 1,000-share caller issues `<= 3` SQL statements and `< 1 KB` bind bytes on warm `ls /users` and `glob /users/*`, independent of share count (50 vs 250 vs 1,000).
-- Conformance leak tests across SQLite and Postgres (`tests/storage/test_conformance.py`) verifying grant revocation, deny-hole insertion, and group-membership removal immediately invalidate the previous `(principal_id, grant_revision)` without exposing hidden rows or road stubs.
+- Conformance leak tests across SQLite and Postgres (`tests/storage/test_conformance.py`) verifying grant revocation, posture narrowing (`none`), and group-membership removal immediately invalidate the previous `(principal_id, grant_revision)` without exposing hidden rows or road stubs.
 - Concurrency test on Postgres proving readers complete without waiting while a rights mutation commits and advances `grant_revision`.
 
 ## Scope

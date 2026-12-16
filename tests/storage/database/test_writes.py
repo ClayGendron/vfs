@@ -2436,10 +2436,8 @@ class TestAppend:
         statements = _statements_of(storage)
         grown = await storage.write(entries=[_holding("/log", stored)], append=True)
         assert [(o.status, o.version) for o in grown.rows] == [("updated", 2)]
-        # The lock, the snapshot, the guarded update, the revision read,
-        # completing v1 via body_version, inserting live v2, body delete(s)
-        # (content only for text; content + blob for bytes), and the new body.
-        # The mint reads no pre-image body and no version row.
+        # Lock, snapshot, guarded update, revision read, v1 completion, live v2 insert, body delete(s)
+        # (content only for text; content + blob for bytes), and new body — no pre-image or version read.
         own = _own(statements)
         verbs = [statement.split()[0] for statement in own]
         deletes = ["DELETE", "DELETE"] if isinstance(stored, bytes) else ["DELETE"]
