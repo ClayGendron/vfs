@@ -1,9 +1,10 @@
-"""The complexity ledger: what each head added to the code, printed beside what it saved.
+"""The complexity ledger: what one commit added to the code against another, read from the diff alone.
 
 A benchmark rewards whatever makes its numbers fall, and each number here can be made to fall by
-adding a table, a cache or a tuned constant. The ledger puts that price beside the gain. Lines
-added and removed, and schema tables and indexes, are computed from the diff; the rest is a list
-kept by hand, one item per line of code, which a test checks still says what it is listed for.
+adding a table, a cache or a tuned constant. The ledger puts that price beside the gain: lines added
+and removed under ``src/`` and ``crates/``, schema tables and indexes net added, module-level numeric
+constants added or changed, and test pins loosened from an equality to a bound, each with its
+``path:line``. It works for any pair of commits; nothing in it is kept by hand.
 """
 
 from __future__ import annotations
@@ -12,112 +13,124 @@ import pathlib
 import re
 import subprocess
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-HEADS = ("29591618", "1bc11eba", "39e0e731", "fc2cb009")
-"""``dev`` and the three stacked heads, each measured against the one before it."""
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
-ItemKind = Literal["constant", "cache", "background", "loosened"]
-KINDS: tuple[ItemKind, ...] = ("constant", "cache", "background", "loosened")
+_SCHEMA = re.compile(r"\b(Table|Index)\(")
+_NUMBER = r"[-+]?(?:0x[0-9a-fA-F_]+|[0-9][0-9_]*(?:\.[0-9_]+)?)"
+_PY_CONSTANT = re.compile(rf"^(_?[A-Z][A-Z0-9_]*)\s*(?::[^=]+)?=\s*{_NUMBER}\s*(?:#.*)?$")
+_RS_CONSTANT = re.compile(rf"^(?:pub(?:\([a-z]+\))?\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:[^=]+=\s*{_NUMBER}[a-z0-9]*\s*;")
+_BOUND = re.compile(r"\s*(<=|>=|<|>)\s*")
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)")
 
 
 @dataclass(frozen=True)
 class Item:
-    """One piece of machinery a head added: a tuning constant, a cache, a background task or a loosened pin."""
+    """One line of the ledger: what it is, where it stands in the newer commit, and the line itself."""
 
-    head: str
-    kind: ItemKind
     path: str
     line: int
-    needle: str
-    note: str
+    name: str
+    change: Literal["added", "changed", "loosened"]
+    text: str
 
 
-_DB = "src/vfs/storage/backends/database"
-ITEMS: tuple[Item, ...] = (
-    Item("1bc11eba", "constant", f"{_DB}/rights.py", 181, "RIGHTS_CACHE", "rights cache entries, 1,024 to 16,384"),
-    Item("1bc11eba", "constant", f"{_DB}/ranges.py", 214, "_INLINE_OPEN_LIMIT = 8", "grant ranges inlined"),
-    Item("1bc11eba", "constant", f"{_DB}/indexing.py", 145, "_SCAN_YIELD_ROWS", "scan yield, 256 to 1,024"),
-    Item("1bc11eba", "constant", f"{_DB}/bulk.py", 73, "_COPY_TUPLES_PAGE", "COPY page of 20,000 tuples"),
-    Item("1bc11eba", "constant", f"{_DB}/lexical.py", 90, "_SCAN_PAGE_ROWS", "lexical scan page of 4,096"),
-    Item("1bc11eba", "constant", "crates/vfs-core/src/glob.rs", 747, "num_threads(threads)", "Rust pool on every core"),
-    Item(
-        "1bc11eba",
-        "loosened",
-        "tests/storage/database/test_statistics.py",
-        65,
-        "GLOB_INDEXES",
-        "the plan pin admits one more index",
-    ),
-    Item("39e0e731", "background", f"{_DB}/engine.py", 453, "asyncio.create_task", "the materialization loop"),
-    Item("39e0e731", "cache", f"{_DB}/engine.py", 245, "_rights_mat_queue", "a queue of whole resolutions"),
-    Item("39e0e731", "constant", f"{_DB}/engine.py", 449, ">= 256", "materialization queue cap"),
-    Item(
-        "39e0e731",
-        "constant",
-        f"{_DB}/rights_materialization.py",
-        54,
-        "SPAN_MATERIALIZE_THRESHOLD",
-        "grants before a caller is materialized, 32",
-    ),
-    Item("39e0e731", "constant", f"{_DB}/rights_materialization.py", 57, "SKIP_SCAN_CAP", "owner skip scan cap"),
-    Item("39e0e731", "loosened", "tests/storage/database/test_rights.py", 2440, "<= 3", "an ls statement count"),
-    Item("39e0e731", "loosened", "tests/storage/database/test_rights.py", 2863, "<= 256", "the queue's length"),
-    Item(
-        "39e0e731",
-        "loosened",
-        "tests/support/statements.py",
-        35,
-        "background maintenance statement",
-        "every statement count drops background statements",
-    ),
-    Item("fc2cb009", "constant", f"{_DB}/traverse.py", 90, "_CTE_MAX_DEPTH", "recursion depth served by SQL"),
-    Item("fc2cb009", "constant", f"{_DB}/traverse.py", 91, "_CTE_MAX_SEEDS", "seeds served by SQL"),
-    Item("fc2cb009", "constant", f"{_DB}/traverse.py", 92, "_CTE_MEET_MAX_SEEDS", "meet seeds served by SQL"),
-    Item("fc2cb009", "constant", f"{_DB}/traverse.py", 94, "_CTE_FIXED_BINDS", "bind estimate"),
-    Item("fc2cb009", "cache", f"{_DB}/traverse.py", 95, "_CTE_STMT_CACHE_MAX", "statement cache of 32"),
-    Item("fc2cb009", "loosened", "tests/storage/database/test_traverse.py", 659, "1 <= len(rec.hops()) <= 2", "hops"),
-)
+@dataclass(frozen=True)
+class Ledger:
+    """What *head* added against *base*: line counts, schema objects, constants and loosened pins."""
 
-_SCHEMA = re.compile(r"\b(Table|Index)\(")
+    base: str
+    head: str
+    lines: dict[str, int]
+    schema: dict[str, int]
+    constants: list[Item]
+    loosened: list[Item]
 
 
 # ---------------------------------------------------------------------------
-# The ledger of one head
+# The ledger of a pair of commits
 # ---------------------------------------------------------------------------
 
 
-def diff_counts(base: str, head: str) -> dict[str, int]:
-    """Lines added and removed under ``src/`` and ``crates/``, and schema tables and indexes net added."""
-    counts = dict.fromkeys(("src_added", "src_removed", "crates_added", "crates_removed", "tables", "indexes"), 0)
+def ledger(base: str, head: str) -> Ledger:
+    """The ledger of *head* against *base*, from ``git diff`` in the repository holding this file."""
+    lines = dict.fromkeys(("src_added", "src_removed", "crates_added", "crates_removed"), 0)
     for tree in ("src", "crates"):
         for row in _git("diff", "--numstat", base, head, "--", f":(top){tree}").splitlines():
             added, removed, _ = row.split("\t", 2)
             if added != "-":
-                counts[f"{tree}_added"] += int(added)
-                counts[f"{tree}_removed"] += int(removed)
-    for line in _git("diff", "-U0", base, head, "--", ":(top)src").splitlines():
-        if line[:1] not in "+-" or line.startswith(("+++", "---")):
-            continue
-        for kind in _SCHEMA.findall(line):
-            counts["tables" if kind == "Table" else "indexes"] += 1 if line[0] == "+" else -1
+                lines[f"{tree}_added"] += int(added)
+                lines[f"{tree}_removed"] += int(removed)
+    code = _git("diff", "-U0", base, head, "--", ":(top)src", ":(top)crates")
+    tests = _git("diff", "-U0", base, head, "--", ":(top)tests")
+    return Ledger(base, head, lines, schema_in(code), constants_in(code), loosened_in(tests))
+
+
+def commit_order(commit: str) -> int:
+    """How many commits *commit* stands on, so a stack of heads sorts oldest first."""
+    return int(_git("rev-list", "--count", commit).strip() or 0)
+
+
+def constants_in(diff: str) -> list[Item]:
+    """Module-level numeric constants a unified diff adds, and those it changes (removed and added again)."""
+    removed = {m.group(1) for _, _, sign, text in _lines(diff) if sign == "-" and (m := _constant(text))}
+    return [
+        Item(path, line, m.group(1), "changed" if m.group(1) in removed else "added", text.strip())
+        for path, line, sign, text in _lines(diff)
+        if sign == "+" and (m := _constant(text))
+    ]
+
+
+def schema_in(diff: str) -> dict[str, int]:
+    """Tables and indexes a unified diff adds, net of those it removes."""
+    counts = {"tables": 0, "indexes": 0}
+    for _, _, sign, text in _lines(diff):
+        for kind in _SCHEMA.findall(text):
+            counts["tables" if kind == "Table" else "indexes"] += 1 if sign == "+" else -1
     return counts
 
 
-def items_of(head: str) -> list[Item]:
-    """The hand-kept items of one head."""
-    return [item for item in ITEMS if head.startswith(item.head) or item.head.startswith(head)]
-
-
-def line_at(commit: str, path: str, line: int) -> str:
-    """Line *line* of *path* at *commit*, or an empty string past its end."""
-    lines = _git("show", f"{commit}:{path}").splitlines()
-    return lines[line - 1] if 0 < line <= len(lines) else ""
+def loosened_in(diff: str) -> list[Item]:
+    """Added test lines that are a removed line of the same hunk with its ``==`` turned into a bound."""
+    found: list[Item] = []
+    removed: set[str] = set()
+    for path, line, sign, text in _lines(diff):
+        if sign == "@":
+            removed = set()
+        elif sign == "-" and "==" in text:
+            removed.add(text.strip())
+        elif sign == "+" and _BOUND.search(text) and _BOUND.sub(" == ", text).strip() in removed:
+            found.append(Item(path, line, "", "loosened", text.strip()))
+    return found
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _lines(diff: str) -> Iterator[tuple[str, int, str, str]]:
+    # Each changed line with its file, its line in the newer commit, and its sign; "@" opens a hunk.
+    path, line = "", 0
+    for raw in diff.splitlines():
+        if raw.startswith("+++ "):
+            path = raw[6:] if raw.startswith("+++ b/") else ""
+        elif raw.startswith("--- "):
+            continue
+        elif hunk := _HUNK.match(raw):
+            line = int(hunk.group(1))
+            yield path, line, "@", ""
+        elif raw[:1] == "+":
+            yield path, line, "+", raw[1:]
+            line += 1
+        elif raw[:1] == "-":
+            yield path, line, "-", raw[1:]
+
+
+def _constant(text: str) -> re.Match[str] | None:
+    return _PY_CONSTANT.match(text) or _RS_CONSTANT.match(text)
 
 
 def _git(*arguments: str) -> str:
