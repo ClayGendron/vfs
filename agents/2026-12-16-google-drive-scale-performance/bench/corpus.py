@@ -678,7 +678,8 @@ async def build_snapshot(
         pg_eng = create_async_engine(pg_url, isolation_level="AUTOCOMMIT")
         try:
             async with pg_eng.connect() as pconn:
-                await pconn.execute(text("ANALYZE"))
+                # Exact row counts and a full visibility map, so autovacuum's timing cannot change a plan.
+                await pconn.execute(text("VACUUM (ANALYZE)"))
         finally:
             await pg_eng.dispose()
 

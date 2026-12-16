@@ -14,11 +14,14 @@ import asyncio
 import contextlib
 import dataclasses
 import datetime as dt
+import fnmatch
+import hashlib
 import importlib.metadata
 import json
 import os
 import pathlib
 import platform
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -41,7 +44,7 @@ from .corpus import (
     build_snapshot,
     snapshot_manifest_path,
 )
-from .gate import HARNESS_VERSION, RefusedError, check_shapes, failed, render
+from .gate import HARNESS_VERSION, RefusedError, check_shapes, failed, render, snapshot_warning
 from .gate import compare as compare_files
 from .latency_proxy import proxy_for
 from .meter import Front, measure
@@ -91,6 +94,7 @@ async def run(args: argparse.Namespace) -> int:
     manifest = CorpusManifest.load(manifest_path)
     fronts = _fronts(args.fronts)
     meta = await result_meta(engine, manifest, admin_url)
+    meta["snapshot_id"] = snapshot_id(manifest_path)
     meta["front_seconds"] = {}
     if engine == "postgres":
         await _require_pg_stat_statements(admin_url)
@@ -105,6 +109,9 @@ async def run(args: argparse.Namespace) -> int:
         work_dir = pathlib.Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="work-", dir=snapshot_dir)))
         for name in fronts:
             plan = FRONTS[name]
+            chosen = [w for w in plan.workloads(manifest) if fnmatch.fnmatch(w.name, args.workloads)]
+            if not chosen:
+                continue
             print(f"=== {engine}/{scale} front={name}", flush=True)
             front = Front(
                 engine,
@@ -122,16 +129,17 @@ async def run(args: argparse.Namespace) -> int:
             try:
                 if plan.setup is not None:
                     await plan.setup((await front.storage(counted=False, embedder=False)).storage)
-                for workload in plan.workloads(manifest):
+                for workload in chosen:
                     record = await measure(workload, front)
                     records.append(record)
                     print(_line(record), flush=True)
             finally:
                 await front.close()
             meta["front_seconds"][name] = round(time.perf_counter() - started, 1)
-            result = {"meta": meta, "workloads": records}
-            out.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+            out.write_text(_dumps(meta, records), encoding="utf-8")
     print(f"wrote {len(records)} workloads to {out}", flush=True)
+    print("shape checks of this file, without a baseline (printed, never failing):")
+    print(render(check_shapes({"meta": meta, "workloads": records})) or "every shape check passed")
     return 0
 
 
@@ -140,14 +148,21 @@ def compare(args: argparse.Namespace) -> int:
     baseline = _load(args.baseline)
     current = _load(args.current)
     try:
-        verdicts = compare_files(baseline, current)
+        verdicts = compare_files(baseline, current, only_common=args.only_common)
     except RefusedError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
-    shapes = check_shapes(current)
+    shapes = check_shapes(current, baseline)
+    if args.only_common:
+        names = {w["name"] for w in current["workloads"]}
+        names ^= {w["name"] for w in baseline["workloads"]}
+        shapes = [v for v in shapes if v.kind != "absent"]
+        print(f"only common workloads: {len(names)} present in one file alone were skipped")
     print(f"{baseline['meta']['vfs_commit'][:8]} -> {current['meta']['vfs_commit'][:8]} on {current['meta']['engine']}")
+    if warning := snapshot_warning(baseline, current):
+        print(warning)
     print(render(verdicts) or "no count moved past its rule")
-    print("shape checks of the current file:")
+    print("shape checks of the current file, against the baseline's:")
     print(render(shapes) or "every shape check passed")
     red = failed(verdicts) or failed(shapes)
     return 1 if red and args.strict_gate else 0
@@ -195,6 +210,16 @@ async def result_meta(engine: EngineKind, manifest: CorpusManifest, admin_url: s
     }
 
 
+def snapshot_id(manifest_path: pathlib.Path) -> str:
+    """The identity of one built snapshot: a hash of its manifest, which names its schema version.
+
+    Two builds of one corpus and schema may still differ in what the engine's planner reads, so a
+    file records which build it measured.
+    """
+    data = manifest_path.read_bytes() + str(SCHEMA_FORMAT_VERSION).encode()
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -218,19 +243,21 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--fronts", default="all", help="all, or a comma-separated list of fronts")
     p_run.add_argument("--snapshot-dir", default=None, help=f"where snapshots are, or ${ENV_SNAPSHOT_DIR}")
     p_run.add_argument("--pg-url", default=None, help=f"the PostgreSQL admin URL, or ${ENV_PG_URL}")
+    p_run.add_argument("--workloads", default="*", help="run only workloads whose name matches this glob")
     p_run.add_argument("--out", required=True, help="the result file to write")
-    p_run.add_argument("--fast", action="store_true", help="fewer timed iterations")
 
     p_cmp = sub.add_parser("compare", help="compare two result files")
     p_cmp.add_argument("baseline")
     p_cmp.add_argument("current")
     p_cmp.add_argument("--strict-gate", action="store_true", help="exit non-zero on any regression")
+    p_cmp.add_argument("--only-common", action="store_true", help="skip workloads absent from either file")
 
     p_report = sub.add_parser("report", help="write results.md from result files")
     p_report.add_argument("files", nargs="+")
     p_report.add_argument("--out", required=True, help="the Markdown file to write")
 
     args = parser.parse_args(argv)
+    signal.signal(signal.SIGTERM, _terminated)
     try:
         if args.cmd == "build":
             return asyncio.run(build(args))
@@ -247,6 +274,11 @@ def main(argv: list[str] | None = None) -> int:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _terminated(signum: int, _frame: object) -> None:
+    # Raising lets every finally and context manager run: the proxy, the work directory, the clone.
+    raise SystemExit(128 + signum)
 
 
 def _required_dir(given: str | None, env: str, hint: str) -> pathlib.Path:
@@ -291,6 +323,12 @@ async def _require_pg_stat_statements(admin_url: str) -> None:
                     "pg_stat_statements is not loaded; add these two lines to postgresql.conf and restart the server:\n"
                     "  shared_preload_libraries = 'pg_stat_statements'\n  pg_stat_statements.track = top"
                 )
+            track = (await conn.execute(text("SHOW pg_stat_statements.track"))).scalar_one()
+            if track != "top":
+                raise UsageError(
+                    f"pg_stat_statements.track is {track!r}; set it to 'top' in postgresql.conf and restart the "
+                    "server, since a nested statement's blocks are already counted in its top-level statement"
+                )
             await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_stat_statements"))
     finally:
         await control.dispose()
@@ -306,6 +344,12 @@ def _line(record: dict[str, Any]) -> str:
         f"recv={counts.get('bytes_received', '-')} work={work} ms={ms}"
         + (f" error={record['error']}" if "error" in record else "")
     )
+
+
+def _dumps(meta: dict[str, Any], records: list[dict[str, Any]]) -> str:
+    # One workload a line: small to commit, and a diff names the workloads that moved.
+    rows = ",\n".join(json.dumps(r, sort_keys=True) for r in records)
+    return f'{{"meta": {json.dumps(meta, sort_keys=True)},\n"workloads": [\n{rows}\n]}}\n'
 
 
 def _load(path: str) -> dict[str, Any]:

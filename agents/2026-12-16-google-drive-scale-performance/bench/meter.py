@@ -50,6 +50,8 @@ VOLATILE_FIELDS = frozenset({"created_at", "updated_at", "deleted_at", "granted_
 """Wall-clock fields and generated identifiers, left out of a fingerprint by name."""
 FLOAT_DIGITS = 6
 TOP_STATEMENTS = 5
+TOP_STATEMENT_BLOCKS = 10_000
+"""The top statements are kept only for a call of at least this many blocks, about 80 MB of pages."""
 STATEMENT_CHARS = 200
 SETTLE_SECONDS = 120.0
 ADDITIVE = (
@@ -366,6 +368,12 @@ class Instruments:
             counts.update({key: int(value or 0) for key, value in row._mapping.items()})
         return counts
 
+    async def evictions(self) -> int:
+        """Statements ``pg_stat_statements`` has evicted since the server started; a move voids the engine counts."""
+        if self.control is None:
+            return 0
+        return int((await self._pg("SELECT dealloc FROM pg_stat_statements_info")).scalar_one())
+
     async def top_statements(self) -> list[dict[str, Any]]:
         """The statements of the call with the most blocks, five at most, their text cut to 200 characters."""
         if self.control is None:
@@ -408,24 +416,31 @@ async def _counted_pass(workload: Workload, front: Front) -> dict[str, Any]:
     try:
         await _prepare(workload, opened)
         instruments = front.instruments(opened)
+        evictions = await instruments.evictions()
         await instruments.reset()
         answer = await _call(workload, opened)
         counts = await instruments.read()
-        top = await instruments.top_statements()
+        top = await instruments.top_statements() if counts.get("blocks", 0) >= TOP_STATEMENT_BLOCKS else []
         await settle(opened.storage)
         total = await instruments.read()
+        evicted = await instruments.evictions() != evictions
     finally:
         if workload.fresh:
             await _close(opened)
     summary = answer_summary(answer)
     counts["rows"] = summary["rows"]
-    return {
+    background = {key: total[key] - counts[key] for key in ADDITIVE if key in counts}
+    record = {
         "counts": counts,
-        "background": {key: total[key] - counts[key] for key in ADDITIVE if key in counts},
+        "background": {key: value for key, value in background.items() if value},
         "fingerprint": fingerprint(answer, ordered=workload.ordered),
         "summary": summary,
-        "top_statements": top,
     }
+    if top:
+        record["top_statements"] = top
+    if evicted:
+        record["evicted"] = True
+    return record
 
 
 async def _timed_pass(workload: Workload, front: Front) -> dict[str, Any]:

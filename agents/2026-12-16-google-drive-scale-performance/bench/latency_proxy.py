@@ -1,10 +1,11 @@
 """A TCP proxy between vfs and PostgreSQL that counts what crosses the wire.
 
-A flight is the bytes one side sends between two flights of the other side; a round trip is a
-client flight that follows a server flight. The proxy counts, since the last reset: connections
-opened, round trips, bytes each way, the largest flight each way, and the extra round trips TCP
-slow start would add to each flight (``network.Window``). With ``--delay-ms`` each direction is
-also delayed for real; no counted figure depends on it.
+A flight is the bytes one side sends between two flights of the other side. A round trip is a
+client flight during startup and authentication, and after that one ReadyForQuery from the server:
+the server sends one per synchronisation point, so the count does not follow how a pipelining driver
+happens to split its flights. The proxy counts, since the last reset: connections opened, round
+trips, bytes each way, the largest flight each way, and the extra round trips TCP slow start would
+add to each flight (``network.Window``). Only the framing of the server's stream is read, never a body.
 
     python -m bench.latency_proxy --upstream-port 5432       # prints {"listen": .., "stats": ..}
     python -m bench.latency_proxy --query <stats-port> --reset
@@ -19,6 +20,7 @@ import os
 import pathlib
 import signal
 import socket
+import struct
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -32,6 +34,12 @@ if TYPE_CHECKING:
 
 DIRECTIONS = ("sent", "received")
 """``sent`` is client to server, ``received`` is server to client."""
+REQUEST_BYTES = 8
+ENCRYPTION_REQUESTS = frozenset({struct.pack("!II", 8, 80877103), struct.pack("!II", 8, 80877104)})
+"""An SSLRequest or a GSSENCRequest; the server answers either with one byte outside any message."""
+READY_FOR_QUERY = ord("Z")
+HEADER = 5
+"""A server message starts with its type byte and a four-byte length that counts itself."""
 
 
 class Counters:
@@ -65,24 +73,36 @@ class Counters:
 
 
 class Link:
-    """One client connection: the flight in progress each way, and each way's window."""
+    """One client connection: the flight in progress each way, each way's window, and the server's framing."""
 
     def __init__(self, counters: Counters) -> None:
         self.counters = counters
         self.last = "received"
         self.open = dict.fromkeys(DIRECTIONS, 0)
         self.windows = {d: Window() for d in DIRECTIONS}
+        self.first = b""
+        self.lone_byte = False
+        self.ready = False
+        self.encrypted = False
+        self.header = bytearray()
+        self.skip = 0
 
-    def feed(self, direction: str, size: int) -> None:
-        """Count *size* bytes going *direction*, closing the other side's flight if one is open."""
+    def feed(self, direction: str, data: bytes) -> None:
+        """Count *data* going *direction*, closing the other side's flight if one is open."""
         other = "received" if direction == "sent" else "sent"
         self._close(other)
         totals = self.counters.totals
-        if direction == "sent" and self.last == "received":
-            totals["round_trips"] += 1
+        if direction == "sent":
+            if self.last == "received" and (not self.ready or self.encrypted):
+                totals["round_trips"] += 1
+            if len(self.first) < REQUEST_BYTES:
+                self.first += data[: REQUEST_BYTES - len(self.first)]
+                self.lone_byte = self.first in ENCRYPTION_REQUESTS
+        elif not self.encrypted:
+            self._frame(data)
         self.last = direction
-        self.open[direction] += size
-        totals[f"bytes_{direction}"] += size
+        self.open[direction] += len(data)
+        totals[f"bytes_{direction}"] += len(data)
 
     def flush(self) -> None:
         """Close both open flights."""
@@ -93,6 +113,30 @@ class Link:
         """Start both windows cold."""
         for window in self.windows.values():
             window.reset()
+
+    def _frame(self, data: bytes) -> None:
+        # Walk message headers and skip bodies; a header may arrive split across chunks.
+        at = 0
+        if self.lone_byte and data:
+            self.lone_byte = False
+            self.encrypted = data[0] in b"SG"
+            at = 1
+        while at < len(data) and not self.encrypted:
+            if self.skip:
+                step = min(self.skip, len(data) - at)
+                self.skip -= step
+                at += step
+                continue
+            taken = data[at : at + HEADER - len(self.header)]
+            self.header += taken
+            at += len(taken)
+            if len(self.header) == HEADER:
+                kind, length = self.header[0], int.from_bytes(self.header[1:], "big")
+                self.header.clear()
+                self.skip = length - 4
+                if kind == READY_FOR_QUERY:
+                    self.counters.totals["round_trips"] += int(self.ready)
+                    self.ready = True
 
     def _close(self, direction: str) -> None:
         flight = self.open[direction]
@@ -108,9 +152,8 @@ class Link:
 class Proxy:
     """The listening proxy and its stats port, run in the current event loop."""
 
-    def __init__(self, upstream_host: str, upstream_port: int, delay_ms: float = 0.0) -> None:
+    def __init__(self, upstream_host: str, upstream_port: int) -> None:
         self.upstream = (upstream_host, upstream_port)
-        self.delay = delay_ms / 1000.0
         self.counters = Counters()
         self.listen_port = 0
         self.stats_port = 0
@@ -153,36 +196,17 @@ class Proxy:
             link.flush()
             self.counters.links.discard(link)
 
-    async def _pump(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, direction: str, link: Link
-    ) -> None:
-        loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[tuple[float, bytes] | None] = asyncio.Queue()
-        releaser = asyncio.create_task(self._release(queue, writer))
+    @staticmethod
+    async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, direction: str, link: Link) -> None:
         try:
             while data := await reader.read(65536):
-                link.feed(direction, len(data))
-                queue.put_nowait((loop.time() + self.delay, data))
-        except (ConnectionError, OSError):
-            pass
-        finally:
-            queue.put_nowait(None)
-            await releaser
-            writer.close()
-
-    @staticmethod
-    async def _release(queue: asyncio.Queue[tuple[float, bytes] | None], writer: asyncio.StreamWriter) -> None:
-        # Each chunk leaves at its arrival plus the delay, so delays never stack within a flight.
-        loop = asyncio.get_running_loop()
-        try:
-            while (item := await queue.get()) is not None:
-                due, data = item
-                if (wait := due - loop.time()) > 0:
-                    await asyncio.sleep(wait)
+                link.feed(direction, data)
                 writer.write(data)
                 await writer.drain()
         except (ConnectionError, OSError):
             pass
+        finally:
+            writer.close()
 
     async def _stats(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         command = (await reader.readline()).decode().strip()
@@ -257,7 +281,6 @@ def main() -> None:
     parser.add_argument("--upstream-port", type=int, default=5432)
     parser.add_argument("--listen", type=int, default=0)
     parser.add_argument("--stats-port", type=int, default=0)
-    parser.add_argument("--delay-ms", type=float, default=0.0, help="one-way delay; the round trip is twice it")
     parser.add_argument("--query", type=int, help="print the counters of the proxy on this stats port")
     parser.add_argument("--reset", action="store_true", help="with --query, zero the counters after the read")
     parser.add_argument("--exit-on-stdin-eof", action="store_true", help="exit when standard input closes")
@@ -274,7 +297,7 @@ def main() -> None:
 
 
 async def _serve(args: argparse.Namespace) -> None:
-    proxy = Proxy(args.upstream_host, args.upstream_port, args.delay_ms)
+    proxy = Proxy(args.upstream_host, args.upstream_port)
     await proxy.start(args.listen, args.stats_port)
     sys.stdout.write(json.dumps({"listen": proxy.listen_port, "stats": proxy.stats_port}) + "\n")
     sys.stdout.flush()

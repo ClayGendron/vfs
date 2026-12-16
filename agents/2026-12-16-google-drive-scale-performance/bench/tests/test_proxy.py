@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import pathlib
+import struct
 import subprocess
 import sys
 from typing import TYPE_CHECKING
 
 import pytest
 
-from ..latency_proxy import Proxy, query
+from ..latency_proxy import Counters, Link, Proxy, query
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -86,6 +87,104 @@ async def test_the_stats_port_reads_and_resets(proxy: Proxy) -> None:
     second = await asyncio.to_thread(query, proxy.stats_port, False)
     assert first["round_trips"] == 2
     assert second["round_trips"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Round trips read from the server's ReadyForQuery messages
+# ---------------------------------------------------------------------------
+
+SSL_REQUEST = struct.pack("!II", 8, 80877103)
+
+
+def _message(kind: bytes, body: bytes = b"") -> bytes:
+    return kind + struct.pack("!I", len(body) + 4) + body
+
+
+READY = _message(b"Z", b"I")
+STARTED = _message(b"R", b"\0\0\0\0") + _message(b"S", b"a\0b\0") + READY
+
+
+def _link() -> Link:
+    return Link(Counters())
+
+
+def test_startup_flights_then_one_round_trip_per_ready_for_query() -> None:
+    link = _link()
+    link.feed("sent", SSL_REQUEST)
+    link.feed("received", b"N")
+    link.feed("sent", b"startup")
+    link.feed("received", STARTED)
+    assert link.counters.totals["round_trips"] == 2
+    pipelined = _message(b"D", b"x" * 300) + _message(b"C", b"INSERT\0") + READY
+    link.feed("sent", b"p" * 50)
+    link.feed("received", pipelined * 3)
+    assert link.counters.totals["round_trips"] == 5
+
+
+@pytest.mark.parametrize("cut", [1, 3, 5, 6, 300])
+def test_a_message_header_split_across_chunks_is_still_framed(cut: int) -> None:
+    link = _link()
+    link.feed("sent", b"startup")
+    link.feed("received", STARTED)
+    reply = _message(b"D", b"y" * 400) + READY + _message(b"D", b"z" * 10) + READY
+    link.feed("sent", b"q")
+    for start in range(0, len(reply), cut):
+        link.feed("received", reply[start : start + cut])
+    assert link.counters.totals["round_trips"] == 3
+
+
+def test_the_count_does_not_follow_how_the_driver_splits_its_flights() -> None:
+    together, apart = _link(), _link()
+    for link in (together, apart):
+        link.feed("sent", b"startup")
+        link.feed("received", STARTED)
+    together.feed("sent", b"batch" * 3)
+    together.feed("received", READY * 3)
+    for _ in range(3):
+        apart.feed("sent", b"batch")
+        apart.feed("received", READY)
+    assert together.counters.totals["round_trips"] == apart.counters.totals["round_trips"] == 4
+
+
+def test_an_encrypted_stream_falls_back_to_counting_flights() -> None:
+    link = _link()
+    link.feed("sent", SSL_REQUEST)
+    link.feed("received", b"S")
+    for _ in range(3):
+        link.feed("sent", b"tls")
+        link.feed("received", b"Z\0\0\0\5I" * 2)
+    assert link.counters.totals["round_trips"] == 4
+
+
+async def _postgres_like(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    await reader.readexactly(7)
+    writer.write(STARTED)
+    await writer.drain()
+    await reader.readexactly(15)
+    for _ in range(3):
+        writer.write(_message(b"C", b"SELECT 1\0") + READY)
+        await writer.drain()
+        await asyncio.sleep(0.01)
+    writer.close()
+
+
+async def test_a_pipelined_exchange_through_the_proxy_counts_each_ready_for_query() -> None:
+    server = await asyncio.start_server(_postgres_like, "127.0.0.1", 0)
+    running = Proxy("127.0.0.1", server.sockets[0].getsockname()[1])
+    await running.start()
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", running.listen_port)
+        writer.write(b"startup")
+        await reader.readexactly(len(STARTED))
+        writer.write(b"q" * 15)
+        await reader.readexactly(3 * (len(_message(b"C", b"SELECT 1\0")) + len(READY)))
+        writer.close()
+        await writer.wait_closed()
+        assert running.counters.snapshot()["round_trips"] == 4
+    finally:
+        await running.close()
+        server.close()
+        await server.wait_closed()
 
 
 def test_a_child_proxy_exits_when_its_parent_goes_away() -> None:
