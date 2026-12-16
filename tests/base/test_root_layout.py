@@ -158,6 +158,36 @@ async def test_mutations_at_views_are_refused_invalid_with_zero_statements() -> 
     await fs.close()
 
 
+async def test_every_mutation_refused_at_the_trash_view_says_the_one_view_refusal() -> None:
+    """Mutant: word a copy out of /trash, or a restore at a mount's trash head, with the storage's own words."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    await fs.add_mount(InMemoryStorage(), "/data", authority=SYSTEM)
+    for path in ("/docs/a.md", "/data/c.md"):
+        assert (await fs.write(path=path, content="x", parents=True, authority=SYSTEM)).success
+        assert (await fs.delete(path, authority=SYSTEM)).success
+    assert (await fs.write(path="/live.md", content="x", authority=SYSTEM)).success
+
+    words = "Invalid: Cannot write beneath '/trash': vfs serves what is there"
+    for target in ("/trash", "/trash/data", "/trash/docs/a.md", "/trash/data/c.md"):
+        calls = [
+            fs.write(path=target, content="x", authority=SYSTEM),
+            fs.mkdir(target, authority=SYSTEM),
+            fs.delete(target, authority=SYSTEM),
+            fs.move(target, "/x.md", authority=SYSTEM),
+            fs.move("/live.md", target, authority=SYSTEM),
+            fs.copy(target, "/x.md", authority=SYSTEM),
+            fs.copy(target, "/data/x.md", authority=SYSTEM),
+            fs.copy("/live.md", target, authority=SYSTEM),
+            fs.edit(target, old="x", new="y", authority=SYSTEM),
+        ]
+        if target in ("/trash", "/trash/data"):
+            calls.append(fs.restore(target, authority=SYSTEM))
+        for coro in calls:
+            res = await coro
+            assert [(e.kind, str(e.path), e.message) for e in res.errors] == [(ErrorKind.invalid, target, words)]
+    await fs.close()
+
+
 # ---------------------------------------------------------------------------
 # /dev, /proc, empty views, batches, fanout, and posture
 # ---------------------------------------------------------------------------

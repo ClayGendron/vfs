@@ -5562,7 +5562,7 @@ class AsyncVirtualFileSystem(Kernel):
 
         The order is a promise. A mount that cannot run the operation answers ``unsupported`` and
         never a refusal of permission. Each target path is checked through
-        :func:`~vfs.paths.check_mount_target_path` so trash refusals always name their face head.
+        :func:`~vfs.paths.check_mount_target_path`, so a refusal at the trash view says the face's words.
         A read path is checked too, so a copy out of ``/trash`` is ``invalid`` at the path the caller
         sent, and not the storage's ``not_found``. The gate does not ask whether a path exists or
         what kind it is. Only the storage knows that, and it answers when it is called.

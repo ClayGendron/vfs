@@ -354,10 +354,11 @@ async def test_overlong_face_trash_paths_and_cursor_keys_are_refused_without_sea
         assert res.success is False
         assert [e.kind for e in res.errors] == [ErrorKind.invalid], res
 
-    # Gate refusals on a mount's trash head or beneath /trash name the face address, never /.vfs/trash.
+    # A gate refusal at a mount's trash head says the view refusal at the face address, never /.vfs/trash.
     head_refusal = await fs.restore("/trash/data", authority=SYSTEM)
     assert head_refusal.errors[0].kind is ErrorKind.invalid
-    assert "/trash/data" in head_refusal.errors[0].message
+    assert head_refusal.errors[0].path == "/trash/data"
+    assert "Cannot write beneath '/trash': vfs serves what is there" in head_refusal.errors[0].message
     assert "/.vfs/trash" not in head_refusal.errors[0].message
 
     edge_refusal = await fs.mkedge(
