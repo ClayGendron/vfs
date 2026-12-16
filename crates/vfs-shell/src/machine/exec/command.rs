@@ -598,10 +598,21 @@ pub async fn run_library(
     }
 }
 
+/// Outcome of feeding a started host program or `Execute` request to completion.
+pub enum HostOutcome {
+    Ran(i32),
+    Refused { status: i32, message: String },
+}
+
 /// Run a program the host runs: feed it standard input a chunk at a time, and write what it
-/// writes, until it exits. A host that answers a feed with anything else ends the program.
+/// writes, until it exits or is refused. A host that answers a feed with anything else ends it.
 /// A program whose host says it reads no `input` is fed none: its input stays for the next reader.
-pub async fn run_host(sh: &mut Shell, name: &str, program: RequestKey, input: bool) -> Status {
+pub async fn run_host_outcome(
+    sh: &mut Shell,
+    name: &str,
+    program: RequestKey,
+    input: bool,
+) -> Result<HostOutcome, Flow> {
     let mut eof = !input;
     loop {
         let data = if eof {
@@ -616,7 +627,7 @@ pub async fn run_host(sh: &mut Shell, name: &str, program: RequestKey, input: bo
                 Err(error) => {
                     sh.error_text(&format!("{name}: -: {}\n", error.message()))
                         .await?;
-                    return Ok(1);
+                    return Ok(HostOutcome::Ran(1));
                 }
             }
         };
@@ -640,48 +651,56 @@ pub async fn run_host(sh: &mut Shell, name: &str, program: RequestKey, input: bo
                     write_or_die(sh, 2, &stderr).await?;
                 }
                 if let Some(status) = status {
-                    return Ok(status);
+                    return Ok(HostOutcome::Ran(status));
                 }
+            }
+            Reply::Refused { status, message } => {
+                return Ok(HostOutcome::Refused { status, message });
             }
             _ => {
                 sh.error_text(&format!("{name}: the host ended the program\n"))
                     .await?;
-                return Ok(1);
+                return Ok(HostOutcome::Ran(1));
             }
         }
     }
 }
 
 pub async fn run_program(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, words: Vec<String>) -> Status {
-    if name.contains('/') {
-        sh.error_line(&format!("{name}: No such file or directory"))
-            .await?;
-        return Ok(127);
-    }
-    if sh.programs.get(name) == Some(&ProgramKind::Library) {
-        if let Some(status) = run_library(ctx, sh, name, words).await? {
-            return Ok(status);
-        }
-        return not_found(sh, name).await;
-    }
-    let key = sh.key();
-    let start = Request::Start {
-        name: name.to_owned(),
-        args: words.iter().skip(1).cloned().collect(),
-        cwd: sh.cwd.clone(),
-        piped: sh.exec.piped,
-    };
-    match io::host_call(&sh.hub, key.clone(), start).await? {
-        Reply::Library => match run_library(ctx, sh, name, words).await? {
-            Some(status) => Ok(status),
-            None => not_found(sh, name).await,
-        },
-        Reply::Started { input } => run_host(sh, name, key, input).await,
-        Reply::Refused { status, message } => {
+    run_program_with_path(ctx, sh, name, words, false).await
+}
+
+pub async fn run_program_with_path(
+    ctx: &Ctx<'_>,
+    sh: &mut Shell,
+    name: &str,
+    words: Vec<String>,
+    use_default_path: bool,
+) -> Status {
+    match super::lookup::resolve_and_execute(ctx, sh, name, words, use_default_path).await? {
+        super::lookup::ExecOutcome::Ran(status) => Ok(status),
+        super::lookup::ExecOutcome::Refused { status, message } => {
             sh.error_line(&format!("{name}: {message}")).await?;
             Ok(status)
         }
-        _ => not_found(sh, name).await,
+        super::lookup::ExecOutcome::NotRunnable { is_dir } => {
+            let reason = if is_dir {
+                "Is a directory"
+            } else {
+                "Permission denied"
+            };
+            sh.error_line(&format!("{name}: {reason}")).await?;
+            Ok(126)
+        }
+        super::lookup::ExecOutcome::NotFound => {
+            if name.contains('/') {
+                sh.error_line(&format!("{name}: No such file or directory"))
+                    .await?;
+                Ok(127)
+            } else {
+                not_found(sh, name).await
+            }
+        }
     }
 }
 

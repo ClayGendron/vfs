@@ -70,7 +70,7 @@ from vfs.results import (
     classified,
     refused,
 )
-from vfs.results.execution import run_of
+from vfs.results.execution import ExecStreams, run_of, writes_from_run
 from vfs.shell.budgets import ShellBudgets
 from vfs.storage import SupportsRungsAt, TransportError
 from vfs.storage.grants import LEVEL_RANK
@@ -720,7 +720,7 @@ async def answer_bin_exec(
     env: Mapping[str, str] | None = None,
     call_template: Mapping[str, object],
     runtime: ToolExecRuntime,
-) -> Run:
+) -> ExecStreams:
     """Execute a registered host tool at ``/bin/<name>`` (or print its manual on ``--help``)."""
     parsed = _split_bin_target(full)
     is_help = bool(words) and words[0] == "--help" and arguments is None
@@ -728,23 +728,25 @@ async def answer_bin_exec(
 
     rungs = await _ask_rungs(mount, (parsed.seam,), who)
     if isinstance(rungs, list):
-        return run_of(refused("exec", *rungs))
+        return _streams_of(run_of(refused("exec", *rungs)))
     rung = rungs[parsed.seam]
     if who.is_anonymous and LEVEL_RANK[rung] < LEVEL_RANK[required_rung]:
-        return run_of(refused("exec", classified(ErrorKind.unauthenticated, parsed.face)))
+        return _streams_of(run_of(refused("exec", classified(ErrorKind.unauthenticated, parsed.face))))
     if LEVEL_RANK[rung] < LEVEL_RANK["list"] or parsed.name not in catalogue.entries:
-        return run_of(refused("exec", classified(ErrorKind.not_found, parsed.face)))
+        return _streams_of(run_of(refused("exec", classified(ErrorKind.not_found, parsed.face))))
     if parsed.deeper:
-        return run_of(refused("exec", classified(ErrorKind.wrong_kind, parsed.face, detail="file")))
+        return _streams_of(run_of(refused("exec", classified(ErrorKind.wrong_kind, parsed.face, detail="file"))))
     if LEVEL_RANK[rung] < LEVEL_RANK[required_rung]:
         detail = f"requires {required_rung}"
-        return run_of(refused("exec", classified(ErrorKind.permission_denied, parsed.face, detail=detail)))
+        return _streams_of(run_of(refused("exec", classified(ErrorKind.permission_denied, parsed.face, detail=detail))))
 
     entry = catalogue.entries[parsed.name]
 
     if is_help:
         if stdin is not None:
-            return bind_refusal_run(parsed.face, entry.binding.format_refusal("standard input was not read"))
+            return _streams_of(
+                bind_refusal_run(parsed.face, entry.binding.format_refusal("standard input was not read"))
+            )
         if runtime.has_exec_policy():
             help_call = {
                 **call_template,
@@ -754,12 +756,12 @@ async def answer_bin_exec(
                 "stdin": None,
             }
             if (denied := await runtime.admit_exec(help_call)) is not None:
-                return run_of(denied)
-        return Run(ops=("exec",), stdout=entry.manual, stderr="", exit_code=0)
+                return _streams_of(run_of(denied))
+        return _streams_of(Run(ops=("exec",), stdout=entry.manual, stderr="", exit_code=0))
 
     if current_exec_depth() >= runtime.hop_budget:
         detail = f"{entry.name}: exec depth exceeds {runtime.hop_budget}"
-        return run_of(refused("exec", classified(ErrorKind.budget_exhausted, parsed.face, detail=detail)))
+        return _streams_of(run_of(refused("exec", classified(ErrorKind.budget_exhausted, parsed.face, detail=detail))))
 
     with exec_depth():
         tool_deadline = entry.descriptor.deadline
@@ -781,7 +783,7 @@ async def answer_bin_exec(
             read_file=runtime.read_file,
         )
         if isinstance(prepared, Run):
-            return prepared
+            return _streams_of(prepared)
 
         mode: Literal["arguments", "json_text"] = prepared.mode
         checked_arguments = prepared.arguments
@@ -794,9 +796,11 @@ async def answer_bin_exec(
             try:
                 text_bytes = len(raw_text.encode("utf-8"))
             except UnicodeEncodeError:  # pragma: no cover - UTF-8 words checked before bind_words
-                return _invalid_arguments_run(entry.name, parsed.face, (_ArgumentIssue((), "json_invalid"),))
+                return _streams_of(
+                    _invalid_arguments_run(entry.name, parsed.face, (_ArgumentIssue((), "json_invalid"),))
+                )
             if text_bytes > TOOL_INPUT_BYTES:  # pragma: no cover - checked before bind_words and for stdin
-                return input_budget_run(entry.name, parsed.face, TOOL_INPUT_BYTES)
+                return _streams_of(input_budget_run(entry.name, parsed.face, TOOL_INPUT_BYTES))
             offload_check = text_bytes >= TOOL_CHECK_OFFLOAD_BYTES
         else:
             assert checked_arguments is not None
@@ -806,7 +810,9 @@ async def answer_bin_exec(
             if walk == "offload":
                 offload_check = True
             elif walk is not None:
-                return _invalid_arguments_run(entry.name, parsed.face, (walk,), option_labels=option_labels)
+                return _streams_of(
+                    _invalid_arguments_run(entry.name, parsed.face, (walk,), option_labels=option_labels)
+                )
 
         want_step_obj = runtime.has_exec_policy()
 
@@ -828,14 +834,14 @@ async def answer_bin_exec(
             try:
                 checked = await run_in_tool_thread(runtime.places, _check_work, deadline, logger=_tools_log)
             except TimeoutError:
-                return timeout_run(entry.name, parsed.face)
+                return _streams_of(timeout_run(entry.name, parsed.face))
         else:
             checked = _check_work()
         if isinstance(checked, Run):
-            return checked
+            return _streams_of(checked)
         if isinstance(checked, _CheckFailed):
             _tools_log.error("tool %s validator failed:\n%s", entry.name, checked.failed_tb)
-            return _tool_failed_run(entry.name)
+            return _streams_of(_tool_failed_run(entry.name))
 
         if runtime.has_exec_policy():
             step_arguments = checked.step_arguments
@@ -849,7 +855,7 @@ async def answer_bin_exec(
                 "stdin": None,
             }
             if (denied := await runtime.admit_exec(policy_call)) is not None:
-                return run_of(denied)
+                return _streams_of(run_of(denied))
 
         if deadline is None:
             deadline = Deadline.after(timeout_seconds)
@@ -889,19 +895,19 @@ async def answer_bin_exec(
                         on_drop=_drop_plain_outcome,
                     )
                 except TimeoutError:
-                    return timeout_run(entry.name, parsed.face)
+                    return _streams_of(timeout_run(entry.name, parsed.face))
                 finally:
                     if place_borrow is not None:
                         place_borrow.revoke()
                 if plain_out.failed_tb is not None:
                     _tools_log.error("tool %s failed:\n%s", entry.name, plain_out.failed_tb)
-                    return _tool_failed_run(entry.name)
+                    return _streams_of(_tool_failed_run(entry.name))
                 if plain_out.converted is not None:
                     if plain_out.converted.failed_tb is not None:
                         _tools_log.error(
                             "tool %s return conversion failed:\n%s", entry.name, plain_out.converted.failed_tb
                         )
-                    return plain_out.converted.run
+                    return _converted_to_streams(plain_out.converted)
                 body_awaitable = plain_out.awaitable
 
             return await _run_async_and_convert(
@@ -1494,10 +1500,22 @@ class _CheckFailed(NamedTuple):
 
 
 class _ConvertedRun(NamedTuple):
-    """Normalized ``Run`` plus optional traceback deferred to the caller's loop for logging."""
+    """Normalized ``Run`` plus exact byte writes and optional deferred traceback."""
 
     run: Run
     failed_tb: str | None = None
+    writes: tuple[tuple[int, bytes], ...] | None = None
+
+
+def _streams_of(run: Run) -> ExecStreams:
+    """Wrap *run* into ``ExecStreams`` by encoding its text streams as UTF-8."""
+    return ExecStreams(writes_from_run(run), run)
+
+
+def _converted_to_streams(converted: _ConvertedRun) -> ExecStreams:
+    """Turn a converted tool return into ``ExecStreams``, keeping raw bytes when captured."""
+    writes = writes_from_run(converted.run) if converted.writes is None else converted.writes
+    return ExecStreams(writes, converted.run)
 
 
 class _BodyOutcome(NamedTuple):
@@ -1705,13 +1723,13 @@ async def _run_async_and_convert(
     places: ToolPlaces,
     left_tasks: LeftToolTasks,
     on_body_done: Callable[[], None] | None = None,
-) -> Run:
+) -> ExecStreams:
     """Await an async tool body (or returned awaitable) under *deadline* and convert its return value."""
     remaining = deadline.remaining()
     if remaining is not None and remaining <= 0:
         if inspect.iscoroutine(awaitable):
             awaitable.close()
-        return timeout_run(entry.name, face)
+        return _streams_of(timeout_run(entry.name, face))
 
     async def _run_coro() -> _BodyOutcome:
         try:
@@ -1743,21 +1761,21 @@ async def _run_async_and_convert(
     if task in pending:
         left_tasks.track(task, entry.name)
         task.cancel()
-        return timeout_run(entry.name, face)
+        return _streams_of(timeout_run(entry.name, face))
     if task.cancelled():
         _tools_log.error("tool %s failed: body raised CancelledError", entry.name)
-        return _tool_failed_run(entry.name)
+        return _streams_of(_tool_failed_run(entry.name))
 
     async_out = task.result()
     if async_out.reraise_kb is not None:
         raise async_out.reraise_kb
     if async_out.failed_tb is not None:
         _tools_log.error("tool %s failed:\n%s", entry.name, async_out.failed_tb)
-        return _tool_failed_run(entry.name)
+        return _streams_of(_tool_failed_run(entry.name))
     if async_out.converted is not None:
         if async_out.converted.failed_tb is not None:
             _tools_log.error("tool %s return conversion failed:\n%s", entry.name, async_out.converted.failed_tb)
-        return async_out.converted.run
+        return _converted_to_streams(async_out.converted)
 
     value = async_out.value
     if value is None or isinstance(value, (str, bytes, bytearray, memoryview)):
@@ -1771,12 +1789,12 @@ async def _run_async_and_convert(
                 logger=_tools_log,
             )
         except TimeoutError:
-            return timeout_run(entry.name, face)
+            return _streams_of(timeout_run(entry.name, face))
     else:
         converted = _convert_return_to_run(entry.name, face, value)
     if converted.failed_tb is not None:
         _tools_log.error("tool %s return conversion failed:\n%s", entry.name, converted.failed_tb)
-    return converted.run
+    return _converted_to_streams(converted)
 
 
 def _needs_conversion_offload(value: Any, *, value_cap: int, char_cap: int) -> bool:
@@ -1863,6 +1881,11 @@ def _convert_return_to_run(tool_name: str, face: Path, value: Any) -> _Converted
         detail = f"{tool_name}: tool ran, but its output exceeded {TOOL_OUTPUT_BYTES} bytes and was dropped"
         return _ConvertedRun(run_of(refused("exec", classified(ErrorKind.budget_exhausted, face, detail=detail))))
 
+    writes: list[tuple[int, bytes]] = []
+    if stdout_bytes:
+        writes.append((1, stdout_bytes))
+    if stderr_bytes:
+        writes.append((2, stderr_bytes))
     return _ConvertedRun(
         Run(
             ops=("exec",),
@@ -1870,7 +1893,8 @@ def _convert_return_to_run(tool_name: str, face: Path, value: Any) -> _Converted
             stderr=stderr_bytes.decode("utf-8", errors="replace"),
             exit_code=exit_code,
             errors=warnings,
-        )
+        ),
+        writes=tuple(writes),
     )
 
 

@@ -114,6 +114,8 @@ class ExportError(Exception):
 def export(source: Path, documentation: Path, *, package: str = PACKAGE) -> dict[str, Any]:
     """The public API of *package* under *source*, placed on the API pages of *documentation*."""
     names = public_names(source / package / "__init__.py")
+    line_methods = _line_methods(source / package / "ops.py")
+    hidden_members = {f"{package}.base.AsyncVirtualFileSystem": line_methods} if line_methods else {}
     api, internal = _api_and_internal(api_blocks(documentation, package))
     _check_placement(names, api, package)
     terms = glossary_terms(documentation)
@@ -121,11 +123,15 @@ def export(source: Path, documentation: Path, *, package: str = PACKAGE) -> dict
     resolved = {name: _resolved(loaded, name, package) for name in names}
     # Where each exported name is defined: a class a module lists is described in full only if it is not one.
     exported = frozenset(target.path for target in resolved.values())
-    objects = {name: _describe_object(target, terms, exported) for name, target in resolved.items()}
+    objects = {
+        name: _describe_object(target, terms, exported, hidden=hidden_members) for name, target in resolved.items()
+    }
     private = {name: _private_target(loaded, name, pages, exported, package) for name, pages in internal.items()}
-    internals = {name: _describe_object(target, terms, exported) for name, target in private.items()}
+    internals = {
+        name: _describe_object(target, terms, exported, hidden=hidden_members) for name, target in private.items()
+    }
     public, listing = _public_paths(resolved)
-    book = _Book(package, loaded, resolved, public, listing, api, internal, terms)
+    book = _Book(package, loaded, resolved, public, listing, api, internal, terms, hidden_members)
     _check_signatures(book)
     glossary = _describe_glossary(_written_terms(documentation), documentation, book)
     return {"names": names, "objects": objects, "internals": internals, "glossary": glossary}
@@ -164,6 +170,24 @@ def public_names(init: Path) -> list[str]:
             return list(ast.literal_eval(node.value))
     msg = f"{init} defines no __all__"
     raise ExportError(msg)
+
+
+def _line_methods(ops_file: Path) -> frozenset[str]:
+    """The router's line-only methods named in ``ops.LINE_METHODS``, read from source without importing it."""
+    if not ops_file.is_file():
+        return frozenset()
+    tree = ast.parse(ops_file.read_text(encoding="utf-8"))
+    for node in tree.body:
+        target = node.target if isinstance(node, ast.AnnAssign) else None
+        if (
+            isinstance(target, ast.Name)
+            and target.id == "LINE_METHODS"
+            and isinstance(node.value, ast.Call)
+            and node.value.args
+            and isinstance(node.value.args[0], (ast.Set, ast.List, ast.Tuple))
+        ):
+            return frozenset(ast.literal_eval(node.value.args[0]))
+    return frozenset()
 
 
 def glossary_terms(documentation: Path) -> dict[str, str]:
@@ -348,6 +372,7 @@ class _Book(NamedTuple):
     api: dict[str, list[str]]
     internal: dict[str, list[str]]
     terms: dict[str, str]
+    hidden: dict[str, frozenset[str]]
 
 
 def _public_paths(resolved: dict[str, griffe.Object]) -> tuple[dict[str, str], frozenset[str]]:
@@ -475,8 +500,10 @@ def _placed(target: griffe.Object, book: _Book) -> tuple[str, str | None, bool]:
         # A module that lists its own names reaches those names alone, and each is in the book by its own path.
         if exported is None or (cut < len(parts) and above in book.listing):
             continue
-        # A page draws the public members of a name. A private member beneath it is on no page.
+        # A page draws the public members of a name. A private or line-only member beneath it is on no page.
         if not all(_is_public(part) for part in parts[cut:]):
+            break
+        if cut < len(parts) and parts[cut] in book.hidden.get(above, frozenset()):
             break
         return ".".join([exported, *parts[cut:]]), book.api[exported.partition(".")[0]][0], True
     inside = parts[1:]
@@ -543,7 +570,7 @@ def _check_signatures(book: _Book) -> None:
     """
     unreached: dict[str, list[str]] = {}
     for name, target in book.resolved.items():
-        for holder, annotation in _annotations(name, target):
+        for holder, annotation in _annotations(name, target, hidden=book.hidden):
             for named in _package_types(annotation, book):
                 if not _placed(named, book)[2] and holder not in unreached.setdefault(named.path, []):
                     unreached[named.path].append(holder)
@@ -558,7 +585,9 @@ def _check_signatures(book: _Book) -> None:
     raise ExportError(msg)
 
 
-def _annotations(name: str, target: griffe.Object) -> Iterator[tuple[str, str | griffe.Expr]]:
+def _annotations(
+    name: str, target: griffe.Object, *, hidden: dict[str, frozenset[str]] | None = None
+) -> Iterator[tuple[str, str | griffe.Expr]]:
     """Each annotation a caller reads under an exported name, with the name of the member that writes it."""
     if isinstance(target, griffe.Function):
         for parameter in target.parameters:
@@ -574,9 +603,11 @@ def _annotations(name: str, target: griffe.Object) -> Iterator[tuple[str, str | 
             yield name, target.value
     elif target.is_class or target.is_module:
         constructor = target.members.get("__init__")
-        members = _public_members(target) + ([constructor] if isinstance(constructor, griffe.Function) else [])
+        members = _public_members(target, hidden=hidden) + (
+            [constructor] if isinstance(constructor, griffe.Function) else []
+        )
         for member in members:
-            yield from _annotations(f"{name}.{member.name}", member)
+            yield from _annotations(f"{name}.{member.name}", member, hidden=hidden)
 
 
 def _package_types(annotation: str | griffe.Expr, book: _Book) -> Iterator[griffe.Object]:
@@ -612,11 +643,17 @@ def _resolved(loaded: griffe.Object | griffe.Alias, name: str, package: str) -> 
         raise ExportError(msg) from error
 
 
-def _describe_object(target: griffe.Object, terms: dict[str, str], exported: frozenset[str]) -> dict[str, Any]:
+def _describe_object(
+    target: griffe.Object,
+    terms: dict[str, str],
+    exported: frozenset[str],
+    *,
+    hidden: dict[str, frozenset[str]] | None = None,
+) -> dict[str, Any]:
     """One exported name: its kind, signature, bases, docstring and members."""
     members: list[dict[str, Any]] = []
     if target.is_class or target.is_module:
-        members = [_describe_member(member, terms, exported) for member in _public_members(target)]
+        members = [_describe_member(member, terms, exported) for member in _public_members(target, hidden=hidden)]
     alias = target if isinstance(target, griffe.Attribute) else None
     return {
         "kind": target.kind.value,
@@ -655,7 +692,7 @@ def _describe_member(
     }
 
 
-def _public_members(target: griffe.Object) -> list[griffe.Object]:
+def _public_members(target: griffe.Object, *, hidden: dict[str, frozenset[str]] | None = None) -> list[griffe.Object]:
     """A class's public attributes and functions, or what a module offers, in source order.
 
     A module that writes its own ``__all__`` offers exactly that list, in the list's order, and a name it
@@ -663,9 +700,10 @@ def _public_members(target: griffe.Object) -> list[griffe.Object]:
     """
     if isinstance(target, griffe.Module) and target.exports is not None:
         return [_listed(target, str(name)) for name in target.exports]
+    excluded = hidden.get(target.path, frozenset()) if hidden else frozenset()
     members: list[griffe.Object] = []
     for name, member in target.members.items():
-        if isinstance(member, griffe.Alias) or name == "__init__" or not _is_public(name):
+        if isinstance(member, griffe.Alias) or name == "__init__" or not _is_public(name) or name in excluded:
             continue
         # A module's special names, such as ``__all__``, say how it is imported, not what it holds.
         if target.is_module and name.startswith("__"):

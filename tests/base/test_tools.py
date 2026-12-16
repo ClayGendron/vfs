@@ -2450,7 +2450,7 @@ async def test_exec_edge_cases_help_denial_validator_failures_self_cancel_and_co
         places=fs._tool_places,
         left_tasks=fs._left_tool_tasks,
     )
-    assert not r_exp.success and r_exp.exit_code == 124
+    assert not r_exp.run.success and r_exp.run.exit_code == 124
     assert coro.cr_frame is None
 
     # _needs_conversion_offload paths: big string in dict, small & big bytes in dict, shared ref, BaseModel, timeout.
@@ -4157,6 +4157,14 @@ async def test_nested_calls_are_judged_logged_with_parent_and_carry_via() -> Non
         "write_err": ErrorKind.policy_denied.value,
     }
     assert seen == [("exec", None), ("stat", None), ("write", None)]
+
+    # Invoked from a shell line: policy sees exec with via=Line, and tool verbs with via=Line.
+    deny_write = False
+    seen.clear()
+    r3 = await fs.cli("read_and_write", authority=ANN)
+    assert r3.success and json.loads(r3.stdout) == {"stat_ok": True, "write_ok": True, "write_err": None}
+    assert any(op == "exec" and via is not None and via.text == "read_and_write" for op, via in seen)
+    assert any(op == "write" and via is not None and via.text == "read_and_write" for op, via in seen)
     await fs.close()
 
 

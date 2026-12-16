@@ -995,3 +995,286 @@ fn pipeline_stages_keep_their_own_substitution_status() {
         "sibling pipeline substitutions inflated each other's xtrace depth:\n{stderr}"
     );
 }
+
+#[test]
+fn a_command_word_is_looked_up_after_a_function_and_a_builtin() {
+    let mut host = MemoryHost::new();
+    host.add_dir("/work/sub");
+    host.add_executable("/work/echo", b"echo from-file\n");
+    host.add_executable("/work/myfn", b"echo from-file\n");
+    host.add_executable("/work/hostcmd", b"echo from-file\n");
+    host.add_executable("/work/curl", b"echo from-file\n");
+    host.add_executable("/work/tool", b"echo from-work\n");
+    host.add_executable("/work/sub/tool", b"echo from-sub\n");
+    host.add_executable("/alt/tool", b"echo from-alt\n");
+    host.add_executable("/bin/tool", b"echo from-bin\n");
+    host.add_program_without_input("hostcmd", |_, _| (b"from-host\n".to_vec(), Vec::new(), 0));
+    host.refuse_program("curl", 126, "network access is not available");
+
+    let run_with = |host: &mut MemoryHost, line: &str| {
+        let mut cfg = config(host, Limits::default());
+        cfg.cwd = "/work".to_owned();
+        cfg.env.push(("PATH".to_owned(), "/bin".to_owned()));
+        cfg.programs
+            .push(("hostcmd".to_owned(), shell::machine::ProgramKind::Host));
+        host.run(line, cfg)
+    };
+
+    // Function beats file; builtin beats file; host program & refused curl send no Lookup.
+    let out = run_with(
+        &mut host,
+        "PATH=/work:/bin; myfn() { echo from-fn; }; myfn; echo from-builtin; hostcmd; curl; echo $?",
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "from-fn\nfrom-builtin\nfrom-host\n126\n"
+    );
+    assert!(
+        !out.requests.iter().any(|r| r.contains("Lookup")),
+        "expected no Lookup for fn/builtin/host/curl: {:?}",
+        out.requests
+    );
+
+    // Prefix assignment of PATH searches only that PATH for that command.
+    let prefix = run_with(&mut host, "PATH=/alt tool");
+    assert_eq!(String::from_utf8(prefix.stdout).unwrap(), "from-alt\n");
+    assert!(
+        prefix
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup { candidates: [\"/alt/tool\"]")),
+        "{:?}",
+        prefix.requests
+    );
+
+    // Empty component, empty PATH, unset PATH, relative component after cd, deduplication.
+    let empty_comp = run_with(&mut host, "PATH=:/bin::/bin:/alt: tool");
+    assert!(
+        empty_comp
+            .requests
+            .iter()
+            .any(|r| r
+                .contains("Lookup { candidates: [\"/work/tool\", \"/bin/tool\", \"/alt/tool\"]")),
+        "{:?}",
+        empty_comp.requests
+    );
+    let empty_path = run_with(&mut host, "PATH= tool");
+    assert!(
+        empty_path
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup { candidates: [\"/work/tool\"]")),
+        "{:?}",
+        empty_path.requests
+    );
+    let unset_path = run_with(&mut host, "unset PATH; tool");
+    assert!(
+        unset_path
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup { candidates: [\"/work/tool\"]")),
+        "{:?}",
+        unset_path.requests
+    );
+    let rel = run_with(&mut host, "cd /work; PATH=sub:/bin tool");
+    assert_eq!(String::from_utf8(rel.stdout).unwrap(), "from-sub\n");
+    assert!(
+        rel.requests
+            .iter()
+            .any(|r| r.contains("Lookup { candidates: [\"/work/sub/tool\", \"/bin/tool\"]")),
+        "{:?}",
+        rel.requests
+    );
+
+    // command -p uses config.default_path even after PATH changed.
+    let cmd_p = run_with(&mut host, "PATH=/alt; command -p tool");
+    assert_eq!(String::from_utf8(cmd_p.stdout).unwrap(), "from-bin\n");
+    assert!(
+        cmd_p
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup { candidates: [\"/bin/tool\"]")),
+        "{:?}",
+        cmd_p.requests
+    );
+
+    // Slash word names one candidate and sends no Start.
+    let slash = run_with(&mut host, "./sub/tool");
+    assert_eq!(String::from_utf8(slash.stdout).unwrap(), "from-sub\n");
+    assert!(
+        slash
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup { candidates: [\"/work/sub/tool\"]")),
+        "{:?}",
+        slash.requests
+    );
+    assert!(
+        !slash.requests.iter().any(|r| r.contains("Start {")),
+        "{:?}",
+        slash.requests
+    );
+}
+
+#[test]
+fn type_command_which_and_hash_report_what_a_command_would_run() {
+    let mut host = MemoryHost::new();
+    host.add_dir("/work");
+    host.add_executable("/first/tool", b"echo 1\n");
+    host.add_executable("/second/tool", b"echo 2\n");
+    host.add_executable("/first/echo", b"echo file-echo\n");
+    host.add_file("/first/nobit", b"echo no\n");
+    host.add_executable("/work/local.sh", b"echo local\n");
+
+    let mut cfg = config(&host, Limits::default());
+    cfg.cwd = "/work".to_owned();
+    cfg.env
+        .push(("PATH".to_owned(), "/first:/second:/first".to_owned()));
+
+    let script = concat!(
+        "f() { :; }\n",
+        "type tool; echo s1=$?\n",
+        "type -t tool; echo s2=$?\n",
+        "type -p tool; echo s3=$?\n",
+        "type -P tool; echo s4=$?\n",
+        "type -a tool; echo s5=$?\n",
+        "type -P echo; echo s6=$?\n",
+        "type -a echo; echo s7=$?\n",
+        "type ./local.sh; type -p ./local.sh; command -v ./local.sh; which ./local.sh\n",
+        "command -v tool; command -V tool\n",
+        "which tool; echo w1=$?; which echo; echo w2=$?; which nobit; echo w3=$?\n",
+        "type nobit 2>/dev/null; echo nb=$?\n",
+        "hash; echo h0=$?\n",
+        "hash tool; echo h1=$?\n",
+        "hash echo; echo h2=$?\n",
+        "hash f; echo h3=$?\n",
+        "hash -t tool; echo h4=$?\n",
+        "hash -t missing 2>&1; echo h5=$?\n",
+        "hash missing 2>&1; echo h6=$?\n",
+        "hash -r; echo h7=$?\n",
+    );
+    let out = host.run(script, cfg);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stdout.contains("tool is /first/tool\ns1=0\n"), "{stdout}");
+    assert!(stdout.contains("file\ns2=0\n"), "{stdout}");
+    assert!(stdout.contains("/first/tool\ns3=0\n"), "{stdout}");
+    assert!(stdout.contains("/first/tool\ns4=0\n"), "{stdout}");
+    // type -a deduplicates repeated /first on PATH.
+    assert!(
+        stdout.contains("tool is /first/tool\ntool is /second/tool\ns5=0\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("/first/echo\ns6=0\n"), "{stdout}");
+    assert!(
+        stdout.contains("echo is a shell builtin\necho is /first/echo\ns7=0\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("./local.sh is ./local.sh\n./local.sh\n./local.sh\n./local.sh\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("/first/tool\ntool is /first/tool\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("/first/tool\nw1=0\nw2=1\nw3=1\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("nb=1\n"), "{stdout}");
+    assert!(
+        stdout.contains("hash: hash table empty\nh0=0\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("h1=0\nh2=0\nh3=0\n"), "{stdout}");
+    assert!(stdout.contains("/first/tool\nh4=0\n"), "{stdout}");
+    assert!(
+        stdout.contains("hash: missing: not found\nh5=1\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("hash: missing: not found\nh6=1\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("h7=0\n"), "{stdout}");
+    assert!(stderr.is_empty(), "unexpected stderr: {stderr}");
+}
+
+#[test]
+fn xargs_env_and_timeout_resolve_a_command_as_a_line_does() {
+    let mut host = MemoryHost::new();
+    host.add_dir("/work");
+    host.add_executable("/work/s.sh", b"echo \"A=$A args=$*\"\n");
+
+    let run_with = |host: &mut MemoryHost, line: &str| {
+        let mut cfg = config(host, Limits::default());
+        cfg.cwd = "/work".to_owned();
+        cfg.env.push(("PATH".to_owned(), "/bin".to_owned()));
+        host.run(line, cfg)
+    };
+
+    let env_out = run_with(&mut host, "env A=1 ./s.sh hi");
+    assert_eq!(
+        env_out.status,
+        0,
+        "stderr: {:?}",
+        String::from_utf8_lossy(&env_out.stderr)
+    );
+    assert_eq!(String::from_utf8(env_out.stdout).unwrap(), "A=1 args=hi\n");
+    assert!(
+        env_out
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup { candidates: [\"/work/s.sh\"]"))
+    );
+    assert!(
+        env_out
+            .requests
+            .iter()
+            .any(|r| r.contains("Execute { path: \"/work/s.sh\""))
+    );
+
+    let xargs_out = run_with(&mut host, "printf 'one two\\n' | xargs ./s.sh");
+    assert_eq!(
+        xargs_out.status,
+        0,
+        "stderr: {:?}",
+        String::from_utf8_lossy(&xargs_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(xargs_out.stdout).unwrap(),
+        "A= args=one two\n"
+    );
+    assert!(
+        xargs_out
+            .requests
+            .iter()
+            .any(|r| r.contains("Execute { path: \"/work/s.sh\""))
+    );
+
+    let timeout_out = run_with(&mut host, "timeout 5 ./s.sh ok");
+    assert_eq!(
+        timeout_out.status,
+        0,
+        "stderr: {:?}",
+        String::from_utf8_lossy(&timeout_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(timeout_out.stdout).unwrap(),
+        "A= args=ok\n"
+    );
+    assert!(
+        timeout_out
+            .requests
+            .iter()
+            .any(|r| r.contains("Execute { path: \"/work/s.sh\"")
+                && r.contains("timeout_ms: Some(5000)")),
+        "{:?}",
+        timeout_out.requests
+    );
+
+    // find -exec stays refused.
+    let find_out = run_with(&mut host, "find /work -exec ./s.sh {} \\;");
+    assert_ne!(find_out.status, 0);
+}

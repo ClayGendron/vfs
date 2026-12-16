@@ -320,6 +320,10 @@ public methods; no storage answers one. With the ops and the management methods 
 router's whole public surface, ``ALL_OPS | MANAGEMENT_METHODS | FRONT_METHODS``, and the sync
 facade mirrors all three."""
 
+LINE_METHODS: Final[frozenset[str]] = frozenset({"exec_streams", "exec_takes_input"})
+"""Router coroutines called only by a shell line's host: neither ops nor exported verbs, and not mirrored on the
+blocking face."""
+
 # ---------------------------------------------------------------------------
 # The ladder — the rung each verb needs
 # ---------------------------------------------------------------------------

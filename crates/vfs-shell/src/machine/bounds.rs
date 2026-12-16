@@ -71,4 +71,9 @@ impl Bounds {
     pub fn reached(&self) -> bool {
         self.0.iter().any(|bound| bound.reached())
     }
+
+    /// Remaining milliseconds on the tightest open `timeout` bound, or `None` when unbounded.
+    pub fn min_left(&self) -> Option<u64> {
+        self.0.iter().map(|bound| bound.left.get()).min()
+    }
 }

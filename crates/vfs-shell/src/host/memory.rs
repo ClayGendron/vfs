@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::machine::{
-    Config, EndState, Entry, EntryKind, Fatal, HostError, Machine, ProgramKind, Reply, Request,
-    RequestKey, Status, Stream, ValueKind, WriteMode,
+    Config, EndState, Entry, EntryKind, Fatal, HostError, LookupEntry, Machine, ProgramKind, Reply,
+    Request, RequestKey, Status, Stream, ValueKind, WriteMode,
 };
 use crate::programs;
 
@@ -15,6 +15,8 @@ pub const USER: &str = "agent";
 /// The names `hostname` and `system` answer with: this host's, never the machine's it runs on.
 pub const HOST_NAME: &str = "reference";
 pub const SYSTEM: &str = "reference";
+/// Maximum nested `Execute` depth inside [`MemoryHost`].
+const MAX_EXEC_DEPTH: u32 = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Node {
@@ -56,6 +58,24 @@ pub struct Outcome {
 pub type HostProgram = fn(&[String], &[u8]) -> (Vec<u8>, Vec<u8>, i32);
 
 #[derive(Clone, Debug)]
+enum PendingRun {
+    Program {
+        program: HostProgram,
+        args: Vec<String>,
+        input: Vec<u8>,
+    },
+    Execute {
+        path: String,
+        args: Vec<String>,
+        cwd: String,
+        env: Vec<(String, String)>,
+        interpreter: bool,
+        arg0: Option<String>,
+        input: Vec<u8>,
+    },
+}
+
+#[derive(Clone, Debug)]
 pub struct MemoryHost {
     nodes: BTreeMap<String, Node>,
     random: u64,
@@ -65,8 +85,10 @@ pub struct MemoryHost {
     refusals: BTreeMap<String, (i32, String)>,
     /// The names this host hands back to the library's program of the same name at each start.
     handed_back: BTreeSet<String>,
-    /// Each running program by the key of its start: its program, its arguments, its input so far.
-    running: BTreeMap<RequestKey, (HostProgram, Vec<String>, Vec<u8>)>,
+    /// Each running program or `Execute` call by its request key.
+    running: BTreeMap<RequestKey, PendingRun>,
+    /// Current nesting depth of `Execute` calls in this host.
+    exec_depth: u32,
     /// The most bytes one read answers with, to move chunk boundaries.
     pub read_chunk: Option<u64>,
     /// The most children one listing answers with, to make a line list in pages; `None` answers
@@ -112,6 +134,7 @@ impl MemoryHost {
             refusals: BTreeMap::new(),
             handed_back: BTreeSet::new(),
             running: BTreeMap::new(),
+            exec_depth: 0,
             read_chunk: None,
             list_page: None,
             reverse_replies: false,
@@ -400,13 +423,67 @@ impl MemoryHost {
                     return Ok(Reply::Library);
                 }
                 let (program, input) = *self.programs.get(name).ok_or(HostError::NotFound)?;
-                self.running
-                    .insert(key.clone(), (program, args.clone(), Vec::new()));
+                self.running.insert(
+                    key.clone(),
+                    PendingRun::Program {
+                        program,
+                        args: args.clone(),
+                        input: Vec::new(),
+                    },
+                );
                 Ok(Reply::Started { input })
             }
+            Request::Lookup { candidates, .. } => {
+                let mut entries = Vec::new();
+                for (index, path) in candidates.iter().enumerate() {
+                    let Some(node) = self.nodes.get(path) else {
+                        continue;
+                    };
+                    let (readable, _) = self.access_of(path);
+                    let (kind, executable) = match node {
+                        Node::File { executable, .. } => (EntryKind::File, *executable),
+                        Node::Directory => (EntryKind::Directory, false),
+                    };
+                    entries.push(LookupEntry {
+                        index,
+                        kind,
+                        executable,
+                        readable,
+                    });
+                }
+                Ok(Reply::Found { entries })
+            }
+            Request::Execute {
+                path,
+                args,
+                cwd,
+                piped,
+                env,
+                interpreter,
+                arg0,
+                ..
+            } => {
+                self.running.insert(
+                    key.clone(),
+                    PendingRun::Execute {
+                        path: path.clone(),
+                        args: args.clone(),
+                        cwd: cwd.clone(),
+                        env: env.clone(),
+                        interpreter: *interpreter,
+                        arg0: arg0.clone(),
+                        input: Vec::new(),
+                    },
+                );
+                Ok(Reply::Started { input: *piped })
+            }
             Request::Feed { program, data, eof } => {
-                let (_, _, input) = self.running.get_mut(program).ok_or(HostError::Invalid)?;
-                input.extend_from_slice(data);
+                let pending = self.running.get_mut(program).ok_or(HostError::Invalid)?;
+                match pending {
+                    PendingRun::Program { input, .. } | PendingRun::Execute { input, .. } => {
+                        input.extend_from_slice(data);
+                    }
+                }
                 if !*eof {
                     return Ok(Reply::Output {
                         stdout: Vec::new(),
@@ -414,13 +491,95 @@ impl MemoryHost {
                         status: None,
                     });
                 }
-                let (run, args, input) = self.running.remove(program).ok_or(HostError::Invalid)?;
-                let (stdout, stderr, status) = run(&args, &input);
-                Ok(Reply::Output {
-                    stdout,
-                    stderr,
-                    status: Some(status),
-                })
+                let done = self.running.remove(program).ok_or(HostError::Invalid)?;
+                match done {
+                    PendingRun::Program {
+                        program: run,
+                        args,
+                        input,
+                    } => {
+                        let (stdout, stderr, status) = run(&args, &input);
+                        Ok(Reply::Output {
+                            stdout,
+                            stderr,
+                            status: Some(status),
+                        })
+                    }
+                    PendingRun::Execute {
+                        path,
+                        args,
+                        cwd,
+                        env,
+                        interpreter,
+                        arg0,
+                        input,
+                    } => {
+                        if self.exec_depth >= MAX_EXEC_DEPTH {
+                            return Ok(Reply::Refused {
+                                status: 137,
+                                message: format!("exec depth exceeded {MAX_EXEC_DEPTH}"),
+                            });
+                        }
+                        let (data, executable) = match self.nodes.get(&path) {
+                            Some(Node::File { data, executable }) => (data.clone(), *executable),
+                            Some(Node::Directory) => {
+                                return Ok(Reply::Refused {
+                                    status: 126,
+                                    message: "Is a directory".to_owned(),
+                                });
+                            }
+                            None => {
+                                return Ok(Reply::Refused {
+                                    status: 127,
+                                    message: "No such file or directory".to_owned(),
+                                });
+                            }
+                        };
+                        let (readable, _) = self.access_of(&path);
+                        if !readable || (!interpreter && !executable) {
+                            return Ok(Reply::Refused {
+                                status: 126,
+                                message: "Permission denied".to_owned(),
+                            });
+                        }
+                        if data.contains(&0) {
+                            let message = if interpreter {
+                                "cannot execute binary file"
+                            } else {
+                                "cannot execute binary file: Exec format error"
+                            };
+                            return Ok(Reply::Refused {
+                                status: 126,
+                                message: message.to_owned(),
+                            });
+                        }
+                        let Ok(text) = String::from_utf8(data) else {
+                            let message = if interpreter {
+                                "cannot execute binary file"
+                            } else {
+                                "cannot execute binary file: Exec format error"
+                            };
+                            return Ok(Reply::Refused {
+                                status: 126,
+                                message: message.to_owned(),
+                            });
+                        };
+                        let mut cfg = self.config();
+                        cfg.cwd = cwd;
+                        cfg.env = env;
+                        cfg.name = arg0.unwrap_or(path);
+                        cfg.args = args;
+                        cfg.stdin = input;
+                        self.exec_depth = self.exec_depth.saturating_add(1);
+                        let outcome = self.run(&text, cfg);
+                        self.exec_depth = self.exec_depth.saturating_sub(1);
+                        Ok(Reply::Output {
+                            stdout: outcome.stdout,
+                            stderr: outcome.stderr,
+                            status: Some(outcome.status),
+                        })
+                    }
+                }
             }
             Request::Read {
                 path,

@@ -111,15 +111,17 @@ Example:
         name: "which",
         follows: "",
         text: r"Usage: which [NAME]...
-Print the file each NAME runs; here no NAME has one.
+Print the runnable file each NAME resolves to on PATH.
 
-Every command word of this shell is a builtin, at no path, so which
-prints nothing. type NAME says what a NAME is.
+A NAME with a slash is checked at that path. Keywords, functions and
+builtins of this shell have no file path here and print nothing.
+type NAME says what a NAME is.
 ",
-        tail: r"Exit status: 1 always, as no NAME has a file; 2 a misuse.
+        tail: r"Exit status: 0 every NAME resolved to a runnable file; 1 any did not
+or no NAME was given; 2 a misuse.
 
 Example:
-  type grep   # grep is a shell builtin
+  which deploy
 ",
     },
     Manual {

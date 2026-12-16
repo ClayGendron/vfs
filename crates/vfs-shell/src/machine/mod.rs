@@ -6,7 +6,7 @@
 
 mod arith;
 pub(crate) mod bounds;
-mod builtins;
+pub(crate) mod builtins;
 pub use builtins::builtin_names;
 pub(crate) use builtins::read_answer;
 pub(crate) mod children;
@@ -130,6 +130,8 @@ pub struct Config {
     pub host_manuals: Vec<(String, String)>,
     /// Host-provided short names mapping an alias to the canonical manual name.
     pub host_spellings: Vec<(String, String)>,
+    /// The default `PATH` searched by `command -p`, whatever the line changes `PATH` to.
+    pub default_path: String,
 }
 
 impl Default for Config {
@@ -146,6 +148,7 @@ impl Default for Config {
             brand: crate::manuals::DEFAULT_BRAND.to_owned(),
             host_manuals: Vec::new(),
             host_spellings: Vec::new(),
+            default_path: "/bin".to_owned(),
         }
     }
 }
@@ -329,12 +332,40 @@ pub enum Request {
         piped: bool,
     },
     /// Give a program the host runs the next bytes of its standard input, `eof` once they end,
-    /// and take what it has written since. `program` is the key of its `Start`.
+    /// and take what it has written since. `program` is the key of its `Start` or `Execute`.
     Feed {
         program: RequestKey,
         data: Vec<u8>,
         eof: bool,
     },
+    /// Look up command candidates on `PATH` (or a single slash path) in one batch.
+    /// `command` is the bare command name when resolving a command to execute, so a miss
+    /// may answer with a host hint; `None` for slash paths and query builtins.
+    Lookup {
+        candidates: Vec<String>,
+        command: Option<String>,
+    },
+    /// Execute a resolved file or tool at `path` via `exec` (or directly as a script when
+    /// `interpreter` is true for `bash FILE` / `sh FILE`).
+    Execute {
+        path: String,
+        args: Vec<String>,
+        cwd: String,
+        piped: bool,
+        env: Vec<(String, String)>,
+        interpreter: bool,
+        arg0: Option<String>,
+        timeout_ms: Option<u64>,
+    },
+}
+
+/// One visible candidate returned in [`Reply::Found`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LookupEntry {
+    pub index: usize,
+    pub kind: EntryKind,
+    pub executable: bool,
+    pub readable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -491,11 +522,15 @@ pub enum Reply {
         entries: Vec<Entry>,
         next: Option<String>,
     },
+    /// To a `Lookup`: every candidate the caller can see, by candidate index.
+    Found {
+        entries: Vec<LookupEntry>,
+    },
     Text(String),
     Error(HostError),
     /// To a `Start`: run the library's program of that name.
     Library,
-    /// To a `Start`: the host runs the program; feed it. `input` says the program reads its
+    /// To a `Start` or `Execute`: the host runs the program; feed it. `input` says the program reads its
     /// standard input: without it the machine reads none, and each feed says the input ended.
     Started {
         input: bool,
@@ -506,8 +541,8 @@ pub enum Reply {
         stderr: Vec<u8>,
         status: Option<i32>,
     },
-    /// To a `Start`: the host will not run the program. The line prints the message and the
-    /// command exits with the status, 126 for a program the host knows and cannot run.
+    /// To a `Start`, `Lookup`, `Execute`, or `Feed`: the host will not run the program. The line
+    /// prints the message and the command exits with the status.
     Refused {
         status: i32,
         message: String,

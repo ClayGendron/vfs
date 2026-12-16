@@ -56,7 +56,13 @@ fn a_builtin_of_the_library_is_named_a_builtin() {
         "sort is a shell builtin\nbuiltin\nsort is a shell builtin\nsort\n\
          sort is a shell builtin\n0\n1\n0\n"
     );
-    assert_eq!(outcome.requests.len(), 0, "{:?}", outcome.requests);
+    assert_eq!(
+        outcome.requests.len(),
+        2,
+        "only type -a and type -P search PATH: {:?}",
+        outcome.requests
+    );
+    assert!(outcome.requests.iter().all(|r| r.contains("Lookup {")));
 }
 
 #[test]

@@ -1,18 +1,18 @@
 //! The one way a program runs another: `xargs`, `timeout` and `env` hand the
 //! machine an argument vector, and the machine runs it as a utility. The
 //! vector is never parsed as shell text: its first word names a builtin, a
-//! library program or a host program, never a function or an alias, and its
-//! other words reach that command as they are.
+//! library program, a host program, or a file on `PATH` (or at a slash path),
+//! never a function or an alias, and its other words reach that command as
+//! they are.
 //!
 //! The child runs in a fork of the caller's shell, as a subshell does, with
 //! the caller's descriptors, its budgets and its place in the walk below the
 //! caller's. Only the line's fatal ends cross back; an `exit` in the child is
 //! its status.
 
-use super::exec::{Ctx, Expanded, Flow, absolute, flush_all, nest, run_host, run_library};
-use super::io;
+use super::exec::{Ctx, ExecOutcome, Expanded, Flow, flush_all, nest, resolve_and_execute};
 use super::shell::{Fd, Shell};
-use super::{ProgramKind, Reply, Request, builtins, vars};
+use super::{builtins, vars};
 
 /// How a child ended.
 pub enum Child {
@@ -20,9 +20,9 @@ pub enum Child {
     Ran(i32),
     /// The host refused to run it with a status and reason.
     Refused { status: i32, message: String },
-    /// No builtin and no program has its name; nothing ran.
+    /// No builtin, no program and no file has its name; nothing ran.
     NotFound,
-    /// Its name is a path to a file or a directory, which is no command here; nothing ran.
+    /// Its name is a file or directory that cannot be executed; nothing ran.
     NotACommand,
 }
 
@@ -38,14 +38,6 @@ pub async fn run(
     let Some(name) = words.first().cloned() else {
         return Ok(Child::Ran(0));
     };
-    if name.contains('/') {
-        let path = absolute(sh, &name);
-        let reply = sh.stat_path(&path).await?;
-        return Ok(match reply {
-            Reply::Stat { .. } => Child::NotACommand,
-            _ => Child::NotFound,
-        });
-    }
     let mut child = sh.fork();
     nest(ctx, &mut child)?;
     if let Some(fd) = stdin {
@@ -63,33 +55,19 @@ pub async fn run(
             builtins::run(ctx, &mut child, &name, words, args)
                 .await
                 .map(Child::Ran)
-        } else if child.programs.get(&name) == Some(&ProgramKind::Library) {
-            match run_library(ctx, &mut child, &name, words).await {
-                Ok(Some(status)) => Ok(Child::Ran(status)),
-                Ok(None) => Ok(Child::NotFound),
-                Err(flow) => Err(flow),
-            }
         } else {
-            let key = child.key();
-            let start = Request::Start {
-                name: name.clone(),
-                args: words.iter().skip(1).cloned().collect(),
-                cwd: child.cwd.clone(),
-                piped: child.exec.piped,
-            };
-            match io::host_call(&child.hub, key.clone(), start).await {
-                Ok(Reply::Library) => match run_library(ctx, &mut child, &name, words).await {
-                    Ok(Some(status)) => Ok(Child::Ran(status)),
-                    Ok(None) => Ok(Child::NotFound),
-                    Err(flow) => Err(flow),
-                },
-                Ok(Reply::Started { input }) => run_host(&mut child, &name, key, input)
-                    .await
-                    .map(Child::Ran),
-                Ok(Reply::Refused { status, message }) => Ok(Child::Refused { status, message }),
-                Ok(_) => Ok(Child::NotFound),
-                Err(fatal) => Err(Flow::Fatal(fatal)),
-            }
+            resolve_and_execute(ctx, &mut child, &name, words, false)
+                .await
+                .map(|result| match result {
+                    ExecOutcome::Ran(status) => Child::Ran(status),
+                    ExecOutcome::Refused { status, message } => Child::Refused { status, message },
+                    ExecOutcome::NotFound => Child::NotFound,
+                    ExecOutcome::NotRunnable { is_dir: true } => Child::Refused {
+                        status: 126,
+                        message: "Is a directory".to_owned(),
+                    },
+                    ExecOutcome::NotRunnable { is_dir: false } => Child::NotACommand,
+                })
         };
         let resolved = match outcome {
             Ok(done) => Ok(done),

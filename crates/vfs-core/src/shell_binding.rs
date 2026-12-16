@@ -20,7 +20,7 @@ use pyo3::types::{PyBytes, PyDict};
 use shell::machine::{
     BUDGET_STATUS as SHELL_BUDGET_STATUS, BudgetKey, CANCELLED_STATUS as SHELL_CANCELLED_STATUS,
     Config, ENV_BYTES as SHELL_ENV_BYTES, Entry, EntryKind, Fatal, HOST_SET as SHELL_HOST_SET,
-    HostError, Limits, ProgramKind, Reply, Request, Stream, WriteMode,
+    HostError, Limits, LookupEntry, ProgramKind, Reply, Request, Stream, WriteMode,
 };
 use shell_wasm::wire::{self, StartField, WireStatus};
 use wasmtime::{
@@ -118,7 +118,7 @@ impl ShellMachine {
     /// `host_programs` are the program names the host resolves at each start, as `programs`
     /// are the library's.
     #[new]
-    #[pyo3(signature = (source, *, env, cwd, name, args, stdin, programs, pid, host_programs=Vec::new(), limits=None, fuel=None, deadline=None, brand=None, host_manuals=Vec::new(), host_spellings=Vec::new()))]
+    #[pyo3(signature = (source, *, env, cwd, name, args, stdin, programs, pid, host_programs=Vec::new(), limits=None, fuel=None, deadline=None, brand=None, host_manuals=Vec::new(), host_spellings=Vec::new(), default_path=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -137,6 +137,7 @@ impl ShellMachine {
         brand: Option<String>,
         host_manuals: Vec<(String, String)>,
         host_spellings: Vec<(String, String)>,
+        default_path: Option<String>,
     ) -> PyResult<Self> {
         let config = Config {
             env,
@@ -154,6 +155,7 @@ impl ShellMachine {
             brand: brand.unwrap_or_else(|| shell::manuals::DEFAULT_BRAND.to_owned()),
             host_manuals,
             host_spellings,
+            default_path: default_path.unwrap_or_else(|| Config::default().default_path),
         };
         let start = wire::encode_start(source, &config);
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -883,6 +885,21 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
             let (status, message): (i32, String) = value.extract()?;
             Reply::Refused { status, message }
         }
+        "found" => {
+            let mut entries = Vec::new();
+            for item in value.try_iter()? {
+                let item = item?;
+                type FoundItem = (usize, String, bool, bool);
+                let (index, kind, executable, readable): FoundItem = item.extract()?;
+                entries.push(LookupEntry {
+                    index,
+                    kind: decode_entry_kind(&kind)?,
+                    executable,
+                    readable,
+                });
+            }
+            Reply::Found { entries }
+        }
         other => return Err(PyValueError::new_err(format!("not a reply kind: {other}"))),
     })
 }
@@ -992,6 +1009,34 @@ fn encode_request<'py>(
             args.set_item("eof", eof)?;
             "feed"
         }
+        Request::Lookup {
+            candidates,
+            command,
+        } => {
+            args.set_item("candidates", candidates)?;
+            args.set_item("command", command)?;
+            "lookup"
+        }
+        Request::Execute {
+            path,
+            args: words,
+            cwd,
+            piped,
+            env,
+            interpreter,
+            arg0,
+            timeout_ms,
+        } => {
+            args.set_item("path", path)?;
+            args.set_item("args", words)?;
+            args.set_item("cwd", cwd)?;
+            args.set_item("piped", piped)?;
+            args.set_item("env", env)?;
+            args.set_item("interpreter", interpreter)?;
+            args.set_item("arg0", arg0)?;
+            args.set_item("timeout_ms", timeout_ms)?;
+            "execute"
+        }
     };
     Ok((op, args))
 }
@@ -1007,7 +1052,7 @@ mod tests {
             task: vec![0],
             ordinal: 0,
         };
-        let samples: [(&str, Request); 14] = [
+        let samples: [(&str, Request); 16] = [
             (
                 "read",
                 Request::Read {
@@ -1105,6 +1150,26 @@ mod tests {
                     program: key,
                     data: Vec::new(),
                     eof: true,
+                },
+            ),
+            (
+                "lookup",
+                Request::Lookup {
+                    candidates: vec!["/bin/x".to_owned()],
+                    command: Some("x".to_owned()),
+                },
+            ),
+            (
+                "execute",
+                Request::Execute {
+                    path: "/bin/x".to_owned(),
+                    args: Vec::new(),
+                    cwd: "/".to_owned(),
+                    piped: false,
+                    env: Vec::new(),
+                    interpreter: false,
+                    arg0: None,
+                    timeout_ms: None,
                 },
             ),
         ];

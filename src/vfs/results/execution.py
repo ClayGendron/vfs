@@ -214,6 +214,25 @@ class Run(Outcome):
         return fit_run(self, budget=budget, max_errors=max_errors).text
 
 
+class ExecStreams(NamedTuple):
+    """What an internal ``exec`` entry returns to a shell line: ordered byte writes and the :class:`Run`."""
+
+    writes: tuple[tuple[int, bytes], ...]
+    """Ordered ``(stream, bytes)`` writes (``1`` stdout, ``2`` stderr) preserved without decoding."""
+    run: Run
+    """The normalized :class:`Run` carrying exit status, decoded text streams, and classified errors."""
+
+
+def writes_from_run(run: Run) -> tuple[tuple[int, bytes], ...]:
+    """Encode *run*'s text streams into ordered ``(stream, bytes)`` writes, standard output first."""
+    writes: list[tuple[int, bytes]] = []
+    if run.stdout:
+        writes.append((1, run.stdout.encode("utf-8", errors="replace")))
+    if run.stderr:
+        writes.append((2, run.stderr.encode("utf-8", errors="replace")))
+    return tuple(writes)
+
+
 # ---------------------------------------------------------------------------
 # What a run's text shows
 # ---------------------------------------------------------------------------

@@ -48,7 +48,7 @@ An append at `add` keeps every byte the file held, and the file keeps its old bo
 
 The shell shows these levels as the `r` and `w` of a mode: `r` on a file where `read` passes, `w` on a file where an overwrite passes, and `w` on a directory where a fresh name beneath it may be created. The shell reference's *Modes* section has the whole rule.
 
-`chmod` sets or clears a file's executable bit, and needs what `edit` needs. The bit marks a file as meant to be run; it is not a right. Running a file needs `read` and the bit. A script acts as whoever runs it. Running a file another caller wrote gives that file the runner's rights for the run, and nothing of the rights of the caller who wrote it. An append keeps the bit and may not state one, so a caller at `add` never changes another's bit. A caller at `add` may state the bit on a file it creates, since that file is its own.
+`chmod` sets or clears a file's executable bit, and needs what `edit` needs. The bit marks a file as meant to be run; it is not a right. Running a file needs `read` and the bit. A script acts as whoever runs it. Running a file another caller wrote gives that file the runner's rights for the run, and nothing of the rights of the caller who wrote it. A file on `PATH` is found only by a caller who may list it and read it; a hidden file answers as an absent one. A directory on `PATH` is trusted by everyone who searches it: whoever may write there chooses what a typed name runs, with the rights of the caller who typed it. An append keeps the bit and may not state one, so a caller at `add` never changes another's bit. A caller at `add` may state the bit on a file it creates, since that file is its own.
 
 ## Files the Caller Created
 

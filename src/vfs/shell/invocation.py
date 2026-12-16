@@ -20,7 +20,7 @@ in one place (:func:`named_paths`), which passes each through the path gate.
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
 from vfs.deadline import current_verb_ceilings
 from vfs.offload import at_the_wall, call_offloaded, offload_pool
@@ -29,13 +29,14 @@ from vfs.results import ErrorKind, kind_family
 from vfs.results.kinds import KIND_CONTRACTS
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from vfs.authority import Authority
     from vfs.models import Change, EdgeChange, EntryRow, GrepHit
     from vfs.ops import AuthoredProvenance, CaseMode, GrepOutputMode, Rung
     from vfs.paths import ObjectKind
     from vfs.results import Grants, Graph, Outcome, Ranking, ResultError, Rows, Versions
+    from vfs.results.execution import ExecStreams
 
 FILES_FROM: Final = "files-from"
 """The long option that names a list of paths; it has no letter."""
@@ -235,6 +236,27 @@ class Router(Protocol):
     async def revoke(self, path: str, principal: str, /, *, authority: Authority | None) -> Grants: ...
 
     async def grants(self, path: str, /, *, authority: Authority | None) -> Grants: ...
+
+    async def exec_takes_input(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = ...,
+        /,
+        *,
+        authority: Authority | None = ...,
+    ) -> bool: ...
+
+    async def exec_streams(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = ...,
+        *,
+        arguments: dict[str, Any] | None = ...,
+        stdin: bytes | None = ...,
+        cwd: str = ...,
+        env: Mapping[str, str] | None = ...,
+        authority: Authority | None = ...,
+    ) -> ExecStreams: ...
 
 
 class Caller(Protocol):

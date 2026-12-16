@@ -542,12 +542,21 @@ pub(super) async fn print_exported(prog: &mut Prog<'_>, names: &[String]) -> Res
     Ok(status)
 }
 
-/// `which NAME...` prints the file each NAME runs. A command word of the shell
-/// is a builtin, at no path, so no NAME has a file: it prints nothing and exits
-/// 1 when any NAME was given, 0 when none was.
-pub async fn which(_prog: &mut Prog<'_>, _parsed: Parsed) -> Result<i32, Flow> {
-    // No name has a file, and GNU's which with none to look up also exits 1.
-    Ok(1)
+/// `which NAME...` prints the runnable file each NAME resolves to on `PATH` (or at a slash path).
+/// Keywords, functions and builtins have no file path here and print nothing. Exits 0 when every
+/// given NAME resolved to a runnable file, 1 when any did not or no NAME was given.
+pub async fn which(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    if parsed.operands.is_empty() {
+        return Ok(1);
+    }
+    let mut status = 0;
+    for name in &parsed.operands {
+        match prog.lookup_which(name).await? {
+            Some(path) => prog.out(format!("{path}\n").as_bytes()).await?,
+            None => status = 1,
+        }
+    }
+    Ok(status)
 }
 
 #[cfg(test)]

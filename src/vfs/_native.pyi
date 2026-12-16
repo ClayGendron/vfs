@@ -123,6 +123,7 @@ class ShellMachine:
         brand: str | None = None,
         host_manuals: list[tuple[str, str]] = ...,
         host_spellings: list[tuple[str, str]] = ...,
+        default_path: str | None = None,
     ) -> None: ...
     def step(
         self, replies: list[tuple[str, str, object]]

@@ -77,6 +77,7 @@ from vfs.catalogue import (
     ToolExecRuntime,
     answer_bin_exec,
     answer_bin_read,
+    answer_bin_takes_stdin,
     dispatch_view_batch,
     dispatch_view_fanout,
     dispatch_view_single,
@@ -227,12 +228,14 @@ from vfs.results import (
 from vfs.results.execution import (
     REPLY_CHARACTERS,
     STREAMS,
+    ExecStreams,
     SavedStream,
     Stream,
     reply_cut,
     run_of,
     stream_hint,
     with_cut,
+    writes_from_run,
 )
 from vfs.results.kinds import Severity
 from vfs.rewind import PREVIEW_ALONE, RewindKernel, rewind_files
@@ -271,8 +274,8 @@ from vfs.shell.host import (
     router_lines,
     run_cli,
     run_session_cli,
+    run_stored_script_streams,
 )
-from vfs.shell.scripts import run_stored_script
 from vfs.steps import STEPS, Mutation
 from vfs.storage import (
     StorageBackend,
@@ -3214,7 +3217,17 @@ class AsyncVirtualFileSystem(Kernel):
         ) is not None:
             return refused_line(meta_err)
         who = caller_for(authority, self._default_authority, op="cli")
-        run = await run_cli(self, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin, env=env)
+        run = await run_cli(
+            self,
+            line,
+            who,
+            self._lines,
+            limits=limits,
+            cwd=cwd,
+            stdin=stdin,
+            env=env,
+            hop_budget=self._hop_budget_default,
+        )
         return await self._with_saved_output(run, who)
 
     @logged_as("cli")
@@ -3256,7 +3269,15 @@ class AsyncVirtualFileSystem(Kernel):
         except ValueError:
             return refused_line(classified(ErrorKind.internal, None, detail=_SHELL_STATE_DETAIL))
         run, end = await run_session_cli(
-            router, line, who, self._lines, state=state, cwd=cwd, limits=limits, stdin=stdin
+            router,
+            line,
+            who,
+            self._lines,
+            state=state,
+            cwd=cwd,
+            limits=limits,
+            stdin=stdin,
+            hop_budget=self._hop_budget_default,
         )
         if end is not None and end != state:
             warning = await keep_line_state(store, ref, number, encode_shell_state(end))
@@ -3434,6 +3455,76 @@ class AsyncVirtualFileSystem(Kernel):
             guard=router,
         )
 
+    async def exec_takes_input(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = (),
+        /,
+        *,
+        authority: Authority | None = None,
+    ) -> bool:
+        """Whether a connected-input call at *path* with *args* should gather standard input before running."""
+        root_mount = self._mounts.get(ROOT)
+        if root_mount is None:
+            return False
+        full = self._resolve_face_path(path)
+        if isinstance(full, ResultError):
+            return False
+        if view_name(full) == "bin":
+            words = tuple(args) if isinstance(args, (tuple, list)) else ()
+            who = caller_for(authority, self._default_authority, op="exec")
+            return await answer_bin_takes_stdin(self._catalogue, root_mount, full, who=who, words=words)
+        return True
+
+    @logged_as("exec")
+    async def exec_streams(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str] = (),
+        *,
+        arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: str = "/",
+        env: Mapping[str, str] | None = None,
+        authority: Authority | None = None,
+    ) -> ExecStreams:
+        """Line-internal ``exec`` entry returning ordered byte writes and the ``Run``, logged as ``exec``."""
+        return await self._exec_core(
+            path,
+            args,
+            arguments=arguments,
+            stdin=stdin,
+            cwd=cwd,
+            env=env,
+            authority=authority,
+            guard=None,
+        )
+
+    @logged_as("exec")
+    async def _session_exec_streams(
+        self,
+        router: SessionGuard,
+        path: str,
+        args: tuple[str, ...] | list[str] = (),
+        *,
+        arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: str = "/",
+        env: Mapping[str, str] | None = None,
+        authority: Authority | None = None,
+    ) -> ExecStreams:
+        """Session-guarded line-internal ``exec`` entry returning ordered byte writes, logged as ``exec``."""
+        return await self._exec_core(
+            path,
+            args,
+            arguments=arguments,
+            stdin=stdin,
+            cwd=cwd,
+            env=env,
+            authority=authority,
+            guard=router,
+        )
+
     async def _exec_call(
         self,
         path: str,
@@ -3446,37 +3537,70 @@ class AsyncVirtualFileSystem(Kernel):
         authority: Authority | None,
         guard: SessionGuard | None,
     ) -> Run:
-        """Shared dispatch for :meth:`exec` and :meth:`_session_exec`."""
+        """Shared ``Run`` wrapper for :meth:`exec` and :meth:`_session_exec`."""
+        streams = await self._exec_core(
+            path,
+            args,
+            arguments=arguments,
+            stdin=stdin,
+            cwd=cwd,
+            env=env,
+            authority=authority,
+            guard=guard,
+        )
+        # Only the kernel names a saved file: what a storage put there is dropped before the save.
+        run = streams.run.model_copy(update={"saved": ()})
+        return await self._with_saved_output(run, effective_caller(authority, self._default_authority))
+
+    async def _exec_core(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str],
+        *,
+        arguments: dict[str, Any] | None,
+        stdin: bytes | None,
+        cwd: str,
+        env: Mapping[str, str] | None,
+        authority: Authority | None,
+        guard: SessionGuard | None,
+    ) -> ExecStreams:
+        """Shared dispatch below the call-log wrapper for :meth:`exec` and :meth:`exec_streams`."""
         # The words and the environment are read once, so the storage is handed exactly what the gate judged.
         words = tuple(args) if isinstance(args, (tuple, list)) else args
         environment = dict(env) if isinstance(env, Mapping) else env
         asked: dict[str, Any] = {"args": words, "arguments": arguments, "stdin": stdin, "cwd": cwd, "env": environment}
         call: dict[str, object] = {"path": path, "authority": authority, **asked}
         if (wrong := self._gate_params("exec", **call)) is not None:
-            return run_of(refused("exec", wrong))
+            return ExecStreams((), run_of(refused("exec", wrong)))
         directory = resolve_path(cwd, verb="exec")
         if directory.path is None:
-            return run_of(refused("exec", classified(ErrorKind.invalid, detail=f"exec cwd: {directory.error}")))
+            return ExecStreams(
+                (), run_of(refused("exec", classified(ErrorKind.invalid, detail=f"exec cwd: {directory.error}")))
+            )
         if (meta_err := self._meta_root_refusal(directory.path)) is not None:
-            return run_of(refused("exec", meta_err))
+            return ExecStreams((), run_of(refused("exec", meta_err)))
         asked["cwd"] = directory.path
         call["cwd"] = directory.path
         root_mount = self._mounts.get(ROOT)
         if root_mount is None:
-            return run_of(refused("exec", closed_error()))
+            return ExecStreams((), run_of(refused("exec", closed_error())))
         full = self._resolve_face_path(path)
         if isinstance(full, ResultError):
-            return run_of(refused("exec", full))
+            return ExecStreams((), run_of(refused("exec", full)))
         if view_name(full) == "bin":
             if "exec" in root_mount.deny_ops:
                 detail = "exec is disabled on this mount"
-                return run_of(refused("exec", classified(ErrorKind.unsupported, full, detail=detail)))
+                return ExecStreams((), run_of(refused("exec", classified(ErrorKind.unsupported, full, detail=detail))))
             if full == BIN_HEAD:
-                return run_of(refused("exec", classified(ErrorKind.unsupported, BIN_HEAD, detail="is a directory")))
+                return ExecStreams(
+                    (), run_of(refused("exec", classified(ErrorKind.unsupported, BIN_HEAD, detail="is a directory")))
+                )
             ctx = decisions.current_context()
             who = caller_for(authority, self._default_authority, op="exec")
             if self in ctx.consulting and not who.is_system:
-                return run_of(refused("exec", classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)))
+                return ExecStreams(
+                    (), run_of(refused("exec", classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)))
+                )
             note_current_mount(self, str(ROOT))
 
             async def _admit_exec(policy_call: Mapping[str, object]) -> Run | None:
@@ -3500,7 +3624,7 @@ class AsyncVirtualFileSystem(Kernel):
                 stat_file=_stat_file,
                 read_file=_read_file,
             )
-            answer: Outcome = await answer_bin_exec(
+            return await answer_bin_exec(
                 self._catalogue,
                 root_mount,
                 full,
@@ -3513,33 +3637,30 @@ class AsyncVirtualFileSystem(Kernel):
                 call_template=call,
                 runtime=runtime,
             )
-        else:
-            terminal = self._resolve_terminal(full)
-            if (
-                "exec" not in terminal.mount.deny_ops
-                and "exec" not in terminal.mount.caps
-                and "read" in terminal.mount.caps
-            ):
-                answer = await self._exec_script(
-                    terminal,
-                    full,
-                    words=words,
-                    arguments=arguments,
-                    stdin=stdin,
-                    cwd=directory.path,
-                    environment=environment,
-                    call=call,
-                    authority=authority,
-                    guard=guard,
-                )
-            else:
-                # A storage may answer exec with a type of its own, which is lifted, so the route asks for any answer.
-                answer = await self._route_single("exec", Outcome, path, None, call=call, authority=authority, **asked)
-        # Only the kernel names a saved file: what a storage put there is dropped before the save.
+        terminal = self._resolve_terminal(full)
+        if (
+            "exec" not in terminal.mount.deny_ops
+            and "exec" not in terminal.mount.caps
+            and "read" in terminal.mount.caps
+        ):
+            return await self._exec_script_streams(
+                terminal,
+                full,
+                words=words,
+                arguments=arguments,
+                stdin=stdin,
+                cwd=directory.path,
+                environment=environment,
+                call=call,
+                authority=authority,
+                guard=guard,
+            )
+        # A storage may answer exec with a type of its own, which is lifted, so the route asks for any answer.
+        answer = await self._route_single("exec", Outcome, path, None, call=call, authority=authority, **asked)
         run = run_of(answer).model_copy(update={"saved": ()})
-        return await self._with_saved_output(run, effective_caller(authority, self._default_authority))
+        return ExecStreams(writes_from_run(run), run)
 
-    async def _exec_script(
+    async def _exec_script_streams(
         self,
         terminal: ResolvedTerminal,
         full: Path,
@@ -3552,25 +3673,25 @@ class AsyncVirtualFileSystem(Kernel):
         call: dict[str, object],
         authority: Authority | None,
         guard: SessionGuard | None,
-    ) -> Run:
+    ) -> ExecStreams:
         """Run a stored script at *full* in a new shell as the caller, guarded by *guard* when set."""
         who = caller_for(authority, self._default_authority, op="exec")
         if (refusal := line_refusal(who, self._lines, None)) is not None:
-            return refusal.model_copy(update={"ops": ("exec",)})
+            return ExecStreams((), refusal.model_copy(update={"ops": ("exec",)}))
         if self in decisions.current_context().consulting:
-            return refused("exec", classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL), answer=Run)
+            return ExecStreams((), run_of(refused("exec", classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL))))
         if arguments is not None:
             detail = "a stored file takes no schema arguments; pass words in args instead"
-            return refused("exec", classified(ErrorKind.invalid, full, detail=detail), answer=Run)
+            return ExecStreams((), run_of(refused("exec", classified(ErrorKind.invalid, full, detail=detail))))
         if current_exec_depth() >= self._hop_budget_default:
             detail = f"exec depth exceeded the budget of {self._hop_budget_default}"
-            return refused("exec", classified(ErrorKind.budget_exhausted, full, detail=detail), answer=Run)
+            return ExecStreams((), run_of(refused("exec", classified(ErrorKind.budget_exhausted, full, detail=detail))))
         note_current_mount(self, str(terminal.mount.path))
         admitted = await self._admit("exec", Run, call, plan=())
         if admitted.answer is not None:
-            return admitted.answer
+            return ExecStreams((), run_of(admitted.answer))
         with exec_depth():
-            return await run_stored_script(
+            return await run_stored_script_streams(
                 self if guard is None else guard,
                 full,
                 authority=who,
@@ -3579,6 +3700,7 @@ class AsyncVirtualFileSystem(Kernel):
                 cwd=str(cwd),
                 stdin=stdin,
                 env=environment,
+                hop_budget=self._hop_budget_default,
             )
 
     # -------------------------------------------------------------------

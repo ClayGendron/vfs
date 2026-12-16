@@ -431,6 +431,18 @@ impl Prog<'_> {
         crate::machine::children::run(ctx, self.sh, words, stdin, exports).await
     }
 
+    /// Look up the runnable file path for `name` as `which` reports it; returns `None` for
+    /// keywords, functions, builtins, and names with no runnable file.
+    pub async fn lookup_which(&mut self, name: &str) -> Result<Option<String>, Flow> {
+        if crate::syntax::KEYWORDS.contains(&name)
+            || self.sh.functions.contains_key(name)
+            || crate::machine::builtins::is_shell_builtin(self.sh, name)
+        {
+            return Ok(None);
+        }
+        crate::machine::exec::lookup_first_runnable(self.sh, name, false).await
+    }
+
     /// The absolute path of an operand; an empty operand stays empty, and every request that
     /// names it answers `NotFound`, never the working directory.
     pub fn abs(&self, path: &str) -> String {

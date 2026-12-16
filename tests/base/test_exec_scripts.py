@@ -1009,7 +1009,7 @@ async def test_the_environment_of_a_script() -> None:
         assert (r_none.success, r_none.exit_code) == (True, 0)
         lines_none = dict(line.split("=", 1) for line in r_none.stdout.splitlines())
         assert lines_none["HOME"] == "/"
-        assert lines_none["PATH"] == "/usr/bin:/bin"
+        assert lines_none["PATH"] == "/bin"
         assert lines_none["PWD"] == "/work"
 
         # Mapping -> exact variables + PWD (replacing any mapping PWD).

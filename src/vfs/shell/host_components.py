@@ -7,31 +7,37 @@ Each collaborator owns one stateful concern of a single shell line:
   bodies past its byte budget while pinning each open to the version it first saw.
 - :class:`ProgramRunner` resolves host-served programs, gathers standard input up to the program's
   declared bound, and streams program writes back across ``feed`` replies.
+- :class:`ExecRunner` dispatches ``Execute`` requests through ``exec_streams`` (or ``bash``/``sh``),
+  gathers directly connected standard input up to :data:`DEFAULT_STDIN_BYTES`, and streams replies.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from vfs.paths import Path
-from vfs.results import ErrorKind, ResultError, Severity, classified
+from vfs.results import ErrorKind, ResultError, Severity, classified, kind_family
+from vfs.results.kinds import KIND_CONTRACTS
 from vfs.session_folders import TEMP_PATH_KEY, folder_hint
 from vfs.shell.invocation import (
     Invocation,
     Ran,
     Reads,
     host_error_code,
+    reason,
 )
 from vfs.shell.manuals import SPELLINGS as SPELLINGS
 from vfs.shell.programs import PROGRAMS
 from vfs.shell.terminal import _TERMINAL_COLUMNS, TerminalCapture
-from vfs.shell.unavailable import REFUSED_PROGRAMS, UNKNOWN_PROGRAMS
+from vfs.shell.unavailable import REFUSED_PROGRAMS
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from vfs.authority import Authority
     from vfs.results import Outcome
+    from vfs.results.execution import ExecStreams
     from vfs.shell.invocation import Caller, Router
 
 READING_BYTES: Final = 128 << 20
@@ -40,7 +46,7 @@ held until the open reads its end; past this, the body read least recently gives
 may stop early, and its open reads it again only at the version it first saw."""
 
 DEFAULT_STDIN_BYTES: Final = 16 << 20
-"""Default byte cap for a host program that requests standard input without declaring its own bound."""
+"""Default byte cap for a host program or executed script that requests standard input without declaring its own."""
 
 LINE_FACTS: Final = 100
 """Distinct refusals a line's result keeps; a refusal seen before is kept once, and past this count
@@ -49,6 +55,10 @@ the rest are counted in one rollup, so a loop of refusals leaves a bounded resul
 _BODY: Final = frozenset({"content", "data", "content_hash"})
 """The columns a read asks for: a bytes body comes back only when ``data`` is named, and the hash
 tells two files at one version apart."""
+
+_PERMISSION_FAMILIES: Final[frozenset[ErrorKind]] = frozenset(
+    {ErrorKind.permission_denied, ErrorKind.policy_denied, ErrorKind.unauthenticated, ErrorKind.read_only}
+)
 
 
 class RefusalLog:
@@ -231,9 +241,6 @@ class ProgramRunner:
         if name in REFUSED_PROGRAMS:
             self._log.keep(classified(ErrorKind.unsupported, detail=f"{name}: {REFUSED_PROGRAMS[name]}"))
             return "refused", (126, REFUSED_PROGRAMS[name])
-        if name in UNKNOWN_PROGRAMS:
-            self._log.keep(classified(ErrorKind.unrecognized, detail=f"{name}: {UNKNOWN_PROGRAMS[name]}"))
-            return "refused", (127, UNKNOWN_PROGRAMS[name])
         program = PROGRAMS.get(name)
         if program is None:
             return "error", "not_found"
@@ -246,7 +253,7 @@ class ProgramRunner:
             bound = DEFAULT_STDIN_BYTES if ran.max_bytes is None else ran.max_bytes
             self._reading[args["key"]] = _Reading(program, asked, bound, bytearray())
             return "started", True
-        self._running[args["key"]] = _replies(ran)
+        self._running[args["key"]] = _replies_from_writes(ran.writes, ran.status)
         # A program that did not ask reads nothing: its input stays for the line's next reader.
         return "started", False
 
@@ -268,7 +275,7 @@ class ProgramRunner:
             ran = await reading.program(caller, reading.asked._replace(stdin=bytes(reading.gathered)))
             # A program handed its input has what it asked for, and answers with what it ran.
             assert isinstance(ran, Ran)
-            self._running[key] = _replies(ran)
+            self._running[key] = _replies_from_writes(ran.writes, ran.status)
         replies = self._running[key]
         reply = replies.pop(0)
         if not replies:
@@ -276,13 +283,189 @@ class ProgramRunner:
         return "output", reply
 
 
-def _replies(ran: Ran) -> list[tuple[bytes, bytes, int | None]]:
-    """A program's writes as the replies to its feeds, in order, its status on the last."""
+class _PendingExec(NamedTuple):
+    """An ``Execute`` request gathering directly connected stdin before invoking ``exec_streams`` or interpreter."""
+
+    path: str
+    words: tuple[str, ...]
+    cwd: str
+    env: dict[str, str]
+    interpreter: bool
+    arg0: str | None
+    timeout_ms: int | None
+    gathered: bytearray
+
+
+class ExecRunner:
+    """Dispatches ``Execute`` requests via ``exec_streams`` (or ``bash``/``sh`` interpreter) and streams replies."""
+
+    def __init__(
+        self,
+        fs: Router,
+        authority: Authority,
+        log: RefusalLog,
+        *,
+        run_interpreter: Callable[..., Awaitable[ExecStreams]],
+    ) -> None:
+        self._fs = fs
+        self._authority = authority
+        self._log = log
+        self._run_interpreter = run_interpreter
+        self._running: dict[str, list[tuple[bytes, bytes, int | None]]] = {}
+        self._reading: dict[str, _PendingExec] = {}
+
+    def owns(self, key: str) -> bool:
+        """Whether *key* belongs to an in-flight ``Execute`` call."""
+        return key in self._running or key in self._reading
+
+    async def execute(self, args: dict[str, Any]) -> tuple[str, object]:
+        """Start one ``Execute`` request, gathering directly connected stdin only when the target accepts it."""
+        key: str = args["key"]
+        path: str = args["path"]
+        words = tuple(args["args"])
+        cwd: str = args["cwd"]
+        piped = bool(args["piped"])
+        env = dict(args["env"])
+        interpreter = bool(args["interpreter"])
+        arg0: str | None = args.get("arg0")
+        timeout_ms: int | None = args.get("timeout_ms")
+        stdin: bytes | None = None
+        if piped:
+            wants_input = (
+                True if interpreter else await self._fs.exec_takes_input(path, words, authority=self._authority)
+            )
+            if wants_input:
+                self._reading[key] = _PendingExec(path, words, cwd, env, interpreter, arg0, timeout_ms, bytearray())
+                return "started", True
+            stdin = b""
+        outcome = await self._invoke(path, words, cwd, env, stdin, interpreter, arg0, timeout_ms)
+        if isinstance(outcome, tuple):
+            return outcome
+        self._running[key] = outcome
+        return "started", False
+
+    async def feed(self, args: dict[str, Any]) -> tuple[str, object]:
+        """Gather directly connected stdin up to ``DEFAULT_STDIN_BYTES`` and stream the target's ordered writes."""
+        key: str = args["program"]
+        pending = self._reading.get(key)
+        if pending is not None:
+            room = DEFAULT_STDIN_BYTES + 1 - len(pending.gathered)
+            pending.gathered.extend(args["data"][:room])
+            if len(pending.gathered) > DEFAULT_STDIN_BYTES:
+                del self._reading[key]
+                detail = f"standard input exceeded {DEFAULT_STDIN_BYTES} bytes"
+                self._log.keep(classified(ErrorKind.budget_exhausted, Path(pending.path), detail=detail))
+                return "refused", (137, detail)
+            if not args["eof"]:
+                return "output", (b"", b"", None)
+            del self._reading[key]
+            outcome = await self._invoke(
+                pending.path,
+                pending.words,
+                pending.cwd,
+                pending.env,
+                bytes(pending.gathered),
+                pending.interpreter,
+                pending.arg0,
+                pending.timeout_ms,
+            )
+            if isinstance(outcome, tuple):
+                return outcome
+            self._running[key] = outcome
+        replies = self._running[key]
+        reply = replies.pop(0)
+        if not replies:
+            del self._running[key]
+        return "output", reply
+
+    async def _invoke(
+        self,
+        path: str,
+        words: tuple[str, ...],
+        cwd: str,
+        env: dict[str, str],
+        stdin: bytes | None,
+        interpreter: bool,
+        arg0: str | None,
+        timeout_ms: int | None,
+    ) -> list[tuple[bytes, bytes, int | None]] | tuple[str, object]:
+        """Call ``exec_streams`` or the interpreter runner, enforcing *timeout_ms* and mapping refusals."""
+        coro = (
+            self._run_interpreter(
+                path=path,
+                words=words,
+                cwd=cwd,
+                env=env,
+                stdin=stdin,
+                arg0=arg0,
+            )
+            if interpreter
+            else self._fs.exec_streams(
+                path,
+                words,
+                stdin=stdin,
+                cwd=cwd,
+                env=env,
+                authority=self._authority,
+            )
+        )
+        if timeout_ms is not None:
+            try:
+                async with asyncio.timeout(timeout_ms / 1000.0):
+                    streams = await coro
+            except TimeoutError:
+                return [(b"", b"", 124)]
+        else:
+            streams = await coro
+        run = streams.run
+        for fact in run.errors:
+            self._log.keep(fact)
+        if not run.success and not streams.writes:
+            fatal = run.failures[0] if run.failures else None
+            message = (
+                _exec_refusal_message(fatal, interpreter=interpreter) if fatal is not None else "Permission denied"
+            )
+            return "refused", (run.exit_code, message)
+        return _replies_from_writes(streams.writes, run.exit_code)
+
+
+def lookup_refusal_message(fact: ResultError) -> str:
+    """Format a lookup-ending ``stat`` refusal in bash's words."""
+    if kind_family(fact.kind) in _PERMISSION_FAMILIES:
+        return "Permission denied"
+    return reason(fact)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _exec_refusal_message(fact: ResultError, *, interpreter: bool) -> str:
+    """Format a failed ``exec`` or ``bash`` refusal with no stream output in bash's words."""
+    family = kind_family(fact.kind)
+    if family in _PERMISSION_FAMILIES:
+        return "Permission denied"
+    if family == ErrorKind.not_found:
+        return "No such file or directory"
+    if fact.kind == ErrorKind.wrong_kind:
+        if (fact.data or {}).get("kind") == "directory":
+            return "Is a directory"
+        contract = KIND_CONTRACTS.get(fact.kind)
+        detail = fact.message.removeprefix(f"{contract.phrase}: " if contract is not None else "")
+        if interpreter and detail.startswith("cannot execute binary file"):
+            return "cannot execute binary file"
+        return detail
+    return reason(fact)
+
+
+def _replies_from_writes(writes: tuple[tuple[int, bytes], ...], status: int) -> list[tuple[bytes, bytes, int | None]]:
+    """Ordered ``(stream, bytes)`` writes as feed replies, carrying *status* on the last."""
     replies: list[tuple[bytes, bytes, int | None]] = [
-        (chunk, b"", None) if stream == 1 else (b"", chunk, None) for stream, chunk in ran.writes
+        (chunk, b"", None) if stream == 1 else (b"", chunk, None) for stream, chunk in writes
     ]
     if replies:
-        replies[-1] = (*replies[-1][:2], ran.status)
+        replies[-1] = (*replies[-1][:2], status)
     else:
-        replies.append((b"", b"", ran.status))
+        replies.append((b"", b"", status))
     return replies

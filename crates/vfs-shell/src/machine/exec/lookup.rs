@@ -1,0 +1,288 @@
+//! Command-word lookup over `PATH` and execution through `Lookup` and `Execute`.
+//!
+//! One path serves every caller that resolves a command word: `run_program`,
+//! `children::run` (`xargs`, `env`, `timeout`), `type`, `command`, `which`, `hash`,
+//! and `bash`/`sh`.
+
+use std::collections::BTreeSet;
+
+use super::command::{run_host_outcome, run_library};
+use super::{Ctx, Flow, HostOutcome, absolute};
+use crate::machine::io;
+use crate::machine::shell::Shell;
+use crate::machine::{EntryKind, LookupEntry, ProgramKind, Reply, Request};
+
+/// What resolving and running a command word produced.
+pub enum ExecOutcome {
+    /// A command ran and exited with this status.
+    Ran(i32),
+    /// The host or lookup refused with an explicit status and message.
+    Refused { status: i32, message: String },
+    /// No candidate was found (bare word -> 127 command not found; slash word -> 127 ENOENT).
+    NotFound,
+    /// A candidate was seen but could not be executed (126 Is a directory / Permission denied).
+    NotRunnable { is_dir: bool },
+}
+
+/// What a `Lookup` request returned.
+pub enum LookupOutcome {
+    Found {
+        candidates: Vec<String>,
+        entries: Vec<LookupEntry>,
+    },
+    Refused {
+        status: i32,
+        message: String,
+    },
+}
+
+/// Form deduplicated candidate absolute paths for `name`, preserving first appearance order.
+///
+/// A word with a slash names one candidate resolved against `sh.cwd`. A bare word searches each
+/// colon-separated component of `PATH` (or `sh.default_path` when `use_default_path` is true); an
+/// empty component, or an empty/unset `PATH`, means `sh.cwd`.
+pub fn candidates_for(sh: &Shell, name: &str, use_default_path: bool) -> Vec<String> {
+    if name.is_empty() {
+        return Vec::new();
+    }
+    if name.contains('/') {
+        return vec![absolute(sh, name)];
+    }
+    let path_str = if use_default_path {
+        sh.default_path.to_string()
+    } else {
+        sh.get_var("PATH").unwrap_or_default()
+    };
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for component in path_str.split(':') {
+        let candidate = if component.is_empty() {
+            absolute(sh, name)
+        } else if component.ends_with('/') {
+            absolute(sh, &format!("{component}{name}"))
+        } else {
+            absolute(sh, &format!("{component}/{name}"))
+        };
+        if seen.insert(candidate.clone()) {
+            out.push(candidate);
+        }
+    }
+    out
+}
+
+/// Send one `Lookup` request for `candidates`.
+pub async fn lookup_candidates(
+    sh: &mut Shell,
+    candidates: Vec<String>,
+    command: Option<String>,
+) -> Result<LookupOutcome, Flow> {
+    if candidates.is_empty() {
+        return Ok(LookupOutcome::Found {
+            candidates,
+            entries: Vec::new(),
+        });
+    }
+    let key = sh.key();
+    let request = Request::Lookup {
+        candidates: candidates.clone(),
+        command,
+    };
+    match io::host_call(&sh.hub, key, request).await? {
+        Reply::Found { mut entries } => {
+            entries.retain(|entry| entry.index < candidates.len());
+            entries.sort_by_key(|entry| entry.index);
+            Ok(LookupOutcome::Found {
+                candidates,
+                entries,
+            })
+        }
+        Reply::Refused { status, message } => Ok(LookupOutcome::Refused { status, message }),
+        Reply::Error(error) => Ok(LookupOutcome::Refused {
+            status: 126,
+            message: error.message().to_owned(),
+        }),
+        _ => Ok(LookupOutcome::Refused {
+            status: 126,
+            message: "lookup failed".to_owned(),
+        }),
+    }
+}
+
+/// Every runnable file path for `name` in `PATH` order (or `[name]` itself for a runnable slash word).
+pub async fn lookup_all_runnable(
+    sh: &mut Shell,
+    name: &str,
+    use_default_path: bool,
+) -> Result<Vec<String>, Flow> {
+    let has_slash = name.contains('/');
+    let candidates = candidates_for(sh, name, use_default_path);
+    match lookup_candidates(sh, candidates, None).await? {
+        LookupOutcome::Found {
+            candidates,
+            entries,
+        } => {
+            let mut found = Vec::new();
+            let mut seen_indices = BTreeSet::new();
+            for entry in entries {
+                if !seen_indices.insert(entry.index) {
+                    continue;
+                }
+                if entry.kind == EntryKind::File && entry.executable && entry.readable {
+                    if has_slash {
+                        found.push(name.to_owned());
+                    } else if let Some(path) = candidates.get(entry.index) {
+                        found.push(path.clone());
+                    }
+                }
+            }
+            Ok(found)
+        }
+        LookupOutcome::Refused { .. } => Ok(Vec::new()),
+    }
+}
+
+/// First runnable file path for `name`, if any.
+pub async fn lookup_first_runnable(
+    sh: &mut Shell,
+    name: &str,
+    use_default_path: bool,
+) -> Result<Option<String>, Flow> {
+    Ok(lookup_all_runnable(sh, name, use_default_path)
+        .await?
+        .into_iter()
+        .next())
+}
+
+/// Send one `Execute` request and drive its `Feed` loop to completion.
+pub async fn execute_request(
+    sh: &mut Shell,
+    label: &str,
+    path: String,
+    args: Vec<String>,
+    interpreter: bool,
+    arg0: Option<String>,
+) -> Result<ExecOutcome, Flow> {
+    let key = sh.key();
+    let request = Request::Execute {
+        path,
+        args,
+        cwd: sh.cwd.clone(),
+        piped: sh.exec.piped,
+        env: sh.exported(),
+        interpreter,
+        arg0,
+        timeout_ms: sh.bounds.min_left(),
+    };
+    match io::host_call(&sh.hub, key.clone(), request).await? {
+        Reply::Started { input } => match run_host_outcome(sh, label, key, input).await? {
+            HostOutcome::Ran(status) => Ok(ExecOutcome::Ran(status)),
+            HostOutcome::Refused { status, message } => {
+                Ok(ExecOutcome::Refused { status, message })
+            }
+        },
+        Reply::Refused { status, message } => Ok(ExecOutcome::Refused { status, message }),
+        Reply::Error(error) => Ok(ExecOutcome::Refused {
+            status: 126,
+            message: error.message().to_owned(),
+        }),
+        _ => Ok(ExecOutcome::NotFound),
+    }
+}
+
+/// Resolve a command word (outside functions and bash builtins) through library, `Start`,
+/// `Lookup`, and `Execute`. Shared by `run_program` and `children::run`.
+pub async fn resolve_and_execute(
+    ctx: &Ctx<'_>,
+    sh: &mut Shell,
+    name: &str,
+    words: Vec<String>,
+    use_default_path: bool,
+) -> Result<ExecOutcome, Flow> {
+    let has_slash = name.contains('/');
+    if !has_slash {
+        if sh.programs.get(name) == Some(&ProgramKind::Library) {
+            return match run_library(ctx, sh, name, words).await? {
+                Some(status) => Ok(ExecOutcome::Ran(status)),
+                None => Ok(ExecOutcome::NotFound),
+            };
+        }
+        let key = sh.key();
+        let start = Request::Start {
+            name: name.to_owned(),
+            args: words.iter().skip(1).cloned().collect(),
+            cwd: sh.cwd.clone(),
+            piped: sh.exec.piped,
+        };
+        match io::host_call(&sh.hub, key.clone(), start).await? {
+            Reply::Library => {
+                return match run_library(ctx, sh, name, words).await? {
+                    Some(status) => Ok(ExecOutcome::Ran(status)),
+                    None => Ok(ExecOutcome::NotFound),
+                };
+            }
+            Reply::Started { input } => {
+                return match run_host_outcome(sh, name, key, input).await? {
+                    HostOutcome::Ran(status) => Ok(ExecOutcome::Ran(status)),
+                    HostOutcome::Refused { status, message } => {
+                        Ok(ExecOutcome::Refused { status, message })
+                    }
+                };
+            }
+            Reply::Refused { status, message } => {
+                return Ok(ExecOutcome::Refused { status, message });
+            }
+            _ => {}
+        }
+    }
+
+    let candidates = candidates_for(sh, name, use_default_path);
+    let command = (!has_slash).then(|| name.to_owned());
+    let (candidates, entries) = match lookup_candidates(sh, candidates, command).await? {
+        LookupOutcome::Found {
+            candidates,
+            entries,
+        } => (candidates, entries),
+        LookupOutcome::Refused { status, message } => {
+            return Ok(ExecOutcome::Refused { status, message });
+        }
+    };
+
+    if has_slash {
+        let Some(entry) = entries.into_iter().find(|entry| entry.index == 0) else {
+            return Ok(ExecOutcome::NotFound);
+        };
+        return match entry.kind {
+            EntryKind::Directory => Ok(ExecOutcome::NotRunnable { is_dir: true }),
+            EntryKind::File if entry.executable && entry.readable => {
+                let path = candidates
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| absolute(sh, name));
+                let args = words.into_iter().skip(1).collect();
+                execute_request(sh, name, path, args, false, None).await
+            }
+            EntryKind::File => Ok(ExecOutcome::NotRunnable { is_dir: false }),
+        };
+    }
+
+    let mut first_seen_file: Option<usize> = None;
+    for entry in entries {
+        if entry.kind != EntryKind::File {
+            continue;
+        }
+        if entry.executable
+            && entry.readable
+            && let Some(path) = candidates.get(entry.index).cloned()
+        {
+            let args = words.into_iter().skip(1).collect();
+            return execute_request(sh, name, path, args, false, None).await;
+        }
+        if first_seen_file.is_none() {
+            first_seen_file = Some(entry.index);
+        }
+    }
+    if first_seen_file.is_some() {
+        return Ok(ExecOutcome::NotRunnable { is_dir: false });
+    }
+    Ok(ExecOutcome::NotFound)
+}

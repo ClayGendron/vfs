@@ -10,18 +10,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-from vfs.results import ErrorKind, ResultError, Run, classified, refused
+from vfs.results import ErrorKind, ResultError, classified
 from vfs.results.execution import shown_text
-from vfs.shell.host import effective_script_source_bytes, run_script
 from vfs.steps import INT_CEILING
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
-
     from vfs.authority import Authority
     from vfs.models import EntryRow
     from vfs.paths import Path
-    from vfs.shell.budgets import RouterLines
     from vfs.shell.invocation import Router
 
 MAX_READ_RANGE: Final = INT_CEILING
@@ -47,7 +43,7 @@ _INTERPRETER_LIMIT: Final = 127
 
 
 # ---------------------------------------------------------------------------
-# Reading and running stored scripts
+# Reading and checking stored scripts
 # ---------------------------------------------------------------------------
 
 
@@ -62,50 +58,35 @@ async def read_stored_script(
     *,
     source_bytes: int,
     authority: Authority,
+    require_executable: bool = True,
+    check_shebang: bool = True,
 ) -> str | list[ResultError]:
     """Fetch and validate a stored script at *path* in one (or two for bytes) bounded ``read`` calls."""
     byte_range = script_read_range(source_bytes)
     first = await _fetch_script_row(router, path, SCRIPT_TEXT_COLUMNS, byte_range, authority)
     if isinstance(first, list):
         return first
-    checked: str | _NeedBytes | ResultError = _check_first_row(first, path=path, source_bytes=source_bytes)
+    checked: str | _NeedBytes | ResultError = _check_first_row(
+        first,
+        path=path,
+        source_bytes=source_bytes,
+        require_executable=require_executable,
+        check_shebang=check_shebang,
+    )
     if isinstance(checked, _NeedBytes):
         second = await _fetch_script_row(router, path, SCRIPT_BYTES_COLUMNS, byte_range, authority)
         if isinstance(second, list):
             return second
-        checked = _check_bytes_row(second, path=path, source_bytes=source_bytes)
+        checked = _check_bytes_row(
+            second,
+            path=path,
+            source_bytes=source_bytes,
+            require_executable=require_executable,
+            check_shebang=check_shebang,
+        )
     if isinstance(checked, ResultError):
         return [checked]
     return checked
-
-
-async def run_stored_script(
-    router: Router,
-    path: Path,
-    *,
-    authority: Authority,
-    lines: RouterLines,
-    args: Sequence[str] = (),
-    cwd: str = "/",
-    stdin: bytes | None = None,
-    env: Mapping[str, str] | None = None,
-) -> Run:
-    """Read, check, and execute a stored script at *path* through *router* as *authority*."""
-    source_bytes = effective_script_source_bytes(lines)
-    loaded = await read_stored_script(router, path, source_bytes=source_bytes, authority=authority)
-    if isinstance(loaded, list):
-        return refused("exec", *loaded, answer=Run)
-    return await run_script(
-        router,
-        loaded,
-        authority,
-        lines,
-        name=str(path),
-        args=args,
-        cwd=cwd,
-        stdin=stdin,
-        env=env,
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -138,18 +119,29 @@ async def _fetch_script_row(
     return answer.rows[0]
 
 
-def _check_bit_and_size(row: EntryRow, *, path: Path, source_bytes: int) -> ResultError | None:
-    """Check executable bit first, then reported ``size_bytes`` against *source_bytes*."""
-    if row.executable is not True:
+def _check_bit_and_size(
+    row: EntryRow, *, path: Path, source_bytes: int, require_executable: bool
+) -> ResultError | None:
+    """Check executable bit first (when required), then reported ``size_bytes`` against *source_bytes*."""
+    if require_executable and row.executable is not True:
         return classified(ErrorKind.permission_denied, path, detail=_NO_BIT_DETAIL)
     if row.size_bytes is not None and row.size_bytes > source_bytes:
         return _too_long(path, source_bytes)
     return None
 
 
-def _check_first_row(row: EntryRow, *, path: Path, source_bytes: int) -> str | _NeedBytes | ResultError:
+def _check_first_row(
+    row: EntryRow,
+    *,
+    path: Path,
+    source_bytes: int,
+    require_executable: bool,
+    check_shebang: bool,
+) -> str | _NeedBytes | ResultError:
     """Validate the first (text-projected) ``EntryRow``; return ``_NEED_BYTES`` for ``bytes``-sourced rows."""
-    if (refusal := _check_bit_and_size(row, path=path, source_bytes=source_bytes)) is not None:
+    if (
+        refusal := _check_bit_and_size(row, path=path, source_bytes=source_bytes, require_executable=require_executable)
+    ) is not None:
         return refusal
     if row.source == "bytes":
         return _NEED_BYTES
@@ -161,12 +153,21 @@ def _check_first_row(row: EntryRow, *, path: Path, source_bytes: int) -> str | _
         if row.size_bytes is None and len(row.content.encode("utf-8", errors="surrogatepass")) > source_bytes:
             return _too_long(path, source_bytes)
         text = row.content
-    return _finish_script_text(text, path)
+    return _finish_script_text(text, path, check_shebang=check_shebang)
 
 
-def _check_bytes_row(row: EntryRow, *, path: Path, source_bytes: int) -> str | ResultError:
+def _check_bytes_row(
+    row: EntryRow,
+    *,
+    path: Path,
+    source_bytes: int,
+    require_executable: bool,
+    check_shebang: bool,
+) -> str | ResultError:
     """Validate the second (bytes-projected) ``EntryRow`` and decode UTF-8 text."""
-    if (refusal := _check_bit_and_size(row, path=path, source_bytes=source_bytes)) is not None:
+    if (
+        refusal := _check_bit_and_size(row, path=path, source_bytes=source_bytes, require_executable=require_executable)
+    ) is not None:
         return refusal
     if row.source == "text":
         return classified(ErrorKind.conflict, path, detail=_REWRITTEN_DETAIL)
@@ -184,13 +185,13 @@ def _check_bytes_row(row: EntryRow, *, path: Path, source_bytes: int) -> str | R
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         return classified(ErrorKind.wrong_kind, path, detail=_BINARY_DETAIL)
-    return _finish_script_text(text, path)
+    return _finish_script_text(text, path, check_shebang=check_shebang)
 
 
-def _finish_script_text(text: str, path: Path) -> str | ResultError:
-    """Drop at most one leading BOM and validate any ``#!`` line."""
+def _finish_script_text(text: str, path: Path, *, check_shebang: bool) -> str | ResultError:
+    """Drop at most one leading BOM and optionally validate any ``#!`` line."""
     text = text.removeprefix("\ufeff")
-    if (refusal := _check_shebang(text, path)) is not None:
+    if check_shebang and (refusal := _check_shebang(text, path)) is not None:
         return refusal
     return text
 

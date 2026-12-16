@@ -17,9 +17,12 @@ between. The body is held only while its open reads it, and every chunk of
 one open comes from the version that open saw. A directory is listed a page
 of :data:`LISTING_PAGE` rows at a time, each page an ``ls`` judged afresh.
 
-Every command word of the shell is a builtin, at no path: a builtin of bash,
-a builtin of the shell's library, or one the host resolves. ``type grep``
-prints ``grep is a shell builtin`` and ``which grep`` prints nothing.
+A command word is resolved in order: a keyword, a function, a builtin of
+bash, a builtin of the shell's library, a builtin the host resolves, and
+then a runnable file on ``PATH`` (or at the path directly when the word
+holds a slash), started by one call of ``exec``. ``type grep`` prints
+``grep is a shell builtin`` and ``which grep`` prints nothing; for a
+runnable file ``deploy`` on ``PATH``, ``which deploy`` prints its path.
 
 A builtin the host resolves (:data:`vfs.shell.programs.PROGRAMS`) is asked
 of the host at each start: ``grep -r`` and ``find`` are served from the
@@ -44,13 +47,13 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, TypeVar, cast
 
 from vfs import decisions
-from vfs.deadline import Deadline
+from vfs.deadline import Deadline, current_exec_depth, exec_depth
 from vfs.native import extension
 from vfs.offload import call_offloaded, shell_pool
-from vfs.paths import normalize_path, validate_path
-from vfs.results import ErrorKind, ResultError, Run, Severity, classified
+from vfs.paths import Path, normalize_path, resolve_path, validate_path
+from vfs.results import ErrorKind, ResultError, Run, Severity, classified, refused
 from vfs.results.execution import CARET_WINDOW as CARET_WINDOW
-from vfs.results.execution import failed_status, with_caret
+from vfs.results.execution import ExecStreams, failed_status, run_of, with_caret
 from vfs.results.render import is_bytes_sourced, render_placeholder
 from vfs.shell.budgets import (
     BUDGET_STATUS as BUDGET_STATUS,
@@ -115,12 +118,15 @@ from vfs.shell.host_components import (
     SPELLINGS as SPELLINGS,
 )
 from vfs.shell.host_components import (
+    ExecRunner,
     OpenFileCache,
     ProgramRunner,
     RefusalLog,
+    lookup_refusal_message,
 )
 from vfs.shell.manuals import HOST_MANUALS, HOST_SPELLINGS, SHELL_BRAND
 from vfs.shell.programs import PROGRAMS
+from vfs.shell.scripts import read_stored_script
 from vfs.shell.terminal import (
     TerminalCapture,
     active_capture,
@@ -152,9 +158,15 @@ T = TypeVar("T")
 SHELL_NAME: Final = "bash"
 """``$0`` of every line, so its errors read as bash's do."""
 
+DEFAULT_PATH: Final = "/bin"
+"""Default ``PATH`` for a fresh shell line and for ``command -p``."""
+
+DEFAULT_HOP_BUDGET: Final = 16
+"""Default nesting ceiling for scripts started from a line when no router hop budget is supplied."""
+
 ENVIRONMENT: Final[tuple[tuple[str, str], ...]] = (
     ("HOME", "/"),
-    ("PATH", "/usr/bin:/bin"),
+    ("PATH", DEFAULT_PATH),
     ("LC_ALL", "C.UTF-8"),
     ("TZ", "UTC"),
 )
@@ -187,6 +199,9 @@ LISTING_PAGE: Final = 1_000
 
 STAT_COLUMNS: Final = frozenset({"path", "kind", "size_bytes", "executable", "updated_at", "can_read", "can_write"})
 """What a ``Stat`` request reads of a row: its kind, size, bit and time, and what the caller may do with it."""
+
+LOOKUP_COLUMNS: Final = frozenset({"path", "kind", "executable", "can_read"})
+"""What a ``Lookup`` request reads of each candidate row: its path, kind, executable bit, and readability."""
 
 LIST_COLUMNS: Final = frozenset({"path", "kind", "executable", "can_read", "can_write"})
 """What a ``List`` request reads of each child: its name, kind and bit, and what the caller may do with it."""
@@ -293,7 +308,7 @@ async def run_line(
     behind it. A cancelled call cancels the line: the slice running then
     ends within one tick of the runtime's clock.
     """
-    run, _end = await _line_run(
+    run, _writes, _end = await _line_run(
         fs,
         line,
         authority,
@@ -325,6 +340,7 @@ async def run_cli(
     cwd: str = "/",
     stdin: bytes = b"",
     env: Mapping[str, str] | None = None,
+    hop_budget: int = DEFAULT_HOP_BUDGET,
 ) -> Run:
     """A ``cli`` call: ``line`` under the router's budgets, each that ``limits`` names lowered to its value.
 
@@ -340,11 +356,13 @@ async def run_cli(
         start_env = tuple(merged.items())
     else:
         start_env = ENVIRONMENT
-    run, _end = await _cli_run(fs, line, authority, lines, limits=limits, cwd=cwd, stdin=stdin, env=start_env)
+    run, _writes, _end = await _cli_run(
+        fs, line, authority, lines, limits=limits, cwd=cwd, stdin=stdin, env=start_env, hop_budget=hop_budget
+    )
     return run
 
 
-async def run_script(
+async def run_script_streams(
     fs: Router,
     text: str,
     authority: Authority,
@@ -355,8 +373,9 @@ async def run_script(
     cwd: str = "/",
     stdin: bytes | None = None,
     env: Mapping[str, str] | None = None,
-) -> Run:
-    """Run stored script *text* in a new shell under *name* and *args*, returning an ``exec`` :class:`Run`.
+    hop_budget: int = DEFAULT_HOP_BUDGET,
+) -> ExecStreams:
+    """Run script *text* in a new shell under *name* and *args*, keeping ordered byte writes and an ``exec`` ``Run``.
 
     Runs through ``_cli_run`` and ``_line_run`` under the lower of *lines*'s budgets and any
     enclosing running line's ceilings, and the sooner of the two deadlines, taking no second
@@ -366,7 +385,7 @@ async def run_script(
     start_env: Sequence[tuple[str, str]] = (
         ENVIRONMENT if env is None else tuple((key, value) for key, value in env.items() if key != "PWD")
     )
-    run, _end = await _cli_run(
+    run, writes, _end = await _cli_run(
         fs,
         text,
         authority,
@@ -378,11 +397,43 @@ async def run_script(
         name=name,
         args=args,
         inherit_active=True,
+        hop_budget=hop_budget,
     )
     update: dict[str, Any] = {"ops": ("exec",)}
     if not run.success:
         update["exit_code"] = failed_status(run)
-    return run.model_copy(update=update)
+    return ExecStreams(writes, run.model_copy(update=update))
+
+
+async def run_stored_script_streams(
+    router: Router,
+    path: Path,
+    *,
+    authority: Authority,
+    lines: RouterLines,
+    args: Sequence[str] = (),
+    cwd: str = "/",
+    stdin: bytes | None = None,
+    env: Mapping[str, str] | None = None,
+    hop_budget: int = DEFAULT_HOP_BUDGET,
+) -> ExecStreams:
+    """Read, validate, and execute a stored script at *path* through *router*, keeping ordered byte writes."""
+    source_bytes = effective_script_source_bytes(lines)
+    loaded = await read_stored_script(router, path, source_bytes=source_bytes, authority=authority)
+    if isinstance(loaded, list):
+        return ExecStreams((), run_of(refused("exec", *loaded)))
+    return await run_script_streams(
+        router,
+        loaded,
+        authority,
+        lines,
+        name=str(path),
+        args=args,
+        cwd=cwd,
+        stdin=stdin,
+        env=env,
+        hop_budget=hop_budget,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -415,6 +466,7 @@ async def run_session_cli(
     cwd: str | None = None,
     limits: Mapping[str, int] | None = None,
     stdin: bytes = b"",
+    hop_budget: int = DEFAULT_HOP_BUDGET,
 ) -> tuple[Run, ShellState | None]:
     """A ``cli`` call of a session: ``line`` run from ``state``, and the state its shell ended in.
 
@@ -432,7 +484,9 @@ async def run_session_cli(
     ``vfs.budget_exhausted.truncated``.
     """
     start = state.cwd if cwd is None else cwd
-    run, end = await _cli_run(fs, line, authority, lines, limits=limits, cwd=start, stdin=stdin, env=state.env)
+    run, _writes, end = await _cli_run(
+        fs, line, authority, lines, limits=limits, cwd=start, stdin=stdin, env=state.env, hop_budget=hop_budget
+    )
     if end is None:
         return run, None
     left, counted, exported = end
@@ -455,6 +509,7 @@ async def run_session_cli(
 
 # What the machine reports of a line that ran to its end: its directory, the bytes counted, the variables kept.
 _End = tuple[str, int, list[tuple[str, str]] | None]
+_Writes = tuple[tuple[int, bytes], ...]
 
 _NOT_UNICODE: Final = "the line, directory, arguments, and environment are Unicode text, and one holds a lone surrogate"
 _SYSTEM_ACTOR_DETAIL: Final = "a line never runs as the system actor; name the caller's authority"
@@ -473,11 +528,12 @@ async def _cli_run(
     name: str = SHELL_NAME,
     args: Sequence[str] = (),
     inherit_active: bool = False,
-) -> tuple[Run, _End | None]:
-    """``line`` under the router's budgets as :func:`run_cli` runs it, and what the machine reported of its end."""
+    hop_budget: int = DEFAULT_HOP_BUDGET,
+) -> tuple[Run, _Writes, _End | None]:
+    """``line`` under the router's budgets as :func:`run_cli` runs it, its writes, and what its end reported."""
     lowered, detail = lines.budgets.lower(limits)
     if lowered is None:
-        return refused_line(classified(ErrorKind.invalid, detail=detail or "")), None
+        return refused_line(classified(ErrorKind.invalid, detail=detail or "")), (), None
     run_limits = lowered.to_limits()
     run_fuel = lowered.fuel
     run_deadline = Deadline.after(lowered.deadline_ms / 1000)
@@ -500,6 +556,8 @@ async def _cli_run(
         turns=lines.turns,
         name=name,
         args=args,
+        lines=lines,
+        hop_budget=hop_budget,
     )
 
 
@@ -517,17 +575,19 @@ async def _line_run(
     turns: asyncio.Semaphore | None,
     name: str = SHELL_NAME,
     args: Sequence[str] = (),
-) -> tuple[Run, _End | None]:
-    """``line`` as :func:`run_line` runs it, and what the machine reported of its end when it ran to it."""
+    lines: RouterLines | None = None,
+    hop_budget: int = DEFAULT_HOP_BUDGET,
+) -> tuple[Run, _Writes, _End | None]:
+    """``line`` as :func:`run_line` runs it, its ordered writes, and what its end reported when it ran to it."""
     deadline = deadline if deadline is not None else Deadline.after(DEADLINE_SECONDS)
     limits = {} if limits is None else limits
     detail = validate_budget_mapping(limits, LIMITS)
     if detail is not None:
-        return refused_line(classified(ErrorKind.invalid, detail=detail)), None
+        return refused_line(classified(ErrorKind.invalid, detail=detail)), (), None
     if authority.actor.is_system:
-        return refused_line(classified(ErrorKind.invalid, detail=_SYSTEM_ACTOR_DETAIL)), None
+        return refused_line(classified(ErrorKind.invalid, detail=_SYSTEM_ACTOR_DETAIL)), (), None
     if fuel is not None and not is_budget_count(fuel):
-        return refused_line(classified(ErrorKind.invalid, detail="fuel is a count from 0 to 2**64 - 1")), None
+        return refused_line(classified(ErrorKind.invalid, detail="fuel is a count from 0 to 2**64 - 1")), (), None
     start = partial(
         extension().ShellMachine,
         line,
@@ -544,16 +604,27 @@ async def _line_run(
         brand=SHELL_BRAND,
         host_manuals=list(HOST_MANUALS),
         host_spellings=list(HOST_SPELLINGS),
+        default_path=DEFAULT_PATH,
     )
     held = _HELD.get()
     via = Line(text=line, cwd=cwd)
 
-    async def _run_bound() -> tuple[Run, _End | None]:
+    async def _run_bound() -> tuple[Run, _Writes, _End | None]:
         active = ActiveLineBudget(limits=MappingProxyType(dict(limits)), fuel=fuel, deadline=deadline)
         budget_token = _LINE_CEILINGS.set(active)
         try:
             with decisions.in_line(via):
-                return await _driven(fs, line, authority, start, limits, deadline, name=name)
+                return await _driven(
+                    fs,
+                    line,
+                    authority,
+                    start,
+                    limits,
+                    deadline,
+                    name=name,
+                    lines=lines,
+                    hop_budget=hop_budget,
+                )
         finally:
             _LINE_CEILINGS.reset(budget_token)
 
@@ -562,7 +633,7 @@ async def _line_run(
     try:
         await _within(deadline, turns.acquire)
     except _DeadlinePassedError:
-        return _timed_out(), None
+        return _timed_out(), (), None
     token = _HELD.set((*held, turns))
     try:
         return await _run_bound()
@@ -616,10 +687,12 @@ async def _driven(
     deadline: Deadline,
     *,
     name: str = SHELL_NAME,
-) -> tuple[Run, _End | None]:
+    lines: RouterLines | None = None,
+    hop_budget: int = DEFAULT_HOP_BUDGET,
+) -> tuple[Run, _Writes, _End | None]:
     """Make the machine on a worker of the shell's pool and drive it to its end, under ``deadline``.
 
-    The second value is what the machine reported of a line that ran to its end, and ``None`` for any other.
+    Returns the ``Run``, the ordered ``(stream, bytes)`` writes, and the machine's end state when done.
     """
     capture = active_capture()
     reset_capture = clear_active_capture()
@@ -627,24 +700,33 @@ async def _driven(
         try:
             machine = await _within(deadline, partial(call_offloaded, shell_pool(), partial(_started, start, deadline)))
         except _DeadlinePassedError:
-            return _timed_out(), None
+            return _timed_out(), (), None
         except UnicodeError:
             fact = classified(ErrorKind.invalid, detail=_NOT_UNICODE)
             printed = f"{name}: {_NOT_UNICODE}\n"
-            return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2), None
+            return (
+                Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2),
+                ((2, printed.encode()),),
+                None,
+            )
         except ValueError as error:
             kind, message, fields = error.args
             if kind == "timeout":
-                return _timed_out(), None
+                return _timed_out(), (), None
             data = with_caret(line, dict(fields))
             fact = classified(_FAILURE_KIND.get(kind, ErrorKind.internal), detail=message, data=data or None)
             where = f"line {data['line']}: " if "line" in data else ""
             printed = f"{name}: {where}{message}\n"
-            return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2), None
+            return (
+                Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2),
+                ((2, printed.encode()),),
+                None,
+            )
         verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
-        host = _Host(fs, authority, verb_calls, deadline, capture=capture)
+        host = _Host(fs, authority, verb_calls, deadline, capture=capture, lines=lines, hop_budget=hop_budget)
         stdout = bytearray()
         stderr = bytearray()
+        writes: list[tuple[int, bytes]] = []
         statuses: list[tuple[int, ...]] = []
         replies: list[tuple[str, str, object]] = []
         ended_info: Mapping[str, Any] | None = None
@@ -655,10 +737,14 @@ async def _driven(
                 output, requests, (state, status, ended_info), ended = await _within(deadline, stepped)
                 statuses.extend(tuple(pipeline) for pipeline in ended)
                 for stream, chunk in output:
+                    if chunk:
+                        writes.append((stream, bytes(chunk)))
                     (stdout if stream == 1 else stderr).extend(chunk)
                 # The sentence follows the words of the program that met the refusal, and a silent one owes none.
                 if owed is not None and any(chunk for stream, chunk in output if stream != 1):
-                    stderr.extend(f"{name}: {owed}\n".encode())
+                    hint_bytes = f"{name}: {owed}\n".encode()
+                    stderr.extend(hint_bytes)
+                    writes.append((2, hint_bytes))
                     owed = None
                 elif ended:
                     owed = None
@@ -685,7 +771,9 @@ async def _driven(
         errors = list(host.evidence)
         if state == "ended":
             errors.append(ended_fact(ended_info))
-            stderr.extend(budget_sentence(ended_info, shell_name=name).encode())
+            end_bytes = budget_sentence(ended_info, shell_name=name).encode()
+            stderr.extend(end_bytes)
+            writes.append((2, end_bytes))
         run = Run(
             ops=LINE_OPS,
             errors=errors,
@@ -695,7 +783,7 @@ async def _driven(
             statuses=tuple(statuses),
             fuel_used=machine.fuel_used,
         )
-        return run, machine.end_state if state == "done" else None
+        return run, tuple(writes), machine.end_state if state == "done" else None
     finally:
         restore_active_capture(reset_capture)
 
@@ -794,15 +882,20 @@ class _Host:
         deadline: Deadline | None = None,
         *,
         capture: TerminalCapture | None = None,
+        lines: RouterLines | None = None,
+        hop_budget: int = DEFAULT_HOP_BUDGET,
     ) -> None:
         self._fs = fs
         self._authority = authority
         self._deadline = deadline or Deadline.never()
         self._verb_budget = verb_calls
         self._verb_calls = 0
+        self._lines = lines
+        self._hop_budget = hop_budget
         self._log = RefusalLog(limit=LINE_FACTS)
         self._files = OpenFileCache(fs, authority, self._log, max_bytes=READING_BYTES, capture=capture)
         self._programs = ProgramRunner(self._log)
+        self._executor = ExecRunner(fs, authority, self._log, run_interpreter=self._run_interpreter)
 
     @property
     def _held(self) -> int:
@@ -856,12 +949,121 @@ class _Host:
             return await self._wait(args["millis"])
         if op == "start":
             return await self._start(args)
+        if op == "lookup":
+            return await self._lookup(args["candidates"], args.get("command"))
+        if op == "execute":
+            return await self._executor.execute(args)
         if op == "feed":
+            if self._executor.owns(args["program"]):
+                return await self._executor.feed(args)
             return await self._programs.feed(self, args)
         return await self._mutate(op, args)
 
     async def _start(self, args: dict[str, Any]) -> tuple[str, object]:
         return await self._programs.start(self, args)
+
+    async def _lookup(self, candidates: Sequence[str], command: str | None) -> tuple[str, object]:
+        """Resolve command candidates in one ``stat`` (or one per candidate for an anonymous caller)."""
+        by_path: dict[str, int] = {}
+        for index, raw in enumerate(candidates):
+            resolved = resolve_path(raw)
+            if resolved.path is not None:
+                by_path.setdefault(str(resolved.path), index)
+        if not by_path:
+            return self._lookup_miss(command)
+        if self._authority.is_anonymous:
+            entries: list[tuple[int, str, bool, bool]] = []
+            for path, index in by_path.items():
+                result = await self._fs.stat(path, columns=LOOKUP_COLUMNS, authority=self._authority)
+                fatal = [fact for fact in result.failures if not _is_lookup_miss(fact, anonymous=True)]
+                if fatal:
+                    for fact in fatal:
+                        self._log.keep(fact)
+                    return "refused", (126, lookup_refusal_message(fatal[0]))
+                if result.rows:
+                    row = result.rows[0]
+                    kind = _KIND_OF.get(row.kind or "", "file")
+                    executable = row.executable is True
+                    readable = row.can_read is True
+                    entries.append((index, kind, executable, readable))
+                    if command is not None and kind == "file" and executable and readable:
+                        return "found", entries
+            if not any(kind == "file" for _, kind, _, _ in entries):
+                return self._lookup_miss(command, entries)
+            return "found", entries
+        result = await self._fs.stat(paths=list(by_path), columns=LOOKUP_COLUMNS, authority=self._authority)
+        fatal = [fact for fact in result.failures if not _is_lookup_miss(fact, anonymous=False)]
+        if fatal:
+            for fact in fatal:
+                self._log.keep(fact)
+            return "refused", (126, lookup_refusal_message(fatal[0]))
+        rows_by_path = {str(row.path): row for row in result.rows}
+        entries = []
+        for path, index in by_path.items():
+            row = rows_by_path.get(path)
+            if row is not None:
+                kind = _KIND_OF.get(row.kind or "", "file")
+                entries.append((index, kind, row.executable is True, row.can_read is True))
+        if not any(kind == "file" for _, kind, _, _ in entries):
+            return self._lookup_miss(command, entries)
+        return "found", entries
+
+    def _lookup_miss(
+        self, command: str | None, entries: list[tuple[int, str, bool, bool]] | None = None
+    ) -> tuple[str, object]:
+        """Answer a lookup miss with a host hint when *command* is in ``UNKNOWN_PROGRAMS``, else ``found``."""
+        if command is not None and (hint := UNKNOWN_PROGRAMS.get(command)) is not None:
+            self._log.keep(classified(ErrorKind.unrecognized, detail=f"{command}: {hint}"))
+            return "refused", (127, hint)
+        return "found", [] if entries is None else entries
+
+    async def _run_interpreter(
+        self,
+        *,
+        path: str,
+        words: tuple[str, ...],
+        cwd: str,
+        env: Mapping[str, str],
+        stdin: bytes | None,
+        arg0: str | None,
+    ) -> ExecStreams:
+        """Run ``bash FILE`` or ``sh FILE`` directly at ``read`` alone, with no ``exec`` call."""
+        resolved = resolve_path(path)
+        if resolved.path is None:
+            return ExecStreams(
+                (), run_of(refused("exec", classified(ErrorKind.not_found, detail="No such file or directory")))
+            )
+        target: Path = resolved.path
+        if current_exec_depth() >= self._hop_budget:
+            detail = f"exec depth exceeded the budget of {self._hop_budget}"
+            return ExecStreams(
+                (), run_of(refused("exec", classified(ErrorKind.budget_exhausted, target, detail=detail)))
+            )
+        effective_lines = self._lines if self._lines is not None else router_lines()
+        source_bytes = effective_script_source_bytes(effective_lines)
+        loaded = await read_stored_script(
+            self._fs,
+            target,
+            source_bytes=source_bytes,
+            authority=self._authority,
+            require_executable=False,
+            check_shebang=False,
+        )
+        if isinstance(loaded, list):
+            return ExecStreams((), run_of(refused("exec", *loaded)))
+        with exec_depth():
+            return await run_script_streams(
+                self._fs,
+                loaded,
+                self._authority,
+                effective_lines,
+                name=arg0 or str(target),
+                args=words,
+                cwd=cwd,
+                stdin=stdin,
+                env=env,
+                hop_budget=self._hop_budget,
+            )
 
     async def _wait(self, millis: int) -> tuple[str, object]:
         """Wait ``millis`` on the event loop, holding no worker and no machine; a wait that reaches the
@@ -973,3 +1175,12 @@ def _value(name: str, user: str = "") -> tuple[str, object]:
     if name == "random":
         return "text", str(random.randrange(32768))
     return "error", "unsupported"
+
+
+def _is_lookup_miss(fact: ResultError, *, anonymous: bool) -> bool:
+    """Whether a ``stat`` failure during command lookup counts as an absent candidate rather than a lookup failure."""
+    if fact.kind == ErrorKind.not_found:
+        return True
+    if anonymous and fact.kind == ErrorKind.unauthenticated:
+        return True
+    return fact.kind in (ErrorKind.wrong_kind, ErrorKind.invalid) and fact.path is not None

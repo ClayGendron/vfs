@@ -341,6 +341,8 @@ pub struct ShellState {
     pub brand: Rc<str>,
     pub host_manuals: Rc<BTreeMap<String, String>>,
     pub host_spellings: Rc<BTreeMap<String, String>>,
+    /// The host's default `PATH`, read by `command -p`.
+    pub default_path: Rc<str>,
     pub hub: HubRef,
     pub dir_stack: Vec<String>,
     /// The mask `umask` sets and prints; the file system, not the shell, gives files their modes.

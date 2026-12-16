@@ -153,13 +153,13 @@ Every builtin prints its own manual. `NAME --help`, `help NAME` and `man NAME` p
 
 `date` reads the clock of vfs, never the clock of the machine the line runs on. It serves `+FORMAT`, `-u`, `-d STRING` (`@SECONDS`, `YYYY-MM-DD [HH:MM[:SS]]`, `now`, `yesterday`, `tomorrow`, `N days ago` and the like), `-I[date|hours|minutes|seconds|ns]` and `-R`. A conversion takes GNU's flags `-`, `_`, `0` and `^` and a width, so `+%-d` prints `5`, not `05`. A flag or conversion it does not serve, such as `%#a` or `%U`, is refused in words with status 1, never printed as written. Every time is UTC. `-r FILE` prints the time the file last changed, its `updated_at` from a `stat` as the caller; where vfs keeps no time for it, `date` says so and exits 1. `-s` is not supported.
 
-`sleep N` asks vfs to wait. The shell holds no worker while it waits. A wait that would run past the line's deadline ends there, and the line ends with status 124 and a `timeout` error. The stages of a pipeline wait together, so `sleep 2 | sleep 2` takes two seconds, as in bash. `timeout N COMMAND` bounds what the command and everything it starts wait: a `sleep` inside it stops at `N` seconds, and `timeout` exits 124. It never bounds another stage of the same pipeline. A command's verb calls are bounded by the line's deadline, not by `N`. `timeout` exits 125 for its own misuse, 127 when the command is not found, and 126 when it names a file or a directory. `timeout -v` prints GNU's `sending signal TERM to command ‘X’` when `N` passes, naming the signal `-s` gave. A signal Linux does not know is refused with GNU's `invalid signal` and status 125, before the command runs; with `-s KILL` or `--preserve-status`, `timeout` exits 128 and the signal's number.
+`sleep N` asks vfs to wait. The shell holds no worker while it waits. A wait that would run past the line's deadline ends there, and the line ends with status 124 and a `timeout` error. The stages of a pipeline wait together, so `sleep 2 | sleep 2` takes two seconds, as in bash. `timeout N COMMAND` bounds what the command and everything it starts wait — a `sleep` inside it or a tool or script started through `exec` stops at `N` seconds, and `timeout` exits 124. It never bounds another stage of the same pipeline. A builtin's verb calls are bounded by the line's deadline, not by `N`. `timeout` exits 125 for its own misuse, 127 when the command is not found, and 126 when the command cannot be run. `timeout -v` prints GNU's `sending signal TERM to command ‘X’` when `N` passes, naming the signal `-s` gave. A signal Linux does not know is refused with GNU's `invalid signal` and status 125, before the command runs; with `-s KILL` or `--preserve-status`, `timeout` exits 128 and the signal's number.
 
 `whoami` prints the principal the line runs as. `hostname` prints `vfs`. `uname` prints `vfs` for the kernel name, the node name and the operating system, `wasm32` for the machine, `shell` for the kernel version, and the shell's version for the release. None names the server.
 
 ### `xargs`, `stat`, `file` and `tree`
 
-`xargs` splits its input into arguments and runs one command for each batch. The command is a builtin or a program, never a function, and its arguments are never read as shell text. It serves `-n`, `-I`, `-0`, `-d`, `-r`, `-t` and `-P`. `-P` is accepted and the commands run one at a time. Each command reads empty input. With `-I`, each line is one item, read with the same quotes as the blank split. The status is 123 when a command failed, 124 when one exited 255, 126 when the command names a file or a directory, and 127 when the command is not found. `xargs` reads all of its input before it runs the first command. An unmatched quote prints GNU's words; the items before it still run, and the status is 1.
+`xargs` splits its input into arguments and runs one command for each batch. The command is a builtin, a program, or a runnable file on `PATH` (or at a slash path), never a function, and its arguments are never read as shell text. It serves `-n`, `-I`, `-0`, `-d`, `-r`, `-t` and `-P`. `-P` is accepted and the commands run one at a time. Each command reads empty input. With `-I`, each line is one item, read with the same quotes as the blank split. The status is 123 when a command failed, 124 when one exited 255, 126 when the command cannot be run, and 127 when the command is not found. `xargs` reads all of its input before it runs the first command. An unmatched quote prints GNU's words; the items before it still run, and the status is 1.
 
 `stat -c` serves `%n`, `%N`, `%s`, `%F`, `%A`, `%a` and `%%`. `%N` quotes a name only where a shell would read it otherwise, as coreutils does. The kind and the size come from vfs. `%A` is the mode `ls -l` prints, and `%a` its octal digits, such as `666` for a file the caller may read and write. `%y` and `%Y` print the time the file last changed, as `-nt` reads it, and `-` and `0` where vfs keeps none, as GNU prints a birth time it does not know. No other time and no owner is carried, so `%x`, `%z`, `%U` and the other sequences are refused. `file` names a directory, an empty file, ASCII or UTF-8 text, or `data`. `tree` draws directories in name order, with `-a`, `-d`, `-L`, `-I`, `-P` and `--noreport`; a root that is missing prints `  [error opening dir]` and makes the status 2, as `tree` does.
 
@@ -305,21 +305,21 @@ To shorten a step, hand it fewer paths, or name a directory in place of the file
 
 ### Other names
 
-The interpreter asks vfs for every other name, and vfs answers in one of two ways:
+`curl` and `wget` are refused outright before `PATH` is searched. Every other bare name that is no keyword, function, or builtin is looked up on `PATH` first, so a registered tool or a script on `PATH` runs under that name; only when nothing is found does vfs answer with a hint from the table below:
 
 | Name | What happens |
 |---|---|
-| `curl`, `wget` | Refused, exit 126: the line prints that network access is not available. |
-| `git`, `sudo`, `python3`, `python`, `perl` | Exit 127, `command not found`, and a hint at what does the work here. |
-| `awk` | Exit 127, `command not found; use cut, sed, or a while read loop`. |
-| `rg` | Exit 127, `command not found; use grep -r, which searches a tree through the index`. `rg` is not served: it would read every file beneath its root, where `grep -r` reads the index, so its cost follows what matched. |
-| `rev`, `comm`, `paste`, `column`, `readlink`, `realpath`, `ln`, `du`, `df`, `yes`, `md5sum`, `sha256sum`, `base64`, `less` | Exit 127, `command not found`, and a hint where one exists: `less` says `use head or tail`, `du` that `wc -c` counts a file's bytes; one with no substitute says `not a program in this shell`. |
-| Host tools: `uv`, `cargo`, `npm`, `npx`, `pip`, `make`, `gh`, `docker`, `psql`, `ssh`, `ps`, `top`, `su`, `chown`, `mount`, `id`, `clear`, and others of their kind | Exit 127, `command not found`, and a hint that says why the program has no place inside a line. |
-| `destroy`, `set_posture`, `add_member`, `remove_member`, `add_mount`, `remove_mount`, `update_mount`, `install_extensions` | Exit 127, `command not found`, with the hint that the name is a developer's verb, left off the tools a line is given. No verb is called. |
-| `scrub` | Exit 127: storage maintenance is not done inside a shell line. |
+| `curl`, `wget` | Refused before lookup, exit 126: the line prints that network access is not available. |
+| `git`, `sudo`, `python3`, `python`, `perl` | Exit 127 on a miss, `command not found`, and a hint at what does the work here. |
+| `awk` | Exit 127 on a miss, `command not found; use cut, sed, or a while read loop`. |
+| `rg` | Exit 127 on a miss, `command not found; use grep -r, which searches a tree through the index`. `rg` is not served: it would read every file beneath its root, where `grep -r` reads the index, so its cost follows what matched. |
+| `rev`, `comm`, `paste`, `column`, `readlink`, `realpath`, `ln`, `du`, `df`, `yes`, `md5sum`, `sha256sum`, `base64`, `less` | Exit 127 on a miss, `command not found`, and a hint where one exists: `less` says `use head or tail`, `du` that `wc -c` counts a file's bytes; one with no substitute says `not a program in this shell`. |
+| Host tools: `uv`, `cargo`, `npm`, `npx`, `pip`, `make`, `gh`, `docker`, `psql`, `ssh`, `ps`, `top`, `su`, `chown`, `mount`, `id`, `clear`, and others of their kind | Exit 127 on a miss, `command not found`, and a hint that says why the program has no place inside a line. |
+| `destroy`, `set_posture`, `add_member`, `remove_member`, `add_mount`, `remove_mount`, `update_mount`, `install_extensions` | Exit 127 on a miss, `command not found`, with the hint that the name is a developer's verb, left off the tools a line is given. |
+| `scrub` | Exit 127 on a miss: storage maintenance is not done inside a shell line. |
 | any other name | Exit 127, `command not found`. |
 
-Each name with a hint also leaves one `vfs.unrecognized` warning on the result, naming the program, so a caller can tell a program vfs does not run from a typo. A function of the same name runs in its place.
+Each miss with a hint also leaves one `vfs.unrecognized` warning on the result, naming the program, so a caller can tell a program vfs does not run from a typo. A function of the same name runs in its place.
 
 ## A Tool's Options
 
@@ -358,6 +358,37 @@ A script is parsed whole before any of it runs, so a syntax error changes nothin
 Before a machine starts, the kernel checks the executable bit, the `source_bytes` budget, and the file's kind. A body stored as bytes is read with a second bounded `read` and runs if it is valid UTF-8 with no NUL byte; binaries and WebAssembly modules answer `wrong_kind` (126). One leading UTF-8 byte-order mark is dropped before reading a `#!` line. A file with no `#!` line runs in the shell. A `#!` line must name a path starting with `/` whose last segment is `bash` or `sh`, or whose last segment is `env` followed by the single word `bash` or `sh`, with optional spaces or tabs and no further words (`#!/bin/sh` runs in the same bash shell). Any argument after the shell name (such as `#!/bin/bash -e` or `#!/usr/bin/env -S bash -e`) is refused with `wrong_kind` (126) telling the caller to use `set` on the next line, and any other interpreter or trailing carriage return is refused with `wrong_kind` (126).
 
 A policy on `ExecStep` is shown the path and the words and not the text, which is read after the policy answers; a policy that must judge the text judges each step the script makes, whose `via` holds it.
+
+## Command Lookup and Running Files
+
+In a line, a command word is resolved in strict order:
+
+1. A shell keyword (`if`, `while`, `[[`, and the rest).
+2. A shell function defined in the line.
+3. A builtin of bash, a builtin of the shell's library, or a builtin the host resolves (`grep`, `find`, `search`, `curl`, `wget`, and the rest). A file never takes the place of a builtin, whatever `PATH` holds.
+4. A runnable file (a regular file carrying the executable bit that the caller may read): at that path directly when the word holds a slash (`./deploy.sh`, `/work/s.sh`), or in each directory of `PATH` from left to right for a bare word.
+
+The default `PATH` is `/bin`, the one directory only the host fills with registered tools. `command -p` always searches `/bin` even if the line changed `PATH`. An empty `PATH`, an unset `PATH`, or an empty component in `PATH` searches the working directory. When a file is found, it is started by one call of `exec` as the line's caller; `$0` of a script started this way is its full path. A command started by `xargs`, `env`, or `timeout` resolves the same way, and `timeout N CMD` cancels the `exec` call at `N` seconds with status 124.
+
+Nothing found on `PATH` is remembered between commands: every use looks the word up fresh with one `stat` of the candidates (one per candidate for an anonymous caller), so a revoked grant takes effect immediately. A hidden file answers exactly as an absent one. `type`, `command -v`, `command -V`, `which`, and `hash` report the same runnable file a command would run:
+
+- `type name` prints `name is /path/to/name`, `type -t name` prints `file`, `type -p name` and `type -P name` print the path, and `type -a name` prints every way `name` runs, then each runnable file once in `PATH` order.
+- `command -v name` prints the path and `command -V name` prints `name is /path/to/name`.
+- `which name` prints the runnable file path and prints nothing (status 1) for keywords, functions, and builtins.
+- `hash` remembers nothing: `hash` alone prints `hash: hash table empty`, `hash name` checks `PATH` quietly (passing over functions and builtins), `hash -t name` prints the current path, and `hash -r` succeeds with no effect.
+
+Standard input is handed to a tool or stored script only when it is directly connected to that command — a pipeline's stage after the first (`printf x | ./s.sh`) or the command's own redirection (`./s.sh < /dev/stdin`). A command whose input is not directly connected receives no input (`stdin=None`), so a script inside a `while read` loop, a function, a `{ ...; }` group, or a `( ... )` subshell does not drain the enclosing pipe unless it redirects `< /dev/stdin` itself. Gathered input is capped at 16 MiB (status 137, `vfs.budget_exhausted`). Output from an `exec` call arrives as raw bytes in write order once the command finishes, not streamed while it runs, so `./slow.sh | head -1` waits for `./slow.sh` to end.
+
+`bash FILE [WORD...]` and `sh FILE [WORD...]` are builtins that run a readable file in a new shell at `read` alone, with no executable bit required, no `#!` line consulted, and no `exec` call (`$0` is `FILE` as typed). `FILE` is resolved from the working directory and `PATH` is not searched. Every other form (`bash -c TEXT`, `bash -s`, any option before `FILE`, or `bash` with no file) is refused with status 2 and a line naming what to type instead.
+
+To install a script for use by name in a line, write the file, set its executable bit with `chmod +x`, and add its directory to `PATH`:
+
+```bash
+chmod +x /work/bin/deploy
+PATH=/work/bin:$PATH
+type deploy
+deploy staging
+```
 
 ## Exit Statuses
 
