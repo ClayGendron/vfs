@@ -20,10 +20,14 @@ import json
 import threading
 import traceback
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, is_dataclass
+from dataclasses import fields as dataclass_fields
+from datetime import date, time, timedelta
+from enum import Enum
 from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
+from uuid import UUID
 
 import pydantic_core
 from pydantic import BaseModel, ValidationError
@@ -136,6 +140,9 @@ _MANUAL_META_FIELDS: Final[frozenset[str]] = frozenset({"source", "mime_type", "
 
 # Guidance on grep wall-time truncation over manuals.
 _GREP_WALL_HINT: Final = "narrow the pattern or add globs to match fewer tool manuals"
+
+# Return kinds an async tool's conversion writes in a bounded number of characters, counted as one value each.
+_FIXED_SIZE_RETURNS: Final = (date, time, timedelta, UUID)
 
 
 class _BinTarget(NamedTuple):
@@ -1726,7 +1733,13 @@ async def _run_async_and_convert(
 
 
 def _needs_conversion_offload(value: Any, *, value_cap: int, char_cap: int) -> bool:
-    """Count values and string/bytes lengths in an async tool's return to decide whether to convert off-loop."""
+    """Count values and string/bytes lengths in an async tool's return to decide whether to convert off-loop.
+
+    The walk enters a dict, a list, a tuple, a set, a frozenset, a model's fields and a dataclass's fields, takes
+    an enum member's value, and counts a number, a date, a time, a duration and a UUID as one value each. Any other
+    object cannot be sized without writing it, so it is sent off the loop unentered. The walk stops at the first of
+    ``value_cap`` values and ``char_cap`` characters, so its own work on the loop is bounded whatever the return.
+    """
     values = 0
     chars = 0
     seen: set[int] = set()
@@ -1764,6 +1777,15 @@ def _needs_conversion_offload(value: Any, *, value_cap: int, char_cap: int) -> b
             stack.extend(obj)
         elif isinstance(obj, BaseModel):
             stack.extend(getattr(obj, field_name) for field_name in type(obj).model_fields)
+        elif is_dataclass(obj) and not isinstance(obj, type):
+            names = [field.name for field in dataclass_fields(obj)]
+            if values + len(names) >= value_cap:
+                return True
+            stack.extend(getattr(obj, name) for name in names)
+        elif isinstance(obj, Enum):
+            stack.append(obj.value)
+        elif not isinstance(obj, _FIXED_SIZE_RETURNS):
+            return True
     return False
 
 

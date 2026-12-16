@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import collections
+import dataclasses
 import datetime
+import decimal
+import enum
 import inspect
 import json
 import logging
@@ -12,6 +16,7 @@ import pickle
 import subprocess
 import sys
 import threading
+import uuid
 import warnings
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -74,7 +79,7 @@ from vfs.storage.protocol import RUNGS_AT
 from vfs.tool_context import build_tool_context
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable
+    from collections.abc import AsyncGenerator, Callable, Iterator
     from pathlib import Path as FsPath
 
     from vfs.kernel_store.store import KernelStore, Transaction
@@ -2061,6 +2066,90 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     after_free = await qfs.exec("/bin/plain_waiter", arguments={"data": "ok"}, authority=SYSTEM)
     assert after_free.success and after_free.stdout == "ok" and body_entered == 1
     await qfs.close()
+    await fs.close()
+
+
+class _CountingList(list):
+    """A list that counts the items handed out by iteration, so a test sees how far a walk entered it."""
+
+    iterated = 0
+
+    def __iter__(self) -> Iterator[Any]:
+        for item in super().__iter__():
+            _CountingList.iterated += 1
+            yield item
+
+
+@dataclasses.dataclass
+class _Box:
+    items: Any
+
+
+class _Colour(enum.Enum):
+    red = "red"
+
+
+async def test_an_async_return_the_walk_cannot_size_is_converted_off_the_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutant: count a dataclass, a deque or an unknown object as one value and so serialise it on the loop."""
+    loop_tid = threading.get_ident()
+    convert_on_loop: list[bool] = []
+    real_convert = catalogue_module._convert_return_to_run
+
+    def _spy_convert(name: str, face: Path, value: Any) -> Any:
+        convert_on_loop.append(threading.get_ident() == loop_tid)
+        return real_convert(name, face, value)
+
+    monkeypatch.setattr(catalogue_module, "_convert_return_to_run", _spy_convert)
+    many = TOOL_CHECK_OFFLOAD_VALUES * 4
+
+    @tool
+    async def shaped(kind: str) -> Any:
+        shapes: dict[str, Any] = {
+            "dataclass": _Box(items=list(range(many))),
+            "deque": collections.deque(range(many)),
+            "dataclass_list": [_Box(items=_CountingList(range(1_000))) for _ in range(500)],
+            "unknown_nested": {"n": decimal.Decimal("1.5")},
+            "small_dataclass": _Box(items=[1, 2]),
+            "small_scalars": {
+                "at": datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC),
+                "id": uuid.UUID(int=1),
+                "colour": _Colour.red,
+                "gap": datetime.timedelta(seconds=1),
+            },
+        }
+        return shapes[kind]
+
+    fs = AsyncVirtualFileSystem(log=False)
+    fs.add_tool(shaped)
+    for kind in ("dataclass", "deque", "dataclass_list", "unknown_nested"):
+        convert_on_loop.clear()
+        _CountingList.iterated = 0
+        r = await fs.exec("/bin/shaped", arguments={"kind": kind}, authority=SYSTEM)
+        assert r.success and r.exit_code == 0, kind
+        assert convert_on_loop == [False], kind
+        assert _CountingList.iterated <= TOOL_CHECK_OFFLOAD_VALUES, kind
+    for kind, expected in (
+        ("small_dataclass", {"items": [1, 2]}),
+        (
+            "small_scalars",
+            {"at": "2026-01-01T00:00:00Z", "id": str(uuid.UUID(int=1)), "colour": "red", "gap": "PT1S"},
+        ),
+    ):
+        convert_on_loop.clear()
+        r = await fs.exec("/bin/shaped", arguments={"kind": kind}, authority=SYSTEM)
+        assert r.success and json.loads(r.stdout) == expected, kind
+        assert convert_on_loop == [True], kind
+
+    # An object the walk cannot size is sent off the loop without being entered, a dataclass's class included.
+    caps = {"value_cap": TOOL_CHECK_OFFLOAD_VALUES, "char_cap": TOOL_CHECK_OFFLOAD_BYTES}
+    assert catalogue_module._needs_conversion_offload(object(), **caps)
+    assert catalogue_module._needs_conversion_offload(_Box, **caps)
+    assert not catalogue_module._needs_conversion_offload(_Box(items={"a": "b"}), **caps)
+    wide_names = [f"f{i}" for i in range(TOOL_CHECK_OFFLOAD_VALUES)]
+    wide = dataclasses.make_dataclass("Wide", wide_names)(**dict.fromkeys(wide_names, 0))
+    assert catalogue_module._needs_conversion_offload(wide, **caps)
     await fs.close()
 
 
