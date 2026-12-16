@@ -113,9 +113,7 @@ async fn out(sh: &mut Shell, text: &str) -> Result<(), Flow> {
 }
 
 async fn err(sh: &mut Shell, name: &str, message: &str) -> Result<(), Flow> {
-    let line = sh.lineno;
-    sh.error_text(&format!("bash: line {line}: {name}: {message}\n"))
-        .await?;
+    sh.error_line(&format!("{name}: {message}")).await?;
     Ok(())
 }
 

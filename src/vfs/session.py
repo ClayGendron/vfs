@@ -742,12 +742,23 @@ class AsyncSession:
     ) -> Run:
         """Run the thing at ``path`` as the session's authority, cutting and saving long streams.
 
-        A tool's words are bound by its schema, and connected ``stdin`` is bound to one argument
-        or the call is refused with status ``2``. Any ``@path`` reads run on the file system inside
-        the session's scope without recording files in the session's write guard.
+        A stored script run through the handle is one of the session's calls, as a line is:
+        what it reads is remembered, and what it changes is held to what the session was shown
+        and filed under the handle's turn. A script never reads or updates the session's stored
+        shell state. A tool's words are bound by its schema, and connected ``stdin`` is bound to
+        one argument or the call is refused with status ``2``; any ``@path`` reads and tool body
+        verbs run inside the session's scope without passing through the write guard.
         """
-        asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
-        return await self._fs.exec(path, args, authority=self._authority, **asked)
+        return await self._fs._session_exec(
+            self._guard(),
+            path,
+            args,
+            arguments=arguments,
+            stdin=stdin,
+            cwd=cwd,
+            env=env,
+            authority=self._authority,
+        )
 
     # -------------------------------------------------------------------
     # grants

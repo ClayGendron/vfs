@@ -233,6 +233,7 @@ impl MemoryHost {
     /// Run `source` to its end, answering every request.
     pub fn run(&mut self, source: &str, config: Config) -> Outcome {
         let mut outcome = Outcome::default();
+        let name = config.name.clone();
         let mut machine = match Machine::new(source, config) {
             Ok(machine) => machine,
             Err(error) => {
@@ -242,7 +243,7 @@ impl MemoryHost {
                         format!("{which} budget of {limit} exceeded")
                     }
                 };
-                outcome.stderr = format!("bash: {message}\n").into_bytes();
+                outcome.stderr = format!("{name}: {message}\n").into_bytes();
                 outcome.status = 2;
                 return outcome;
             }

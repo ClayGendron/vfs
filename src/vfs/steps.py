@@ -709,11 +709,20 @@ class ExecStep(Step):
         "dict",
         doc="an object for a thing with a schema; the same call as the words --json and the object as JSON",
     )
-    stdin: bytes | None = param("bytes", doc="the input; None leaves it unconnected and b'' connects it empty")
+    stdin: bytes | None = param(
+        "bytes",
+        doc="the input; None leaves it unconnected (no input for a stored file) and b'' connects it empty",
+    )
     cwd: Path = param(
         "path", nullable=False, default="/", doc="the directory it runs in, a path of the whole file system"
     )
-    env: Mapping[str, str] | None = param("str_map", doc="its environment, names to values; None hands none")
+    env: Mapping[str, str] | None = param(
+        "str_map",
+        doc=(
+            "its environment, names to values; None hands none to a storage and a line's default environment "
+            "to a stored file"
+        ),
+    )
 
     @property
     def tool(self) -> str:

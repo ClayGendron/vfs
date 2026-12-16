@@ -112,7 +112,7 @@ pub fn run_line(
         // A write refused only as the line ends fails the line, once it has been said.
         let mut status = status;
         for (path, error) in files::unreported(&sh.hub) {
-            let text = files::refusal_text(sh.lineno, &path, error);
+            let text = files::refusal_text(&sh.arg0, sh.lineno, &path, error);
             if sh.error_text(&text).await.is_err() {
                 break;
             }

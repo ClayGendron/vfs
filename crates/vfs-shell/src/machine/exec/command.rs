@@ -21,11 +21,8 @@ pub fn exec_command<'b>(ctx: &'b Ctx<'_>, sh: &'b mut Shell, command: &'b Comman
             Command::Simple(simple) => exec_simple(ctx, sh, simple, staged, terminal_stage).await,
             Command::Function(def) => {
                 if sh.readonly_functions.contains(&def.name) {
-                    let text = format!(
-                        "bash: line {}: {}: readonly function\n",
-                        sh.lineno, def.name
-                    );
-                    sh.error_text(&text).await?;
+                    sh.error_line(&format!("{}: readonly function", def.name))
+                        .await?;
                     return Ok(1);
                 }
                 sh.functions.insert(def.name.clone(), Rc::clone(def));
@@ -191,11 +188,8 @@ pub(super) fn exec_compound_inner<'b>(
                     None => sh.positional.clone(),
                 };
                 if !is_name(name) {
-                    sh.error_text(&format!(
-                        "bash: line {}: `{}': not a valid identifier\n",
-                        sh.lineno, name
-                    ))
-                    .await?;
+                    sh.error_line(&format!("`{name}': not a valid identifier"))
+                        .await?;
                     sh.last_status = 1;
                     return Ok(1);
                 }
@@ -469,11 +463,8 @@ pub(super) async fn exec_simple_inner(
         .iter()
         .find(|(refused, _)| *refused == name)
     {
-        sh.error_text(&format!(
-            "bash: line {}: {}: refused: {}\n",
-            sh.lineno, construct, reason
-        ))
-        .await?;
+        sh.error_line(&format!("{construct}: refused: {reason}"))
+            .await?;
         return Err(Flow::Exit(2));
     }
     // Redirections are expanded before the temporary assignments, as bash orders them.
@@ -663,11 +654,8 @@ pub async fn run_host(sh: &mut Shell, name: &str, program: RequestKey, input: bo
 
 pub async fn run_program(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, words: Vec<String>) -> Status {
     if name.contains('/') {
-        sh.error_text(&format!(
-            "bash: line {}: {}: No such file or directory\n",
-            sh.lineno, name
-        ))
-        .await?;
+        sh.error_line(&format!("{name}: No such file or directory"))
+            .await?;
         return Ok(127);
     }
     if sh.programs.get(name) == Some(&ProgramKind::Library) {
@@ -690,11 +678,7 @@ pub async fn run_program(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, words: Vec<S
         },
         Reply::Started { input } => run_host(sh, name, key, input).await,
         Reply::Refused { status, message } => {
-            sh.error_text(&format!(
-                "bash: line {}: {}: {}\n",
-                sh.lineno, name, message
-            ))
-            .await?;
+            sh.error_line(&format!("{name}: {message}")).await?;
             Ok(status)
         }
         _ => not_found(sh, name).await,
@@ -702,11 +686,7 @@ pub async fn run_program(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, words: Vec<S
 }
 
 pub(super) async fn not_found(sh: &mut Shell, name: &str) -> Status {
-    sh.error_text(&format!(
-        "bash: line {}: {}: command not found\n",
-        sh.lineno, name
-    ))
-    .await?;
+    sh.error_line(&format!("{name}: command not found")).await?;
     Ok(127)
 }
 
@@ -728,9 +708,9 @@ pub async fn call_function(
         .filter(|n| *n > 0)
         && sh.function_depth >= limit
     {
-        sh.error_text(&format!(
-            "bash: line {}: {}: maximum function nesting level exceeded ({})\n",
-            sh.lineno, def.name, limit
+        sh.error_line(&format!(
+            "{}: maximum function nesting level exceeded ({limit})",
+            def.name
         ))
         .await?;
         return Err(Flow::Exit(1));

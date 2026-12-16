@@ -567,6 +567,12 @@ impl Shell {
         self.write_fd(2, text.as_bytes()).await.map(|_| ())
     }
 
+    /// Write one diagnostic line under this shell's name and current line number.
+    pub async fn error_line(&mut self, message: &str) -> Result<(), Fatal> {
+        let text = format!("{}: line {}: {message}\n", self.arg0, self.lineno);
+        self.error_text(&text).await
+    }
+
     // -- synced host queries -------------------------------------------------
 
     /// Flush every open dirty file writer at or beneath `path` before reading or stating it.

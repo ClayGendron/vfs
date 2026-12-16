@@ -1085,11 +1085,11 @@ async def test_exec_on_a_mount_above_a_deeper_mount_answers_what_the_storage_ran
 
 def test_capabilities_reflects_backend_declared_set() -> None:
     root = AsyncVirtualFileSystem(storage=ReadFamilyStorage())
-    assert root.capabilities() == frozenset({"read", "stat", "ls", "tree"})
+    assert root.capabilities() == frozenset({"read", "stat", "ls", "tree", "exec"})
 
 
 async def test_capabilities_is_the_union_across_mounts() -> None:
-    root = AsyncVirtualFileSystem()
+    root = AsyncVirtualFileSystem(deny_ops={"exec"})
     narrow = RecorderStorage(caps=frozenset({"read", "stat", "ls", "tree", "exec"}))
     await root.add_mount(narrow, "/tools", parents=True)
     assert "exec" in root.capabilities()
@@ -1097,10 +1097,10 @@ async def test_capabilities_is_the_union_across_mounts() -> None:
 
 async def test_capability_snapshot_is_taken_at_mount_time_not_live() -> None:
     storage = RecorderStorage(caps=frozenset({"read", "stat", "ls", "tree"}))
-    root = AsyncVirtualFileSystem()
+    root = AsyncVirtualFileSystem(storage=BindableStorage(caps=frozenset({"read", "stat", "ls", "tree", "mkdir"})))
     await root.add_mount(storage, "/m", parents=True)
-    storage._caps = frozenset({"read", "stat", "ls", "tree", "exec"})  # backend grows live
-    assert "exec" not in root.capabilities()  # router still sees the mount-time snapshot
+    storage._caps = frozenset({"read", "stat", "ls", "tree", "search"})  # backend grows live
+    assert "search" not in root.capabilities()  # router still sees the mount-time snapshot
 
 
 # ----------------------------------------------------------------------

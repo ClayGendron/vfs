@@ -821,8 +821,10 @@ async def test_serve_stdio_verbs_flag_exposes_all_agent_verbs(
     ):
         await session.initialize()
         listed = await session.list_tools()
-        assert len(listed.tools) == 22
-        assert "cli" not in {tool.name for tool in listed.tools}
+        assert len(listed.tools) == 23
+        names = {tool.name for tool in listed.tools}
+        assert "exec" in names
+        assert "cli" not in names
 
 
 async def test_run_serve_async_handles_unsupported_sigterm(

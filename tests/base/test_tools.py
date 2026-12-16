@@ -1197,10 +1197,20 @@ async def test_exec_rung_table_capabilities_mask_head_closed_and_storage_support
         name="echo_tool",
     )
 
+    class _StatOnly(InMemoryStorage):
+        def capabilities(self) -> frozenset[Op]:
+            return frozenset({"stat"})
+
+    stat_only_fs = AsyncVirtualFileSystem(storage=_StatOnly())
+    # Without read or tools, capabilities() omits exec; once registered, capabilities() holds exec.
+    assert "exec" not in stat_only_fs.capabilities()
+    stat_only_fs.add_tool(echo_tool)
+    assert "exec" in stat_only_fs.capabilities()
+    await stat_only_fs.close()
+
     storage = InMemoryStorage()
     fs = AsyncVirtualFileSystem(storage=storage)
-    # Without tools, capabilities() omits exec; once registered, capabilities() holds exec.
-    assert "exec" not in fs.capabilities()
+    assert "exec" in fs.capabilities()
     fs.add_tool(echo_tool)
     assert "exec" in fs.capabilities()
 

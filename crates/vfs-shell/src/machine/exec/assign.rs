@@ -67,10 +67,8 @@ pub(super) async fn perform_assignment(
                     if matches!(&index, Index::Key(key) if key.is_empty()) {
                         let (start, end) = (sub.span.start as usize, sub.span.end as usize);
                         let written = sh.source.get(start..end).unwrap_or_default().to_owned();
-                        let line = sh.lineno;
-                        let text =
-                            format!("bash: line {line}: {name}[{written}]: bad array subscript\n");
-                        sh.error_text(&text).await?;
+                        sh.error_line(&format!("{name}[{written}]: bad array subscript"))
+                            .await?;
                         return Err(Flow::Discard(1));
                     }
                     assign_element(sh, &name, index, value, assignment.append).await
@@ -80,11 +78,7 @@ pub(super) async fn perform_assignment(
                         if let Some(var) = sh.vars.get(&name)
                             && var.has(vars::READONLY)
                         {
-                            sh.error_text(&format!(
-                                "bash: line {}: {}: readonly variable\n",
-                                sh.lineno, name
-                            ))
-                            .await?;
+                            sh.error_line(&format!("{name}: readonly variable")).await?;
                             if sh.options.errexit {
                                 return Err(Flow::Exit(1));
                             }
@@ -108,15 +102,13 @@ pub(super) async fn perform_assignment(
         }
         AssignValue::Array(elements) => {
             if assignment.index.is_some() {
-                sh.error_text(&format!(
-                    "bash: line {}: {}[{}]: cannot assign list to array member\n",
-                    sh.lineno,
-                    name,
-                    assignment
-                        .index
-                        .as_ref()
-                        .and_then(Word::static_text)
-                        .unwrap_or_default()
+                let sub = assignment
+                    .index
+                    .as_ref()
+                    .and_then(Word::static_text)
+                    .unwrap_or_default();
+                sh.error_line(&format!(
+                    "{name}[{sub}]: cannot assign list to array member"
                 ))
                 .await?;
                 return Err(Flow::CommandFailed(1));
@@ -254,11 +246,7 @@ pub(super) async fn bind_integers(
 
 pub(super) async fn readonly_error(sh: &mut Shell, name: &str) -> Result<bool, Flow> {
     if sh.vars.get(name).is_some_and(|v| v.has(vars::READONLY)) {
-        sh.error_text(&format!(
-            "bash: line {}: {}: readonly variable\n",
-            sh.lineno, name
-        ))
-        .await?;
+        sh.error_line(&format!("{name}: readonly variable")).await?;
         // Under `set -e` bash ends the shell here, in a condition too.
         if sh.options.errexit {
             return Err(Flow::Exit(1));
@@ -297,11 +285,8 @@ pub async fn assign_scalar(
         return assign_element(sh, base, index, value, append).await;
     }
     if !is_name(&name) {
-        sh.error_text(&format!(
-            "bash: line {}: `{}': not a valid identifier\n",
-            sh.lineno, name
-        ))
-        .await?;
+        sh.error_line(&format!("`{name}': not a valid identifier"))
+            .await?;
         return Err(Flow::CommandFailed(1));
     }
     if readonly_error(sh, &name).await? {
@@ -322,13 +307,11 @@ pub async fn assign_scalar(
         let computed = match super::super::arith::evaluate(sh, &value) {
             Ok(v) => v,
             Err(super::super::arith::ArithFailure::Error(message)) => {
-                sh.error_text(&format!("bash: line {}: {}\n", sh.lineno, message))
-                    .await?;
+                sh.error_line(&message).await?;
                 return Err(Flow::Exit(1));
             }
             Err(super::super::arith::ArithFailure::Unbound(message)) => {
-                sh.error_text(&format!("bash: line {}: {}\n", sh.lineno, message))
-                    .await?;
+                sh.error_line(&message).await?;
                 return Err(Flow::ExpansionExit);
             }
             Err(super::super::arith::ArithFailure::Flow(flow)) => return Err(flow),
@@ -417,13 +400,11 @@ pub async fn assign_element(
         computed = match super::super::arith::evaluate(sh, &value) {
             Ok(v) => v,
             Err(super::super::arith::ArithFailure::Error(message)) => {
-                sh.error_text(&format!("bash: line {}: {}\n", sh.lineno, message))
-                    .await?;
+                sh.error_line(&message).await?;
                 return Err(Flow::CommandFailed(1));
             }
             Err(super::super::arith::ArithFailure::Unbound(message)) => {
-                sh.error_text(&format!("bash: line {}: {}\n", sh.lineno, message))
-                    .await?;
+                sh.error_line(&message).await?;
                 return Err(Flow::ExpansionExit);
             }
             Err(super::super::arith::ArithFailure::Flow(flow)) => return Err(flow),
@@ -453,11 +434,8 @@ pub async fn assign_element(
                 let top = map.keys().next_back().map_or(0, |k| k.saturating_add(1));
                 let key = top.saturating_add(n);
                 if key < 0 {
-                    sh.error_text(&format!(
-                        "bash: line {}: {}[{}]: bad array subscript\n",
-                        sh.lineno, name, n
-                    ))
-                    .await?;
+                    sh.error_line(&format!("{name}[{n}]: bad array subscript"))
+                        .await?;
                     return Err(Flow::CommandFailed(1));
                 }
                 key
@@ -499,13 +477,8 @@ pub async fn capture(ctx: &Ctx<'_>, sh: &mut Shell, list: &List) -> Result<Strin
         return match read {
             Ok(bytes) => Ok(trim_newlines(String::from_utf8_lossy(&bytes).into_owned())),
             Err(error) => {
-                sh.error_text(&format!(
-                    "bash: line {}: {}: {}\n",
-                    sh.lineno,
-                    path,
-                    error.message()
-                ))
-                .await?;
+                sh.error_line(&format!("{path}: {}", error.message()))
+                    .await?;
                 Ok(String::new())
             }
         };
@@ -578,11 +551,8 @@ pub async fn capture(ctx: &Ctx<'_>, sh: &mut Shell, list: &List) -> Result<Strin
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if text.contains('\0') {
         text.retain(|c| c != '\0');
-        sh.error_text(&format!(
-            "bash: line {}: warning: command substitution: ignored null byte in input\n",
-            sh.lineno
-        ))
-        .await?;
+        sh.error_line("warning: command substitution: ignored null byte in input")
+            .await?;
     }
     Ok(trim_newlines(text))
 }

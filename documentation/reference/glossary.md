@@ -127,7 +127,7 @@ In code the envelope is `Outcome`. Every answer is an `Outcome` or a subclass of
 
 ## Executable bit
 
-The executable bit is the one mode bit a file stores. Set, the file may be run by naming it. Who may read or write a file is decided by grants, not by bits.
+The executable bit is the one mode bit a file stores. Running a file by naming it needs `read` at the path and the bit. Who may read or write a file is decided by grants, not by bits.
 
 `chmod` sets and clears it, at the level an `edit` needs, and a file's owner may change its own. A new file starts without it unless its write states it. An overwrite, an edit, an append, a move, a delete and a restore keep it, and a copy carries it. A directory carries no bit. A [storage](#storage) that keeps no bit refuses `chmod` and a write that states the bit.
 

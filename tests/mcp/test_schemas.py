@@ -737,7 +737,7 @@ async def test_call_args_dispatches_exec(seeded_router_fs: AsyncVirtualFileSyste
     kw = call_args("exec", {"path": "/dir/run.sh", "arguments": {"a": 1}, "env": {"K": "V"}, "stdin": "AA=="})
     assert isinstance(kw, dict) and kw["stdin"] == b"\x00"
     ans = await seeded_router_fs.exec(**kw)
-    assert isinstance(ans, Run) and ans.exit_code == 126
+    assert isinstance(ans, Run) and ans.exit_code == 2 and ans.errors[0].kind == ErrorKind.invalid
 
 
 # ---------------------------------------------------------------------------

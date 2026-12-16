@@ -143,21 +143,21 @@ def test_raise_if_failed_passes_warnings_and_info_through() -> None:
 
 async def test_default_capabilities_derive_from_the_backend() -> None:
     # The default set is computed from what the backend implements — it
-    # cannot drift from reality.
+    # cannot drift from reality. Serving read also enables kernel exec of stored scripts.
     read_only = AsyncVirtualFileSystem(storage=ReadFamilyStorage())
-    assert read_only.capabilities() == frozenset({"read", "stat", "ls", "tree"})
+    assert read_only.capabilities() == frozenset({"read", "stat", "ls", "tree", "exec"})
     full = AsyncVirtualFileSystem(storage=RecorderStorage())
     assert full.capabilities() == ALL_OPS
 
 
 async def test_capabilities_union_across_mounts() -> None:
     # The router's capabilities() is the union of every entry's declared
-    # snapshot, self included.
+    # snapshot, self included, plus exec whenever any mount serves read without masking exec.
     # The root declares mkdir: a mount is a write at its mount point.
     root = AsyncVirtualFileSystem(storage=BindableStorage(caps=frozenset({"read", "stat", "ls", "tree", "mkdir"})))
-    assert root.capabilities() == frozenset({"read", "stat", "ls", "tree", "mkdir"})
+    assert root.capabilities() == frozenset({"read", "stat", "ls", "tree", "mkdir", "exec"})
     await root.add_mount(BindableStorage(caps=frozenset({"search"})), "/m")
-    assert root.capabilities() == frozenset({"read", "stat", "ls", "tree", "mkdir", "search"})
+    assert root.capabilities() == frozenset({"read", "stat", "ls", "tree", "mkdir", "search", "exec"})
 
 
 async def test_capability_snapshot_is_pinned_at_mount_time_not_live() -> None:
@@ -165,9 +165,9 @@ async def test_capability_snapshot_is_pinned_at_mount_time_not_live() -> None:
     # backend that later "declares" more never widens what the table sees.
     backend = BindableStorage(caps=frozenset({"read"}))
     root = AsyncVirtualFileSystem(storage=backend)
-    assert root.capabilities() == frozenset({"read"})
+    assert root.capabilities() == frozenset({"read", "exec"})
     backend._caps = frozenset({"read", "write"})  # the live backend's own set changes
-    assert root.capabilities() == frozenset({"read"})  # the router's snapshot does not
+    assert root.capabilities() == frozenset({"read", "exec"})  # the router's snapshot does not
 
 
 # ----------------------------------------------------------------------
@@ -176,13 +176,19 @@ async def test_capability_snapshot_is_pinned_at_mount_time_not_live() -> None:
 
 
 async def test_exec_on_default_root_is_unsupported() -> None:
-    # The default backend (InMemoryStorage) never declares exec — every path
-    # answers unsupported at the gate, not not_found: the root entry always
-    # resolves, it just cannot execute anything.
+    # A root that serves read runs stored scripts (so a missing path answers not_found, 127),
+    # while masking exec answers unsupported (126) at the gate.
     root = AsyncVirtualFileSystem()
     r = await root.exec("/nope/tool")
     assert r.success is False
-    assert r.errors[0].kind is ErrorKind.unsupported
+    assert r.errors[0].kind is ErrorKind.not_found
+    assert r.exit_code == 127
+
+    masked = AsyncVirtualFileSystem(deny_ops={"exec"})
+    rm = await masked.exec("/nope/tool")
+    assert rm.success is False
+    assert rm.errors[0].kind is ErrorKind.unsupported
+    assert rm.exit_code == 126
 
 
 async def test_exec_routes_to_child_and_rebases() -> None:
@@ -200,7 +206,7 @@ async def test_exec_routes_to_child_and_rebases() -> None:
 
 async def test_capabilities_gate_blocks_unsupported_op() -> None:
     root = AsyncVirtualFileSystem()
-    catalog = RunnerStorage(caps=frozenset({"read"}))
+    catalog = RunnerStorage(caps=frozenset({"stat"}))
     await root.add_mount(catalog, "/nonvfs")
     blocked = await root.exec("/nonvfs/clone-repo")
     assert blocked.success is False

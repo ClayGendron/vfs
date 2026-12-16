@@ -420,6 +420,11 @@ def with_caret(source: str, fields: dict[str, Any]) -> dict[str, Any]:
     return {**fields, "text": line[first : first + CARET_WINDOW], "caret": index - first}
 
 
+def shown_text(text: str) -> str:
+    """*text* as a caret line shows it: control characters other than tabs and format characters escaped."""
+    return "".join(map(_shown, text))
+
+
 def caret_lines(fact: ResultError) -> str | None:
     """The two lines that show where a line did not parse: ``data["text"]``, then a ``^`` under
     ``data["caret"]``; ``None`` for a fact without both.
@@ -433,7 +438,7 @@ def caret_lines(fact: ResultError) -> str | None:
     text, caret = data.get("text"), data.get("caret")
     if not isinstance(text, str) or type(caret) is not int:
         return None
-    shown = "".join(map(_shown, text))
+    shown = shown_text(text)
     prefix = "".join("\t" if char == "\t" else " " * len(_shown(char)) for char in text[:caret])
     return f"{shown}\n{prefix}^"
 
@@ -463,6 +468,12 @@ def exit_status(kind: ErrorKind | str) -> int:
         value = value.rsplit(".", 1)[0]
 
 
+def failed_status(answer: Outcome) -> int:
+    """The exit status of a failed *answer*, read from its first fatal error."""
+    fatal = next(error for error in answer.errors if error.is_fatal)
+    return exit_status(fatal.kind)
+
+
 def run_of(answer: Outcome) -> Run:
     """The answer of ``exec`` for *answer*: the one lift every face and the router share.
 
@@ -482,11 +493,11 @@ def run_of(answer: Outcome) -> Run:
     if isinstance(answer, Run):
         if answer.success or answer.exit_code != 0:
             return answer
-        return answer.model_copy(update={"exit_code": _failed_status(answer)})
+        return answer.model_copy(update={"exit_code": failed_status(answer)})
     declared = type(answer).model_fields
     own = {name: getattr(answer, name) for name in _OWN_FIELDS if name in declared}
     if not answer.success and not own.get("exit_code"):
-        own["exit_code"] = _failed_status(answer)
+        own["exit_code"] = failed_status(answer)
     kept_out = _OWN_FIELDS | {"saved"}
     extras = {name: value for name, value in (answer.model_extra or {}).items() if name not in kept_out}
     return Run(ops=answer.ops, errors=answer.errors, **own, **extras)
@@ -548,9 +559,3 @@ def _shown(char: str) -> str:
     if category == "Cf":
         return f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}"
     return char
-
-
-def _failed_status(answer: Outcome) -> int:
-    """The status of the first fatal error of a failed *answer*."""
-    fatal = next(error for error in answer.errors if error.is_fatal)
-    return exit_status(fatal.kind)

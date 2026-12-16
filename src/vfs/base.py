@@ -90,6 +90,7 @@ from vfs.deadline import (
     current_read_budget,
     current_stored_path_budget,
     current_verb_ceilings,
+    exec_depth,
     read_budget,
     stored_path_budget,
 )
@@ -263,7 +264,23 @@ from vfs.session_records import (
     system_alone,
     use_window,
 )
-from vfs.shell.host import START_STATE, line_refusal, refused_line, router_lines, run_cli, run_session_cli
+from vfs.shell.host import (
+    START_STATE,
+    effective_script_source_bytes,
+    line_refusal,
+    refused_line,
+    router_lines,
+    run_cli,
+    run_script,
+    run_session_cli,
+)
+from vfs.shell.scripts import (
+    NO_BODY_DETAIL,
+    SCRIPT_BYTES_COLUMNS,
+    SCRIPT_TEXT_COLUMNS,
+    check_script_row,
+    script_read_range,
+)
 from vfs.steps import STEPS, Mutation
 from vfs.storage import (
     StorageBackend,
@@ -293,6 +310,7 @@ if TYPE_CHECKING:
     from vfs.ops import Op
     from vfs.paths import ObjectKind
     from vfs.session_records import Rewind, SessionScope
+    from vfs.shell.invocation import Router
     from vfs.storage import FolderLeft
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.tools import Tool
@@ -1499,14 +1517,19 @@ class AsyncVirtualFileSystem(Kernel):
         """Return the operations this kernel can answer, which is every capability of every :term:`mount`.
 
         The set of a mount is what its storage declared when it was mounted, less the operations its
-        mounter masked. Nothing is worked out from the methods a storage happens to have. A storage that
-        wraps a kernel, in this process or over a wire, declares the set of the kernel it wraps.
-        ``exec`` is also included while at least one :term:`tool` is registered and the root mount does
-        not mask ``exec``.
+        mounter masked. Nothing is worked out from the methods a storage happens to have. ``exec``
+        is also included wherever a mount serves ``read`` and does not mask ``exec`` (which no
+        mount's own ``caps`` shows), and while at least one :term:`tool` is registered and the root
+        mount does not mask ``exec``. A storage that wraps a kernel, in this process or over a wire,
+        declares the set of the kernel it wraps, but must not declare ``exec`` only because the
+        wrapped kernel runs stored files: a script run there would act in the wrapped namespace
+        outside the outer mount's permission maps and masks.
         """
         caps: set[str] = set()
         for mount in self._mounts.values():
             caps |= mount.caps
+            if "read" in mount.caps and "exec" not in mount.deny_ops:
+                caps.add("exec")
         root = self._mounts.get(ROOT)
         if root is not None and self._catalogue.names and "exec" not in root.deny_ops:
             caps.add("exec")
@@ -3325,12 +3348,16 @@ class AsyncVirtualFileSystem(Kernel):
         searched for: ``exec("tool")`` runs ``/tool``. ``args`` are the words handed to the thing,
         without its own name, as a shell hands ``argv``. ``arguments`` is an object for a thing with a
         schema, and is the same call as the words ``--json`` and the object as JSON; words and an
-        object are not sent together. ``stdin`` is the input: ``None`` leaves it unconnected and
-        ``b""`` connects it empty. ``cwd`` is the directory the thing runs in, a path of the whole
-        file system; it never joins ``path``, and whether it exists is the storage's to know. ``env``
-        is the thing's environment, names to values, and ``None`` hands none. A word, a name or a
-        value that holds a NUL character, a name that is empty or holds ``=``, and a ``cwd`` the path
-        check refuses are each ``invalid`` before any storage is called.
+        object are not sent together. ``stdin`` is the input: for a storage or a tool, ``None`` leaves
+        it unconnected and ``b""`` connects it empty; for a stored file, both ``None`` and ``b""``
+        start the script with no input. ``cwd`` is the directory the thing runs in, a path of the
+        whole file system; it never joins ``path``, and whether it exists is not checked before a
+        stored script starts. ``env`` is the thing's environment, names to values: ``None`` hands none
+        to a storage and starts a stored file with a line's default environment (a mapping gives the
+        script exactly those variables with ``PWD`` set to ``cwd``, plus ``TMPDIR`` through a session
+        unless named). A word, a name or a value that holds a NUL character, a name that is empty or
+        holds ``=``, and a ``cwd`` the path check refuses are each ``invalid`` before any storage is
+        called.
 
         A registered :term:`tool` at ``/bin/<name>`` is run by the kernel for any caller who holds
         ``contribute`` at that path. Words are bound to the tool's schema by one table of options,
@@ -3344,8 +3371,20 @@ class AsyncVirtualFileSystem(Kernel):
         unserializable value or failed verb answer) is returned as exit status 1 with ``success``
         true rather than a kernel refusal. A storage that declares ``exec`` runs paths on its mount
         and judges the caller's rights at the path itself, so the permission maps are not asked.
-        Where neither the catalogue nor a storage serves the path, the answer is ``unsupported``,
-        exit status 126. A call sent twice runs twice: the verb takes no request key.
+
+        On any other mount that serves ``read`` and does not mask ``exec``, the kernel runs a stored
+        file in a new shell as the caller. Proofs run in order: the system actor is refused
+        ``invalid`` (2); ``arguments`` is refused ``invalid`` (2); nested ``exec`` depth past
+        ``hop_budget`` is refused ``budget_exhausted`` (137); matching policies judge the
+        ``ExecStep``; the kernel reads the file as the caller with a bounded range (and a second read
+        for ``bytes``-sourced bodies); the executable bit is required (``permission_denied``, 126);
+        the body must fit ``source_bytes`` (``budget_exhausted``, 137); binaries and unsupported
+        ``#!`` interpreters are refused ``wrong_kind`` (126). A missing path or one below ``list``
+        answers ``not_found`` (127), a path at ``list`` answers ``permission_denied`` (126), an
+        unnamed caller below ``read`` answers ``unauthenticated`` (126), and a directory answers
+        ``wrong_kind`` (126). Where neither the catalogue nor a storage serves the path and the
+        mount masks ``exec`` or does not serve ``read``, the answer is ``unsupported``, exit status
+        126. A call sent twice runs twice: the verb takes no request key.
 
         Every answer is a :class:`~vfs.results.Run`, refusals included. ``success``
         says the thing was run, and ``exit_code`` says how it fared. A refusal's status is read from its
@@ -3363,9 +3402,60 @@ class AsyncVirtualFileSystem(Kernel):
 
         An ``exec`` through a :term:`session` is cut and saved as a line is: its reply holds at most
         32,768 characters of its two streams, and a stream past its share is saved whole in the
-        :term:`session folder` and named by its marker and by ``saved``. A storage's own answer
-        never names a saved file.
+        :term:`session folder` and named by its marker and by ``saved``. A stored script's read and
+        every verb it calls through a session pass the session's guard, so what it reads is remembered
+        and what it changes is held and filed under the handle's turn. A storage's own answer never
+        names a saved file.
         """
+        return await self._exec_call(
+            path,
+            args,
+            arguments=arguments,
+            stdin=stdin,
+            cwd=cwd,
+            env=env,
+            authority=authority,
+            guard=None,
+        )
+
+    @logged_as("exec")
+    async def _session_exec(
+        self,
+        router: SessionGuard,
+        path: str,
+        args: tuple[str, ...] | list[str] = (),
+        *,
+        arguments: dict[str, Any] | None = None,
+        stdin: bytes | None = None,
+        cwd: str = "/",
+        env: Mapping[str, str] | None = None,
+        authority: Authority | None = None,
+    ) -> Run:
+        """A handle's ``exec``: passes *router* as the guard for stored scripts, logged as ``exec``."""
+        return await self._exec_call(
+            path,
+            args,
+            arguments=arguments,
+            stdin=stdin,
+            cwd=cwd,
+            env=env,
+            authority=authority,
+            guard=router,
+        )
+
+    async def _exec_call(
+        self,
+        path: str,
+        args: tuple[str, ...] | list[str],
+        *,
+        arguments: dict[str, Any] | None,
+        stdin: bytes | None,
+        cwd: str,
+        env: Mapping[str, str] | None,
+        authority: Authority | None,
+        guard: SessionGuard | None,
+    ) -> Run:
+        """Shared dispatch for :meth:`exec` and :meth:`_session_exec`."""
         # The words and the environment are read once, so the storage is handed exactly what the gate judged.
         words = tuple(args) if isinstance(args, (tuple, list)) else args
         environment = dict(env) if isinstance(env, Mapping) else env
@@ -3433,11 +3523,88 @@ class AsyncVirtualFileSystem(Kernel):
                 runtime=runtime,
             )
         else:
-            # A storage may answer exec with a type of its own, which is lifted, so the route asks for any answer.
-            answer = await self._route_single("exec", Outcome, path, None, call=call, authority=authority, **asked)
+            terminal = self._resolve_terminal(full)
+            if (
+                "exec" not in terminal.mount.deny_ops
+                and "exec" not in terminal.mount.caps
+                and "read" in terminal.mount.caps
+            ):
+                answer = await self._exec_script(
+                    terminal,
+                    full,
+                    words=words,
+                    arguments=arguments,
+                    stdin=stdin,
+                    cwd=directory.path,
+                    environment=environment,
+                    call=call,
+                    authority=authority,
+                    guard=guard,
+                )
+            else:
+                # A storage may answer exec with a type of its own, which is lifted, so the route asks for any answer.
+                answer = await self._route_single("exec", Outcome, path, None, call=call, authority=authority, **asked)
         # Only the kernel names a saved file: what a storage put there is dropped before the save.
         run = run_of(answer).model_copy(update={"saved": ()})
         return await self._with_saved_output(run, effective_caller(authority, self._default_authority))
+
+    async def _exec_script(
+        self,
+        terminal: ResolvedTerminal,
+        full: Path,
+        *,
+        words: tuple[str, ...],
+        arguments: dict[str, Any] | None,
+        stdin: bytes | None,
+        cwd: Path,
+        environment: dict[str, str] | None,
+        call: dict[str, object],
+        authority: Authority | None,
+        guard: SessionGuard | None,
+    ) -> Run:
+        """Run a stored script at *full* in a new shell as the caller, guarded by *guard* when set."""
+        who = caller_for(authority, self._default_authority, op="exec")
+        if (refusal := line_refusal(who, self._lines, None)) is not None:
+            return refusal.model_copy(update={"ops": ("exec",)})
+        if self in decisions.current_context().consulting:
+            return refused("exec", classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL), answer=Run)
+        if arguments is not None:
+            detail = "a stored file takes no schema arguments; pass words in args instead"
+            return refused("exec", classified(ErrorKind.invalid, full, detail=detail), answer=Run)
+        if current_exec_depth() >= self._hop_budget_default:
+            detail = f"exec depth exceeded the budget of {self._hop_budget_default}"
+            return refused("exec", classified(ErrorKind.budget_exhausted, full, detail=detail), answer=Run)
+        note_current_mount(self, str(terminal.mount.path))
+        admitted = await self._admit("exec", Run, call, plan=())
+        if admitted.answer is not None:
+            return admitted.answer
+        router: Router = self if guard is None else guard
+        source_bytes = effective_script_source_bytes(self._lines)
+        byte_range = script_read_range(source_bytes)
+        with exec_depth():
+            first = await _fetch_script_row(router, full, SCRIPT_TEXT_COLUMNS, byte_range, who)
+            if isinstance(first, Run):
+                return first
+            checked = check_script_row(first, path=full, source_bytes=source_bytes, from_bytes_read=False)
+            if checked.need_bytes_read:
+                second = await _fetch_script_row(router, full, SCRIPT_BYTES_COLUMNS, byte_range, who)
+                if isinstance(second, Run):
+                    return second
+                checked = check_script_row(second, path=full, source_bytes=source_bytes, from_bytes_read=True)
+            if checked.refusal is not None:
+                return refused("exec", checked.refusal, answer=Run)
+            assert checked.text is not None
+            return await run_script(
+                router,
+                checked.text,
+                who,
+                self._lines,
+                name=str(full),
+                args=words,
+                cwd=str(cwd),
+                stdin=stdin,
+                env=environment,
+            )
 
     # -------------------------------------------------------------------
     # public methods — grants
@@ -5679,3 +5846,19 @@ def _enforce_grep_budget(result: Rows[GrepHit], budget: ReadBudget) -> Rows[Grep
             return result.model_copy(update={"rows": tuple(kept), "errors": [*result.errors, warning]})
         kept.append(row)
     return result
+
+
+async def _fetch_script_row(
+    router: Router,
+    path: Path,
+    columns: frozenset[str],
+    byte_range: tuple[int, int],
+    authority: Authority,
+) -> EntryRow | Run:
+    """Read one bounded row for a stored script through *router*, or a failed ``exec`` :class:`Run`."""
+    answer = await router.read(str(path), columns=columns, range=byte_range, authority=authority)
+    if not answer.success:
+        return refused("exec", *answer.errors, answer=Run)
+    if not answer.rows:
+        return refused("exec", classified(ErrorKind.wrong_kind, path, detail=NO_BODY_DETAIL), answer=Run)
+    return answer.rows[0]

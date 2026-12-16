@@ -167,11 +167,8 @@ pub(super) async fn substring(
                 Some(n) if n < 0 => {
                     let end = len.saturating_add(n);
                     if end < start {
-                        sh.error_text(&format!(
-                            "bash: line {}: {}: substring expression < 0\n",
-                            sh.lineno, n
-                        ))
-                        .await?;
+                        sh.error_line(&format!("{n}: substring expression < 0"))
+                            .await?;
                         return Err(Flow::Discard(1));
                     }
                     end
@@ -227,11 +224,8 @@ pub(super) async fn substring(
             if let Some(n) = length
                 && n < 0
             {
-                sh.error_text(&format!(
-                    "bash: line {}: {}: substring expression < 0\n",
-                    sh.lineno, n
-                ))
-                .await?;
+                sh.error_line(&format!("{n}: substring expression < 0"))
+                    .await?;
                 return Err(Flow::Discard(1));
             }
             let mut selected: Vec<String> = entries
@@ -371,11 +365,9 @@ pub(super) async fn transform(
             if got.is_unset() {
                 return Ok(Vec::new());
             }
-            sh.error_text(&format!(
-                "bash: line {}: ${{{}@{}}}: bad substitution\n",
-                sh.lineno,
-                param_name(param),
-                op
+            sh.error_line(&format!(
+                "${{{}@{op}}}: bad substitution",
+                param_name(param)
             ))
             .await?;
             Err(Flow::ExpansionExit)

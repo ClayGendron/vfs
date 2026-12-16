@@ -337,6 +337,28 @@ When a [tool](glossary.md#tool) with a JSON Schema is called with words through 
 | any other array | each repeat of the option adds one item, written as one JSON value |
 | an object, a model, a union of several types, or no type | one JSON value; a union takes the JSON value only where its JSON type matches an arm, and otherwise, where there is a string arm, the word itself |
 
+## Running a Stored Script
+
+`exec` runs a stored file in a new shell as the caller whenever the file's [mount](glossary.md#mount) serves `read`, does not mask `exec`, and its storage does not declare `exec` of its own. Running a stored file needs `read` at the path and the file's [executable bit](glossary.md#executable-bit): without the bit `exec` answers `permission_denied` with exit status 126; a missing path or one below `list` answers `not_found` (127); a path at `list` answers `permission_denied` (126); an unnamed caller below `read` answers `unauthenticated` (126); and a directory answers `wrong_kind` (126).
+
+```python
+await fs.write(
+    path="/count.sh",
+    content='#!/bin/bash\nls "$1" | wc -l\n',
+    executable=True,
+    authority=ann,
+)
+run = await fs.exec("/count.sh", ["/"], authority=ann)
+```
+
+Each script starts a fresh shell with `$0` set to the script's full path and `$1` onward set to `args`, in `cwd` (which is not checked to exist beforehand), with `stdin` (both `None` and `b""` give empty input), and with `env` (`None` gives a line's default environment; a mapping gives exactly those variables with `PWD` set to `cwd`, plus `TMPDIR` through a session unless the mapping names one). A stored file has no schema, so passing `arguments={...}` is refused as `invalid` (status 2). A script never runs as the system actor, and never reads or changes a session's stored shell state. Through a [session](glossary.md#session), the kernel's read of the script and every verb the script calls pass the session's guard, so what the script reads is remembered and what it changes is held and filed under the handle's turn.
+
+A script is parsed whole before any of it runs, so a syntax error changes nothing and answers `invalid.syntax` (status 2). Every diagnostic the shell prints for a script begins with the script's path (such as `/work/s.sh: line 3: ...`), where a `cli` line's diagnostics begin with `bash:`. A refused construct (`source`, `exec`, and the rest) answers `unsupported` (126), a parse or runtime budget answers `budget_exhausted` (137), and nested `exec` calls are bounded by `hop_budget` (137) without spending hops from the script's own verbs.
+
+Before a machine starts, the kernel checks the executable bit, the `source_bytes` budget, and the file's kind. A body stored as bytes is read with a second bounded `read` and runs if it is valid UTF-8 with no NUL byte; binaries and WebAssembly modules answer `wrong_kind` (126). One leading UTF-8 byte-order mark is dropped before reading a `#!` line. A file with no `#!` line runs in the shell. A `#!` line must name a path starting with `/` whose last segment is `bash` or `sh`, or whose last segment is `env` followed by the single word `bash` or `sh`, with optional spaces or tabs and no further words (`#!/bin/sh` runs in the same bash shell). Any argument after the shell name (such as `#!/bin/bash -e` or `#!/usr/bin/env -S bash -e`) is refused with `wrong_kind` (126) telling the caller to use `set` on the next line, and any other interpreter or trailing carriage return is refused with `wrong_kind` (126).
+
+A policy on `ExecStep` is shown the path and the words and not the text, which is read after the policy answers; a policy that must judge the text judges each step the script makes, whose `via` holds it.
+
 ## Exit Statuses
 
 | Status | Meaning |

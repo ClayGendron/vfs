@@ -101,7 +101,7 @@ def test_fresh_router_has_one_root_mount() -> None:
     mount = mounts[0]
     assert isinstance(mount, Mount)
     assert mount.path == "/"
-    assert mount.caps == fs.capabilities()
+    assert mount.caps | {"exec"} == fs.capabilities()
     assert mount.permissions is not None
     assert mount.permissions.to_payload() == {"default": "read_write", "overrides": []}
     assert mount.deny_ops == frozenset()
@@ -393,7 +393,7 @@ async def test_deny_exec_is_noexec_for_a_tool_mount() -> None:
     # An exec-less root, so the namespace-level capabilities assertion below
     # tests "no other entry declares it" honestly. It declares mkdir, which a mount needs.
     execless: frozenset[Op] = frozenset({"read", "stat", "ls", "tree", "mkdir"})
-    fs = AsyncVirtualFileSystem(storage=BindableStorage(caps=execless))
+    fs = AsyncVirtualFileSystem(storage=BindableStorage(caps=execless), deny_ops={"exec"})
     await fs.add_mount(runner, "/tools", deny_ops={"exec"})
 
     ran = await fs.exec("/tools/x")

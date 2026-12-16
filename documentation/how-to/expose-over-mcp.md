@@ -72,7 +72,7 @@ async with AsyncVirtualFileSystem(storage=store) as fs:
 Streamable HTTP always mounts two exact paths (with no trailing-slash redirects):
 
 - **`/mcp`** exposes the single `cli` tool, which runs one virtual shell line per call.
-- **`/mcp/verbs`** exposes the structured verb tools supported by the router's current capabilities (`read`, `ls`, `stat`, `glob`, `grep`, `search`, `write`, `edit`, `mkdir`, `delete`, `copy`, `move`, `restore`, `tree`, `mkedge`, `edges`, `rmedge`, `traverse`, `info`, `mount`, `grants`, and `exec` when a mounted storage declares it). Developer operations such as `destroy`, `grant`, `revoke`, `set_posture`, and `rebuild` are never exposed over MCP.
+- **`/mcp/verbs`** exposes the structured verb tools supported by the router's current capabilities (`read`, `ls`, `stat`, `glob`, `grep`, `search`, `write`, `edit`, `mkdir`, `delete`, `copy`, `move`, `restore`, `tree`, `mkedge`, `edges`, `rmedge`, `traverse`, `info`, `mount`, `grants`, and `exec`). `exec` runs a stored script in the shell, so a surface served as verbs alone reaches the shell through it; `tools=` without `exec`, or `exec` masked on every mount that serves `read`, keeps it out; a mask on the root alone leaves a script on another mount running, and its verbs reach the root. Developer operations such as `destroy`, `grant`, `revoke`, `set_posture`, and `rebuild` are never exposed over MCP.
 
 Both endpoints serve tools only (never MCP resources) and mark discovery responses with private zero-TTL cache hints (`ttlMs=0`, `cacheScope="private"`) so proxies and clients never reuse one caller's tool view for another.
 

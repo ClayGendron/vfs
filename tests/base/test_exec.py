@@ -12,7 +12,7 @@ import asyncio
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING
 
-from tests.support.base_doubles import RecorderStorage, RunnerStorage
+from tests.support.base_doubles import BindableStorage, RecorderStorage, RunnerStorage
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.models import EntryRow
@@ -135,7 +135,8 @@ async def test_a_failed_storage_answer_never_reports_status_zero() -> None:
 
 async def test_exec_where_nothing_serves_the_path_is_unsupported_with_status_126() -> None:
     fs = AsyncVirtualFileSystem()
-    for path in ("/tool", "tool", "/other/paint"):
+    await fs.add_mount(BindableStorage(caps=frozenset({"search"})), "/bare", authority=Authority.system())
+    for path in ("/bare/tool", "bare/tool", "/bare/other/paint"):
         answer = await fs.exec(path)
         assert type(answer) is Run, path
         assert [error.kind for error in answer.errors] == [ErrorKind.unsupported], path
@@ -168,7 +169,7 @@ async def test_every_face_answers_exec_with_a_run() -> None:
 
     router = AsyncVirtualFileSystem(storage=RecorderStorage())
     statuses["router served"] = _status(await router.exec("/tool"))
-    unserved = AsyncVirtualFileSystem(storage=RecorderStorage(caps=_NO_EXEC))
+    unserved = AsyncVirtualFileSystem(storage=RecorderStorage(caps=_NO_EXEC), deny_ops={"exec"})
     statuses["router unsupported"] = _status(await unserved.exec("/tool"))
     session = await router.session(authority=ALICE)
     statuses["async session served"] = _status(await session.exec("/tool"))
@@ -197,7 +198,7 @@ async def test_every_face_answers_exec_with_a_run() -> None:
 
 def _the_sync_faces(statuses: dict[str, int]) -> None:
     """Drive the facade and its session on a thread of their own, as a caller without a loop does."""
-    with VirtualFileSystem(storage=RecorderStorage(caps=_NO_EXEC)) as unserved:
+    with VirtualFileSystem(storage=RecorderStorage(caps=_NO_EXEC), deny_ops={"exec"}) as unserved:
         statuses["facade unsupported"] = _status(unserved.exec("/tool"))
         statuses["sync session unsupported"] = _status(unserved.session(authority=ALICE).exec("/tool"))
     fs = VirtualFileSystem(storage=RecorderStorage())
