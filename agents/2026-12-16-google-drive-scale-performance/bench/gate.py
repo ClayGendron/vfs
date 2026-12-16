@@ -73,7 +73,7 @@ The split between the two is by time, so a background task that starts during th
 side from run to run; the total does not move.
 """
 ENGINE_COUNTS = frozenset({"blocks", "temp_blocks_written", "wal_bytes", "engine_rows", "engine_calls"})
-"""Counts read from ``pg_stat_statements``; an evicted statement makes them all unreliable."""
+"""Counts read from ``pg_stat_statements``, so PostgreSQL's alone; an evicted statement voids them all."""
 INDEX_VERBS = ("search", "grep")
 """Workloads whose plan follows the snapshot's index and statistics, so two snapshots may differ."""
 SHAPE_WORSE = 0.25
@@ -381,7 +381,7 @@ def _judged(verdict: Verdict, accepted: tuple[Accepted, ...], value: float) -> V
 
 def _measure(result: dict[str, Any] | None, shape: Shape) -> tuple[float | None, VerdictKind | None]:
     """The check's value on *result*, or ``None`` with the reason: a workload absent or not comparable."""
-    if result is None:
+    if result is None or (shape.count in ENGINE_COUNTS and result["meta"].get("engine") == "sqlite"):
         return None, "absent"
     found = {w["name"]: w for w in result["workloads"]}
     named = [found.get(name) for name in (*shape.top, *shape.bottom)]

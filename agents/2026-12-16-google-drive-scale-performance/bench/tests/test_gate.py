@@ -307,6 +307,12 @@ def test_ranked_search_spills_nothing_at_any_rung(verb: str, rung: str) -> None:
     assert _shape(spilled, name, "temp_blocks_written") == "red"
 
 
+def test_a_count_the_engine_never_measures_is_absent_even_when_the_call_was_slow() -> None:
+    name = "ladder_search_vector_g10000_warm"
+    result = _result(_meta(engine="sqlite"), [_workload(name, status="slow")])
+    assert _shape(result, "search_vector_spills_nothing_g10000", "temp_blocks_written") == "absent"
+
+
 def _hostile(h2: float, h4: float, c2: float, c4: float) -> dict[str, Any]:
     return _shaped(
         hostile_refresh_2={"best_ms": h2},
