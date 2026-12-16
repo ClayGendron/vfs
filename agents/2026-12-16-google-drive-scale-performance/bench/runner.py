@@ -39,7 +39,8 @@ from .corpus import (
     build_snapshot,
     snapshot_manifest_path,
 )
-from .gate import HARNESS_VERSION, RefusedError, check_comparable
+from .gate import HARNESS_VERSION, RefusedError, check_shapes, failed, render
+from .gate import compare as compare_files
 from .latency_proxy import proxy_for
 from .meter import Front, measure
 from .workloads import ALL_FRONTS, FRONTS
@@ -126,16 +127,21 @@ async def run(args: argparse.Namespace) -> int:
 
 
 def compare(args: argparse.Namespace) -> int:
-    """Print the comparison of two result files; refuse files that measured different things."""
+    """Print the rules' verdicts and the current file's shape checks; refuse files that measured different things."""
     baseline = _load(args.baseline)
     current = _load(args.current)
     try:
-        check_comparable(baseline, current)
+        verdicts = compare_files(baseline, current)
     except RefusedError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
-    print(f"comparable: {len(baseline['workloads'])} and {len(current['workloads'])} workloads")
-    return 0
+    shapes = check_shapes(current)
+    print(f"{baseline['meta']['vfs_commit'][:8]} -> {current['meta']['vfs_commit'][:8]} on {current['meta']['engine']}")
+    print(render(verdicts) or "no count moved past its rule")
+    print("shape checks of the current file:")
+    print(render(shapes) or "every shape check passed")
+    red = failed(verdicts) or failed(shapes)
+    return 1 if red and args.strict_gate else 0
 
 
 # ---------------------------------------------------------------------------
