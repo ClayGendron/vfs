@@ -1621,6 +1621,79 @@ def test_json_nested_past_the_parser_bound_is_a_body_that_cannot_be_parsed() -> 
     assert transport_module._is_rpc_request_post(httpx2.Request("POST", "https://x", content=deep)) is False
 
 
+async def test_a_refusal_body_is_kept_only_to_its_bound_and_a_call_reply_whole() -> None:
+    """A 4xx body is kept to the refusal bound and dropped past it; a call's 200 reply is kept whole to classify it."""
+    sdk = transport_module.require_mcp_sdk()
+    bound = transport_module.MCP_REFUSAL_BODY_BYTES
+    small_error = b'{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad arg"}}'
+    large_error = small_error[:-2] + b',"data":"' + b"x" * bound + b'"}}'
+    large_reply = b'{"jsonrpc":"2.0","id":1,"result":{"pad":"' + b"y" * bound + b'"}}'
+
+    class _Chunks(httpx2.AsyncByteStream):
+        def __init__(self, body: bytes) -> None:
+            self._body = body
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            for start in range(0, len(self._body), 4096):
+                yield self._body[start : start + 4096]
+
+        async def aclose(self) -> None:
+            return None
+
+    replies: list[tuple[int, bytes]] = []
+
+    class _Inner(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            status, body = replies.pop(0)
+            return httpx2.Response(status, headers={"content-type": "application/json"}, stream=_Chunks(body))
+
+    observed = transport_module.make_observed_transport(httpx2, _Inner(), max_sse_event_size=1024)
+    rpc_post = b'{"jsonrpc":"2.0","id":1,"method":"tools/call"}'
+
+    async def observe(status: int, body: bytes, *, session: bool = False) -> transport_module.HttpObservation:
+        obs = transport_module.HttpObservation(track_call_reply=True)
+        replies.append((status, body))
+        headers = {"mcp-session-id": "s"} if session else {}
+        tok = transport_module.ACTIVE_HTTP_OBS.set(obs)
+        try:
+            resp = await observed.handle_async_request(
+                httpx2.Request("POST", "https://t.example/mcp", content=rpc_post, headers=headers)
+            )
+            assert await resp.aread() == body
+        finally:
+            transport_module.ACTIVE_HTTP_OBS.reset(tok)
+        return obs
+
+    within = await observe(400, small_error)
+    assert within.body_has_jsonrpc_error() is True
+    c_within = transport_module.classify_call_error(sdk, MCPError(-32602, "bad arg"), within)
+    assert (c_within.error_kind, c_within.exit_code, c_within.settled) == (ErrorKind.invalid, 2, True)
+
+    past = await observe(400, large_error)
+    assert sum(len(chunk) for chunk in past.body_chunks) == 0
+    assert past.body_has_jsonrpc_error() is False
+    c_past = transport_module.classify_call_error(sdk, MCPError(-32602, "bad arg"), past)
+    assert (c_past.error_kind, c_past.detail, c_past.settled, c_past.breaks_connection) == (
+        ErrorKind.backend_unavailable,
+        transport_module.REFUSED_REQUEST_DETAIL,
+        True,
+        False,
+    )
+    past_404 = await observe(404, large_error, session=True)
+    assert past_404.is_session_expired() is True
+
+    whole = await observe(200, large_reply)
+    assert b"".join(whole.body_chunks) == large_reply
+    c_whole = transport_module.classify_call_error(sdk, MCPError(-32603, "invalid"), whole)
+    assert (c_whole.error_kind, c_whole.detail, c_whole.settled) == (
+        ErrorKind.backend_unavailable,
+        transport_module.UNREADABLE_REPLY_DETAIL,
+        True,
+    )
+    whole.reset()
+    assert whole.body_chunks == []
+
+
 async def test_sse_tracker_resumption_zero_walk_buffering_and_owner_race_edges(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
