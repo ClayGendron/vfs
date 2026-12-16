@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import importlib.util
 import inspect
@@ -24,7 +25,8 @@ from sqlalchemy import select
 
 from tests.mcp.conftest import SYSTEM, CallbackVerifier, free_port, mcp_http_client
 from tests.support.tokens import lawful_claims, sign, verifier
-from vfs import AsyncVirtualFileSystem, InMemoryStorage
+from vfs import AsyncVirtualFileSystem, Decision, InMemoryStorage, policy
+from vfs import tool as register_tool
 from vfs.authority import ATTEST_MEMBERS_SCOPE, MAX_SUBJECTS, Authority, Principal
 from vfs.mcp import HttpTransport, StdioTransport, http_app, serve
 from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets
@@ -36,15 +38,16 @@ from vfs.mcp.serve import (
     _MutationTracker,
     _resolve_stdio_authority,
 )
+from vfs.mcp.testing import from_call_tool_result
 from vfs.models import EntryRow
 from vfs.ops import DEVELOPER_OPS
-from vfs.results import ErrorKind, Rows, Run, classified, refused
+from vfs.paths import Path
+from vfs.results import ErrorKind, Rows, Run, Rungs, classified, refused
+from vfs.steps import ExecStep
 from vfs.storage.backends.database.dialects import GENERIC
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Callable
-
-    from vfs.paths import Path
 
 serve_mod: Any = sys.modules["vfs.mcp.serve"]
 
@@ -2590,3 +2593,692 @@ async def test_a_client_name_that_is_not_lawful_is_left_null() -> None:
     await fs.close()
 
     assert recorded[1:] == [("read", None), ("read", None), ("read", None)]
+
+
+# ---------------------------------------------------------------------------
+# Part 10: served exec and startup check naming anonymously callable tools
+# ---------------------------------------------------------------------------
+
+
+def _part10_tool(name: str, calls: list[str] | None = None) -> Any:
+    @register_tool(name=name)
+    def _fn(x: str = "ok") -> str:
+        """Sample host tool."""
+        if calls is not None:
+            calls.append(x)
+        return f"{name}:{x}"
+
+    return _fn
+
+
+def _fs_with_tools(storage: Any = None, *tools: Any) -> AsyncVirtualFileSystem:
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage() if storage is None else storage)
+    for registered in tools:
+        fs.add_tool(registered)
+    return fs
+
+
+def _stub_transports(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    started: list[str] = []
+
+    async def _noop_http(*_args: Any, **_kwargs: Any) -> None:
+        started.append("http")
+
+    async def _noop_stdio(*_args: Any, **_kwargs: Any) -> None:
+        started.append("stdio")
+
+    monkeypatch.setattr(serve_mod, "_serve_http", _noop_http)
+    monkeypatch.setattr(serve_mod, "_serve_stdio", _noop_stdio)
+    return started
+
+
+async def test_exec_left_out_of_the_allowlist_is_an_unknown_tool() -> None:
+    """When ``tools=`` omits ``exec``, ``/mcp/verbs`` neither lists nor admits calling it."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+        assert (await fs.grant("/", "alice", "read_write", authority=SYSTEM)).success
+        app = await http_app(fs, HttpTransport(token_verifier=verifier(), tools={"read", "ls"}))
+        tok = sign(lawful_claims(sub="alice"))
+        async with app.lifespan(), _mcp_session(app, "/mcp/verbs", token=tok) as sess:
+            listed = await sess.list_tools()
+            assert [item.name for item in listed.tools] == ["ls", "read"]
+            with pytest.raises(MCPError, match="Unknown tool: exec"):
+                await sess.call_tool("exec", {"path": "/script.sh"})
+    finally:
+        await fs.close()
+
+
+async def test_a_mask_on_the_root_leaves_another_mounts_scripts_running() -> None:
+    """Masking ``exec`` on ``/`` still lists ``exec`` when ``/data`` is unmasked, runs ``/data``, and refuses ``/``."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+        assert (await fs.grant("/", "alice", "read_write", authority=SYSTEM)).success
+        assert (await fs.write(path="/root.sh", content="echo from-root\n", executable=True, authority=SYSTEM)).success
+        await fs.add_mount(InMemoryStorage(), "/data", posture="read", authority=SYSTEM)
+        assert (await fs.grant("/data", "alice", "read_write", authority=SYSTEM)).success
+        assert (
+            await fs.write(path="/data/ok.sh", content="echo from-data\n", executable=True, authority=SYSTEM)
+        ).success
+        await fs.update_mount("/", deny_ops=["exec"], authority=SYSTEM)
+
+        app = await http_app(fs, HttpTransport(token_verifier=verifier()))
+        tok = sign(lawful_claims(sub="alice"))
+        async with app.lifespan(), _mcp_session(app, "/mcp/verbs", token=tok) as sess:
+            listed = [item.name for item in (await sess.list_tools()).tools]
+            assert "exec" in listed
+
+            ok_reply = await sess.call_tool("exec", {"path": "/data/ok.sh"})
+            ok_run = from_call_tool_result(ok_reply, at="exec")
+            assert isinstance(ok_run, Run)
+            assert ok_run.success and ok_run.exit_code == 0 and ok_run.stdout == "from-data\n"
+
+            denied_reply = await sess.call_tool("exec", {"path": "/root.sh"})
+            denied_run = from_call_tool_result(denied_reply, at="exec")
+            assert isinstance(denied_run, Run)
+            assert not denied_run.success and denied_run.exit_code == 126
+            assert [err.kind for err in denied_run.errors] == [ErrorKind.unsupported]
+    finally:
+        await fs.close()
+
+
+async def test_a_served_exec_runs_a_stored_script_as_the_request_authority() -> None:
+    """Over ``/mcp/verbs``, a stored script runs with request authority, base64 stdin, and hides unreadable."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.grant("/scripts", "alice", "read", authority=SYSTEM)).success
+        script = "cat\necho warn >&2\nexit 7\n"
+        assert (
+            await fs.write(path="/scripts/echo.sh", content=script, parents=True, executable=True, authority=SYSTEM)
+        ).success
+
+        app = await http_app(fs, HttpTransport(token_verifier=verifier()))
+        alice_tok = sign(lawful_claims(sub="alice"))
+        bob_tok = sign(lawful_claims(sub="bob"))
+        stdin_b64 = base64.b64encode(b"wire stdin\n").decode("ascii")
+        async with app.lifespan():
+            async with _mcp_session(app, "/mcp/verbs", token=alice_tok) as alice_sess:
+                ran_reply = await alice_sess.call_tool("exec", {"path": "/scripts/echo.sh", "stdin": stdin_b64})
+                ran = from_call_tool_result(ran_reply, at="exec")
+                assert isinstance(ran, Run)
+                assert ran.stdout == "wire stdin\n"
+                assert ran.stderr == "warn\n"
+                assert ran.exit_code == 7
+
+            async with _mcp_session(app, "/mcp/verbs", token=bob_tok) as bob_sess:
+                hidden_reply = await bob_sess.call_tool("exec", {"path": "/scripts/echo.sh"})
+                missing_reply = await bob_sess.call_tool("exec", {"path": "/scripts/no_such.sh"})
+                hidden = from_call_tool_result(hidden_reply, at="exec")
+                missing = from_call_tool_result(missing_reply, at="exec")
+                assert isinstance(hidden, Run) and isinstance(missing, Run)
+                assert hidden.exit_code == missing.exit_code
+                assert (
+                    [err.kind for err in hidden.errors] == [err.kind for err in missing.errors] == [ErrorKind.not_found]
+                )
+    finally:
+        await fs.close()
+
+
+async def test_a_served_exec_calls_a_tool_at_contribute() -> None:
+    """Over ``/mcp/verbs``, calling a registered tool refuses ``read`` with 126 and runs once at ``contribute``."""
+    calls: list[str] = []
+    fs = _fs_with_tools(None, _part10_tool("run_job", calls))
+    try:
+        assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.grant("/bin/run_job", "bob", "read", authority=SYSTEM)).success
+        assert (await fs.grant("/bin/run_job", "alice", "contribute", authority=SYSTEM)).success
+
+        app = await http_app(fs, HttpTransport(token_verifier=verifier()))
+        alice_tok = sign(lawful_claims(sub="alice"))
+        bob_tok = sign(lawful_claims(sub="bob"))
+        async with app.lifespan():
+            async with _mcp_session(app, "/mcp/verbs", token=bob_tok) as bob_sess:
+                denied = from_call_tool_result(
+                    await bob_sess.call_tool("exec", {"path": "/bin/run_job", "arguments": {"x": "denied"}}),
+                    at="exec",
+                )
+                assert isinstance(denied, Run)
+                assert not denied.success and denied.exit_code == 126
+                assert [err.kind for err in denied.errors] == [ErrorKind.permission_denied]
+                assert calls == []
+
+            async with _mcp_session(app, "/mcp/verbs", token=alice_tok) as alice_sess:
+                ran = from_call_tool_result(
+                    await alice_sess.call_tool("exec", {"path": "/bin/run_job", "arguments": {"x": "go"}}),
+                    at="exec",
+                )
+                assert isinstance(ran, Run)
+                assert ran.success and ran.exit_code == 0 and ran.stdout == "run_job:go"
+                assert calls == ["go"]
+    finally:
+        await fs.close()
+
+
+async def test_serve_refuses_each_posture_that_lets_a_nameless_caller_call_a_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Across all eight posture shapes, ``serve`` refuses open rows and names the tool where anonymous >= contribute."""
+    cases: tuple[tuple[str, tuple[tuple[str, str], ...], bool, bool], ...] = (
+        ("default", (), True, True),
+        ("root read", (("/", "read"),), False, False),
+        ("root read, head contribute", (("/", "read"), ("/bin", "contribute")), True, True),
+        ("root read, tool contribute", (("/", "read"), ("/bin/publish", "contribute")), True, True),
+        ("root read, tool add", (("/", "read"), ("/bin/publish", "add")), True, False),
+        ("root read, meta root read_write", (("/", "read"), ("/.vfs", "read_write")), True, True),
+        ("root contribute, head read", (("/", "contribute"), ("/bin", "read")), True, False),
+        ("root none, tool read", (("/", "none"), ("/bin/publish", "read")), False, False),
+    )
+
+    for label, postures, expects_refusal, expects_named in cases:
+        started = _stub_transports(monkeypatch)
+        storage = InMemoryStorage()
+        fs = _fs_with_tools(storage, _part10_tool("publish"))
+        try:
+            for target, level in postures:
+                if target == "/.vfs":
+                    res = await storage.set_posture(path=Path("/.vfs"), posture=cast("Any", level), authority=SYSTEM)
+                else:
+                    res = await fs.set_posture(target, cast("Any", level), authority=SYSTEM)
+                assert res.success, (label, target, res.error_message)
+
+            if expects_refusal:
+                with pytest.raises(ValueError) as exc_info:
+                    await serve(fs, transport="http", token_verifier=verifier(), allow_open=False)
+                assert started == [], label
+                msg = str(exc_info.value)
+                if expects_named:
+                    assert (
+                        "; a caller with no name could call: /bin/publish; pass allow_open=True to override" in msg
+                    ), (
+                        label,
+                        msg,
+                    )
+                else:
+                    assert "a caller with no name could call" not in msg, (label, msg)
+            else:
+                await serve(fs, transport="http", token_verifier=verifier(), allow_open=False)
+                assert started == ["http"], label
+        finally:
+            await fs.close()
+
+
+async def test_the_refusal_and_the_warning_read_to_the_letter(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exact wording of refusal and ``allow_open=True`` warning for 1 tool, 3 sorted tools, and 0 callable tools."""
+    _stub_transports(monkeypatch)
+
+    # 1 open tool
+    fs_one = _fs_with_tools(None, _part10_tool("alpha"))
+    try:
+        with pytest.raises(ValueError) as exc_one:
+            await serve(fs_one, transport="http", token_verifier=verifier(), allow_open=False)
+        assert (
+            str(exc_one.value) == "refusing to serve anonymously writable mount(s): / (/=read_write); "
+            "a caller with no name could call: /bin/alpha; pass allow_open=True to override"
+        )
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="vfs.mcp"):
+            await serve(fs_one, transport="http", token_verifier=verifier(), allow_open=True)
+        msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert msgs == [
+            "serving anonymously writable mount / (/=read_write) because allow_open=True",
+            "serving tools a caller with no name could call (/bin/alpha) because allow_open=True",
+        ]
+    finally:
+        await fs_one.close()
+
+    # 3 open tools registered out of name order
+    fs_three = _fs_with_tools(None, _part10_tool("zeta"), _part10_tool("alpha"), _part10_tool("mid"))
+    try:
+        with pytest.raises(ValueError) as exc_three:
+            await serve(fs_three, transport="http", token_verifier=verifier(), allow_open=False)
+        assert (
+            str(exc_three.value) == "refusing to serve anonymously writable mount(s): / (/=read_write); "
+            "a caller with no name could call: /bin/alpha, /bin/mid, /bin/zeta; pass allow_open=True to override"
+        )
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="vfs.mcp"):
+            await serve(fs_three, transport="http", token_verifier=verifier(), allow_open=True)
+        msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert msgs == [
+            "serving anonymously writable mount / (/=read_write) because allow_open=True",
+            "serving tools a caller with no name could call (/bin/alpha, /bin/mid, /bin/zeta) because allow_open=True",
+        ]
+    finally:
+        await fs_three.close()
+
+    # 0 callable tools: refusal matches today's text verbatim
+    fs_none = _fs_with_tools(None, _part10_tool("alpha"))
+    try:
+        assert (await fs_none.set_posture("/", "contribute", authority=SYSTEM)).success
+        assert (await fs_none.set_posture("/bin", "read", authority=SYSTEM)).success
+        with pytest.raises(ValueError) as exc_none:
+            await serve(fs_none, transport="http", token_verifier=verifier(), allow_open=False)
+        assert (
+            str(exc_none.value)
+            == "refusing to serve anonymously writable mount(s): / (/=contribute); pass allow_open=True to override"
+        )
+    finally:
+        await fs_none.close()
+
+
+async def test_allow_open_logs_every_callable_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``allow_open=True`` logs mount warnings first, then 20 names per record to ``vfs.mcp`` with none dropped."""
+    _stub_transports(monkeypatch)
+    captured: list[logging.LogRecord] = []
+
+    class _ListHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            captured.append(record)
+
+    handler = _ListHandler(level=logging.WARNING)
+    parent_logger = logging.getLogger("vfs.mcp")
+    parent_logger.addHandler(handler)
+    try:
+        # 25 open tools -> 1 mount warning + 2 tool warnings (20 + 5)
+        names = [f"t{i:02d}" for i in range(25)]
+        fs_25 = _fs_with_tools(None, *(_part10_tool(n) for n in reversed(names)))
+        try:
+            await serve(fs_25, transport="http", token_verifier=verifier(), allow_open=True)
+        finally:
+            await fs_25.close()
+        assert len(captured) == 3
+        assert all(rec.name == "vfs.mcp.serve" for rec in captured)
+        assert captured[0].getMessage().startswith("serving anonymously writable mount / ")
+        first_20 = ", ".join(f"/bin/{n}" for n in names[:20])
+        last_5 = ", ".join(f"/bin/{n}" for n in names[20:])
+        assert (
+            captured[1].getMessage()
+            == f"serving tools a caller with no name could call ({first_20}) because allow_open=True"
+        )
+        assert (
+            captured[2].getMessage()
+            == f"serving tools a caller with no name could call ({last_5}) because allow_open=True"
+        )
+
+        # 0 registered tools -> mount warning only, 0 tool warnings
+        captured.clear()
+        fs_empty = AsyncVirtualFileSystem(storage=InMemoryStorage())
+        try:
+            await serve(fs_empty, transport="http", token_verifier=verifier(), allow_open=True)
+        finally:
+            await fs_empty.close()
+        assert len(captured) == 1
+        assert "serving tools" not in captured[0].getMessage()
+
+        # Open posture below contribute at every tool -> mount warning only, 0 tool warnings
+        captured.clear()
+        fs_add = _fs_with_tools(None, _part10_tool("alpha"))
+        try:
+            assert (await fs_add.set_posture("/", "read", authority=SYSTEM)).success
+            assert (await fs_add.set_posture("/bin/alpha", "add", authority=SYSTEM)).success
+            await serve(fs_add, transport="http", token_verifier=verifier(), allow_open=True)
+        finally:
+            await fs_add.close()
+        assert len(captured) == 1
+        assert "serving tools" not in captured[0].getMessage()
+    finally:
+        parent_logger.removeHandler(handler)
+
+
+async def test_the_refusal_holds_twenty_names_and_a_count() -> None:
+    """25 open tools produce 20 names and ``, and 5 more`` in the refusal; 20 tools produce no count suffix."""
+    names_25 = [f"t{i:02d}" for i in range(25)]
+    fs_25 = _fs_with_tools(None, *(_part10_tool(n) for n in names_25))
+    try:
+        with pytest.raises(ValueError) as exc_25:
+            await serve(fs_25, transport="http", token_verifier=verifier(), allow_open=False)
+        msg = str(exc_25.value)
+        first_20 = ", ".join(f"/bin/{n}" for n in names_25[:20])
+        assert f"a caller with no name could call: {first_20}, and 5 more; pass allow_open=True to override" in msg
+        assert "/bin/t20" not in msg
+    finally:
+        await fs_25.close()
+
+    names_20 = names_25[:20]
+    fs_20 = _fs_with_tools(None, *(_part10_tool(n) for n in names_20))
+    try:
+        with pytest.raises(ValueError) as exc_20:
+            await serve(fs_20, transport="http", token_verifier=verifier(), allow_open=False)
+        msg20 = str(exc_20.value)
+        all_20 = ", ".join(f"/bin/{n}" for n in names_20)
+        assert f"a caller with no name could call: {all_20}; pass allow_open=True to override" in msg20
+        assert "more" not in msg20
+    finally:
+        await fs_20.close()
+
+
+@pytest.mark.slow
+async def test_the_check_asks_one_rungs_at_for_every_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With 10,000 tools under an open head, the check asks one ``rungs_at`` of 10,000 paths and nothing else."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    try:
+        assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin", "contribute", authority=SYSTEM)).success
+        for i in range(10_000):
+            fs.add_tool(_part10_tool(f"tool_{i:05d}"))
+
+        rungs_calls: list[int] = []
+        other_calls: list[str] = []
+        orig_rungs_at = storage.rungs_at
+
+        async def spy_rungs_at(*, paths: Any, authority: Any = None) -> Rungs:
+            rungs_calls.append(len(paths))
+            return await orig_rungs_at(paths=paths, authority=authority)
+
+        async def spy_other(name: str, *_args: Any, **_kwargs: Any) -> Any:
+            other_calls.append(name)
+            raise AssertionError(f"unexpected {name} call")
+
+        monkeypatch.setattr(storage, "rungs_at", spy_rungs_at)
+        monkeypatch.setattr(storage, "holds", lambda *a, **kw: spy_other("holds", *a, **kw))
+        monkeypatch.setattr(storage, "stat", lambda *a, **kw: spy_other("stat", *a, **kw))
+        monkeypatch.setattr(storage, "ls", lambda *a, **kw: spy_other("ls", *a, **kw))
+
+        with pytest.raises(ValueError, match=r", and 9980 more; pass allow_open=True to override"):
+            await serve(fs, transport="http", token_verifier=verifier(), allow_open=False)
+        assert rungs_calls == [10_000]
+        assert other_calls == []
+    finally:
+        await fs.close()
+
+
+@pytest.mark.parametrize("allow_open", [False, True], ids=["refuse", "allow-open"])
+async def test_a_failed_rungs_at_stops_the_start_even_with_allow_open(
+    allow_open: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``rungs_at`` that raises or returns ``rungs=None`` raises ``RuntimeError`` with or without ``allow_open``."""
+    _stub_transports(monkeypatch)
+
+    # Case 1: rungs_at raises
+    storage_raise = InMemoryStorage()
+    fs_raise = _fs_with_tools(storage_raise, _part10_tool("alpha"))
+    try:
+
+        async def boom_rungs(*, paths: Any, authority: Any = None) -> Rungs:
+            raise OSError("db connection lost")
+
+        monkeypatch.setattr(storage_raise, "rungs_at", boom_rungs)
+        with pytest.raises(
+            RuntimeError,
+            match=r"failed to inspect the tools a caller with no name could call on mount /: db connection lost",
+        ):
+            await serve(fs_raise, transport="http", token_verifier=verifier(), allow_open=allow_open)
+    finally:
+        await fs_raise.close()
+
+    # Case 2: rungs_at returns rungs=None
+    storage_none = InMemoryStorage()
+    fs_none = _fs_with_tools(storage_none, _part10_tool("alpha"))
+    try:
+
+        async def none_rungs(*, paths: Any, authority: Any = None) -> Rungs:
+            return Rungs(
+                ops=("rungs_at",),
+                rungs=None,
+                errors=[classified(ErrorKind.unavailable, detail="store unavailable")],
+            )
+
+        monkeypatch.setattr(storage_none, "rungs_at", none_rungs)
+        with pytest.raises(
+            RuntimeError,
+            match=r"failed to inspect the tools a caller with no name could call on mount /: .*store unavailable",
+        ):
+            await serve(fs_none, transport="http", token_verifier=verifier(), allow_open=allow_open)
+    finally:
+        await fs_none.close()
+
+
+async def test_a_root_without_grants_names_every_tool(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A grantless root names every registered tool in the refusal and warning with zero ``rungs_at`` calls."""
+    _stub_transports(monkeypatch)
+    rungs_calls: list[Any] = []
+
+    async def spy_rungs_at(self: Any, *, paths: Any, authority: Any = None) -> Rungs:
+        rungs_calls.append(paths)
+        raise AssertionError("unexpected rungs_at")
+
+    monkeypatch.setattr(InMemoryStorage, "rungs_at", spy_rungs_at)
+    root_storage = _StubStorage()
+    assert not hasattr(root_storage, "rungs_at")
+    fs = _fs_with_tools(root_storage, _part10_tool("zeta"), _part10_tool("alpha"))
+    try:
+        with pytest.raises(ValueError) as exc_info:
+            await serve(fs, transport="http", token_verifier=verifier(), allow_open=False)
+        assert (
+            str(exc_info.value) == "refusing to serve anonymously writable mount(s): / (/: no grant enforcement); "
+            "a caller with no name could call: /bin/alpha, /bin/zeta; pass allow_open=True to override"
+        )
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="vfs.mcp"):
+            await serve(fs, transport="http", token_verifier=verifier(), allow_open=True)
+        msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert msgs == [
+            "serving anonymously writable mount / (/: no grant enforcement) because allow_open=True",
+            "serving tools a caller with no name could call (/bin/alpha, /bin/zeta) because allow_open=True",
+        ]
+        assert rungs_calls == []
+    finally:
+        await fs.close()
+
+
+async def test_a_root_with_grants_and_no_rungs_at_names_nothing_and_starts(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A root keeping grants without ``rungs_at`` names no tools and never blocks start on its own."""
+
+    class _ClosedGrantsNoRungs(_UnverifiedGrantsStorage):
+        async def open_postures(self) -> list[tuple[Path, Any]]:
+            return []
+
+    class _OpenGrantsNoRungs(_UnverifiedGrantsStorage):
+        async def open_postures(self) -> list[tuple[Path, Any]]:
+            return [(Path("/"), "read_write")]
+
+    # Closed posture: starts cleanly with no refusal and no warnings
+    started = _stub_transports(monkeypatch)
+    fs_closed = _fs_with_tools(_ClosedGrantsNoRungs(), _part10_tool("alpha"))
+    try:
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="vfs.mcp"):
+            await serve(fs_closed, transport="http", token_verifier=verifier(), allow_open=False)
+        assert started == ["http"]
+        assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
+    finally:
+        await fs_closed.close()
+
+    # Open posture: refusal carries no tool clause; allow_open logs no tool warning and starts
+    started = _stub_transports(monkeypatch)
+    fs_open = _fs_with_tools(_OpenGrantsNoRungs(), _part10_tool("alpha"))
+    try:
+        with pytest.raises(ValueError) as exc_open:
+            await serve(fs_open, transport="http", token_verifier=verifier(), allow_open=False)
+        assert "a caller with no name could call" not in str(exc_open.value)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="vfs.mcp"):
+            await serve(fs_open, transport="http", token_verifier=verifier(), allow_open=True)
+        msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert msgs == ["serving anonymously writable mount / (/=read_write) because allow_open=True"]
+        assert started == ["http"]
+    finally:
+        await fs_open.close()
+
+
+async def test_no_rights_are_read_where_the_check_has_nothing_to_say(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Zero ``rungs_at`` calls when no posture is open or when a posture is open with no tools registered."""
+    _stub_transports(monkeypatch)
+
+    # Closed posture with tools registered
+    storage_closed = InMemoryStorage()
+    fs_closed = _fs_with_tools(storage_closed, _part10_tool("alpha"))
+    try:
+        assert (await fs_closed.set_posture("/", "read", authority=SYSTEM)).success
+        calls_closed: list[Any] = []
+        orig = storage_closed.rungs_at
+
+        async def spy_closed(*, paths: Any, authority: Any = None) -> Rungs:
+            calls_closed.append(paths)
+            return await orig(paths=paths, authority=authority)
+
+        monkeypatch.setattr(storage_closed, "rungs_at", spy_closed)
+        await serve(fs_closed, transport="http", token_verifier=verifier(), allow_open=False)
+        assert calls_closed == []
+    finally:
+        await fs_closed.close()
+
+    # Open posture with no tools registered
+    storage_empty = InMemoryStorage()
+    fs_empty = AsyncVirtualFileSystem(storage=storage_empty)
+    try:
+        calls_empty: list[Any] = []
+        orig_empty = storage_empty.rungs_at
+
+        async def spy_empty(*, paths: Any, authority: Any = None) -> Rungs:
+            calls_empty.append(paths)
+            return await orig_empty(paths=paths, authority=authority)
+
+        monkeypatch.setattr(storage_empty, "rungs_at", spy_empty)
+        with pytest.raises(ValueError, match="refusing to serve anonymously writable mount"):
+            await serve(fs_empty, transport="http", token_verifier=verifier(), allow_open=False)
+        await serve(fs_empty, transport="http", token_verifier=verifier(), allow_open=True)
+        assert calls_empty == []
+    finally:
+        await fs_empty.close()
+
+
+@pytest.mark.parametrize("allow_open", [False, True], ids=["refuse", "allow-open"])
+async def test_a_tool_registered_during_the_check_stops_the_start(
+    allow_open: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tool added while ``rungs_at`` is awaited raises ``RuntimeError`` with or without ``allow_open``."""
+    _stub_transports(monkeypatch)
+    storage = InMemoryStorage()
+    fs = _fs_with_tools(storage, _part10_tool("alpha"))
+    try:
+        orig_rungs_at = storage.rungs_at
+
+        async def mutating_rungs_at(*, paths: Any, authority: Any = None) -> Rungs:
+            result = await orig_rungs_at(paths=paths, authority=authority)
+            fs.add_tool(_part10_tool("sneaky"))
+            return result
+
+        monkeypatch.setattr(storage, "rungs_at", mutating_rungs_at)
+        with pytest.raises(RuntimeError, match="tool catalogue changed while inspecting open postures"):
+            await serve(fs, transport="http", token_verifier=verifier(), allow_open=allow_open)
+    finally:
+        await fs.close()
+
+
+async def test_each_transport_names_the_tools_alike(monkeypatch: pytest.MonkeyPatch) -> None:
+    """HTTP, ``http_app``, stdio, masked ``exec``, omitted ``tools=``, and policy all refuse identically."""
+    _stub_transports(monkeypatch)
+    expected = (
+        "refusing to serve anonymously writable mount(s): / (/=read_write); "
+        "a caller with no name could call: /bin/alpha; pass allow_open=True to override"
+    )
+
+    fs = _fs_with_tools(None, _part10_tool("alpha"))
+    try:
+        # 1. http_app with allow_anonymous=False (token-required HTTP)
+        with pytest.raises(ValueError) as exc_app:
+            await http_app(fs, HttpTransport(token_verifier=verifier(), allow_anonymous=False))
+        assert str(exc_app.value) == expected
+
+        # 2. serve over HTTP
+        with pytest.raises(ValueError) as exc_http:
+            await serve(fs, transport="http", token_verifier=verifier(), allow_anonymous=False)
+        assert str(exc_http.value) == expected
+
+        # 3. serve over stdio
+        with pytest.raises(ValueError) as exc_stdio:
+            await serve(fs, transport="stdio", authority=ALICE)
+        assert str(exc_stdio.value) == expected
+
+        # 4. exec left out of tools=
+        with pytest.raises(ValueError) as exc_allowlist:
+            await http_app(fs, HttpTransport(token_verifier=verifier(), tools={"read"}))
+        assert str(exc_allowlist.value) == expected
+
+        # 5. exec denied by policy
+        @policy(name="deny-all-exec")
+        async def _deny_exec(_step: ExecStep) -> Decision:
+            return Decision.deny("no exec")
+
+        fs.add_policy(_deny_exec)
+        with pytest.raises(ValueError) as exc_policy:
+            await http_app(fs, HttpTransport(token_verifier=verifier()))
+        assert str(exc_policy.value) == expected
+        fs.remove_policy(_deny_exec)
+
+        # 6. exec masked on root
+        await fs.update_mount("/", deny_ops=["exec"], authority=SYSTEM)
+        with pytest.raises(ValueError) as exc_masked:
+            await http_app(fs, HttpTransport(token_verifier=verifier()))
+        assert str(exc_masked.value) == expected
+    finally:
+        await fs.close()
+
+
+async def test_a_readable_script_does_not_stop_the_start(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored executable script under a ``read`` root produces no refusal and no warning."""
+    started = _stub_transports(monkeypatch)
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+        assert (await fs.write(path="/run.sh", content="echo hi\n", executable=True, authority=SYSTEM)).success
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="vfs.mcp"):
+            await serve(fs, transport="http", token_verifier=verifier(), allow_open=False)
+        assert started == ["http"]
+        assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
+    finally:
+        await fs.close()
+
+
+async def test_a_storage_that_declares_exec_is_asked_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mounted storage declaring ``exec`` receives zero ``exec``, ``holds``, or ``rungs_at`` calls from the check."""
+    _stub_transports(monkeypatch)
+    calls: list[str] = []
+
+    class _SpiedExecStorage(_ExecStorage):
+        async def open_postures(self) -> list[tuple[Path, Any]]:
+            return []
+
+        async def exec(self, **_kwargs: Any) -> Run:
+            calls.append("exec")
+            return Run(ops=("exec",), stdout="ok\n", exit_code=0)
+
+        async def holds(self, **_kwargs: Any) -> Any:
+            calls.append("holds")
+            raise AssertionError("unexpected holds")
+
+        async def rungs_at(self, **_kwargs: Any) -> Rungs:
+            calls.append("rungs_at")
+            raise AssertionError("unexpected rungs_at")
+
+    fs = _fs_with_tools(None, _part10_tool("alpha"))
+    try:
+        assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+        await fs.add_mount(_SpiedExecStorage(), "/ext", authority=SYSTEM)
+        with pytest.raises(ValueError, match="/ext"):
+            await serve(fs, transport="http", token_verifier=verifier(), allow_open=False)
+        await serve(fs, transport="http", token_verifier=verifier(), allow_open=True)
+        assert calls == []
+    finally:
+        await fs.close()

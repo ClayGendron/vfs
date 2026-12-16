@@ -49,10 +49,12 @@ from vfs import tool_input as tool_input_module
 from vfs.call_ids import current_call
 from vfs.catalogue import (
     CATALOGUE_SLICE,
+    TOOL_CALL_RUNG,
     TOOL_CHECK_OFFLOAD_BYTES,
     TOOL_CHECK_OFFLOAD_VALUES,
     TOOL_INPUT_BYTES,
     TOOL_OUTPUT_BYTES,
+    callable_by,
 )
 from vfs.deadline import row_ceiling, verb_ceilings
 from vfs.kernel_store.stamps import Stamp, stamps_in_turn
@@ -5110,3 +5112,92 @@ async def test_part7_review_regressions(
     assert "/a.txt" not in emp["glob_paths"] and "/work/a.txt" in emp["glob_paths"]
     assert emp["cli_pwd"] == "/work"
     await fs.close()
+
+
+async def test_callable_by_reads_one_rule_of_who_is_asked_and_one_rung() -> None:
+    """``callable_by`` applies the root rights rule and ``TOOL_CALL_RUNG`` across all three root storage kinds."""
+    assert TOOL_CALL_RUNG == "contribute"
+
+    # 1. SupportsRungsAt root: only tools at >= TOOL_CALL_RUNG (contribute/read_write) are returned in name order.
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        root = fs.mounts()[0]
+        assert await callable_by(fs._catalogue, root, ANON) == ()
+        assert await callable_by(fs._catalogue, root, ANN) == ()
+
+        for name in ("z_rw", "m_contrib", "d_add", "c_read", "b_list", "a_none"):
+            fs.add_tool(_make_tool(name, f"Tool {name}."))
+
+        # Anonymous postures across every rung.
+        assert (await fs.set_posture("/bin/b_list", "list", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin/c_read", "read", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin/d_add", "add", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin/m_contrib", "contribute", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin/z_rw", "read_write", authority=SYSTEM)).success
+
+        assert await callable_by(fs._catalogue, root, ANON) == (Path("/bin/m_contrib"), Path("/bin/z_rw"))
+        assert await callable_by(fs._catalogue, root, SYSTEM) == fs._catalogue.paths
+
+        # Named caller with per-tool grants above the everyone posture.
+        assert (await fs.grant("/bin/a_none", "ann", "contribute", authority=SYSTEM)).success
+        assert (await fs.grant("/bin/c_read", "ann", "add", authority=SYSTEM)).success
+        assert (await fs.grant("/bin/d_add", "ann", "read_write", authority=SYSTEM)).success
+        assert await callable_by(fs._catalogue, root, ANN) == (
+            Path("/bin/a_none"),
+            Path("/bin/d_add"),
+            Path("/bin/m_contrib"),
+            Path("/bin/z_rw"),
+        )
+    finally:
+        await fs.close()
+
+    # 2. Root that declares no grant verbs: every registered tool is callable for every caller.
+    class _NoGrantRoot:
+        name = "no-grant-root"
+        description = "Grantless root."
+
+        def capabilities(self) -> frozenset[Op]:
+            return frozenset({"read", "stat", "ls", "tree"})
+
+        async def read(self, **_kwargs: Any) -> Rows[Any]:
+            return Rows(ops=("read",))
+
+        async def stat(self, **_kwargs: Any) -> Rows[Any]:
+            return Rows(ops=("stat",))
+
+        async def ls(self, **_kwargs: Any) -> Rows[Any]:
+            return Rows(ops=("ls",))
+
+        async def tree(self, **_kwargs: Any) -> Rows[Any]:
+            return Rows(ops=("tree",))
+
+    fs_open = AsyncVirtualFileSystem(storage=_NoGrantRoot())
+    try:
+        fs_open.add_tool(_make_tool("beta", "Beta."))
+        fs_open.add_tool(_make_tool("alpha", "Alpha."))
+        root_open = fs_open.mounts()[0]
+        assert await callable_by(fs_open._catalogue, root_open, ANON) == (Path("/bin/alpha"), Path("/bin/beta"))
+        assert await callable_by(fs_open._catalogue, root_open, ANN) == (Path("/bin/alpha"), Path("/bin/beta"))
+    finally:
+        await fs_open.close()
+
+    # 3. Root that declares grants without SupportsRungsAt: nobody can call any tool.
+    class _GrantsNoRungsRoot(_NoGrantRoot):
+        name = "grants-no-rungs-root"
+
+        def capabilities(self) -> frozenset[Op]:
+            return frozenset({"read", "stat", "ls", "tree", "grant", "grants"})
+
+        async def grant(self, **_kwargs: Any) -> Outcome:
+            return Outcome(ops=("grant",))
+
+    fs_opaque = AsyncVirtualFileSystem(storage=_GrantsNoRungsRoot())
+    try:
+        fs_opaque.add_tool(_make_tool("alpha", "Alpha."))
+        root_opaque = fs_opaque.mounts()[0]
+        assert await callable_by(fs_opaque._catalogue, root_opaque, ANON) == ()
+        assert await callable_by(fs_opaque._catalogue, root_opaque, ANN) == ()
+        assert await callable_by(fs_opaque._catalogue, root_opaque, SYSTEM) == ()
+    finally:
+        await fs_opaque.close()

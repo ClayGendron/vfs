@@ -79,6 +79,7 @@ from vfs.authority import (
 )
 from vfs.base import AsyncVirtualFileSystem
 from vfs.call_ids import client_scope
+from vfs.catalogue import callable_by
 from vfs.mcp.auth import TokenVerifier
 from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets
 from vfs.mcp.line_tool import CLI_TOOL_NAME, call_cli, cli_tool_definition
@@ -91,6 +92,8 @@ from vfs.serve_options import normalize_bind_host
 
 if TYPE_CHECKING:
     from starlette.types import Receive, Scope, Send
+
+    from vfs.paths import Path
 
 
 _log: Final = logging.getLogger(__name__)
@@ -108,6 +111,7 @@ MAX_SESSIONS_PER_OWNER: Final[int] = 64
 
 _SHIELDED_OPS: Final[frozenset[Op]] = WRITE_GATED_OPS | EXEC_OPS
 _SCOPE_AUTH_KEY: Final[str] = "vfs.mcp.request_auth"
+_TOOL_NAME_LIMIT: Final[int] = 20
 
 _CACHE_HINTS: Final[dict[CacheableMethod, CacheHint]] = {
     "tools/list": CacheHint(ttl_ms=0, scope="private"),
@@ -253,7 +257,10 @@ async def serve(
     value as *transport* or the legacy ``"stdio"`` / ``"http"`` string plus
     keyword settings. Validates all settings and inspects every mounted storage
     for anonymously writable postures before binding a socket or reading stdin.
-    Never closes the host-owned *fs*.
+    Where an open or unverified mount is found, the refusal (or the
+    ``allow_open=True`` warnings, twenty names a record) also names every
+    registered tool a caller with no name could call. Never closes the
+    host-owned *fs*.
 
     Each keyword is a setting of one or both transports, the fields of the
     two values: ``stdio`` takes *authority*, *tools*, *allow_open* and
@@ -462,13 +469,34 @@ async def _check_open_postures(fs: AsyncVirtualFileSystem, *, allow_open: bool) 
     if not findings:
         return
 
+    catalogue = fs._catalogue
+    callable_tools: tuple[Path, ...] = ()
+    if catalogue.names:
+        root = fs.mounts()[0]
+        callable_tools = await callable_by(catalogue, root, Authority.anonymous())
+        if fs._catalogue is not catalogue:
+            msg = "tool catalogue changed while inspecting open postures"
+            raise RuntimeError(msg)
+
     if not allow_open:
         details = "; ".join(f"{binding} ({detail})" for binding, detail in findings)
-        msg = f"refusing to serve anonymously writable mount(s): {details}; pass allow_open=True to override"
+        if callable_tools:
+            shown = ", ".join(str(path) for path in callable_tools[:_TOOL_NAME_LIMIT])
+            extra = len(callable_tools) - _TOOL_NAME_LIMIT
+            tool_names = f"{shown}, and {extra} more" if extra > 0 else shown
+            msg = (
+                f"refusing to serve anonymously writable mount(s): {details}; "
+                f"a caller with no name could call: {tool_names}; pass allow_open=True to override"
+            )
+        else:
+            msg = f"refusing to serve anonymously writable mount(s): {details}; pass allow_open=True to override"
         raise ValueError(msg)
 
     for binding, detail in findings:
         _log.warning("serving anonymously writable mount %s (%s) because allow_open=True", binding, detail)
+    for start in range(0, len(callable_tools), _TOOL_NAME_LIMIT):
+        chunk = ", ".join(str(path) for path in callable_tools[start : start + _TOOL_NAME_LIMIT])
+        _log.warning("serving tools a caller with no name could call (%s) because allow_open=True", chunk)
 
 
 def _resolve_stdio_authority(authority: Authority) -> Authority:

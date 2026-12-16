@@ -936,23 +936,66 @@ async def answer_bin_exec(
                 lifecycle.end()
 
 
+async def callable_by(catalogue: Catalogue, mount: Mount, authority: Authority) -> tuple[Path, ...]:
+    """Return the face paths of registered tools in *catalogue* that *authority* may call, in name order.
+
+    Applies the root storage rights rule: a storage supporting ``rungs_at`` is asked once for every
+    registered tool, a storage declaring no grant verbs allows every caller to call every tool with
+    no ``rungs_at`` call, and a storage declaring grants without ``rungs_at`` allows nobody to call
+    any tool. Raises ``RuntimeError`` when ``rungs_at`` raises or answers with no rungs.
+    """
+    if not catalogue.names:
+        return ()
+    mode = _root_rights_mode(mount)
+    if mode == "unreadable_grants":
+        return ()
+    if mode == "no_grants" or authority.is_system:
+        return catalogue.paths
+    seams = [catalogue.entries[name].seam for name in catalogue.names]
+    assert isinstance(mount.storage, SupportsRungsAt)
+    who_label = "a caller with no name" if authority.is_anonymous else "the caller"
+    try:
+        answered = await mount.storage.rungs_at(paths=seams, authority=authority)
+    except Exception as exc:
+        msg = f"failed to inspect the tools {who_label} could call on mount {mount.path}: {exc}"
+        raise RuntimeError(msg) from exc
+    if not answered.success or answered.rungs is None:
+        detail = answered.error_message or "rungs_at returned no rungs"
+        msg = f"failed to inspect the tools {who_label} could call on mount {mount.path}: {detail}"
+        raise RuntimeError(msg)
+    rungs = answered.rungs
+    need = LEVEL_RANK[TOOL_CALL_RUNG]
+    return tuple(
+        entry.face for name in catalogue.names if LEVEL_RANK[rungs[(entry := catalogue.entries[name]).seam]] >= need
+    )
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers — rights, listings, glob, grep, row projection, and exec
 # ---------------------------------------------------------------------------
 
 
+def _root_rights_mode(mount: Mount) -> Literal["rungs_at", "no_grants", "unreadable_grants"]:
+    """Classify *mount* for tool rights: queryable via ``rungs_at``, grantless, or opaque grants."""
+    if isinstance(mount.storage, SupportsRungsAt):
+        return "rungs_at"
+    if mount.declared_caps & GRANT_OPS:
+        return "unreadable_grants"
+    return "no_grants"
+
+
 async def _ask_rungs(mount: Mount, seam_paths: Sequence[Path], who: Authority) -> dict[Path, Rung] | list[ResultError]:
     """Resolve the caller's rung at each seam path via ``rungs_at``, or return classified errors."""
-    storage = mount.storage
-    if not isinstance(storage, SupportsRungsAt):
-        if mount.declared_caps & GRANT_OPS:
-            detail = "the root storage keeps grants and cannot answer rungs_at"
-            return [classified(ErrorKind.unsupported, mount.path, detail=detail)]
-        return dict.fromkeys(seam_paths, "read_write")
-    if who.is_system:
+    mode = _root_rights_mode(mount)
+    if mode == "unreadable_grants":
+        detail = "the root storage keeps grants and cannot answer rungs_at"
+        return [classified(ErrorKind.unsupported, mount.path, detail=detail)]
+    if mode == "no_grants" or who.is_system:
         return dict.fromkeys(seam_paths, "read_write")
     if not seam_paths:
         return {}
+    storage = mount.storage
+    assert isinstance(storage, SupportsRungsAt)
     try:
         answered = await storage.rungs_at(paths=seam_paths, authority=who)
     except TransportError as exc:
