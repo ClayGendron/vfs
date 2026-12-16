@@ -21,7 +21,7 @@ from vfs.paths import MAX_SEGMENT_LENGTH, Path, byte_length, resolve_path, seam_
 from vfs.storage.request_keys import canonical_json, digest
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from vfs.results import ErrorKind
 
@@ -93,6 +93,20 @@ _REMOVED_RE: Final = re.compile(
 # ---------------------------------------------------------------------------
 # Snapshot records
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class DescriptorJson:
+    """Each list's descriptors already serialised by :func:`compact_descriptor_json`, in list order.
+
+    A walk serialises each descriptor once to count its bytes and hands the text here, so
+    :func:`build_snapshot` reuses it rather than serialising every descriptor again.
+    """
+
+    tools: Sequence[str]
+    resources: Sequence[str]
+    templates: Sequence[str]
+    prompts: Sequence[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,9 +260,14 @@ def resource_id_of(uri: str) -> str:
     return hashlib.sha256(uri.encode("utf-8")).hexdigest()[:16]
 
 
+def compact_descriptor_json(descriptor: Mapping[str, Any]) -> str:
+    """Return *descriptor* as compact JSON, keeping the server's key order and non-ASCII text as is."""
+    return json.dumps(descriptor, separators=(",", ":"), ensure_ascii=False)
+
+
 def descriptor_bytes(descriptor: Mapping[str, Any]) -> int:
     """Return the UTF-8 byte length of *descriptor* serialized as compact JSON."""
-    return len(_compact_descriptor_json(descriptor).encode("utf-8"))
+    return len(compact_descriptor_json(descriptor).encode("utf-8"))
 
 
 def clean_peer_text(text: str, *, allow_breaks: bool) -> str:
@@ -383,8 +402,13 @@ def build_snapshot(
     min_ttl_ms: int,
     previous: ServerSnapshot | None = None,
     uri_namer: Callable[[str], str] = resource_id_of,
+    descriptor_json: DescriptorJson | None = None,
 ) -> ServerSnapshot:
-    """Filter, validate, and build one immutable :class:`ServerSnapshot`, carrying over unchanged manuals."""
+    """Filter, validate, and build one immutable :class:`ServerSnapshot`, carrying over unchanged manuals.
+
+    Where *descriptor_json* is given, its text is each descriptor's compact JSON and no
+    descriptor is serialised again; without it, each is serialised here.
+    """
     server_dir = Path(f"/mcp/{server}")
     prompts_dir = Path(f"/mcp/{server}/prompts")
     resources_dir = Path(f"/mcp/{server}/resources")
@@ -394,8 +418,7 @@ def build_snapshot(
     kept_tools: dict[str, ToolEntry] = {}
     seen_tool_resolved: set[str] = set()
     dropped_tools = 0
-    for desc in tools:
-        raw_json = _compact_descriptor_json(desc)
+    for desc, raw_json in _with_json(tools, None if descriptor_json is None else descriptor_json.tools):
         if len(raw_json.encode("utf-8")) > MCP_DESCRIPTOR_BYTES:
             dropped_tools += 1
             continue
@@ -442,8 +465,7 @@ def build_snapshot(
     kept_prompts: dict[str, PromptEntry] = {}
     seen_prompt_resolved: set[str] = set()
     dropped_prompts = 0
-    for desc in prompts:
-        raw_json = _compact_descriptor_json(desc)
+    for desc, raw_json in _with_json(prompts, None if descriptor_json is None else descriptor_json.prompts):
         if len(raw_json.encode("utf-8")) > MCP_DESCRIPTOR_BYTES:
             dropped_prompts += 1
             continue
@@ -471,8 +493,7 @@ def build_snapshot(
     resources_order: list[str] = []
     seen_uris: set[str] = set()
     dropped_resources = 0
-    for desc in resources:
-        raw_json = _compact_descriptor_json(desc)
+    for desc, raw_json in _with_json(resources, None if descriptor_json is None else descriptor_json.resources):
         if len(raw_json.encode("utf-8")) > MCP_DESCRIPTOR_BYTES:
             dropped_resources += 1
             continue
@@ -514,8 +535,7 @@ def build_snapshot(
 
     kept_templates: list[ResourceTemplateEntry] = []
     dropped_templates = 0
-    for desc in templates:
-        raw_json = _compact_descriptor_json(desc)
+    for desc, raw_json in _with_json(templates, None if descriptor_json is None else descriptor_json.templates):
         if len(raw_json.encode("utf-8")) > MCP_DESCRIPTOR_BYTES:
             dropped_templates += 1
             continue
@@ -583,9 +603,13 @@ def build_snapshot(
 # ---------------------------------------------------------------------------
 
 
-def _compact_descriptor_json(descriptor: Mapping[str, Any]) -> str:
-    """Compact UTF-8 JSON representation of *descriptor* preserving server key order."""
-    return json.dumps(descriptor, separators=(",", ":"), ensure_ascii=False)
+def _with_json(
+    descriptors: Sequence[Mapping[str, Any]], encoded: Sequence[str] | None
+) -> Iterator[tuple[Mapping[str, Any], str]]:
+    """Pair each descriptor with its compact JSON, serialising it only where *encoded* is not given."""
+    if encoded is None:
+        return ((desc, compact_descriptor_json(desc)) for desc in descriptors)
+    return zip(descriptors, encoded, strict=True)
 
 
 def _cut(text: str, budget: int) -> str:

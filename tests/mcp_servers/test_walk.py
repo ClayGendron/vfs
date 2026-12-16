@@ -7,6 +7,7 @@ import collections
 import logging
 import tracemalloc
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import mcp.types as types
@@ -549,6 +550,58 @@ async def test_a_large_snapshot_is_built_in_one_hop_and_an_unchanged_manual_is_n
         assert hops == 2
         # Only tool_00 changed; the other 15 manuals were carried over without re-rendering!
         assert rendered_names == ["tool_00"]
+    finally:
+        await fs.close()
+
+
+@pytest.mark.parametrize("description_bytes", [10, 20_000], ids=["inline", "offloaded"])
+async def test_each_descriptor_is_serialised_once_a_walk(
+    monkeypatch: pytest.MonkeyPatch, description_bytes: int
+) -> None:
+    dumps_calls = 0
+    real_dumps = snapshot_module.json.dumps
+
+    def _counting_dumps(obj: Any, **kwargs: Any) -> str:
+        nonlocal dumps_calls
+        dumps_calls += 1
+        return real_dumps(obj, **kwargs)
+
+    monkeypatch.setattr(snapshot_module, "json", SimpleNamespace(dumps=_counting_dumps))
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[_tool(f"t{i:02d}", "d" * description_bytes) for i in range(16)])
+
+    async def on_list_prompts(ctx: Any, params: Any) -> types.ListPromptsResult:
+        return types.ListPromptsResult(prompts=[types.Prompt(name="p0"), types.Prompt(name="p1")])
+
+    async def on_list_resources(ctx: Any, params: Any) -> types.ListResourcesResult:
+        return types.ListResourcesResult(resources=[types.Resource(uri=f"r://{i}", name=f"r{i}") for i in range(3)])
+
+    async def on_list_resource_templates(ctx: Any, params: Any) -> types.ListResourceTemplatesResult:
+        return types.ListResourceTemplatesResult(
+            resource_templates=[types.ResourceTemplate(uri_template="r://{x}", name="rx")]
+        )
+
+    srv = Server(
+        "counted",
+        on_list_tools=on_list_tools,
+        on_list_prompts=on_list_prompts,
+        on_list_resources=on_list_resources,
+        on_list_resource_templates=on_list_resource_templates,
+    )
+    _patch_server(monkeypatch, lambda _t: srv)
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("counted", "https://counted.example/mcp")
+        # 16 tools, 2 prompts, 3 resources and 1 template: one compact serialisation each.
+        assert dumps_calls == 22
+        snap = fs._mcp.servers["counted"].snapshot
+        assert len(snap.tools) == 16 and len(snap.prompts) == 2 and len(snap.resources) == 3
+        assert snap.tools["t00"].descriptor_json == real_dumps(
+            {"name": "t00", "description": "d" * description_bytes, "inputSchema": {"type": "object"}},
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
     finally:
         await fs.close()
 

@@ -29,10 +29,11 @@ from vfs.mcp_servers.snapshot import (
     MCP_MAX_TTL_MS,
     MCP_RESOURCE_BYTES,
     MCP_SNAPSHOT_OFFLOAD_BYTES,
+    DescriptorJson,
     ResourceReadResult,
     ServerSnapshot,
     build_snapshot,
-    descriptor_bytes,
+    compact_descriptor_json,
     resource_id_of,
 )
 from vfs.mcp_servers.transport import (
@@ -827,16 +828,20 @@ class ServerOwner:
         resources_raw: list[dict[str, Any]] = []
         templates_raw: list[dict[str, Any]] = []
         prompts_raw: list[dict[str, Any]] = []
+        tools_json: list[str] = []
+        resources_json: list[str] = []
+        templates_json: list[str] = []
+        prompts_json: list[str] = []
 
         if caps.tools is not None:
-            tools_raw, total_bytes, min_ttl = await self._walk_one_list(
+            tools_raw, tools_json, total_bytes, min_ttl = await self._walk_one_list(
                 client.list_tools, "tools", deadline, total_bytes, min_ttl
             )
         if caps.resources is not None:
-            resources_raw, total_bytes, min_ttl = await self._walk_one_list(
+            resources_raw, resources_json, total_bytes, min_ttl = await self._walk_one_list(
                 client.list_resources, "resources", deadline, total_bytes, min_ttl
             )
-            templates_raw, total_bytes, min_ttl = await self._walk_one_list(
+            templates_raw, templates_json, total_bytes, min_ttl = await self._walk_one_list(
                 client.list_resource_templates,
                 "resource_templates",
                 deadline,
@@ -845,7 +850,7 @@ class ServerOwner:
                 allow_method_not_found=True,
             )
         if caps.prompts is not None:
-            prompts_raw, total_bytes, min_ttl = await self._walk_one_list(
+            prompts_raw, prompts_json, total_bytes, min_ttl = await self._walk_one_list(
                 client.list_prompts, "prompts", deadline, total_bytes, min_ttl
             )
 
@@ -862,6 +867,9 @@ class ServerOwner:
             min_ttl_ms=effective_ttl,
             previous=self._snapshot,
             uri_namer=self._uri_namer,
+            descriptor_json=DescriptorJson(
+                tools=tools_json, resources=resources_json, templates=templates_json, prompts=prompts_json
+            ),
         )
         if total_bytes >= MCP_SNAPSHOT_OFFLOAD_BYTES:
             if deadline.expired():
@@ -879,14 +887,20 @@ class ServerOwner:
         min_ttl: int | None,
         *,
         allow_method_not_found: bool = False,
-    ) -> tuple[list[dict[str, Any]], int, int | None]:
+    ) -> tuple[list[dict[str, Any]], list[str], int, int | None]:
         """Page one list to its end, adding its descriptors' compact-JSON bytes to ``total_bytes``.
+
+        Each descriptor is dumped and serialised once, on the event loop beside the SDK's own
+        parse of its page, because the byte bound must stop a walk before the next page is
+        asked. The text is returned with the descriptors, in the same order, and the snapshot
+        build reuses it, so no descriptor is serialised a second time on or off the loop.
 
         Each cursor seen is kept as a fixed-size digest, never as its text, so beyond its
         descriptors a walk holds a constant per page and the one cursor it sends next.
         """
         sdk = require_mcp_sdk()
         collected: list[dict[str, Any]] = []
+        collected_json: list[str] = []
         seen_cursors: set[bytes] = set()
         cursor: str | None = None
         pages = 0
@@ -907,7 +921,7 @@ class ServerOwner:
                     and cursor is None
                     and getattr(error_data, "code", None) == CODE_METHOD_NOT_FOUND
                 ):
-                    return [], total_bytes, min_ttl
+                    return [], [], total_bytes, min_ttl
                 raise
 
             raw_ttl = getattr(page, "ttl_ms", None)
@@ -927,13 +941,15 @@ class ServerOwner:
 
             for item in items:
                 dumped = item.model_dump(exclude_none=True, by_alias=True, mode="json")
-                total_bytes += descriptor_bytes(dumped)
+                encoded = compact_descriptor_json(dumped)
+                total_bytes += len(encoded.encode("utf-8"))
                 if total_bytes > self._catalogue_bytes:
                     raise _WalkRejectedError("catalogue byte limit exceeded")
                 collected.append(dumped)
+                collected_json.append(encoded)
 
             if next_cursor is None:
-                return collected, total_bytes, min_ttl
+                return collected, collected_json, total_bytes, min_ttl
             cursor = next_cursor
 
     def _publish_snapshot(self, snap: ServerSnapshot) -> None:
