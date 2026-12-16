@@ -848,10 +848,19 @@ def rebase_face_overflows(mount: Path, local: Path) -> bool:
     return rebase_overflows(mount, local)
 
 
+def is_seam_view_path(value: str) -> bool:
+    """Whether *value* is a root-storage seam view address beneath ``/.vfs/bin`` or ``/.vfs/mcp``."""
+    if not value.startswith(METADATA_ROOT + "/"):
+        return False
+    return _first_segment(value[len(METADATA_ROOT) :]) in _SEAM_VIEW_NAMES
+
+
 def rebase_face_path(local: Path, mount: Path) -> Path:
-    """Re-root mount-local *local* under *mount*, mapping seam trash paths to face ``/trash`` addresses."""
+    """Re-root mount-local *local* under *mount*, mapping seam trash and root seam views to face addresses."""
     if is_trash_path(local):
         return trash_address(local, mount)
+    if mount == "/":
+        return face_address(local)
     return local.with_mount(mount)
 
 

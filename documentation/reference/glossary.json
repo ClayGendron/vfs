@@ -70,6 +70,11 @@
     "types": ["AsyncVirtualFileSystem"]
   },
   {
+    "term": "Manual",
+    "summary": "The UTF-8 text a tool's path under /bin reads as: its docstring, its argument rows, and its JSON schemas, built once on registration.",
+    "types": []
+  },
+  {
     "term": "Mount",
     "summary": "Storage attached at a path in the file tree.",
     "types": ["Mount"]
@@ -138,6 +143,11 @@
     "term": "Storage",
     "summary": "An object that keeps entries and answers the calls on them, attached to the file tree as a mount.",
     "types": ["StorageBackend"]
+  },
+  {
+    "term": "Tool",
+    "summary": "A host-written Python function marked with @tool and registered on a file system, served under /bin by the caller's access level.",
+    "types": ["Tool"]
   },
   {
     "term": "Trash",

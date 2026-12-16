@@ -153,6 +153,7 @@ from vfs.storage.grants import GrantLevel, Posture
 from vfs.storage.replace import EditOperation
 from vfs.sync import Session, VirtualFileSystem
 from vfs.sync_session import SessionAudience
+from vfs.tools import Tool, tool
 from vfs.turns import Turn, TurnPage
 from vfs.vid import ABSENT, Vid, VidMint
 
@@ -296,6 +297,7 @@ __all__ = [
     "StatStep",
     "Step",
     "StorageBackend",
+    "Tool",
     "TraverseStep",
     "TreeStep",
     "Turn",
@@ -323,4 +325,5 @@ __all__ = [
     "rendering",
     "rerank",
     "session_temp_path",
+    "tool",
 ]

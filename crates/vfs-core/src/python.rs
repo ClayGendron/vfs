@@ -845,6 +845,8 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("LEXICAL_UNICODE_VERSION", lexical::UNICODE_VERSION)?;
     m.add("LEXICAL_PYTHON_VERSION", lexical::PYTHON_VERSION)?;
     m.add("SHELL_PROGRAMS", shell::programs::NAMES.to_vec())?;
+    m.add("SHELL_BUILTINS", shell::machine::builtin_names().to_vec())?;
+    m.add("SHELL_KEYWORDS", shell::syntax::KEYWORDS.to_vec())?;
     m.add("GRAM_FOLD_LARGEST_ORBIT", GRAM_FOLD_LARGEST_ORBIT)?;
     m.add("GRAM_MAX_CLASS_MEMBERS", MAX_CLASS_MEMBERS)?;
     m.add("GRAM_MAX_VARIANT_WIDTH", MAX_VARIANT_WIDTH)?;

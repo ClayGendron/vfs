@@ -1,0 +1,25 @@
+# Tools
+
+A [tool](../glossary.md#tool) is a host-written Python function (plain `def`, `async def`, or a callable object with `name=`) marked with `@tool` and registered explicitly on a file system via `add_tool`. Once registered, its [manual](../glossary.md#manual) is served by the router at `/bin/<name>` according to the caller's rung at that path.
+
+```python
+from vfs import AsyncVirtualFileSystem, Authority, tool
+
+@tool
+def word_count(text: str, unique: bool = False) -> int:
+    """Count the words of a text."""
+    words = text.split()
+    return len(set(words)) if unique else len(words)
+
+fs = AsyncVirtualFileSystem()
+fs.add_tool(word_count)
+manual = (await fs.read("/bin/word_count", authority=Authority.system())).one().content
+```
+
+- **Explicit registration.** `@tool` returns a frozen `Tool` descriptor and registers nothing. Pass it to `fs.add_tool(t)`, inspect registrations with `fs.tools()`, and remove one with `fs.remove_tool(name)`.
+- **Schema from the signature.** Hints are resolved when `add_tool` runs, compiled by Pydantic with `extra="forbid"` and base64 `bytes`, and rendered once into the manual.
+- **Rights govern visibility.** Grants and postures at `/bin` and `/bin/<name>` decide who sees the name (`list`), reads the manual (`read`), and sees `x` on the tool (`contribute`). A caller holding `none` gets the exact same answer as if the tool were never registered.
+
+::: vfs.tool
+
+::: vfs.Tool

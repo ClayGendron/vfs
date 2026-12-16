@@ -19,6 +19,7 @@ from vfs.ops import Rung  # noqa: TC001 — Pydantic needs this at runtime for f
 from vfs.paths import (
     Path,
     is_face_trash_path,
+    is_seam_view_path,
     is_trash_path,
     rebase_face_overflows,
     rebase_face_path,
@@ -136,14 +137,18 @@ class Grants(Outcome):
 
         A membership names no path and is left as it is. Mount-local seam
         trash prefixes (``/.vfs/trash/...``) translate to face ``/trash/...``
-        addresses on every mount, ``/`` included. A prefix that is not a
-        valid path is left as the storage sent it.
+        addresses on every mount, ``/`` included, and root seam view prefixes
+        (``/.vfs/bin/...``, ``/.vfs/mcp/...``) translate to ``/bin/...`` and
+        ``/mcp/...`` on ``/``. A prefix that is not a valid path is left as the
+        storage sent it.
         """
         rebased = super().with_mount(mount)
         if not mount or rebased.grants is None:
             return rebased
         mount_path = Path(mount)
-        if mount_path == "/" and not any(is_trash_path(grant.path_prefix) for grant in rebased.grants):
+        if mount_path == "/" and not any(
+            is_trash_path(grant.path_prefix) or is_seam_view_path(grant.path_prefix) for grant in rebased.grants
+        ):
             return rebased
         return rebased.model_copy(update={"grants": tuple(_under(grant, mount_path) for grant in rebased.grants)})
 

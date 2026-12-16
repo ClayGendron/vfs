@@ -368,7 +368,7 @@ Here `ask_a_person` stands for your own code. A resumed line runs as whoever sta
 
 ## Step 8: Write a Tool That Asks a Question
 
-A tool is an `async` function marked with `@tool`. An agent runs it by name from a shell line, as it runs `grep`. A tool asks a person for something in the same way a policy does, by awaiting `interrupt`.
+A tool is a plain or `async` function marked with `@tool`. An agent runs it by name from a shell line, as it runs `grep`. An `async` tool asks a person for something in the same way a policy does, by awaiting `interrupt`.
 
 ```python
 from vfs import AsyncSession, Choice, tool

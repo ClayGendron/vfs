@@ -1,0 +1,707 @@
+"""Tests for ``@tool``, :class:`Tool`, registration on file systems, schemas, and manuals."""
+
+from __future__ import annotations
+
+import functools
+import json
+import pathlib
+import threading
+import warnings
+from typing import Annotated, Any, Literal
+
+import pytest
+from pydantic import BaseModel, Field
+
+from vfs import AsyncVirtualFileSystem, Authority, Principal, Tool, VirtualFileSystem, tool
+from vfs.native import extension
+from vfs.paths import MAX_SEGMENT_LENGTH
+from vfs.shell.manuals import SPELLINGS
+from vfs.shell.programs import PROGRAMS
+from vfs.shell.unavailable import REFUSED_PROGRAMS, UNKNOWN_PROGRAMS
+
+SYSTEM = Authority.system()
+ANN = Authority.of(Principal("ann"))
+
+
+# ---------------------------------------------------------------------------
+# Module-level fixtures (including postponed forward references)
+# ---------------------------------------------------------------------------
+
+
+@tool
+def _forward_ref_tool(target: _DefinedLater) -> _DefinedLater:
+    """Resolve a type declared later in the module."""
+    return target
+
+
+class _DefinedLater(BaseModel):
+    label: str
+
+
+class _OpaqueType:
+    """A custom class Pydantic cannot turn into a JSON schema."""
+
+
+class _Target(BaseModel):
+    """Where a report is published."""
+
+    site: str
+    draft: bool = False
+
+
+@tool
+def _publish_probe(
+    title: str,
+    target: _Target,
+    body: bytes,
+    tags: list[str],
+    level: Literal["low", "high"] = "low",
+    retries: Annotated[int, Field(ge=0, le=5, description="How many times to try again.")] = 2,
+    note: str | None = None,
+) -> dict[str, int]:
+    """Publish a report.
+
+    The report is rendered and sent to the target. A second
+    paragraph is kept as written.
+    """
+    return {"sent": 1}
+
+
+def _unresolved_two_fn(first: Any, second: Any) -> int:
+    """Two unresolved parameter hints."""
+    return 0
+
+
+_unresolved_two_fn.__annotations__ = {"first": "MissingFirst", "second": "MissingSecond", "return": "int"}
+_unresolved_two = tool(name="_unresolved_two")(_unresolved_two_fn)
+
+
+def _unresolved_return_fn(text: str) -> Any:
+    """Unresolved return annotation."""
+    return text
+
+
+_unresolved_return_fn.__annotations__ = {"text": "str", "return": "MissingReturn"}
+_unresolved_return = tool(name="_unresolved_return")(_unresolved_return_fn)
+
+
+@tool
+def _opaque_param(item: _OpaqueType) -> int:
+    """A parameter type Pydantic cannot express."""
+    return 1
+
+
+@tool
+def _opaque_second(good: str, item: _OpaqueType) -> int:
+    """A valid first parameter followed by one Pydantic cannot express."""
+    return len(good)
+
+
+@tool
+def _opaque_return(text: str) -> _OpaqueType:
+    """A return type Pydantic cannot express."""
+    return _OpaqueType()
+
+
+_UNSERIALIZABLE_DEFAULT = object()
+
+
+@tool
+def _bad_default_object(at: Any = _UNSERIALIZABLE_DEFAULT) -> int:
+    """A default Pydantic cannot serialize to JSON."""
+    return 1
+
+
+@tool
+def _bad_default_inf(limit: float = float("inf")) -> int:
+    """A non-finite float default is not valid JSON."""
+    return 1
+
+
+@tool
+def _bad_default_nan(limit: float = float("nan")) -> int:
+    """NaN is not valid JSON."""
+    return 1
+
+
+@tool
+def _shadow_params(schema: str, json: int, copy: bool, validate: str) -> str:
+    """Parameter names that shadow BaseModel attributes."""
+    return schema
+
+
+# ---------------------------------------------------------------------------
+# Registration, lifecycle, and descriptor rules
+# ---------------------------------------------------------------------------
+
+
+async def test_decorator_descriptor_explicit_add_tool_and_sync_async_parity() -> None:
+    """Mutant: auto-register on @tool, accept tools= in __init__, or diverge sync/async."""
+    calls = 0
+
+    @tool
+    def beta(text: str) -> int:
+        nonlocal calls
+        calls += 1
+        return len(text)
+
+    @tool(name="alpha")
+    async def something_else(x: int) -> int:
+        nonlocal calls
+        calls += 1
+        return x + 1
+
+    assert isinstance(beta, Tool)
+    assert isinstance(something_else, Tool)
+    assert beta.name == "beta"
+    assert something_else.name == "alpha"
+    assert calls == 0
+
+    # Direct calls invoke the wrapped function as before.
+    assert beta("hello") == 5
+    assert await something_else(4) == 5
+    assert calls == 2
+
+    # Constructor refuses tools= with TypeError.
+    with pytest.raises(TypeError):
+        AsyncVirtualFileSystem(tools=[beta])  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        VirtualFileSystem(tools=[beta])  # type: ignore[call-arg]
+
+    # Decorating publishes nothing to any file system until add_tool is called.
+    afs = AsyncVirtualFileSystem()
+    assert afs.tools() == ()
+    assert (await afs.ls("/bin", authority=SYSTEM)).paths == ()
+
+    afs.add_tool(beta)
+    afs.add_tool(something_else)
+    assert [t.name for t in afs.tools()] == ["alpha", "beta"]
+    assert afs.tools() == (something_else, beta)
+    await afs.close()
+
+
+def test_sync_virtual_file_system_tool_registration_closed_and_session() -> None:
+    """Mutant: diverge VirtualFileSystem tool methods from AsyncVirtualFileSystem or expose on Session."""
+
+    @tool
+    def beta(text: str) -> int:
+        return len(text)
+
+    @tool(name="alpha")
+    async def something_else(x: int) -> int:
+        return x + 1
+
+    vfs = VirtualFileSystem()
+    assert vfs.tools() == ()
+    assert vfs.ls("/bin", authority=SYSTEM).paths == ()
+    vfs.add_tool(beta)
+    vfs.add_tool(something_else)
+    assert [t.name for t in vfs.tools()] == ["alpha", "beta"]
+
+    sync_session = vfs.session("s2", principal="ann")
+    for attr in ("add_tool", "remove_tool", "tools"):
+        assert not hasattr(sync_session, attr)
+
+    vfs.close()
+    with pytest.raises(ValueError, match="closed"):
+        vfs.add_tool(beta)
+    with pytest.raises(ValueError, match="closed"):
+        vfs.remove_tool("alpha")
+
+
+def test_decorator_refusals_raise_at_decoration() -> None:
+    """Mutant: defer signature checks to add_tool or admit forbidden callables/params."""
+    with pytest.raises(TypeError):
+
+        @tool
+        def gen(x: int) -> Any:
+            yield x
+
+    with pytest.raises(TypeError):
+
+        @tool
+        async def agen(x: int) -> Any:
+            yield x
+
+    with pytest.raises(TypeError):
+
+        @tool
+        def posonly(x: int, /) -> int:
+            return x
+
+    with pytest.raises(TypeError):
+
+        @tool
+        def varargs(*args: int) -> int:
+            return len(args)
+
+    with pytest.raises(TypeError):
+
+        @tool
+        def varkw(**kwargs: int) -> int:
+            return len(kwargs)
+
+    with pytest.raises(TypeError):
+
+        @tool
+        def unannotated(x) -> int:  # type: ignore[no-untyped-def]
+            return 0
+
+    for bad_param in ("_private", "model_config", "model_fields", "model_extra"):
+        ns: dict[str, Any] = {}
+        exec(f"def fn({bad_param}: str) -> str:\n    return {bad_param}\n", ns)
+        with pytest.raises(TypeError):
+            tool(ns["fn"])
+
+    # Invalid names raise ValueError; non-string names raise TypeError.
+    bad_name_val: Any = 123
+    with pytest.raises(TypeError):
+        tool(name=bad_name_val)
+
+    for bad_name in ("", "1bad", "-bad", "bad name", "bad/name", "café", "a" * (MAX_SEGMENT_LENGTH + 1)):
+        with pytest.raises(ValueError):
+
+            @tool(name=bad_name)
+            def _valid(x: int) -> int:
+                return x
+
+    # Boundary: 255-byte ASCII name is accepted.
+    max_name = "a" * MAX_SEGMENT_LENGTH
+
+    def _typed(x: str) -> str:
+        return x
+
+    longest = tool(name=max_name)(_typed)
+    assert longest.name == max_name
+
+    # Non-callable, C builtin, class, partial, and callable object without name= are refused.
+    not_callable: Any = "not callable"
+    with pytest.raises(TypeError):
+        tool(not_callable)
+
+    with pytest.raises(TypeError):
+        tool(name="length")(len)
+
+    class _NotATool:
+        def __init__(self, x: int) -> None:
+            self.x = x
+
+    with pytest.raises(TypeError):
+        tool(_NotATool)
+
+    def _base(a: int, b: int) -> int:
+        return a + b
+
+    with pytest.raises(TypeError):
+        tool(name="part")(functools.partial(_base, 1))
+
+    class _CallableObj:
+        """Compute length of text."""
+
+        def __call__(self, text: str) -> int:
+            return len(text)
+
+    with pytest.raises(TypeError):
+        tool(_CallableObj())
+
+
+async def test_callable_objects_sync_and_async_install_from_dunder_call() -> None:
+    """Mutant: inspect the object instead of type(obj).__call__ or drop async detection."""
+
+    class _SyncCounter:
+        """Count characters."""
+
+        def __init__(self, offset: int) -> None:
+            self.offset = offset
+
+        def __call__(self, text: str) -> int:
+            return len(text) + self.offset
+
+    class _AsyncEcho:
+        """Echo text back."""
+
+        async def __call__(self, text: str) -> str:
+            return text
+
+    class _BoundHost:
+        def __init__(self, prefix: str) -> None:
+            self.prefix = prefix
+
+        def tag(self, text: str) -> str:
+            """Prefix text with the host tag."""
+            return f"{self.prefix}{text}"
+
+    sync_tool = tool(name="char_count")(_SyncCounter(10))
+    async_tool = tool(name="echo_obj")(_AsyncEcho())
+    bound_tool = tool(_BoundHost("ok:").tag)
+    assert sync_tool("abc") == 13
+    assert await async_tool("hi") == "hi"
+    assert bound_tool("hi") == "ok:hi"
+
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(sync_tool)
+    fs.add_tool(async_tool)
+    fs.add_tool(bound_tool)
+    manual = (await fs.read("/bin/char_count", authority=SYSTEM)).one().content
+    assert manual is not None
+    assert "Count characters." in manual
+    assert "self" not in manual
+    assert '"properties":{"text":{"type":"string"}}' in manual
+    assert (await fs.read("/bin/echo_obj", authority=SYSTEM)).one().content is not None
+    bound_manual = (await fs.read("/bin/tag", authority=SYSTEM)).one().content
+    assert bound_manual is not None and "Prefix text with the host tag." in bound_manual
+    await fs.close()
+
+
+async def test_install_time_hint_and_schema_resolution_and_refusals() -> None:
+    """Mutant: resolve hints at decoration, mask failing param name, or fail on opaque return."""
+    fs = AsyncVirtualFileSystem()
+
+    # Forward ref declared after @tool installs cleanly.
+    fs.add_tool(_forward_ref_tool)
+    assert [t.name for t in fs.tools()] == ["_forward_ref_tool"]
+
+    # First of two unresolved hints is named beside the tool name.
+    with pytest.raises(TypeError) as exc_two:
+        fs.add_tool(_unresolved_two)
+    assert "_unresolved_two" in str(exc_two.value)
+    assert "first" in str(exc_two.value)
+
+    # Unresolved return annotation names the tool and "the return annotation".
+    with pytest.raises(TypeError) as exc_ret:
+        fs.add_tool(_unresolved_return)
+    assert "_unresolved_return" in str(exc_ret.value)
+    assert "the return annotation" in str(exc_ret.value)
+
+    # Unexpressible parameter type names the tool and the first failing parameter.
+    with pytest.raises(TypeError) as exc_opaque:
+        fs.add_tool(_opaque_param)
+    assert "_opaque_param" in str(exc_opaque.value)
+    assert "item" in str(exc_opaque.value)
+
+    with pytest.raises(TypeError) as exc_opaque2:
+        fs.add_tool(_opaque_second)
+    assert "_opaque_second" in str(exc_opaque2.value)
+    assert "item" in str(exc_opaque2.value)
+
+    # Unexpressible return type installs cleanly with no Output schema block.
+    fs.add_tool(_opaque_return)
+    manual = (await fs.read("/bin/_opaque_return", authority=SYSTEM)).one().content
+    assert manual is not None
+    assert "Output schema:" not in manual
+
+    # Non-JSON defaults (object(), inf, nan) raise TypeError naming tool and parameter, with no warnings.
+    for bad_tool, param in ((_bad_default_object, "at"), (_bad_default_inf, "limit"), (_bad_default_nan, "limit")):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with pytest.raises(TypeError) as exc_def:
+                fs.add_tool(bad_tool)
+        assert bad_tool.name in str(exc_def.value)
+        assert param in str(exc_def.value)
+        assert caught == []
+
+    # Failed add_tool calls leave tools() unchanged.
+    assert [t.name for t in fs.tools()] == ["_forward_ref_tool", "_opaque_return"]
+    await fs.close()
+
+
+def test_name_table_clashes_read_from_live_shell_tables_and_hinted_names_allowed() -> None:
+    """Mutant: hardcode reserved names or refuse hinted names like git."""
+    native = extension()
+    assert len(native.SHELL_BUILTINS) > 0
+    assert len(native.SHELL_KEYWORDS) > 0
+    assert len(native.SHELL_PROGRAMS) > 0
+
+    clashing_tables: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("builtin", tuple(native.SHELL_BUILTINS)),
+        ("keyword", tuple(native.SHELL_KEYWORDS)),
+        ("library", tuple(native.SHELL_PROGRAMS)),
+        ("host", tuple(PROGRAMS)),
+        ("spelling", tuple(SPELLINGS)),
+        ("refused", tuple(REFUSED_PROGRAMS)),
+    )
+    fs = AsyncVirtualFileSystem()
+    # Every valid command-word name in every live shell table is refused.
+    for label, names in clashing_tables:
+        assert len(names) > 0, label
+        for name in names:
+            if not name[0].isalpha() and name[0] != "_":
+                continue
+            if not all(ch.isalnum() or ch in ("_", "-") for ch in name):
+                continue
+
+            @tool(name=name)
+            def _fn(x: str) -> str:
+                return x
+
+            with pytest.raises(ValueError) as exc:
+                fs.add_tool(_fn)
+            assert name in str(exc.value), (label, name)
+
+    # Explicitly pin trav and curl.
+    def _plain(x: str) -> str:
+        return x
+
+    for pinned in ("trav", "curl"):
+        with pytest.raises(ValueError, match=pinned):
+            fs.add_tool(tool(name=pinned)(_plain))
+
+    # Hinted names (e.g. git) are allowed.
+    assert "git" in UNKNOWN_PROGRAMS
+
+    @tool(name="git")
+    def _git_tool(repo: str) -> str:
+        """Inspect a repository."""
+        return repo
+
+    fs.add_tool(_git_tool)
+    assert [t.name for t in fs.tools()] == ["git"]
+
+
+async def test_registry_atomicity_threads_remove_independence_closed_and_sessions() -> None:
+    """Mutant: mutate snapshot in place, share state across fs, or expose tools on sessions."""
+
+    @tool
+    def one(x: int) -> int:
+        return x
+
+    @tool
+    def two(x: int) -> int:
+        return x * 2
+
+    fs1 = AsyncVirtualFileSystem()
+    fs2 = AsyncVirtualFileSystem()
+    fs1.add_tool(one)
+    assert fs2.tools() == ()
+
+    # Same Tool object added twice and another Tool with the same name both raise and leave tools() intact.
+    with pytest.raises(ValueError, match="one"):
+        fs1.add_tool(one)
+
+    @tool(name="one")
+    def duplicate(x: int) -> int:
+        return x
+
+    with pytest.raises(ValueError, match="one"):
+        fs1.add_tool(duplicate)
+    assert fs1.tools() == (one,)
+
+    # remove_tool of absent name raises; removed name can be registered again.
+    with pytest.raises(ValueError, match="missing"):
+        fs1.remove_tool("missing")
+    fs1.remove_tool("one")
+    assert fs1.tools() == ()
+    fs1.add_tool(duplicate)
+    assert fs1.tools() == (duplicate,)
+
+    # Two threads concurrently adding distinct tools leave both registered.
+    barrier = threading.Barrier(2)
+
+    @tool
+    def thread_a(x: int) -> int:
+        return x
+
+    @tool
+    def thread_b(x: int) -> int:
+        return x
+
+    errors: list[BaseException] = []
+
+    def _worker(item: Tool) -> None:
+        try:
+            barrier.wait(timeout=5.0)
+            fs2.add_tool(item)
+        except BaseException as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=_worker, args=(thread_a,))
+    t2 = threading.Thread(target=_worker, args=(thread_b,))
+    t1.start()
+    t2.start()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+    assert errors == []
+    assert [t.name for t in fs2.tools()] == ["thread_a", "thread_b"]
+
+    # Sessions have none of add_tool, remove_tool, tools.
+    session = await fs1.session("s1", principal="ann")
+    for attr in ("add_tool", "remove_tool", "tools"):
+        assert not hasattr(session, attr)
+
+    # Closed async fs refuses add_tool and remove_tool with ValueError.
+    await fs1.close()
+    await fs2.close()
+    with pytest.raises(ValueError, match="closed"):
+        fs1.add_tool(two)
+    with pytest.raises(ValueError, match="closed"):
+        fs1.remove_tool("one")
+
+
+def test_add_tool_refuses_non_tool_objects_including_langchain_shape() -> None:
+    """Mutant: duck-type foreign tool objects in add_tool."""
+
+    class _LangChainLike:
+        name = "search_web"
+        description = "Search the web."
+
+        def __init__(self) -> None:
+            self.args_schema = {"type": "object"}
+
+        def run(self, query: str) -> str:
+            return query
+
+    def plain(x: str) -> str:
+        return x
+
+    fs = AsyncVirtualFileSystem()
+    foreign_inputs: tuple[Any, ...] = (plain, _LangChainLike(), {"name": "x"}, "x", 42)
+    for foreign in foreign_inputs:
+        with pytest.raises(TypeError):
+            fs.add_tool(foreign)
+    assert fs.tools() == ()
+
+
+async def test_shadowing_basemodel_param_names_keep_all_properties_with_zero_warnings() -> None:
+    """Mutant: let Pydantic drop or warn on schema/json/copy/validate parameters."""
+    fs = AsyncVirtualFileSystem()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        fs.add_tool(_shadow_params)
+    assert caught == []
+    manual = (await fs.read("/bin/_shadow_params", authority=SYSTEM)).one().content
+    assert manual is not None
+    schema_line = manual.split("Input schema:\n", 1)[1].splitlines()[0]
+    schema = json.loads(schema_line)
+    assert set(schema["properties"]) == {"schema", "json", "copy", "validate"}
+    assert schema["required"] == ["schema", "json", "copy", "validate"]
+    await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# Manual formatting and schema pinning
+# ---------------------------------------------------------------------------
+
+
+async def test_word_count_manual_matches_spec_byte_for_byte() -> None:
+    """Mutant: alter spacing, title stripping, key order, or trailing newline in manual rendering."""
+
+    @tool
+    def word_count(text: str, unique: bool = False) -> int:
+        """Count the words of a text."""
+        return len(set(text.split()) if unique else text.split())
+
+    expected = (
+        "Count the words of a text.\n"
+        "\n"
+        "Arguments:\n"
+        "  text    string   required\n"
+        "  unique  boolean  default false\n"
+        "\n"
+        "Input schema:\n"
+        '{"additionalProperties":false,"properties":{"text":{"type":"string"},'
+        '"unique":{"default":false,"type":"boolean"}},"required":["text"],"type":"object"}\n'
+        "\n"
+        "Output schema:\n"
+        '{"type":"integer"}\n'
+    )
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(word_count)
+    read = await fs.read("/bin/word_count", authority=SYSTEM)
+    assert read.success
+    row = read.one()
+    assert row.content == expected
+    assert row.size_bytes == len(expected.encode("utf-8"))
+    await fs.close()
+
+
+async def test_manual_rules_types_padding_titles_defaults_docstrings_bytes_and_no_return() -> None:
+    """Mutant: break any of decision 8's five formatting rules."""
+
+    @tool
+    def aligned(
+        a: int | None,
+        longer_name: _Target,
+        mid: Annotated[str, Field(title="Body", description="The payload.")] = "hi",
+        where: pathlib.Path = pathlib.Path("/tmp/out"),
+        pair: tuple[int, int] = (1, 2),
+        blob: bytes = b"hi",
+    ):
+        return None
+
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(aligned)
+    manual = (await fs.read("/bin/aligned", authority=SYSTEM)).one().content
+    assert manual is not None
+
+    # No docstring -> starts at Arguments:
+    assert manual.startswith("Arguments:\n")
+    # No return annotation -> no Output schema block.
+    assert "Output schema:" not in manual
+    # No line ends with a space.
+    for line in manual.splitlines():
+        assert not line.endswith(" "), repr(line)
+
+    arg_lines = manual.split("\n\nInput schema:\n", 1)[0].splitlines()[1:]
+    assert arg_lines == [
+        "  a            integer|null  required",
+        "  longer_name  json          required",
+        '  mid          string        default "hi"  The payload.',
+        '  where        string        default "/tmp/out"',
+        "  pair         array         default [1,2]",
+        '  blob         string        default "aGk="',
+    ]
+
+    schema_line = manual.split("Input schema:\n", 1)[1].splitlines()[0]
+    schema = json.loads(schema_line)
+    # Author's Field(title=...) is kept; generated object and field titles are absent.
+    assert "title" not in schema
+    assert schema["properties"]["mid"]["title"] == "Body"
+    assert "title" not in schema["properties"]["a"]
+    assert "title" not in schema["properties"]["where"]
+    # bytes argument is published as base64 string.
+    assert schema["properties"]["blob"]["type"] == "string"
+    assert schema["properties"]["blob"]["contentEncoding"] == "base64"
+
+    # Two-paragraph docstring is kept whole.
+    fs.add_tool(_publish_probe)
+    pub_manual = (await fs.read("/bin/_publish_probe", authority=SYSTEM)).one().content
+    assert pub_manual is not None
+    assert pub_manual.startswith(
+        "Publish a report.\n\n"
+        "The report is rendered and sent to the target. A second\n"
+        "paragraph is kept as written.\n\n"
+    )
+    await fs.close()
+
+
+async def test_seven_argument_probe_schema_order_required_and_properties() -> None:
+    """Mutant: reorder required fields, drop $defs/bounds/enum, or omit additionalProperties:false."""
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(_publish_probe)
+    manual = (await fs.read("/bin/_publish_probe", authority=SYSTEM)).one().content
+    assert manual is not None
+
+    arg_block = manual.split("\n\nInput schema:\n", 1)[0].split("Arguments:\n", 1)[1]
+    arg_names = [line.strip().split()[0] for line in arg_block.splitlines()]
+    assert arg_names == ["title", "target", "body", "tags", "level", "retries", "note"]
+
+    input_line = manual.split("Input schema:\n", 1)[1].splitlines()[0]
+    output_line = manual.split("Output schema:\n", 1)[1].splitlines()[0]
+    schema = json.loads(input_line)
+    assert schema["required"] == ["title", "target", "body", "tags"]
+    assert schema["additionalProperties"] is False
+    assert sorted(schema["$defs"]) == ["_Target"]
+    assert schema["properties"]["body"] == {"contentEncoding": "base64", "type": "string"}
+    assert schema["properties"]["tags"] == {"items": {"type": "string"}, "type": "array"}
+    assert schema["properties"]["level"] == {"default": "low", "enum": ["low", "high"], "type": "string"}
+    assert schema["properties"]["retries"] == {
+        "default": 2,
+        "description": "How many times to try again.",
+        "maximum": 5,
+        "minimum": 0,
+        "type": "integer",
+    }
+    assert schema["properties"]["note"] == {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None}
+    assert schema["properties"]["target"] == {"$ref": "#/$defs/_Target"}
+    assert json.loads(output_line) == {"additionalProperties": {"type": "integer"}, "type": "object"}
+    await fs.close()

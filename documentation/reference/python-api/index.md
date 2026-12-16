@@ -26,6 +26,11 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`Policy`](policies.md#vfs.Policy): a validated host policy registered on a file system.
 - [`Decision`](policies.md#vfs.Decision): what a policy returns — `Decision.allow()` or `Decision.deny(reason)`.
 
+## Tools
+
+- [`tool`](tools.md#vfs.tool): decorator that marks a function or callable object as a host tool.
+- [`Tool`](tools.md#vfs.Tool): a frozen descriptor registered on a file system through `add_tool`.
+
 ## Entries and Paths
 
 - [`Entry`](entry.md#vfs.Entry): the full record of one file or directory.

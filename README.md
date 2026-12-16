@@ -131,6 +131,7 @@ Files and directories live in one namespace. The root keeps seven Unix names for
 
 ```
 /bin/                                    tools the caller may see, served by the router
+/bin/word_count                          a tool the host registered: its manual, and what `exec` runs
 /dev/                                    the four streams of a line (null, stderr, stdin, stdout)
 /home/                                   each caller's own files, held by the root storage
 /mcp/                                    one directory per connected server, served by the router

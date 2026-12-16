@@ -1,0 +1,437 @@
+"""Host-registered tools: the ``@tool`` decorator, :class:`Tool` descriptor, schema compiler, and manual renderer.
+
+A host marks a Python function (plain ``def``, ``async def``, or a callable
+object with an explicit ``name=``) with :func:`tool` to produce a frozen
+:class:`Tool` descriptor. Decorating calls nothing and publishes nothing;
+registering the descriptor on a file system through ``add_tool`` resolves
+its type annotations, checks its name against the shell's own command tables,
+compiles its Pydantic input model and JSON schemas, and renders its UTF-8
+:term:`manual` once.
+"""
+
+from __future__ import annotations
+
+import functools
+import inspect
+import json
+import re
+import typing
+import warnings
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Final, overload
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    PydanticInvalidForJsonSchema,
+    PydanticSchemaGenerationError,
+    TypeAdapter,
+    create_model,
+)
+from pydantic.fields import FieldInfo
+from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
+
+from vfs.native import extension
+from vfs.paths import MAX_SEGMENT_LENGTH
+from vfs.shell.manuals import SPELLINGS
+from vfs.shell.programs import PROGRAMS
+from vfs.shell.unavailable import REFUSED_PROGRAMS
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
+
+    from pydantic_core import core_schema
+
+# ASCII command-word grammar for tool names; fullmatch rejects trailing newlines.
+_TOOL_NAME_RE: Final = re.compile(r"\A[A-Za-z_][A-Za-z0-9_-]*\Z", re.ASCII)
+
+# Pydantic warning emitted when a parameter name shadows a BaseModel attribute such as schema or copy.
+_SHADOW_WARNING_RE: Final = r'Field name ".*" shadows an attribute in parent "BaseModel"'
+
+# Pydantic warning emitted when a field default is dropped because it is not JSON-serializable.
+_DEFAULT_WARNING_RE: Final = r"Default value .* is not JSON serializable"
+
+
+# ---------------------------------------------------------------------------
+# Public descriptor and decorator
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Tool:
+    """A frozen descriptor for a Python function registered as a :term:`tool`.
+
+    Returned by :func:`tool`. Holding a ``Tool`` does not register it on any
+    file system; pass it to :meth:`~vfs.AsyncVirtualFileSystem.add_tool` or
+    :meth:`~vfs.VirtualFileSystem.add_tool`. Calling a ``Tool`` directly calls
+    its wrapped ``function`` with the arguments given, so host code and tests
+    can call the decorated function as before.
+    """
+
+    name: str
+    function: Callable[..., Any]
+    is_async: bool
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        """Call the wrapped function with the arguments given."""
+        return self.function(*args, **kwargs)
+
+
+@overload
+def tool(function: Callable[..., Any], /) -> Tool: ...
+
+
+@overload
+def tool(*, name: str | None = None) -> Callable[[Callable[..., Any]], Tool]: ...
+
+
+def tool(
+    function: Callable[..., Any] | None = None,
+    /,
+    *,
+    name: str | None = None,
+) -> Tool | Callable[[Callable[..., Any]], Tool]:
+    """Mark a Python function or callable object as a VFS :term:`tool`.
+
+    Use bare as ``@tool`` (taking the function's own ``__name__``) or with an
+    explicit name as ``@tool(name="...")``. Accepts plain ``def``, ``async def``,
+    and callable objects (which require ``name=``); refuses classes,
+    ``functools.partial``, generators, async generators, unannotated parameters,
+    positional-only parameters, ``*args``, ``**kwargs``, and parameters whose
+    names begin with ``_`` or ``model_``.
+
+    Decorating resolves no type hints and calls nothing; pass the returned
+    :class:`Tool` to ``add_tool`` on a file system to compile its schema and
+    publish its :term:`manual` under ``/bin``.
+    """
+    if name is not None and not isinstance(name, str):
+        msg = f"tool name must be a str, got {type(name).__name__}"
+        raise TypeError(msg)
+    if function is None:
+
+        def _wrap(target: Callable[..., Any]) -> Tool:
+            return _build_descriptor(target, name=name)
+
+        return _wrap
+    return _build_descriptor(function, name=name)
+
+
+# ---------------------------------------------------------------------------
+# Compilation — run once on installation (add_tool)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class CompiledTool:
+    """A compiled host tool stored inside one file system's catalogue snapshot."""
+
+    descriptor: Tool
+    name: str
+    input_model: type[BaseModel]
+    input_schema: dict[str, Any]
+    output_schema: dict[str, Any] | None
+    manual: str
+    manual_bytes: bytes
+
+
+def check_tool_name_available(name: str, existing: Mapping[str, CompiledTool]) -> None:
+    """Raise ``ValueError`` if *name* is already registered or clashes with a shell command word."""
+    if name in existing:
+        msg = f"cannot register tool {name!r}: clashes with another registered tool"
+        raise ValueError(msg)
+    clash = _shell_clash(name)
+    if clash is not None:
+        msg = f"cannot register tool {name!r}: clashes with {clash}"
+        raise ValueError(msg)
+
+
+def compile_tool(descriptor: Tool) -> CompiledTool:
+    """Resolve hints, build the Pydantic input model and JSON schemas, and render the manual."""
+    fn = descriptor.function
+    hint_target, doc, sig = _callable_parts(fn)
+    hints = _resolve_hints(descriptor.name, hint_target, sig)
+
+    fields: dict[str, Any] = {}
+    has_default: dict[str, bool] = {}
+    for param_name, param in sig.parameters.items():
+        if param.default is inspect.Parameter.empty:
+            fields[param_name] = (hints[param_name], ...)
+            has_default[param_name] = False
+        else:
+            fields[param_name] = (hints[param_name], param.default)
+            has_default[param_name] = not (isinstance(param.default, FieldInfo) and param.default.is_required())
+
+    model, input_schema = _build_input_schema(descriptor.name, fields, sig)
+    _check_defaults(descriptor.name, input_schema, has_default)
+    output_schema = _build_output_schema(hints)
+    manual = _render_manual(doc, sig, input_schema, output_schema, has_default)
+    return CompiledTool(
+        descriptor=descriptor,
+        name=descriptor.name,
+        input_model=model,
+        input_schema=input_schema,
+        output_schema=output_schema,
+        manual=manual,
+        manual_bytes=manual.encode("utf-8"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+class _ToolJsonSchema(GenerateJsonSchema):
+    """Pydantic schema generator: strip auto-generated field titles and publish bytes as base64."""
+
+    def field_title_should_be_set(self, schema: Any) -> bool:
+        return False
+
+    def bytes_schema(self, schema: core_schema.BytesSchema) -> JsonSchemaValue:
+        return {"type": "string", "contentEncoding": "base64"}
+
+
+def _validate_name(name: str) -> None:
+    """Validate that *name* is an ASCII command word within ``MAX_SEGMENT_LENGTH`` bytes."""
+    if not name or len(name.encode("utf-8")) > MAX_SEGMENT_LENGTH or _TOOL_NAME_RE.fullmatch(name) is None:
+        msg = (
+            f"invalid tool name {name!r}: must match [A-Za-z_][A-Za-z0-9_-]* "
+            f"and be at most {MAX_SEGMENT_LENGTH} ASCII bytes"
+        )
+        raise ValueError(msg)
+
+
+def _build_descriptor(fn: Any, *, name: str | None) -> Tool:
+    """Validate a callable's kind, name, and raw signature at decoration without resolving hints."""
+    if isinstance(fn, type):
+        msg = f"cannot decorate class {fn.__name__!r} with @tool; pass a function or callable object"
+        raise TypeError(msg)
+    if isinstance(fn, functools.partial):
+        msg = "functools.partial cannot be decorated with @tool; wrap it in a function"
+        raise TypeError(msg)
+    if not callable(fn):
+        msg = f"@tool expects a callable, got {type(fn).__name__}"
+        raise TypeError(msg)
+
+    if inspect.isfunction(fn) or inspect.ismethod(fn):
+        target = fn.__func__ if inspect.ismethod(fn) else fn
+        raw_name = fn.__name__ if name is None else name
+        is_gen = inspect.isgeneratorfunction(target) or inspect.isasyncgenfunction(target)
+        is_async = inspect.iscoroutinefunction(target)
+        sig = inspect.signature(fn)
+    else:
+        call_attr = type(fn).__call__
+        if not inspect.isfunction(call_attr):
+            msg = f"cannot decorate {type(fn).__name__!r} with @tool; pass a Python function or callable object"
+            raise TypeError(msg)
+        if name is None:
+            msg = f"callable object of type {type(fn).__name__!r} requires an explicit name= in @tool(name=...)"
+            raise TypeError(msg)
+        raw_name = name
+        is_gen = inspect.isgeneratorfunction(call_attr) or inspect.isasyncgenfunction(call_attr)
+        is_async = inspect.iscoroutinefunction(call_attr)
+        sig = inspect.signature(fn)
+
+    if is_gen:
+        msg = f"tool {raw_name!r} cannot be a generator or async generator"
+        raise TypeError(msg)
+
+    _validate_name(raw_name)
+
+    for param in sig.parameters.values():
+        if param.kind is inspect.Parameter.POSITIONAL_ONLY:
+            msg = f"tool {raw_name!r}: positional-only parameter {param.name!r} is not allowed"
+            raise TypeError(msg)
+        if param.kind is inspect.Parameter.VAR_POSITIONAL:
+            msg = f"tool {raw_name!r}: variadic *{param.name} is not allowed"
+            raise TypeError(msg)
+        if param.kind is inspect.Parameter.VAR_KEYWORD:
+            msg = f"tool {raw_name!r}: variadic **{param.name} is not allowed"
+            raise TypeError(msg)
+        if param.annotation is inspect.Parameter.empty:
+            msg = f"tool {raw_name!r}: parameter {param.name!r} must have a type annotation"
+            raise TypeError(msg)
+        if param.name.startswith("_") or param.name.startswith("model_"):
+            msg = f"tool {raw_name!r}: parameter name {param.name!r} may not begin with '_' or 'model_'"
+            raise TypeError(msg)
+
+    return Tool(name=raw_name, function=fn, is_async=is_async)
+
+
+def _callable_parts(fn: Callable[..., Any]) -> tuple[Any, str | None, inspect.Signature]:
+    """Return ``(hint_target, docstring, bound_signature)`` for a function, method, or callable object."""
+    if inspect.isfunction(fn):
+        return fn, fn.__doc__, inspect.signature(fn)
+    if inspect.ismethod(fn):
+        return fn.__func__, fn.__doc__, inspect.signature(fn)
+    call_fn = type(fn).__call__
+    doc = call_fn.__doc__ if call_fn.__doc__ is not None else type(fn).__doc__
+    return call_fn, doc, inspect.signature(fn)
+
+
+def _resolve_hints(tool_name: str, hint_target: Any, sig: inspect.Signature) -> dict[str, Any]:
+    """Resolve all annotations on *hint_target*; on failure name the first failing parameter or return."""
+    try:
+        return typing.get_type_hints(hint_target, include_extras=True)
+    except Exception as orig_exc:
+        raw_annotations: dict[str, Any] = getattr(hint_target, "__annotations__", {})
+        globalns = getattr(hint_target, "__globals__", None)
+        for param_name in sig.parameters:
+            try:
+                _resolve_one_hint(param_name, raw_annotations[param_name], globalns)
+            except Exception as exc:
+                msg = f"tool {tool_name!r}: cannot resolve annotation for parameter {param_name!r}: {exc}"
+                raise TypeError(msg) from exc
+        msg = f"tool {tool_name!r}: cannot resolve the return annotation: {orig_exc}"
+        raise TypeError(msg) from orig_exc
+
+
+def _resolve_one_hint(name: str, annotation: Any, globalns: dict[str, Any] | None) -> Any:
+    """Resolve one raw annotation through ``typing.get_type_hints`` against *globalns*."""
+
+    class _SingleHint:
+        pass
+
+    _SingleHint.__annotations__ = {name: annotation}
+    return typing.get_type_hints(_SingleHint, globalns=globalns, include_extras=True)[name]
+
+
+def _build_input_schema(
+    tool_name: str,
+    fields: dict[str, Any],
+    sig: inspect.Signature,
+) -> tuple[type[BaseModel], dict[str, Any]]:
+    """Build the tool's Pydantic input model and JSON schema, naming the first failing parameter on error."""
+    config = ConfigDict(extra="forbid", val_json_bytes="base64", ser_json_bytes="base64", protected_namespaces=())
+    try:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=_SHADOW_WARNING_RE, category=UserWarning)
+            warnings.filterwarnings("ignore", message=_DEFAULT_WARNING_RE, category=UserWarning)
+            model = create_model(tool_name, __config__=config, **fields)
+            schema = model.model_json_schema(schema_generator=_ToolJsonSchema)
+    except (PydanticSchemaGenerationError, PydanticInvalidForJsonSchema, TypeError, ValueError) as orig_exc:
+        failing = _first_failing_parameter(tool_name, config, fields, sig)
+        msg = f"tool {tool_name!r}: Pydantic cannot build a schema for parameter {failing!r}: {orig_exc}"
+        raise TypeError(msg) from orig_exc
+    schema.pop("title", None)
+    return model, schema
+
+
+def _first_failing_parameter(
+    tool_name: str, config: ConfigDict, fields: Mapping[str, Any], sig: inspect.Signature
+) -> str:
+    """Return the first parameter in declaration order whose individual Pydantic schema build fails."""
+    for param_name in sig.parameters:
+        try:
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", message=_SHADOW_WARNING_RE, category=UserWarning)
+                warnings.filterwarnings("ignore", message=_DEFAULT_WARNING_RE, category=UserWarning)
+                probe = create_model(tool_name, __config__=config, **{param_name: fields[param_name]})
+                probe.model_json_schema(schema_generator=_ToolJsonSchema)
+        except (PydanticSchemaGenerationError, PydanticInvalidForJsonSchema, TypeError, ValueError):
+            return param_name
+    return next(iter(sig.parameters))  # pragma: no cover
+
+
+def _check_defaults(tool_name: str, input_schema: dict[str, Any], has_default: Mapping[str, bool]) -> None:
+    """Refuse any default value that Pydantic dropped or that cannot be encoded as strict JSON."""
+    props: dict[str, Any] = input_schema.get("properties", {})
+    for param_name, defaulted in has_default.items():
+        if not defaulted:
+            continue
+        prop = props.get(param_name, {})
+        if "default" not in prop:
+            msg = f"tool {tool_name!r}: default for parameter {param_name!r} cannot be written as JSON"
+            raise TypeError(msg)
+        try:
+            _compact_json(prop["default"])
+        except (TypeError, ValueError) as exc:
+            msg = f"tool {tool_name!r}: default for parameter {param_name!r} cannot be written as JSON: {exc}"
+            raise TypeError(msg) from exc
+
+
+def _build_output_schema(hints: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return the JSON schema for the return annotation, or ``None`` if absent or inexpressible."""
+    if "return" not in hints:
+        return None
+    try:
+        schema = TypeAdapter(hints["return"]).json_schema(schema_generator=_ToolJsonSchema)
+        _compact_json(schema)
+    except (PydanticSchemaGenerationError, PydanticInvalidForJsonSchema, TypeError, ValueError):
+        return None
+    return schema
+
+
+def _shell_clash(name: str) -> str | None:
+    """Return why *name* clashes with a live shell command table, or ``None`` if clear."""
+    native = extension()
+    if name in native.SHELL_BUILTINS:
+        return "a bash builtin"
+    if name in native.SHELL_KEYWORDS:
+        return "a shell reserved word"
+    if name in native.SHELL_PROGRAMS:
+        return "a library shell program"
+    if name in PROGRAMS:
+        return "a host shell program"
+    if name in SPELLINGS:
+        return "a shell short spelling"
+    if name in REFUSED_PROGRAMS:
+        return "a refused shell program"
+    return None
+
+
+def _compact_json(value: Any) -> str:
+    """Serialize *value* as strict compact JSON with sorted keys on one line."""
+    return json.dumps(value, separators=(",", ":"), sort_keys=True, allow_nan=False)
+
+
+def _type_word(prop: Mapping[str, Any]) -> str:
+    """One-word type summary for an argument row: ``type``, ``t1|t2`` for ``anyOf`` of types, else ``json``."""
+    prop_type = prop.get("type")
+    if isinstance(prop_type, str):
+        return prop_type
+    any_of = prop.get("anyOf")
+    if (
+        isinstance(any_of, list)
+        and any_of
+        and all(isinstance(member, dict) and isinstance(member.get("type"), str) for member in any_of)
+    ):
+        return "|".join(member["type"] for member in any_of)
+    return "json"
+
+
+def _render_manual(
+    doc: str | None,
+    sig: inspect.Signature,
+    input_schema: Mapping[str, Any],
+    output_schema: Mapping[str, Any] | None,
+    has_default: Mapping[str, bool],
+) -> str:
+    """Render the UTF-8 manual text ending with one newline."""
+    blocks: list[str] = []
+    cleaned = inspect.cleandoc(doc) if doc else ""
+    if cleaned:
+        blocks.append(cleaned)
+
+    props: Mapping[str, Any] = input_schema.get("properties", {})
+    if sig.parameters:
+        cells: list[tuple[str, str, str, str]] = []
+        for param_name in sig.parameters:
+            prop = props.get(param_name, {})
+            word = _type_word(prop)
+            status = f"default {_compact_json(prop['default'])}" if has_default[param_name] else "required"
+            raw_desc = prop.get("description")
+            desc = raw_desc if isinstance(raw_desc, str) and raw_desc else ""
+            cells.append((param_name, word, status, desc))
+        w1 = max(len(c[0]) for c in cells)
+        w2 = max(len(c[1]) for c in cells)
+        lines = [
+            f"  {c1:<{w1}}  {c2:<{w2}}  {c3}  {c4}" if c4 else f"  {c1:<{w1}}  {c2:<{w2}}  {c3}"
+            for c1, c2, c3, c4 in cells
+        ]
+        blocks.append("Arguments:\n" + "\n".join(lines))
+
+    blocks.append("Input schema:\n" + _compact_json(input_schema))
+    if output_schema is not None:
+        blocks.append("Output schema:\n" + _compact_json(output_schema))
+    return "\n\n".join(blocks) + "\n"

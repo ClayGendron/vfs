@@ -27,6 +27,7 @@ from vfs.results import (
     ResultError,
     Rows,
     Run,
+    Rungs,
     refused,
 )
 from vfs.storage import TransportError, storage_ops
@@ -242,6 +243,11 @@ class RecorderStorage:
 
     async def holds(self, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
         return self._answer("holds", kwargs, authority)
+
+    async def rungs_at(self, *, paths: Sequence[Path], authority: Authority | None = None, **kwargs: Any) -> Rungs:
+        self.calls.append(("rungs_at", {"paths": list(paths), **kwargs}))
+        self.authorities.append(authority)
+        return Rungs(ops=("rungs_at",), rungs={Path(p): "read_write" for p in dict.fromkeys(paths)})
 
     async def admits(self, call: ChangingCall, *, authority: Authority | None = None) -> Outcome:
         self._answer("admits", {"op": call.op, "call": call}, authority)

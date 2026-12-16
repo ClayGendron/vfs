@@ -194,6 +194,12 @@ In code the kernel is `AsyncVirtualFileSystem`, with calls you `await`. `Virtual
 
 The name follows the kernel of an operating system, which every call on a file passes through.
 
+## Manual
+
+A manual is the UTF-8 text that a [tool](#tool)'s path under the `/bin` [view](#view) reads as. It is built once when the tool is registered on a file system and ends with a single newline.
+
+A manual holds up to four blocks in fixed order: the function's docstring cleaned with `inspect.cleandoc` (omitted when empty), an `Arguments:` block with one aligned row per parameter, an `Input schema:` line of compact sorted-key JSON, and an optional `Output schema:` line when Pydantic can express the return annotation. Reading a manual requires `read` at `/bin/<name>` and never calls the tool's function.
+
 ## Mount
 
 A mount is [storage](#storage) attached at a path in the file tree. **Every path belongs to exactly one mount, the deepest one at or above it.** With one mount at `/` and one at `/projects`, the path `/projects/app/main.py` belongs to the mount at `/projects`.
@@ -374,6 +380,12 @@ In code a storage is any object with the members of `StorageBackend`. It has a n
 | `DatabaseStorage` | Any SQL database SQLAlchemy reaches. The three above are built on it, and a database other than SQLite and Postgres is fit for testing only |
 
 A kernel that is given no storage makes an `InMemoryStorage` for its root. A storage can also wrap another kernel, and that is the only way two file trees are joined.
+
+## Tool
+
+A tool is a host-written Python function (plain `def`, `async def`, or a callable object with `name=`) marked with `@tool` and registered on a [kernel](#kernel) via `add_tool`. Decorating a function returns a frozen `Tool` descriptor and registers nothing; no [storage](#storage) stores a tool.
+
+Once registered, the tool appears in the `/bin` [view](#view) at `/bin/<name>`, where its [manual](#manual) is served from the kernel's catalogue according to the caller's access level at that path (`list` for the bare name, `read` for the manual, `contribute` for `x`). A caller holding `none` gets the same answer as if the tool were never registered. See [Tools](python-api/tools.md).
 
 ## Trash
 

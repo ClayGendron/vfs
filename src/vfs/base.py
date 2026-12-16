@@ -68,6 +68,7 @@ from vfs.authority import (
 from vfs.call_ids import current_session, note_current_mount
 from vfs.call_log import LOG_LIFETIME, CallLog, logged_as, logs_calls, validate_log_options
 from vfs.caller_rights import shown_rights
+from vfs.catalogue import EMPTY_CATALOGUE, Catalogue, answer_bin_batch, answer_bin_fanout, answer_bin_read
 from vfs.cursor import Cursor
 from vfs.deadline import (
     WALL_TIME_BUDGET,
@@ -280,6 +281,7 @@ if TYPE_CHECKING:
     from vfs.session_records import Rewind, SessionScope
     from vfs.storage import FolderLeft
     from vfs.storage.grants import GrantLevel, Posture
+    from vfs.tools import Tool
     from vfs.turns import Turn, TurnPage
     from vfs.vid import Vid, VidOrAbsent
 
@@ -560,6 +562,8 @@ class AsyncVirtualFileSystem(Kernel):
                 raise TypeError(msg)
         self._policy_lock = threading.Lock()
         self._policies = PolicySet.from_policies(policies)
+        self._tool_lock = threading.Lock()
+        self._catalogue: Catalogue = EMPTY_CATALOGUE
         self.name = name
         self.title = title
         self.description = description
@@ -1507,6 +1511,38 @@ class AsyncVirtualFileSystem(Kernel):
     def policies(self) -> tuple[Policy, ...]:
         """Return this kernel's registered policies in registration order."""
         return self._policies.items
+
+    def add_tool(self, tool: Tool) -> None:
+        """Register *tool* on this kernel so its :term:`manual` is served at ``/bin/<name>``.
+
+        *tool* must be a :class:`~vfs.Tool` created by :func:`~vfs.tool`. Hints are resolved,
+        the name is checked against existing tools and the shell's own command tables, and the
+        Pydantic schema and manual are compiled before the catalogue snapshot is swapped, so a
+        failed call leaves the catalogue unchanged. Raises ``TypeError`` for a non-``Tool``, an
+        unresolvable annotation, an unsupported parameter type, or a default that cannot be
+        written as JSON; raises ``ValueError`` for a closed kernel or a name clash.
+        """
+        with self._tool_lock:
+            if not self._mounts:
+                msg = "Cannot add tool: filesystem is closed"
+                raise ValueError(msg)
+            self._catalogue = self._catalogue.with_added(tool)
+
+    def remove_tool(self, name: str) -> None:
+        """Remove the :term:`tool` named *name* from this kernel's catalogue.
+
+        Raises ``ValueError`` when the kernel is closed or no tool with *name* is registered.
+        A removed name may be registered again.
+        """
+        with self._tool_lock:
+            if not self._mounts:
+                msg = "Cannot remove tool: filesystem is closed"
+                raise ValueError(msg)
+            self._catalogue = self._catalogue.with_removed(name)
+
+    def tools(self) -> tuple[Tool, ...]:
+        """Return this kernel's registered :class:`~vfs.Tool` descriptors in name order."""
+        return self._catalogue.descriptors()
 
     async def _attach_mount(
         self,
@@ -3686,6 +3722,7 @@ class AsyncVirtualFileSystem(Kernel):
                 columns=kwargs.get("columns"),
                 byte_range=kwargs.get("range"),
                 version=kwargs.get("version"),
+                cursor=cursor,
                 authority=authority,
             )
         if terminal.mount.path == ROOT and _is_shadowed_root_trash(full):
@@ -3870,7 +3907,13 @@ class AsyncVirtualFileSystem(Kernel):
                 return refused(op, unkept)
             kwargs["request_key"] = request_key
         if op not in _MEMBERSHIP_OPS:
-            kwargs["path"] = terminal.rel
+            if terminal.mount.path == ROOT and view_name(full) in ("bin", "mcp"):
+                seam_resolved = resolve_path(METADATA_ROOT + full)
+                if seam_resolved.path is None:
+                    return refused(op, classified(ErrorKind.invalid, full, detail=seam_resolved.error))
+                kwargs["path"] = seam_resolved.path
+            else:
+                kwargs["path"] = terminal.rel
         slot = _PlanSlot(terminal.mount, dict(kwargs))
         admitted = await self._admit(op, Grants, call, plan=(slot,))
         if admitted.answer is not None:
@@ -4106,6 +4149,8 @@ class AsyncVirtualFileSystem(Kernel):
                 filters=filters,
                 kind=kind,
                 max_count=max_count,
+                cursor=cursor,
+                columns=columns,
                 authority=authority,
             )
             if plan.views
@@ -4245,6 +4290,8 @@ class AsyncVirtualFileSystem(Kernel):
         if depth is not None and len({*plan.scoped, *plan.unscoped}) > 1:
             kwargs = {**kwargs, "limit": depth}
         capable = {**plan.unscoped, **{key: mount for key, (mount, _rels) in plan.scoped.items()}}
+        raw_columns = kwargs.get("columns")
+        view_columns = raw_columns if isinstance(raw_columns, frozenset) else None
         view_coro = (
             self._dispatch_view_fanout(
                 listing.mounts[ROOT],
@@ -4254,6 +4301,9 @@ class AsyncVirtualFileSystem(Kernel):
                 filters=filters,
                 kind=None,
                 max_count=None,
+                cursor=None,
+                columns=view_columns,
+                grep_options=kwargs if op == "grep" else None,
                 authority=authority,
             )
             if plan.views
@@ -5023,14 +5073,29 @@ class AsyncVirtualFileSystem(Kernel):
         columns: frozenset[str] | None,
         byte_range: ByteRange | None,
         version: int | None,
+        cursor: Cursor | None = None,
         authority: Authority | None,
     ) -> A:
-        """Answer a single-path read verb on a root view, enforcing hop budget, shadowed check, and root posture."""
+        """Answer a single-path read verb on a root view, enforcing hop budget, shadowed check, and rights."""
         grant = self._enter_hop(op=op) if op in ("ls", "stat", "tree") else None
         if grant is not None and grant.refusal is not None:
             return refused(op, grant.refusal, answer=answer)
         try:
             await self._check_shadowed_views(mount)
+            if view_name(full) == "bin":
+                who = caller_for(authority, self._default_authority, op=op)
+                return await answer_bin_read(
+                    self._catalogue,
+                    mount,
+                    op,
+                    answer,
+                    full,
+                    who=who,
+                    columns=columns,
+                    byte_range=byte_range,
+                    version=version,
+                    cursor=cursor,
+                )
             if (barred := await self._anonymous_view_refusal(mount, op, authority, (full,))) is not None:
                 return refused(op, *barred, answer=answer)
             return answer_view_read(op, answer, full, columns=columns, byte_range=byte_range, version=version)
@@ -5056,9 +5121,37 @@ class AsyncVirtualFileSystem(Kernel):
             return refused(op, grant.refusal, answer=answer)
         try:
             await self._check_shadowed_views(mount)
-            if (barred := await self._anonymous_view_refusal(mount, op, authority, paths)) is not None:
-                return refused(op, *barred, answer=answer)
-            return answer_view_batch(op, answer, paths, columns=columns, byte_range=byte_range, version=version)
+            bin_paths = [p for p in paths if view_name(p) == "bin"]
+            other_paths = [p for p in paths if view_name(p) != "bin"]
+
+            async def _bin_part() -> A:
+                who = caller_for(authority, self._default_authority, op=op)
+                return await answer_bin_batch(
+                    self._catalogue,
+                    mount,
+                    op,
+                    answer,
+                    bin_paths,
+                    who=who,
+                    columns=columns,
+                    byte_range=byte_range,
+                    version=version,
+                )
+
+            async def _other_part() -> A:
+                if (barred := await self._anonymous_view_refusal(mount, op, authority, other_paths)) is not None:
+                    return refused(op, *barred, answer=answer)
+                return answer_view_batch(
+                    op, answer, other_paths, columns=columns, byte_range=byte_range, version=version
+                )
+
+            if not bin_paths:
+                return await _other_part()
+            if not other_paths:
+                return await _bin_part()
+            ordered = (_bin_part(), _other_part()) if view_name(paths[0]) == "bin" else (_other_part(), _bin_part())
+            parts = await gather_settled(ordered)
+            return answer.merge(parts, op=op)
         finally:
             if grant is not None:
                 self._exit_hop(grant.token)
@@ -5073,25 +5166,76 @@ class AsyncVirtualFileSystem(Kernel):
         filters: PathFilters,
         kind: ObjectKind | None,
         max_count: int | None,
+        cursor: Cursor | None = None,
+        columns: frozenset[str] | None = None,
+        grep_options: Mapping[str, Any] | None = None,
         authority: Authority | None,
     ) -> A:
         """Answer a scoped ``glob``, ``grep``, or ``search`` aimed at root views."""
         await self._check_shadowed_views(mount)
-        if (barred := await self._anonymous_view_refusal(mount, op, authority, roots)) is not None:
-            return refused(op, *barred, answer=answer)
         admissions, exclusions, ext, ext_not, fold = filters
-        return await answer_view_fanout(
-            op,
-            answer,
-            roots,
-            admissions=admissions,
-            exclusions=exclusions,
-            ext=ext,
-            ext_not=ext_not,
-            fold=fold,
-            kind=kind,
-            max_count=max_count,
-        )
+        bin_roots = [root for root in roots if view_name(root) == "bin"]
+        other_roots = [root for root in roots if view_name(root) != "bin"]
+
+        async def _run_bin() -> A:
+            who = caller_for(authority, self._default_authority, op=op)
+            opts = grep_options or {}
+            return await answer_bin_fanout(
+                self._catalogue,
+                mount,
+                op,
+                answer,
+                bin_roots,
+                who=who,
+                admissions=admissions,
+                exclusions=exclusions,
+                ext=ext,
+                ext_not=ext_not,
+                fold=fold,
+                kind=kind,
+                max_count=max_count,
+                cursor=cursor,
+                columns=columns,
+                pattern=opts.get("pattern"),
+                case_mode=opts.get("case_mode", "sensitive"),
+                fixed_strings=opts.get("fixed_strings", False),
+                word_regexp=opts.get("word_regexp", False),
+                invert_match=opts.get("invert_match", False),
+                before_context=opts.get("before_context", 0),
+                after_context=opts.get("after_context", 0),
+                output_mode=opts.get("output_mode", "lines"),
+                grep_max_count=opts.get("max_count"),
+            )
+
+        async def _run_other() -> A:
+            if (barred := await self._anonymous_view_refusal(mount, op, authority, other_roots)) is not None:
+                return refused(op, *barred, answer=answer)
+            return await answer_view_fanout(
+                op,
+                answer,
+                other_roots,
+                admissions=admissions,
+                exclusions=exclusions,
+                ext=ext,
+                ext_not=ext_not,
+                fold=fold,
+                kind=kind,
+                max_count=max_count,
+            )
+
+        if not bin_roots:
+            return await _run_other()
+        if not other_roots:
+            return await _run_bin()
+        ordered = (_run_bin(), _run_other()) if view_name(roots[0]) == "bin" else (_run_other(), _run_bin())
+        parts = await gather_settled(ordered)
+        merged = answer.merge(parts, op=op)
+        if op == "glob" and cursor is None and isinstance(merged, Rows):
+            sorted_rows = sorted(merged.rows, key=lambda row: row.path)
+            if max_count is not None:
+                sorted_rows = sorted_rows[:max_count]
+            return merged.model_copy(update={"rows": tuple(sorted_rows)})
+        return merged
 
     async def _anonymous_view_refusal(
         self, mount: Mount, op: Op, authority: Authority | None, targets: Sequence[Path]
