@@ -204,10 +204,11 @@ from vfs.paths import (
     strip_face_trash_head,
     strip_trash_head,
     trash_address,
+    trash_path_of,
     view_name,
     view_root_of,
 )
-from vfs.pattern_matching import PatternError, compile_gates, expand_channel, folds
+from vfs.pattern_matching import PatternError, ScopeChannel, compile_gates, expand_channel, folds
 from vfs.permissions import (
     Permission,
     PermissionLayer,
@@ -2461,7 +2462,7 @@ class AsyncVirtualFileSystem(Kernel):
             detail = "restore to cannot cross mounts"
             return refused("restore", classified(ErrorKind.cross_mount, src_full, target=dest_full, detail=detail))
         gated_src = gated_rel("restore", src_terminal.rel).with_mount(src_terminal.mount.path)
-        if (busy := self._busy_guard(gated_src, subtree=True)) is not None:
+        if (busy := self._busy_guard(gated_src, subtree=True, named=src_full)) is not None:
             return refused("restore", busy)
         if (busy := self._busy_guard(dest_full, subtree=True)) is not None:
             return refused("restore", busy)
@@ -4251,7 +4252,7 @@ class AsyncVirtualFileSystem(Kernel):
         terminal = self._resolve_terminal(full)
         if op in _BUSY_GUARDED_OPS:
             gated = gated_rel(op, terminal.rel).with_mount(terminal.mount.path)
-            if (busy := self._busy_guard(gated, subtree=True)) is not None:
+            if (busy := self._busy_guard(gated, subtree=True, named=full)) is not None:
                 return refused(op, busy, answer=answer)
         subtree = reaches_beneath(op, terminal.rel, kwargs)
         extra_caps: tuple[Op, ...] = ("mkdir",) if op == "restore" and kwargs.get("parents") else ()
@@ -4340,7 +4341,7 @@ class AsyncVirtualFileSystem(Kernel):
             mount, local = terminal.mount, terminal.rel
             if op in _BUSY_GUARDED_OPS:
                 gated = gated_rel(op, local).with_mount(mount.path)
-                if (busy := self._busy_guard(gated, subtree=True)) is not None:
+                if (busy := self._busy_guard(gated, subtree=True, named=full)) is not None:
                     return refused(op, busy, answer=answer)
             groups.setdefault(mount.path, (mount, []))[1].append(local)
             sites[full] = Site(mount.path, local)
@@ -5545,7 +5546,8 @@ class AsyncVirtualFileSystem(Kernel):
         the read paths first. Under an ``op`` that changes something, each path must stay out of
         the reserved space — ``.vfs`` on every mount and the five root views on the root mount —
         or the refusal is ``invalid`` at the path the caller sent. A written path must then pass
-        every permission map from ``/`` down. The first check that fails is the refusal.
+        every permission map from ``/`` down. A trash path is judged at the live path beneath its
+        head and refused at the trash address. The first check that fails is the refusal.
 
         ``write_rels`` holds the paths that the operation writes, each as the mount's storage sees
         it. It is empty when the path is worked out later. ``read_rels`` holds the paths that a
@@ -5584,7 +5586,7 @@ class AsyncVirtualFileSystem(Kernel):
             layers = self._permission_layers(perm_target)
             err = check_writable_composed(layers, op, subtree=subtree)
             if err is not None:
-                return err
+                return err if target_rel == rel else err.model_copy(update={"path": full})
         return None
 
     def _permission_layers(self, full: Path) -> list[PermissionLayer]:
@@ -5598,18 +5600,21 @@ class AsyncVirtualFileSystem(Kernel):
         who = caller_for(authority, self._default_authority, op="a mount change")
         return await require_mount_rights(self._mounts, mount_path, who, change)
 
-    def _busy_guard(self, full: Path, *, subtree: bool) -> ResultError | None:
+    def _busy_guard(self, full: Path, *, subtree: bool, named: Path | None = None) -> ResultError | None:
         """Return the ``busy`` error when ``full`` is a mount point or crosses one, or ``None``.
 
         A path that holds a :term:`mount` may not be deleted, moved, restored, or destroyed out
         from under it. If ``subtree`` is true, neither may a path with a mount anywhere beneath
         it. A mount whose directory is gone or shadowed would be worse than the refusal, so the
-        mount must be removed first.
+        mount must be removed first. The error names ``named``, the address the caller sent,
+        when one is given: a trash address is judged at the live path beneath its head and is
+        refused at the trash address. It names ``full`` otherwise.
         """
         at_mount = full != ROOT and full in self._mounts
         beneath = self._mounts_beneath(full) if subtree else []
         if at_mount or beneath:
-            return classified(ErrorKind.busy, full, detail="a mount point, or contains one; unmount first")
+            detail = "a mount point, or contains one; unmount first"
+            return classified(ErrorKind.busy, full if named is None else named, detail=detail)
         return None
 
     # -------------------------------------------------------------------
@@ -5964,6 +5969,8 @@ class AsyncVirtualFileSystem(Kernel):
         A changing call through a session carries the session's filing; a call a policy makes for
         itself while it is being asked is not the session's change and carries none.
         A call a close overtook in the storage gets that refusal for any failed answer, rows and all; a success is kept.
+        A storage judges an anonymous caller at the stored path a trash address names, and its
+        ``unauthenticated`` refusal is put back at the trash address the call sent.
         """
         if not self._mounts:
             return refused(op, closed_error(), answer=answer)
@@ -5985,6 +5992,7 @@ class AsyncVirtualFileSystem(Kernel):
         result = refused(op, found, answer=answer) if isinstance(found, ResultError) else as_answer(found, answer)
         if not result.success and not self._mounts:
             return refused(op, closed_error(), answer=answer)
+        result = _unauthenticated_at_trash_address(result, op, kwargs)
         if self._folder_keeper is not None and mount.path == ROOT:
             return with_folder_hint(result, who)
         return result
@@ -6059,6 +6067,52 @@ class AsyncVirtualFileSystem(Kernel):
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _unauthenticated_at_trash_address(result: A, op: Op, kwargs: Mapping[str, Any]) -> A:
+    """*result* with each ``unauthenticated`` refusal of a seam trash address put back at that address.
+
+    A storage judges an anonymous caller at the stored path a seam trash address names, and its
+    refusal names that stored path. The refusal is put back at the seam trash address when the call
+    addressed that path through the trash: by its exact address, or, for a read that addressed
+    nothing live, by any address, since a read's refusals are all judged at addressed paths. A path
+    the call also addressed live keeps its refusal there too; any other refusal stands as it is.
+    """
+    if not any(err.kind is ErrorKind.unauthenticated for err in result.errors):
+        return result
+    scope = kwargs.get("scope")
+    addressed = [
+        str(value)
+        for key in ("path", "paths", "patterns", "globs", "to")
+        for value in _addressed_values(kwargs.get(key))
+    ] + ([str(root) for root in scope.roots] if isinstance(scope, ScopeChannel) else [])
+    trashed = {stored for value in addressed if (stored := strip_trash_head(value)) is not None}
+    if not trashed:
+        return result
+    live = {value for value in addressed if strip_trash_head(value) is None}
+    whole = op not in MUTATING_OPS and not live
+    errors: list[ResultError] = []
+    for err in result.errors:
+        path = err.path
+        moved = (
+            err.kind is ErrorKind.unauthenticated
+            and path is not None
+            and not is_trash_path(path)
+            and (whole or str(path) in trashed)
+        )
+        if moved:
+            assert path is not None
+            errors.append(err.model_copy(update={"path": Path._brand(trash_path_of(path))}))
+        if not moved or str(path) in live:
+            errors.append(err)
+    return result.model_copy(update={"errors": errors})
+
+
+def _addressed_values(value: object) -> tuple[object, ...]:
+    """The values one storage keyword addresses: a lone path, each of a sequence, or none."""
+    if isinstance(value, str):
+        return (value,)
+    return tuple(value) if isinstance(value, (list, tuple)) else ()
 
 
 def _is_router_view(full: Path) -> bool:

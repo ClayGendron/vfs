@@ -340,7 +340,7 @@ async def test_views_enforce_anonymous_posture_hop_budget_and_transport_errors()
         (fs.stat(paths=["/dev/null", "/bin"], authority=ANON), [Path("/dev/null"), Path("/bin")]),
         (fs.glob("*", paths=["/dev"], authority=ANON), [Path("/dev")]),
         (fs.traverse("outbound", "/dev", authority=ANON), [Path("/dev")]),
-        (fs.restore("/trash/a.md", authority=ANON), [Path("/a.md")]),
+        (fs.restore("/trash/a.md", authority=ANON), [Path("/trash/a.md")]),
     ):
         res = await coro
         assert res.success is False

@@ -815,9 +815,10 @@ async def test_a_view_ancestor_root_leaks_nothing_under_either_posture_order(ver
     judged = set(addressed_by(composed))
     refusals = {path for path in judged if _private(world, path)}
     result = await _ask_the_view(fs, verb, Authority.anonymous())
-    # The router's own probe of /trash answers unauthenticated at '/'; the gate's records are the rest.
-    refused = {str(error.path) for error in result.errors if error.kind is ErrorKind.unauthenticated} - {"/"}
-    assert refused == refusals
+    # The router's own probe of /trash answers unauthenticated at its head; the gate's records are the rest.
+    named = {str(error.path) for error in result.errors if error.kind is ErrorKind.unauthenticated}
+    assert all(path.startswith(_VIEW_ROOT) for path in named), named
+    assert {_stored_of(path) for path in named} - {"/"} == refusals
     reference = await _ask_the_view(fs, verb, system)
     stored = [_stored_of(str(o.path)) for o in reference.rows]
     readable = [str(o.path) for o, path in zip(reference.rows, stored, strict=True) if not _private(world, path)]
