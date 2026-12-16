@@ -1,888 +1,360 @@
-"""Benchmark workload definitions for all eight vfs performance fronts."""
+"""The workloads, one list per front, each naming the reference-deployment row that puts it in the harness.
+
+A front is run on one disposable database. A workload is data: a call on a storage, the caller,
+and how each call is prepared (:class:`meter.Workload`); ``meter.measure`` runs it.
+"""
 
 from __future__ import annotations
 
-import pathlib
+import itertools
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from vfs import Authority, ByteRange, Entry, Path, Principal, ScopeChannel
 
-from .corpus import (
-    GDRIVE_PROFILES,
-    CorpusManifest,
-    EngineKind,
-    ScaleKind,
-    clone_snapshot,
-    drop_pg_clone,
-)
-from .meter import StorageMeter, WorkloadResult, measure_workload
+from .corpus import EMBED_DIM, GDRIVE_PROFILES
+from .meter import Workload
 
 if TYPE_CHECKING:
-    from vfs.results import Graph, Maintenance, Ranking, Rows
+    from collections.abc import Callable
+
     from vfs.storage.backends.database import DatabaseStorage
 
+    from .corpus import CorpusManifest
 
-ALL_FRONTS = ("rights", "read", "write", "index", "glob", "grep", "search", "traverse")
+LADDER = ("gdrive_50", "gdrive_250", "gdrive_1000")
+SEARCH_QUERY = "memory allocation lock mutex page"
+
+VERB_CALLS = "Agent verb calls"
+RIGHTS = "Rights"
+CALLERS = "Callers"
+ORGANIC = "Organic change"
+NIGHTLY = "Nightly batch"
+PARTIAL_PASS = "Partial index pass"
+REBUILD = "Full rebuild"
 
 
-def _auth(profile_name: str) -> Authority:
-    if profile_name == "system":
+@dataclass(frozen=True)
+class FrontPlan:
+    """A front: its workloads, and the database they run on."""
+
+    name: str
+    workloads: Callable[[CorpusManifest], list[Workload]]
+    empty: bool = False
+    embed_dim: int = EMBED_DIM
+
+
+def authority(profile: str) -> Authority:
+    """The authority of a named caller of the corpus: ``system`` or one of the share ladder."""
+    if profile == "system":
         return Authority.system()
-    uid = GDRIVE_PROFILES[profile_name][0]
-    return Authority.of(Principal(uid))
+    return Authority.of(Principal(GDRIVE_PROFILES[profile][0]))
 
 
-def _summarize_rows(res: Rows[Any]) -> dict[str, Any]:
-    rows = res.rows
-    sample = []
-    for row in rows[:50]:
-        path = str(getattr(row, "path", ""))
-        kind = getattr(row, "kind", None)
-        size = getattr(row, "size_bytes", None)
-        content = getattr(row, "content", None)
-        content_len = len(content) if isinstance(content, str) else None
-        status = getattr(row, "status", None)
-        sample.append((path, kind, size, content_len, status))
-    return {
-        "success": res.success,
-        "count": len(rows),
-        "next_after": str(res.next_after) if getattr(res, "next_after", None) is not None else None,
-        "errors": [(str(e.kind), str(e.path) if e.path else None, str(e.severity)) for e in res.errors],
-        "first_50": sample,
-        "last_path": str(getattr(rows[-1], "path", "")) if rows else None,
-    }
+# ---------------------------------------------------------------------------
+# The eight fronts of the original harness
+# ---------------------------------------------------------------------------
 
 
-def _summarize_grep(res: Rows[Any]) -> dict[str, Any]:
-    rows = res.rows
-    items = [
-        (str(hit.path), getattr(hit, "count", None), len(getattr(hit, "lines", ()) or ()))
-        for hit in rows[:100]
-    ]
-    return {
-        "success": res.success,
-        "count": len(rows),
-        "errors": [(str(e.kind), str(e.severity), e.message[:80] if e.message else None) for e in res.errors],
-        "hits": items,
-    }
-
-
-def _summarize_ranking(res: Ranking) -> dict[str, Any]:
-    hits = [
-        (str(hit.path), round(float(hit.score), 4), len(hit.regions))
-        for hit in res.rows
-    ]
-    return {
-        "success": res.success,
-        "count": len(res.rows),
-        "errors": [(str(e.kind), str(e.severity), e.message[:80] if e.message else None) for e in res.errors],
-        "hits": hits,
-    }
-
-
-def _summarize_graph(res: Graph) -> dict[str, Any]:
-    nodes = sorted((str(n.path), n.depth, n.kind) for n in res.nodes)
-    edges = sorted((str(e.source), str(e.target), e.type) for e in res.edges)
-    return {
-        "success": res.success,
-        "node_count": len(nodes),
-        "edge_count": len(edges),
-        "errors": [(str(e.kind), str(e.severity)) for e in res.errors],
-        "nodes": nodes[:100],
-        "edges": edges[:100],
-    }
-
-
-def _summarize_maintenance(res: Maintenance) -> dict[str, Any]:
-    return {
-        "success": res.success,
-        "errors": [(str(e.kind), str(e.severity)) for e in res.errors],
-        "ops": list(res.ops),
-    }
-
-
-async def run_front_workloads(
-    *,
-    front: str,
-    engine: EngineKind,
-    scale: ScaleKind,
-    manifest: CorpusManifest,
-    work_dir: pathlib.Path,
-    snapshot_dir: pathlib.Path,
-    admin_url: str,
-    profile: bool = False,
-    fast_iters: bool = False,
-) -> list[WorkloadResult]:
-    """Run all workloads belonging to *front* serially against a fresh clone of the snapshot."""
-    results: list[WorkloadResult] = []
-    iters_fast = 3 if fast_iters else 7
-    iters_med = 2 if fast_iters else 5
-    iters_heavy = 1 if fast_iters else 3
-
-    async def _open_clone(tag: str, *, with_embedder: bool = True) -> tuple[DatabaseStorage, pathlib.Path | None, str | None]:
-        return await clone_snapshot(
-            engine,
-            scale,
-            work_dir,
-            run_tag=tag,
-            snapshot_dir=snapshot_dir,
-            admin_url=admin_url,
-            with_embedder=with_embedder,
+def rights(m: CorpusManifest) -> list[Workload]:
+    """Cold and warm rights resolution across the share ladder, and a cache under 1,250 callers."""
+    out = [
+        Workload(
+            f"rights_cold_resolve_{p}", "rights", p, RIGHTS, _read(Path(m.own_files[p][0]), authority(p)), cold=True
         )
+        for p in LADDER
+    ]
+    own = Path(m.own_files["gdrive_1000"][0])
+    out.append(
+        Workload(
+            "rights_warm_reval_gdrive_1000",
+            "rights",
+            "gdrive_1000",
+            RIGHTS,
+            _read(own, authority("gdrive_1000")),
+            warmup=2,
+        )
+    )
+    out.append(
+        Workload(
+            "rights_cache_thrash_1250_users", "rights", "multi_1250", CALLERS, _thrash, iterations=1, deadline_s=120
+        )
+    )
+    out += [Workload(f"rights_ls_users_{p}", "rights", p, RIGHTS, _ls(Path("/users"), authority(p))) for p in LADDER]
+    return out
 
-    async def _close_clone(storage: DatabaseStorage, sq: pathlib.Path | None, pg_db: str | None) -> None:
-        await storage.close()
-        if sq is not None:
-            for p in (sq, pathlib.Path(f"{sq}-wal"), pathlib.Path(f"{sq}-shm")):
-                if p.exists():
-                    p.unlink()
-        if pg_db is not None:
-            await drop_pg_clone(pg_db, admin_url=admin_url)
 
-    # ------------------------------------------------------------------
-    # Front 1: rights (shared Google Drive permissions & cache spine)
-    # ------------------------------------------------------------------
-    if front == "rights":
-        storage, sq, pg_db = await _open_clone("rights")
-        meter = StorageMeter(storage)
-        try:
-            # Cold resolution across the 50 / 250 / 1,000 share ladder
-            for pname in ("gdrive_50", "gdrive_250", "gdrive_1000"):
-                auth = _auth(pname)
-                target = Path(manifest.own_files[pname][0])
+def read(m: CorpusManifest) -> list[Workload]:
+    """Point, batch, range and refused reads by the 1,000-share caller."""
+    a = authority("gdrive_1000")
+    own = Path(m.own_files["gdrive_1000"][0])
+    shared = [Path(p) for p in m.shared_files["gdrive_1000"][:50]]
+    hidden = [Path(p) for p in m.hidden_files[:20]]
+    large = Path(m.large_shared_file["gdrive_1000"])
+    caller = "gdrive_1000"
 
-                async def _clear_cache() -> None:
-                    storage._rights._cached.clear()
-                    storage._rights._held = 0
+    async def ranged(s: DatabaseStorage) -> Any:
+        return await s.read(path=large, range=ByteRange(0, 4096), authority=a)
 
-                results.append(
-                    await measure_workload(
-                        name=f"rights_cold_resolve_{pname}",
-                        front="rights",
-                        engine=engine,
-                        scale=scale,
-                        caller=pname,
-                        meter=meter,
-                        fn=lambda a=auth, t=target: storage.read(path=t, authority=a),
-                        summarize=_summarize_rows,
-                        warmup=1,
-                        iterations=iters_med,
-                        reset_between=_clear_cache,
-                        profile=profile and pname == "gdrive_1000",
-                    )
-                )
+    return [
+        Workload("read_single_system", "read", "system", VERB_CALLS, _read(own, Authority.system()), warmup=2),
+        Workload("read_single_own_gdrive_1000", "read", caller, VERB_CALLS, _read(own, a), warmup=2),
+        Workload("read_single_shared_gdrive_1000", "read", caller, VERB_CALLS, _read(shared[0], a), warmup=2),
+        Workload("read_batch_50_shared_gdrive_1000", "read", caller, VERB_CALLS, _read_many(shared, a)),
+        Workload("read_range_4kb_gdrive_1000", "read", caller, VERB_CALLS, ranged, warmup=2),
+        Workload("read_hidden_20_gdrive_1000", "read", caller, VERB_CALLS, _read_many(hidden, a)),
+    ]
 
-            # Warm cache revalidation for heavy 1,000-share caller
-            auth_1000 = _auth("gdrive_1000")
-            target_1000 = Path(manifest.own_files["gdrive_1000"][0])
-            results.append(
-                await measure_workload(
-                    name="rights_warm_reval_gdrive_1000",
-                    front="rights",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.read(path=target_1000, authority=auth_1000),
-                    summarize=_summarize_rows,
-                    warmup=2,
-                    iterations=iters_fast,
-                    profile=profile,
-                )
-            )
 
-            # Multi-user cache thrash: 1,250 distinct users doing 2 passes over 1,024-cap cache
-            # (pass 1 warms, pass 2 measures cache hit vs eviction thrashing across >1,024 active callers)
-            thrash_users = [
-                (Authority.of(Principal(f"u{u:04d}")), Path(f"/users/u{u:04d}"))
-                for u in range(100, 1_350)
-            ]
+def write(m: CorpusManifest) -> list[Workload]:
+    """Single-file overwrite and create by an agent, and batches of 500 and 1,000 files."""
+    a = authority("gdrive_1000")
+    own = Path(m.own_files["gdrive_1000"][0])
+    team = m.team_roots["gdrive_1000"][0]
+    body = m.write_payload_files[0][1]
+    seq = itertools.count(1)
 
-            async def _thrash_pass() -> dict[str, int]:
-                ok = 0
-                for u_auth, u_dir in thrash_users:
-                    r = await storage.stat(path=u_dir, authority=u_auth)
-                    if r.success and len(r.rows) == 1:
-                        ok += 1
-                return {"ok": ok}
+    async def overwrite(s: DatabaseStorage) -> Any:
+        return await s.write(entries=[Entry(path=own, content=f"/* rev {next(seq)} */\n{body}")], authority=a)
 
-            results.append(
-                await measure_workload(
-                    name="rights_cache_thrash_1250_users",
-                    front="rights",
-                    engine=engine,
-                    scale=scale,
-                    caller="multi_1250",
-                    meter=meter,
-                    fn=_thrash_pass,
-                    summarize=lambda d: d,
-                    warmup=1,
-                    iterations=1,
-                    profile=False,
-                )
-            )
+    async def create(s: DatabaseStorage) -> Any:
+        path = Path(f"/users/u0003/bench_created_{next(seq):05d}.c")
+        return await s.write(entries=[Entry(path=path, content=body)], authority=a)
 
-            # ls /users over 2,500 private user directories across share ladder (road check explosion!)
-            for pname in ("gdrive_50", "gdrive_250", "gdrive_1000"):
-                auth = _auth(pname)
-                results.append(
-                    await measure_workload(
-                        name=f"rights_ls_users_{pname}",
-                        front="rights",
-                        engine=engine,
-                        scale=scale,
-                        caller=pname,
-                        meter=meter,
-                        fn=lambda a=auth: storage.ls(path=Path("/users"), authority=a),
-                        summarize=_summarize_rows,
-                        warmup=1,
-                        iterations=iters_med,
-                        profile=profile and pname == "gdrive_1000",
-                    )
-                )
-        finally:
-            meter.uninstall()
-            await _close_clone(storage, sq, pg_db)
+    def batch(root: str, size: int, who: Authority) -> Callable[[DatabaseStorage], Any]:
+        async def call(s: DatabaseStorage) -> Any:
+            n = next(seq)
+            entries = [Entry(path=Path(f"{root}_{n:03d}/{f}"), content=c) for f, c in m.write_payload_files[:size]]
+            return await s.write(entries=entries, parents=True, authority=who)
 
-    # ------------------------------------------------------------------
-    # Front 2: read
-    # ------------------------------------------------------------------
-    elif front == "read":
-        storage, sq, pg_db = await _open_clone("read")
-        meter = StorageMeter(storage)
-        try:
-            auth_1000 = _auth("gdrive_1000")
-            sys_auth = _auth("system")
-            own_path = Path(manifest.own_files["gdrive_1000"][0])
-            shared_one = Path(manifest.shared_files["gdrive_1000"][0])
-            shared_50 = [Path(p) for p in manifest.shared_files["gdrive_1000"][:50]]
-            large_shared = Path(manifest.large_shared_file["gdrive_1000"])
-            hidden_20 = [Path(p) for p in manifest.hidden_files[:20]]
+        return call
 
-            results.append(
-                await measure_workload(
-                    name="read_single_system",
-                    front="read",
-                    engine=engine,
-                    scale=scale,
-                    caller="system",
-                    meter=meter,
-                    fn=lambda: storage.read(path=own_path, authority=sys_auth),
-                    summarize=_summarize_rows,
-                    warmup=2,
-                    iterations=iters_fast,
-                )
-            )
-            results.append(
-                await measure_workload(
-                    name="read_single_own_gdrive_1000",
-                    front="read",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.read(path=own_path, authority=auth_1000),
-                    summarize=_summarize_rows,
-                    warmup=2,
-                    iterations=iters_fast,
-                    profile=profile,
-                )
-            )
-            results.append(
-                await measure_workload(
-                    name="read_single_shared_gdrive_1000",
-                    front="read",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.read(path=shared_one, authority=auth_1000),
-                    summarize=_summarize_rows,
-                    warmup=2,
-                    iterations=iters_fast,
-                )
-            )
-            results.append(
-                await measure_workload(
-                    name="read_batch_50_shared_gdrive_1000",
-                    front="read",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.read(paths=shared_50, authority=auth_1000),
-                    summarize=_summarize_rows,
-                    warmup=1,
-                    iterations=iters_med,
-                    profile=profile,
-                )
-            )
-            results.append(
-                await measure_workload(
-                    name="read_range_4kb_gdrive_1000",
-                    front="read",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.read(path=large_shared, range=ByteRange(0, 4096), authority=auth_1000),
-                    summarize=_summarize_rows,
-                    warmup=2,
-                    iterations=iters_fast,
-                )
-            )
-            results.append(
-                await measure_workload(
-                    name="read_hidden_20_gdrive_1000",
-                    front="read",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.read(paths=hidden_20, authority=auth_1000),
-                    summarize=_summarize_rows,
-                    warmup=1,
-                    iterations=iters_med,
-                    profile=profile,
-                )
-            )
-        finally:
-            meter.uninstall()
-            await _close_clone(storage, sq, pg_db)
+    return [
+        Workload("write_single_overwrite_gdrive_1000", "write", "gdrive_1000", ORGANIC, overwrite, warmup=2),
+        Workload("write_single_create_gdrive_1000", "write", "gdrive_1000", ORGANIC, create, warmup=2),
+        Workload(
+            "write_batch_500_gdrive_1000",
+            "write",
+            "gdrive_1000",
+            NIGHTLY,
+            batch(f"{team}/batch", 500, a),
+            iterations=1,
+            deadline_s=120,
+        ),
+        Workload(
+            "write_batch_1000_system",
+            "write",
+            "system",
+            NIGHTLY,
+            batch("/public/ingest", 1_000, Authority.system()),
+            iterations=1,
+            deadline_s=120,
+        ),
+    ]
 
-    # ------------------------------------------------------------------
-    # Front 3: write
-    # ------------------------------------------------------------------
-    elif front == "write":
-        auth_1000 = _auth("gdrive_1000")
-        sys_auth = _auth("system")
-        own_path = Path(manifest.own_files["gdrive_1000"][0])
-        team_root = manifest.team_roots["gdrive_1000"][0]
-        payload_1 = manifest.write_payload_files[0][1]
-        payload_500 = manifest.write_payload_files[:500]
-        payload_1000 = manifest.write_payload_files[:1_000]
 
-        # 1. Single-file overwrite (existing file in own home)
-        storage, sq, pg_db = await _open_clone("write_ov")
-        meter = StorageMeter(storage)
-        try:
-            ov_seq = [0]
+def index(m: CorpusManifest) -> list[Workload]:
+    """A partial index pass over 200 new files, and the full rebuild."""
+    seq = itertools.count(1)
 
-            async def _do_overwrite() -> Rows[Any]:
-                ov_seq[0] += 1
-                body = f"/* rev {ov_seq[0]} */\n" + payload_1
-                return await storage.write(entries=[Entry(path=own_path, content=body)], authority=auth_1000)
+    async def dirty_200(s: DatabaseStorage) -> None:
+        n = next(seq)
+        entries = [Entry(path=Path(f"/public/refresh_{n:03d}/{f}"), content=c) for f, c in m.write_payload_files[:200]]
+        written = await s.write(entries=entries, parents=True, authority=Authority.system())
+        if not written.success:
+            raise RuntimeError(f"seeding the refresh failed: {written.errors[:2]}")
 
-            results.append(
-                await measure_workload(
-                    name="write_single_overwrite_gdrive_1000",
-                    front="write",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=_do_overwrite,
-                    summarize=lambda r: {"success": r.success, "count": len(r.rows), "statuses": [c.status for c in r.rows]},
-                    warmup=2,
-                    iterations=iters_fast,
-                    profile=profile,
-                )
-            )
+    async def refresh(s: DatabaseStorage) -> Any:
+        return await s.refresh()
 
-            # 2. Single-file create (new file in own home, exercises label minting & posture hold)
-            cr_seq = [0]
+    async def rebuild(s: DatabaseStorage) -> Any:
+        return await s.rebuild()
 
-            async def _do_create() -> Rows[Any]:
-                cr_seq[0] += 1
-                p = Path(f"/users/u0003/bench_created_{cr_seq[0]:04d}.c")
-                return await storage.write(entries=[Entry(path=p, content=payload_1)], authority=auth_1000)
+    return [
+        Workload("index_refresh_200_files", "index", "system", PARTIAL_PASS, refresh, before=dirty_200, deadline_s=120),
+        Workload("index_rebuild_full", "index", "system", REBUILD, rebuild, warmup=0, iterations=1, deadline_s=600),
+    ]
 
-            results.append(
-                await measure_workload(
-                    name="write_single_create_gdrive_1000",
-                    front="write",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=_do_create,
-                    summarize=lambda r: {"success": r.success, "count": len(r.rows), "statuses": [c.status for c in r.rows]},
-                    warmup=2,
-                    iterations=iters_fast,
-                    profile=profile,
-                )
-            )
-        finally:
-            meter.uninstall()
-            await _close_clone(storage, sq, pg_db)
 
-        # 3. Authorized batch write of 500 Linux files into granted team folder
-        storage, sq, pg_db = await _open_clone("write_b500")
-        meter = StorageMeter(storage)
-        try:
-            b_seq = [0]
+def glob(m: CorpusManifest) -> list[Workload]:
+    """Globs over the user homes and the team trees."""
+    a = authority("gdrive_1000")
+    team = Path(m.team_roots["gdrive_1000"][0])
+    out = [Workload(f"glob_users_root_{p}", "glob", p, VERB_CALLS, _glob(("/users/*",), authority(p))) for p in LADDER]
+    out += [
+        Workload("glob_users_c_files_gdrive_1000", "glob", "gdrive_1000", VERB_CALLS, _glob(("/users/**/*.c",), a)),
+        Workload(
+            "glob_all_headers_paged_gdrive_1000", "glob", "gdrive_1000", VERB_CALLS, _glob(("/**/*.h",), a, limit=50)
+        ),
+        Workload(
+            "glob_team_scoped_gdrive_1000", "glob", "gdrive_1000", VERB_CALLS, _glob(("**/*.c",), a, scope=_scope(team))
+        ),
+    ]
+    return out
 
-            async def _do_batch_500() -> Rows[Any]:
-                b_seq[0] += 1
-                ents = [
-                    Entry(path=Path(f"{team_root}/batch_{b_seq[0]:02d}/{fname}"), content=body)
-                    for fname, body in payload_500
-                ]
-                return await storage.write(entries=ents, parents=True, authority=auth_1000)
 
-            results.append(
-                await measure_workload(
-                    name="write_batch_500_gdrive_1000",
-                    front="write",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=_do_batch_500,
-                    summarize=lambda r: {"success": r.success, "count": len(r.rows)},
-                    warmup=1,
-                    iterations=iters_heavy,
-                    profile=profile,
-                )
-            )
-        finally:
-            meter.uninstall()
-            await _close_clone(storage, sq, pg_db)
+def grep(m: CorpusManifest) -> list[Workload]:
+    """Rare and common fixed strings, unscoped and scoped to a team."""
+    a = authority("gdrive_1000")
+    team = Path(m.team_roots["gdrive_1000"][0])
+    out = [
+        Workload(f"grep_rare_symbol_{p}", "grep", p, VERB_CALLS, _grep("EXPORT_SYMBOL_GPL", authority(p)))
+        for p in ("system", *LADDER)
+    ]
+    out += [
+        Workload("grep_common_token_gdrive_1000", "grep", "gdrive_1000", VERB_CALLS, _grep("return 0;", a)),
+        Workload(
+            "grep_scoped_team_gdrive_1000", "grep", "gdrive_1000", VERB_CALLS, _grep("struct", a, scope=_scope(team))
+        ),
+    ]
+    return out
 
-        # 4. System bulk ingest of 1,000 Linux files
-        storage, sq, pg_db = await _open_clone("write_b1000")
-        meter = StorageMeter(storage)
-        try:
-            s_seq = [0]
 
-            async def _do_batch_1000() -> Rows[Any]:
-                s_seq[0] += 1
-                ents = [
-                    Entry(path=Path(f"/public/ingest_{s_seq[0]:02d}/{fname}"), content=body)
-                    for fname, body in payload_1000
-                ]
-                return await storage.write(entries=ents, parents=True, authority=sys_auth)
+def search(m: CorpusManifest) -> list[Workload]:
+    """Hybrid ranked search across the ladder, scoped narrow and wide, and the lexical leg alone."""
+    a = authority("gdrive_1000")
+    team = Path(m.team_roots["gdrive_1000"][0])
+    out = [
+        Workload(f"search_hybrid_unscoped_{p}", "search", p, VERB_CALLS, _search(authority(p)))
+        for p in ("system", *LADDER)
+    ]
+    out += [
+        Workload(
+            "search_scoped_narrow_gdrive_1000", "search", "gdrive_1000", VERB_CALLS, _search(a, scope=_scope(team))
+        ),
+        Workload(
+            "search_scoped_wide_gdrive_1000", "search", "gdrive_1000", VERB_CALLS, _search(a, globs=("/teams/**",))
+        ),
+        Workload("search_lexical_only_gdrive_1000", "search", "gdrive_1000", VERB_CALLS, _search(a), embedder=False),
+    ]
+    return out
 
-            results.append(
-                await measure_workload(
-                    name="write_batch_1000_system",
-                    front="write",
-                    engine=engine,
-                    scale=scale,
-                    caller="system",
-                    meter=meter,
-                    fn=_do_batch_1000,
-                    summarize=lambda r: {"success": r.success, "count": len(r.rows)},
-                    warmup=1,
-                    iterations=iters_heavy,
-                    profile=profile,
-                )
-            )
-        finally:
-            meter.uninstall()
-            await _close_clone(storage, sq, pg_db)
 
-    # ------------------------------------------------------------------
-    # Front 4: index (incremental refresh + full rebuild)
-    # ------------------------------------------------------------------
-    elif front == "index":
-        sys_auth = _auth("system")
-        payload_200 = manifest.write_payload_files[:200]
+def traverse(m: CorpusManifest) -> list[Workload]:
+    """Outbound walks across the ladder, a neighbourhood and a meet."""
+    a = authority("gdrive_1000")
+    seeds = [Path(s) for s in m.traverse_seeds["gdrive_1000"]]
+    out = [
+        Workload(
+            f"traverse_outbound_d3_{p}",
+            "traverse",
+            p,
+            VERB_CALLS,
+            _walk("outbound", Path(m.traverse_seeds[p][0]), 3, 100, authority(p)),
+            ordered=False,
+        )
+        for p in LADDER
+    ]
+    out += [
+        Workload(
+            "traverse_neighborhood_d2_gdrive_1000",
+            "traverse",
+            "gdrive_1000",
+            VERB_CALLS,
+            _walk("neighborhood", seeds[0], 2, 100, a),
+            ordered=False,
+        ),
+        Workload(
+            "traverse_meet_gdrive_1000",
+            "traverse",
+            "gdrive_1000",
+            VERB_CALLS,
+            _meet([seeds[0], seeds[2]], 4, 100, a),
+            ordered=False,
+        ),
+    ]
+    return out
 
-        # 1. Incremental refresh over 200 newly written real Linux files
-        storage, sq, pg_db = await _open_clone("idx_ref")
-        meter = StorageMeter(storage)
-        try:
-            # First flush snapshot's existing dirty overlay so refresh measures exactly 200 dirty files
-            pre = await storage.refresh()
-            assert pre.success, pre.errors
-            ref_seq = [0]
 
-            async def _seed_200_dirty() -> None:
-                ref_seq[0] += 1
-                ents = [
-                    Entry(path=Path(f"/public/refresh_{ref_seq[0]:02d}/{fname}"), content=body)
-                    for fname, body in payload_200
-                ]
-                w = await storage.write(entries=ents, parents=True, authority=sys_auth)
-                assert w.success, w.errors[:3]
+FRONTS: dict[str, FrontPlan] = {
+    plan.name: plan
+    for plan in (
+        FrontPlan("rights", rights),
+        FrontPlan("read", read),
+        FrontPlan("write", write),
+        FrontPlan("index", index),
+        FrontPlan("glob", glob),
+        FrontPlan("grep", grep),
+        FrontPlan("search", search),
+        FrontPlan("traverse", traverse),
+    )
+}
+ALL_FRONTS = tuple(FRONTS)
 
-            results.append(
-                await measure_workload(
-                    name="index_refresh_200_files",
-                    front="index",
-                    engine=engine,
-                    scale=scale,
-                    caller="system",
-                    meter=meter,
-                    fn=lambda: storage.refresh(),
-                    summarize=_summarize_maintenance,
-                    warmup=0,
-                    iterations=iters_heavy,
-                    reset_between=_seed_200_dirty,
-                    profile=profile,
-                )
-            )
-        finally:
-            meter.uninstall()
-            await _close_clone(storage, sq, pg_db)
 
-        # 2. Full rebuild over entire corpus
-        storage, sq, pg_db = await _open_clone("idx_reb")
-        meter = StorageMeter(storage)
-        try:
-            results.append(
-                await measure_workload(
-                    name="index_rebuild_full",
-                    front="index",
-                    engine=engine,
-                    scale=scale,
-                    caller="system",
-                    meter=meter,
-                    fn=lambda: storage.rebuild(),
-                    summarize=_summarize_maintenance,
-                    warmup=0,
-                    iterations=1,
-                    profile=False,
-                )
-            )
-        finally:
-            meter.uninstall()
-            await _close_clone(storage, sq, pg_db)
+# ---------------------------------------------------------------------------
+# Calls shared by the fronts
+# ---------------------------------------------------------------------------
 
-    # ------------------------------------------------------------------
-    # Front 5: glob
-    # ------------------------------------------------------------------
-    elif front == "glob":
-        storage, sq, pg_db = await _open_clone("glob")
-        meter = StorageMeter(storage)
-        try:
-            for pname in ("gdrive_50", "gdrive_250", "gdrive_1000"):
-                auth = _auth(pname)
-                results.append(
-                    await measure_workload(
-                        name=f"glob_users_root_{pname}",
-                        front="glob",
-                        engine=engine,
-                        scale=scale,
-                        caller=pname,
-                        meter=meter,
-                        fn=lambda a=auth: storage.glob(patterns=("/users/*",), authority=a),
-                        summarize=_summarize_rows,
-                        warmup=1,
-                        iterations=iters_med,
-                        profile=profile and pname == "gdrive_1000",
-                    )
-                )
 
-            auth_1000 = _auth("gdrive_1000")
-            team_root = Path(manifest.team_roots["gdrive_1000"][0])
-            results.append(
-                await measure_workload(
-                    name="glob_users_c_files_gdrive_1000",
-                    front="glob",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.glob(patterns=("/users/**/*.c",), authority=auth_1000),
-                    summarize=_summarize_rows,
-                    warmup=1,
-                    iterations=iters_med,
-                    profile=profile,
-                )
-            )
-            results.append(
-                await measure_workload(
-                    name="glob_all_headers_paged_gdrive_1000",
-                    front="glob",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.glob(patterns=("/**/*.h",), limit=50, authority=auth_1000),
-                    summarize=_summarize_rows,
-                    warmup=1,
-                    iterations=iters_med,
-                    profile=profile,
-                )
-            )
-            results.append(
-                await measure_workload(
-                    name="glob_team_scoped_gdrive_1000",
-                    front="glob",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.glob(
-                        patterns=("**/*.c",),
-                        scope=ScopeChannel(roots=(team_root,), arms=("**",)),
-                        authority=auth_1000,
-                    ),
-                    summarize=_summarize_rows,
-                    warmup=1,
-                    iterations=iters_med,
-                )
-            )
-        finally:
-            meter.uninstall()
-            await _close_clone(storage, sq, pg_db)
+def _read(path: Path, who: Authority) -> Callable[[DatabaseStorage], Any]:
+    async def call(s: DatabaseStorage) -> Any:
+        return await s.read(path=path, authority=who)
 
-    # ------------------------------------------------------------------
-    # Front 6: grep
-    # ------------------------------------------------------------------
-    elif front == "grep":
-        storage, sq, pg_db = await _open_clone("grep")
-        meter = StorageMeter(storage)
-        try:
-            for pname in ("system", "gdrive_50", "gdrive_250", "gdrive_1000"):
-                auth = _auth(pname)
-                results.append(
-                    await measure_workload(
-                        name=f"grep_rare_symbol_{pname}",
-                        front="grep",
-                        engine=engine,
-                        scale=scale,
-                        caller=pname,
-                        meter=meter,
-                        fn=lambda a=auth: storage.grep(
-                            pattern="EXPORT_SYMBOL_GPL",
-                            fixed_strings=True,
-                            max_count=50,
-                            authority=a,
-                        ),
-                        summarize=_summarize_grep,
-                        warmup=1,
-                        iterations=iters_med,
-                        profile=profile and pname == "gdrive_1000",
-                    )
-                )
+    return call
 
-            auth_1000 = _auth("gdrive_1000")
-            team_root = Path(manifest.team_roots["gdrive_1000"][0])
-            results.append(
-                await measure_workload(
-                    name="grep_common_token_gdrive_1000",
-                    front="grep",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.grep(
-                        pattern="return 0;",
-                        fixed_strings=True,
-                        max_count=50,
-                        authority=auth_1000,
-                    ),
-                    summarize=_summarize_grep,
-                    warmup=1,
-                    iterations=iters_med,
-                    profile=profile,
-                )
-            )
-            results.append(
-                await measure_workload(
-                    name="grep_scoped_team_gdrive_1000",
-                    front="grep",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.grep(
-                        pattern="struct",
-                        fixed_strings=True,
-                        max_count=50,
-                        scope=ScopeChannel(roots=(team_root,), arms=("**",)),
-                        authority=auth_1000,
-                    ),
-                    summarize=_summarize_grep,
-                    warmup=1,
-                    iterations=iters_med,
-                    profile=profile,
-                )
-            )
-        finally:
-            meter.uninstall()
-            await _close_clone(storage, sq, pg_db)
 
-    # ------------------------------------------------------------------
-    # Front 7: search (hybrid BM25 + vector cosine, plus lexical-only)
-    # ------------------------------------------------------------------
-    elif front == "search":
-        storage, sq, pg_db = await _open_clone("search", with_embedder=True)
-        meter = StorageMeter(storage)
-        query = "memory allocation lock mutex page"
-        try:
-            for pname in ("system", "gdrive_50", "gdrive_250", "gdrive_1000"):
-                auth = _auth(pname)
-                results.append(
-                    await measure_workload(
-                        name=f"search_hybrid_unscoped_{pname}",
-                        front="search",
-                        engine=engine,
-                        scale=scale,
-                        caller=pname,
-                        meter=meter,
-                        fn=lambda a=auth: storage.search(query=query, limit=10, authority=a),
-                        summarize=_summarize_ranking,
-                        warmup=1,
-                        iterations=iters_med,
-                        profile=profile and pname == "gdrive_1000",
-                    )
-                )
+def _read_many(paths: list[Path], who: Authority) -> Callable[[DatabaseStorage], Any]:
+    async def call(s: DatabaseStorage) -> Any:
+        return await s.read(paths=paths, authority=who)
 
-            auth_1000 = _auth("gdrive_1000")
-            team_root = Path(manifest.team_roots["gdrive_1000"][0])
-            results.append(
-                await measure_workload(
-                    name="search_scoped_narrow_gdrive_1000",
-                    front="search",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.search(
-                        query=query,
-                        limit=10,
-                        scope=ScopeChannel(roots=(team_root,), arms=("**",)),
-                        authority=auth_1000,
-                    ),
-                    summarize=_summarize_ranking,
-                    warmup=1,
-                    iterations=iters_med,
-                )
-            )
-            results.append(
-                await measure_workload(
-                    name="search_scoped_wide_gdrive_1000",
-                    front="search",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.search(
-                        query=query,
-                        limit=10,
-                        globs=("/teams/**",),
-                        authority=auth_1000,
-                    ),
-                    summarize=_summarize_ranking,
-                    warmup=1,
-                    iterations=iters_med,
-                    profile=profile,
-                )
-            )
-        finally:
-            meter.uninstall()
-            await _close_clone(storage, sq, pg_db)
+    return call
 
-        # Pure lexical-only search (no embedder) to isolate BM25 leg from vector leg
-        storage, sq, pg_db = await _open_clone("search_lex", with_embedder=False)
-        meter = StorageMeter(storage)
-        try:
-            auth_1000 = _auth("gdrive_1000")
-            results.append(
-                await measure_workload(
-                    name="search_lexical_only_gdrive_1000",
-                    front="search",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.search(query=query, limit=10, authority=auth_1000),
-                    summarize=_summarize_ranking,
-                    warmup=1,
-                    iterations=iters_med,
-                    profile=profile,
-                )
-            )
-        finally:
-            meter.uninstall()
-            await _close_clone(storage, sq, pg_db)
 
-    # ------------------------------------------------------------------
-    # Front 8: traverse
-    # ------------------------------------------------------------------
-    elif front == "traverse":
-        storage, sq, pg_db = await _open_clone("traverse")
-        meter = StorageMeter(storage)
-        try:
-            for pname in ("gdrive_50", "gdrive_250", "gdrive_1000"):
-                auth = _auth(pname)
-                seed = Path(manifest.traverse_seeds[pname][0])
-                results.append(
-                    await measure_workload(
-                        name=f"traverse_outbound_d3_{pname}",
-                        front="traverse",
-                        engine=engine,
-                        scale=scale,
-                        caller=pname,
-                        meter=meter,
-                        fn=lambda a=auth, s=seed: storage.traverse(
-                            method="outbound",
-                            path=s,
-                            depth=3,
-                            limit=100,
-                            authority=a,
-                        ),
-                        summarize=_summarize_graph,
-                        warmup=1,
-                        iterations=iters_med,
-                        profile=profile and pname == "gdrive_1000",
-                    )
-                )
+def _ls(path: Path, who: Authority, limit: int | None = None) -> Callable[[DatabaseStorage], Any]:
+    async def call(s: DatabaseStorage) -> Any:
+        return await s.ls(path=path, limit=limit, authority=who)
 
-            auth_1000 = _auth("gdrive_1000")
-            seeds_1000 = [Path(s) for s in manifest.traverse_seeds["gdrive_1000"]]
-            results.append(
-                await measure_workload(
-                    name="traverse_neighborhood_d2_gdrive_1000",
-                    front="traverse",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.traverse(
-                        method="neighborhood",
-                        path=seeds_1000[0],
-                        depth=2,
-                        limit=100,
-                        authority=auth_1000,
-                    ),
-                    summarize=_summarize_graph,
-                    warmup=1,
-                    iterations=iters_med,
-                    profile=profile,
-                )
-            )
-            results.append(
-                await measure_workload(
-                    name="traverse_meet_gdrive_1000",
-                    front="traverse",
-                    engine=engine,
-                    scale=scale,
-                    caller="gdrive_1000",
-                    meter=meter,
-                    fn=lambda: storage.traverse(
-                        method="meet",
-                        paths=[seeds_1000[0], seeds_1000[2]],
-                        depth=4,
-                        limit=100,
-                        authority=auth_1000,
-                    ),
-                    summarize=_summarize_graph,
-                    warmup=1,
-                    iterations=iters_med,
-                    profile=profile,
-                )
-            )
-        finally:
-            meter.uninstall()
-            await _close_clone(storage, sq, pg_db)
+    return call
 
-    else:
-        msg = f"Unknown front: {front!r}; expected one of {ALL_FRONTS}"
-        raise ValueError(msg)
 
-    return results
+def _glob(
+    patterns: tuple[str, ...], who: Authority, limit: int | None = None, scope: ScopeChannel | None = None
+) -> Callable[[DatabaseStorage], Any]:
+    async def call(s: DatabaseStorage) -> Any:
+        return await s.glob(patterns=patterns, limit=limit, scope=scope, authority=who)
+
+    return call
+
+
+def _grep(pattern: str, who: Authority, scope: ScopeChannel | None = None) -> Callable[[DatabaseStorage], Any]:
+    async def call(s: DatabaseStorage) -> Any:
+        return await s.grep(pattern=pattern, fixed_strings=True, max_count=50, scope=scope, authority=who)
+
+    return call
+
+
+def _search(
+    who: Authority, scope: ScopeChannel | None = None, globs: tuple[str, ...] = (), query: str = SEARCH_QUERY
+) -> Callable[[DatabaseStorage], Any]:
+    async def call(s: DatabaseStorage) -> Any:
+        return await s.search(query=query, limit=10, scope=scope, globs=globs, authority=who)
+
+    return call
+
+
+def _walk(method: str, seed: Path, depth: int, limit: int, who: Authority) -> Callable[[DatabaseStorage], Any]:
+    async def call(s: DatabaseStorage) -> Any:
+        return await s.traverse(method=method, path=seed, depth=depth, limit=limit, authority=who)
+
+    return call
+
+
+def _meet(seeds: list[Path], depth: int, limit: int, who: Authority) -> Callable[[DatabaseStorage], Any]:
+    async def call(s: DatabaseStorage) -> Any:
+        return await s.traverse(method="meet", paths=seeds, depth=depth, limit=limit, authority=who)
+
+    return call
+
+
+def _scope(root: Path) -> ScopeChannel:
+    return ScopeChannel(roots=(root,), arms=("**",))
+
+
+async def _thrash(s: DatabaseStorage) -> dict[str, int]:
+    # 1,250 distinct callers, more than the original rights cache's 1,024 entries.
+    ok = 0
+    for u in range(100, 1_350):
+        found = await s.stat(path=Path(f"/users/u{u:04d}"), authority=Authority.of(Principal(f"u{u:04d}")))
+        ok += int(found.success and len(found.rows) == 1)
+    return {"ok": ok}

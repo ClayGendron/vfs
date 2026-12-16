@@ -15,10 +15,20 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
+import pathlib
+import signal
 import socket
+import subprocess
 import sys
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from .network import Window
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
 
 DIRECTIONS = ("sent", "received")
 """``sent`` is client to server, ``received`` is server to client."""
@@ -185,8 +195,44 @@ class Proxy:
 
 
 # ---------------------------------------------------------------------------
-# Client of the stats port
+# The proxy as a child process of a run, and the client of its stats port
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RunningProxy:
+    """The proxy child of one run: its process id and its two ports."""
+
+    pid: int
+    listen: int
+    stats: int
+
+
+@contextmanager
+def proxy_for(host: str, port: int) -> Generator[RunningProxy, None, None]:
+    """Start the proxy as a child process in front of *host*:*port*; stop it by process id however the run ends."""
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "bench.latency_proxy",
+            "--upstream-host",
+            host,
+            "--upstream-port",
+            str(port),
+        ],
+        cwd=pathlib.Path(__file__).resolve().parent.parent,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert child.stdout is not None
+        ports = json.loads(child.stdout.readline() or "{}")
+        if "listen" not in ports:
+            raise RuntimeError("the latency proxy did not start; run `python -m bench.latency_proxy` to see why")
+        yield RunningProxy(child.pid, ports["listen"], ports["stats"])
+    finally:
+        _stop(child)
 
 
 def query(stats_port: int, reset: bool = False) -> dict[str, int]:
@@ -219,12 +265,29 @@ def main() -> None:
     asyncio.run(_serve(args))
 
 
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
 async def _serve(args: argparse.Namespace) -> None:
     proxy = Proxy(args.upstream_host, args.upstream_port, args.delay_ms)
     await proxy.start(args.listen, args.stats_port)
     sys.stdout.write(json.dumps({"listen": proxy.listen_port, "stats": proxy.stats_port}) + "\n")
     sys.stdout.flush()
     await asyncio.Event().wait()
+
+
+def _stop(child: subprocess.Popen[str]) -> None:
+    if child.poll() is None:
+        os.kill(child.pid, signal.SIGTERM)
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.kill(child.pid, signal.SIGKILL)
+            child.wait(timeout=10)
+    if child.stdout is not None:
+        child.stdout.close()
 
 
 if __name__ == "__main__":

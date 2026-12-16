@@ -13,7 +13,7 @@ import subprocess
 import time
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -236,43 +236,72 @@ def open_storage(
     *,
     sqlite_path: pathlib.Path | None = None,
     pg_url: str | None = None,
-    with_embedder: bool = True,
+    embed_dim: int | None = EMBED_DIM,
     posture: Literal["none", "read_write"] = "none",
 ) -> DatabaseStorage:
-    """Construct a vfs DatabaseStorage for benchmarking."""
-    embedder = HashEmbeddingProvider(dimension=EMBED_DIM) if with_embedder else None
+    """A vfs storage on one database, with the hashing embedder at *embed_dim*, or none when it is ``None``."""
+    embedder = HashEmbeddingProvider(dimension=embed_dim) if embed_dim is not None else None
     if engine == "sqlite":
-        assert sqlite_path is not None
         return SQLiteStorage(path=str(sqlite_path), embedder=embedder, posture=posture)
-    assert pg_url is not None
-    return PostgresStorage(url=pg_url, embedder=embedder, posture=posture)
+    return PostgresStorage(url=str(pg_url), embedder=embedder, posture=posture)
 
 
-async def _pg_recreate_db(db_name: str, *, template: str | None = None, admin_url: str) -> None:
-    """Drop and recreate a Postgres database (optionally cloned from *template*)."""
+async def clone_database(
+    engine: EngineKind,
+    scale: ScaleKind,
+    tag: str,
+    *,
+    snapshot_dir: pathlib.Path,
+    work_dir: pathlib.Path,
+    admin_url: str,
+    empty: bool = False,
+) -> str:
+    """A disposable copy of the snapshot, or an empty database when *empty*: a SQLite path or a PostgreSQL name."""
+    if engine == "sqlite":
+        target = work_dir / f"{tag}_{scale}.sqlite"
+        _remove_sqlite(target)
+        if not empty:
+            source = snapshot_sqlite_path(scale, snapshot_dir)
+            if not source.exists():
+                msg = f"SQLite snapshot not found: {source}; run build"
+                raise FileNotFoundError(msg)
+            shutil.copy2(source, target)
+        return str(target)
+    name = f"vfs_bench_{tag}_{scale}_s{SCHEMA_FORMAT_VERSION}"
+    await _pg_recreate_db(name, template=None if empty else pg_template_db_name(scale), admin_url=admin_url)
+    return name
+
+
+async def drop_database(engine: EngineKind, where: str, admin_url: str) -> None:
+    """Remove a database :func:`clone_database` made."""
+    if engine == "sqlite":
+        _remove_sqlite(pathlib.Path(where))
+        return
     eng = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
     try:
         async with eng.connect() as conn:
-            # Terminate active connections to target (and template if cloning).
-            targets = [db_name] if template is None else [db_name, template]
-            for name in targets:
-                await conn.execute(
-                    text(
-                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                        "WHERE datname = :db AND pid <> pg_backend_pid()"
-                    ),
-                    {"db": name},
-                )
-            await conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}"'))
-            if template is not None:
-                await conn.execute(text(f'CREATE DATABASE "{db_name}" TEMPLATE "{template}"'))
-            else:
-                await conn.execute(text(f'CREATE DATABASE "{db_name}"'))
+            await conn.execute(text(_TERMINATE), {"db": where})
+            await conn.execute(text(f'DROP DATABASE IF EXISTS "{where}"'))
     finally:
         await eng.dispose()
 
+
+_TERMINATE = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :db AND pid <> pg_backend_pid()"
+
+
+async def _pg_recreate_db(db_name: str, *, template: str | None, admin_url: str) -> None:
+    """Drop and recreate a PostgreSQL database, cloned from *template* or empty with pgvector installed."""
+    eng = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
+    try:
+        async with eng.connect() as conn:
+            for name in (db_name,) if template is None else (db_name, template):
+                await conn.execute(text(_TERMINATE), {"db": name})
+            await conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}"'))
+            clause = f' TEMPLATE "{template}"' if template is not None else ""
+            await conn.execute(text(f'CREATE DATABASE "{db_name}"{clause}'))
+    finally:
+        await eng.dispose()
     if template is None:
-        # Install pgvector extension in fresh database.
         sub_eng = create_async_engine(pg_url_for_db(db_name, admin_url), isolation_level="AUTOCOMMIT")
         try:
             async with sub_eng.connect() as conn:
@@ -281,59 +310,9 @@ async def _pg_recreate_db(db_name: str, *, template: str | None = None, admin_ur
             await sub_eng.dispose()
 
 
-async def clone_snapshot(
-    engine: EngineKind,
-    scale: ScaleKind,
-    work_dir: pathlib.Path,
-    *,
-    run_tag: str = "run",
-    snapshot_dir: pathlib.Path,
-    admin_url: str,
-    with_embedder: bool = True,
-) -> tuple[DatabaseStorage, pathlib.Path | None, str | None]:
-    """Clone a pre-built snapshot into a fresh disposable database and return opened storage."""
-    if engine == "sqlite":
-        src = snapshot_sqlite_path(scale, snapshot_dir)
-        if not src.exists():
-            msg = f"SQLite snapshot not found: {src}"
-            raise FileNotFoundError(msg)
-        work_dir.mkdir(parents=True, exist_ok=True)
-        dst = work_dir / f"{run_tag}_{scale}.sqlite"
-        shutil.copy2(src, dst)
-        for suffix in ("-wal", "-shm"):
-            wal = pathlib.Path(f"{src}{suffix}")
-            if wal.exists():
-                shutil.copy2(wal, pathlib.Path(f"{dst}{suffix}"))
-        storage = open_storage("sqlite", sqlite_path=dst, with_embedder=with_embedder)
-        res = await storage.first_touch()
-        assert res.success, res.errors
-        return storage, dst, None
-
-    tpl = pg_template_db_name(scale)
-    db_name = f"vfs_bench_{run_tag}_{scale}"
-    await _pg_recreate_db(db_name, template=tpl, admin_url=admin_url)
-    url = pg_url_for_db(db_name, admin_url)
-    storage = open_storage("postgres", pg_url=url, with_embedder=with_embedder)
-    res = await storage.first_touch()
-    assert res.success, res.errors
-    return storage, None, db_name
-
-
-async def drop_pg_clone(db_name: str, admin_url: str) -> None:
-    """Remove a disposable Postgres benchmark clone."""
-    eng = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
-    try:
-        async with eng.connect() as conn:
-            await conn.execute(
-                text(
-                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                    "WHERE datname = :db AND pid <> pg_backend_pid()"
-                ),
-                {"db": db_name},
-            )
-            await conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}"'))
-    finally:
-        await eng.dispose()
+def _remove_sqlite(path: pathlib.Path) -> None:
+    for suffix in ("", "-wal", "-shm"):
+        pathlib.Path(f"{path}{suffix}").unlink(missing_ok=True)
 
 
 async def build_snapshot(
@@ -368,12 +347,12 @@ async def build_snapshot(
         for p in (sqlite_file, pathlib.Path(f"{sqlite_file}-wal"), pathlib.Path(f"{sqlite_file}-shm")):
             if p.exists():
                 p.unlink()
-        storage = open_storage("sqlite", sqlite_path=sqlite_file, with_embedder=True, posture="none")
+        storage = open_storage("sqlite", sqlite_path=sqlite_file)
     else:
         db_name = pg_template_db_name(scale)
         await _pg_recreate_db(db_name, template=None, admin_url=admin_url)
         pg_url = pg_url_for_db(db_name, admin_url)
-        storage = open_storage("postgres", pg_url=pg_url, with_embedder=True, posture="none")
+        storage = open_storage("postgres", pg_url=pg_url)
 
     try:
         res = await storage.first_touch()
@@ -483,7 +462,7 @@ async def build_snapshot(
 
         # 2,500 users assigned to primary team + extra teams for benchmark profiles
         profile_teams: dict[str, list[int]] = {}
-        for pname, (uid, tcount, _, _) in GDRIVE_PROFILES.items():
+        for uid, tcount, _, _ in GDRIVE_PROFILES.values():
             u_idx = int(uid[1:])
             t_list = [(u_idx + k * 7) % NUM_TEAMS for k in range(tcount)]
             profile_teams[uid] = t_list
@@ -542,17 +521,16 @@ async def build_snapshot(
             )
             stamp_principals_list.add(uid)
 
-        async with storage._host.session_factory() as sess:
-            async with sess.begin():
-                if mem_rows:
-                    for i in range(0, len(mem_rows), 500):
-                        await sess.execute(tables.memberships.insert(), mem_rows[i : i + 500])
-                if grant_rows_data:
-                    for i in range(0, len(grant_rows_data), 500):
-                        await sess.execute(tables.grants.insert(), grant_rows_data[i : i + 500])
-                rev_rows = [{"principal_id": p, "revision": 1} for p in sorted(stamp_principals_list)]
-                for i in range(0, len(rev_rows), 500):
-                    await sess.execute(tables.principal_revisions.insert(), rev_rows[i : i + 500])
+        async with storage._host.session_factory() as sess, sess.begin():
+            if mem_rows:
+                for i in range(0, len(mem_rows), 500):
+                    await sess.execute(tables.memberships.insert(), mem_rows[i : i + 500])
+            if grant_rows_data:
+                for i in range(0, len(grant_rows_data), 500):
+                    await sess.execute(tables.grants.insert(), grant_rows_data[i : i + 500])
+            rev_rows = [{"principal_id": p, "revision": 1} for p in sorted(stamp_principals_list)]
+            for i in range(0, len(rev_rows), 500):
+                await sess.execute(tables.principal_revisions.insert(), rev_rows[i : i + 500])
         total_memberships += len(mem_rows)
         total_grants += len(grant_rows_data)
 
@@ -645,10 +623,9 @@ async def build_snapshot(
                     }
                 )
 
-            async with storage._host.session_factory() as sess:
-                async with sess.begin():
-                    for i in range(0, len(share_rows), 500):
-                        await sess.execute(tables.grants.insert(), share_rows[i : i + 500])
+            async with storage._host.session_factory() as sess, sess.begin():
+                for i in range(0, len(share_rows), 500):
+                    await sess.execute(tables.grants.insert(), share_rows[i : i + 500])
             # Issue one real storage.grant at own home to stamp revision cleanly.
             gres = await storage.grant(
                 path=Path(f"/users/{uid}"), principal=uid, level="read_write", authority=sys_auth
@@ -697,7 +674,7 @@ async def build_snapshot(
 
         # Build explicit multi-hop chains from each profile's seeds crossing visible, shared, and hidden nodes
         traverse_seeds: dict[str, list[str]] = {}
-        for pname, (uid, _, _, _) in GDRIVE_PROFILES.items():
+        for pname in GDRIVE_PROFILES:
             s_own = own_files_map[pname][0]
             s_sh = shared_files_map[pname]
             t_root_team = int(team_roots_map[pname][0].rsplit("-", 1)[1])

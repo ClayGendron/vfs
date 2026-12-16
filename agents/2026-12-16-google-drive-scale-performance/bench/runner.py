@@ -11,20 +11,18 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import datetime as dt
 import importlib.metadata
 import json
 import os
 import pathlib
 import platform
-import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
@@ -42,11 +40,9 @@ from .corpus import (
     snapshot_manifest_path,
 )
 from .gate import HARNESS_VERSION, RefusedError, check_comparable
-from .meter import compare_results
-from .workloads import ALL_FRONTS, run_front_workloads
-
-if TYPE_CHECKING:
-    from collections.abc import Generator
+from .latency_proxy import proxy_for
+from .meter import Front, measure
+from .workloads import ALL_FRONTS, FRONTS
 
 ENV_LINUX_DIR = "VFS_BENCH_LINUX_DIR"
 ENV_SNAPSHOT_DIR = "VFS_BENCH_SNAPSHOT_DIR"
@@ -55,15 +51,6 @@ ENV_PG_URL = "VFS_BENCH_PG_URL"
 
 class UsageError(Exception):
     """A command line the harness refuses, with the reason and what to do instead."""
-
-
-@dataclass(frozen=True)
-class RunningProxy:
-    """The proxy child of one run: its process id and its two ports."""
-
-    pid: int
-    listen: int
-    stats: int
 
 
 # ---------------------------------------------------------------------------
@@ -87,36 +74,53 @@ async def build(args: argparse.Namespace) -> int:
 
 
 async def run(args: argparse.Namespace) -> int:
-    """Run the named fronts against one engine and write one result file."""
+    """Run the named fronts against one engine and write one result file, rewritten after each front."""
     engine = cast("EngineKind", args.engine)
     scale = cast("ScaleKind", args.scale)
     snapshot_dir = _required_dir(args.snapshot_dir, ENV_SNAPSHOT_DIR, "name the directory `build` wrote")
     admin_url = _pg_url(args, engine)
     manifest_path = snapshot_manifest_path(engine, scale, snapshot_dir)
     if not manifest_path.exists():
-        raise UsageError(
-            f"no snapshot for {engine}/{scale} at schema {SCHEMA_FORMAT_VERSION} ({manifest_path}); run build"
-        )
+        detail = f"{engine}/{scale} at schema {SCHEMA_FORMAT_VERSION} ({manifest_path})"
+        raise UsageError(f"no snapshot for {detail}; run build")
     manifest = CorpusManifest.load(manifest_path)
-    records: list[dict[str, Any]] = []
-    with tempfile.TemporaryDirectory(prefix="vfs-bench-", dir=snapshot_dir) as tmp:
-        for front in _fronts(args.fronts):
-            print(f"=== {engine}/{scale} front={front}", flush=True)
-            results = await run_front_workloads(
-                front=front,
-                engine=engine,
-                scale=scale,
-                manifest=manifest,
-                work_dir=pathlib.Path(tmp),
-                snapshot_dir=snapshot_dir,
-                admin_url=admin_url,
-                fast_iters=args.fast,
-            )
-            records.extend(r.to_dict() for r in results)
-    result = {"meta": await result_meta(engine, manifest, admin_url), "workloads": records}
+    fronts = _fronts(args.fronts)
+    meta = await result_meta(engine, manifest, admin_url)
+    if engine == "postgres":
+        await _require_pg_stat_statements(admin_url)
     out = pathlib.Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    records: list[dict[str, Any]] = []
+    with contextlib.ExitStack() as stack:
+        proxy = None
+        if engine == "postgres":
+            url = make_url(admin_url)
+            proxy = stack.enter_context(proxy_for(url.host or "127.0.0.1", url.port or 5432))
+        work_dir = pathlib.Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="work-", dir=snapshot_dir)))
+        for name in fronts:
+            plan = FRONTS[name]
+            print(f"=== {engine}/{scale} front={name}", flush=True)
+            front = Front(
+                engine,
+                scale,
+                name,
+                snapshot_dir=snapshot_dir,
+                work_dir=work_dir,
+                admin_url=admin_url,
+                proxy=proxy,
+                embed_dim=plan.embed_dim,
+                empty=plan.empty,
+            )
+            await front.open()
+            try:
+                for workload in plan.workloads(manifest):
+                    record = await measure(workload, front)
+                    records.append(record)
+                    print(_line(record), flush=True)
+            finally:
+                await front.close()
+            result = {"meta": meta, "workloads": records}
+            out.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"wrote {len(records)} workloads to {out}", flush=True)
     return 0
 
@@ -130,37 +134,8 @@ def compare(args: argparse.Namespace) -> int:
     except RefusedError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
-    table, ok = compare_results(baseline["workloads"], current["workloads"])
-    print(table)
-    return 0 if ok or not args.strict_gate else 1
-
-
-@contextmanager
-def proxy_for(admin_url: str) -> Generator[RunningProxy, None, None]:
-    """Start the latency proxy in front of *admin_url*'s server; stop it by process id however the run ends."""
-    url = make_url(admin_url)
-    child = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "bench.latency_proxy",
-            "--upstream-host",
-            url.host or "127.0.0.1",
-            "--upstream-port",
-            str(url.port or 5432),
-        ],
-        cwd=pathlib.Path(__file__).resolve().parent.parent,
-        stdout=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        assert child.stdout is not None
-        ports = json.loads(child.stdout.readline() or "{}")
-        if "listen" not in ports:
-            raise UsageError("the latency proxy did not start; run `python -m bench.latency_proxy` to see why")
-        yield RunningProxy(child.pid, ports["listen"], ports["stats"])
-    finally:
-        _stop(child)
+    print(f"comparable: {len(baseline['workloads'])} and {len(current['workloads'])} workloads")
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -172,7 +147,8 @@ async def result_meta(engine: EngineKind, manifest: CorpusManifest, admin_url: s
     """What a result file measured and on what: head, schema, engine, machine, corpus and harness."""
     source = pathlib.Path(vfs.__file__).resolve().parent
     commit = _git(source, "rev-parse", "HEAD")
-    dirty = bool(_git(source, "status", "--porcelain", "--untracked-files=no"))
+    root = pathlib.Path(_git(source, "rev-parse", "--show-toplevel"))
+    dirty = bool(_git(root, "status", "--porcelain", "--untracked-files=no", "--", "src", "crates"))
     engine_version, vector_version = await _engine_versions(engine, admin_url)
     pages, page_size = os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")
     return {
@@ -272,16 +248,31 @@ def _fronts(raw: str) -> list[str]:
     return names
 
 
-def _stop(child: subprocess.Popen[str]) -> None:
-    if child.poll() is None:
-        os.kill(child.pid, signal.SIGTERM)
-        try:
-            child.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            os.kill(child.pid, signal.SIGKILL)
-            child.wait(timeout=10)
-    if child.stdout is not None:
-        child.stdout.close()
+async def _require_pg_stat_statements(admin_url: str) -> None:
+    control = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
+    try:
+        async with control.connect() as conn:
+            loaded = (await conn.execute(text("SHOW shared_preload_libraries"))).scalar_one()
+            if "pg_stat_statements" not in str(loaded):
+                raise UsageError(
+                    "pg_stat_statements is not loaded; add these two lines to postgresql.conf and restart the server:\n"
+                    "  shared_preload_libraries = 'pg_stat_statements'\n  pg_stat_statements.track = top"
+                )
+            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_stat_statements"))
+    finally:
+        await control.dispose()
+
+
+def _line(record: dict[str, Any]) -> str:
+    counts = record.get("counts", {})
+    work = counts.get("blocks", counts.get("vm_steps", "-"))
+    ms = record.get("ms", {}).get("median", "-")
+    return (
+        f"  {record['name']:<48} {record['status']:<5} stmts={counts.get('statements', '-')} "
+        f"rt={counts.get('round_trips', '-')} sent={counts.get('bytes_sent', '-')} "
+        f"recv={counts.get('bytes_received', '-')} work={work} ms={ms}"
+        + (f" error={record['error']}" if "error" in record else "")
+    )
 
 
 def _load(path: str) -> dict[str, Any]:
