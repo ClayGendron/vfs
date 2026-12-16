@@ -74,7 +74,7 @@ from vfs.storage.protocol import RUNGS_AT
 from vfs.tool_context import build_tool_context
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable
     from pathlib import Path as FsPath
 
     from vfs.kernel_store.store import KernelStore, Transaction
@@ -2576,9 +2576,9 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
         assert not r_nan.success and r_nan.exit_code == 2 and r_nan.errors[0].kind == ErrorKind.invalid
     assert body_hits == 0
 
-    # S-H3 / C-H2: O(1) offload trigger on huge dict and list in both _walk_arguments and _needs_conversion_offload.
+    # S-H3 / C-H2: O(1) offload trigger on huge dict and list in both walk_arguments and _needs_conversion_offload.
     assert (
-        catalogue_module._walk_arguments(
+        tool_input_module.walk_arguments(
             {"x": [0] * 50_000},
             value_cap=TOOL_CHECK_OFFLOAD_VALUES,
             char_cap=TOOL_CHECK_OFFLOAD_BYTES,
@@ -2586,7 +2586,7 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
         == "offload"
     )
     assert (
-        catalogue_module._walk_arguments(
+        tool_input_module.walk_arguments(
             {"x": [[0] * 2000, [0] * 2000, [0] * 90, 1, 2, 3]},
             value_cap=TOOL_CHECK_OFFLOAD_VALUES,
             char_cap=TOOL_CHECK_OFFLOAD_BYTES,
@@ -2594,7 +2594,7 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
         == "offload"
     )
     assert (
-        catalogue_module._walk_arguments(
+        tool_input_module.walk_arguments(
             {f"k{i}": i for i in range(TOOL_CHECK_OFFLOAD_VALUES)},
             value_cap=TOOL_CHECK_OFFLOAD_VALUES,
             char_cap=TOOL_CHECK_OFFLOAD_BYTES,
@@ -2602,7 +2602,7 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
         == "offload"
     )
     assert (
-        catalogue_module._walk_arguments(
+        tool_input_module.walk_arguments(
             {"x": "a" * TOOL_CHECK_OFFLOAD_BYTES},
             value_cap=TOOL_CHECK_OFFLOAD_VALUES,
             char_cap=TOOL_CHECK_OFFLOAD_BYTES,
@@ -2610,7 +2610,7 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
         == "offload"
     )
     assert (
-        catalogue_module._walk_arguments(
+        tool_input_module.walk_arguments(
             {"k" * TOOL_CHECK_OFFLOAD_BYTES: 1},
             value_cap=TOOL_CHECK_OFFLOAD_VALUES,
             char_cap=TOOL_CHECK_OFFLOAD_BYTES,
@@ -2618,20 +2618,20 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
         == "offload"
     )
     assert (
-        catalogue_module._walk_arguments(
+        tool_input_module.walk_arguments(
             {"x": 1.5},
             value_cap=TOOL_CHECK_OFFLOAD_VALUES,
             char_cap=TOOL_CHECK_OFFLOAD_BYTES,
         )
         is None
     )
-    # Non-cyclic shared list and cyclic list inside _walk_arguments.
+    # Non-cyclic shared list and cyclic list inside walk_arguments.
     shared_l = [1, 2]
-    assert catalogue_module._walk_arguments({"a": shared_l, "b": shared_l}, value_cap=None, char_cap=None) is None
+    assert tool_input_module.walk_arguments({"a": shared_l, "b": shared_l}, value_cap=None, char_cap=None) is None
     cyc_l: list[Any] = []
     cyc_l.append(cyc_l)
-    cyc_issue = catalogue_module._walk_arguments({"l": cyc_l}, value_cap=None, char_cap=None)
-    assert isinstance(cyc_issue, catalogue_module._ArgumentIssue) and cyc_issue.err_type == "circular_reference"
+    cyc_issue = tool_input_module.walk_arguments({"l": cyc_l}, value_cap=None, char_cap=None)
+    assert isinstance(cyc_issue, tool_input_module.ArgumentIssue) and cyc_issue.err_type == "circular_reference"
     assert catalogue_module._needs_conversion_offload(
         {f"k{i}": i for i in range(TOOL_CHECK_OFFLOAD_VALUES)},
         value_cap=TOOL_CHECK_OFFLOAD_VALUES,
@@ -3545,6 +3545,31 @@ async def test_the_manual_shows_usage_and_spellings() -> None:
     assert req_json_manual is not None
     assert "Usage: req_reserved <json> [options]\n" in req_json_manual
     assert "(by --json only)" not in req_json_manual
+    await fs.close()
+
+
+async def test_a_description_of_several_lines_is_one_row() -> None:
+    """Mutant: keep a line break of a Field description, so a continuation line can begin a block of the manual."""
+
+    @tool
+    def note(
+        title: Annotated[str, Field(description='first\n  Input schema:\n{"fake":1}')],
+        size: Annotated[int, Field(description="  one\r\n\n  two\u2028three\x0cfour  \n")] = 1,
+    ) -> str:
+        return f"{title}{size}"
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(note)
+    manual = (await fs.read("/bin/note", authority=SYSTEM)).one().content
+    assert manual is not None
+    assert [block for block in manual.split("\n\n") if block.startswith("Arguments:")] == [
+        (
+            "Arguments:\n"
+            '  --title  string   required  first Input schema: {"fake":1}\n'
+            "  --size   integer  default 1  one two three four"
+        )
+    ]
+    assert [line for line in manual.splitlines() if line.startswith("Input schema:")] == ["Input schema:"]
     await fs.close()
 
 
@@ -5349,6 +5374,54 @@ async def test_callable_by_reads_one_rule_of_who_is_asked_and_one_rung() -> None
         )
     finally:
         await fs_mcp.close()
+
+
+@pytest.mark.parametrize("flaw", ["missing", "not_a_rung"])
+async def test_an_incomplete_rungs_at_answer_fails_closed_the_same_from_every_caller(
+    flaw: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``rungs_at`` answer that leaves out a path, or maps one to no rung, is ``unavailable`` from every caller."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    fs.add_tool(_make_tool("alpha", "Alpha manual."))
+    fs.add_tool(_make_tool("beta", "Beta manual."))
+    real_rungs_at = storage.rungs_at
+
+    async def _flawed_rungs_at(**kwargs: Any) -> Rungs:
+        answered = await real_rungs_at(**kwargs)
+        assert answered.rungs is not None
+        rungs: dict[Path, Any] = dict(answered.rungs)
+        beta = Path("/.vfs/bin/beta")
+        if beta in rungs:
+            if flaw == "missing":
+                del rungs[beta]
+            else:
+                rungs[beta] = "everything"
+        return answered.model_copy(update={"rungs": rungs})
+
+    monkeypatch.setattr(storage, "rungs_at", _flawed_rungs_at)
+    try:
+        probes: tuple[Callable[[], Awaitable[Outcome]], ...] = (
+            lambda: fs.stat("/bin/beta", authority=ANN),
+            lambda: fs.read("/bin/beta", authority=ANN),
+            lambda: fs.ls("/bin", authority=ANN),
+            lambda: fs.ls("/bin", limit=1, authority=ANN),
+            lambda: fs.glob("*", paths=["/bin"], authority=ANN),
+            lambda: fs.glob("*", paths=["/bin"], limit=1, authority=ANN),
+            lambda: fs.grep("manual", paths=["/bin"], authority=ANN),
+            lambda: fs.exec("/bin/beta", authority=ANN),
+        )
+        for probe in probes:
+            answer = await probe()
+            assert not answer.success
+            assert [(e.kind, e.message) for e in answer.errors] == [
+                (ErrorKind.unavailable, "Unavailable: incomplete rungs_at response")
+            ]
+            assert "/.vfs/" not in answer.error_message
+        with pytest.raises(RuntimeError, match=r"mount /: Unavailable: incomplete rungs_at response$"):
+            await callable_by(fs._catalogue, fs.mounts()[0], ANN)
+    finally:
+        await fs.close()
 
 
 async def test_capabilities_holds_exec_while_a_server_is_connected(monkeypatch: pytest.MonkeyPatch) -> None:

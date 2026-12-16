@@ -388,6 +388,33 @@ async def test_the_rights_questions_are_counted() -> None:
         await fs.close()
 
 
+async def test_an_incomplete_rights_answer_is_unavailable_beneath_mcp() -> None:
+    class DroppingStorage(InMemoryStorage):
+        async def rungs_at(self, *, paths: Any, authority: Authority | None = None) -> Any:
+            answered = await super().rungs_at(paths=paths, authority=authority)
+            assert answered.rungs is not None
+            rungs = dict(answered.rungs)
+            del rungs[next(iter(rungs))]
+            return answered.model_copy(update={"rungs": rungs})
+
+    fs = AsyncVirtualFileSystem(storage=DroppingStorage())
+    try:
+        _install_fake(fs, FakeOwner(_maps_snapshot("maps")))
+        for answer in (
+            await fs.ls("/mcp", authority=ALICE),
+            await fs.stat("/mcp/maps/tools/geocode", authority=ALICE),
+            await fs.read("/mcp/maps/tools/geocode", authority=ALICE),
+            await fs.glob("*", paths=["/mcp"], authority=ALICE),
+            await fs.exec("/mcp/maps/tools/geocode", authority=ALICE),
+        ):
+            assert not answer.success
+            assert [(e.kind, e.message) for e in answer.errors] == [
+                (ErrorKind.unavailable, "Unavailable: incomplete rungs_at response")
+            ]
+    finally:
+        await fs.close()
+
+
 async def test_a_server_that_is_down_is_listed_with_a_warning() -> None:
     fs = AsyncVirtualFileSystem()
     try:

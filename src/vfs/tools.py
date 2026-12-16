@@ -642,6 +642,11 @@ def _type_word(prop: Mapping[str, Any]) -> str:
     return "json"
 
 
+def _one_line(text: str) -> str:
+    """Fold *text* to one line: each line is stripped, blank lines dropped, the rest joined by one space."""
+    return " ".join(line.strip() for line in text.splitlines() if line.strip())
+
+
 def _render_manual(
     doc: str | None,
     param_names: tuple[str, ...],
@@ -650,7 +655,11 @@ def _render_manual(
     has_default: Mapping[str, bool],
     binding: BindingTable,
 ) -> str:
-    """Render the UTF-8 manual text ending with one newline and no trailing line spaces."""
+    """Render the UTF-8 manual text ending with one newline and no trailing line spaces.
+
+    An argument's description is folded to one line, so every argument is one row and no line
+    of a description can begin a block of the manual.
+    """
     blocks: list[str] = []
     cleaned = inspect.cleandoc(doc) if doc else ""
     if cleaned:
@@ -681,7 +690,7 @@ def _render_manual(
             if param_name == binding.stdin_property:
                 status = f"{status} (takes connected input)"
             raw_desc = prop.get("description")
-            desc = raw_desc.rstrip() if isinstance(raw_desc, str) else ""
+            desc = _one_line(raw_desc) if isinstance(raw_desc, str) else ""
             cells.append((spelling, word, status, desc))
         w1 = max(len(c[0]) for c in cells)
         w2 = max(len(c[1]) for c in cells)

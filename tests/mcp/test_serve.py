@@ -3054,7 +3054,7 @@ async def test_a_failed_rungs_at_stops_the_start_even_with_allow_open(
             RuntimeError,
             match=(
                 r"failed to inspect the tools a caller with no name could call on mount /: "
-                r"incomplete rungs_at response"
+                r"Unavailable: incomplete rungs_at response"
             ),
         ) as exc_partial:
             await serve(fs_partial, transport="http", token_verifier=verifier(), allow_open=allow_open)
