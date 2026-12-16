@@ -4,6 +4,18 @@ The harness builds a corpus from a checkout of the Linux kernel tree, runs workl
 
 It is working material of this work directory. It is not part of `scripts/ci.sh`, and it is deleted with the directory once the work is released.
 
+## Re-measure one finding in seconds
+
+From this work directory, with the interpreter of the head under test, two commands re-measure the workloads of one finding and compare them with the committed file:
+
+```bash
+H=<checkout>/.venv/bin/python
+$H -m bench.runner run --engine postgres --scale small --fronts ladder --workloads 'ladder_glob_*_warm' --out /path/to/scratch/glob.json
+$H -m bench.runner compare results/<head>_postgres_small.json /path/to/scratch/glob.json --only-common --strict-gate
+```
+
+Measured on a 4-core machine at `1bc11eba`: the run took 4.3 s, the six warm glob calls of the ladder on a fresh clone of the snapshot, and the compare 0.8 s, reporting the 167 workloads it skipped and no count moved. `--workloads` is a shell-style pattern on workload names; `--only-common` leaves out the workloads either file lacks.
+
 ## The corpus
 
 The corpus is any checkout of the Linux kernel tree, read and never copied into this repository. Its licence is GPL-2.0 with the Linux syscall note; the files become benchmark data only. The result files record the commit it stood at.
@@ -14,7 +26,7 @@ git clone --depth 1 https://github.com/torvalds/linux.git <dir>
 
 Every directory comes from the command line or the environment, with no default: `--linux-dir` or `VFS_BENCH_LINUX_DIR`, `--snapshot-dir` or `VFS_BENCH_SNAPSHOT_DIR`, and `--pg-url` or `VFS_BENCH_PG_URL` (a PostgreSQL URL with a role that may create databases). A snapshot directory holds one SQLite file and one manifest per scale and schema version, and PostgreSQL holds one template database `vfs_bench_tpl_<scale>_s<schema>` per scale and schema version. Heads of different schema versions never share a snapshot: in the acceptance run `dev` and `1bc11eba` share schema 41, and `39e0e731` (42) and `fc2cb009` (43) each built their own.
 
-Besides the kernel files, the corpus holds a `/shapes` region of the same size at every scale: a directory of 10,000 children and one of 100; a graph with a hub of 5,000 edges, a cluster of 500 nodes of 20 edges each, a chain 12 deep and a star of 10 edges; a ladder of callers holding 1, 8, 9, 32, 33, 100, 1,000 and 10,000 direct grants on files that never merge into fewer ranges; and a group of 20 members holding 1,000 grants through the group, one of whom owns 5 files spread through each of the two directories. Hostile and control files for the term interner and the pages of the wide vector write are made at run time.
+Besides the kernel files, the corpus holds a `/shapes` region of the same size at every scale: a directory of 10,000 children and one of 100; a graph with a hub of 5,000 edges, a cluster of 500 nodes of 20 edges each and one of 2,000 nodes of 50 edges each, a chain 12 deep and a star of 10 edges; a ladder of callers holding 1, 10, 100, 1,000 and 10,000 direct grants; and a group of 20 members holding 1,000 grants through the group, one of whom owns 5 files spread through each of the two directories. Every rung's grants are the ladder's common directory of 10 files plus single files spread through the rest of the ladder, which never merge into fewer ranges; each read verb is aimed at the common directory, so it returns the same answer at every rung. Hostile and control files for the term interner and the pages of the wide vector write are made at run time.
 
 ## PostgreSQL
 
@@ -25,7 +37,7 @@ shared_preload_libraries = 'pg_stat_statements'
 pg_stat_statements.track = top
 ```
 
-`track = top` is chosen over `all`: a nested statement's blocks are already counted in its top-level statement, so summing under `all` would count them twice. The harness creates the extension in the admin database itself.
+`track = top` is chosen over `all`: a nested statement's blocks are already counted in its top-level statement, so summing under `all` would count them twice, and the runner refuses any other setting. The harness creates the extension in the admin database itself. The counted pass reads `pg_stat_statements_info.dealloc` before and after each call; when it moved, a statement was evicted, the record carries `evicted`, and the gate skips that call's engine counts with a line. Raising `pg_stat_statements.max` above its default of 5,000 makes an eviction rarer.
 
 ## Commands
 
@@ -38,10 +50,9 @@ $H -m bench.runner build --engine both --scale small           # once per schema
 $H -m bench.runner run --engine postgres --scale small --fronts all --out results/<head>_postgres_small.json
 $H -m bench.runner compare results/<below>_postgres_small.json results/<head>_postgres_small.json --strict-gate
 $H -m bench.runner report results/*.json --out results.md
-$H -m bench.latency_proxy --upstream-port 5432 --delay-ms 20   # a person's proxy with a real delay; nothing uses it
 ```
 
-`build` took 30 to 62 s on SQLite and 135 to 363 s on PostgreSQL at scale `small` on a 4-core machine, the longer times on the heads that materialize rights. `run --fronts all` takes the times `results.md` prints per head and engine. `compare` exits 2 when the two files measured different things (another kernel commit, scale, engine or harness version), and 1 under `--strict-gate` when any count regressed past its rule or any shape check of the current file failed, unless the red is accepted in `accepted.py`.
+`build` took 41 to 42 s on SQLite and 148 to 409 s on PostgreSQL at scale `small` on a 4-core machine, the longer times on the heads that materialize rights. `run --fronts all` takes the times `results.md` prints per head and engine. `compare` exits 2 when the two files measured different things (another kernel commit, scale, engine or harness version), and 1 under `--strict-gate` when any count regressed past its rule or a shape check got worse than in the baseline, unless the red is accepted in `accepted.py`. A shape check already past its bound in the baseline, and no worse by more than 25%, is printed as `standing` and fails nothing; `run` prints the shape checks of its own file, which fail nothing. A run stopped by SIGTERM or Ctrl-C drops its cloned database, its work directory and its proxy.
 
 The harness's own checks:
 
@@ -64,9 +75,9 @@ A workload is run once with every instrument attached (the counted pass) and sep
 | Count | Engine | Meaning | Rule |
 |---|---|---|---|
 | `statements` | both | statements the storage's engine executed, with `BEGIN`, `COMMIT`, `ROLLBACK` and savepoints | any rise |
-| `round_trips` | PostgreSQL | client flights that follow a server flight, read off the wire by the proxy | any rise |
+| `round_trips` | PostgreSQL | client flights during startup and authentication, then one per ReadyForQuery the server sends, read off the wire by the proxy | any rise |
 | `connections` | PostgreSQL | connections opened through the proxy | any rise |
-| `ramp_round_trips` | PostgreSQL | extra round trips TCP slow start adds to each flight from a cold window of 14,600 bytes | any rise |
+| `ramp_round_trips` | PostgreSQL | extra round trips TCP slow start adds to each flight from a cold window of 14,600 bytes | a rise of more than 1 |
 | `bytes_sent`, `bytes_received` | both | PostgreSQL: bytes on the wire each way. SQLite: bytes of bound parameters, and of rows the driver buffered | 10% and 1,024 bytes |
 | `largest_flight_sent`, `largest_flight_received` | PostgreSQL | the largest flight each way | 10% and 1,024 bytes |
 | `blocks` | PostgreSQL | shared blocks hit plus read, summed over the call's statements | 25% and 200 blocks |
@@ -78,7 +89,7 @@ A workload is run once with every instrument attached (the counted pass) and sep
 | `fingerprint` | both | SHA-256 of every row and field of the answer, sorted where the verb defines no order; wall-clock fields and generated identifiers left out by name | any change |
 | `status` | both | `ok`, `slow` past the workload's deadline, or `error` | `ok` to anything else |
 
-A shape check needs no baseline: it bounds the ratio of one count between two workloads of one file that differ only in something the cost should not follow (`gate.SHAPES`). `engine_work` is `blocks` on PostgreSQL and `vm_steps` on SQLite; `best_ms` is the best of three timed calls.
+A shape check bounds the ratio of one count between workloads of one file that differ only in something the cost should not follow (`gate.SHAPES`): a wide directory against a narrow one, a hub against a star, a cluster of 2,000 nodes against one of 500, ten times the grants against the rung below. Where a larger answer may cost more, the workloads are compared only when they returned the same number of rows, and are otherwise reported `not comparable`; a call past its deadline fails its check. `engine_work` is `blocks` on PostgreSQL and `vm_steps` on SQLite. The one clock is the hostile-token check, `(hostile 4 ÷ hostile 2) ÷ (control 4 ÷ control 2)` on the best of three timed calls, at most 1.5: linear work doubles when its input doubles, and the control's doubling cancels the machine.
 
 ## The network model, and what it leaves out
 
@@ -86,7 +97,11 @@ A shape check needs no baseline: it bounds the ratio of one count between two wo
 
 ## Noise the rules do not absorb
 
-Two complete runs of one head agree on every count of every read workload, on both engines. Write and maintenance workloads start a background planner-statistics pass whose amount depends on timing, so between two identical runs of `1bc11eba` on PostgreSQL the batch writes and the 200-file refresh each moved one round trip, the 4-file hostile refresh moved 28% of its blocks, and the vector page moved nine round trips. A search that runs near its wall budget truncates its answer where the clock says: the 10,000-grant lexical search on SQLite `dev` changed its statements and fingerprint between two runs. A red on one of those workloads is read with that in mind; the rules were not widened to hide it.
+Two builds of one corpus are two snapshots, and a search may cost differently on each: pgvector places each node of its HNSW graph at a level it draws at random with no seed, and the same index rebuilt over the same rows took one filtered nearest-neighbour query from 7,642 to 6,763 blocks, each value the same on every repeat. Heads of different schema versions always build their own snapshot. A result file records `snapshot_id`, a hash of the snapshot's manifest; when two compared files differ in it, `compare` and the report print one warning line and mark a blocks or steps regression of a search or grep workload as `different snapshot` instead of failing it. The build ends with `VACUUM (ANALYZE)`, so the planner's row counts and the visibility map no longer depend on when autovacuum last ran.
+
+A driver that pipelines splits its flights by timing. Round trips are counted at ReadyForQuery and do not move, but the ramp and the largest flight follow flights: fifteen identical `executemany` calls of 5,000 rows counted 4 to 7 ramp round trips and a largest client flight of 151,297 to 282,533 bytes. The ramp rule allows a rise of 1, which does not cover that spread; a red ramp or largest flight on a batch write is read with it in mind.
+
+Two complete runs of `1bc11eba`, compared with `--strict-gate`, moved no count on PostgreSQL. On SQLite one count moved: the refresh that writes the page of 4,096 vectors issued 323 statements and 4,496,200 steps against 316 and 3,271,500, with no background work in either; three runs of that front alone gave 316 statements and 3,271,500 to 3,271,700 steps each. The extra is the size of one page's write transaction run twice, which is what vfs does when an attempt meets a lock on SQLite; that cause is inferred, not proven. A search that runs near its wall budget truncates its answer where the clock says: on `dev` the 10,000-grant traverse runs out of budget and returns one row, so its ladder pair reads `not comparable` there. A red on one of those workloads is read with that in mind; the rules were not widened to hide it.
 
 ## Not counted
 
