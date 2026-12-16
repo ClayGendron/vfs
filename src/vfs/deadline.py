@@ -83,6 +83,23 @@ _VERB_CEILINGS: Final[ContextVar[VerbCeilings | None]] = ContextVar("vfs_verb_ce
 _READ_BUDGET: Final[ContextVar[ReadBudget | None]] = ContextVar("vfs_read_budget", default=None)
 _STORED_PATH_BUDGET: Final[ContextVar[int | None]] = ContextVar("vfs_stored_path_budget", default=None)
 _INTERNAL_READ: Final[ContextVar[bool]] = ContextVar("vfs_internal_read", default=False)
+_EXEC_DEPTH: Final[ContextVar[int]] = ContextVar("vfs_exec_depth", default=0)
+
+
+def current_exec_depth() -> int:
+    """Return the active nesting depth of ``exec`` calls (tools and scripts), ``0`` outside ``exec``."""
+    return _EXEC_DEPTH.get()
+
+
+@contextmanager
+def exec_depth_scope() -> Generator[int]:
+    """Increment the active ``exec`` nesting depth by one for the duration of this block."""
+    depth = _EXEC_DEPTH.get() + 1
+    token = _EXEC_DEPTH.set(depth)
+    try:
+        yield depth
+    finally:
+        _EXEC_DEPTH.reset(token)
 
 
 def current_row_ceiling() -> int | None:

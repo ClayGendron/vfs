@@ -27,7 +27,7 @@ from tests.support.base_doubles import BindableStorage, CannedStorage, RecorderS
 from tests.support.kernel_store import PROBE_TABLE, file_rows, files_in, probe_kind, probe_rows, probe_table
 from tests.support.server_schemas import server_schema
 from tests.support.statements import is_statistics_statement
-from vfs import Authority, Decision, Principal, Step, ToolError, WriteStep, policy, tool
+from vfs import AsyncToolContext, Authority, Decision, Principal, Step, ToolContext, ToolError, WriteStep, policy, tool
 from vfs.base import AsyncVirtualFileSystem
 from vfs.embedding import HashEmbeddingProvider
 from vfs.exceptions import ValidationError, WriteConflictError
@@ -1303,3 +1303,35 @@ def test_sync_exec_tools_system_exit_keyboard_interrupt_and_close() -> None:
     assert entered.is_set()
     fs.close()
     release.set()
+
+
+def test_sync_exec_with_plain_and_async_tool_contexts() -> None:
+    """Mutant: deadlock or fail when running plain ToolContext or AsyncToolContext tools via VirtualFileSystem."""
+
+    @tool
+    def plain_copy(src: str, dest: str, ctx: ToolContext) -> str:
+        body = ctx.read(src).one().content or ""
+        res = ctx.write(path=dest, content=body.upper())
+        return f"plain:{res.success}"
+
+    @tool
+    async def async_copy(src: str, dest: str, ctx: AsyncToolContext) -> str:
+        body = (await ctx.read(src)).one().content or ""
+        res = await ctx.write(path=dest, content=body.lower())
+        return f"async:{res.success}"
+
+    sys_auth = Authority.system()
+    ann = Authority.of(Principal("ann"))
+    with VirtualFileSystem(storage=InMemoryStorage()) as fs:
+        fs.add_tool(plain_copy)
+        fs.add_tool(async_copy)
+        assert fs.mkdir("/work", authority=sys_auth).success
+        assert fs.write(path="/work/in.txt", content="MiXeD", authority=sys_auth).success
+
+        r1 = fs.exec("/bin/plain_copy", ["in.txt", "upper.txt"], cwd="/work", authority=ann)
+        assert r1.success and r1.stdout == "plain:True"
+        assert fs.read("/work/upper.txt", authority=ann).one().content == "MIXED"
+
+        r2 = fs.exec("/bin/async_copy", ["upper.txt", "lower.txt"], cwd="/work", authority=ann)
+        assert r2.success and r2.stdout == "async:True"
+        assert fs.read("/work/lower.txt", authority=ann).one().content == "mixed"

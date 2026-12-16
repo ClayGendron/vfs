@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import datetime
+import inspect
 import json
 import logging
+import pickle
 import subprocess
 import sys
 import threading
@@ -18,24 +20,33 @@ import pytest
 from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy import select
 
-from tests.support.base_doubles import BindableStorage, RecorderStorage
+from tests.support.base_doubles import BindableStorage, RecorderStorage, RunnerStorage
 from tests.support.server_schemas import server_storage
 from tests.support.statements import recorded
 from vfs import (
+    AsyncToolContext,
     AsyncVirtualFileSystem,
     Authority,
     Decision,
+    Edge,
+    EditOperation,
+    Entry,
     InMemoryStorage,
     Principal,
+    SessionLabel,
     SQLiteStorage,
+    Step,
     Tool,
+    ToolContext,
     ToolError,
+    TwoPathOperation,
     policy,
     tool,
 )
 from vfs import catalogue as catalogue_module
 from vfs import offload as offload_module
 from vfs import tool_input as tool_input_module
+from vfs.call_ids import current_call
 from vfs.catalogue import (
     CATALOGUE_SLICE,
     TOOL_CHECK_OFFLOAD_BYTES,
@@ -49,9 +60,11 @@ from vfs.kernel_store.turns import NO_TURN
 from vfs.offload import MEASURE_OFFLOAD_ITEMS
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind, Outcome, Rows, Run, Rungs, Severity, classified
+from vfs.session import _SESSION_METHODS
 from vfs.steps import ExecStep, LsStep, ReadStep, StatStep, WriteStep
 from vfs.storage import TransportError
 from vfs.storage.protocol import RUNGS_AT
+from vfs.tool_context import build_tool_context
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
@@ -2221,7 +2234,7 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
         "@tool\n"
         "def quick():\n"
         "    return 'fast'\n"
-        "fs = AsyncVirtualFileSystem()\n"
+        "fs = AsyncVirtualFileSystem(log=False)\n"
         "fs.add_tool(hold)\n"
         "fs.add_tool(quick)\n"
         "loop1 = asyncio.new_event_loop()\n"
@@ -3619,3 +3632,1085 @@ async def test_part6_review_offload_deadlines_and_surrogates(monkeypatch: pytest
         h_rel.set()
         await holder
         await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# Part 7: ToolContext and AsyncToolContext
+# ---------------------------------------------------------------------------
+
+
+async def test_a_tool_reads_and_writes_as_its_caller() -> None:
+    """Mutant: ignore caller rights or cwd when a tool reads and writes through its context."""
+
+    @tool
+    async def translate(file: str, to: str, ctx: AsyncToolContext) -> str:
+        """Translate a file and save the result beside it."""
+        r = await ctx.read(file)
+        if not r.success:
+            return f"read_err:{r.errors[0].kind}\n"
+        text = r.rows[0].content or ""
+        w = await ctx.write(path=f"{file}.{to}", content=f"[{to}] {text}")
+        if not w.success:
+            return f"write_err:{w.errors[0].kind}\n"
+        return "saved\n"
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(translate)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+    assert (await fs.write(path="/work/report.md", content="hello", authority=SYSTEM)).success
+    assert (await fs.set_posture("/bin", "none", authority=SYSTEM)).success
+    assert (await fs.set_posture("/work", "none", authority=SYSTEM)).success
+    assert (await fs.grant("/bin/translate", "ann", "contribute", authority=SYSTEM)).success
+    assert (await fs.grant("/work", "ann", "contribute", authority=SYSTEM)).success
+    bob = Authority.of(Principal("bob"))
+    assert (await fs.grant("/bin/translate", "bob", "contribute", authority=SYSTEM)).success
+    assert (await fs.grant("/work", "bob", "read", authority=SYSTEM)).success
+
+    # Ann holds contribute in /work: reads /work/report.md and writes /work/report.md.fr.
+    r_ann = await fs.exec("/bin/translate", ["report.md", "fr"], cwd="/work", authority=ANN)
+    assert r_ann.success and r_ann.exit_code == 0 and r_ann.stdout == "saved\n"
+    assert (await fs.read("/work/report.md.fr", authority=SYSTEM)).one().content == "[fr] hello"
+
+    # Bob holds contribute at the tool and read at /work: write is vfs.permission_denied, nothing written.
+    r_bob = await fs.exec("/bin/translate", ["report.md", "de"], cwd="/work", authority=bob)
+    assert r_bob.success and r_bob.exit_code == 0 and r_bob.stdout == "write_err:vfs.permission_denied\n"
+    assert not (await fs.stat("/work/report.md.de", authority=SYSTEM)).success
+    await fs.close()
+
+
+def test_a_context_has_the_routed_verbs_and_cli() -> None:
+    """Mutant: drift between _SESSION_METHODS / AsyncVirtualFileSystem and ToolContext / AsyncToolContext."""
+    assert len(_SESSION_METHODS) == 29
+    for cls, expect_coro in ((AsyncToolContext, True), (ToolContext, False)):
+        for name in sorted(_SESSION_METHODS):
+            assert hasattr(cls, name), f"{cls.__name__} missing verb {name!r}"
+            method = getattr(cls, name)
+            assert inspect.iscoroutinefunction(method) is expect_coro, (cls.__name__, name)
+            ctx_sig = inspect.signature(method)
+            fs_sig = inspect.signature(getattr(AsyncVirtualFileSystem, name))
+            ctx_params = [(p.name, p.kind) for p in ctx_sig.parameters.values() if p.name != "self"]
+            fs_params = [(p.name, p.kind) for p in fs_sig.parameters.values() if p.name not in ("self", "authority")]
+            assert ctx_params == fs_params, (cls.__name__, name, ctx_params, fs_params)
+
+
+def test_a_context_has_no_way_to_ask_or_to_configure() -> None:
+    """Mutant: expose session lifecycle, interrupt/job, or kernel configuration methods on contexts."""
+    forbidden = (
+        "interrupt",
+        "jobs",
+        "resume",
+        "start_turn",
+        "turns",
+        "rewind",
+        "fork",
+        "audience",
+        "temp_path",
+        "add_tool",
+        "add_mount",
+        "add_policy",
+    )
+    for cls in (ToolContext, AsyncToolContext):
+        for name in forbidden:
+            assert not hasattr(cls, name), f"{cls.__name__} unexpectedly exposes {name!r}"
+
+
+async def test_a_nested_call_is_the_sessions_and_passes_no_guard() -> None:
+    """Mutant: drop session filing/rewind, enforce write guard on tool calls, or deny session folder."""
+
+    @tool
+    async def touch_and_read(
+        target: str,
+        body: str,
+        read_also: str,
+        use_folder: bool,
+        ctx: AsyncToolContext,
+    ) -> dict[str, Any]:
+        r_extra = await ctx.read(read_also)
+        w = await ctx.write(path=target, content=body)
+        folder_ok = False
+        if use_folder and ctx.authority.session_folder is not None:
+            scratch = f"{ctx.authority.session_folder}/tool_note.txt"
+            wf = await ctx.write(path=scratch, content="scratch-body")
+            rf = await ctx.read(scratch)
+            folder_ok = wf.success and rf.success and rf.one().content == "scratch-body"
+        return {
+            "write_ok": w.success,
+            "write_err": w.errors[0].kind if w.errors else None,
+            "read_ok": r_extra.success,
+            "folder_ok": folder_ok,
+        }
+
+    class _NoRecordStorage(InMemoryStorage):
+        def traits(self) -> dict[str, str]:
+            declared = dict(super().traits())
+            declared.pop("session_changes", None)
+            return declared
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(touch_and_read)
+    no_record_store = _NoRecordStorage()
+    await fs.add_mount(no_record_store, "/norec", authority=SYSTEM)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+    assert (await fs.write(path="/work/guarded.txt", content="v1", authority=SYSTEM)).success
+    assert (await fs.write(path="/work/unseen.txt", content="u1", authority=SYSTEM)).success
+
+    sess = await fs.session("s-tool", principal="ann")
+    turn = await sess.start_turn("t1")
+    # Session reads /work/guarded.txt at v1, then external writer moves it to v2.
+    assert (await sess.read("/work/guarded.txt")).success
+    assert (await fs.write(path="/work/guarded.txt", content="v2", authority=SYSTEM)).success
+
+    # Tool overwrites /work/guarded.txt (NOT refused vfs.conflict.changed!), reads /work/unseen.txt,
+    # and writes/reads inside the session's folder.
+    r1 = await sess.exec(
+        "/bin/touch_and_read",
+        arguments={
+            "target": "/work/guarded.txt",
+            "body": "v3-by-tool",
+            "read_also": "/work/unseen.txt",
+            "use_folder": True,
+        },
+    )
+    assert r1.success and json.loads(r1.stdout) == {
+        "write_ok": True,
+        "write_err": None,
+        "read_ok": True,
+        "folder_ok": True,
+    }
+    assert (await fs.read("/work/guarded.txt", authority=SYSTEM)).one().content == "v3-by-tool"
+
+    # File the tool read (/work/unseen.txt) was NOT remembered by the session's guard:
+    # moving it externally and then writing through the session succeeds with no conflict.
+    assert (await fs.write(path="/work/unseen.txt", content="u2-external", authority=SYSTEM)).success
+    assert (await sess.write(path="/work/unseen.txt", content="u3-session")).success
+
+    # Call log records nested write with session owner_id, session_id, and turn; rewind puts file back.
+    call_rows = await _fetch_call_rows(fs._kernel_store)
+    nested_writes = [row for row in call_rows if row["verb"] == "write" and row["session_id"] == "s-tool"]
+    assert len(nested_writes) >= 1
+    assert all(row["session_owner_id"] == "ann" and row["turn_id"] == turn.id for row in nested_writes)
+
+    rewound = await sess.rewind(before_turn="t1", files=True)
+    assert rewound.files is not None and rewound.files.success
+    assert (await fs.read("/work/guarded.txt", authority=SYSTEM)).one().content == "v2"
+
+    # On a mount whose storage keeps no session change record, the tool's write is refused vfs.unsupported.
+    await sess.start_turn("t2")
+    r_norec = await sess.exec(
+        "/bin/touch_and_read",
+        arguments={
+            "target": "/norec/x.txt",
+            "body": "nope",
+            "read_also": "/work/unseen.txt",
+            "use_folder": False,
+        },
+    )
+    assert r_norec.success and json.loads(r_norec.stdout)["write_err"] == ErrorKind.unsupported.value
+    await fs.close()
+
+
+async def test_a_line_or_a_program_run_from_a_body_is_whole() -> None:
+    """Mutant: cut/save nested cli or exec inside a tool body, or mutate the session's stored shell."""
+
+    @tool
+    async def run_long(ctx: AsyncToolContext) -> str:
+        # Run a line that prints 40,000+ chars and cds elsewhere.
+        r = await ctx.cli("cd /other; seq 1 9000")
+        assert r.success and r.saved == ()
+        assert len(r.stdout) > 40_000
+        # Return 40,000+ chars from the outer tool itself -> cut and saved ONCE by outer exec.
+        return r.stdout
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(run_long)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+    assert (await fs.mkdir("/other", authority=SYSTEM)).success
+
+    sess = await fs.session("s-whole", principal="ann")
+    # Put session's stored shell in /work.
+    assert (await sess.cli("cd /work")).success
+    assert (await sess.cli("pwd")).stdout.strip() == "/work"
+
+    outer = await sess.exec("/bin/run_long", cwd="/work")
+    assert outer.success and len(outer.saved) == 1
+    out_dir = f"{sess.temp_path}/output"
+    listed = await fs.ls(out_dir, authority=SYSTEM)
+    # Exactly ONE saved file (for the outer tool's own return, NONE for the nested ctx.cli).
+    assert len(listed.rows) == 1
+    # Session's stored shell did NOT move to /other.
+    assert (await sess.cli("pwd")).stdout.strip() == "/work"
+    await fs.close()
+
+
+async def test_a_relative_path_is_joined_to_the_directory() -> None:
+    """Mutant: mis-join relative paths, join patterns/cursors, skip default cwd scope, or raise on bad path."""
+
+    @tool
+    async def show_cwd(ctx: AsyncToolContext) -> str:
+        return str(ctx.cwd)
+
+    @tool
+    async def probe_paths(ctx: AsyncToolContext) -> dict[str, Any]:
+        # Write, read, stat, ls, edit (single & batch), move, copy, delete, restore (with to=),
+        # mkedge, rmedge, traverse, glob/grep/search with paths= and without paths=, cli, exec, and bad paths.
+        assert (await ctx.write(path="./a.txt", content="hello alpha")).success
+        assert (await ctx.write(path="../top.txt", content="hello top")).success
+        assert (await ctx.write(path="/abs.txt", content="hello abs")).success
+
+        assert (await ctx.read("./a.txt")).one().content == "hello alpha"
+        assert (await ctx.read("../top.txt")).one().content == "hello top"
+        assert (await ctx.read("/abs.txt")).one().content == "hello abs"
+
+        assert (await ctx.edit("./a.txt", edits=[EditOperation("alpha", "beta")])).success
+        assert (await ctx.read("a.txt")).one().content == "hello beta"
+
+        assert (await ctx.copy("a.txt", "b.txt")).success
+        assert (await ctx.move(moves=[TwoPathOperation("./b.txt", "./c.txt")])).success
+        assert (await ctx.copy(copies=[("c.txt", "./d.txt")])).success
+
+        ls_names = sorted(str(row.path) for row in (await ctx.ls(".")).rows)
+        assert "/work/a.txt" in ls_names and "/work/c.txt" in ls_names and "/work/d.txt" in ls_names
+
+        assert (await ctx.mkedge(source="./a.txt", target="./c.txt", edge_type="links")).success
+        tr = await ctx.traverse("outbound", "./a.txt")
+        assert "/work/c.txt" in {str(n.path) for n in tr.nodes}
+        assert (await ctx.rmedge(source="a.txt", target="c.txt", edge_type="links")).success
+
+        assert (await ctx.delete("./d.txt")).success
+        assert (await ctx.restore("/trash/work/d.txt", to="./restored.txt")).success
+        assert (await ctx.read("restored.txt")).one().content == "hello beta"
+
+        # glob/grep/search with no paths= are scoped to ctx.cwd (/work), never seeing /top.txt or /abs.txt.
+        g_default = sorted(str(r.path) for r in (await ctx.glob("*.txt")).rows)
+        gr_default = sorted(str(r.path) for r in (await ctx.grep("hello")).rows)
+        s_default = sorted(str(r.path) for r in (await ctx.search("hello")).rows)
+
+        # Explicit relative paths= joins to ctx.cwd; patterns/cursors left untouched.
+        assert (await ctx.mkdir("sub")).success
+        assert (await ctx.write(path="sub/s.txt", content="hello sub")).success
+        g_rel = sorted(str(r.path) for r in (await ctx.glob("*.txt", paths=["./sub"])).rows)
+        gr_rel = sorted(str(r.path) for r in (await ctx.grep("hello", paths=["sub"], globs=("*.txt",))).rows)
+        ls_paged = await ctx.ls(".", limit=1)
+        ls_next = await ctx.ls(".", after=ls_paged.next_after)
+        assert ls_paged.success and ls_next.success
+
+        # Relative entries via model_construct and relative Edge via model_construct.
+        rel_entry = Entry.model_construct(path="mc.txt", name="mc.txt", content="mc", kind="file", source="text")
+        assert (await ctx.write([rel_entry])).success
+        assert (await ctx.read("/work/mc.txt")).one().content == "mc"
+        rel_edge = Edge.model_construct(source="a.txt", target="mc.txt", edge_type="refs")
+        assert (await ctx.mkedge([rel_edge])).success
+
+        # ctx.cli and ctx.exec default to ctx.cwd.
+        cli_pwd = (await ctx.cli("pwd")).stdout.strip()
+        exec_cwd = (await ctx.exec("/bin/show_cwd")).stdout.strip()
+
+        # Invalid path (NUL or over MAX_PATH_LENGTH) returns vfs.invalid and never raises.
+        bad_nul = await ctx.read("bad\x00name")
+        bad_long = await ctx.read("x" * (MAX_PATH_LENGTH + 1))
+        assert not bad_nul.success and bad_nul.errors[0].kind == ErrorKind.invalid
+        assert not bad_long.success and bad_long.errors[0].kind == ErrorKind.invalid
+
+        return {
+            "g_default": g_default,
+            "gr_default": gr_default,
+            "s_default": s_default,
+            "g_rel": g_rel,
+            "gr_rel": gr_rel,
+            "cli_pwd": cli_pwd,
+            "exec_cwd": exec_cwd,
+        }
+
+    @tool
+    async def run_local(ctx: AsyncToolContext) -> str:
+        res = await ctx.exec("local_prog")
+        assert res.success, res.stderr
+        return res.stdout
+
+    store = InMemoryStorage()
+    runner = RunnerStorage()
+    fs = AsyncVirtualFileSystem(storage=store)
+    await fs.add_mount(runner, "/runner", authority=SYSTEM)
+    fs.add_tool(show_cwd)
+    fs.add_tool(probe_paths)
+    fs.add_tool(run_local)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+    assert (await fs.write(path="/work/seeded.txt", content="hello seeded", authority=SYSTEM)).success
+    assert (await fs.write(path="/outside.txt", content="hello outside", authority=SYSTEM)).success
+    await store.rebuild()
+
+    r = await fs.exec("/bin/probe_paths", cwd="/work", authority=ANN)
+    assert r.success, r.stderr
+    data = json.loads(r.stdout)
+    assert "/top.txt" not in data["g_default"] and "/abs.txt" not in data["g_default"]
+    assert "/outside.txt" not in data["g_default"] and "/work/a.txt" in data["g_default"]
+    assert "/top.txt" not in data["gr_default"] and "/work/a.txt" in data["gr_default"]
+    assert "/outside.txt" not in data["s_default"] and "/work/seeded.txt" in data["s_default"]
+    assert data["g_rel"] == ["/work/sub/s.txt"]
+    assert data["gr_rel"] == ["/work/sub/s.txt"]
+    assert data["cli_pwd"] == "/work"
+    assert data["exec_cwd"] == "/work"
+
+    # ctx.exec("local_prog") from cwd=/runner invokes /runner/local_prog on the mount with cwd=/runner.
+    r_local = await fs.exec("/bin/run_local", cwd="/runner", authority=ANN)
+    assert r_local.success
+    exec_calls = [payload for op, payload in runner.calls if op == "exec"]
+    assert len(exec_calls) == 1
+    assert str(exec_calls[0]["path"]) == "/local_prog"
+    assert str(exec_calls[0]["cwd"]) == "/runner"
+    await fs.close()
+
+
+@pytest.mark.slow
+async def test_a_batch_of_relative_paths_costs_what_absolute_ones_cost() -> None:
+    """Mutant: resolve relative batch entries one by one with extra queries instead of one pass."""
+
+    @tool
+    async def bulk_write(relative: bool, ctx: AsyncToolContext) -> int:
+        if relative:
+            entries = [
+                Entry.model_construct(path=f"f{i}.txt", name=f"f{i}.txt", content="x", kind="file", source="text")
+                for i in range(10_000)
+            ]
+        else:
+            entries = [Entry(path=Path(f"/work/f{i}.txt"), content="x") for i in range(10_000)]
+        res = await ctx.write(entries)
+        assert res.success
+        return len(res.rows)
+
+    async def _run_count(relative: bool) -> int:
+        store = InMemoryStorage()
+        fs = AsyncVirtualFileSystem(storage=store)
+        fs.add_tool(bulk_write)
+        assert (await fs.mkdir("/work", authority=SYSTEM)).success
+        stmts = recorded(store)
+        r = await fs.exec("/bin/bulk_write", arguments={"relative": relative}, cwd="/work", authority=SYSTEM)
+        assert r.success and r.stdout == "10000\n"
+        count = len(stmts)
+        await fs.close()
+        return count
+
+    rel_stmts = await _run_count(relative=True)
+    abs_stmts = await _run_count(relative=False)
+    assert rel_stmts == abs_stmts
+
+
+async def test_the_four_facts_of_a_call() -> None:
+    """Mutant: misreport authority, cwd, immutable env, or SessionLabel (including two owners sharing one id)."""
+
+    @tool
+    async def inspect_facts(ctx: AsyncToolContext) -> dict[str, Any]:
+        env_immutable = False
+        env_any: Any = ctx.env
+        try:
+            env_any["MUTATED"] = "yes"
+        except TypeError:
+            env_immutable = True
+        sess = ctx.session
+        assert sess is None or isinstance(sess, SessionLabel)
+        # Perform a nested stat so we can verify its call-log row carries owner_id and session_id.
+        await ctx.stat("/")
+        return {
+            "actor": ctx.authority.actor.sub,
+            "anonymous": ctx.authority.is_anonymous,
+            "folder": ctx.authority.session_folder,
+            "cwd": str(ctx.cwd),
+            "env": dict(ctx.env),
+            "env_immutable": env_immutable,
+            "session": (
+                {
+                    "owner_id": sess.owner_id,
+                    "id": sess.id,
+                    "turn_id": sess.turn_id,
+                    "turn_number": sess.turn_number,
+                }
+                if sess is not None
+                else None
+            ),
+        }
+
+    # 1. Direct call with no authority reads default_authority; env empty and immutable; session is None.
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), default_authority=ANN)
+    fs.add_tool(inspect_facts)
+    r_def = await fs.exec("/bin/inspect_facts", cwd="/")
+    assert r_def.success
+    d_def = json.loads(r_def.stdout)
+    assert d_def["actor"] == "ann" and not d_def["anonymous"] and d_def["folder"] is None
+    assert d_def["cwd"] == "/" and d_def["env"] == {} and d_def["env_immutable"] is True
+    assert d_def["session"] is None
+
+    # 2. Direct call with explicit env and cwd.
+    r_env = await fs.exec("/bin/inspect_facts", cwd="/work", env={"A": "1"}, authority=ANN)
+    assert r_env.success
+    d_env = json.loads(r_env.stdout)
+    assert d_env["cwd"] == "/work" and d_env["env"] == {"A": "1"} and d_env["env_immutable"] is True
+
+    # 3. Two sessions sharing one id across two owners read distinct SessionLabels with turn and folder.
+    s_ann = await fs.session("shared-id", principal="ann")
+    t_ann = await s_ann.start_turn("turn-a")
+    s_bob = await fs.session("shared-id", principal="bob")
+    t_bob = await s_bob.start_turn("turn-b")
+
+    d_ann = json.loads((await s_ann.exec("/bin/inspect_facts")).stdout)
+    d_bob = json.loads((await s_bob.exec("/bin/inspect_facts")).stdout)
+    assert d_ann["session"] == {
+        "owner_id": "ann",
+        "id": "shared-id",
+        "turn_id": t_ann.id,
+        "turn_number": t_ann.number,
+    }
+    assert d_bob["session"] == {
+        "owner_id": "bob",
+        "id": "shared-id",
+        "turn_id": t_bob.id,
+        "turn_number": t_bob.number,
+    }
+    assert d_ann["folder"] == s_ann.temp_path and d_bob["folder"] == s_bob.temp_path
+    assert d_ann["folder"] != d_bob["folder"]
+
+    # Nested stat rows carry session_owner_id and session_id.
+    rows = await _fetch_call_rows(fs._kernel_store)
+    stat_owners = {
+        (row["session_owner_id"], row["session_id"])
+        for row in rows
+        if row["verb"] == "stat" and row["session_id"] == "shared-id"
+    }
+    assert stat_owners == {("ann", "shared-id"), ("bob", "shared-id")}
+    await fs.close()
+
+
+async def test_nested_calls_are_judged_logged_with_parent_and_carry_via() -> None:
+    """Mutant: skip policies on nested calls, drop parent_call_id, or invent a non-None via for direct exec."""
+    seen: list[tuple[str, Any]] = []
+    deny_write = False
+
+    @policy
+    async def audit_all(step: Step) -> Decision:
+        seen.append((step.verb, step.via))
+        if deny_write and isinstance(step, WriteStep):
+            return Decision.deny("writes blocked")
+        return Decision.allow()
+
+    @tool
+    async def read_and_write(ctx: AsyncToolContext) -> dict[str, Any]:
+        s = await ctx.stat("/doc.txt")
+        w = await ctx.write(path="/out.txt", content="hi")
+        return {
+            "stat_ok": s.success,
+            "write_ok": w.success,
+            "write_err": w.errors[0].kind if w.errors else None,
+        }
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(read_and_write)
+    fs.add_policy(audit_all)
+    assert (await fs.write(path="/doc.txt", content="doc", authority=SYSTEM)).success
+
+    # Allowed run: policy sees exec then stat then write, each with via=None (line via waits on Part 9).
+    seen.clear()
+    r1 = await fs.exec("/bin/read_and_write", authority=ANN)
+    assert r1.success and json.loads(r1.stdout) == {"stat_ok": True, "write_ok": True, "write_err": None}
+    assert seen == [("exec", None), ("stat", None), ("write", None)]
+
+    # Call log parent_call_id of nested stat and write points to the exec's call_id.
+    rows = await _fetch_call_rows(fs._kernel_store)
+    exec_rows = [row for row in rows if row["verb"] == "exec"]
+    assert len(exec_rows) == 1
+    exec_id = exec_rows[0]["call_id"]
+    children = [row["verb"] for row in rows if row["parent_call_id"] == exec_id]
+    assert children == ["stat", "write"]
+
+    # Policy denying write denies the tool's write while letting the tool itself run.
+    deny_write = True
+    seen.clear()
+    r2 = await fs.exec("/bin/read_and_write", authority=ANN)
+    assert r2.success and json.loads(r2.stdout) == {
+        "stat_ok": True,
+        "write_ok": False,
+        "write_err": ErrorKind.policy_denied.value,
+    }
+    assert seen == [("exec", None), ("stat", None), ("write", None)]
+    await fs.close()
+
+
+async def test_the_depth_of_exec_bounds_depth_and_not_count() -> None:
+    """Mutant: leak exec depth on return, spend hop_budget on tools, or fail to cap recursive exec."""
+    recurse_entries = 0
+
+    @tool
+    async def recurse(ctx: AsyncToolContext) -> dict[str, Any]:
+        nonlocal recurse_entries
+        recurse_entries += 1
+        inner = await ctx.exec("/bin/recurse")
+        if not inner.success:
+            return {"stopped_code": inner.exit_code, "kind": inner.errors[0].kind}
+        return json.loads(inner.stdout)
+
+    @tool
+    async def leaf() -> str:
+        return "ok"
+
+    @tool
+    async def sequential(count: int, ctx: AsyncToolContext) -> int:
+        passed = 0
+        for _ in range(count):
+            r = await ctx.exec("/bin/leaf")
+            if r.success and r.stdout == "ok":
+                passed += 1
+        return passed
+
+    @tool
+    async def probe_at_one(ctx: AsyncToolContext) -> dict[str, Any]:
+        s = await ctx.stat("/exists.txt")
+        l_res = await ctx.ls("/")
+        c = await ctx.cli("[ -f /exists.txt ]")
+        return {"stat": s.success, "ls": l_res.success, "cli_code": c.exit_code}
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), hop_budget=3)
+    fs.add_tool(recurse)
+    fs.add_tool(leaf)
+    fs.add_tool(sequential)
+
+    # Self-recursion stops with status 137 (vfs.budget_exhausted) after hop_budget (3) entries.
+    r_rec = await fs.exec("/bin/recurse", authority=ANN)
+    assert r_rec.success and json.loads(r_rec.stdout) == {
+        "stopped_code": 137,
+        "kind": ErrorKind.budget_exhausted.value,
+    }
+    assert recurse_entries == 3
+
+    # Sequential calls exceeding hop_budget all succeed because depth is returned on exit.
+    r_seq = await fs.exec("/bin/sequential", arguments={"count": 4}, authority=ANN)
+    assert r_seq.success and r_seq.stdout == "4\n"
+    await fs.close()
+
+    # On hop_budget=1, a tool body's stat, ls, and ctx.cli('[ -f ... ]') all succeed (no hop spent).
+    fs1 = AsyncVirtualFileSystem(storage=InMemoryStorage(), hop_budget=1)
+    fs1.add_tool(probe_at_one)
+    assert (await fs1.write(path="/exists.txt", content="yes", authority=SYSTEM)).success
+    r_one = await fs1.exec("/bin/probe_at_one", authority=ANN)
+    assert r_one.success and json.loads(r_one.stdout) == {"stat": True, "ls": True, "cli_code": 0}
+    await fs1.close()
+
+
+async def test_plain_tool_context_loop_thread_refusal_awaitable_current_call_and_pickle() -> None:
+    """Mutant: lose current_call in plain thread, allow loop-thread ToolContext, or allow pickling."""
+    captured_plain: list[ToolContext] = []
+    captured_async: list[AsyncToolContext] = []
+
+    @tool
+    def plain_work(ctx: ToolContext) -> dict[str, Any]:
+        captured_plain.append(ctx)
+        cur = current_call()
+        call_id = cur.call_id if cur is not None else None
+        w = ctx.write(path="plain.txt", content="hello-plain")
+        r = ctx.read("plain.txt")
+        pickle_blocked = False
+        try:
+            pickle.dumps(ctx)
+        except TypeError:
+            pickle_blocked = True
+        return {
+            "call_id": call_id,
+            "write_ok": w.success,
+            "read": r.one().content if r.success else None,
+            "pickle_blocked": pickle_blocked,
+        }
+
+    @tool
+    def plain_returns_coro(ctx: ToolContext) -> Any:
+        async def _inner() -> dict[str, Any]:
+            r = ctx.read("/work/plain.txt")
+            c = ctx.cli("pwd")
+            return {
+                "read_ok": r.success,
+                "read_kind": r.errors[0].kind if r.errors else None,
+                "read_msg": r.errors[0].message if r.errors else "",
+                "cli_code": c.exit_code,
+                "cli_kind": c.errors[0].kind if c.errors else None,
+            }
+
+        return _inner()
+
+    @tool
+    async def async_pickle(ctx: AsyncToolContext) -> bool:
+        captured_async.append(ctx)
+        try:
+            pickle.dumps(ctx)
+        except TypeError:
+            return True
+        return False
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    for t in (plain_work, plain_returns_coro, async_pickle):
+        fs.add_tool(t)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+
+    # Plain tool runs with current_call() equal to the exec's call_id, writes/reads, and refuses pickling.
+    r_plain = await fs.exec("/bin/plain_work", cwd="/work", authority=ANN)
+    assert r_plain.success
+    d_plain = json.loads(r_plain.stdout)
+    assert d_plain["write_ok"] is True and d_plain["read"] == "hello-plain" and d_plain["pickle_blocked"] is True
+    rows = await _fetch_call_rows(fs._kernel_store)
+    exec_row = next(row for row in rows if row["verb"] == "exec")
+    assert d_plain["call_id"] == exec_row["call_id"]
+
+    # Plain function returning an awaitable: verbs run on loop thread are refused vfs.invalid with context's words.
+    r_coro = await fs.exec("/bin/plain_returns_coro", cwd="/work", authority=ANN)
+    assert r_coro.success
+    d_coro = json.loads(r_coro.stdout)
+    assert d_coro["read_ok"] is False and d_coro["read_kind"] == ErrorKind.invalid.value
+    assert "called on the kernel's loop thread; an async tool declares AsyncToolContext" in d_coro["read_msg"]
+    assert d_coro["cli_code"] == 2 and d_coro["cli_kind"] == ErrorKind.invalid.value
+
+    # AsyncToolContext also refuses pickling.
+    r_ap = await fs.exec("/bin/async_pickle", authority=ANN)
+    assert r_ap.success and r_ap.stdout == "true\n"
+    await fs.close()
+
+
+async def test_a_plain_tool_runs_a_plain_tool_under_one_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: deadlock when a plain tool runs a plain tool under TOOL_WORKERS=1."""
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    inner_entries = 0
+
+    @tool(deadline=2.0)
+    def inner_plain(x: str, ctx: ToolContext) -> str:
+        nonlocal inner_entries
+        inner_entries += 1
+        return f"inner:{x}:{ctx.cwd}"
+
+    @tool(deadline=2.0)
+    def outer_plain(ctx: ToolContext) -> str:
+        r = ctx.exec("/bin/inner_plain", ["ok"])
+        assert r.success and r.exit_code == 0, r.stderr
+        return r.stdout
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(inner_plain)
+    fs.add_tool(outer_plain)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+
+    res = await fs.exec("/bin/outer_plain", cwd="/work", authority=ANN)
+    assert res.success and res.exit_code == 0 and res.stdout == "inner:ok:/work"
+    assert inner_entries == 1
+    assert fs._tool_places.held_count == 0
+    await fs.close()
+
+
+async def test_ended_context_answers_cancelled_and_reaches_no_storage() -> None:
+    """Mutant: allow verbs after call return/cancel, write log rows, ask policies, or break fs/session."""
+    kept_plain: list[ToolContext] = []
+    kept_async: list[AsyncToolContext] = []
+    spawned_task: list[asyncio.Task[Any]] = []
+    policy_calls = 0
+
+    @policy
+    async def count_policy(step: Step) -> Decision:
+        nonlocal policy_calls
+        policy_calls += 1
+        return Decision.allow()
+
+    @tool
+    def keep_plain(ctx: ToolContext) -> str:
+        kept_plain.append(ctx)
+        return "done"
+
+    @tool
+    async def keep_async(ctx: AsyncToolContext) -> str:
+        kept_async.append(ctx)
+        gate = asyncio.Event()
+
+        async def _later() -> Any:
+            await gate.wait()
+            return await ctx.read("/a.txt")
+
+        t = asyncio.create_task(_later())
+        spawned_task.append(t)
+        return "done"
+
+    cancel_started = asyncio.Event()
+    cancel_ctx: list[AsyncToolContext] = []
+
+    @tool(deadline=5.0)
+    async def hang_for_cancel(ctx: AsyncToolContext) -> str:
+        cancel_ctx.append(ctx)
+        cancel_started.set()
+        await asyncio.sleep(60)
+        return "never"
+
+    store = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=store)
+    for t in (keep_plain, keep_async, hang_for_cancel):
+        fs.add_tool(t)
+    fs.add_policy(count_policy)
+    assert (await fs.write(path="/a.txt", content="ok", authority=SYSTEM)).success
+    sess = await fs.session("s-end", principal="ann")
+
+    assert (await sess.exec("/bin/keep_plain", cwd="/", env={"K": "V"})).success
+    assert (await sess.exec("/bin/keep_async", cwd="/", env={"K": "V"})).success
+
+    # Cancel a running exec -> ends its context too.
+    t_cancel = asyncio.create_task(fs.exec("/bin/hang_for_cancel", authority=ANN))
+    await cancel_started.wait()
+    t_cancel.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t_cancel
+
+    # After return/cancel: 0 storage statements, 0 new policy calls, 0 new call log rows; four facts still read.
+    rows_before = len(await _fetch_call_rows(fs._kernel_store))
+    pol_before = policy_calls
+    stmts = recorded(store)
+    # Both from loop thread and from a worker thread!
+    rp_loop = kept_plain[0].read("/a.txt")
+    rp_thread = await asyncio.to_thread(kept_plain[0].read, "/a.txt")
+    rp_exec = await asyncio.to_thread(kept_plain[0].exec, "/bin/keep_plain")
+    ra = await kept_async[0].read("/a.txt")
+    ra_cli = await kept_async[0].cli("pwd")
+    rc = await cancel_ctx[0].write(path="/b.txt", content="no")
+    assert len(stmts) == 0
+    assert policy_calls == pol_before
+    assert len(await _fetch_call_rows(fs._kernel_store)) == rows_before
+
+    for ans in (rp_loop, rp_thread, ra, rc):
+        assert not ans.success and ans.errors[0].kind == ErrorKind.cancelled
+    assert not rp_exec.success and rp_exec.exit_code == 130 and rp_exec.errors[0].kind == ErrorKind.cancelled
+    assert not ra_cli.success and ra_cli.exit_code == 130 and ra_cli.errors[0].kind == ErrorKind.cancelled
+
+    # Four facts still read after the context has ended.
+    for c in (kept_plain[0], kept_async[0]):
+        assert c.authority.actor.sub == "ann"
+        assert c.cwd == Path("/") and c.env["K"] == "V"
+        assert c.session is not None and c.session.id == "s-end" and c.session.owner_id == "ann"
+
+    # Spawned task held the same ended context.
+    spawned_task[0].cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await spawned_task[0]
+
+    # Ending contexts leaves session handle and file system serving cleanly.
+    assert (await sess.read("/a.txt")).one().content == "ok"
+    assert (await fs.read("/a.txt", authority=ANN)).one().content == "ok"
+
+    # Handover to a closed loop answers vfs.cancelled and raises nothing.
+    closed_ctx = kept_plain[0]
+    await fs.close()
+    res_closed = await asyncio.to_thread(closed_ctx.read, "/a.txt")
+    assert not res_closed.success and res_closed.errors[0].kind == ErrorKind.cancelled
+
+
+async def test_a_nested_write_in_flight_at_the_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: hang plain thread on cancelled write, miss in-flight message, or let queued call touch storage."""
+    store = InMemoryStorage()
+    real_write = store.write
+    write_entered = asyncio.Event()
+    write_release = asyncio.Event()
+    write_calls = 0
+
+    async def _held_write(*a: Any, **kw: Any) -> Any:
+        nonlocal write_calls
+        write_calls += 1
+        write_entered.set()
+        await write_release.wait()
+        return await real_write(*a, **kw)
+
+    monkeypatch.setattr(store, "write", _held_write)
+    fs = AsyncVirtualFileSystem(storage=store)
+
+    # 1. Plain body's nested write held at commit when deadline fires: thread wakes immediately with
+    #    vfs.cancelled saying a change in flight may have landed.
+    thread_answer: list[Any] = []
+    thread_done = threading.Event()
+
+    @tool(deadline=0.12)
+    def plain_held_write(ctx: ToolContext) -> str:
+        ans = ctx.write(path="/held.txt", content="maybe")
+        thread_answer.append(ans)
+        thread_done.set()
+        return "done"
+
+    fs.add_tool(plain_held_write)
+    r_to = await fs.exec("/bin/plain_held_write", authority=ANN)
+    assert not r_to.success and r_to.exit_code == 124
+    assert write_entered.is_set()
+    # Thread woke immediately without waiting for write_release!
+    assert await asyncio.to_thread(thread_done.wait, 2.0)
+    ans = thread_answer[0]
+    assert not ans.success and ans.errors[0].kind == ErrorKind.cancelled
+    assert "a change in flight may have landed" in ans.errors[0].message
+    write_release.set()
+    await asyncio.sleep(0.02)
+    # Row count deterministically shows /held.txt did not commit because _held_write was cancelled before commit.
+    assert "/held.txt" not in (await fs.ls("/", authority=SYSTEM)).paths
+    assert not (await fs.stat("/held.txt", authority=SYSTEM)).success
+
+    # 2. Spawned async task's call in flight is cancelled when the outer async tool returns.
+    write_entered.clear()
+    write_release.clear()
+    bg_cancelled = asyncio.Event()
+
+    bg_tasks: list[asyncio.Task[None]] = []
+
+    @tool(deadline=5.0)
+    async def spawn_write(ctx: AsyncToolContext) -> str:
+        async def _bg() -> None:
+            try:
+                await ctx.write(path="/bg.txt", content="nope")
+            except asyncio.CancelledError:
+                bg_cancelled.set()
+                raise
+
+        bg_tasks.append(asyncio.create_task(_bg()))
+        await write_entered.wait()
+        return "outer-done"
+
+    fs.add_tool(spawn_write)
+    r_sp = await fs.exec("/bin/spawn_write", authority=ANN)
+    assert r_sp.success and r_sp.stdout == "outer-done"
+    await asyncio.wait_for(bg_cancelled.wait(), timeout=2.0)
+    assert bg_tasks and bg_tasks[0].cancelled()
+    write_release.set()
+
+    # 3. Verb handed over before end and scheduled after end counts 0 calls on root storage.
+    monkeypatch.setattr(store, "write", real_write)
+    queued_reads = 0
+    real_read = store.read
+
+    async def _count_read(*a: Any, **kw: Any) -> Any:
+        nonlocal queued_reads
+        queued_reads += 1
+        return await real_read(*a, **kw)
+
+    monkeypatch.setattr(store, "read", _count_read)
+    loop = asyncio.get_running_loop()
+    ctx_q, lifecycle_q = build_tool_context(
+        fs=fs,
+        authority=ANN,
+        cwd=Path("/"),
+        env={},
+        session=None,
+        is_async=False,
+        loop=loop,
+        call_context=None,
+    )
+    # Hand over from another thread while loop is busy, then end lifecycle BEFORE queued callback runs!
+    started_q = threading.Event()
+    res_q: list[Any] = []
+
+    def _call_from_thread() -> None:
+        started_q.set()
+        res_q.append(ctx_q.read("/anything.txt"))
+
+    # Intercept call_soon_threadsafe to end lifecycle right before running the callback on the loop.
+    real_csts = loop.call_soon_threadsafe
+
+    def _end_before_run(cb: Any, *args: Any) -> Any:
+        def _wrapped() -> None:
+            lifecycle_q.end()
+            cb(*args)
+
+        return real_csts(_wrapped)
+
+    monkeypatch.setattr(loop, "call_soon_threadsafe", _end_before_run)
+    t_q = threading.Thread(target=_call_from_thread)
+    t_q.start()
+    await asyncio.to_thread(t_q.join, 2.0)
+    assert len(res_q) == 1 and not res_q[0].success and res_q[0].errors[0].kind == ErrorKind.cancelled
+    assert queued_reads == 0
+    await fs.close()
+
+
+async def test_an_async_body_is_cancelled_at_its_await(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: swallow CancelledError inside AsyncToolContext verb or allow follow-up verb after cancel."""
+    store = InMemoryStorage()
+    write_entered = asyncio.Event()
+    write_gate = asyncio.Event()
+
+    async def _block_write(*a: Any, **kw: Any) -> Any:
+        write_entered.set()
+        await write_gate.wait()
+        return await InMemoryStorage.write(store, *a, **kw)
+
+    monkeypatch.setattr(store, "write", _block_write)
+    saw_cancel = asyncio.Event()
+    after_cancel_kind: list[str] = []
+
+    @tool(deadline=0.12)
+    async def catch_and_retry(ctx: AsyncToolContext) -> str:
+        try:
+            await ctx.write(path="/slow.txt", content="x")
+        except asyncio.CancelledError:
+            saw_cancel.set()
+            follow = await ctx.stat("/")
+            assert not follow.success
+            after_cancel_kind.append(follow.errors[0].kind)
+            raise
+        return "never"
+
+    fs = AsyncVirtualFileSystem(storage=store)
+    fs.add_tool(catch_and_retry)
+
+    r = await fs.exec("/bin/catch_and_retry", authority=ANN)
+    assert not r.success and r.exit_code == 124
+    assert write_entered.is_set()
+    await asyncio.wait_for(saw_cancel.wait(), timeout=2.0)
+    assert after_cancel_kind == [ErrorKind.cancelled]
+    write_gate.set()
+    await fs.close()
+
+
+async def test_all_29_verbs_on_both_contexts_and_join_edge_cases(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: miss forwarding on any of the 29 verbs, drop closed-loop safety, or mis-join edge batch items."""
+
+    @tool
+    async def exercise_async(ctx: AsyncToolContext) -> str:
+        assert (await ctx.mkdir("a_dir", parents=True)).success
+        assert (await ctx.write(path="a_dir/f.txt", content="alpha")).success
+        assert (await ctx.stat("a_dir/f.txt")).success
+        assert (await ctx.versions("a_dir/f.txt")).success
+        assert (await ctx.tree("a_dir")).success
+        assert (await ctx.chmod("a_dir/f.txt", executable=True)).success
+        assert (await ctx.accept_body("a_dir/f.txt")).success
+        assert (await ctx.grant("a_dir", "ann", "read")).success
+        assert (await ctx.grants("a_dir")).success
+        assert (await ctx.set_posture("a_dir", "read")).success
+        assert (await ctx.revoke("a_dir", "ann")).success
+        assert (await ctx.add_member("group:team", "ann")).success
+        assert (await ctx.remove_member("group:team", "ann")).success
+        assert (await ctx.delete("a_dir/f.txt")).success
+        assert (await ctx.destroy("/trash/work/a_dir/f.txt")).success
+        return "async-ok"
+
+    @tool
+    def exercise_sync(ctx: ToolContext) -> str:
+        assert ctx.mkdir("s_dir", parents=True).success
+        assert ctx.write(path="s_dir/f.txt", content="beta").success
+        assert ctx.read("s_dir/f.txt").one().content == "beta"
+        assert ctx.stat("s_dir/f.txt").success
+        assert ctx.versions("s_dir/f.txt").success
+        assert ctx.ls("s_dir").success
+        assert ctx.tree("s_dir").success
+        assert ctx.edit("s_dir/f.txt", "beta", "gamma").success
+        assert ctx.copy("s_dir/f.txt", "s_dir/g.txt").success
+        assert ctx.move("s_dir/g.txt", "s_dir/h.txt").success
+        assert ctx.chmod("s_dir/h.txt", executable=True).success
+        assert ctx.accept_body("s_dir/h.txt").success
+        assert ctx.mkedge(source="s_dir/f.txt", target="s_dir/h.txt", edge_type="links").success
+        assert ctx.traverse("outbound", "s_dir/f.txt").success
+        assert ctx.rmedge(source="s_dir/f.txt", target="s_dir/h.txt", edge_type="links").success
+        assert ctx.glob("*.txt").success
+        assert ctx.grep("gamma").success
+        assert ctx.search("gamma").success
+        assert ctx.cli("pwd").exit_code == 2  # system actor refused by cli -> confirms forwarding!
+        assert ctx.exec("/bin/exercise_async").success
+        assert ctx.grant("s_dir", "ann", "read").success
+        assert ctx.grants("s_dir").success
+        assert ctx.set_posture("s_dir", "read").success
+        assert ctx.revoke("s_dir", "ann").success
+        assert ctx.add_member("group:team", "ann").success
+        assert ctx.remove_member("group:team", "ann").success
+        assert ctx.delete("s_dir/h.txt").success
+        assert ctx.restore("/trash/work/s_dir/h.txt", to="s_dir/h2.txt").success
+        assert ctx.delete("s_dir/h2.txt").success
+        assert ctx.destroy("/trash/work/s_dir/h2.txt").success
+
+        # Edge cases in path/batch/if_vids join helpers: absolute seqs, bad Entry/Edge/pair items, duplicate if_vids.
+        assert ctx.stat(paths=["/work/s_dir/f.txt"]).success
+        bad_rel_entry = Entry.model_construct(path="bad\x00x", name="bad", content="x", kind="file", source="text")
+        bad_non_entry: Any = ["not-an-entry"]
+        mixed_entries: Any = [bad_rel_entry, "not-an-entry"]
+        assert not ctx.write([bad_rel_entry]).success
+        assert not ctx.write(bad_non_entry).success
+        assert not ctx.write(mixed_entries).success
+        abs_edge = Edge(source=Path("/work/s_dir/f.txt"), target=Path("/work/s_dir/f.txt"), edge_type="self")
+        assert ctx.mkedge([abs_edge]).success
+        bad_edges: Any = ["not-an-edge"]
+        assert not ctx.mkedge(bad_edges).success
+        assert ctx.move(moves=[TwoPathOperation("/work/s_dir/f.txt", "/work/s_dir/f.txt")]).success
+        assert ctx.move(moves=[("/work/s_dir/f.txt", "/work/s_dir/f.txt")]).success
+        bad_pairs: Any = ["not-a-pair"]
+        assert not ctx.move(moves=bad_pairs).success
+        # if_vids: all-absolute, relative + absolute mix, and duplicate relative keys.
+        cur_vid = ctx.read("s_dir/f.txt").one().vid
+        assert cur_vid is not None
+        assert ctx.write(path="s_dir/f.txt", content="gamma2", if_vid=cur_vid).success
+        cur_vid2 = ctx.read("s_dir/f.txt").one().vid
+        assert cur_vid2 is not None
+        assert ctx.edit(
+            paths=["s_dir/f.txt"], old="gamma2", new="gamma3", if_vids={"/work/s_dir/f.txt": cur_vid2}
+        ).success
+        cur_vid3 = ctx.read("s_dir/f.txt").one().vid
+        assert cur_vid3 is not None
+        assert ctx.edit(paths=["s_dir/f.txt"], old="gamma3", new="gamma4", if_vids={"s_dir/f.txt": cur_vid3}).success
+        assert not ctx.edit(
+            paths=["s_dir/f.txt"],
+            old="gamma4",
+            new="gamma5",
+            if_vids={"s_dir/f.txt": cur_vid3, "./s_dir/f.txt": cur_vid3, "/work/s_dir/f.txt": cur_vid3},
+        ).success
+        return "sync-ok"
+
+    store = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=store)
+    fs.add_tool(exercise_async)
+    fs.add_tool(exercise_sync)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+
+    r_sync = await fs.exec("/bin/exercise_sync", cwd="/work", authority=SYSTEM)
+    assert r_sync.success and r_sync.stdout == "sync-ok", r_sync.stderr
+
+    # Closed-loop handover on a live ToolContextLifecycle answers vfs.cancelled without raising.
+    dead_loop = asyncio.new_event_loop()
+    dead_loop.close()
+    ctx_dead, _lc_dead = build_tool_context(
+        fs=fs,
+        authority=ANN,
+        cwd=Path("/"),
+        env=None,
+        session=None,
+        is_async=False,
+        loop=dead_loop,
+    )
+    r_dead = await asyncio.to_thread(ctx_dead.stat, "/")
+    assert not r_dead.success and r_dead.errors[0].kind == ErrorKind.cancelled
+
+    # External cancellation and unexpected exception inside _run_sync task propagate cleanly.
+    live_loop = asyncio.get_running_loop()
+    ctx_live, lc_live = build_tool_context(
+        fs=fs,
+        authority=ANN,
+        cwd=Path("/"),
+        env=None,
+        session=None,
+        is_async=False,
+        loop=live_loop,
+    )
+    real_stat = fs.stat
+    entered_ext = asyncio.Event()
+
+    async def _cancel_self(*a: Any, **kw: Any) -> Any:
+        entered_ext.set()
+        cur_task = asyncio.current_task()
+        assert cur_task is not None
+        cur_task.cancel()
+        await asyncio.sleep(0)
+        return await real_stat(*a, **kw)
+
+    monkeypatch.setattr(fs, "stat", _cancel_self)
+    r_ext_cancel = await asyncio.to_thread(ctx_live.stat, "/")
+    assert not r_ext_cancel.success and r_ext_cancel.errors[0].kind == ErrorKind.cancelled
+
+    async def _boom_stat(*a: Any, **kw: Any) -> Any:
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(fs, "stat", _boom_stat)
+    with pytest.raises(RuntimeError, match="boom"):
+        await asyncio.to_thread(ctx_live.stat, "/")
+    lc_live.end()
+    monkeypatch.setattr(fs, "stat", real_stat)
+    with pytest.raises(TypeError, match="ToolContext"):
+        ToolContext()
+    with pytest.raises(TypeError, match="AsyncToolContext"):
+        AsyncToolContext()
+    await fs.close()

@@ -18,6 +18,7 @@ manual = (await fs.read("/bin/word_count", authority=Authority.system())).one().
 
 - **Explicit registration.** `@tool` returns a frozen `Tool` descriptor and registers nothing. Pass it to `fs.add_tool(t)`, inspect registrations with `fs.tools()`, and remove one with `fs.remove_tool(name)`.
 - **Schema from the signature.** Hints are resolved when `add_tool` runs, compiled by Pydantic with `extra="forbid"` and base64 `bytes`, and rendered once into the manual.
+- **Per-call contexts.** A tool that needs to call file system verbs declares one parameter annotated `ToolContext` (plain `def`) or `AsyncToolContext` (`async def`). VFS omits that parameter from the schema and manual and supplies a fresh [context](../glossary.md#context) bound to the caller's authority and `cwd` for that one call.
 - **Rights govern visibility.** Grants and postures at `/bin` and `/bin/<name>` decide who sees the name (`list`), reads the manual (`read`), and sees `x` on the tool (`contribute`). A caller holding `none` gets the exact same answer as if the tool were never registered.
 
 ::: vfs.tool
@@ -25,3 +26,7 @@ manual = (await fs.read("/bin/word_count", authority=Authority.system())).one().
 ::: vfs.Tool
 
 ::: vfs.ToolError
+
+::: vfs.ToolContext
+
+::: vfs.AsyncToolContext

@@ -71,12 +71,15 @@ or ``forkserver`` to avoid that.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import os
 import threading
 import weakref
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeVar
 
@@ -86,7 +89,7 @@ from vfs.results import classified
 from vfs.results.kinds import ErrorKind, Severity
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Generator, Sequence
     from concurrent.futures import Executor
 
     from vfs.deadline import Deadline
@@ -473,6 +476,29 @@ class ToolPlaces:
         self._waiters = deque()
 
 
+_HELD_TOOL_PLACES: Final[ContextVar[frozenset[int]]] = ContextVar("vfs_held_tool_places", default=frozenset())
+
+
+@contextmanager
+def held_tool_place(places: ToolPlaces) -> Generator[None]:
+    """Mark *places* as already held by the enclosing blocked plain tool thread."""
+    token = _HELD_TOOL_PLACES.set(_HELD_TOOL_PLACES.get() | {id(places)})
+    try:
+        yield
+    finally:
+        _HELD_TOOL_PLACES.reset(token)
+
+
+@contextmanager
+def clear_held_tool_place(places: ToolPlaces) -> Generator[None]:
+    """Clear *places* from the enclosing held-place set for an async tool body."""
+    token = _HELD_TOOL_PLACES.set(_HELD_TOOL_PLACES.get() - {id(places)})
+    try:
+        yield
+    finally:
+        _HELD_TOOL_PLACES.reset(token)
+
+
 async def run_in_tool_thread(
     places: ToolPlaces,
     work: Callable[[], T],
@@ -483,32 +509,41 @@ async def run_in_tool_thread(
 ) -> T:
     """Run *work* on a dedicated daemon thread admitted by *places*, returning by *deadline*.
 
+    The worker runs *work* inside a copy of the caller's ``contextvars`` context
+    so call identity, session scope, and depth remain visible. When the caller
+    already holds a blocked plain-tool place on *places* (entered via
+    :func:`held_tool_place`), no second place is awaited or released.
+
     Raises ``TimeoutError`` if *deadline* passes while waiting for a place or
     while *work* runs. When *deadline* fires while *work* is running, the
     thread continues and gives its place back when it finishes; any late value
     or exception is dropped (passing a late value to *on_drop* if provided) and
     logged at ``DEBUG`` on *logger*.
     """
-    if not await places.acquire(deadline):
+    reusing_place = id(places) in _HELD_TOOL_PLACES.get()
+    if not reusing_place and not await places.acquire(deadline):
         raise TimeoutError
     remaining = deadline.remaining()
     if remaining is not None and remaining <= 0:
-        places.release()
+        if not reusing_place:
+            places.release()
         raise TimeoutError
 
     loop = asyncio.get_running_loop()
     done: asyncio.Future[_ThreadOutcome] = loop.create_future()
+    caller_ctx = contextvars.copy_context()
 
     def _worker() -> None:
         outcome: _ThreadOutcome
         try:
-            value = work()
+            value = caller_ctx.run(work)
         except BaseException as exc:
             outcome = _ThreadOutcome(ok=False, payload=exc)
         else:
             outcome = _ThreadOutcome(ok=True, payload=value)
         finally:
-            places.release()
+            if not reusing_place:
+                places.release()
         if loop.is_closed():
             if outcome.ok and on_drop is not None:
                 on_drop(outcome.payload)
@@ -525,7 +560,8 @@ async def run_in_tool_thread(
     try:
         thread.start()
     except BaseException:  # pragma: no cover - OS thread creation failure
-        places.release()
+        if not reusing_place:
+            places.release()
         raise
 
     if remaining is None:

@@ -18,6 +18,7 @@ import logging
 import math
 import re
 import sys
+import types
 import typing
 import warnings
 from dataclasses import dataclass
@@ -40,6 +41,7 @@ from vfs.paths import MAX_SEGMENT_LENGTH, Path, seam_address
 from vfs.shell.manuals import SPELLINGS
 from vfs.shell.programs import PROGRAMS
 from vfs.shell.unavailable import REFUSED_PROGRAMS
+from vfs.tool_context import AsyncToolContext, ToolContext
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -210,6 +212,7 @@ class CompiledTool:
     binding: BindingTable
     manual: str
     manual_bytes: bytes
+    context_param: str | None = None
 
 
 def check_tool_name_available(name: str, existing: Mapping[str, CompiledTool]) -> None:
@@ -228,10 +231,16 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
     fn = descriptor.function
     hint_target, doc, sig = _callable_parts(fn)
     hints = _resolve_hints(descriptor.name, hint_target, sig)
+    context_param = _find_context_parameter(descriptor, sig, hints)
+    if descriptor.stdin is not None and descriptor.stdin == context_param:
+        msg = f"tool {descriptor.name!r}: stdin={descriptor.stdin!r} cannot name the context parameter"
+        raise TypeError(msg)
 
+    param_names = tuple(name for name in sig.parameters if name != context_param)
     fields: dict[str, Any] = {}
     has_default: dict[str, bool] = {}
-    for param_name, param in sig.parameters.items():
+    for param_name in param_names:
+        param = sig.parameters[param_name]
         if param.default is inspect.Parameter.empty:
             fields[param_name] = (hints[param_name], ...)
             has_default[param_name] = False
@@ -239,16 +248,16 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
             fields[param_name] = (hints[param_name], param.default)
             has_default[param_name] = not (isinstance(param.default, FieldInfo) and param.default.is_required())
 
-    model, input_schema = _build_input_schema(descriptor.name, fields, sig)
+    model, input_schema = _build_input_schema(descriptor.name, fields, param_names)
     props = input_schema.get("properties", {})
-    for param_name in sig.parameters:
+    for param_name in param_names:
         if param_name not in props:
             msg = f"tool {descriptor.name!r}: parameter {param_name!r} uses an unsupported field alias"
             raise TypeError(msg)
     _check_defaults(descriptor.name, input_schema, has_default)
     binding = BindingTable.from_schema(descriptor.name, input_schema, stdin_property=descriptor.stdin)
     output_schema = _build_output_schema(hints)
-    manual = _render_manual(doc, sig, input_schema, output_schema, has_default, binding)
+    manual = _render_manual(doc, param_names, input_schema, output_schema, has_default, binding)
     face = Path(f"/bin/{descriptor.name}")
     seam = seam_address(face)
     return CompiledTool(
@@ -262,6 +271,7 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
         binding=binding,
         manual=manual,
         manual_bytes=manual.encode("utf-8"),
+        context_param=context_param,
     )
 
 
@@ -433,10 +443,88 @@ def _resolve_one_hint(name: str, annotation: Any, globalns: dict[str, Any] | Non
     return typing.get_type_hints(_SingleHint, globalns=globalns, include_extras=True)[name]
 
 
+def _unwrap_annotated(hint: Any) -> Any:
+    """Strip outer ``Annotated[...]`` wrappers from *hint*."""
+    while typing.get_origin(hint) is typing.Annotated:
+        hint = typing.get_args(hint)[0]
+    return hint
+
+
+def _is_context_type(hint: Any) -> bool:
+    """Whether *hint* is exactly :class:`ToolContext` or :class:`AsyncToolContext` (never a subclass)."""
+    return hint is ToolContext or hint is AsyncToolContext
+
+
+def _nested_context_type(hint: Any) -> type[ToolContext] | type[AsyncToolContext] | None:
+    """Return the first exact context type nested inside a union or container hint, or ``None``."""
+    base = _unwrap_annotated(hint)
+    if _is_context_type(base):
+        return base
+    origin = typing.get_origin(base)
+    if origin is None:
+        return None
+    for arg in typing.get_args(base):
+        if isinstance(arg, list):
+            for sub in arg:
+                if (found := _nested_context_type(sub)) is not None:
+                    return found
+        elif (found := _nested_context_type(arg)) is not None:
+            return found
+    return None
+
+
+def _find_context_parameter(
+    descriptor: Tool,
+    sig: inspect.Signature,
+    hints: Mapping[str, Any],
+) -> str | None:
+    """Find and validate the optional context parameter of *descriptor*, returning its name or ``None``."""
+    tool_name = descriptor.name
+    found: list[tuple[str, type[ToolContext] | type[AsyncToolContext]]] = []
+    for param_name, param in sig.parameters.items():
+        base = _unwrap_annotated(hints[param_name])
+        if _is_context_type(base):
+            if param.default is not inspect.Parameter.empty:
+                msg = f"tool {tool_name!r}: context parameter {param_name!r} cannot have a default"
+                raise TypeError(msg)
+            found.append((param_name, base))
+            continue
+        origin = typing.get_origin(base)
+        if origin in (typing.Union, types.UnionType):
+            args = tuple(_unwrap_annotated(a) for a in typing.get_args(base))
+            ctx_arms = [a for a in args if _is_context_type(a)]
+            none_arms = [a for a in args if a is type(None)]
+            if len(ctx_arms) == 1 and len(none_arms) == 1 and len(args) == 2:
+                msg = f"tool {tool_name!r}: context parameter {param_name!r} cannot be optional"
+                raise TypeError(msg)
+        nested = _nested_context_type(base)
+        if nested is not None:
+            msg = f"tool {tool_name!r}: parameter {param_name!r} cannot contain {nested.__name__} inside another type"
+            raise TypeError(msg)
+
+    if not found:
+        return None
+    if len(found) > 1:
+        names = ", ".join(repr(name) for name, _ in found)
+        msg = f"tool {tool_name!r}: declared multiple context parameters ({names})"
+        raise TypeError(msg)
+
+    ctx_name, ctx_type = found[0]
+    expected = AsyncToolContext if descriptor.is_async else ToolContext
+    if ctx_type is not expected:
+        kind_word = "async" if descriptor.is_async else "plain"
+        msg = (
+            f"tool {tool_name!r}: {kind_word} tool parameter {ctx_name!r} "
+            f"must be typed {expected.__name__}, not {ctx_type.__name__}"
+        )
+        raise TypeError(msg)
+    return ctx_name
+
+
 def _build_input_schema(
     tool_name: str,
     fields: dict[str, Any],
-    sig: inspect.Signature,
+    param_names: tuple[str, ...],
 ) -> tuple[type[BaseModel], dict[str, Any]]:
     """Build the tool's Pydantic input model and JSON schema, naming the first failing parameter on error."""
     config = ConfigDict(
@@ -453,7 +541,7 @@ def _build_input_schema(
             model = create_model(tool_name, __config__=config, **fields)
             schema = model.model_json_schema(schema_generator=_ToolJsonSchema)
     except (PydanticSchemaGenerationError, PydanticInvalidForJsonSchema, TypeError, ValueError) as orig_exc:
-        failing = _first_failing_parameter(tool_name, config, fields, sig)
+        failing = _first_failing_parameter(tool_name, config, fields, param_names)
         msg = f"tool {tool_name!r}: Pydantic cannot build a schema for parameter {failing!r}: {orig_exc}"
         raise TypeError(msg) from orig_exc
     schema.pop("title", None)
@@ -461,10 +549,10 @@ def _build_input_schema(
 
 
 def _first_failing_parameter(
-    tool_name: str, config: ConfigDict, fields: Mapping[str, Any], sig: inspect.Signature
+    tool_name: str, config: ConfigDict, fields: Mapping[str, Any], param_names: tuple[str, ...]
 ) -> str:
     """Return the first parameter in declaration order whose individual Pydantic schema build fails."""
-    for param_name in sig.parameters:
+    for param_name in param_names:
         try:
             with warnings.catch_warnings():
                 warnings.filterwarnings("ignore", message=_SHADOW_WARNING_RE, category=UserWarning)
@@ -473,7 +561,7 @@ def _first_failing_parameter(
                 probe.model_json_schema(schema_generator=_ToolJsonSchema)
         except (PydanticSchemaGenerationError, PydanticInvalidForJsonSchema, TypeError, ValueError):
             return param_name
-    return next(iter(sig.parameters))  # pragma: no cover
+    return param_names[0]  # pragma: no cover
 
 
 def _check_defaults(tool_name: str, input_schema: dict[str, Any], has_default: Mapping[str, bool]) -> None:
@@ -556,7 +644,7 @@ def _type_word(prop: Mapping[str, Any]) -> str:
 
 def _render_manual(
     doc: str | None,
-    sig: inspect.Signature,
+    param_names: tuple[str, ...],
     input_schema: Mapping[str, Any],
     output_schema: Mapping[str, Any] | None,
     has_default: Mapping[str, bool],
@@ -574,9 +662,9 @@ def _render_manual(
     blocks.append("\n".join(usage_lines))
 
     props: Mapping[str, Any] = input_schema.get("properties", {})
-    if sig.parameters:
+    if param_names:
         cells: list[tuple[str, str, str, str]] = []
-        for param_name in sig.parameters:
+        for param_name in param_names:
             prop = props.get(param_name, {})
             pb = binding.properties[param_name]
             if pb.display_option is not None:

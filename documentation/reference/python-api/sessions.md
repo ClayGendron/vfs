@@ -91,3 +91,13 @@ from vfs import SessionRef
 ```
 
 ::: vfs.SessionRef
+
+## What a Tool Context Sees
+
+When a tool is called through a session, `ctx.session` carries a `SessionLabel`: the session's `owner_id`, its `id`, and the `turn_id` and `turn_number` active when the call began (`None` and `0` outside a turn). Outside a session, `ctx.session` is `None`.
+
+```python
+from vfs import SessionLabel
+```
+
+::: vfs.SessionLabel

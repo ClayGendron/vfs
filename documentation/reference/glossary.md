@@ -71,6 +71,14 @@ The call log is the record a [kernel](#kernel) keeps of every verb call, `cli` s
 
 The call log lives in four SQL tables (`vfs_calls`, `vfs_call_subjects`, `vfs_call_writers`, and `vfs_call_losses`) inside the root [storage](#storage)'s database, or in memory when the root is in memory. Records stay for at least `log_lifetime` (365 days by default) and are removed only when [`destroy`](#destroy) runs on the root's [trash](#trash). Pass `log_text=False` to omit arguments and printed streams, or `log=False` to write no call-log records while still minting a `call_id` for every call. See [Call Log](call-log.md).
 
+## Context
+
+A context is the per-call object a [kernel](#kernel) hands to a host [tool](#tool) whose signature declares one parameter annotated `ToolContext` (for a plain `def` function) or `AsyncToolContext` (for an `async def` function). The parameter is excluded from the tool's schema and [manual](#manual), and a fresh instance is supplied on every `exec` call.
+
+A context exposes four read-only facts of the enclosing call — `authority`, `cwd`, immutable `env`, and `session` (the `SessionLabel` when run through a [session](#session), or `None`) — together with all 29 verbs of the file tree less `authority`. Relative paths are joined to `cwd`, and `glob`, `grep`, and `search` default to `cwd` when `paths` is omitted. Every nested call runs as the tool's caller, passes every matching [policy](#policy) as a [step](#step) of its own, writes a [call log](#call-log) record whose parent is the enclosing `exec`, and when run inside a session records changes under that session and [turn](#turn) without passing the session's write guard.
+
+A tool does through its context only what its caller may do. When the enclosing call returns, raises, passes its deadline, or is cancelled, the context ends: every nested call in flight through it is cancelled, and any later call on it returns a `vfs.cancelled` [answer](#answer) without touching [storage](#storage), policies, or the call log. A context guards against careless host code rather than untrusted code, cannot be pickled, and ending it closes neither the file tree nor any session.
+
 ## Deleted row
 
 A deleted row is a file or a directory that was deleted and is kept, so that it can be brought back. A delete in VFS can be undone. The [entry](#entry) is not removed. It is marked as deleted and stays in its [storage](#storage).

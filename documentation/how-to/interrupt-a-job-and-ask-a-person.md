@@ -44,7 +44,7 @@ Every step carries the same core attributes, and each type adds the arguments of
 | `step.reach` | Every path the step acts on |
 | `step.authority` | Who is making the call |
 | `step.subtree` | `True` when the step acts on everything beneath its reach, as a delete of a directory does |
-| `step.via` | Where the step came from: `None` for a direct call, or a `Line` with the shell line's `text` and `cwd` |
+| `step.via` | Where the step came from: `None` for a direct call or a call a tool made when it was run directly, or a `Line` with the shell line's `text` and `cwd` |
 | `step.touches(path)` | `True` when a path in its reach is that path or inside it, or when the step acts on everything beneath its reach and that path is beneath a path in it |
 | Its own arguments | For an `EditStep`, `step.path`, `step.old` and `step.new`; for a `WriteStep`, `step.path` and the new content; and so on for each verb |
 
@@ -371,10 +371,10 @@ Here `ask_a_person` stands for your own code. A resumed line runs as whoever sta
 A tool is a plain or `async` function marked with `@tool`. An agent runs it by name from a shell line, as it runs `grep`. An `async` tool asks a person for something in the same way a policy does, by awaiting `interrupt`.
 
 ```python
-from vfs import AsyncSession, Choice, tool
+from vfs import AsyncToolContext, Choice, tool
 
 @tool
-async def translate(path: str, *, files: AsyncSession) -> str:
+async def translate(path: str, *, files: AsyncToolContext) -> str:
     """Translate a report into another language."""
     text = (await files.read(path)).one().content
     language = await interrupt(
@@ -391,7 +391,7 @@ async def translate(path: str, *, files: AsyncSession) -> str:
 fs.add_tool(translate)
 ```
 
-Here `translate_text` stands for your own code. The parameter typed `AsyncSession` is not something the agent passes: VFS fills it in with a session for whoever runs the tool, so the tool reads and writes files as its caller, checked against the caller's access and your policies.
+Here `translate_text` stands for your own code. The parameter typed `AsyncToolContext` is not something the agent passes: VFS fills it in with a [context](../reference/glossary.md#context) for whoever runs the tool, so the tool reads and writes files as its caller, checked against the caller's access and your policies.
 
 Add a report, then have Scout run the tool on it.
 
@@ -423,7 +423,7 @@ There is one thing to know about a tool that asks. **When the job resumes, the t
 
 Three rules make starting again safe.
 
-- **A tool asks before it changes a file.** Once a tool has written through its session, a call to `interrupt` fails the tool with a message naming this rule. So a tool that starts again never has a write of its own to repeat. `translate` follows the rule: it reads, then asks, then writes.
+- **A tool asks before it changes a file.** Once a tool has written through its context, a call to `interrupt` fails the tool with a message naming this rule. So a tool that starts again never has a write of its own to repeat. `translate` follows the rule: it reads, then asks, then writes.
 - **An answer is for the files the tool had read.** If `/reports/q3.md` changes while the job waits, Ada's answer is not used, and the job is interrupted again about the report as it now is.
 - **What a tool does outside VFS is yours to order.** VFS cannot see a request your tool makes to another service, so it cannot keep that request from running again. Put such code after the last `interrupt`, as `translate` puts its write.
 
@@ -435,7 +435,7 @@ Some tools should not run at all until a person says yes. Mark them with `approv
 
 ```python
 @tool(approval=True)
-async def publish(path: str, *, files: AsyncSession) -> str:
+async def publish(path: str, *, files: AsyncToolContext) -> str:
     """Publish a report to the company website."""
     await post_to_website(
         (await files.read(path)).one().content
@@ -554,7 +554,7 @@ This node is `async`, so here `fs` is an `AsyncVirtualFileSystem` and `scout` a 
 
 ## Why Policies and Tools Are Async
 
-VFS runs every call on one asynchronous kernel. The synchronous file system you use in a notebook is a thin wrapper that hands each call to that kernel and waits for it. Your policies and tools run inside the kernel, so they are `async` functions, and a tool's session is the asynchronous `AsyncSession`. A synchronous function there would hold up every other call while it ran, and a synchronous tool calling back into VFS could wait forever on itself.
+VFS runs every call on one asynchronous kernel. The synchronous file system you use in a notebook is a thin wrapper that hands each call to that kernel and waits for it. Your policies and `async` tools run inside the kernel, so they are `async` functions, and an `async` tool's context is `AsyncToolContext` (a plain `def` tool receives `ToolContext` and runs on a worker thread). A synchronous function on the kernel loop would hold up every other call while it ran, and calling back into VFS on that loop thread would wait forever on itself.
 
 An `async` function can still stall the kernel if it does slow work without awaiting. If your policy or tool calls a library that blocks, such as one that reads a large file from disk or makes a network request without `await`, run that part on a thread.
 

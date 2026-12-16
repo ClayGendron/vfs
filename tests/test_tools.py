@@ -10,13 +10,24 @@ import logging
 import pathlib
 import threading
 import warnings
+from collections.abc import Callable  # noqa: TC003 - evaluated at runtime by get_type_hints
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 import pytest
 from pydantic import BaseModel, Field
 
-from vfs import AsyncVirtualFileSystem, Authority, Principal, Tool, ToolError, VirtualFileSystem, tool
+from vfs import (
+    AsyncToolContext,
+    AsyncVirtualFileSystem,
+    Authority,
+    Principal,
+    Tool,
+    ToolContext,
+    ToolError,
+    VirtualFileSystem,
+    tool,
+)
 from vfs import offload as offload_module
 from vfs.deadline import Deadline
 from vfs.native import extension
@@ -1009,3 +1020,203 @@ async def test_tool_places_and_run_in_tool_thread_edges(
     closed_gate.set()
     await asyncio.to_thread(closed_done.wait, 2.0)
     assert dropped_closed == ["closed-drop"]
+
+
+async def test_context_parameter_positions_exclusion_and_refusals() -> None:
+    """Mutant: expose context param in schema/manual/options or miss install-time refusals."""
+
+    # Found at first, middle, and last positions under three names; excluded from schema, manual, and options.
+    @tool
+    def ctx_first(vfs_ctx: ToolContext, a: str, b: int = 1) -> str:
+        """First position context."""
+        return f"{a}:{b}:{vfs_ctx.cwd}"
+
+    @tool
+    async def ctx_mid(a: str, caller: AsyncToolContext, b: int = 2) -> str:
+        """Middle position context."""
+        return f"{a}:{b}:{caller.cwd}"
+
+    @tool
+    def ctx_last(a: str, b: int = 3, *, env_ctx: Annotated[ToolContext, "note"]) -> str:
+        """Last position Annotated context."""
+        return f"{a}:{b}:{env_ctx.cwd}"
+
+    @tool
+    def ctx_only(only_ctx: ToolContext) -> str:
+        """Only a context parameter."""
+        return str(only_ctx.cwd)
+
+    fs = AsyncVirtualFileSystem()
+    for t in (ctx_first, ctx_mid, ctx_last, ctx_only):
+        fs.add_tool(t)
+
+    for name, ctx_name in (
+        ("ctx_first", "vfs_ctx"),
+        ("ctx_mid", "caller"),
+        ("ctx_last", "env_ctx"),
+        ("ctx_only", "only_ctx"),
+    ):
+        compiled = fs._catalogue.entries[name]
+        assert compiled.context_param == ctx_name
+        assert ctx_name not in compiled.input_schema.get("properties", {})
+        assert ctx_name not in compiled.binding.properties
+        assert ctx_name not in compiled.manual
+        assert f"--{ctx_name.replace('_', '-')}" not in compiled.manual
+
+        # Passing the context parameter name in arguments= or as a word option is refused as unknown.
+        bad_args = {"a": "x", ctx_name: "bad"} if name != "ctx_only" else {ctx_name: "bad"}
+        r_obj = await fs.exec(f"/bin/{name}", arguments=bad_args, authority=SYSTEM)
+        assert not r_obj.success and r_obj.exit_code == 2 and "extra_forbidden" in r_obj.stderr
+        r_word = await fs.exec(f"/bin/{name}", [f"--{ctx_name}", "bad"], authority=SYSTEM)
+        assert not r_word.success and r_word.exit_code == 2 and "unknown option" in r_word.stderr
+
+    # Decision 2 refusals raised at installation (add_tool), naming tool, param(s), and right type.
+    @tool
+    def two_ctx(first_c: ToolContext, second_c: ToolContext) -> str:
+        return f"{first_c.cwd}{second_c.cwd}"
+
+    with pytest.raises(TypeError) as exc_two:
+        fs.add_tool(two_ctx)
+    assert "two_ctx" in str(exc_two.value) and "first_c" in str(exc_two.value) and "second_c" in str(exc_two.value)
+
+    @tool
+    def opt_ctx(c: ToolContext | None) -> str:
+        return str(c)
+
+    with pytest.raises(TypeError) as exc_opt:
+        fs.add_tool(opt_ctx)
+    assert "opt_ctx" in str(exc_opt.value) and "c" in str(exc_opt.value)
+
+    @tool
+    async def opt_async_ctx(ac: AsyncToolContext | None) -> str:
+        return str(ac)
+
+    with pytest.raises(TypeError) as exc_opt_a:
+        fs.add_tool(opt_async_ctx)
+    assert "opt_async_ctx" in str(exc_opt_a.value) and "ac" in str(exc_opt_a.value)
+
+    default_val: Any = None
+
+    @tool
+    def default_ctx(c: ToolContext = default_val) -> str:
+        return str(c)
+
+    with pytest.raises(TypeError) as exc_def:
+        fs.add_tool(default_ctx)
+    assert "default_ctx" in str(exc_def.value) and "c" in str(exc_def.value)
+
+    @tool
+    def plain_wants_async(bad_c: AsyncToolContext) -> str:
+        return str(bad_c.cwd)
+
+    with pytest.raises(TypeError) as exc_pa:
+        fs.add_tool(plain_wants_async)
+    msg_pa = str(exc_pa.value)
+    assert "plain_wants_async" in msg_pa and "bad_c" in msg_pa and "ToolContext" in msg_pa
+
+    @tool
+    async def async_wants_plain(bad_c: ToolContext) -> str:
+        return str(bad_c.cwd)
+
+    with pytest.raises(TypeError) as exc_ap:
+        fs.add_tool(async_wants_plain)
+    msg_ap = str(exc_ap.value)
+    assert "async_wants_plain" in msg_ap and "bad_c" in msg_ap and "AsyncToolContext" in msg_ap
+
+    class _AsyncCallableWrong:
+        async def __call__(self, bad_c: ToolContext) -> str:
+            return str(bad_c.cwd)
+
+    with pytest.raises(TypeError) as exc_obj_ap:
+        fs.add_tool(tool(name="async_obj_wrong")(_AsyncCallableWrong()))
+    msg_obj_ap = str(exc_obj_ap.value)
+    assert "async_obj_wrong" in msg_obj_ap and "bad_c" in msg_obj_ap and "AsyncToolContext" in msg_obj_ap
+
+    class _SyncCallableWrong:
+        def __call__(self, bad_c: AsyncToolContext) -> str:
+            return str(bad_c.cwd)
+
+    with pytest.raises(TypeError) as exc_obj_pa:
+        fs.add_tool(tool(name="sync_obj_wrong")(_SyncCallableWrong()))
+    msg_obj_pa = str(exc_obj_pa.value)
+    assert "sync_obj_wrong" in msg_obj_pa and "bad_c" in msg_obj_pa and "ToolContext" in msg_obj_pa
+
+    # Context inside a container or non-optional union is refused at install time naming tool and parameter.
+    @tool
+    def list_ctx(items: list[ToolContext]) -> int:
+        return len(items)
+
+    with pytest.raises(TypeError) as exc_list:
+        fs.add_tool(list_ctx)
+    assert "list_ctx" in str(exc_list.value) and "items" in str(exc_list.value)
+
+    @tool
+    def cb_ctx(cb: Callable[[ToolContext], str]) -> str:
+        return str(cb)
+
+    with pytest.raises(TypeError) as exc_cb:
+        fs.add_tool(cb_ctx)
+    assert "cb_ctx" in str(exc_cb.value) and "cb" in str(exc_cb.value)
+
+    @tool
+    def union_ctx(mixed: ToolContext | str) -> str:
+        return str(mixed)
+
+    with pytest.raises(TypeError) as exc_union:
+        fs.add_tool(union_ctx)
+    assert "union_ctx" in str(exc_union.value) and "mixed" in str(exc_union.value)
+
+    @tool
+    def both_ctx_union(both: ToolContext | AsyncToolContext) -> str:
+        return str(both)
+
+    with pytest.raises(TypeError) as exc_both:
+        fs.add_tool(both_ctx_union)
+    assert "both_ctx_union" in str(exc_both.value) and "both" in str(exc_both.value)
+
+    # A subclass of ToolContext / AsyncToolContext is NOT a context type.
+    ns_sub: dict[str, Any] = {"tool": tool, "ToolContext": ToolContext}
+    exec(
+        "class _SubCtx(ToolContext):\n    pass\n@tool\ndef sub_ctx_tool(sub: _SubCtx) -> str:\n    return str(sub)\n",
+        ns_sub,
+    )
+    with pytest.raises(TypeError) as exc_sub:
+        fs.add_tool(ns_sub["sub_ctx_tool"])
+    assert "sub_ctx_tool" in str(exc_sub.value) and "sub" in str(exc_sub.value)
+    assert "Pydantic" in str(exc_sub.value)
+
+    # stdin= naming the context parameter is refused at installation with TypeError.
+    @tool(stdin="c")
+    def stdin_is_ctx(c: ToolContext) -> str:
+        return str(c.cwd)
+
+    with pytest.raises(TypeError) as exc_stdin:
+        fs.add_tool(stdin_is_ctx)
+    assert "stdin_is_ctx" in str(exc_stdin.value) and "c" in str(exc_stdin.value)
+
+    # Postponed evaluation (from __future__ import annotations): resolves at install time;
+    # TYPE_CHECKING-only import fails hint resolution at install time naming tool and param.
+    ns_postponed: dict[str, Any] = {"tool": tool, "ToolContext": ToolContext}
+    exec(
+        "from __future__ import annotations\n@tool\ndef postponed_ok(c: ToolContext, x: int) -> int:\n    return x\n",
+        ns_postponed,
+    )
+    fs.add_tool(ns_postponed["postponed_ok"])
+    assert fs._catalogue.entries["postponed_ok"].context_param == "c"
+
+    ns_tc: dict[str, Any] = {"tool": tool}
+    exec(
+        "from __future__ import annotations\n"
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    from vfs import AsyncToolContext\n"
+        "@tool\n"
+        "async def tc_only(hidden_ctx: AsyncToolContext) -> str:\n"
+        "    return 'x'\n",
+        ns_tc,
+    )
+    with pytest.raises(TypeError) as exc_tc:
+        fs.add_tool(ns_tc["tc_only"])
+    assert "tc_only" in str(exc_tc.value) and "hidden_ctx" in str(exc_tc.value)
+
+    await fs.close()

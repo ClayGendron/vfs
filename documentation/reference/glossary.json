@@ -20,6 +20,11 @@
     "types": []
   },
   {
+    "term": "Context",
+    "summary": "The per-call handle handed to a host tool, carrying the file system's verbs as the tool's caller with relative paths resolved from cwd.",
+    "types": ["ToolContext", "AsyncToolContext"]
+  },
+  {
     "term": "Deleted row",
     "summary": "A file or directory that was deleted and is kept, so it can be restored, while its name is free at once.",
     "types": []

@@ -86,6 +86,7 @@ from vfs.deadline import (
     WALL_TIME_BUDGET,
     Deadline,
     ReadBudget,
+    current_exec_depth,
     current_read_budget,
     current_stored_path_budget,
     current_verb_ceilings,
@@ -472,8 +473,9 @@ class AsyncVirtualFileSystem(Kernel):
     :class:`InMemoryStorage`. The kernel owns its root storage and closes it. ``permissions``,
     ``deny_ops`` and ``no_overlay`` are the policy of the root mount, as :meth:`add_mount` takes them.
     ``name``, ``title`` and ``description`` say what this kernel is, and the kernel only keeps them.
-    ``hop_budget`` is how many kernels one call may pass through before it is refused with
-    ``budget_exhausted``. ``close_timeout`` is how many seconds ``close()`` waits for each storage.
+    ``hop_budget`` is how many kernels one call may pass through, and how deeply nested ``exec`` calls
+    may run, before the call is refused with ``budget_exhausted``. ``close_timeout`` is how many seconds
+    ``close()`` waits for each storage.
     ``rerankers`` are the stages that ``search`` runs, in order, over the results of several mounts.
     ``default_authority`` is the caller for a call that names none. Without it, the caller is anonymous. If it is
     the system actor, such a call passes every rights check and is shown to no policy, so the kernel logs one warning
@@ -3224,13 +3226,14 @@ class AsyncVirtualFileSystem(Kernel):
     async def _with_saved_output(self, run: Run, who: Authority) -> Run:
         """*run* as its caller is handed it: cut to the reply, each cut stream saved whole in the session's folder.
 
-        Only the outermost call through a :term:`session` is cut. A call with no session, and a call
-        made while a line runs, is returned as it is. The save is one ordinary ``write`` by the
-        caller's own authority that only creates. When it is refused the reply is still cut, its
-        markers say the streams were not saved, and one warning carries the kind.
+        Only the outermost call through a :term:`session` is cut. A call with no session, a call
+        made while a line runs, and a call made from inside ``exec`` are returned as they are. The
+        save is one ordinary ``write`` by the caller's own authority that only creates. When it is
+        refused the reply is still cut, its markers say the streams were not saved, and one warning
+        carries the kind.
         """
         folder = who.session_folder
-        if folder is None or decisions.current_context().via is not None:
+        if folder is None or decisions.current_context().via is not None or current_exec_depth() > 0:
             return run
         if len(run.stdout) + len(run.stderr) <= REPLY_CHARACTERS:
             return run
@@ -3379,9 +3382,11 @@ class AsyncVirtualFileSystem(Kernel):
                 return await self.read(target, range=byte_range, columns=columns, authority=who)
 
             runtime = ToolExecRuntime(
+                fs=self,
                 places=self._tool_places,
                 left_tasks=self._left_tool_tasks,
                 default_deadline_ms=self.shell_deadline_ms(),
+                hop_budget=self._hop_budget_default,
                 has_exec_policy=lambda: bool(self._matching_policies("exec", who)),
                 admit_exec=_admit_exec,
                 stat_file=_stat_file,
@@ -3396,6 +3401,7 @@ class AsyncVirtualFileSystem(Kernel):
                 arguments=arguments,
                 stdin=stdin,
                 cwd=directory.path,
+                env=environment,
                 call_template=call,
                 runtime=runtime,
             )

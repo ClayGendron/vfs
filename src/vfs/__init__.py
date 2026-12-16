@@ -11,6 +11,7 @@ from vfs.authority import (
     authority_from_token,
 )
 from vfs.base import AsyncVirtualFileSystem
+from vfs.call_ids import SessionLabel
 from vfs.decisions import Decision, Policy, policy
 from vfs.exceptions import (
     MountError,
@@ -153,6 +154,7 @@ from vfs.storage.grants import GrantLevel, Posture
 from vfs.storage.replace import EditOperation
 from vfs.sync import Session, VirtualFileSystem
 from vfs.sync_session import SessionAudience
+from vfs.tool_context import AsyncToolContext, ToolContext
 from vfs.tools import Tool, ToolError, tool
 from vfs.turns import Turn, TurnPage
 from vfs.vid import ABSENT, Vid, VidMint
@@ -168,6 +170,7 @@ __all__ = [
     "AddMemberStep",
     "AsyncSession",
     "AsyncSessionAudience",
+    "AsyncToolContext",
     "AsyncVirtualFileSystem",
     "AudienceChange",
     "AuthoredProvenance",
@@ -287,6 +290,7 @@ __all__ = [
     "SessionAudience",
     "SessionChange",
     "SessionInfo",
+    "SessionLabel",
     "SessionPage",
     "SessionParent",
     "SessionRef",
@@ -298,6 +302,7 @@ __all__ = [
     "Step",
     "StorageBackend",
     "Tool",
+    "ToolContext",
     "ToolError",
     "TraverseStep",
     "TreeStep",

@@ -114,7 +114,38 @@ Every `exec` call returns a `Run`. Check `run.success` and `run.exit_code`:
 - `127` — unknown tool or one the caller may not list (`vfs.not_found`).
 - `137` — input (words, connected input, `@path` files, base64 growth, and serialized JSON) or output exceeded its byte budget (`vfs.budget_exhausted`).
 
-## Step 6: Report Domain Errors and Set Deadlines
+## Step 6: Read and Write Files Through a Context
+
+A tool that needs to read, search, or modify files declares one parameter typed `ToolContext` (for a plain `def` function) or `AsyncToolContext` (for an `async def` function), at any position and under any name. VFS omits that parameter from the tool's schema, manual, and options, and hands the function a fresh [context](../reference/glossary.md#context) for each call:
+
+```python
+from vfs import AsyncToolContext, ToolContext, tool
+
+@tool
+def summarize_file(path: str, ctx: ToolContext) -> str:
+    """Count lines in a file and write a one-line summary beside it."""
+    read = ctx.read(path)
+    if not read.success:
+        raise ToolError(read.errors[0].message)
+    lines = len(read.one().content.splitlines())
+    target = f"{path}.summary"
+    ctx.write(path=target, content=f"{lines} lines\n")
+    return f"{target}: {lines}"
+
+@tool
+async def list_titles(ctx: AsyncToolContext) -> list[str]:
+    """List file names in the working directory."""
+    listed = await ctx.ls(".")
+    return [row.name for row in listed]
+```
+
+**A tool does through its context only what its caller may do.** Every verb called on the context carries the caller's authority, passes path validation and matching host policies, and leaves a call-log entry whose parent is the enclosing `exec`.
+
+- **Relative paths.** Any relative path passed to a context verb is joined to `ctx.cwd`, the directory the tool was started in; `glob`, `grep`, and `search` default to `ctx.cwd` when `paths` is omitted.
+- **Call facts.** Read `ctx.authority`, `ctx.cwd`, `ctx.env` (immutable), and `ctx.session` (a `SessionLabel` when run through a session, or `None`).
+- **Call lifetime.** A context lives only for that one call. When the call returns, raises, times out, or is cancelled, VFS cancels every nested call in flight through it and any further call on the context answers `vfs.cancelled` without touching storage, policies, or the call log.
+
+## Step 7: Report Domain Errors and Set Deadlines
 
 Raise `ToolError` when a tool wants to report a clean failure message to the caller with exit status `1` instead of logging an internal error:
 

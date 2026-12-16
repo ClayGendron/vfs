@@ -11,6 +11,7 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 
 - [`AsyncSession`](sessions.md#vfs.AsyncSession): one caller and one file system, with calls you `await`.
 - [`Session`](sessions.md#vfs.Session): the same, with plain calls.
+- [`SessionLabel`](sessions.md#vfs.SessionLabel): the owner id, session id, and active turn of a call made through a session.
 - [`session_temp_path`](sessions.md#vfs.session_temp_path): the path of a session's folder under `/tmp`, from its owner id and id.
 
 ## Steps
@@ -30,6 +31,9 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 
 - [`tool`](tools.md#vfs.tool): decorator that marks a function or callable object as a host tool.
 - [`Tool`](tools.md#vfs.Tool): a frozen descriptor registered on a file system through `add_tool`.
+- [`ToolError`](tools.md#vfs.ToolError): domain failure raised by a tool and reported on standard error with exit status `1`.
+- [`ToolContext`](tools.md#vfs.ToolContext): per-call synchronous context handed to a plain `def` tool, carrying the file system's verbs as its caller.
+- [`AsyncToolContext`](tools.md#vfs.AsyncToolContext): per-call asynchronous context handed to an `async def` tool, carrying the file system's verbs as its caller.
 
 ## Entries and Paths
 
