@@ -29,6 +29,8 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
     from pathlib import Path as FsPath
 
+    from vfs.kernel_store import KernelStore, Transaction
+
 SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
 ANON = Authority.anonymous()
@@ -524,9 +526,21 @@ async def test_destroy_removes_expired_claims_in_chunks(
         )
         # Advance past lifetime of first 7, while fresh_id is still within lifetime.
         clock.advance(timedelta(minutes=20))
+        original = fs._kernel_store._destroyers["call_claims"]
+        chunks: list[tuple[int, int]] = []
+
+        async def counted(
+            store: KernelStore, transaction: Transaction, now: datetime, limit: int, cursor: PassCursor
+        ) -> int:
+            removed = await original(store, transaction, now, limit, cursor)
+            chunks.append((limit, removed))
+            return removed
+
+        fs._kernel_store._destroyers["call_claims"] = counted
         assert (await fs.destroy(authority=SYSTEM)).success
         left = await _read_claims(fs)
         assert [r["call_id"] for r in left] == [fresh_id]
+        assert chunks == [(3, 3), (3, 3), (3, 1), (3, 0)]
 
 
 async def test_a_commit_that_did_not_answer_refuses_with_the_call_was_not_sent(
