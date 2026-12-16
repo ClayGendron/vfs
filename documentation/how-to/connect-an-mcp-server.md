@@ -118,7 +118,7 @@ Reading `/mcp/<server>/resources/<id>` at `read` rung or above sends one live `r
 
 ### How Lists Age
 
-A list is read again only when the server is read or one of its tools is called. A read that finds the list due is answered from the list held and starts a new one, so the first read after an idle period shows the list of the last walk, however old, and a read after the walk ends shows the new one. Calling a tool whose snapshot is due waits for the walk to finish first; if any list of a connected server fails, every tool call on that server is refused unsent (`vfs.unavailable.backend`, exit `126`) for as long as the failure persists, until a walk succeeds.
+A list is read again only when the server is read or one of its tools is called. A read that finds the list due is answered from the list held and starts a new one, so the first read after an idle period shows the list of the last walk, however old, and a read after the walk ends shows the new one. Calling a tool whose snapshot is due waits for the walk to finish first; if any list of a connected server fails, every tool call on that server is refused unsent (`vfs.unavailable.backend`, exit `126`) for as long as the failure persists, until a walk succeeds. A server that answers a resource read with an error marks its list due at once, since a resource it dropped is the likeliest cause; that early walk happens at most once a floor, so a server that keeps refusing a resource it still lists is walked once a floor, not once a read.
 
 ### When a Server Is Down
 

@@ -314,6 +314,59 @@ async def test_a_servers_error_marks_the_snapshot_due(monkeypatch: pytest.Monkey
         await fs.close()
 
 
+async def test_refused_reads_force_at_most_one_walk_a_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("vfs.deadline.monotonic", lambda: now[0])
+    counts = {"tools/list": 0, "resources/list": 0, "resources/read": 0}
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        counts["tools/list"] += 1
+        return types.ListToolsResult(tools=[types.Tool(name="t", input_schema={"type": "object"})])
+
+    async def on_list_resources(ctx: Any, params: Any) -> types.ListResourcesResult:
+        counts["resources/list"] += 1
+        return types.ListResourcesResult(resources=[types.Resource(uri="maps://kept", name="kept")])
+
+    async def on_read_resource(ctx: Any, params: types.ReadResourceRequestParams) -> types.ReadResourceResult:
+        counts["resources/read"] += 1
+        raise MCPError(code=-32603, message="backing file unreadable")
+
+    srv = Server(
+        "maps", on_list_tools=on_list_tools, on_list_resources=on_list_resources, on_read_resource=on_read_resource
+    )
+    _patch_server(monkeypatch, lambda _t: srv)
+
+    async def refuse_then_list() -> None:
+        failed = await fs.read(res_path, authority=SYSTEM)
+        assert not failed.success and "the server refused the read" in failed.errors[0].message
+        await fs.ls("/mcp/maps/resources", authority=SYSTEM)
+        for _ in range(20):
+            await asyncio.sleep(0.005)
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("maps", "https://maps.example/mcp", list_floor_ms=60_000)
+        res_path = f"/mcp/maps/resources/{resource_id_of('maps://kept')}"
+        counts.update({"tools/list": 0, "resources/list": 0})
+
+        # The first refusal is noticed by one walk at once; nine more inside the floor walk nothing.
+        for _ in range(10):
+            await refuse_then_list()
+        assert counts == {"tools/list": 1, "resources/list": 1, "resources/read": 10}
+
+        # The due mark is kept, so the first verb past the floor walks once more.
+        now[0] += 60.0
+        await fs.ls("/mcp/maps/resources", authority=SYSTEM)
+        for _ in range(20):
+            await asyncio.sleep(0.005)
+        assert counts["resources/list"] == 2
+        for _ in range(5):
+            await refuse_then_list()
+        assert counts == {"tools/list": 2, "resources/list": 2, "resources/read": 15}
+    finally:
+        await fs.close()
+
+
 async def test_a_range_a_body_of_bytes_and_a_zero_size(monkeypatch: pytest.MonkeyPatch) -> None:
     raw_bytes = b"\x00\x01\x02\x03\x04\x05\x06\x07"
 

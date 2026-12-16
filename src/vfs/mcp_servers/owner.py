@@ -123,7 +123,15 @@ class ServerSource(Protocol):
 
 
 class ServerOwner:
-    """Single-task connection owner for one connected MCP server."""
+    """Single-task connection owner for one connected MCP server.
+
+    A snapshot is walked again no sooner than ``list_floor_ms``. An error the
+    server sends for a resource read marks the snapshot due at once, so the first
+    walk after it notices a resource the server dropped; such a forced walk runs
+    at most once a floor, and a refusal inside that floor keeps the mark for the
+    first walk the floor allows, so a server that keeps refusing a resource it
+    still lists costs one walk a floor, not one a read.
+    """
 
     def __init__(
         self,
@@ -151,6 +159,7 @@ class ServerOwner:
         self._walk_failed_logged = False
         self._last_walk_attempt_at: float | None = None
         self._forced_due = False
+        self._last_forced_walk_at: float | None = None
         self._walking = False
         self._reconnecting = False
         self._backoff_ms = _BACKOFF_INITIAL_MS
@@ -444,19 +453,25 @@ class ServerOwner:
 
     def _snapshot_needs_refresh(self, now: float) -> bool:
         assert self._snapshot is not None
-        if self._forced_due or self._last_walk_failed:
+        if self._forced_walk_due(now) or self._last_walk_failed:
             return True
         effective_ms = max(self._list_floor_ms, self._snapshot.min_ttl_ms)
         return (now - self._snapshot.taken_at) >= (effective_ms / 1000.0)
 
+    def _forced_walk_due(self, now: float) -> bool:
+        if not self._forced_due:
+            return False
+        last = self._last_forced_walk_at
+        return last is None or (now - last) >= (self._list_floor_ms / 1000.0)
+
     def _walk_allowed_now(self, now: float) -> bool:
-        if self._forced_due or self._last_walk_attempt_at is None:
+        if self._forced_walk_due(now) or self._last_walk_attempt_at is None:
             return True
         return (now - self._last_walk_attempt_at) >= (self._list_floor_ms / 1000.0)
 
     def _snapshot_is_due(self, now: float) -> bool:
         assert self._snapshot is not None
-        if self._forced_due:
+        if self._forced_walk_due(now):
             return True
         if not self._walk_allowed_now(now):
             return False
@@ -675,8 +690,10 @@ class ServerOwner:
         obs = HttpObservation()
         token = ACTIVE_HTTP_OBS.set(obs)
         succeeded = False
-        # Consume the forced-due flag before starting so a failed walk obeys list_floor_ms.
-        self._forced_due = False
+        # Consume the forced-due flag before starting; a forced walk then waits a floor for the next.
+        if self._forced_due:
+            self._forced_due = False
+            self._last_forced_walk_at = _now()
         try:
             snap = await self._walk_client(client, deadline)
             self._publish_snapshot(snap)
@@ -720,9 +737,8 @@ class ServerOwner:
             if isinstance(exc, sdk.InputRequiredRoundsExceededError):
                 result = ResourceReadResult(error_kind=ErrorKind.unsupported, detail="the server asked for input")
             elif isinstance(exc, sdk.MCPError) and not breaks_connection_exc(exc) and not obs.is_session_expired():
-                # Whole connection, server JSON-RPC error reply: mark snapshot due for next read.
+                # Whole connection, server JSON-RPC error reply: mark the snapshot due, at most one walk a floor.
                 self._forced_due = True
-                self._last_walk_attempt_at = None
                 result = ResourceReadResult(
                     error_kind=ErrorKind.backend_unavailable, detail="the server refused the read"
                 )
