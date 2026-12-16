@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from vfs.authority import Authority
+    from vfs.models import EntryRow
     from vfs.results import Outcome
     from vfs.results.execution import ExecStreams, SavedBlock
     from vfs.shell.invocation import Caller, Router
@@ -319,7 +320,13 @@ class CommandLookup:
         self._draw = draw
 
     async def lookup(self, candidates: Sequence[str], command: str | None) -> tuple[str, object]:
-        """Resolve *candidates* in order, returning ``found`` entries or a 126/127 ``refused`` reply."""
+        """Resolve *candidates* in order, returning ``found`` entries or a 126/127 ``refused`` reply.
+
+        A ``found`` reply keeps no warning, even with no runnable entry: the ``stat``
+        answered, so the machine's 126 or 127 and bash's line are the whole answer. A
+        ``stat`` refused whole is kept as a warning before the 126 ``refused`` reply, and
+        a miss of a hinted name keeps one ``vfs.unrecognized`` warning before its 127.
+        """
         by_path: dict[str, int] = {}
         for index, raw in enumerate(candidates):
             valid = _lookup_candidate(raw)
@@ -343,11 +350,9 @@ class CommandLookup:
                     self._log.keep(fact)
                 return "refused", (126, lookup_refusal_message(fatal[0]))
             if result.rows:
-                row = result.rows[0]
-                kind = _LOOKUP_KIND.get(row.kind or "", "file")
-                executable = row.executable is True
-                readable = row.can_read is True
-                entries.append((index, kind, executable, readable))
+                entry = _lookup_entry(index, result.rows[0])
+                entries.append(entry)
+                _, kind, executable, readable = entry
                 if command is not None and kind == "file" and executable and readable:
                     return "found", entries
         if not any(kind == "file" for _, kind, _, _ in entries):
@@ -378,7 +383,7 @@ class CommandLookup:
                 return "refused", (126, lookup_refusal_message(fatal[0]))
             rows_by_path = {str(row.path): row for row in result.rows}
             entries = [
-                (index, _LOOKUP_KIND.get(row.kind or "", "file"), row.executable is True, row.can_read is True)
+                _lookup_entry(index, row)
                 for path, index in by_path.items()
                 if (row := rows_by_path.get(path)) is not None
             ]
@@ -607,6 +612,11 @@ def _lookup_candidate(raw: str) -> str | None:
     if live is not None and byte_length(live) > MAX_STORED_PATH_LENGTH:
         return None
     return str(resolved.path)
+
+
+def _lookup_entry(index: int, row: EntryRow) -> tuple[int, str, bool, bool]:
+    """A found candidate as the machine takes it: its place on ``PATH``, its kind, its bit, and whether it reads."""
+    return index, _LOOKUP_KIND.get(row.kind or "", "file"), row.executable is True, row.can_read is True
 
 
 def _is_lookup_miss(fact: ResultError, *, anonymous: bool) -> bool:

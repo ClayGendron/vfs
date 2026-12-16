@@ -550,7 +550,11 @@ async def test_a_scripts_bytes_reach_a_redirect_exactly() -> None:
 
 
 async def test_each_refusal_prints_bashs_line() -> None:
-    """Every refusal case prints bash's words and the expected exit status."""
+    """Every refusal prints bash's words and its status; only a failed call keeps a warning.
+
+    A refusal decided from a lookup that answered keeps no warning, since no verb
+    failed; a refused or failed call keeps its error, and a hinted or refused name its fact.
+    """
     fs = AsyncVirtualFileSystem()
     try:
 
@@ -589,26 +593,33 @@ async def test_each_refusal_prints_bashs_line() -> None:
         # 1. nothing found, bare word (plain + hinted)
         r_bare = await fs.cli("no_such_cmd", authority=ANN)
         assert r_bare.exit_code == 127 and "command not found" in r_bare.stderr
+        assert [e.kind for e in r_bare.errors] == []
         r_hint = await fs.cli("git", authority=ANN)
         assert r_hint.exit_code == 127 and UNKNOWN_PROGRAMS["git"] in r_hint.stderr
+        assert [e.kind for e in r_hint.errors] == [ErrorKind.unrecognized]
 
         # 2. curl / wget -> 126
         r_curl = await fs.cli("curl https://example.com", authority=ANN)
         assert r_curl.exit_code == 126 and NETWORK_REFUSAL in r_curl.stderr
+        assert [e.kind for e in r_curl.errors] == [ErrorKind.unsupported]
 
         # 3. nothing found, slash word -> 127
         r_slash = await fs.cli("/work/missing.sh", authority=ANN)
         assert r_slash.exit_code == 127 and "No such file or directory" in r_slash.stderr
+        assert [e.kind for e in r_slash.errors] == []
 
         # 4. directory, slash word -> 126
         r_dir = await fs.cli("/work/adir", authority=ANN)
         assert r_dir.exit_code == 126 and "Is a directory" in r_dir.stderr
+        assert [e.kind for e in r_dir.errors] == []
 
         # 5. no bit, tool held at read, policy denial -> 126 Permission denied
         r_nobit = await fs.cli("/work/nobit.sh", authority=ANN)
         assert r_nobit.exit_code == 126 and "Permission denied" in r_nobit.stderr
+        assert [e.kind for e in r_nobit.errors] == []
         r_tool_ro = await fs.cli("deploy --target prod", authority=ANN)
         assert r_tool_ro.exit_code == 126 and "Permission denied" in r_tool_ro.stderr
+        assert [e.kind for e in r_tool_ro.errors] == []
 
         # 6. another interpreter -> 126 bad interpreter (direct and piped)
         r_interp = await fs.cli("/work/py.sh", authority=ANN)
@@ -616,31 +627,38 @@ async def test_each_refusal_prints_bashs_line() -> None:
             r_interp.exit_code == 126
             and "/usr/bin/python3: bad interpreter: No such file or directory" in r_interp.stderr
         )
+        assert [e.kind for e in r_interp.errors] == [ErrorKind.wrong_kind]
         r_interp_piped = await fs.cli("printf x | /work/py.sh", authority=ANN)
         assert (
             r_interp_piped.exit_code == 126
             and "/usr/bin/python3: bad interpreter: No such file or directory" in r_interp_piped.stderr
         )
+        assert [e.kind for e in r_interp_piped.errors] == [ErrorKind.wrong_kind]
 
         # 7. binary file -> 126 Exec format error
         r_bin = await fs.cli("/work/bin.exe", authority=ANN)
         assert r_bin.exit_code == 126 and "cannot execute binary file: Exec format error" in r_bin.stderr
+        assert [e.kind for e in r_bin.errors] == [ErrorKind.wrong_kind]
 
         # 8. words a tool's grammar refuses -> status 2
         r_bad_args = await fs.cli("deploy --unknown x", authority=BOB)
         assert r_bad_args.exit_code == 2 and "deploy:" in r_bad_args.stderr
+        assert [e.kind for e in r_bad_args.errors] == [ErrorKind.invalid]
 
         # 9. any other failed call -> error words and exec's status (deny_ops=exec -> 126, tool deadline -> 124)
         r_noexec = await fs.cli("/noexec/s.sh", authority=ANN)
         assert r_noexec.exit_code == 126 and "Operation not supported" in r_noexec.stderr
+        assert [e.kind for e in r_noexec.errors] == [ErrorKind.unsupported]
         r_dl = await fs.cli("fail_deadline", authority=BOB)
         assert r_dl.exit_code == 124
         assert "fail_deadline: deadline passed" in r_dl.stderr
         assert "fail_deadline: fail_deadline:" not in r_dl.stderr
+        assert [e.kind for e in r_dl.errors] == [ErrorKind.timeout]
 
         # Script that does not parse prints its own shell's message.
         r_syntax = await fs.cli("/work/bad.sh", authority=ANN)
         assert r_syntax.exit_code == 2 and "/work/bad.sh:" in r_syntax.stderr
+        assert [e.kind for e in r_syntax.errors] == [ErrorKind.syntax]
 
         # Policy denial on exec -> 126 Permission denied
         @policy
@@ -651,6 +669,7 @@ async def test_each_refusal_prints_bashs_line() -> None:
         assert (await fs.write(path="/work/ok.sh", content="echo hi\n", executable=True, authority=SYSTEM)).success
         r_pol = await fs.cli("/work/ok.sh", authority=ANN)
         assert r_pol.exit_code == 126 and "Permission denied" in r_pol.stderr
+        assert [e.kind for e in r_pol.errors] == [ErrorKind.policy_denied]
     finally:
         await fs.close()
 

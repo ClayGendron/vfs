@@ -573,6 +573,10 @@ class SessionGuard:
     async def grants(self, *args: Any, **kwargs: Any) -> Grants:
         return await self._fs.grants(*args, **kwargs)
 
+    def hop_budget(self) -> int:
+        """The underlying file system's ``hop_budget``: a session's line nests scripts as deep as its file system."""
+        return self._fs.hop_budget()
+
     async def exec_takes_input(
         self,
         path: str,

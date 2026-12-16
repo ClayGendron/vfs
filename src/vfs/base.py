@@ -302,6 +302,7 @@ from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.dispatch import dispatch_storage
 from vfs.storage.replace import EditOperation
 from vfs.storage.session_changes import CONFIRM_DEADLINE, REWIND_UNDOES, Filing, records_changes
+from vfs.tool_input import TOOL_INPUT_BYTES, input_budget_run
 from vfs.turns import decode_shell_state, encode_shell_state
 from vfs.views import GrepViewOptions, row_ceiling_warning
 
@@ -3349,7 +3350,6 @@ class AsyncVirtualFileSystem(Kernel):
             cwd=cwd,
             stdin=stdin,
             env=env,
-            hop_budget=self._hop_budget_default,
         )
         return await self._with_saved_output(run, who)
 
@@ -3400,7 +3400,6 @@ class AsyncVirtualFileSystem(Kernel):
             cwd=cwd,
             limits=limits,
             stdin=stdin,
-            hop_budget=self._hop_budget_default,
         )
         if end is not None and end != state:
             warning = await keep_line_state(store, ref, number, encode_shell_state(end))
@@ -3459,6 +3458,14 @@ class AsyncVirtualFileSystem(Kernel):
         """
         return self._lines.budgets.deadline_ms
 
+    def hop_budget(self) -> int:
+        """The ``hop_budget`` this file system was built with, 16 where it was built without one.
+
+        It bounds the kernels one call may pass through and how deeply nested ``exec`` calls may run. A
+        line's ``bash FILE`` counts as one of those calls, however the line was started.
+        """
+        return self._hop_budget_default
+
     def default_authority(self) -> Authority | None:
         """The ``default_authority`` this file system was built with, or ``None`` when it was built without one.
 
@@ -3509,7 +3516,9 @@ class AsyncVirtualFileSystem(Kernel):
 
         On any other mount that serves ``read`` and does not mask ``exec``, the kernel runs a stored
         file in a new shell as the caller. Proofs run in order: the system actor is refused
-        ``invalid`` (2); ``arguments`` is refused ``invalid`` (2); nested ``exec`` depth past
+        ``invalid`` (2); ``arguments`` is refused ``invalid`` (2); words and an environment whose
+        names and values together pass the 64 MiB a tool's input may hold, counted in UTF-8 bytes,
+        are refused ``budget_exhausted`` (137) before they are copied; nested ``exec`` depth past
         ``hop_budget`` is refused ``budget_exhausted`` (137); matching policies judge the
         ``ExecStep``; the kernel reads the file as the caller with a bounded range (and a second read
         for ``bytes``-sourced bodies); the executable bit is required (``permission_denied``, 126);
@@ -3871,6 +3880,8 @@ class AsyncVirtualFileSystem(Kernel):
         if arguments is not None:
             detail = "a stored file takes no schema arguments; pass words in args instead"
             return ExecStreams((), run_of(refused("exec", classified(ErrorKind.invalid, full, detail=detail))))
+        if _script_input_bytes(words, environment) > TOOL_INPUT_BYTES:
+            return ExecStreams((), input_budget_run(str(full), full, TOOL_INPUT_BYTES))
         if current_exec_depth() >= self._hop_budget_default:
             detail = f"exec depth exceeded the budget of {self._hop_budget_default}"
             return ExecStreams((), run_of(refused("exec", classified(ErrorKind.budget_exhausted, full, detail=detail))))
@@ -3888,7 +3899,6 @@ class AsyncVirtualFileSystem(Kernel):
                 cwd=str(cwd),
                 stdin=stdin,
                 env=environment,
-                hop_budget=self._hop_budget_default,
             )
 
     # -------------------------------------------------------------------
@@ -6249,3 +6259,10 @@ def _enforce_grep_budget(result: Rows[GrepHit], budget: ReadBudget) -> Rows[Grep
             return result.model_copy(update={"rows": tuple(kept), "errors": [*result.errors, warning]})
         kept.append(row)
     return result
+
+
+def _script_input_bytes(words: Sequence[str], environment: Mapping[str, str] | None) -> int:
+    """Count the UTF-8 bytes of a stored script's words and of its environment's names and values."""
+    named = environment or {}
+    texts = (*words, *named.keys(), *named.values())
+    return sum(len(text) if text.isascii() else len(text.encode("utf-8", "surrogatepass")) for text in texts)
