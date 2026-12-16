@@ -602,7 +602,7 @@ async def _visible_corpus_and_chunks(
     in_union = _chunk_id_membership(docs.c.chunk_id, chunk_ids, profile) if chunk_ids else None
     count, total = 0, 0
     kept: set[ChunkId] = set()
-    slice_width = max(1, membership_budget - (1 if in_union is not None else 0))
+    slice_width = max(1, (membership_budget - 5) // 2) if in_union is not None else membership_budget
     for epochs in chunked(list(live), slice_width):
         in_live = membership(docs.c.epoch, epochs, profile)
         arm_agg = (

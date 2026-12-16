@@ -2151,3 +2151,44 @@ async def test_chunk_id_membership_and_tight_visible_chunks_fallback(
         assert _paths(result) == ["/pub/a.txt"]
     finally:
         await storage.close()
+
+
+async def test_visible_corpus_and_chunks_chunks_live_epochs_within_bind_budget(tmp_path: Any) -> None:
+    """_visible_corpus_and_chunks accounts for doubled in_live binds across UNION ALL arms."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        entries = [
+            Entry(path=Path("/pub/a.txt"), content="lantern alpha beta"),
+            Entry(path=Path("/priv/b.txt"), content="lantern secret gamma"),
+        ]
+        assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/priv"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/pub"), principal="bob", level="read", authority=SYSTEM)).success is True
+        assert (await storage.rebuild()).success is True
+        host = storage._host
+        async with host.session_factory() as session:
+            chunks = list((await session.execute(select(host.tables.chunks.c.id))).scalars())
+            epochs = list((await session.execute(select(host.tables.lex_docs.c.epoch).distinct())).scalars())
+            resolved = await resolve_authority(
+                session, host.tables, host.profile, host.membership_budget, BOB, cache=RightsCache()
+            )
+            assert isinstance(resolved, Resolution)
+            view = Visibility(
+                resolved, "read", host.tables, host.profile, host.membership_budget, host.parameter_budget
+            )
+            visible = view.entries()
+            assert visible is not None
+            # Tight budget forces multi-slice UNION ALL chunking and preserves exact corpus counts and chunk IDs.
+            padded_epochs = [*epochs, 9001, 9002, 9003, 9004]
+            count, total, kept = await lexical_module._visible_corpus_and_chunks(
+                session, host.tables, host.profile, padded_epochs, visible, chunks, 9
+            )
+            assert count == 1 and total > 0 and len(kept) == 1
+            # 20,000 live epochs would exceed SQLite's 32,766 variable cap if in_live binds were not halved.
+            wide_epochs = [*epochs, *range(10_000, 30_000)]
+            wide_count, wide_total, wide_kept = await lexical_module._visible_corpus_and_chunks(
+                session, host.tables, host.profile, wide_epochs, visible, chunks, host.membership_budget
+            )
+            assert (wide_count, wide_total, wide_kept) == (count, total, kept)
+    finally:
+        await storage.close()

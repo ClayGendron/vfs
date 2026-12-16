@@ -616,9 +616,10 @@ async def _vector_leg(
     version. A narrow allow-list runs it once per id chunk and merges the lists client-side (a per-chunk top-k is not
     the union's, so every chunk's list is kept whole); a wide scope runs it once, gates the rows it fetched, and deepens
     once when the gate leaves fewer entries than asked. Scores are similarities (``1 - distance``), best first. Under a
-    partial *view* each statement runs once per visibility clause — the distance is computed only on rows a clause
-    admits — and the lists merge by distance. Each ranked set is judged against the gates in one hop, and the flag says
-    whether every hop judged all its entries before the wall.
+    partial *view*, narrow scopes and wide ``native_ann`` queries push the caller's single-statement row predicate when
+    it fits the bind budget, wide exact dialects join the caller's materialized ``visible`` CTE, and the generic floor
+    or tight bind budgets fall back to one statement per visibility clause merged by distance. Each ranked set is judged
+    against the gates in one hop, and the flag says whether every hop judged all its entries before the wall.
     """
     chunks, entry = tables.chunks, tables.entry
     distance = cosine_distance(dialect_name, chunks.c.embedding, vector.query).label("distance")

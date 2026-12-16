@@ -62,7 +62,7 @@ from vfs.storage.backends.database.cutoffs import as_utc
 from vfs.storage.backends.database.dialects import SQLITE
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.labels import Mark, Relabeller, mark_relabel
-from vfs.storage.backends.database.ranges import visible_entries
+from vfs.storage.backends.database.ranges import visible_entries, visible_span_entries
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
     JOINED_FOLDERS,
@@ -275,6 +275,17 @@ async def test_the_range_join_admits_exactly_what_the_rights_admit(layout: Layou
                         stmt = select(entry.c.path).join(visible, visible.c.entry_id == entry.c.entry_id)
                         got = list((await session.execute(stmt)).scalars())
                         assert sorted(got) == sorted(wanted), (world, subjects, level)
+                        span_vis = visible_span_entries(
+                            entry,
+                            rights.span_pieces(),
+                            rights.owner_road_pieces(),
+                            rights.hole_pieces(),
+                            rights.need,
+                            host.profile,
+                        )
+                        span_stmt = select(entry.c.path).join(span_vis, span_vis.c.entry_id == entry.c.entry_id)
+                        got_span = list((await session.execute(span_stmt)).scalars())
+                        assert sorted(got_span) == sorted(wanted), (world, subjects, level)
         finally:
             await storage.close()
 
