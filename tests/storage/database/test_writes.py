@@ -460,7 +460,12 @@ class TestWriteMechanics:
             head = " ".join(statement.split())[:24]
             if not head.startswith(("INSERT INTO vfs_entries", "UPDATE vfs_entries")):
                 return
-            nested = executemany and parameters and isinstance(parameters[0], (tuple, list, dict))
+            nested = (
+                executemany
+                and isinstance(parameters, (list, tuple))
+                and bool(parameters)
+                and isinstance(parameters[0], (tuple, list, dict))
+            )
             rows = parameters if nested else [parameters]
             paths = [
                 v
