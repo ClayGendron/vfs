@@ -82,37 +82,37 @@ none: a plan carries no acceptance criteria of its own. Its rule that each part 
 
 ## Disposition
 
-H1: 
+H1: fixed: parts 6 and 7 serve the 30 wasiverse words whose names the shell does not hold; `sed`, the one name both hold, stays the shell's until part 8 moves it and removes the library's `sed` in one commit; part 6 refuses each name it serves in `add_tool`'s name check and part 8 moves `sed` there; part 8 records every other name's home and takes no served word out of `/bin`.
 
-H2: 
+H2: fixed: part 6 owns whether connected input is gathered for a word, by changing `answer_bin_takes_stdin` (`src/vfs/catalogue.py:667-700`); part 5 owns the bound alone, for a line's gathered input and for `stdin=` handed to `exec`.
 
-H3: 
+H3: fixed: the wasiverse section records the review's deadline probe; part 5 owns vfs's own outer deadline over a run, decides whether a file call in flight is shielded or cancelled and which verbs are cancel-safe, and pins the rows a run ended at its deadline leaves; the cost line no longer says a run lasts up to its deadline.
 
-H4: 
+H4: fixed: part 2 owns the test store: the marker and `tests/conftest.py` hook that deselect a test whose program is absent, the CI step that fills and caches the store, the smallest program the unit tier runs (`utils`, then `jq`) for coverage of `src/vfs/programs/`, and what `scripts/ci.sh` asks of its machine; part 2 is first so the suite has a store.
 
-M1: 
+M1: fixed: the cost section states two assumptions (one verb call in a hundred is a run; 50 file calls a run) and multiplies them: 1,500 runs and 75,000 added verb calls, steps and rows a day, 10 a second at peak, and 64 GiB worst-case memory on an assumed 16 cores; part 5 states its count and memory budget as a product.
 
-M2: 
+M2: fixed: part 6 owns the closure of a run (no host `Grant`, no `host=`, no `gate=` or `tools=` but part 13's, nothing of the host's environment, a test counting the call's keywords) and decides the system actor's answer, with `line_refusal` as the precedent.
 
-L1: 
+L1: fixed: eight runs, and the 7.8 s reading, absent from the saved output, is dropped.
 
-L2: 
+L2: fixed: both "Not checked" lines are replaced as the finding gives.
 
-L3: 
+L3: fixed: the ownership paragraph says each module is made by one part and added to only where the table says (parts 4, 9, 11 and 13).
 
-L4: 
+L4: fixed: part 12 follows 3, 4, 5 and 6.
 
-L5: 
+L5: fixed: the default is cited at `src/vfs/base.py:575`.
 
-L6: 
+L6: fixed: part 8's row and the 6/7-against-8 seam say part 8's table answers spec 8's builtin-or-wasiverse choice for every name wasiverse ships, and spec 8 decides only the others.
 
-L7: 
+L7: fixed: the cost line states the path and handle shapes and gives part 3 the choice or the memory statement.
 
-L8: 
+L8: fixed: whichever of part 7 and spec 5's part 15 lands second pins `search` in its test.
 
-L9: 
+L9: fixed: part 2 owns the answer, kind and status for a word read as installed whose files are gone at its run.
 
-L10: 
+L10: fixed: the block prints 79 for `ls /bin | grep -c .` (48 shell entries and 31 wasiverse words, every program installed) and one line of `summarise.mjs`.
 
 ## Verdict
 
