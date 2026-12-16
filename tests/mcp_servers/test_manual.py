@@ -421,3 +421,46 @@ def test_prompt_titles_and_snapshot_filtering_cover_every_list() -> None:
         previous=first,
     )
     assert second.prompts["stay"] is first.prompts["stay"]
+
+
+def test_hostile_required_mime_type_and_negative_size() -> None:
+    # Unhashable / non-str entries in inputSchema.required must not crash manual rendering.
+    manual = render_tool_manual(
+        {
+            "name": "weird",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}, "opt": {"type": "string"}},
+                "required": [{"nested": 1}, 42, ["bad"], "query"],
+            },
+        },
+        "maps",
+    )
+    assert "  query  string  required\n" in manual
+    assert "  opt  string  optional\n" in manual
+
+    # Hostile mimeType is cleaned and capped to MANIFEST_CELL_BUDGET; all-invisible becomes None; negative size dropped.
+    overlong_mime = "text/plain\x07\x1b[31m\u202e\n" + "a" * (MANIFEST_CELL_BUDGET + 50)
+    snap = build_snapshot(
+        server="maps",
+        tools=(),
+        resources=(
+            {"uri": "maps://dirty", "name": "dirty", "mimeType": overlong_mime, "size": -42},
+            {"uri": "maps://invis", "name": "invis", "mimeType": "\x07\u202e\x00", "size": 0},
+        ),
+        templates=(),
+        prompts=(),
+        taken_at=1.0,
+        min_ttl_ms=0,
+    )
+    dirty = snap.resources[snap.resources_order[0]]
+    assert dirty.size_bytes is None
+    assert dirty.mime_type is not None
+    assert len(dirty.mime_type) == MANIFEST_CELL_BUDGET
+    assert dirty.mime_type.endswith("...")
+    assert not any(ch in dirty.mime_type for ch in ("\x07", "\x1b", "\u202e", "\n"))
+
+    invis = snap.resources[snap.resources_order[1]]
+    assert invis.mime_type is None
+    assert invis.size_bytes == 0
+    assert "-42" not in snap.index_text

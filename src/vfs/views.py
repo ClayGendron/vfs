@@ -1,35 +1,38 @@
-"""Router-served static root views: ``/dev``, ``/proc``, and empty heads before their subsystems supply entries.
+"""Router-served static root views (``/dev`` and ``/proc``) and shared view dispatch helpers.
 
 A :term:`view` is one of the five reserved names at the root of the file system
 (``bin``, ``dev``, ``mcp``, ``proc``, ``trash``) answered by the router and
 stored in no storage. ``/dev`` lists the four shell streams (``null``,
 ``stderr``, ``stdin``, ``stdout``), serves empty content for ``/dev/null``, and
 refuses reads of the other three outside a shell line. ``/proc`` is held and
-answers ``not_found`` until served. ``/mcp`` answers as an empty directory here
-until its own subsystem supplies entries, ``/bin`` is served by
-``vfs.catalogue``, and ``/trash`` is routed across each mount's trash view by
-``vfs.base`` and ``vfs.listing``.
+answers ``not_found`` until served. ``/bin`` is served by ``vfs.catalogue``,
+``/mcp`` is served by ``vfs.mcp_servers``, and ``/trash`` is routed across each
+mount's trash view by ``vfs.base`` and ``vfs.listing``.
 
-This module is not public. ``vfs.base`` dispatches read verbs aimed at a view
-path here after gating capabilities, cursor keys, hop budgets, and policies.
+This module is not public. ``vfs.base``, ``vfs.catalogue``, and
+``vfs.mcp_servers`` share its bare-row constructors, rights query helper, grep
+option record, and truncation warnings.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from vfs.chain import judge_in_hand
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.models import EntryRow
 from vfs.offload import wall_truncation
-from vfs.paths import DEV_STREAMS, LISTED_VIEW_NAMES, Path, view_name
+from vfs.ops import GRANT_OPS, ByteRange, CaseMode, GrepOutputMode, Op, Rung
+from vfs.paths import DEV_STREAMS, LISTED_VIEW_NAMES, ROOT, Path, view_name
 from vfs.pattern_matching import ScopeChannel, compile_gates
-from vfs.results import ErrorKind, Graph, Outcome, Rows, Versions, as_answer, classified, refused
+from vfs.results import ErrorKind, Graph, Outcome, ResultError, Rows, Severity, Versions, as_answer, classified, refused
+from vfs.storage import SupportsRungsAt, TransportError
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
-    from vfs.ops import ByteRange, Op
+    from vfs.authority import Authority
     from vfs.paths import ObjectKind
     from vfs.results import A
 
@@ -39,15 +42,28 @@ BARE_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind"})
 WALL_NARROW_HINT: Final = "narrow the pattern or its exclusions"
 # The four shell stream names under /dev as a membership set.
 _DEV_STREAM_SET: Final[frozenset[str]] = frozenset(DEV_STREAMS)
-# The four views listed at the root, as a membership set.
-_LISTED_VIEW_SET: Final[frozenset[str]] = frozenset(LISTED_VIEW_NAMES)
 # Refusal text for reading stdin, stdout, or stderr outside a shell line.
 _STREAM_LINE_ONLY: Final = "a stream belongs to a line of the shell"
 
 
 # ---------------------------------------------------------------------------
-# Bare rows and view constants
+# Bare rows, shared view options, rights, and truncation warnings
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class GrepViewOptions:
+    """Typed grep options forwarded from the router to a router-served view."""
+
+    pattern: str
+    case_mode: CaseMode = "sensitive"
+    fixed_strings: bool = False
+    word_regexp: bool = False
+    invert_match: bool = False
+    before_context: int = 0
+    after_context: int = 0
+    output_mode: GrepOutputMode = "lines"
+    max_count: int | None = None
 
 
 def bare_directory(path: Path) -> EntryRow:
@@ -66,8 +82,72 @@ LISTED_VIEW_ROWS: Final[tuple[EntryRow, ...]] = tuple(bare_directory(Path(f"/{na
 DEV_STREAM_ROWS: Final[tuple[EntryRow, ...]] = tuple(bare_file(Path(f"/dev/{name}")) for name in DEV_STREAMS)
 
 
+def dedup_seams(seams: Iterable[Path]) -> list[Path]:
+    """Return distinct seam paths preserving first-seen order."""
+    ordered: list[Path] = []
+    seen: set[Path] = set()
+    for seam in seams:
+        if seam not in seen:
+            seen.add(seam)
+            ordered.append(seam)
+    return ordered
+
+
+def read_budget_warning(limit: int) -> ResultError:
+    """Truncation warning matching the router's wire read-byte ceiling message."""
+    detail = f"batch read reached the {limit}-byte wire ceiling; read remaining paths in smaller batches or with range"
+    return classified(ErrorKind.truncated, severity=Severity.warning, detail=detail, data={"read_bytes": limit})
+
+
+def row_ceiling_warning(op: Op, cap: int) -> ResultError:
+    """Truncation warning matching the database listing row ceiling message."""
+    return classified(
+        ErrorKind.truncated,
+        severity=Severity.warning,
+        detail=f"{op} reached the {cap}-row ceiling; narrow the path",
+    )
+
+
+def root_rights_mode(
+    storage: object, declared_caps: frozenset[str]
+) -> Literal["rungs_at", "no_grants", "unreadable_grants"]:
+    """Classify a root storage for view rights: queryable via ``rungs_at``, grantless, or opaque grants."""
+    if isinstance(storage, SupportsRungsAt):
+        return "rungs_at"
+    if declared_caps & GRANT_OPS:
+        return "unreadable_grants"
+    return "no_grants"
+
+
+async def ask_rungs(
+    storage: object,
+    mount_path: Path,
+    declared_caps: frozenset[str],
+    seam_paths: Sequence[Path],
+    who: Authority,
+) -> dict[Path, Rung] | list[ResultError]:
+    """Resolve *who*'s rung at each path in *seam_paths* via ``rungs_at``, or return classified errors."""
+    mode = root_rights_mode(storage, declared_caps)
+    if mode == "unreadable_grants":
+        detail = "the root storage keeps grants and cannot answer rungs_at"
+        return [classified(ErrorKind.unsupported, mount_path, detail=detail)]
+    if mode == "no_grants" or who.is_system:
+        return dict.fromkeys(seam_paths, "read_write")
+    if not seam_paths:
+        return {}
+    assert isinstance(storage, SupportsRungsAt)
+    try:
+        answered = await storage.rungs_at(paths=seam_paths, authority=who)
+    except TransportError as exc:
+        return [classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")]
+    if not answered.success or answered.rungs is None:
+        rebased = answered.with_mount(mount_path)
+        return list(rebased.errors) or [classified(ErrorKind.unavailable, ROOT, detail="rungs_at failed")]
+    return answered.rungs
+
+
 # ---------------------------------------------------------------------------
-# Point and listing answers for views
+# Point and listing answers for static views (/dev and /proc)
 # ---------------------------------------------------------------------------
 
 
@@ -80,16 +160,14 @@ def answer_view_read(
     byte_range: ByteRange | None = None,
     version: int | None = None,
 ) -> A:
-    """Answer ``stat``, ``ls``, ``tree``, ``read``, ``versions``, or ``traverse`` for one path in a root view."""
+    """Answer ``stat``, ``ls``, ``tree``, ``read``, ``versions``, or ``traverse`` for ``/dev`` or ``/proc``."""
     view = view_name(path)
-    assert view is not None, "answer_view_read expects a view path"
+    assert view in ("dev", "proc"), f"answer_view_read expects /dev or /proc, got {path}"
     if op == "traverse":
         return as_answer(Graph(ops=("traverse",)), answer)
     if view == "proc":
         return refused(op, classified(ErrorKind.not_found, path), answer=answer)
-    if view == "dev":
-        return as_answer(_answer_dev(op, path, columns=columns, byte_range=byte_range, version=version), answer)
-    return as_answer(_answer_empty_view(op, path), answer)
+    return as_answer(_answer_dev(op, path, columns=columns, byte_range=byte_range, version=version), answer)
 
 
 def answer_view_batch(
@@ -101,7 +179,7 @@ def answer_view_batch(
     byte_range: ByteRange | None = None,
     version: int | None = None,
 ) -> A:
-    """Answer a batched read verb over one or more view paths, merging per-path answers in order."""
+    """Answer a batched read verb over one or more ``/dev`` or ``/proc`` paths, merging per-path answers in order."""
     if op == "traverse":
         return as_answer(Graph(ops=("traverse",)), answer)
     parts = [
@@ -131,7 +209,7 @@ async def answer_view_fanout(
     kind: ObjectKind | None = None,
     max_count: int | None = None,
 ) -> A:
-    """Answer a scoped ``glob``, ``grep``, or ``search`` whose roots lie inside root views."""
+    """Answer a scoped ``glob``, ``grep``, or ``search`` whose roots lie inside ``/dev`` or ``/proc``."""
     errors = []
     root_rows: list[EntryRow] = []
     child_rows: list[EntryRow] = []
@@ -140,36 +218,27 @@ async def answer_view_fanout(
     valid_roots: list[Path] = []
     for root in roots:
         view = view_name(root)
-        assert view is not None
+        assert view in ("dev", "proc"), f"answer_view_fanout expects /dev or /proc, got {root}"
         if view == "proc":
             errors.append(classified(ErrorKind.not_found, root))
             continue
-        if view == "dev":
-            parts = root.split("/")[1:]
-            if len(parts) == 1:
-                valid_roots.append(root)
-                if root not in seen_roots:
-                    seen_roots.add(root)
-                    root_rows.append(bare_directory(root))
-                for row in DEV_STREAM_ROWS:
-                    if row.path not in seen_children:
-                        seen_children.add(row.path)
-                        child_rows.append(row)
-            elif len(parts) == 2 and parts[1] in _DEV_STREAM_SET:
-                valid_roots.append(root)
-                if root not in seen_roots:
-                    seen_roots.add(root)
-                    root_rows.append(bare_file(root))
-            elif len(parts) > 2 and parts[1] in _DEV_STREAM_SET:
-                errors.append(classified(ErrorKind.wrong_kind, Path(f"/dev/{parts[1]}"), detail="file"))
-            else:
-                errors.append(classified(ErrorKind.not_found, root))
-            continue
-        if root.depth == 1 and view in _LISTED_VIEW_SET:
+        parts = root.split("/")[1:]
+        if len(parts) == 1:
             valid_roots.append(root)
             if root not in seen_roots:
                 seen_roots.add(root)
                 root_rows.append(bare_directory(root))
+            for row in DEV_STREAM_ROWS:
+                if row.path not in seen_children:
+                    seen_children.add(row.path)
+                    child_rows.append(row)
+        elif len(parts) == 2 and parts[1] in _DEV_STREAM_SET:
+            valid_roots.append(root)
+            if root not in seen_roots:
+                seen_roots.add(root)
+                root_rows.append(bare_file(root))
+        elif len(parts) > 2 and parts[1] in _DEV_STREAM_SET:
+            errors.append(classified(ErrorKind.wrong_kind, Path(f"/dev/{parts[1]}"), detail="file"))
         else:
             errors.append(classified(ErrorKind.not_found, root))
 
@@ -242,20 +311,6 @@ def _answer_dev(
     if version is not None:
         return refused("read", classified(ErrorKind.not_found, path))
     return Rows[EntryRow](ops=("read",), rows=(_dev_null_row(columns=columns, byte_range=byte_range),))
-
-
-def _answer_empty_view(op: Op, path: Path) -> Outcome:
-    """Answer a point or listing read at an unserved listed view head (such as ``/mcp``)."""
-    if path.depth == 1:
-        if op == "stat":
-            return Rows[EntryRow](ops=("stat",), rows=(bare_directory(path),))
-        if op in ("ls", "tree"):
-            return Rows[EntryRow](ops=(op,))
-        if op == "versions":
-            return refused("versions", classified(ErrorKind.wrong_kind, path, detail="directory"), answer=Versions)
-        return refused(op, classified(ErrorKind.wrong_kind, path, detail="directory"))
-    err = classified(ErrorKind.not_found, path)
-    return refused("versions", err, answer=Versions) if op == "versions" else refused(op, err)
 
 
 def _dev_null_row(*, columns: frozenset[str] | None, byte_range: ByteRange | None) -> EntryRow:

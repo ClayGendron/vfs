@@ -35,7 +35,6 @@ from vfs.chain import judge_in_hand
 from vfs.deadline import (
     WALL_TIME_BUDGET,
     Deadline,
-    ReadBudget,
     current_exec_depth,
     current_read_budget,
     current_row_ceiling,
@@ -54,8 +53,8 @@ from vfs.offload import (
     run_in_tool_thread,
     wall_truncation,
 )
-from vfs.ops import GRANT_OPS, VERB_RUNGS, ByteRange, CaseMode, GrepOutputMode, Op, Rung
-from vfs.paths import ROOT, ObjectKind, Path, seam_address, view_name
+from vfs.ops import VERB_RUNGS, ByteRange, GrepOutputMode, Op, Rung
+from vfs.paths import ObjectKind, Path, seam_address, view_name
 from vfs.pattern_matching import PatternError, ScopeChannel, compile_gates, compile_verifier, match_texts
 from vfs.results import (
     ErrorKind,
@@ -72,7 +71,7 @@ from vfs.results import (
 )
 from vfs.results.execution import ExecStreams, run_of, writes_from_run
 from vfs.shell.budgets import ShellBudgets
-from vfs.storage import SupportsRungsAt, TransportError
+from vfs.storage import SupportsRungsAt
 from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.slicing import cut_row
 from vfs.tool_context import build_tool_context
@@ -87,11 +86,17 @@ from vfs.tools import TOOLS_LOGGER, CompiledTool, Tool, ToolError, check_tool_na
 from vfs.views import (
     BARE_FIELDS,
     WALL_NARROW_HINT,
+    GrepViewOptions,
     answer_view_batch,
     answer_view_fanout,
     answer_view_read,
+    ask_rungs,
     bare_directory,
     bare_file,
+    dedup_seams,
+    read_budget_warning,
+    root_rights_mode,
+    row_ceiling_warning,
 )
 
 if TYPE_CHECKING:
@@ -145,21 +150,6 @@ class _BinTarget(NamedTuple):
     face: Path
     seam: Path
     deeper: bool
-
-
-@dataclass(frozen=True, slots=True)
-class GrepViewOptions:
-    """Typed grep options forwarded from the router to a router-served view."""
-
-    pattern: str
-    case_mode: CaseMode = "sensitive"
-    fixed_strings: bool = False
-    word_regexp: bool = False
-    invert_match: bool = False
-    before_context: int = 0
-    after_context: int = 0
-    output_mode: GrepOutputMode = "lines"
-    max_count: int | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -369,7 +359,7 @@ async def dispatch_view_fanout(
         elif (cap := current_row_ceiling()) is not None and len(sorted_rows) > cap:
             sorted_rows = sorted_rows[:cap]
             if not any(err.kind is ErrorKind.truncated for err in errors):
-                errors.append(_row_ceiling_warning("glob", cap))
+                errors.append(row_ceiling_warning("glob", cap))
         return merged.model_copy(update={"rows": tuple(sorted_rows), "errors": errors})
     return merged
 
@@ -462,7 +452,7 @@ async def answer_bin_batch(
             else:
                 yield _split_bin_target(target).seam
 
-    rungs = await _ask_rungs(mount, _dedup_seams(_batch_seams()), who)
+    rungs = await _ask_rungs(mount, dedup_seams(_batch_seams()), who)
     if isinstance(rungs, list):
         return refused(op, *rungs, answer=answer)
 
@@ -514,7 +504,7 @@ async def answer_bin_batch(
             if budget is not None:
                 size = len(row.content.encode("utf-8")) if row.content is not None else 0
                 if not budget.charge(size):
-                    errors.append(_read_budget_warning(budget))
+                    errors.append(read_budget_warning(budget.limit))
                     break
             if row_cap is not None and len(rows) >= row_cap:
                 row_capped = True
@@ -522,7 +512,7 @@ async def answer_bin_batch(
             rows.append(row)
 
     if row_capped and row_cap is not None:
-        errors.append(_row_ceiling_warning(op, row_cap))
+        errors.append(row_ceiling_warning(op, row_cap))
     if issubclass(answer, Versions):
         return as_answer(Versions(ops=(op,), rows=tuple(rows), errors=errors), answer)
     return as_answer(Rows[EntryRow](ops=(op,), rows=tuple(rows), errors=errors), answer)
@@ -585,7 +575,7 @@ async def answer_bin_fanout(
             answer,
         )
     # Scoped search over /bin: validate head/point rights and return empty Ranking until ranked tool search lands.
-    seams = _dedup_seams(
+    seams = dedup_seams(
         BIN_SEAM_HEAD if root == BIN_HEAD else _split_bin_target(root).seam
         for root in roots
         if root != BIN_HEAD or who.is_anonymous
@@ -988,39 +978,18 @@ async def callable_by(catalogue: Catalogue, mount: Mount, authority: Authority) 
 
 def _root_rights_mode(mount: Mount) -> Literal["rungs_at", "no_grants", "unreadable_grants"]:
     """Classify *mount* for tool rights: queryable via ``rungs_at``, grantless, or opaque grants."""
-    if isinstance(mount.storage, SupportsRungsAt):
-        return "rungs_at"
-    if mount.declared_caps & GRANT_OPS:
-        return "unreadable_grants"
-    return "no_grants"
+    return root_rights_mode(mount.storage, mount.declared_caps)
 
 
 async def _ask_rungs(mount: Mount, seam_paths: Sequence[Path], who: Authority) -> dict[Path, Rung] | list[ResultError]:
     """Resolve the caller's rung at each seam path via ``rungs_at``, or return classified errors."""
-    mode = _root_rights_mode(mount)
-    if mode == "unreadable_grants":
-        detail = "the root storage keeps grants and cannot answer rungs_at"
-        return [classified(ErrorKind.unsupported, mount.path, detail=detail)]
-    if mode == "no_grants" or who.is_system:
-        return dict.fromkeys(seam_paths, "read_write")
-    if not seam_paths:
-        return {}
-    storage = mount.storage
-    assert isinstance(storage, SupportsRungsAt)
-    try:
-        answered = await storage.rungs_at(paths=seam_paths, authority=who)
-    except TransportError as exc:
-        return [classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")]
-    if not answered.success or answered.rungs is None:
-        rebased = answered.with_mount(mount.path)
-        return list(rebased.errors) or [classified(ErrorKind.unavailable, ROOT, detail="rungs_at failed")]
-    return answered.rungs
+    return await ask_rungs(mount.storage, mount.path, mount.declared_caps, seam_paths, who)
 
 
 async def _answer_traverse(mount: Mount, paths: Sequence[Path], who: Authority) -> Graph:
     """Answer ``traverse`` on ``/bin`` paths: empty graph, checking storage capability and anonymous posture."""
     seam_paths = (
-        _dedup_seams(BIN_SEAM_HEAD if target == BIN_HEAD else _split_bin_target(target).seam for target in paths)
+        dedup_seams(BIN_SEAM_HEAD if target == BIN_HEAD else _split_bin_target(target).seam for target in paths)
         if who.is_anonymous
         else ()
     )
@@ -1094,7 +1063,7 @@ async def _list_head(
         cap = current_row_ceiling()
         if cap is not None and len(visible) > cap:
             page_items = visible[:cap]
-            errors.append(_row_ceiling_warning(op, cap))
+            errors.append(row_ceiling_warning(op, cap))
         else:
             page_items = visible
     rows = tuple(_tool_row(entry, rung, op=op, columns=columns) for entry, rung in page_items)
@@ -1142,7 +1111,7 @@ async def _answer_glob(
         for name in slice1:
             yield catalogue.entries[name].seam
 
-    rungs = await _ask_rungs(mount, _dedup_seams(_glob_seams()), who)
+    rungs = await _ask_rungs(mount, dedup_seams(_glob_seams()), who)
     if isinstance(rungs, list):
         return refused("glob", *rungs)
 
@@ -1235,7 +1204,7 @@ async def _answer_glob(
         cap = current_row_ceiling()
         if cap is not None and len(rows) > cap:
             rows = rows[:cap]
-            errors.append(_row_ceiling_warning("glob", cap))
+            errors.append(row_ceiling_warning("glob", cap))
     if not completed:
         errors.append(wall_truncation(WALL_NARROW_HINT))
     return Rows[EntryRow](ops=("glob",), rows=tuple(rows), errors=errors, next_after=next_after)
@@ -1277,7 +1246,7 @@ async def _answer_grep(
             for name in catalogue.names:
                 yield catalogue.entries[name].seam
 
-    rungs = await _ask_rungs(mount, _dedup_seams(_grep_seams()), who)
+    rungs = await _ask_rungs(mount, dedup_seams(_grep_seams()), who)
     if isinstance(rungs, list):
         return refused("grep", *rungs)
 
@@ -1512,35 +1481,6 @@ def _split_bin_target(path: Path) -> _BinTarget:
     name = parts[1]
     face = Path(f"/bin/{name}")
     return _BinTarget(name=name, face=face, seam=seam_address(face), deeper=len(parts) > 2)
-
-
-def _dedup_seams(seams: Iterable[Path]) -> list[Path]:
-    """Return distinct seam paths preserving first-seen order."""
-    ordered: list[Path] = []
-    seen: set[Path] = set()
-    for seam in seams:
-        if seam not in seen:
-            seen.add(seam)
-            ordered.append(seam)
-    return ordered
-
-
-def _read_budget_warning(budget: ReadBudget) -> ResultError:
-    """Truncation warning matching the router's wire read-byte ceiling message."""
-    detail = (
-        f"batch read reached the {budget.limit}-byte wire ceiling; "
-        "read remaining paths in smaller batches or with range"
-    )
-    return classified(ErrorKind.truncated, severity=Severity.warning, detail=detail, data={"read_bytes": budget.limit})
-
-
-def _row_ceiling_warning(op: Op, cap: int) -> ResultError:
-    """Truncation warning matching the database listing row ceiling message."""
-    return classified(
-        ErrorKind.truncated,
-        severity=Severity.warning,
-        detail=f"{op} reached the {cap}-row ceiling; narrow the path",
-    )
 
 
 class _ArgumentIssue(NamedTuple):

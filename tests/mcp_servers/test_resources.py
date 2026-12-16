@@ -15,7 +15,8 @@ from mcp.shared.exceptions import MCPError
 from mcp import Client
 from vfs import AsyncVirtualFileSystem, Authority, Principal
 from vfs.mcp_servers import owner as owner_module
-from vfs.mcp_servers.snapshot import build_snapshot, resource_id_of
+from vfs.mcp_servers import transport as transport_module
+from vfs.mcp_servers.snapshot import MANIFEST_CELL_BUDGET, build_snapshot, resource_id_of
 from vfs.results import ErrorKind
 
 if TYPE_CHECKING:
@@ -140,7 +141,7 @@ async def test_a_grant_follows_the_uri_when_the_list_is_reordered(monkeypatch: p
 
         # Reorder the list and re-walk: alpha_path still maps to maps://alpha, never beta!
         order[0] = 1
-        assert await fs._mcp_servers["maps"].walk_now() is True
+        assert await fs._mcp.servers["maps"].walk_now() is True
         assert (await fs.read(alpha_path, authority=ALICE)).one().content == "body:maps://alpha"
         assert not (await fs.read(beta_path, authority=ALICE)).success
     finally:
@@ -400,7 +401,7 @@ def test_two_uris_that_share_a_name_leave_the_second_out() -> None:
 
 
 def test_decode_resource_reply_blob_bounds_and_unknown_item() -> None:
-    sdk = owner_module.require_mcp_sdk()
+    sdk = transport_module.require_mcp_sdk()
 
     class _FakeReply:
         def __init__(self, contents: list[Any]) -> None:
@@ -408,7 +409,7 @@ def test_decode_resource_reply_blob_bounds_and_unknown_item() -> None:
 
     # Fast upper-bound rejection before base64 decoding.
     huge_b64 = "A" * 100
-    fast_over = owner_module._decode_resource_reply(
+    fast_over = transport_module.decode_resource_reply(
         sdk,
         _FakeReply([types.BlobResourceContents(uri="maps://b", blob=huge_b64)]),
         resource_bytes=10,
@@ -416,7 +417,7 @@ def test_decode_resource_reply_blob_bounds_and_unknown_item() -> None:
     assert fast_over.error_kind is ErrorKind.budget_exhausted
 
     # Invalid base64 blob returns backend_unavailable.
-    bad_b64 = owner_module._decode_resource_reply(
+    bad_b64 = transport_module.decode_resource_reply(
         sdk,
         _FakeReply([types.BlobResourceContents(uri="maps://b", blob="!!!not-base64!!!")]),
         resource_bytes=64,
@@ -425,13 +426,106 @@ def test_decode_resource_reply_blob_bounds_and_unknown_item() -> None:
 
     # Borderline blob that passes the -2 pre-check but exceeds resource_bytes after decoding.
     border_raw = b"012345"  # 6 bytes -> 8 base64 chars -> (8*3)//4 - 2 = 4 <= 5, decoded 6 > 5
-    border_over = owner_module._decode_resource_reply(
+    border_over = transport_module.decode_resource_reply(
         sdk,
         _FakeReply([types.BlobResourceContents(uri="maps://b", blob=base64.b64encode(border_raw).decode("ascii"))]),
         resource_bytes=5,
     )
     assert border_over.error_kind is ErrorKind.budget_exhausted
 
+    # Hostile mimeType on text and blob replies is cleaned, capped, and falls back when stripped empty.
+    dirty_mime = "text/plain\x07\x1b[31m\u202e\n" + "z" * (MANIFEST_CELL_BUDGET + 40)
+    cleaned_text = transport_module.decode_resource_reply(
+        sdk,
+        _FakeReply([types.TextResourceContents(uri="maps://t", mime_type=dirty_mime, text="hi")]),
+        resource_bytes=64,
+    )
+    assert cleaned_text.mime_type is not None
+    assert len(cleaned_text.mime_type) == MANIFEST_CELL_BUDGET
+    assert cleaned_text.mime_type.endswith("...")
+    assert not any(ch in cleaned_text.mime_type for ch in ("\x07", "\x1b", "\u202e", "\n"))
+
+    empty_text_mime = transport_module.decode_resource_reply(
+        sdk,
+        _FakeReply([types.TextResourceContents(uri="maps://t", mime_type="\x07\u202e", text="hi")]),
+        resource_bytes=64,
+    )
+    assert empty_text_mime.mime_type == "text/plain"
+
+    empty_blob_mime = transport_module.decode_resource_reply(
+        sdk,
+        _FakeReply(
+            [
+                types.BlobResourceContents(
+                    uri="maps://b",
+                    mime_type="\x07\u202e",
+                    blob=base64.b64encode(b"abc").decode("ascii"),
+                )
+            ]
+        ),
+        resource_bytes=64,
+    )
+    assert empty_blob_mime.mime_type == "application/octet-stream"
+
     # Unknown content item type returns unsupported.
-    unknown = owner_module._decode_resource_reply(sdk, _FakeReply([object()]), resource_bytes=64)
+    unknown = transport_module.decode_resource_reply(sdk, _FakeReply([object()]), resource_bytes=64)
     assert unknown.error_kind is ErrorKind.unsupported
+
+
+async def test_failed_forced_walk_obeys_list_floor_ms(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("vfs.deadline.monotonic", lambda: now[0])
+    walk_calls = 0
+    fail_list = [False]
+
+    async def on_list_resources(ctx: Any, params: Any) -> types.ListResourcesResult:
+        nonlocal walk_calls
+        walk_calls += 1
+        if fail_list[0]:
+            raise MCPError(code=-32603, message="list temporarily down")
+        return types.ListResourcesResult(resources=[types.Resource(uri="maps://gone", name="gone")])
+
+    async def on_read_resource(ctx: Any, params: types.ReadResourceRequestParams) -> types.ReadResourceResult:
+        raise MCPError(code=-32002, message="Resource not found")
+
+    srv = Server("maps", on_list_resources=on_list_resources, on_read_resource=on_read_resource)
+    _patch_server(monkeypatch, lambda _t: srv)
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("maps", "https://maps.example/mcp", list_floor_ms=30_000)
+        assert walk_calls == 1
+        owner = fs._mcp.servers["maps"]
+        res_path = f"/mcp/maps/resources/{resource_id_of('maps://gone')}"
+
+        # A server error reply marks the snapshot forced-due despite list_floor_ms.
+        refused = await fs.read(res_path, authority=SYSTEM)
+        assert not refused.success and refused.errors[0].kind is ErrorKind.backend_unavailable
+
+        # Next listing triggers the forced walk, which fails.
+        fail_list[0] = True
+        await fs.ls("/mcp/maps/resources", authority=SYSTEM)
+        for _ in range(50):
+            if walk_calls >= 2 and not owner.is_walking:
+                break
+            await asyncio.sleep(0)
+        assert walk_calls == 2 and owner.last_walk_failed is True
+
+        # Subsequent listings before list_floor_ms must NOT retry-storm.
+        for _ in range(5):
+            now[0] += 1.0
+            await fs.ls("/mcp/maps/resources", authority=SYSTEM)
+            await asyncio.sleep(0)
+        assert walk_calls == 2
+
+        # Once list_floor_ms passes, a listing triggers one new walk and recovers.
+        fail_list[0] = False
+        now[0] += 35.0
+        await fs.ls("/mcp/maps/resources", authority=SYSTEM)
+        for _ in range(50):
+            if walk_calls >= 3 and not owner.is_walking:
+                break
+            await asyncio.sleep(0)
+        assert walk_calls == 3 and owner.last_walk_failed is False
+    finally:
+        await fs.close()

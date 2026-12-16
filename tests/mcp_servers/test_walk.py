@@ -103,7 +103,7 @@ async def test_a_walk_is_rejected_whole(monkeypatch: pytest.MonkeyPatch, caplog:
     fs = AsyncVirtualFileSystem()
     try:
         await fs.add_mcp("maps", "https://maps.example/mcp", list_floor_ms=10_000, catalogue_bytes=1024)
-        owner = fs._mcp_servers["maps"]
+        owner = fs._mcp.servers["maps"]
         initial_snap = owner.snapshot
         assert initial_snap.tool_names == ("good",)
 
@@ -318,7 +318,7 @@ async def test_a_walk_that_never_ends_is_rejected_and_the_next_one_starts(monkey
     fs = AsyncVirtualFileSystem()
     try:
         await fs.add_mcp("maps", "https://maps.example/mcp", list_floor_ms=10_000)
-        owner = fs._mcp_servers["maps"]
+        owner = fs._mcp.servers["maps"]
         now[0] += 15.0
         await fs.ls("/mcp/maps/tools", authority=Authority.system())
         # Wait for the hanging second walk to time out under MCP_CONNECT_MS (50ms).
@@ -361,7 +361,7 @@ async def test_a_failed_walk_is_not_tried_again_before_the_floor(monkeypatch: py
     fs = AsyncVirtualFileSystem()
     try:
         await fs.add_mcp("maps", "https://maps.example/mcp", list_floor_ms=30_000)
-        owner = fs._mcp_servers["maps"]
+        owner = fs._mcp.servers["maps"]
         now[0] += 35.0
         await fs.ls("/mcp/maps/tools", authority=Authority.system())
         for _ in range(50):
@@ -446,7 +446,7 @@ async def test_a_lifetime_is_clamped_and_a_bad_floor_raises(monkeypatch: pytest.
             await fs.add_mcp("ttl", "https://ttl.example/mcp", list_floor_ms=False)  # type: ignore[arg-type]
 
         await fs.add_mcp("ttl", "https://ttl.example/mcp", list_floor_ms=1_000)
-        owner = fs._mcp_servers["ttl"]
+        owner = fs._mcp.servers["ttl"]
         assert owner.snapshot.min_ttl_ms == MCP_MAX_TTL_MS
         now[0] += (MCP_MAX_TTL_MS / 1000.0) - 1.0
         await fs.ls("/mcp/ttl/tools", authority=Authority.system())
@@ -515,7 +515,7 @@ async def test_a_large_snapshot_is_built_in_one_hop_and_an_unchanged_manual_is_n
         assert len(rendered_names) == 16
 
         rendered_names.clear()
-        ok = await fs._mcp_servers["large"].walk_now()
+        ok = await fs._mcp.servers["large"].walk_now()
         assert ok is True
         assert hops == 2
         # Only tool_00 changed; the other 15 manuals were carried over without re-rendering!
@@ -574,7 +574,7 @@ async def test_a_caller_shown_nothing_starts_no_walk_and_no_connection(monkeypat
         # Break the connection via a genuine -32000 read as system; alice holds none -> reads start no reconnect.
         drop_path = f"/mcp/secret/resources/{snapshot_module.resource_id_of('secret://drop')}"
         assert not (await fs.read(drop_path, authority=system)).success
-        assert fs._mcp_servers["secret"].is_connected is False
+        assert fs._mcp.servers["secret"].is_connected is False
         now[0] += 10.0
         assert (await fs.ls("/mcp", authority=alice)).paths == ()
         assert not (await fs.stat("/mcp/secret", authority=alice)).success
@@ -607,7 +607,7 @@ async def test_prompts_list_walk_and_walk_connection_break_and_offload_deadline(
 
         # A walk that hits -32000 breaks the connection and returns False from walk_now().
         break_walk[0] = True
-        owner = fs._mcp_servers["maps"]
+        owner = fs._mcp.servers["maps"]
         assert await owner.walk_now() is False
         assert owner.is_connected is False
         # walk_now() on a disconnected owner returns False immediately.

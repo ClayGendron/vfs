@@ -72,11 +72,9 @@ from vfs.catalogue import (
     BIN_HEAD,
     EMPTY_CATALOGUE,
     Catalogue,
-    GrepViewOptions,
     LeftToolTasks,
     ToolExecRuntime,
     answer_bin_exec,
-    answer_bin_read,
     answer_bin_takes_stdin,
     callable_by,
     dispatch_view_batch,
@@ -90,6 +88,7 @@ from vfs.deadline import (
     ReadBudget,
     current_exec_depth,
     current_read_budget,
+    current_row_ceiling,
     current_stored_path_budget,
     current_verb_ceilings,
     exec_depth,
@@ -127,17 +126,13 @@ from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_fo
 from vfs.kernel_store.turns import SESSION_NOT_STORED, keep_line_state, line_state, start_turn, turns_page
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
 from vfs.mcp_servers import (
+    McpRegistry,
     ServerOwner,
     answer_mcp_batch,
     answer_mcp_fanout,
     answer_mcp_read,
-    create_owner,
     refuse_mcp_exec,
-    require_mcp_sdk,
-    resolve_server_target,
-    validate_add_mcp_args,
 )
-from vfs.mcp_servers.directory import McpGrepOptions
 from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
 from vfs.mounts import (
     EdgeLocation,
@@ -305,7 +300,7 @@ from vfs.storage.dispatch import dispatch_storage
 from vfs.storage.replace import EditOperation
 from vfs.storage.session_changes import CONFIRM_DEADLINE, REWIND_UNDOES, Filing, records_changes
 from vfs.turns import decode_shell_state, encode_shell_state
-from vfs.views import answer_view_read
+from vfs.views import GrepViewOptions, row_ceiling_warning
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Sequence
@@ -617,10 +612,7 @@ class AsyncVirtualFileSystem(Kernel):
         self._posture_writes: set[int] = set()
         self._removals = Removals()
         self._stranded_disposals: dict[int, StorageBackend | KernelStore] = {}
-        self._mcp_servers: dict[str, ServerOwner] = {}
-        self._mcp_reserving: dict[str, ServerOwner] = {}
-        self._mcp_ending: dict[str, ServerOwner] = {}
-        self._stranded_mcps: dict[int, ServerOwner] = {}
+        self._mcp = McpRegistry()
         root = Mount(
             path=ROOT,
             storage=storage,
@@ -926,13 +918,7 @@ class AsyncVirtualFileSystem(Kernel):
             mounts = [*self._mounts.values(), *self._removals.drain()]
             self._mounts = {}
             self._rebuild_sorted_mounts()
-            mcp_targets: dict[int, ServerOwner] = dict(self._stranded_mcps)
-            for owner in (*self._mcp_servers.values(), *self._mcp_reserving.values(), *self._mcp_ending.values()):
-                mcp_targets.setdefault(id(owner), owner)
-            self._mcp_servers.clear()
-            self._mcp_reserving.clear()
-            self._mcp_ending.clear()
-            self._stranded_mcps = dict(mcp_targets)
+            mcp_targets = self._mcp.drain_for_close()
         self._left_tool_tasks.cancel_all()
         for owner in mcp_targets.values():
             owner.signal_stop()
@@ -968,7 +954,7 @@ class AsyncVirtualFileSystem(Kernel):
         self._stranded_disposals = {}
         for (oid, _owner), outcome in zip(mcp_items, mcp_outcomes, strict=True):
             if not isinstance(outcome, BaseException):
-                self._stranded_mcps.pop(oid, None)
+                self._mcp.mark_closed(oid)
         errors = [item for item in (*storage_outcomes, *mcp_outcomes) if isinstance(item, Exception)]
         for item in (*storage_outcomes, *mcp_outcomes):
             if isinstance(item, BaseException) and not isinstance(item, Exception):
@@ -1656,62 +1642,17 @@ class AsyncVirtualFileSystem(Kernel):
         started, cannot be reached, does not answer in time, speaks no supported protocol, or sends a
         list that is rejected.
         """
-        if not self._mounts:
-            msg = "Cannot add MCP server: filesystem is closed"
-            raise ValueError(msg)
-        validated = validate_add_mcp_args(
-            name,
-            server,
+        await self._mcp.add(
+            lock=self._mount_lock,
+            is_open=lambda: bool(self._mounts),
+            close_timeout=self._close_timeout,
+            name=name,
+            server=server,
             list_floor_ms=list_floor_ms,
             catalogue_bytes=catalogue_bytes,
             resource_bytes=resource_bytes,
             in_flight=in_flight,
         )
-        require_mcp_sdk()
-        target = resolve_server_target(validated)
-
-        async with self._mount_lock:
-            if not self._mounts:
-                msg = "Cannot add MCP server: filesystem is closed"
-                raise ValueError(msg)
-            if name in self._mcp_servers or name in self._mcp_reserving or name in self._mcp_ending:
-                msg = f"MCP server {name!r} is already connected or in transition"
-                raise ValueError(msg)
-            owner = create_owner(
-                validated.name,
-                target,
-                list_floor_ms=validated.list_floor_ms,
-                catalogue_bytes=validated.catalogue_bytes,
-                resource_bytes=validated.resource_bytes,
-                in_flight=validated.in_flight,
-            )
-            self._mcp_reserving[name] = owner
-
-        try:
-            await owner.start()
-        except BaseException:
-            async with self._mount_lock:
-                closed_meanwhile = not self._mounts or self._mcp_reserving.get(name) is not owner
-                if self._mcp_reserving.get(name) is owner:
-                    del self._mcp_reserving[name]
-            if closed_meanwhile:
-                await owner.stop(timeout=self._close_timeout)
-                msg = "Cannot add MCP server: filesystem is closed"
-                raise ValueError(msg) from None
-            raise
-
-        async with self._mount_lock:
-            if not self._mounts or self._mcp_reserving.get(name) is not owner:
-                closed_meanwhile = True
-            else:
-                closed_meanwhile = False
-                del self._mcp_reserving[name]
-                self._mcp_servers[name] = owner
-
-        if closed_meanwhile:
-            await owner.stop(timeout=self._close_timeout)
-            msg = "Cannot add MCP server: filesystem is closed"
-            raise ValueError(msg)
 
     async def remove_mcp(self, name: str) -> None:
         """Withdraw the :term:`connected server` named *name* from ``/mcp`` and close its connection.
@@ -1725,40 +1666,16 @@ class AsyncVirtualFileSystem(Kernel):
         *name* is not currently connected (including a server still connecting); and ``TimeoutError``
         when the owner does not finish within ``close_timeout`` (leaving it reachable to :meth:`close`).
         """
-        if not isinstance(name, str):
-            msg = f"remove_mcp expects a server name str, got {type(name).__name__}"
-            raise TypeError(msg)
-        async with self._mount_lock:
-            if not self._mounts:
-                msg = "Cannot remove MCP server: filesystem is closed"
-                raise ValueError(msg)
-            owner = self._mcp_servers.pop(name, None)
-            if owner is None:
-                msg = f"MCP server {name!r} is not connected"
-                raise ValueError(msg)
-            self._mcp_ending[name] = owner
-
-        def _cleanup_ending(_done: asyncio.Task[None]) -> None:
-            if self._mcp_ending.get(name) is owner:
-                del self._mcp_ending[name]
-            self._stranded_mcps.pop(id(owner), None)
-
-        try:
-            await owner.stop(timeout=self._close_timeout)
-        except BaseException:
-            async with self._mount_lock:
-                if not owner.is_done:
-                    self._stranded_mcps[id(owner)] = owner
-                    owner.add_done_callback(_cleanup_ending)
-            raise
-        else:
-            async with self._mount_lock:
-                if self._mcp_ending.get(name) is owner:
-                    del self._mcp_ending[name]
+        await self._mcp.remove(
+            lock=self._mount_lock,
+            is_open=lambda: bool(self._mounts),
+            close_timeout=self._close_timeout,
+            name=name,
+        )
 
     def mcp_servers(self) -> tuple[str, ...]:
         """Return the names of this kernel's :term:`connected server` instances in name order."""
-        return tuple(sorted(self._mcp_servers))
+        return self._mcp.names()
 
     async def _callable_tools(self, authority: Authority) -> tuple[Path, ...]:
         """Return the face paths of registered tools *authority* may call, enforcing snapshot and mount stability."""
@@ -5481,16 +5398,16 @@ class AsyncVirtualFileSystem(Kernel):
     async def _probe_location(self, terminal: ResolvedTerminal, row: Location, authority: Authority) -> Location:
         """Return ``row`` with what :meth:`MountListing.located <vfs.listing.MountListing.located>` finds."""
         if terminal.mount.path == ROOT and _is_router_view(terminal.full):
-            await self._check_shadowed_views(terminal.mount)
-            if terminal.full == BIN_HEAD:
-                stat = await answer_bin_read(
-                    self._catalogue, terminal.mount, "stat", Rows[EntryRow], terminal.full, who=authority
-                )
-            else:
-                barred = await self._anonymous_view_refusal(terminal.mount, "stat", authority, (terminal.full,))
-                if barred is not None:
-                    return row._replace(note=barred[0].message or f"could not stat {row.path}")
-                stat = answer_view_read("stat", Rows[EntryRow], terminal.full)
+            stat = await self._dispatch_view_single(
+                terminal.mount,
+                "stat",
+                Rows[EntryRow],
+                terminal.full,
+                columns=None,
+                byte_range=None,
+                version=None,
+                authority=authority,
+            )
             refusal = next(
                 (err for err in stat.errors if err.is_fatal and kind_family(err.kind) is not ErrorKind.not_found),
                 None,
@@ -5498,7 +5415,9 @@ class AsyncVirtualFileSystem(Kernel):
             if refusal is not None:
                 return row._replace(note=refusal.message or f"could not stat {row.path}")
             found = next((o for o in stat.rows if o.path == terminal.full), None)
-            return row._replace(exists=False) if found is None else row._replace(exists=True, kind=found.kind)
+            if found is None or (view_name(terminal.full) == "bin" and terminal.full != BIN_HEAD):
+                return row._replace(exists=False)
+            return row._replace(exists=True, kind=found.kind)
         return await self._listing.located(self._call_storage, terminal.mount, terminal.rel, row, authority)
 
     def _locate_terminal(self, path: str) -> ResolvedTerminal:
@@ -5704,7 +5623,7 @@ class AsyncVirtualFileSystem(Kernel):
             who = caller_for(authority, self._default_authority, op=op)
             if view_name(full) == "mcp":
                 return await answer_mcp_read(
-                    self._mcp_servers,
+                    self._mcp.servers,
                     mount,
                     op,
                     answer,
@@ -5755,7 +5674,22 @@ class AsyncVirtualFileSystem(Kernel):
             who = caller_for(authority, self._default_authority, op=op)
             mcp_paths = [p for p in paths if view_name(p) == "mcp"]
             other_paths = [p for p in paths if view_name(p) != "mcp"]
-            if not mcp_paths:
+
+            async def _run_mcp() -> A:
+                return await answer_mcp_batch(
+                    self._mcp.servers,
+                    mount,
+                    op,
+                    answer,
+                    mcp_paths,
+                    who=who,
+                    columns=columns,
+                    byte_range=byte_range,
+                    version=version,
+                    default_deadline_ms=self.shell_deadline_ms(),
+                )
+
+            async def _run_other() -> A:
                 return await dispatch_view_batch(
                     self._catalogue,
                     mount,
@@ -5768,35 +5702,34 @@ class AsyncVirtualFileSystem(Kernel):
                     version=version,
                     anonymous_refusal=partial(self._anonymous_view_refusal, mount, op, authority),
                 )
-            mcp_coro = answer_mcp_batch(
-                self._mcp_servers,
-                mount,
-                op,
-                answer,
-                mcp_paths,
-                who=who,
-                columns=columns,
-                byte_range=byte_range,
-                version=version,
-                default_deadline_ms=self.shell_deadline_ms(),
-            )
+
+            if not mcp_paths:
+                return await _run_other()
             if not other_paths:
-                return await mcp_coro
-            other_coro = dispatch_view_batch(
-                self._catalogue,
-                mount,
-                op,
-                answer,
-                other_paths,
-                who=who,
-                columns=columns,
-                byte_range=byte_range,
-                version=version,
-                anonymous_refusal=partial(self._anonymous_view_refusal, mount, op, authority),
-            )
-            ordered = (mcp_coro, other_coro) if view_name(paths[0]) == "mcp" else (other_coro, mcp_coro)
-            parts = await gather_settled(ordered)
-            return answer.merge(parts, op=op)
+                return await _run_mcp()
+
+            runners = (_run_mcp, _run_other) if view_name(paths[0]) == "mcp" else (_run_other, _run_mcp)
+            if op == "read" and (budget := current_read_budget()) is not None:
+                parts: list[A] = []
+                for runner in runners:
+                    if budget.truncated:
+                        break
+                    parts.append(await runner())
+                return parts[0] if len(parts) == 1 else answer.merge(parts, op=op)
+
+            parts = await gather_settled((runners[0](), runners[1]()))
+            merged = answer.merge(parts, op=op)
+            if (
+                op == "ls"
+                and isinstance(merged, Rows)
+                and (cap := current_row_ceiling()) is not None
+                and len(merged.rows) > cap
+            ):
+                errors = list(merged.errors)
+                if not any(err.kind is ErrorKind.truncated for err in errors):
+                    errors.append(row_ceiling_warning("ls", cap))
+                return merged.model_copy(update={"rows": merged.rows[:cap], "errors": errors})
+            return merged
         finally:
             if grant is not None:
                 self._exit_hop(grant.token)
@@ -5838,23 +5771,8 @@ class AsyncVirtualFileSystem(Kernel):
                 anonymous_refusal=partial(self._anonymous_view_refusal, mount, op, authority),
             )
         admissions, exclusions, ext, ext_not, fold = filters
-        mcp_grep = (
-            McpGrepOptions(
-                pattern=grep_options.pattern,
-                case_mode=grep_options.case_mode,
-                fixed_strings=grep_options.fixed_strings,
-                word_regexp=grep_options.word_regexp,
-                invert_match=grep_options.invert_match,
-                before_context=grep_options.before_context,
-                after_context=grep_options.after_context,
-                output_mode=grep_options.output_mode,
-                max_count=grep_options.max_count,
-            )
-            if grep_options is not None
-            else None
-        )
         mcp_coro = answer_mcp_fanout(
-            self._mcp_servers,
+            self._mcp.servers,
             mount,
             op,
             answer,
@@ -5869,7 +5787,7 @@ class AsyncVirtualFileSystem(Kernel):
             max_count=max_count,
             cursor=cursor,
             columns=columns,
-            grep_options=mcp_grep,
+            grep_options=grep_options,
         )
         if not other_roots:
             return await mcp_coro
@@ -5893,9 +5811,14 @@ class AsyncVirtualFileSystem(Kernel):
         merged = answer.merge(parts, op=op)
         if op == "glob" and cursor is None and isinstance(merged, Rows):
             sorted_rows = sorted(merged.rows, key=lambda row: row.path)
+            errors = list(merged.errors)
             if max_count is not None:
                 sorted_rows = sorted_rows[:max_count]
-            return merged.model_copy(update={"rows": tuple(sorted_rows)})
+            elif (cap := current_row_ceiling()) is not None and len(sorted_rows) > cap:
+                sorted_rows = sorted_rows[:cap]
+                if not any(err.kind is ErrorKind.truncated for err in errors):
+                    errors.append(row_ceiling_warning("glob", cap))
+            return merged.model_copy(update={"rows": tuple(sorted_rows), "errors": errors})
         return merged
 
     async def _anonymous_view_refusal(

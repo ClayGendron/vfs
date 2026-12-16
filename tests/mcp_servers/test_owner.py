@@ -20,6 +20,7 @@ from mcp import Client
 from vfs import AsyncVirtualFileSystem, Authority, Principal
 from vfs.deadline import Deadline
 from vfs.mcp_servers import owner as owner_module
+from vfs.mcp_servers import transport as transport_module
 from vfs.mcp_servers.snapshot import MCP_IN_FLIGHT, resource_id_of
 from vfs.results import ErrorKind
 
@@ -531,7 +532,7 @@ async def test_a_walk_takes_no_place(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_what_breaks_a_connection(monkeypatch: pytest.MonkeyPatch) -> None:
     # 1. Server error reply other than -32000 leaves the connection whole.
     transport_err = _build_mock_http_transport(server_error_code=-32603)
-    monkeypatch.setattr(owner_module, "build_http_transport", lambda: transport_err)
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: transport_err)
     fs = AsyncVirtualFileSystem()
     try:
         await fs.add_mcp("whole", "http://mock.example/mcp")
@@ -539,21 +540,21 @@ async def test_what_breaks_a_connection(monkeypatch: pytest.MonkeyPatch) -> None
         refused = await fs.read(res_path, authority=Authority.system())
         assert not refused.success and refused.errors[0].kind is ErrorKind.backend_unavailable
         assert "the server refused the read" in refused.errors[0].message
-        assert fs._mcp_servers["whole"].is_connected is True
+        assert fs._mcp.servers["whole"].is_connected is True
     finally:
         await fs.close()
 
     # 2. HTTP 404 on a session-carrying POST breaks the connection.
     fail_once = [True]
     transport_404 = _build_mock_http_transport(session_id="sess-404", fail_session_on_read=fail_once)
-    monkeypatch.setattr(owner_module, "build_http_transport", lambda: transport_404)
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: transport_404)
     fs2 = AsyncVirtualFileSystem()
     try:
         await fs2.add_mcp("sess", "http://mock.example/mcp")
         res_path = f"/mcp/sess/resources/{resource_id_of('http://mock/doc')}"
         broken = await fs2.read(res_path, authority=Authority.system())
         assert not broken.success and broken.errors[0].kind is ErrorKind.backend_unavailable
-        assert fs2._mcp_servers["sess"].is_connected is False
+        assert fs2._mcp.servers["sess"].is_connected is False
     finally:
         await fs2.close()
 
@@ -572,7 +573,7 @@ async def test_what_breaks_a_connection(monkeypatch: pytest.MonkeyPatch) -> None
         res_path = f"/mcp/drop/resources/{resource_id_of('maps://drop')}"
         dropped = await fs3.read(res_path, authority=Authority.system())
         assert not dropped.success and dropped.errors[0].kind is ErrorKind.backend_unavailable
-        assert fs3._mcp_servers["drop"].is_connected is False
+        assert fs3._mcp.servers["drop"].is_connected is False
     finally:
         await fs3.close()
 
@@ -659,7 +660,7 @@ async def test_a_server_over_http_is_made_again(monkeypatch: pytest.MonkeyPatch)
     fail_once = [True]
     post_log: list[tuple[str, str | None, int]] = []
     monkeypatch.setattr(
-        owner_module,
+        transport_module,
         "build_http_transport",
         lambda: _build_mock_http_transport(session_id="sess-http", fail_session_on_read=fail_once, post_log=post_log),
     )
@@ -671,12 +672,12 @@ async def test_a_server_over_http_is_made_again(monkeypatch: pytest.MonkeyPatch)
         # First read hits 404 with mcp-session-id -> breaks connection.
         first = await fs.read(res_path, authority=Authority.system())
         assert not first.success and first.errors[0].kind is ErrorKind.backend_unavailable
-        assert fs._mcp_servers["http_srv"].is_connected is False
+        assert fs._mcp.servers["http_srv"].is_connected is False
 
         # Next read reconnects over HTTP and succeeds.
         second = await fs.read(res_path, authority=Authority.system())
         assert second.success and second.one().content == "hello-http"
-        assert fs._mcp_servers["http_srv"].is_connected is True
+        assert fs._mcp.servers["http_srv"].is_connected is True
         init_count = sum(1 for method, _sid, _st in post_log if method == "initialize")
         assert init_count == 2
     finally:
@@ -684,9 +685,9 @@ async def test_a_server_over_http_is_made_again(monkeypatch: pytest.MonkeyPatch)
 
 
 async def test_an_event_past_the_frame_bound_is_budget_exhausted(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(owner_module, "MCP_FRAME_BYTES", 512)
+    monkeypatch.setattr(transport_module, "MCP_FRAME_BYTES", 512)
     monkeypatch.setattr(
-        owner_module,
+        transport_module,
         "build_http_transport",
         lambda: _build_mock_http_transport(oversized_sse_bytes=2048),
     )
@@ -698,7 +699,7 @@ async def test_an_event_past_the_frame_bound_is_budget_exhausted(monkeypatch: py
         ans = await fs.read(res_path, authority=Authority.system())
         assert not ans.success
         assert ans.errors[0].kind is ErrorKind.budget_exhausted
-        assert fs._mcp_servers["sse"].is_connected is False
+        assert fs._mcp.servers["sse"].is_connected is False
     finally:
         await fs.close()
 
@@ -741,55 +742,250 @@ async def test_the_same_resolved_file_is_started_after_a_kill(
 
 
 async def test_owner_transport_helpers_sse_crlf_and_exception_classification() -> None:
-    transport = owner_module.build_http_transport()
+    transport = transport_module.build_http_transport()
     assert isinstance(transport, httpx2.AsyncHTTPTransport)
     await transport.aclose()
 
-    # _unwrap_exceptions flattens nested ExceptionGroups and _classify_connect_error maps protocol RuntimeError.
+    # unwrap_exceptions flattens nested ExceptionGroups and classify_connect_error maps protocol RuntimeError.
     nested = ExceptionGroup("outer", [ExceptionGroup("inner", [RuntimeError("Unsupported protocol version: 99")])])
-    leaves = owner_module._unwrap_exceptions(nested)
+    leaves = transport_module.unwrap_exceptions(nested)
     assert len(leaves) == 1 and isinstance(leaves[0], RuntimeError)
-    err = owner_module._classify_connect_error(
-        "maps", owner_module.HttpTarget("https://maps.example/mcp"), "connect", nested
+    err = transport_module.classify_connect_error(
+        "maps", transport_module.HttpTarget("https://maps.example/mcp"), "connect", nested
     )
     assert str(err) == "maps: speaks no protocol this client does"
     assert err.__cause__ is None
 
-    # _ObservedSseStream counts CRLF line breaks and resets between events.
-    class _CrlfTransport(httpx2.AsyncBaseTransport):
-        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
-            async def _chunks() -> AsyncGenerator[bytes, None]:
-                yield b"data: hello\r\n\r\ndata: world\r\n\r\n"
+    # _ObservedSseStream handles CRLF/CR/LF across chunks, skips ':' comments, resets obs per POST, and wraps GET.
+    class _ChunkedStream(httpx2.AsyncByteStream):
+        def __init__(self, chunks: list[bytes]) -> None:
+            self._chunks = chunks
 
-            return httpx2.Response(
-                200,
-                headers={"content-type": "text/event-stream"},
-                stream=_CrlfStream(_chunks()),
-                request=request,
-            )
-
-    class _CrlfStream(httpx2.AsyncByteStream):
-        def __init__(self, gen: Any) -> None:
-            self._gen = gen
-
-        async def __aiter__(self) -> Any:
-            async for item in self._gen:
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            for item in self._chunks:
                 yield item
 
         async def aclose(self) -> None:
             return
 
-    observed = owner_module._make_observed_transport(httpx2, _CrlfTransport(), max_sse_event_size=64)
-    obs = owner_module.HttpObservation()
-    token = owner_module._ACTIVE_HTTP_OBS.set(obs)
+    responses: list[httpx2.Response] = []
+
+    class _SeqTransport(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            resp = responses.pop(0)
+            resp.request = request
+            return resp
+
+    observed = transport_module.make_observed_transport(httpx2, _SeqTransport(), max_sse_event_size=32)
+    obs = transport_module.HttpObservation()
+    token = transport_module.ACTIVE_HTTP_OBS.set(obs)
     try:
-        resp = await observed.handle_async_request(httpx2.Request("POST", "https://maps.example/mcp"))
-        body = b"".join([chunk async for chunk in resp.stream])
-        await resp.stream.aclose()
-        assert b"hello" in body and obs.frame_exceeded is False
+        # 1. Comment lines split across chunks + exceeding max_sse_event_size do NOT trigger frame_exceeded.
+        responses.append(
+            httpx2.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_ChunkedStream(
+                    [
+                        b"",
+                        b": keepalive " + b"x" * 100,
+                        b" still comment\r",
+                        b"\n: another " + b"y" * 100 + b"\n",
+                        b"data: hello\r\n\r\ndata: world\r\n\r\n",
+                    ]
+                ),
+            )
+        )
+        resp1 = await observed.handle_async_request(httpx2.Request("POST", "https://maps.example/mcp"))
+        body1 = b"".join([chunk async for chunk in resp1.stream])
+        await resp1.stream.aclose()
+        assert b"hello" in body1 and obs.frame_exceeded is False
+
+        # 2. Oversized non-comment mid-line sets frame_exceeded, and the next POST resets obs.
+        responses.append(
+            httpx2.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_ChunkedStream([b"data: ok\ndata: " + b"a" * 40 + b"\n", b"data: after\n\n"]),
+            )
+        )
+        resp2 = await observed.handle_async_request(httpx2.Request("POST", "https://maps.example/mcp"))
+        _ = b"".join([chunk async for chunk in resp2.stream])
+        await resp2.stream.aclose()
+        assert obs.frame_exceeded is True
+
+        # Next POST resets obs.frame_exceeded, and a split-chunk oversized tail triggers it cleanly.
+        responses.append(
+            httpx2.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_ChunkedStream([b"data: 1234567890", b"1234567890123456789012345"]),
+            )
+        )
+        resp3 = await observed.handle_async_request(httpx2.Request("POST", "https://maps.example/mcp"))
+        assert obs.frame_exceeded is False
+        _ = b"".join([chunk async for chunk in resp3.stream])
+        await resp3.stream.aclose()
+        assert obs.frame_exceeded is True
+
+        # 3. GET SSE stream is also wrapped, handles leading empty line, oversized first line, and oversized tail.
+        obs.reset()
+        responses.append(
+            httpx2.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_ChunkedStream([b"data: a\n", b"\n", b"data: " + b"p" * 40 + b"\n"]),
+            )
+        )
+        resp4 = await observed.handle_async_request(httpx2.Request("GET", "https://maps.example/mcp"))
+        _ = b"".join([chunk async for chunk in resp4.stream])
+        await resp4.stream.aclose()
+        assert obs.frame_exceeded is True
+
+        obs.reset()
+        responses.append(
+            httpx2.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_ChunkedStream([b"data: ok\n\ndata: " + b"q" * 40]),
+            )
+        )
+        resp5 = await observed.handle_async_request(httpx2.Request("GET", "https://maps.example/mcp"))
+        _ = b"".join([chunk async for chunk in resp5.stream])
+        await resp5.stream.aclose()
+        assert obs.frame_exceeded is True
+        assert transport_module.breaks_connection(
+            RuntimeError("x"), transport_module.HttpObservation(session_expired=True)
+        )
     finally:
-        owner_module._ACTIVE_HTTP_OBS.reset(token)
+        transport_module.ACTIVE_HTTP_OBS.reset(token)
         await observed.aclose()
+
+
+async def test_sse_keepalive_comments_before_jsonrpc_error_keep_connection_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A server sending SSE keepalive comments larger than max_sse_event_size before a normal -32002 error
+    # must report backend_unavailable ("the server refused the read") and keep the connection alive.
+    monkeypatch.setattr(transport_module, "MCP_FRAME_BYTES", 256)
+
+    class _CommentErrorTransport(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            method = body.get("method")
+            req_id = body.get("id")
+            if method == "initialize":
+                return httpx2.Response(
+                    200,
+                    headers={"content-type": "application/json"},
+                    content=json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {
+                                "protocolVersion": body["params"]["protocolVersion"],
+                                "capabilities": {"resources": {}},
+                                "serverInfo": {"name": "mock", "version": "1.0"},
+                            },
+                        }
+                    ).encode("utf-8"),
+                    request=request,
+                )
+            if method == "notifications/initialized":
+                return httpx2.Response(202, request=request)
+            if method == "resources/list":
+                return httpx2.Response(
+                    200,
+                    headers={"content-type": "application/json"},
+                    content=json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {"resources": [{"uri": "http://mock/doc", "name": "doc"}]},
+                        }
+                    ).encode("utf-8"),
+                    request=request,
+                )
+            if method == "resources/templates/list":
+                return httpx2.Response(
+                    200,
+                    headers={"content-type": "application/json"},
+                    content=json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {"resourceTemplates": []}}).encode(
+                        "utf-8"
+                    ),
+                    request=request,
+                )
+            err_payload = json.dumps(
+                {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32002, "message": "not found"}}
+            )
+            sse = f": {'keepalive-' * 40}\n\ndata: {err_payload}\n\n".encode()
+            return httpx2.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=sse,
+                request=request,
+            )
+
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: _CommentErrorTransport())
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("keepalive", "http://mock.example/mcp")
+        res_path = f"/mcp/keepalive/resources/{resource_id_of('http://mock/doc')}"
+        ans = await fs.read(res_path, authority=Authority.system())
+        assert not ans.success
+        assert ans.errors[0].kind is ErrorKind.backend_unavailable
+        assert "the server refused the read" in ans.errors[0].message
+        assert fs._mcp.servers["keepalive"].is_connected is True
+    finally:
+        await fs.close()
+
+
+async def test_overlapping_maybe_refresh_and_walk_now_serialize_to_one_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("vfs.deadline.monotonic", lambda: now[0])
+    active_walks = 0
+    max_concurrent = 0
+    total_walks = 0
+    walk_entered = asyncio.Event()
+    walk_release = asyncio.Event()
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        nonlocal active_walks, max_concurrent, total_walks
+        total_walks += 1
+        active_walks += 1
+        max_concurrent = max(max_concurrent, active_walks)
+        try:
+            if total_walks >= 2:
+                walk_entered.set()
+                await walk_release.wait()
+            return types.ListToolsResult(tools=[types.Tool(name="ping", input_schema={"type": "object"})])
+        finally:
+            active_walks -= 1
+
+    srv = Server("maps", on_list_tools=on_list_tools)
+    _patch_server(monkeypatch, lambda _t: srv)
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("maps", "https://maps.example/mcp", list_floor_ms=1_000)
+        owner = fs._mcp.servers["maps"]
+        assert total_walks == 1
+
+        now[0] += 5.0
+        owner.maybe_refresh()
+        await asyncio.wait_for(walk_entered.wait(), timeout=2.0)
+
+        w1 = asyncio.create_task(owner.walk_now())
+        w2 = asyncio.create_task(owner.walk_now())
+        await asyncio.sleep(0)
+        walk_release.set()
+        assert await asyncio.gather(w1, w2) == [True, True]
+        assert max_concurrent == 1
+        assert total_walks == 2
+    finally:
+        await fs.close()
 
 
 async def test_owner_edge_cases_for_reconnect_stop_timeout_and_pending_cmds(
@@ -903,14 +1099,15 @@ async def test_owner_edge_cases_for_reconnect_stop_timeout_and_pending_cmds(
 
         walk_waiter: asyncio.Future[bool] = loop.create_future()
         read_waiter: asyncio.Future[owner_module.ResourceReadResult] = loop.create_future()
-        owner._pending_cmds.append(owner_module._WalkCmd(waiter=walk_waiter))
+        owner._walk_waiters.append(walk_waiter)
+        owner._pending_cmds.append(owner_module._WalkCmd())
         owner._pending_cmds.append(
             owner_module._ReadCmd(uri="maps://r", deadline=Deadline.after(5.0), reply=read_waiter)
         )
         owner.signal_stop()
-        read_gate.set()
         await owner.stop(timeout=2.0)
-        assert (await holder2).error_kind is ErrorKind.backend_unavailable or True
+        read_gate.set()
+        assert (await holder2).error_kind is ErrorKind.backend_unavailable
         assert (await waiter_on_sem).error_kind is ErrorKind.backend_unavailable
         assert walk_waiter.done() and walk_waiter.result() is False
         assert read_waiter.done() and read_waiter.result().error_kind is ErrorKind.backend_unavailable

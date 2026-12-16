@@ -24,6 +24,10 @@ if TYPE_CHECKING:
 
     from vfs.results import ErrorKind
 
+# ---------------------------------------------------------------------------
+# Constants and peer-text cleaning ranges
+# ---------------------------------------------------------------------------
+
 # Default floor between two walks of one server, in milliseconds.
 MCP_LIST_FLOOR_MS: Final = 30_000
 # Default total compact JSON descriptor ceiling across one walk (16 MiB).
@@ -46,7 +50,7 @@ MCP_FRAME_BYTES: Final = 25_165_824
 MCP_MAX_TTL_MS: Final = 86_400_000
 # Maximum cleaned characters shown for any peer description or title.
 MANIFEST_DESCRIPTION_BUDGET: Final = 2_000
-# Maximum cleaned characters shown for any peer table cell.
+# Maximum cleaned characters shown for any peer table cell or cleaned metadata token.
 MANIFEST_CELL_BUDGET: Final = 255
 
 # Connected server name grammar: one safe path/shell word of at most 64 ASCII characters.
@@ -54,9 +58,8 @@ MCP_SERVER_NAME_RE: Final = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9._-]{0,63}\Z")
 # The three fixed subdirectories under /mcp/<server>, in byte order.
 SERVER_SUBDIRS: Final[tuple[str, ...]] = ("prompts", "resources", "tools")
 
-# Controls excluding LF and TAB, line/paragraph separators, bidi/annotation marks, lone surrogates,
-# and every code point Unicode marks as Default_Ignorable_Code_Point, written out explicitly so no
-# running interpreter's Unicode tables decide it.
+# Explicit control, bidi, surrogate, and Default_Ignorable_Code_Point ranges
+# (written out so no running interpreter's Unicode tables decide the strip set).
 REMOVED_CODE_POINT_RANGES: Final[tuple[tuple[int, int], ...]] = (
     (0x0000, 0x0008),
     (0x000B, 0x001F),
@@ -84,6 +87,11 @@ REMOVED_CODE_POINT_RANGES: Final[tuple[tuple[int, int], ...]] = (
 _REMOVED_RE: Final = re.compile(
     "[" + "".join(f"{re.escape(chr(low))}-{re.escape(chr(high))}" for low, high in REMOVED_CODE_POINT_RANGES) + "]"
 )
+
+
+# ---------------------------------------------------------------------------
+# Snapshot records
+# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +201,39 @@ class ServerSnapshot:
     min_ttl_ms: int
     dropped: DroppedCounts
 
+    def dir_seams(self) -> tuple[Path, Path, Path, Path]:
+        """Return the four directory seam paths of this server (server root and three subdirs)."""
+        return (self.server_seam, self.prompts_seam, self.resources_seam, self.tools_seam)
+
+    def subdir_seam(self, subdir: str) -> Path:
+        """Return the seam address for one fixed subdirectory (``prompts``, ``resources``, or ``tools``)."""
+        if subdir == "prompts":
+            return self.prompts_seam
+        if subdir == "resources":
+            return self.resources_seam
+        return self.tools_seam
+
+    def subdir_dir(self, subdir: str) -> Path:
+        """Return the face path for one fixed subdirectory (``prompts``, ``resources``, or ``tools``)."""
+        if subdir == "prompts":
+            return self.prompts_dir
+        if subdir == "resources":
+            return self.resources_dir
+        return self.tools_dir
+
+    def subdir_leaf_seams(self, subdir: str) -> tuple[Path, ...]:
+        """Return the sorted leaf seam paths inside one fixed subdirectory."""
+        if subdir == "prompts":
+            return self.prompts_leaf_seams
+        if subdir == "resources":
+            return self.resources_leaf_seams
+        return self.tools_leaf_seams
+
+
+# ---------------------------------------------------------------------------
+# Cleaning, rendering, and snapshot construction
+# ---------------------------------------------------------------------------
+
 
 def resource_id_of(uri: str) -> str:
     """Return the stable 16-hex-character resource file name derived from *uri*'s UTF-8 SHA-256."""
@@ -210,6 +251,11 @@ def clean_peer_text(text: str, *, allow_breaks: bool) -> str:
     if allow_breaks:
         return cleaned
     return cleaned.replace("\n", " ").replace("\t", " ")
+
+
+def clean_peer_cell(text: str) -> str:
+    """Clean *text* to a single line with disallowed code points stripped and cut to :data:`MANIFEST_CELL_BUDGET`."""
+    return _cut(clean_peer_text(text, allow_breaks=False), MANIFEST_CELL_BUDGET)
 
 
 def render_tool_manual(descriptor: Mapping[str, Any], server: str) -> str:
@@ -231,15 +277,15 @@ def render_tool_manual(descriptor: Mapping[str, Any], server: str) -> str:
     raw_props = schema.get("properties")
     properties: Mapping[str, Any] = raw_props if isinstance(raw_props, dict) else {}
     raw_required = schema.get("required")
-    required = set(raw_required) if isinstance(raw_required, list) else set()
+    required = {item for item in raw_required if isinstance(item, str)} if isinstance(raw_required, list) else set()
 
     rows: list[str] = []
     for prop_name, prop in properties.items():
-        cells = [_cell(prop_name), _type_word(prop)]
+        cells = [clean_peer_cell(prop_name), _type_word(prop)]
         if prop_name in required:
             cells.append("required")
         elif isinstance(prop, dict) and "default" in prop:
-            cells.append(_cell("default " + canonical_json(prop["default"])))
+            cells.append(clean_peer_cell("default " + canonical_json(prop["default"])))
         else:
             cells.append("optional")
         if isinstance(prop, dict) and isinstance(prop.get("description"), str) and prop["description"]:
@@ -277,7 +323,7 @@ def render_prompt_manual(descriptor: Mapping[str, Any], server: str) -> str:
         for arg in raw_args:
             if not isinstance(arg, dict) or not isinstance(arg.get("name"), str):
                 continue
-            cells = [_cell(arg["name"]), "required" if arg.get("required") else "optional"]
+            cells = [clean_peer_cell(arg["name"]), "required" if arg.get("required") else "optional"]
             if isinstance(arg.get("description"), str) and arg["description"]:
                 arg_desc = _cut(clean_peer_text(arg["description"], allow_breaks=False), MANIFEST_DESCRIPTION_BUDGET)
                 if arg_desc:
@@ -298,9 +344,9 @@ def render_resources_index(
     if resources:
         res_rows: list[str] = []
         for res in resources:
-            mime_cell = _cell(res.mime_type) if res.mime_type else "-"
+            mime_cell = clean_peer_cell(res.mime_type) if res.mime_type else "-"
             size_cell = str(res.size_bytes) if res.size_bytes is not None else "-"
-            cells = [res.resource_id, _cell(res.uri), _cell(res.name), mime_cell or "-", size_cell]
+            cells = [res.resource_id, clean_peer_cell(res.uri), clean_peer_cell(res.name), mime_cell or "-", size_cell]
             if res.description:
                 desc = _cut(clean_peer_text(res.description, allow_breaks=False), MANIFEST_DESCRIPTION_BUDGET)
                 if desc:
@@ -310,7 +356,7 @@ def render_resources_index(
     if templates:
         tmpl_rows: list[str] = []
         for tmpl in templates:
-            cells = [_cell(tmpl.uri_template), _cell(tmpl.name)]
+            cells = [clean_peer_cell(tmpl.uri_template), clean_peer_cell(tmpl.name)]
             if tmpl.description:
                 desc = _cut(clean_peer_text(tmpl.description, allow_breaks=False), MANIFEST_DESCRIPTION_BUDGET)
                 if desc:
@@ -418,9 +464,12 @@ def build_snapshot(
             continue
         seen_uris.add(uri)
         raw_size = desc.get("size")
-        size_bytes = raw_size if isinstance(raw_size, int) and not isinstance(raw_size, bool) else None
+        size_bytes = (
+            raw_size if isinstance(raw_size, int) and not isinstance(raw_size, bool) and raw_size >= 0 else None
+        )
         raw_mime = desc.get("mimeType")
-        mime_type = raw_mime if isinstance(raw_mime, str) and raw_mime else None
+        cleaned_mime = clean_peer_cell(raw_mime) if isinstance(raw_mime, str) and raw_mime else ""
+        mime_type = cleaned_mime or None
         raw_desc = desc.get("description")
         description = raw_desc if isinstance(raw_desc, str) and raw_desc else None
         raw_name = desc.get("name")
@@ -518,24 +567,19 @@ def _cut(text: str, budget: int) -> str:
     return text if len(text) <= budget else text[: budget - 3] + "..."
 
 
-def _cell(text: str) -> str:
-    """Clean *text* to one line and cut to :data:`MANIFEST_CELL_BUDGET`."""
-    return _cut(clean_peer_text(text, allow_breaks=False), MANIFEST_CELL_BUDGET)
-
-
 def _type_word(prop: Any) -> str:
     """Extract a cleaned single-line type word from a JSON Schema property."""
     if isinstance(prop, dict):
         prop_type = prop.get("type")
         if isinstance(prop_type, str):
-            return _cell(prop_type)
+            return clean_peer_cell(prop_type)
         members = prop.get("anyOf")
         if (
             isinstance(members, list)
             and members
             and all(isinstance(member, dict) and isinstance(member.get("type"), str) for member in members)
         ):
-            return _cell("|".join(member["type"] for member in members))
+            return clean_peer_cell("|".join(member["type"] for member in members))
     return "json"
 
 

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, cast
 
-from vfs import AsyncVirtualFileSystem, Authority, Decision, Principal, policy, tool
+import pytest
+
+from tests.support.server_schemas import server_storage
+from vfs import AsyncVirtualFileSystem, Authority, Decision, Principal, SQLiteStorage, policy, tool
 from vfs import deadline as vfs_deadline
-from vfs.mcp_servers import directory as dir_module
 from vfs.mcp_servers.snapshot import ResourceReadResult, ServerSnapshot, build_snapshot, resource_id_of
 from vfs.offload import MEASURE_OFFLOAD_ITEMS
 from vfs.ops import GRANT_OPS
@@ -16,7 +19,8 @@ from vfs.storage import TransportError
 from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
-    import pytest
+    from collections.abc import AsyncGenerator
+    from pathlib import Path as FsPath
 
     from vfs.deadline import Deadline
     from vfs.ops import Op
@@ -25,6 +29,26 @@ if TYPE_CHECKING:
 SYSTEM = Authority.system()
 ALICE = Authority.of(Principal("alice"))
 ANON = Authority.anonymous()
+
+ENGINES = [pytest.param("sqlite", id="sqlite"), pytest.param("postgres", marks=pytest.mark.postgres, id="postgres")]
+
+
+@asynccontextmanager
+async def _engine_fs(name: str, tmp_path: FsPath, tag: str = "dir") -> AsyncGenerator[AsyncVirtualFileSystem, None]:
+    if name == "sqlite":
+        storage = SQLiteStorage(path=tmp_path / f"{tag}.db")
+        fs = AsyncVirtualFileSystem(storage=storage)
+        try:
+            yield fs
+        finally:
+            await fs.close()
+        return
+    async with server_storage("VFS_TEST_POSTGRES_URL") as server:
+        fs = AsyncVirtualFileSystem(storage=server)
+        try:
+            yield fs
+        finally:
+            await fs.close()
 
 
 class FakeOwner:
@@ -130,10 +154,11 @@ def _maps_snapshot(name: str = "maps") -> ServerSnapshot:
 
 
 def _install_fake(fs: AsyncVirtualFileSystem, owner: FakeOwner) -> None:
-    cast("Any", fs._mcp_servers)[owner.name] = owner
+    cast("Any", fs._mcp.servers)[owner.name] = owner
 
 
-async def test_the_rows_at_each_rung() -> None:
+@pytest.mark.parametrize("engine", ENGINES)
+async def test_the_rows_at_each_rung(engine: str, tmp_path: FsPath) -> None:
     snap = _maps_snapshot()
     legend_id = resource_id_of("maps://legend")
     owner = FakeOwner(
@@ -146,8 +171,7 @@ async def test_the_rows_at_each_rung() -> None:
             )
         },
     )
-    fs = AsyncVirtualFileSystem()
-    try:
+    async with _engine_fs(engine, tmp_path, "rungs") as fs:
         _install_fake(fs, owner)
         await fs.set_posture("/mcp", "none", authority=SYSTEM)
 
@@ -215,14 +239,11 @@ async def test_the_rows_at_each_rung() -> None:
         await fs.set_posture(tool_path, "read", authority=SYSTEM)
         rd_anon_ok = await fs.read(tool_path, authority=ANON)
         assert rd_anon_ok.success and "runs on maps" in (rd_anon_ok.one().content or "")
-    finally:
-        await fs.close()
 
 
-async def test_a_hidden_server_answers_as_an_unconnected_name() -> None:
-    fs_with = AsyncVirtualFileSystem()
-    fs_without = AsyncVirtualFileSystem()
-    try:
+@pytest.mark.parametrize("engine", ENGINES)
+async def test_a_hidden_server_answers_as_an_unconnected_name(engine: str, tmp_path: FsPath) -> None:
+    async with _engine_fs(engine, tmp_path, "with") as fs_with, _engine_fs(engine, tmp_path, "without") as fs_without:
         # Install a hidden server that is ALSO down and whose snapshot is due.
         hidden_owner = FakeOwner(_maps_snapshot("secret"), connected=False, last_walk_failed=True)
         _install_fake(fs_with, hidden_owner)
@@ -267,14 +288,11 @@ async def test_a_hidden_server_answers_as_an_unconnected_name() -> None:
 
         assert hidden_owner.refresh_calls == 0
         assert hidden_owner.read_calls == []
-    finally:
-        await fs_with.close()
-        await fs_without.close()
 
 
-async def test_one_granted_tool_shows_its_road_and_nothing_beside_it() -> None:
-    fs = AsyncVirtualFileSystem()
-    try:
+@pytest.mark.parametrize("engine", ENGINES)
+async def test_one_granted_tool_shows_its_road_and_nothing_beside_it(engine: str, tmp_path: FsPath) -> None:
+    async with _engine_fs(engine, tmp_path, "road") as fs:
         _install_fake(fs, FakeOwner(_maps_snapshot("maps")))
         await fs.set_posture("/mcp", "none", authority=SYSTEM)
         await fs.grant("/mcp/maps/tools/geocode", "alice", "read", authority=SYSTEM)
@@ -287,8 +305,6 @@ async def test_one_granted_tool_shows_its_road_and_nothing_beside_it() -> None:
         assert not (await fs.stat("/mcp/maps/prompts", authority=ALICE)).success
         assert not (await fs.stat("/mcp/maps/resources", authority=ALICE)).success
         assert not (await fs.stat("/mcp/maps/tools/distance", authority=ALICE)).success
-    finally:
-        await fs.close()
 
 
 async def test_the_rights_questions_are_counted() -> None:
@@ -350,7 +366,7 @@ async def test_the_rights_questions_are_counted() -> None:
         assert asked_batches == []
 
         # 5. ls /mcp with limit=10 over 300 servers where alice is granted ONLY the last -> at most 2 questions!
-        fs._mcp_servers.clear()
+        fs._mcp.servers.clear()
         for idx in range(300):
             snap = build_snapshot(
                 server=f"s{idx:03d}",
@@ -1012,10 +1028,293 @@ async def test_glob_grep_and_search_roots_options_offload_and_wall_truncation(
         assert any(e.severity is Severity.warning and e.kind is ErrorKind.backend_unavailable for e in offloaded.errors)
 
         # Wall-time truncation in glob and grep (both gate filtering and match_texts).
-        monkeypatch.setattr(dir_module.vfs_deadline, "WALL_TIME_BUDGET", -1.0)
+        monkeypatch.setattr(vfs_deadline, "WALL_TIME_BUDGET", -1.0)
         g_wall = await fs.glob("**", paths=("/mcp/maps/tools",), authority=SYSTEM)
         assert any(e.kind is ErrorKind.truncated for e in g_wall.errors)
         gr_wall = await fs.grep("needle", paths=("/mcp/maps/tools",), globs=("tool_*",), authority=SYSTEM)
         assert any(e.kind is ErrorKind.truncated for e in gr_wall.errors)
+    finally:
+        await fs.close()
+
+
+async def test_batch_reads_use_at_most_two_rungs_at_questions_and_one_snapshot() -> None:
+    asked_batches: list[list[Path]] = []
+
+    class CountingStorage(InMemoryStorage):
+        async def rungs_at(self, *, paths: Any, authority: Authority | None = None) -> Any:
+            asked_batches.append(list(paths))
+            return await super().rungs_at(paths=paths, authority=authority)
+
+    snap = build_snapshot(
+        server="maps",
+        tools=tuple({"name": f"t{idx:02d}", "inputSchema": {"type": "object"}} for idx in range(50)),
+        resources=({"uri": "maps://doc", "name": "doc"},),
+        templates=(),
+        prompts=({"name": "p0"},),
+        taken_at=0.0,
+        min_ttl_ms=0,
+    )
+    owner = FakeOwner(
+        snap,
+        connected=False,
+        bodies={
+            "maps://doc": ResourceReadResult(text="doc body", mime_type="text/plain", size_bytes=8),
+        },
+    )
+    fs = AsyncVirtualFileSystem(storage=CountingStorage())
+    try:
+        _install_fake(fs, owner)
+        await fs.set_posture("/mcp", "none", authority=SYSTEM)
+        await fs.grant("/mcp/maps/tools", "alice", "read", authority=SYSTEM)
+
+        # 1. 50-path leaf batch stat asks exactly 1 rungs_at question!
+        leaf_paths = tuple(f"/mcp/maps/tools/t{idx:02d}" for idx in range(50))
+        asked_batches.clear()
+        st = await fs.stat(paths=leaf_paths, authority=ALICE)
+        assert st.success and len(st.rows) == 50
+        assert len(asked_batches) == 1
+        assert len(asked_batches[0]) == 50
+        # Stale warning is deduplicated to one warning per server.
+        stale_warns = [e for e in st.errors if e.severity is Severity.warning]
+        assert len(stale_warns) == 1
+
+        # 2. 50-path leaf batch read also asks 1 rungs_at question.
+        asked_batches.clear()
+        rd = await fs.read(paths=leaf_paths, authority=ALICE)
+        assert rd.success and len(rd.rows) == 50
+        assert len(asked_batches) == 1
+
+        # 3. Mixed batch with server dir + subdir + head + missing + deeper + versions/ls uses <= 2 questions.
+        asked_batches.clear()
+        mixed_stat = await fs.stat(
+            paths=(
+                "/mcp",
+                "/mcp/maps",
+                "/mcp/maps/tools",
+                "/mcp/maps/prompts",
+                "/mcp/maps/badsub",
+                "/mcp/unknown",
+                "/mcp/unknown/tools/x",
+                "/mcp/maps/tools/t00/extra",
+            ),
+            authority=ALICE,
+        )
+        assert len(asked_batches) <= 2
+        assert "/mcp" in mixed_stat.paths
+        assert "/mcp/maps" in mixed_stat.paths
+        assert "/mcp/maps/tools" in mixed_stat.paths
+        assert any(e.kind is ErrorKind.wrong_kind and str(e.path) == "/mcp/maps/tools/t00" for e in mixed_stat.errors)
+        assert any(e.kind is ErrorKind.not_found and str(e.path) == "/mcp/maps/prompts" for e in mixed_stat.errors)
+
+        # 4. Batch ls covering head, server dir, subdir, and leaf with road discovery (<= 2 questions).
+        await fs.revoke("/mcp/maps/tools", "alice", authority=SYSTEM)
+        await fs.grant("/mcp/maps/tools/t00", "alice", "read", authority=SYSTEM)
+        asked_batches.clear()
+        mixed_ls = await fs.ls(
+            paths=("/mcp", "/mcp/maps", "/mcp/maps/tools", "/mcp/maps/tools/t00"),
+            authority=ALICE,
+        )
+        assert len(asked_batches) <= 2
+        assert "/mcp/maps" in mixed_ls.paths
+        assert "/mcp/maps/tools" in mixed_ls.paths
+        assert "/mcp/maps/tools/t00" in mixed_ls.paths
+
+        # 5. Batch stat & read for anonymous and batch versions / wrong_kind / resource read error / missing version.
+        asked_batches.clear()
+        anon_batch = await fs.stat(
+            paths=("/mcp", "/mcp/maps", "/mcp/maps/tools", "/mcp/maps/badsub", "/mcp/missing", "/mcp/maps/tools/t00"),
+            authority=ANON,
+        )
+        assert len(asked_batches) == 1
+        assert all(e.kind is ErrorKind.unauthenticated for e in anon_batch.errors)
+
+        await fs.grant("/mcp/maps", "alice", "list", authority=SYSTEM)
+        batch_rd_err = await fs.read(
+            paths=("/mcp", "/mcp/maps", "/mcp/maps/tools", "/mcp/maps/tools/t01", "/mcp/maps/tools/t00"),
+            authority=ALICE,
+        )
+        assert any(e.kind is ErrorKind.wrong_kind and str(e.path) == "/mcp" for e in batch_rd_err.errors)
+        assert any(e.kind is ErrorKind.wrong_kind and str(e.path) == "/mcp/maps" for e in batch_rd_err.errors)
+        assert any(e.kind is ErrorKind.wrong_kind and str(e.path) == "/mcp/maps/tools" for e in batch_rd_err.errors)
+        assert any(
+            e.kind is ErrorKind.permission_denied and str(e.path) == "/mcp/maps/tools/t01" for e in batch_rd_err.errors
+        )
+        assert "/mcp/maps/tools/t00" in batch_rd_err.paths
+
+        res_path = f"/mcp/maps/resources/{resource_id_of('maps://doc')}"
+        batch_res_rd = await fs.read(paths=(res_path, "/mcp/maps/tools/t00"), authority=SYSTEM)
+        assert batch_res_rd.success and {str(r.path): r.content for r in batch_res_rd.rows}[res_path] == "doc body"
+        owner._bodies.clear()
+        batch_res_fail = await fs.read(paths=(res_path,), authority=SYSTEM)
+        assert not batch_res_fail.success and batch_res_fail.errors[0].kind is ErrorKind.backend_unavailable
+
+        batch_vers = await fs.versions(paths=("/mcp/maps/tools/t00", "/mcp/maps"), authority=SYSTEM)
+        assert not batch_vers.success
+        assert [e.kind for e in batch_vers.errors] == [ErrorKind.not_found, ErrorKind.wrong_kind]
+
+        # Batch ls with anonymous on head + server + subdir.
+        await fs.set_posture("/mcp", "list", authority=SYSTEM)
+        anon_ls_batch = await fs.ls(paths=("/mcp", "/mcp/maps", "/mcp/maps/tools"), authority=ANON)
+        assert (
+            anon_ls_batch.success
+            and "/mcp/maps" in anon_ls_batch.paths
+            and "/mcp/maps/tools/t00" in anon_ls_batch.paths
+        )
+
+        # Batch stat of hidden server subdir when named caller has only deep grant triggers Q2 road discovery.
+        await fs.set_posture("/mcp", "none", authority=SYSTEM)
+        await fs.revoke("/mcp/maps", "alice", authority=SYSTEM)
+        await fs.grant("/mcp/maps/tools/t00", "alice", "list", authority=SYSTEM)
+        asked_batches.clear()
+        road_batch = await fs.stat(paths=("/mcp/maps", "/mcp/maps/tools"), authority=ALICE)
+        assert road_batch.success and road_batch.paths == ("/mcp/maps", "/mcp/maps/tools")
+        assert len(asked_batches) == 2
+
+        # Batch ls on hidden server root for named caller with no grants returns not_found.
+        await fs.revoke("/mcp/maps/tools/t00", "alice", authority=SYSTEM)
+        hidden_batch = await fs.ls(paths=("/mcp/maps", "/mcp/maps/tools", "/mcp/maps/tools/t00"), authority=ALICE)
+        assert not hidden_batch.success and all(e.kind is ErrorKind.not_found for e in hidden_batch.errors)
+    finally:
+        await fs.close()
+
+
+async def test_locate_under_mcp_routes_through_mcp_rights() -> None:
+    fs = AsyncVirtualFileSystem()
+    try:
+        _install_fake(fs, FakeOwner(_maps_snapshot("maps")))
+        await fs.set_posture("/mcp", "none", authority=SYSTEM)
+        await fs.grant("/mcp/maps/tools/geocode", "alice", "read", authority=SYSTEM)
+
+        loc_tool = await fs.locate("/mcp/maps/tools/geocode", exists=True, authority=ALICE)
+        assert (loc_tool.exists, loc_tool.kind, loc_tool.note) == (True, "file", None)
+
+        loc_srv = await fs.locate("/mcp/maps", exists=True, authority=ALICE)
+        assert (loc_srv.exists, loc_srv.kind, loc_srv.note) == (True, "directory", None)
+
+        loc_hidden = await fs.locate("/mcp/maps/tools/distance", exists=True, authority=ALICE)
+        assert (loc_hidden.exists, loc_hidden.kind, loc_hidden.note) == (False, None, None)
+
+        loc_anon = await fs.locate("/mcp", exists=True, authority=ANON)
+        assert loc_anon.exists is None and loc_anon.note is not None
+
+        loc_anon_tool = await fs.locate("/mcp/maps/tools/geocode", exists=True, authority=ANON)
+        assert loc_anon_tool.exists is None and loc_anon_tool.note is not None
+    finally:
+        await fs.close()
+
+
+async def test_anonymous_deeper_leaf_path_does_not_leak_existence() -> None:
+    fs = AsyncVirtualFileSystem()
+    try:
+        _install_fake(fs, FakeOwner(_maps_snapshot("maps")))
+        await fs.set_posture("/mcp", "none", authority=SYSTEM)
+        # Open posture ONLY at the 5-segment paths beneath existing, missing, and unconnected leaves.
+        for deep in (
+            "/mcp/maps/tools/geocode/sub",
+            "/mcp/maps/tools/missing/sub",
+            "/mcp/unconnected/tools/geocode/sub",
+        ):
+            await fs.set_posture(deep, "read", authority=SYSTEM)
+            st = await fs.stat(deep, authority=ANON)
+            assert not st.success and st.errors[0].kind is ErrorKind.unauthenticated, deep
+            gr = await fs.glob("**", paths=(deep,), authority=ANON)
+            assert not gr.success and gr.errors[0].kind is ErrorKind.unauthenticated, deep
+            tr = await fs.traverse("outbound", deep, authority=ANON)
+            assert not tr.success and tr.errors[0].kind is ErrorKind.unauthenticated, deep
+    finally:
+        await fs.close()
+
+
+async def test_anonymous_fanout_sibling_roots_and_search_root_only_questions() -> None:
+    asked_batches: list[list[Path]] = []
+
+    class CountingStorage(InMemoryStorage):
+        async def rungs_at(self, *, paths: Any, authority: Authority | None = None) -> Any:
+            asked_batches.append(list(paths))
+            return await super().rungs_at(paths=paths, authority=authority)
+
+    fs = AsyncVirtualFileSystem(storage=CountingStorage())
+    try:
+        _install_fake(fs, FakeOwner(_maps_snapshot("maps")))
+        await fs.set_posture("/mcp", "none", authority=SYSTEM)
+        await fs.set_posture("/mcp/maps/tools", "read", authority=SYSTEM)
+
+        # Anonymous mixed glob/grep with blocked /mcp and authorized sibling /mcp/maps/tools returns sibling hits!
+        g = await fs.glob("**", paths=("/mcp", "/mcp/maps/tools"), authority=ANON)
+        assert any(e.kind is ErrorKind.unauthenticated and str(e.path) == "/mcp" for e in g.errors)
+        assert "/mcp/maps/tools/geocode" in g.paths
+
+        gr = await fs.grep("coordinates", paths=("/mcp", "/mcp/maps/tools"), authority=ANON)
+        assert any(e.kind is ErrorKind.unauthenticated and str(e.path) == "/mcp" for e in gr.errors)
+        assert gr.paths == ("/mcp/maps/tools/geocode",)
+
+        # search on /mcp asks 0 seams for named callers and only root seams for anonymous (never leaf seams).
+        asked_batches.clear()
+        sr_alice = await fs.search("coordinates", paths=("/mcp",), authority=ALICE)
+        assert sr_alice.success and sr_alice.paths == ()
+        assert asked_batches == []
+
+        asked_batches.clear()
+        sr_anon = await fs.search("coordinates", paths=("/mcp", "/mcp/maps"), authority=ANON)
+        assert not sr_anon.success and all(e.kind is ErrorKind.unauthenticated for e in sr_anon.errors)
+        assert len(asked_batches) == 1 and len(asked_batches[0]) == 2
+
+        # search on server/subdir root by named caller with deep grant discovers road cleanly.
+        await fs.grant("/mcp/maps/tools/geocode", "alice", "read", authority=SYSTEM)
+        sr_road = await fs.search("coordinates", paths=("/mcp/maps", "/mcp/maps/tools"), authority=ALICE)
+        assert sr_road.success and sr_road.paths == ()
+    finally:
+        await fs.close()
+
+
+async def test_mixed_mcp_and_bin_views_enforce_row_ceiling_and_sequential_read_budget() -> None:
+    fs = AsyncVirtualFileSystem()
+    try:
+        _install_fake(fs, FakeOwner(_maps_snapshot("maps")))
+
+        @tool(name="alpha")
+        def alpha_tool() -> str:
+            """Alpha tool body."""
+            return "a"
+
+        @tool(name="beta")
+        def beta_tool() -> str:
+            """Beta tool body."""
+            return "b"
+
+        fs.add_tool(alpha_tool)
+        fs.add_tool(beta_tool)
+
+        # 1. Mixed /mcp + /bin glob obeys row_ceiling both when each half caps (2) and when only the merge caps (4).
+        with vfs_deadline.row_ceiling(2):
+            mixed_glob = await fs.glob("**", paths=("/mcp/maps/tools", "/bin"), authority=SYSTEM)
+            assert len(mixed_glob.rows) == 2
+            assert sum(1 for e in mixed_glob.errors if e.kind is ErrorKind.truncated) == 1
+        with vfs_deadline.row_ceiling(4):
+            merged_glob = await fs.glob("**", paths=("/mcp/maps/tools", "/bin"), authority=SYSTEM)
+            assert len(merged_glob.rows) == 4
+            assert sum(1 for e in merged_glob.errors if e.kind is ErrorKind.truncated) == 1
+
+        # 2. Mixed /mcp + /bin batch ls obeys row_ceiling(2).
+        with vfs_deadline.row_ceiling(2):
+            mixed_ls = await fs.ls(paths=("/mcp/maps/tools", "/bin"), authority=SYSTEM)
+            assert len(mixed_ls.rows) == 2
+            assert sum(1 for e in mixed_ls.errors if e.kind is ErrorKind.truncated) == 1
+
+        # 3. Mixed /mcp + /bin batch read obeys read_budget sequentially and skips the second view once truncated.
+        with vfs_deadline.read_budget(1):
+            mixed_rd = await fs.read(paths=("/mcp/maps/tools/geocode", "/bin/alpha"), authority=SYSTEM)
+            assert mixed_rd.paths == ("/mcp/maps/tools/geocode",)
+            assert sum(1 for e in mixed_rd.errors if e.kind is ErrorKind.truncated) == 1
+        with vfs_deadline.read_budget(1):
+            early_stop = await fs.read(
+                paths=("/mcp/maps/tools/geocode", "/mcp/maps/tools/distance", "/bin/alpha"),
+                authority=SYSTEM,
+            )
+            assert early_stop.paths == ("/mcp/maps/tools/geocode",)
+            assert sum(1 for e in early_stop.errors if e.kind is ErrorKind.truncated) == 1
+        with vfs_deadline.read_budget(10_000):
+            mixed_rd_ok = await fs.read(paths=("/mcp/maps/tools/geocode", "/bin/alpha"), authority=SYSTEM)
+            assert mixed_rd_ok.success and len(mixed_rd_ok.rows) == 2
     finally:
         await fs.close()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import sys
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
@@ -17,6 +18,7 @@ from mcp import Client
 from vfs import AsyncVirtualFileSystem, Authority, VirtualFileSystem
 from vfs.deadline import monotonic as real_monotonic
 from vfs.mcp_servers import owner as owner_module
+from vfs.mcp_servers import transport as transport_module
 from vfs.mcp_servers.snapshot import MCP_CONNECT_MS
 from vfs.results import ErrorKind
 
@@ -260,7 +262,7 @@ async def test_nothing_is_awaited_under_the_mount_lock(monkeypatch: pytest.Monke
 
 
 async def test_without_the_extra_add_mcp_raises_and_the_head_is_served(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(owner_module, "load_library", lambda _name: None)
+    monkeypatch.setattr(transport_module, "load_library", lambda _name: None)
     fs = AsyncVirtualFileSystem()
     try:
         with pytest.raises(ImportError, match=r"pip install 'vfs-py\[mcp\]'"):
@@ -483,10 +485,10 @@ async def test_remove_mcp_past_the_close_timeout_raises_and_leaves_the_owner_to_
         allow_exit2.set()
         await asyncio.wait_for(exited2.wait(), timeout=2.0)
         for _ in range(20):
-            if "maps" not in fs2._mcp_ending:
+            if "maps" not in fs2._mcp.ending:
                 break
             await asyncio.sleep(0)
-        assert "maps" not in fs2._mcp_ending
+        assert "maps" not in fs2._mcp.ending
     finally:
         await fs2.close()
 
@@ -667,7 +669,68 @@ async def test_add_mcp_close_races_at_lock_boundaries(monkeypatch: pytest.Monkey
         owner.start = _start_then_close  # type: ignore[method-assign]
         return owner
 
-    monkeypatch.setattr("vfs.base.create_owner", _wrapping_create)
+    monkeypatch.setattr(owner_module, "create_owner", _wrapping_create)
     with pytest.raises(ValueError, match="filesystem is closed"):
         await fs2.add_mcp("maps", "https://maps.example/mcp")
     assert fs2.mcp_servers() == ()
+
+
+async def test_remove_mcp_cleans_ending_when_owner_finishes_before_lock_reacquired(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_in_process_clients(monkeypatch, lambda _t, _o: _minimal_server("race_end"))
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("maps", "https://maps.example/mcp")
+        owner = fs._mcp.servers["maps"]
+        orig_stop = owner.stop
+
+        async def _stop_finishes_then_times_out(*, timeout: float) -> None:
+            await orig_stop(timeout=timeout)
+            assert owner.is_done is True
+            raise TimeoutError("simulated timeout after owner finished")
+
+        owner.stop = _stop_finishes_then_times_out  # type: ignore[method-assign]
+        with pytest.raises(TimeoutError):
+            await fs.remove_mcp("maps")
+
+        # Name must NOT be permanently wedged in _mcp.ending when owner is already done.
+        assert "maps" not in fs._mcp.ending
+        await fs.add_mcp("maps", "https://maps.example/mcp")
+        assert fs.mcp_servers() == ("maps",)
+    finally:
+        await fs.close()
+
+
+async def test_cancelled_add_mcp_leaves_no_unretrieved_future_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entered = asyncio.Event()
+    never = asyncio.Event()
+
+    @asynccontextmanager
+    async def _blocking_open(_target: Any, *, frame_bytes: int) -> AsyncGenerator[Any, None]:
+        entered.set()
+        await never.wait()
+        yield None  # pragma: no cover
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _blocking_open)
+
+    loop = asyncio.get_running_loop()
+    unhandled: list[dict[str, Any]] = []
+    prev_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, ctx: unhandled.append(ctx))
+    fs = AsyncVirtualFileSystem()
+    try:
+        task = asyncio.create_task(fs.add_mcp("maps", "https://maps.example/mcp"))
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # Force garbage collection of the cancelled owner's _initial_ready future.
+        gc.collect()
+        await asyncio.sleep(0)
+        assert unhandled == []
+    finally:
+        loop.set_exception_handler(prev_handler)
+        await fs.close()
