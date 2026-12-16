@@ -1,11 +1,25 @@
 """What each program asks an async provider for, on the built wasiverse at b79f2eb.
 
-Run from /home/user/wasi-python with WASIVERSE_ARTIFACTS and WASIVERSE_CACHE set, as the brief shows.
-A recording async HandleFileProvider serves an in-memory tree mounted at "/", read-only; every call
+Run from /home/user/wasi-python with `uv run --no-sync`; it sets WASIVERSE_ARTIFACTS itself to a store of
+hard links it makes under the scratch directory (Python and Perl at their pinned bytes), since utils and jq
+are not at their pinned bytes in this build: those two run through `run_wasm` with a sync provider of the
+same shape, and Perl and Python through `run_async` with an async one. A recording async HandleFileProvider serves an in-memory tree mounted at "/", read-only; every call
 and its arguments are printed for common acts of utils, jq, perl and python. A path provider
 (Mount) is run over the same acts for the large file and the large directory, to compare.
 """
-import asyncio, errno
+import asyncio, errno, os, pathlib, shutil
+BUILD = pathlib.Path("/home/user/wasi-python/build")
+STORE = pathlib.Path("/tmp/claude-0/s/996450330415/scratchpad/p3store")
+shutil.rmtree(STORE, ignore_errors=True)
+for name in ("MANIFEST", "SHA256SUMS", "python-snapshot.wasm", "python.wasm", "python-stdlib.zip"):
+    (STORE).mkdir(parents=True, exist_ok=True); os.link(BUILD / "artifacts" / name, STORE / name)
+(STORE / "perl").mkdir()
+for name in ("perl.wasm", "perl-reactor.wasm", "perl-lib.zip"):
+    os.link(BUILD / "guests" / name, STORE / "perl" / name)
+os.environ["WASIVERSE_ARTIFACTS"] = str(STORE)
+os.environ["WASIVERSE_CACHE"] = str(BUILD / "wasiverse-test-cache")
+UTILS = pathlib.Path("/home/user/wasi-python/guests/utils/target/wasm32-wasip1/release/wasiverse-utils.wasm").read_bytes()
+JQ = (BUILD / "guests" / "jq.wasm").read_bytes()
 import wasiverse
 from wasiverse import Errno, HandleMount, Mount, Stat
 
@@ -77,6 +91,21 @@ class HP:
     async def rmdir(self, path): self.seen.append(("rmdir", path)); return Errno.EROFS
     async def rename(self, a, b): self.seen.append(("rename", a, b)); return Errno.EROFS
 
+class SHP(HP):
+    """The same provider with plain methods, for run_wasm, which is sync."""
+for _n in ("open", "read_at", "write", "set_size", "set_flags", "stat_handle", "sync", "close",
+           "readdir_page", "stat_path", "mkdir", "unlink", "rmdir", "rename"):
+    def _mk(name):
+        coro = getattr(HP, name)
+        def f(self, *a, **k):
+            c = coro(self, *a, **k)
+            try:
+                c.send(None)
+            except StopIteration as e:
+                return e.value
+        return f
+    setattr(SHP, _n, _mk(_n))
+
 class PP:
     def __init__(self): self.seen = []
     async def stat(self, path):
@@ -91,6 +120,20 @@ class PP:
         if path in FILES: return FILES[path]
         if is_dir(path): raise IsADirectoryError(errno.EISDIR, "dir", path)
         raise FileNotFoundError(errno.ENOENT, "absent", path)
+
+class SPP(PP):
+    pass
+for _n in ("stat", "list", "read"):
+    def _mk2(name):
+        coro = getattr(PP, name)
+        def f(self, *a):
+            c = coro(self, *a)
+            try:
+                c.send(None)
+            except StopIteration as e:
+                return e.value
+        return f
+    setattr(SPP, _n, _mk2(_n))
 
 def summarise(seen, limit=40):
     out = []
@@ -107,12 +150,17 @@ def summarise(seen, limit=40):
     return "\n".join(lines[:limit]) + (f"\n    ... {len(lines) - limit} more lines" if len(lines) > limit else "")
 
 async def act(label, argv, program, provider_cls=HP, **kw):
+    if program in ("utils", "jq"):
+        provider_cls = SHP if provider_cls is HP else SPP
     p = provider_cls()
-    m = HandleMount(p, "/") if provider_cls is HP else Mount(p, "/")
-    d = await wasiverse.run_async(argv, program=program, mounts=[m], deadline_s=120, **kw)
+    m = Mount(p, "/") if provider_cls in (PP, SPP) else HandleMount(p, "/")
+    if program in ("utils", "jq"):
+        d = wasiverse.run_wasm(UTILS if program == "utils" else JQ, argv, mounts=[m], deadline_s=120, **kw)
+    else:
+        d = await wasiverse.run_async(argv, program=program, mounts=[m], deadline_s=120, **kw)
     counts = {}
     for s in p.seen: counts[s[0]] = counts.get(s[0], 0) + 1
-    print(f"--- {label}  [{program} {'handle' if provider_cls is HP else 'path'} provider]")
+    print(f"--- {label}  [{program} {'path' if provider_cls in (PP, SPP) else 'handle'} provider]")
     print(f"exit {d.exit_code} trapped {d.trapped!r}  stdout {d.stdout[:160]!r}")
     if d.stderr: print(f"stderr {d.stderr[-240:]!r}")
     print(f"calls {counts}  files.calls {dict(d.files.calls)} faults {d.files.faults}")
@@ -132,17 +180,17 @@ PY_EXISTS = "import os; print(os.path.exists('/work/none.txt'), os.path.isdir('/
 PY_CSV = "import pandas as pd; print(pd.read_csv('/work/data.csv')['total'].sum())"
 
 async def main():
-    await act("rev a.txt", ["rev", "/work/a.txt"], "rev")
-    await act("sha256sum big.bin (3 MiB)", ["sha256sum", "/work/big.bin"], "sha256sum")
-    await act("sha256sum big.bin (3 MiB)", ["sha256sum", "/work/big.bin"], "sha256sum", PP)
-    await act("du -a /work/sub", ["du", "-a", "/work/sub"], "du")
-    await act("du -s /work/many (600 children)", ["du", "-s", "/work/many"], "du")
-    await act("du -s /work/many (600 children)", ["du", "-s", "/work/many"], "du", PP)
-    await act("realpath /work/sub/../a.txt", ["realpath", "/work/sub/../a.txt"], "realpath")
-    await act("readlink /work/a.txt", ["readlink", "/work/a.txt"], "readlink")
-    await act("rev absent", ["rev", "/work/none.txt"], "rev")
-    await act("rev denied (EACCES)", ["rev", "/secret.txt"], "rev")
-    await act("rev a directory", ["rev", "/work"], "rev")
+    await act("rev a.txt", ["rev", "/work/a.txt"], "utils")
+    await act("sha256sum big.bin (3 MiB)", ["sha256sum", "/work/big.bin"], "utils")
+    await act("sha256sum big.bin (3 MiB)", ["sha256sum", "/work/big.bin"], "utils", PP)
+    await act("du -a /work/sub", ["du", "-a", "/work/sub"], "utils")
+    await act("du -s /work/many (600 children)", ["du", "-s", "/work/many"], "utils")
+    await act("du -s /work/many (600 children)", ["du", "-s", "/work/many"], "utils", PP)
+    await act("realpath /work/sub/../a.txt", ["realpath", "/work/sub/../a.txt"], "utils")
+    await act("readlink /work/a.txt", ["readlink", "/work/a.txt"], "utils")
+    await act("rev absent", ["rev", "/work/none.txt"], "utils")
+    await act("rev denied (EACCES)", ["rev", "/secret.txt"], "utils")
+    await act("rev a directory", ["rev", "/work"], "utils")
     await act("jq . d.json", ["jq", ".a", "/work/d.json"], "jq")
     await act("perl opendir many", ["perl", "-e", "opendir(my $d, '/work/many') or die $!; my @n = grep {!/^\\./} readdir $d; print scalar(@n), qq(\\n)"], "perl")
     await act("perl -e -d -s", ["perl", "-e", "print join(',', (-e '/work/a.txt')?1:0, (-d '/work')?1:0, (-s '/work/a.txt'), (-e '/work/none')?1:0), qq(\\n)"], "perl")
