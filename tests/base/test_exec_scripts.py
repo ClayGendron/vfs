@@ -23,6 +23,7 @@ from vfs import (
     VirtualFileSystem,
     policy,
 )
+from vfs import base as base_module
 from vfs import deadline as deadline_module
 from vfs.deadline import Deadline, current_exec_depth, exec_depth
 from vfs.models import EntryRow
@@ -32,6 +33,7 @@ from vfs.results import ErrorKind, Rows, Run
 from vfs.shell import host as host_module
 from vfs.shell import run_line
 from vfs.shell import scripts as scripts_module
+from vfs.tool_input import TOOL_INPUT_BYTES
 
 if TYPE_CHECKING:
     import pytest
@@ -1079,6 +1081,62 @@ async def test_arguments_for_a_stored_file_are_invalid() -> None:
             assert (ran.success, ran.exit_code, ran.stdout, ran.stderr) == (False, 2, "", "")
             assert ran.errors[0].kind == ErrorKind.invalid
         assert calls == []
+    finally:
+        await fs.close()
+
+
+async def test_words_and_environment_past_the_input_budget_are_137_and_nothing_is_read_or_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Words plus environment past TOOL_INPUT_BYTES answer budget_exhausted (137) with no read and no machine."""
+    calls: list[str] = []
+    machines = 0
+    ext = extension()
+    real_machine = ext.ShellMachine
+
+    def spy_machine(*args: Any, **kwargs: Any) -> Any:
+        nonlocal machines
+        machines += 1
+        return real_machine(*args, **kwargs)
+
+    monkeypatch.setattr(ext, "ShellMachine", spy_machine)
+
+    class SpyStorage(InMemoryStorage):
+        async def read(self, *args: Any, **kwargs: Any) -> Rows[Any]:
+            calls.append("read")
+            return await super().read(*args, **kwargs)
+
+    half = TOOL_INPUT_BYTES // 2
+    fs = AsyncVirtualFileSystem(storage=SpyStorage())
+    try:
+        assert (await fs.write(path="/s.sh", content="echo hi\n", executable=True, authority=SYSTEM)).success
+        calls.clear()
+        ran = await fs.exec("/s.sh", ["y" * half], env={"A": "z" * (TOOL_INPUT_BYTES - half)}, authority=ANN)
+        assert (ran.success, ran.exit_code, ran.stdout, ran.stderr) == (False, 137, "", "")
+        assert ran.errors[0].kind == ErrorKind.budget_exhausted
+        assert ran.errors[0].message.endswith(f"/s.sh: input exceeds {TOOL_INPUT_BYTES} bytes")
+        assert (calls, machines) == ([], 0)
+    finally:
+        await fs.close()
+
+
+async def test_the_input_budget_of_a_script_counts_utf8_bytes_of_words_names_and_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Words, names and values are counted in UTF-8 bytes: at the budget the script runs, one byte past it is 137."""
+    monkeypatch.setattr(base_module, "TOOL_INPUT_BYTES", 10)
+    fs = AsyncVirtualFileSystem()
+    try:
+        assert (await fs.write(path="/s.sh", content='echo "$1$A"\n', executable=True, authority=SYSTEM)).success
+        at_budget = await fs.exec("/s.sh", ["éé"], env={"A": "xyzw", "B": ""}, authority=ANN)
+        assert (at_budget.exit_code, at_budget.stdout) == (0, "ééxyzw\n")
+        past = await fs.exec("/s.sh", ["éé"], env={"A": "xyzwv", "B": ""}, authority=ANN)
+        assert (past.exit_code, past.errors[0].kind) == (137, ErrorKind.budget_exhausted)
+        assert past.errors[0].message.endswith("/s.sh: input exceeds 10 bytes")
+        no_env = await fs.exec("/s.sh", ["é" * 5], authority=ANN)
+        assert no_env.exit_code == 0
+        past_words = await fs.exec("/s.sh", ["é" * 5, "x"], authority=ANN)
+        assert past_words.exit_code == 137
     finally:
         await fs.close()
 
