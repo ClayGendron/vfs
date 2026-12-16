@@ -557,6 +557,23 @@ class TestPatternFan:
         finally:
             await storage.close()
 
+    async def test_a_literal_path_arm_is_an_equality_and_stays_case_exact(self, tmp_path) -> None:
+        """Guards: a literal path pattern kept as a LIKE, which SQLite cannot key on its bytewise
+        path index and so walks every live row; or the equality widened past the exact bytes."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            seeded: list[tuple[str, str, str | None]] = [("/bin", "directory", None), ("/docs/a.md", "file", "x")]
+            seeded.append(("/docs/b.md", "file", "x"))
+            await _seed(storage, seeded)
+            recorded = _recorded(storage)
+            result = await storage.glob(patterns=("/bin", "/BIN", "/docs/a.md", "/docs/*.md"))
+            assert [str(o.path) for o in result.rows] == ["/bin", "/docs/a.md", "/docs/b.md"]
+            [(fan, params)] = [(s, p) for s, p in recorded if s.startswith("SELECT") and "vfs_entries.path" in s]
+            assert fan.count("vfs_entries.path = ?") == 3 and fan.count("vfs_entries.path LIKE ?") == 1, fan
+            assert {"/bin", "/BIN", "/docs/a.md"} <= set(params)
+        finally:
+            await storage.close()
+
     async def test_multi_index_or_plan_survives_the_ext_facts(self, tmp_path) -> None:
         """Guards: one conjunct beside the fan demoting the whole WHERE to a scan,
         the measured ~350x cliff; every ext fact rides inside its arm, and on the

@@ -4,18 +4,28 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
+import pytest
+from sqlalchemy import event
+
 from tests.support.base_doubles import BindableStorage
-from tests.support.statements import recorded
+from tests.support.cursor_contract import plan_of
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
+from tests.support.statements import recorded, sqlite_steps
 from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal
 from vfs import views as views_module
+from vfs.models import Entry
 from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import TransportError
+from vfs.storage.backends.database import DatabaseStorage
 
 if TYPE_CHECKING:
-    import pytest
+    import pathlib
+    from collections.abc import AsyncGenerator
 
 SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
@@ -523,6 +533,19 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
     await fs.close()
 
 
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+async def test_shadowed_probe_seeks_five_keys_whatever_the_corpus(env_var: str | None, tmp_path: pathlib.Path) -> None:
+    """Mutant: probe the five names by a pattern the engine cannot key, and the first call walks every row."""
+    async with _root_storage(env_var, tmp_path) as storage:
+        costs = []
+        for start, end in ((0, 1_000), (1_000, 8_000)):
+            entries = [Entry(path=Path(f"/docs/f{i:05}.md"), content="x") for i in range(start, end)]
+            assert (await storage.write(entries=entries, parents=True)).success
+            costs.append(await _shadowed_probe_cost(storage, tmp_path / "root.db"))
+        small, large = costs
+        assert small == large and small[0] == [], costs
+
+
 async def test_unscoped_glob_and_grep_match_nothing_inside_a_view() -> None:
     """Mutant: match views in unscoped glob or grep, and /dev or deleted rows appear."""
     fs = AsyncVirtualFileSystem()
@@ -538,3 +561,53 @@ async def test_unscoped_glob_and_grep_match_nothing_inside_a_view() -> None:
     assert grepped.success
     assert grepped.paths == ("/docs/a.md",)
     await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+@asynccontextmanager
+async def _root_storage(env_var: str | None, tmp_path: pathlib.Path) -> AsyncGenerator[DatabaseStorage]:
+    """A root storage: a SQLite file at ``root.db`` under *tmp_path*, or a schema of its own on the named server."""
+    if env_var is None:
+        storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path / 'root.db'}")
+        try:
+            yield storage
+        finally:
+            await storage.close()
+        return
+    async with server_storage(env_var) as served:
+        yield served
+
+
+async def _shadowed_probe_cost(storage: DatabaseStorage, database: pathlib.Path) -> tuple[list[str], int]:
+    """A new file system's shadowed probe: the engine's walks of the entries table, and the work it does.
+
+    On SQLite the walks are the plan's steps that are no equality seek (a scan, or a range on a key) and the
+    work its hundreds of VM steps; on Postgres the walks are left to the work, the rows its scans visit.
+    """
+    sent: list[tuple[str, Any]] = []
+
+    def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+        sent.append((statement, parameters))
+
+    engine = storage._host.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    fs = AsyncVirtualFileSystem(storage=storage)
+    try:
+        assert (await fs.stat("/docs", authority=SYSTEM)).success
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+        await fs.close()
+    [(sql, parameters)] = [(s, p) for s, p in sent if "/proc" in tuple(p)]
+    if engine.dialect.name != "sqlite":
+        _indexes, visited = await plan_of(storage, sql, parameters)
+        assert visited is not None
+        return [], visited
+    async with storage._host.engine.connect() as conn:
+        plan = (await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + sql, parameters)).all()
+    details = [str(row[-1]) for row in plan]
+    walks = [d for d in details if d.startswith("SCAN") or (d.startswith("SEARCH") and re.search("[<>]", d))]
+    return walks, sqlite_steps(str(database), sql, tuple(parameters))

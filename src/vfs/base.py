@@ -5899,7 +5899,11 @@ class AsyncVirtualFileSystem(Kernel):
         ]
 
     async def _check_shadowed_views(self, mount: Mount) -> None:
-        """Warn once per database root storage for each live row stored at a root view's name."""
+        """Warn once per database root storage for each live row stored at a root view's name.
+
+        The question is one glob of the five literal names, each arm an equality on the path key: five keys,
+        whatever the size of the storage.
+        """
         if self._shadowed_checked or mount.path != ROOT:
             return
         async with self._shadowed_lock:
