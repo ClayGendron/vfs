@@ -1,0 +1,115 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+== A. write: a new file, an overwrite, and each guard
+read range (0, 0): ok [{'path': '/work/a.txt', 'version': 1, 'vid': '83cc118676e9efa1bde8', 'source': 'text', 'size_bytes': 6, 'kind': 'file', 'range_start': 0, 'range_length': 0}] body ''
+new file, content: ok [{'path': '/work/new.txt', 'status': 'created', 'version': 1, 'vid': 'b54cbfd2e6346e516446', 'size_bytes': 3, 'kind': 'file'}]
+new file, data of valid UTF-8: ok [{'path': '/work/u.txt', 'status': 'created', 'version': 1, 'vid': '5cbb891609877ce49d38', 'size_bytes': 6, 'kind': 'file'}]
+new file, data not UTF-8: ok [{'path': '/work/b.bin', 'status': 'created', 'version': 1, 'vid': 'e85ed4c7f1ca57810bd0', 'size_bytes': 2, 'kind': 'file'}]
+new file, if_vid absent: ok [{'path': '/work/n2.txt', 'status': 'created', 'version': 1, 'vid': '09613978bd7ea3a729bb', 'size_bytes': 1, 'kind': 'file'}]
+existing, if_vid absent: FAIL vfs.exists data={'kind': 'file', 'version': 1, 'vid': '83cc118676e9efa1bde8', 'content_hash': 'b6a98d9ce9a2d9149288fa3df42d377c3e42737afdcdaf714e33c0a100b51060'}
+existing, if_absent: FAIL vfs.exists data={'kind': 'file', 'version': 1, 'vid': '83cc118676e9efa1bde8', 'content_hash': 'b6a98d9ce9a2d9149288fa3df42d377c3e42737afdcdaf714e33c0a100b51060'}
+overwrite, no guard: ok [{'path': '/work/a.txt', 'status': 'updated', 'version': 2, 'vid': '08eb5868143cf0c25eae', 'size_bytes': 5, 'kind': 'file'}]
+overwrite, stale if_vid: FAIL vfs.conflict data={'version': 2, 'vid': '08eb5868143cf0c25eae'}
+overwrite, current if_vid: ok [{'path': '/work/a.txt', 'status': 'updated', 'version': 3, 'vid': 'f1b54e1fcebfc6874167', 'size_bytes': 6, 'kind': 'file'}]
+same body again: ok [{'path': '/work/a.txt', 'status': 'unchanged', 'version': 3, 'vid': 'f1b54e1fcebfc6874167', 'kind': 'file'}]
+absent path, a vid: FAIL vfs.not_found data={}
+parent missing: FAIL vfs.not_found data={}
+parent missing, absent guard: FAIL vfs.not_found data={}
+onto a directory: FAIL vfs.wrong_kind data={'kind': 'directory'}
+onto a directory, its vid: FAIL vfs.exists data={'kind': 'directory', 'version': 1, 'vid': 'b11f6d5348a0bacb7553'}
+empty body new: ok [{'path': '/work/empty.txt', 'status': 'created', 'version': 1, 'vid': '2faa8794904df4e85fb6', 'size_bytes': 0, 'kind': 'file'}]
+
+== B. who may write
+read rung, overwrite: FAIL vfs.permission_denied data={}
+read rung, create: FAIL vfs.permission_denied data={}
+add rung, create: ok [{'path': '/addonly/new.txt', 'status': 'created', 'version': 1, 'vid': '632c064cf87cccdcdec6', 'size_bytes': 1, 'kind': 'file'}]
+add rung, overwrite own: ok [{'path': '/addonly/new.txt', 'status': 'updated', 'version': 2, 'vid': 'cca82f60a3a6b02f7412', 'size_bytes': 1, 'kind': 'file'}]
+add rung, overwrite another's: FAIL vfs.permission_denied data={}
+add rung, append another's: ok [{'path': '/addonly/old.txt', 'status': 'updated', 'version': 2, 'vid': '179a0f3ac34d88aae274', 'size_bytes': 5, 'kind': 'file'}]
+add rung, delete another's: FAIL vfs.permission_denied data={}
+nothing held, create: FAIL vfs.not_found data={}
+nothing held, overwrite of a hidden file: FAIL vfs.not_found data={}
+anonymous: FAIL vfs.unauthenticated data={}
+
+== C. reserved names and the path rules
+'/bin/x'                           write: FAIL vfs.invalid data={}
+'/dev/null'                        write: FAIL vfs.invalid data={}
+'/dev/x'                           write: FAIL vfs.invalid data={}
+'/trash/work/a.txt'                write: FAIL vfs.invalid data={}
+'/proc/x'                          write: FAIL vfs.invalid data={}
+'/.vfs/x'                          write: FAIL vfs.invalid data={}
+'/mcp/x'                           write: FAIL vfs.invalid data={}
+'/work/a\x01.txt'                  write: FAIL vfs.invalid data={}
+'/work/dddddddddddddddddddddddd'   write: FAIL vfs.invalid data={}
+'/work/a.txt/'                     write: ok [{'path': '/work/a.txt', 'status': 'updated', 'version': 4, 'vid': '8ff2f86a87c99afb40fe', 'size_bytes': 1,
+'/'                                write: FAIL vfs.invalid data={}
+mkdir /bin/d: FAIL vfs.invalid data={}
+delete /dev/null: FAIL vfs.invalid data={}
+
+== D. mkdir
+new: ok [{'path': '/work/d', 'status': 'created', 'version': 1, 'vid': 'f6cadca9a08557e9aeff', 'kind': 'directory'}]
+existing directory: FAIL vfs.exists data={'kind': 'directory', 'version': 1, 'vid': 'f6cadca9a08557e9aeff'}
+over a file: FAIL vfs.exists data={'kind': 'file', 'version': 4, 'vid': '8ff2f86a87c99afb40fe', 'content_hash': '2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881'}
+parent missing: FAIL vfs.not_found data={}
+read rung: FAIL vfs.permission_denied data={}
+add rung: ok [{'path': '/addonly/d', 'status': 'created', 'version': 1, 'vid': '0ffe344db04a0fc04921', 'kind': 'directory'}]
+
+== E. delete
+non-empty directory, cascade False: FAIL vfs.not_empty data={}
+empty directory, cascade False: ok [{'path': '/work/d', 'status': 'deleted', 'version': 1, 'vid': 'f6cadca9a08557e9aeff', 'kind': 'directory'}]
+a file, cascade False: ok [{'path': '/work/empty.txt', 'status': 'deleted', 'version': 1, 'vid': '2faa8794904df4e85fb6', 'size_bytes': 0, 'kind': 'file'}]
+absent: FAIL vfs.not_found data={}
+a file, stale vid: FAIL vfs.conflict data={'version': 4, 'vid': '8ff2f86a87c99afb40fe'}
+read rung: FAIL vfs.permission_denied data={}
+
+== F. move
+file to a free name: ok [{'path': '/work/m3.txt', 'status': 'created', 'version': 2, 'vid': '75ebfad8cddbfa0eb8c2', 'size_bytes': 2, 'kind': 'file'}]
+file onto a file, no replace: FAIL vfs.exists data={'kind': 'file', 'version': 1, 'vid': 'b33db1306e420f88fe60', 'content_hash': '29c1b289e7522195b362e44f54e05470b69ad20540ab60a18a05e5bf6951f13d'}
+file onto a file, replace: ok [{'path': '/work/m2.txt', 'status': 'created', 'version': 3, 'vid': 'd56d6d8e9290a297531c', 'size_bytes': 2, 'kind': 'file'}]
+file onto a directory: FAIL vfs.exists data={'kind': 'directory', 'version': 1, 'vid': 'b11f6d5348a0bacb7553'}
+directory to a free name: ok [{'path': '/work/sub2', 'status': 'created', 'version': 2, 'vid': '6cdadde985e28cd15e08', 'kind': 'directory'}]
+across mounts: FAIL vfs.cross_mount data={}
+absent source: FAIL vfs.not_found data={}
+source stale vid: FAIL vfs.conflict data={'version': 4, 'vid': '8ff2f86a87c99afb40fe'}
+read rung: FAIL vfs.permission_denied data={}
+into a missing parent: FAIL vfs.not_found data={}
+dest vid without replace: FAIL vfs.invalid data={}
+file to a free name, replace: ok [{'path': '/work/m9.txt', 'status': 'created', 'version': 4, 'vid': '8fe65a219379e89edac6', 'size_bytes': 2, 'kind': 'file'}]
+directory onto an empty directory, replace: FAIL vfs.exists data={'kind': 'directory', 'version': 1, 'vid': '470aff185cd83a6ad740'}
+directory onto a file, replace: FAIL vfs.exists data={'kind': 'file', 'version': 4, 'vid': '8fe65a219379e89edac6', 'content_hash': 'ca0df2c95aa144c1d0ff2ff3c8f967fdc1de9ef0c4120b3726416701b519d619'}
+stat columns kind and version of a directory: ok [{'path': '/work/e1', 'version': 1, 'vid': '8b8c8c9633cb592b8222', 'kind': 'directory'}]
+onto itself: ok [{'path': '/work/a.txt', 'status': 'unchanged', 'version': 4, 'vid': '8ff2f86a87c99afb40fe', 'size_bytes': 1, 'kind': 'file'}]
+
+== G. text and bytes, append, and the bit
+executable new: ok [{'path': '/work/run.py', 'status': 'created', 'version': 1, 'vid': 'f71b6f5ca903771322f7', 'size_bytes': 9, 'kind': 'file'}]
+rewrite stating nothing: ok [{'path': '/work/run.py', 'status': 'updated', 'version': 2, 'vid': '49b7fa65a6837df89f81', 'size_bytes': 9, 'kind': 'file'}]
+stat: ok [{'path': '/work/run.py', 'version': 2, 'vid': '49b7fa65a6837df89f81', 'source': 'text', 'size_bytes': 9, 'executable': True, 'kind': 'file'}]
+append text to text: ok [{'path': '/work/new.txt', 'status': 'updated', 'version': 2, 'vid': 'c99d859f5287a9a5bbb2', 'size_bytes': 8, 'kind': 'file'}]
+append bytes to text: ok [{'path': '/work/new.txt', 'status': 'updated', 'version': 3, 'vid': '5ea1fa39789c05aca90a', 'size_bytes': 9, 'kind': 'file'}]
+append to an absent file: ok [{'path': '/work/app.txt', 'status': 'created', 'version': 1, 'vid': '997dd9b512f4e32db21d', 'size_bytes': 1, 'kind': 'file'}]
+append with a stale vid: FAIL vfs.conflict data={'version': 1, 'vid': '997dd9b512f4e32db21d'}
+append through a missing parent: FAIL vfs.not_found data={}
+read back of valid UTF-8 data: ok [{'path': '/work/u.txt', 'version': 1, 'vid': '5cbb891609877ce49d38', 'source': 'bytes', 'kind': 'file'}] None
+CRLF and a NUL as text: ok [{'path': '/work/nul.txt', 'status': 'created', 'version': 1, 'vid': '3a03016b172ff0fb4579', 'size_bytes': 6, 'kind': 'file'}]
+CRLF and a NUL as content: FAIL vfs.invalid data={}
+read back: FAIL vfs.not_found data={} None
+
+== H. through a session's guard
+guard read: ok [{'path': '/work/g.txt', 'version': 1, 'vid': '65f46ea0344534645cf2', 'source': 'text', 'size_bytes': 2, 'kind': 'file', 'range_start': 0, 'range_length': 0}]
+guard write after another changed it: FAIL vfs.conflict.changed data={}
+guard write after a fresh read: ok [{'path': '/work/g.txt', 'status': 'updated', 'version': 3, 'vid': '409efaf25a3e8237fc04', 'size_bytes': 2, 'kind': 'file'}]
+guard write again, its own stamp: ok [{'path': '/work/g.txt', 'status': 'updated', 'version': 4, 'vid': '5c53d22b5e5992d64545', 'size_bytes': 2, 'kind': 'file'}]
+guard read of an absent path: FAIL vfs.not_found data={}
+guard write if_absent after another made it: FAIL vfs.exists data={'kind': 'file', 'version': 1, 'vid': '5528ffed3f3c73bba90b', 'content_hash': '1c056f67e8bc09e17f3b9deedb590b66df00915ccb0a24c0aca07ec5719f6434'}
+guard write, no if_absent, after another made it: ok [{'path': '/work/h.txt', 'status': 'updated', 'version': 2, 'vid': '7ec92255f9234f2fbf2f', 'size_bytes': 1, 'kind': 'file'}]
+guard write if_vid: TypeError SessionGuard.write() got an unexpected keyword argument 'if_vid'
+write_guard off, write after another changed it: ok [{'path': '/work/g.txt', 'status': 'updated', 'version': 6, 'vid': '98495d5dfc0eda38ed07', 'size_bytes': 2, 'kind': 'file'}]
+write_guard off, if_vid to the kernel beside it: FAIL vfs.conflict data={'version': 6, 'vid': '98495d5dfc0eda38ed07'}
+
+== I. statements one change costs a named caller, on SQLite in memory, once warm
+write, a new 4 KB file, absent guard: 23 statements
+read, range (0, 0): 3 statements
+mkdir: 16 statements
+write, a 4 KB overwrite with its vid: 17 statements
+
+== J. the engine's largest value
+SQLite SQLITE_LIMIT_LENGTH in this build: 1000000000
