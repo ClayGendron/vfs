@@ -207,6 +207,11 @@ class BytewiseString(TypeDecorator[str]):
             return dialect.type_descriptor(String(self.length, collation="C"))
         return dialect.type_descriptor(String(self.length))
 
+    def result_processor(self, dialect: Dialect, coltype: Any) -> Any:
+        if dialect.name in ("sqlite", "postgresql"):
+            return None
+        return super().result_processor(dialect, coltype)
+
     def process_result_value(self, value: Any, dialect: Dialect) -> str | None:
         if isinstance(value, (bytes, bytearray, memoryview)):
             return bytes(value).decode()

@@ -30,6 +30,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects import mysql, postgresql, sqlite
 from sqlalchemy.dialects.mysql import mariadb
+from sqlalchemy.engine.default import DefaultDialect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import ColumnDefault, CreateIndex, CreateTable, DefaultClause
 from sqlalchemy.sql import ClauseElement
@@ -526,6 +527,10 @@ class TestBuildVFSTables:
         kind = BytewiseString(MAX_PATH_LENGTH)
         assert kind.process_result_value("/é.txt", sqlite.dialect()) == "/é.txt"
         assert kind.process_result_value("/é.txt".encode(), sqlite.dialect()) == "/é.txt"
+        assert kind.result_processor(sqlite.dialect(), None) is None
+        assert kind.result_processor(postgresql.dialect(), None) is None
+        processor = kind.result_processor(DefaultDialect(), None)
+        assert callable(processor) and processor(b"/\xc3\xa9.txt") == "/é.txt"
 
     def test_bodies_live_outside_entries_and_sit_last(self, tables: VFSTables) -> None:
         assert "content" not in tables.entry.c

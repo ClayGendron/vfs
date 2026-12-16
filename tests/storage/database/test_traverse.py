@@ -742,7 +742,7 @@ def test_traverse_hop_deducts_visibility_binds_under_multi_subject_and_generic_f
         stmt = hop_statement(site, request, "outbound", [f"id{i}" for i in range(budget)], cols)
         stmts, folded = view.filter_rows(stmt, include_directories=True)
         assert folded is True and len(stmts) == 1
-        compiled = stmts[0].compile(dialect=dialect)
+        compiled = stmts[0].compile(dialect=dialect, compile_kwargs={"render_postcompile": True})
         assert len(compiled.params) <= cap
 
     # Generic floor with tight budget also deducts clause binds cleanly.
@@ -756,4 +756,7 @@ def test_traverse_hop_deducts_visibility_binds_under_multi_subject_and_generic_f
     g_stmt = hop_statement(g_site, request, "outbound", [f"id{i}" for i in range(g_budget)], cols)
     g_stmts, g_folded = g_view.filter_rows(g_stmt, include_directories=True)
     assert g_folded is False
-    assert all(len(s.compile(dialect=sqlite.dialect()).params) <= g_cap for s in g_stmts)
+    assert all(
+        len(s.compile(dialect=sqlite.dialect(), compile_kwargs={"render_postcompile": True}).params) <= g_cap
+        for s in g_stmts
+    )

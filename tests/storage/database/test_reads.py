@@ -1678,6 +1678,10 @@ async def test_glob_wall_cut_never_leaks_hidden_live_or_trashed_path_in_next_aft
         doomed = [Path(f"/tenant_b/gone{i}.txt") for i in range(6)]
         assert (await storage.delete(paths=doomed, authority=system)).success is True
 
+        # Under range pushdown, hidden non-road directories still pass SQL for road checks and are rejected in Python.
+        extra_dirs = [Entry(path=Path(f"/tenant_b/dir{i}/hidden.txt"), content="d") for i in range(6)]
+        assert (await storage.write(entries=extra_dirs, parents=True, authority=system)).success is True
+
         real_judge = reads_module.judge_rows
         calls = [0]
 
@@ -1688,6 +1692,20 @@ async def test_glob_wall_cut_never_leaks_hidden_live_or_trashed_path_in_next_aft
             return await real_judge(executor, gates, rows, deadline=deadline)
 
         monkeypatch.setattr(reads_module, "judge_rows", cut_on_second_round)
+
+        # Case 0: SQLite range pushdown with hidden non-road directories — must not leak /tenant_b/dir*.
+        calls[0] = 0
+        dir_probe = await storage.glob(
+            patterns=("**",), kind="directory", after=Path("/tenant_b/"), limit=1, authority=bob
+        )
+        assert dir_probe.success is True
+        assert dir_probe.rows == ()
+        assert dir_probe.next_after is None
+        assert [e.kind for e in dir_probe.warnings] == [ErrorKind.truncated]
+
+        # Generic floor (no range source): hidden live and trashed files both reach Round 2 before the cut.
+        no_range = replace(SQLITE, range_source=None)
+        monkeypatch.setattr(EngineHost, "profile", property(lambda _self: no_range))
 
         # Case 1: zero visible rows past after=/tenant_b/ — must not leak /tenant_b/secret*.txt.
         calls[0] = 0
@@ -1864,5 +1882,54 @@ async def test_trashed_scan_arms_are_charged_the_newest_row_binds(tmp_path, monk
         arms = [sum(1 for p in params if isinstance(p, str) and p.endswith("/%.e0")) for params in scans]
         assert max(arms) == charged, (arms, charged)
         assert max(len(params) for params in scans) <= budget
+    finally:
+        await storage.close()
+
+
+async def test_glob_direct_child_parent_and_visibility_pushdown(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Direct-child globs seek parent_id and partial views push row_predicate with tight-budget fallback."""
+    system = Authority.system()
+    bob = Authority.of(Principal("bob"))
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        entries = [
+            Entry(path=Path("/users/alice/a.txt"), content="a"),
+            Entry(path=Path("/users/bob/b.txt"), content="b"),
+            Entry(path=Path("/users/carol/c.txt"), content="c"),
+            Entry(path=Path("/users/root.txt"), content="r"),
+        ]
+        assert (await storage.write(entries=entries, parents=True, authority=system)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=system)).success is True
+        assert (await storage.grant(path=Path("/users/bob"), principal="bob", level="read", authority=system)).success
+
+        # Direct-child glob "/users/*" seeks parent_id via live parent lookup and never matches nested files.
+        recorded = _recorded(storage)
+        direct = await storage.glob(patterns=("/users/*",), authority=system)
+        assert direct.success is True
+        assert sorted(str(r.path) for r in direct.rows) == [
+            "/users/alice",
+            "/users/bob",
+            "/users/carol",
+            "/users/root.txt",
+        ]
+        selects = [sql for sql, _ in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
+        assert any("parent_id =" in sql for sql in selects)
+
+        # Partial view pushes row_predicate (json_each) into SQL and preserves road directories + visible files.
+        recorded = _recorded(storage)
+        partial = await storage.glob(patterns=("/users/**",), kind="file", authority=bob)
+        assert partial.success is True
+        assert [str(r.path) for r in partial.rows] == ["/users/bob/b.txt"]
+        selects = [sql for sql, _ in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
+        assert selects and all("json_each" in sql for sql in selects)
+
+        # Tight parameter budget where vis_binds exceeds vis_cap drops SQL visibility pushdown cleanly.
+        monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: 14))
+        recorded = _recorded(storage)
+        tight = await storage.glob(patterns=("/users/**",), kind="file", authority=bob)
+        assert tight.success is True
+        assert [str(r.path) for r in tight.rows] == ["/users/bob/b.txt"]
+        tight_selects = [sql for sql, _ in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
+        assert tight_selects and all("json_each" not in sql for sql in tight_selects)
     finally:
         await storage.close()
