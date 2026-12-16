@@ -125,6 +125,7 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`PathNow`](storage.md#vfs.PathNow): the live entry at one path, as a rewind's plan reads it.
 - [`Beneath`](storage.md#vfs.Beneath): one entry that goes with a directory when it is deleted.
 - [`VersionReadTarget`](storage.md#vfs.VersionReadTarget): one body a storage is asked for, by its path and an earlier version.
+- [`Rungs`](storage.md#vfs.Rungs): the highest rung a caller holds at each of many paths, answered by `rungs_at`.
 
 ## Search
 

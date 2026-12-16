@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Final, NoReturn, Self
 
 from pydantic import BaseModel, ConfigDict
 
+from vfs.ops import Rung  # noqa: TC001 — Pydantic needs this at runtime for field resolution
 from vfs.paths import (
     Path,
     is_face_trash_path,
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     from vfs.results.envelope import ResultError
 
 _NO_MERGE: Final = "a Grants is not merged: a rights verb is answered by one mount, and its grants are not joined"
+_NO_RUNGS_MERGE: Final = "a Rungs is not merged: rungs_at is asked of one storage, and its mappings are not joined"
 
 # ---------------------------------------------------------------------------
 # What a rights verb wrote, removed or listed
@@ -204,6 +206,28 @@ class Grants(Outcome):
             bad += quarantined
         _, errors = super()._validated_items(data)
         return kept, bad + errors
+
+
+class Rungs(Outcome):
+    """The answer of ``rungs_at``: each distinct path asked mapped to the highest rung the caller holds there.
+
+    ``rungs`` holds the mapping in first-input order when the whole read
+    succeeded, or ``None`` when the lookup failed (a failed lookup never
+    publishes a partial or empty mapping). Success means only that the
+    question was answered, and it authorizes nothing: every path asked is
+    present as a key, including ``"none"`` (a non-empty string), so
+    neither ``path in answer.rungs`` nor ``bool(answer.rungs[path])``
+    says the caller holds anything. Compare ``LEVEL_RANK[rungs[path]]``
+    against the rank required instead. The answer has no rows, no length,
+    and no merge.
+    """
+
+    rungs: dict[Path, Rung] | None = None
+
+    @classmethod
+    def merge(cls, results: Iterable[Outcome], *, op: str | None = None) -> NoReturn:
+        """Raise ``TypeError``: a ``Rungs`` has no merge, and so no fan-out merge either."""
+        raise TypeError(_NO_RUNGS_MERGE)
 
 
 # ---------------------------------------------------------------------------

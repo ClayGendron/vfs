@@ -19,6 +19,7 @@ and bob at once, so it holds only what both hold.
 
 from __future__ import annotations
 
+import math
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
@@ -30,6 +31,7 @@ from sqlalchemy import and_, event, insert, select, text, update
 
 from tests.support.database_helpers import begin_as_writer
 from tests.support.pages import engine_tag, fences
+from tests.support.statements import is_statistics_statement
 from tests.support.tokens import lawful_claims, sign, verifier
 from vfs.authority import (
     ATTEST_MEMBERS_SCOPE,
@@ -44,8 +46,9 @@ from vfs.authority import (
 from vfs.models import Edge, Entry, EntryRow
 from vfs.paths import TRASH_ROOT, Path
 from vfs.pattern_matching import ScopeChannel
-from vfs.results import ErrorKind, Grants, Outcome, ResultError, Rows, Severity
+from vfs.results import ErrorKind, Grants, Outcome, ResultError, Rows, Rungs, Severity
 from vfs.storage import (
+    RUNGS_AT,
     CopyCall,
     DestroyCall,
     MkdirCall,
@@ -62,6 +65,8 @@ from vfs.storage import (
     SupportsPatternSearch,
     SupportsRankedSearch,
     SupportsRebuild,
+    SupportsRungsAt,
+    SupportsSessionFolders,
     WriteCall,
     changing_call,
 )
@@ -70,7 +75,8 @@ from vfs.storage.backends.database import grep as grep_module
 from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database.labels import Relabeller, mark_relabel
 from vfs.storage.backends.database.revision import bump_revision
-from vfs.storage.grants import LEVEL_RANK, MAX_GROUP_DEPTH, GrantLevel, GrantRow, Rights
+from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.grants import GRANTABLE_LEVELS, LEVEL_RANK, MAX_GROUP_DEPTH, GrantLevel, GrantRow, Rights
 from vfs.storage.replace import EditOperation
 from vfs.vid import ABSENT
 
@@ -144,6 +150,7 @@ class GrantsBackend(
     SupportsModes,
     SupportsGrants,
     SupportsHolds,
+    SupportsRungsAt,
     SupportsAdmits,
     SupportsClose,
     Protocol,
@@ -1369,6 +1376,240 @@ class GrantsContract:
         # Asking is a read: the grant rows are as the world left them.
         listed = await storage.grants(path=Path("/pub/deep"), authority=SYSTEM)
         assert {row.principal_id for row in _granted(listed)} == {"*", "ann", "bob", "carol"}
+
+    @needs("grant", "set_posture")
+    async def test_rungs_at_maps_each_distinct_path_to_its_highest_rung(self, storage: GrantsBackend) -> None:
+        steps = [
+            await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM),
+            await storage.set_posture(path=Path("/.vfs/bin"), posture="list", authority=SYSTEM),
+            await storage.add_member(group="group:ops", member="ann", authority=SYSTEM),
+            await storage.grant(path=Path("/.vfs/bin/read-tool"), principal="ann", level="read", authority=SYSTEM),
+            await storage.grant(path=Path("/.vfs/bin/add-tool"), principal="group:ops", level="add", authority=SYSTEM),
+            await storage.grant(
+                path=Path("/.vfs/bin/contrib-tool"), principal="ann", level="contribute", authority=SYSTEM
+            ),
+            await storage.grant(
+                path=Path("/.vfs/bin/admin-tool"), principal="group:ops", level="read_write", authority=SYSTEM
+            ),
+        ]
+        for step in steps:
+            assert step.success is True, step.errors
+
+        p_none = Path("/.vfs/mcp/srv/tools/secret")
+        p_list = Path("/.vfs/bin/list-tool")
+        p_read = Path("/.vfs/bin/read-tool")
+        p_add = Path("/.vfs/bin/add-tool")
+        p_contrib = Path("/.vfs/bin/contrib-tool")
+        p_rw = Path("/.vfs/bin/admin-tool")
+        # Out of order with repeats: first-input order must be preserved and every distinct path present once.
+        asked = [p_contrib, p_none, p_rw, p_list, p_contrib, p_read, p_add, p_none, p_rw]
+        expected = [
+            (p_contrib, "contribute"),
+            (p_none, "none"),
+            (p_rw, "read_write"),
+            (p_list, "list"),
+            (p_read, "read"),
+            (p_add, "add"),
+        ]
+        result = await storage.rungs_at(paths=asked, authority=ANN)
+        assert type(result) is Rungs and result.success is True, result.errors
+        assert result.ops == (RUNGS_AT,) and result.errors == [] and result.rungs is not None
+        assert list(result.rungs.items()) == expected
+
+        # Empty paths answers an empty mapping and no error.
+        empty = await storage.rungs_at(paths=[], authority=ANN)
+        assert empty.success is True and empty.ops == (RUNGS_AT,) and empty.rungs == {} and empty.errors == []
+
+        # System and default trusted call (no authority) answer read_write for every distinct path in order.
+        expected_sys = [(path, "read_write") for path, _ in expected]
+        for who in (SYSTEM, None):
+            answered = await storage.rungs_at(paths=asked, authority=who)
+            assert answered.success is True and answered.rungs is not None
+            assert list(answered.rungs.items()) == expected_sys
+
+    @needs("grant", "set_posture")
+    async def test_rungs_at_agrees_with_holds_at_every_grantable_rung(self, storage: GrantsBackend) -> None:
+        await _world(storage)
+        steps = [
+            await storage.set_posture(path=Path("/.vfs/bin"), posture="list", authority=SYSTEM),
+            await storage.set_posture(path=Path("/open"), posture="read", authority=SYSTEM),
+            await storage.grant(path=Path("/.vfs/bin/add"), principal="ann", level="add", authority=SYSTEM),
+            await storage.grant(path=Path("/.vfs/bin/contrib"), principal="bob", level="contribute", authority=SYSTEM),
+            await storage.grant(path=Path("/.vfs/bin/shared"), principal="ann", level="contribute", authority=SYSTEM),
+            await storage.grant(path=Path("/.vfs/bin/shared"), principal="bob", level="read", authority=SYSTEM),
+            await storage.grant(
+                path=Path("/.vfs/bin/eng"), principal="group:eng", level="read_write", authority=SYSTEM
+            ),
+            await storage.grant(path=Path("/tmp"), principal="ann", level="read_write", authority=SYSTEM),
+            await storage.set_posture(path=Path("/tmp"), posture="read", authority=SYSTEM),
+        ]
+        for step in steps:
+            assert step.success is True, step.errors
+
+        probes = [
+            Path("/"),
+            Path("/eng/spec.md"),
+            Path("/pub/readme.md"),
+            Path("/pub/deep/x.md"),
+            Path("/hr/case.md"),
+            Path("/open/item"),
+            Path("/.vfs/bin/plain"),
+            Path("/.vfs/bin/add"),
+            Path("/.vfs/bin/contrib"),
+            Path("/.vfs/bin/shared"),
+            Path("/.vfs/bin/eng"),
+            Path("/.vfs/mcp/x/tools/t"),
+        ]
+        # Four callers: named (BOB), group member (ANN in group:eng), anonymous (ANON), two-subject (PAIR).
+        for caller in (BOB, ANN, ANON, PAIR):
+            answered = await storage.rungs_at(paths=probes, authority=caller)
+            assert answered.success is True and answered.rungs is not None
+            for path in probes:
+                rung = answered.rungs[path]
+                for level in GRANTABLE_LEVELS:
+                    held = await storage.holds(path=path, level=level, authority=caller)
+                    assert held.success is (LEVEL_RANK[rung] >= LEVEL_RANK[level]), (caller, path, level, rung)
+
+        # On a root that keeps session folders: fifth caller (named through a session) plus sealed /tmp checks.
+        if isinstance(storage, SupportsSessionFolders):
+            storage.keep_session_folders()
+            in_session = ANN.in_session("/tmp/ann/s1")
+            session_probes = [
+                *probes,
+                Path("/tmp"),
+                Path("/tmp/ann/s1"),
+                Path("/tmp/ann/s1/work.txt"),
+                Path("/tmp/bob/s2/other.txt"),
+            ]
+            for caller in (BOB, ANN, ANON, PAIR, in_session, SYSTEM):
+                answered = await storage.rungs_at(paths=session_probes, authority=caller)
+                assert answered.success is True and answered.rungs is not None
+                for path in session_probes:
+                    rung = answered.rungs[path]
+                    for level in GRANTABLE_LEVELS:
+                        held = await storage.holds(path=path, level=level, authority=caller)
+                        assert held.success is (LEVEL_RANK[rung] >= LEVEL_RANK[level]), (caller, path, level, rung)
+            session_rungs = (await storage.rungs_at(paths=session_probes, authority=in_session)).rungs
+            assert session_rungs is not None
+            assert session_rungs[Path("/tmp")] == "none"
+            assert session_rungs[Path("/tmp/ann/s1")] == "read"
+            assert session_rungs[Path("/tmp/ann/s1/work.txt")] == "read_write"
+            assert session_rungs[Path("/tmp/bob/s2/other.txt")] == "none"
+            anon_sealed = (await storage.rungs_at(paths=session_probes, authority=ANON)).rungs
+            assert anon_sealed is not None and anon_sealed[Path("/tmp")] == "none"
+
+    @needs("grant", "set_posture", "write")
+    async def test_rungs_at_reads_no_row_and_no_stale_label(self, storage: GrantsBackend) -> None:
+        host = getattr(storage, "_host", None)
+        if host is None:
+            pytest.skip("backend exposes no host for stale-label setup")
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/stale"), posture="read_write", authority=SYSTEM)).success is True
+        # Write a stored file owned by ANN while posture is read_write, so stored everyone_level is read_write.
+        owned = Path("/stale/owned.md")
+        absent = Path("/stale/absent.md")
+        assert (await storage.write(entries=[Entry(path=owned, content="mine")], parents=True, authority=ANN)).success
+        # Narrow /stale to list without draining relabels so the stored row still carries stale read_write.
+        await _hold_posture(host, "/stale", "list")
+        res = await storage.rungs_at(paths=[owned, absent], authority=ANN)
+        assert res.success is True and res.rungs == {owned: "list", absent: "list"}
+
+        # Give one subject of PAIR (ANN) a deeper grant; PAIR's rung must not rise above the meet.
+        assert (await storage.grant(path=Path("/stale"), principal="ann", level="read_write", authority=SYSTEM)).success
+        ann_res = await storage.rungs_at(paths=[owned, absent], authority=ANN)
+        assert ann_res.success is True and ann_res.rungs == {owned: "read_write", absent: "read_write"}
+        pair_res = await storage.rungs_at(paths=[owned, absent], authority=PAIR)
+        assert pair_res.success is True and pair_res.rungs == {owned: "list", absent: "list"}
+
+    @pytest.mark.slow
+    @needs("grant", "set_posture")
+    async def test_rungs_at_reads_each_slice_of_keys_once(
+        self, storage: GrantsBackend, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        if isinstance(storage, InMemoryStorage):
+            pytest.skip("memory leg is the SQLite engine")
+        host = getattr(storage, "_host", None)
+        if host is None:
+            pytest.skip("backend issues no SQL")
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/.vfs/bin"), posture="list", authority=SYSTEM)).success is True
+        assert (
+            await storage.grant(path=Path("/.vfs/bin/t0000"), principal="ann", level="contribute", authority=SYSTEM)
+        ).success is True
+        # Warm ANN's cached resolution before counting.
+        assert (await storage.holds(path=Path("/.vfs/bin/t0000"), level="list", authority=ANN)).success is True
+
+        captured: list[tuple[str, list[Any]]] = []
+
+        def listen(_conn: Any, _cursor: Any, statement: str, parameters: Any, *_rest: Any) -> None:
+            if is_statistics_statement(statement):
+                return
+            if isinstance(parameters, dict):
+                values = list(parameters.values())
+            elif isinstance(parameters, (list, tuple)):
+                values = list(parameters)
+            else:
+                values = []
+            captured.append((statement, values))
+
+        def split_selects(events: list[tuple[str, list[Any]]]) -> tuple[list[tuple[str, list[Any]]], list[str]]:
+            posture: list[tuple[str, list[Any]]] = []
+            other: list[str] = []
+            for sql, params in events:
+                low = " ".join(sql.lower().split())
+                if not low.startswith("select"):
+                    continue
+                if "vfs_grants" in low and "path_prefix" in low.partition(" where ")[2]:
+                    posture.append((sql, params))
+                else:
+                    other.append(sql)
+            return posture, other
+
+        eng = host.engine.sync_engine
+        event.listen(eng, "before_cursor_execute", listen)
+        try:
+            # Baseline: non-posture reads of one warm holds for ANN.
+            captured.clear()
+            assert (await storage.holds(path=Path("/.vfs/bin/t0000"), level="list", authority=ANN)).success is True
+            holds_posture, holds_other = split_selects(captured)
+            assert len(holds_posture) == 1
+
+            # 10,000 distinct names beneath /.vfs/bin plus repeats -> 10,003 distinct posture keys bound once each.
+            distinct = [Path(f"/.vfs/bin/t{n:04d}") for n in range(10_000)]
+            with_repeats = [*distinct, *distinct[:50]]
+            captured.clear()
+            answered = await storage.rungs_at(paths=with_repeats, authority=ANN)
+            assert answered.success is True and answered.rungs is not None and len(answered.rungs) == 10_000
+            assert answered.rungs[distinct[0]] == "contribute" and answered.rungs[distinct[1]] == "list"
+            rungs_posture, rungs_other = split_selects(captured)
+            expected_keys = {"/", "/.vfs", "/.vfs/bin", *(str(p) for p in distinct)}
+            bound_keys = [val for _sql, params in rungs_posture for val in params if val != EVERYONE_NAME]
+            assert len(bound_keys) == len(expected_keys) == 10_003
+            assert set(bound_keys) == expected_keys
+            assert len(rungs_posture) == math.ceil(len(expected_keys) / host.membership_budget)
+            assert len(rungs_other) == len(holds_other)
+
+            # Narrow the budget to B = 10 and probe K = B - 1 (9), B (10), B + 1 (11) -> 1, 1, 2 posture reads.
+            budget = 10
+            monkeypatch.setattr(type(host), "membership_budget", property(lambda _self: budget))
+            for count_names, expected_reads in ((6, 1), (7, 1), (8, 2)):
+                slice_paths = [Path(f"/.vfs/bin/s{n}") for n in range(count_names)]
+                captured.clear()
+                sliced = await storage.rungs_at(paths=slice_paths, authority=ANN)
+                assert sliced.success is True and sliced.rungs is not None and len(sliced.rungs) == count_names
+                slice_posture, slice_other = split_selects(captured)
+                assert len(slice_posture) == expected_reads
+                assert len(slice_other) == len(holds_other)
+                slice_bound = [val for _sql, params in slice_posture for val in params if val != EVERYONE_NAME]
+                assert len(slice_bound) == 3 + count_names and len(set(slice_bound)) == 3 + count_names
+
+            # System and empty calls issue no rights reads at all.
+            captured.clear()
+            assert (await storage.rungs_at(paths=distinct[:10], authority=SYSTEM)).success is True
+            assert (await storage.rungs_at(paths=[], authority=ANN)).success is True
+            assert captured == []
+        finally:
+            event.remove(eng, "before_cursor_execute", listen)
 
     @needs("grant", "revoke")
     async def test_revoking_a_missing_grant_is_a_warning(self, storage: GrantsBackend) -> None:

@@ -98,7 +98,7 @@ if TYPE_CHECKING:
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
-    from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, ResultError, Rows, Run, Versions
+    from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, ResultError, Rows, Run, Rungs, Versions
     from vfs.storage.calls import ChangingCall, KeyedStorageCall
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
@@ -696,7 +696,9 @@ class SupportsHolds(Protocol):
     :class:`~vfs.results.Outcome`, which says only whether it failed. A
     successful answer means the caller holds ``level`` at ``path``. A failed
     answer says why it does not, in the same words a verb would use. The path
-    need not hold a row, because a grant or a posture above it decides.
+    need not hold a row, because a grant or a posture above it decides. For
+    many paths at once, see :class:`SupportsRungsAt` and its ``rungs_at``
+    method.
 
     This is not a routed verb. The :term:`kernel` asks it before it changes
     a :term:`mount`, so that a mount change needs ``read_write`` at the
@@ -710,6 +712,41 @@ class SupportsHolds(Protocol):
         level: Rung,
         authority: Authority | None = None,
     ) -> Outcome: ...
+
+
+RUNGS_AT: Final = "rungs_at"
+"""The name the many-path rights question carries on its answer. It is not a routed verb."""
+
+
+@runtime_checkable
+class SupportsRungsAt(Protocol):
+    """The many-path rights question: for one caller and many paths, the highest rung held at each.
+
+    ``rungs_at`` reads the rights and writes nothing. Each path is in the
+    storage's own coordinates and need not hold a row, because a grant or a
+    posture above it decides. On success, ``rungs`` maps every distinct path
+    asked to the highest rung the caller holds there, in first-input order,
+    with ``none`` present for any path the caller holds nothing at; an empty
+    sequence answers an empty mapping. Success means only that the question
+    was answered and authorizes nothing — callers must compare each rung by
+    rank against what they need. A failure carries ``rungs=None`` and never
+    publishes a partial mapping.
+
+    For example, listing three names at ``/.vfs/bin/a``, ``/.vfs/bin/b`` and
+    ``/.vfs/bin/c`` asks one ``rungs_at`` call and gets back ``none``,
+    ``list`` and ``read``: the listing leaves the first out, shows the
+    second bare, and serves the third its manual.
+
+    This is not a routed verb. The :term:`kernel` asks it in process to
+    filter catalogues whose names hold no stored row.
+    """
+
+    async def rungs_at(
+        self,
+        *,
+        paths: Sequence[Path],
+        authority: Authority | None = None,
+    ) -> Rungs: ...
 
 
 ADMITS: Final = "admits"

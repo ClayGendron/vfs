@@ -24,6 +24,7 @@ from vfs.paths import Path
 from vfs.results import Outcome
 from vfs.storage import (
     ADMITS,
+    RUNGS_AT,
     TRAIT_KEYS,
     TRAIT_VALUES,
     ResolvedPair,
@@ -31,6 +32,7 @@ from vfs.storage import (
     SupportsAcceptBody,
     SupportsAdmits,
     SupportsClose,
+    SupportsHolds,
     SupportsInstallExtensions,
     SupportsModes,
     SupportsMutation,
@@ -38,6 +40,7 @@ from vfs.storage import (
     SupportsRankedSearch,
     SupportsRebuild,
     SupportsReplayLookup,
+    SupportsRungsAt,
     SupportsSessionChanges,
     SupportsTraits,
     SupportsTraversal,
@@ -45,6 +48,7 @@ from vfs.storage import (
     storage_ops,
 )
 from vfs.storage import protocol as protocol_module
+from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.postgres import PostgresStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
@@ -551,3 +555,33 @@ async def test_admits_destroy_rejects_non_trash_path(tmp_path: FilePath) -> None
         assert answer.errors[0].kind == "vfs.invalid"
     finally:
         await storage.close()
+
+
+async def test_rungs_at_is_a_protocol_of_its_own(tmp_path: FilePath) -> None:
+    """DatabaseStorage satisfies SupportsRungsAt; a holds-only double satisfies SupportsHolds alone."""
+
+    class HoldsOnly:
+        async def holds(self, *, path: Path, level: str, authority: Any = None) -> Outcome:
+            del path, level, authority
+            return Outcome(ops=("holds",))
+
+    holds_only = HoldsOnly()
+    assert isinstance(holds_only, SupportsHolds)
+    assert not isinstance(holds_only, SupportsRungsAt)
+
+    assert {"RUNGS_AT", "SupportsRungsAt"} <= set(vfs.storage.__all__)
+    assert "RUNGS_AT" not in vfs.__all__ and "SupportsRungsAt" not in vfs.__all__
+
+    sqlite = SQLiteStorage(path=str(tmp_path / "rungs_at.sqlite"))
+    postgres = PostgresStorage(url="postgresql+asyncpg://user:pass@localhost/vfs")
+    memory = InMemoryStorage()
+    try:
+        assert issubclass(DatabaseStorage, SupportsRungsAt)
+        for storage in (sqlite, postgres, memory):
+            assert isinstance(storage, SupportsRungsAt)
+            assert RUNGS_AT not in storage_ops(storage)
+            assert RUNGS_AT not in storage.capabilities()
+    finally:
+        await sqlite.close()
+        await postgres.close()
+        await memory.close()

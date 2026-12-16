@@ -30,7 +30,7 @@ from vfs.results.envelope import (
     wrong_kind,
 )
 from vfs.results.execution import Run, SavedStream
-from vfs.results.grants import Grant, Grants, Membership, RelabelReport
+from vfs.results.grants import Grant, Grants, Membership, RelabelReport, Rungs
 from vfs.results.graph import Graph
 from vfs.results.kinds import (
     KIND_CONTRACTS,
@@ -66,6 +66,7 @@ __all__ = [
     "RetryClass",
     "Rows",
     "Run",
+    "Rungs",
     "SavedStream",
     "Severity",
     "Versions",
@@ -127,7 +128,10 @@ ANSWERS: Final[dict[str, type[Outcome]]] = {
 Listed, never derived. A payload or a stored answer of a verb is read by
 ``ANSWERS[op].from_payload``, since the type names the row: read as an
 unparametrized ``Rows``, a row comes back holding its path alone. The
-unrouted methods that say only whether they failed answer the bare ``Outcome``."""
+unrouted methods that say only whether they failed answer the bare ``Outcome``.
+``rungs_at`` is omitted here because it is asked only in process and its
+:class:`Rungs` answer is never stored or sent on the wire; build its refusal
+with ``refused(RUNGS_AT, error, answer=Rungs)``."""
 
 # ---------------------------------------------------------------------------
 # A verb's refusal

@@ -515,6 +515,27 @@ def unauthenticated_at(authority: Authority, postures: PostureRows, path: str, r
     return classified(ErrorKind.unauthenticated, Path._brand(path))
 
 
+def rung_at(authority: Authority, resolution: Resolution, postures: PostureRows, path: Path) -> Rung:
+    """The highest rung *authority* holds at *path* from its compiled *resolution* and the chain's *postures*.
+
+    Path-only judgement matching :func:`grant_refusal`: a stored row's
+    owner, stale stored label, and visible descendants give nothing here.
+    The system actor holds ``read_write`` everywhere; every other caller
+    holds the highest grantable rung whose compiled rights reach *path* at
+    the deepest posture at or above it, or ``none``. Inside a sealed
+    region, :meth:`Rights.reaches` ignores the everyone level, so a caller
+    with no name holds ``none`` there whatever posture stands.
+    """
+    if authority.is_system:
+        return "read_write"
+    key = str(path)
+    everyone = label_of(postures, key)
+    for level in reversed(GRANTABLE_LEVELS):
+        if resolution.at(level).reaches(key, everyone):
+            return level
+    return "none"
+
+
 async def unauthenticated_refusals(
     session: AsyncSession,
     tables: VFSTables,

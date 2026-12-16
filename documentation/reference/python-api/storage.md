@@ -74,6 +74,10 @@ A rewind that puts files back plans from that record, and reads the mount throug
 
 ::: vfs.VersionReadTarget
 
+A backend that keeps grants can also implement `SupportsRungsAt`, in `vfs.storage`, whose `rungs_at` method answers the highest rung a caller holds at each of many paths in one read, as a `Rungs`. It is asked in process by the kernel and is not a routed verb.
+
+::: vfs.Rungs
+
 ## Typed Storage Calls
 
 A backend that implements pre-mutation rights checks (`admits`) or keyed replay lookups (`lookup_replay`) receives one typed call record rather than untyped keyword arguments. `KeyedStorageCall` is the union of the eleven keyed verbs; `ChangingCall` adds the six unkeyed changing verbs.

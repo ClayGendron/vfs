@@ -48,6 +48,7 @@ from vfs.results import (
     ResultError,
     RetentionReport,
     Rows,
+    Rungs,
     Versions,
     classified,
     refused,
@@ -124,7 +125,7 @@ from vfs.storage.backends.database.rights import (
     set_posture,
     unauthenticated_refusals,
 )
-from vfs.storage.backends.database.rights_reads import held, listed_grants, open_posture_rows
+from vfs.storage.backends.database.rights_reads import held, listed_grants, open_posture_rows, rungs_at_paths
 from vfs.storage.backends.database.scoped_gate import ScopedGate, scoped_gate, scoped_refusals
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.search import VectorLeg, search_rows
@@ -167,7 +168,7 @@ from vfs.storage.calls import (
     RmedgeCall,
     WriteCall,
 )
-from vfs.storage.protocol import HOLDS, storage_ops, targets_of
+from vfs.storage.protocol import HOLDS, RUNGS_AT, storage_ops, targets_of
 from vfs.storage.ranking import Ranker
 from vfs.storage.request_keys import plain
 from vfs.storage.session_changes import CHANGES_PAGE, CHANGES_PAGE_MAX, VersionReadTarget
@@ -1424,6 +1425,17 @@ class DatabaseStorage:
         who = self._named(authority)
         return await self._execute_as(
             HOLDS, lambda session: held(session, self._host, self._gate, who, path, level), Outcome
+        )
+
+    async def rungs_at(self, *, paths: Sequence[Path], authority: Authority | None = None) -> Rungs:
+        """Answer the highest rung ``authority`` holds at each distinct path of ``paths``, in first-input order."""
+        who = self._named(authority)
+        return await rungs_at_paths(
+            self._host,
+            lambda fn: self._rows(RUNGS_AT, fn),
+            self._resolution,
+            who,
+            paths,
         )
 
     async def open_postures(self) -> Sequence[tuple[Path, Rung]]:
