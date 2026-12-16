@@ -373,6 +373,37 @@ async def test_close_during_add_mcp_leaves_no_child(monkeypatch: pytest.MonkeyPa
     assert fs.mcp_servers() == ()
 
 
+async def test_an_add_mcp_cancelled_while_close_drains_it_stays_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    entered = asyncio.Event()
+    exited = asyncio.Event()
+
+    @asynccontextmanager
+    async def _slow_open(_target: Any, *, frame_bytes: int, observer: Any = None) -> AsyncGenerator[Any, None]:
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+            yield  # pragma: no cover
+        finally:
+            exited.set()
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _slow_open)
+    fs = AsyncVirtualFileSystem()
+    adding = asyncio.create_task(fs.add_mcp("maps", "https://maps.example/mcp"))
+    await entered.wait()
+    closing = asyncio.create_task(fs.close())
+    while fs._mcp._reserving:
+        await asyncio.sleep(0)
+    # Close has taken the reservation; the add is cancelled before it sees that.
+    adding.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await adding
+    assert adding.cancelled()
+    assert exited.is_set()
+    await closing
+    assert fs.mcp_servers() == ()
+    assert not fs._mcp._reserving
+
+
 async def test_close_during_remove_mcp(monkeypatch: pytest.MonkeyPatch) -> None:
     exit_entered = asyncio.Event()
     allow_exit = asyncio.Event()

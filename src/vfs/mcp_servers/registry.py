@@ -9,6 +9,7 @@ This module is not public.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from vfs.mcp_servers import owner as owner_module
@@ -19,7 +20,6 @@ from vfs.mcp_servers.transport import (
 )
 
 if TYPE_CHECKING:
-    import asyncio
     from collections.abc import Callable
 
     from vfs.mcp_servers.owner import ServerOwner
@@ -61,7 +61,11 @@ class McpRegistry:
         resource_bytes: int | None = None,
         in_flight: int | None = None,
     ) -> None:
-        """Reserve *name*, connect and walk outside *lock*, and publish into :attr:`servers`."""
+        """Reserve *name*, connect and walk outside *lock*, and publish into :attr:`servers`.
+
+        An add whose file system closed meanwhile raises ``ValueError``, unless the add was
+        cancelled: a cancelled add releases its reservation and lets the cancellation through.
+        """
         if not is_open():
             msg = "Cannot add MCP server: filesystem is closed"
             raise ValueError(msg)
@@ -95,12 +99,13 @@ class McpRegistry:
 
         try:
             await owner.start()
-        except BaseException:
+        except BaseException as exc:
             async with lock:
                 closed_meanwhile = not is_open() or self._reserving.get(name) is not owner
                 if self._reserving.get(name) is owner:
                     del self._reserving[name]
-            if closed_meanwhile:
+            # A cancelled start has already joined its owner; the cancellation outranks the close.
+            if closed_meanwhile and not isinstance(exc, asyncio.CancelledError):
                 await owner.stop(timeout=close_timeout)
                 msg = "Cannot add MCP server: filesystem is closed"
                 raise ValueError(msg) from None
