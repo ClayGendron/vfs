@@ -82,38 +82,55 @@ none: a plan carries no acceptance criteria of its own. Its rule that each part 
 
 ## Disposition
 
-H1: fixed: parts 6 and 7 serve the 30 wasiverse words whose names the shell does not hold; `sed`, the one name both hold, stays the shell's until part 8 moves it and removes the library's `sed` in one commit; part 6 refuses each name it serves in `add_tool`'s name check and part 8 moves `sed` there; part 8 records every other name's home and takes no served word out of `/bin`.
+H1: fixed: parts 6 and 7 serve the 30 wasiverse words whose names the shell does not hold; `sed`, the one name both hold, stays the shell's until part 8 moves it and removes the library's `sed` in one commit; part 6 refuses each name it serves in `add_tool`'s name check and part 8 moves `sed` there; part 8 records every other name's home and takes no served word out of `/bin`. READ, confirmed: plan lines 180-182, 213, 215 and 228 give `/bin/sed` one home at every commit (the shell's through parts 6 and 7, wasiverse's from part 8's one commit), the name check to part 6 with `sed`'s move to part 8, and `unavailable.py` to part 6 alone; the count 30 is right (EXECUTED earlier: only `sed` of the 31 is in `library_programs()`).
 
-H2: fixed: part 6 owns whether connected input is gathered for a word, by changing `answer_bin_takes_stdin` (`src/vfs/catalogue.py:667-700`); part 5 owns the bound alone, for a line's gathered input and for `stdin=` handed to `exec`.
+H2: fixed: part 6 owns whether connected input is gathered for a word, by changing `answer_bin_takes_stdin` (`src/vfs/catalogue.py:667-700`); part 5 owns the bound alone, for a line's gathered input and for `stdin=` handed to `exec`. READ, confirmed: part 6's row (line 213) names `answer_bin_takes_stdin` (`src/vfs/catalogue.py:667-700`, READ) and part 5's row (line 212) keeps the bound alone; the rulings table (line 92) agrees.
 
-H3: fixed: the wasiverse section records the review's deadline probe; part 5 owns vfs's own outer deadline over a run, decides whether a file call in flight is shielded or cancelled and which verbs are cancel-safe, and pins the rows a run ended at its deadline leaves; the cost line no longer says a run lasts up to its deadline.
+H3: fixed: the wasiverse section records the review's deadline probe; part 5 owns vfs's own outer deadline over a run, decides whether a file call in flight is shielded or cancelled and which verbs are cancel-safe, and pins the rows a run ended at its deadline leaves; the cost line no longer says a run lasts up to its deadline. READ, confirmed: line 130 records the probe, part 5's row (line 212) owns the outer deadline, the shield-or-cancel choice, cancel-safety and the row-count test, and line 252 no longer claims wasiverse's deadline. Two new wording gaps are R2-1 and R2-2.
 
-H4: fixed: part 2 owns the test store: the marker and `tests/conftest.py` hook that deselect a test whose program is absent, the CI step that fills and caches the store, the smallest program the unit tier runs (`utils`, then `jq`) for coverage of `src/vfs/programs/`, and what `scripts/ci.sh` asks of its machine; part 2 is first so the suite has a store.
+H4: fixed: part 2 owns the test store: the marker and `tests/conftest.py` hook that deselect a test whose program is absent, the CI step that fills and caches the store, the smallest program the unit tier runs (`utils`, then `jq`) for coverage of `src/vfs/programs/`, and what `scripts/ci.sh` asks of its machine; part 2 is first so the suite has a store. READ, confirmed: part 2's row (line 209) owns the marker, the `tests/conftest.py` hook, the CI step and what `scripts/ci.sh` asks; line 177 orders it first. A gap in the coverage sentence is R2-3.
 
-M1: fixed: the cost section states two assumptions (one verb call in a hundred is a run; 50 file calls a run) and multiplies them: 1,500 runs and 75,000 added verb calls, steps and rows a day, 10 a second at peak, and 64 GiB worst-case memory on an assumed 16 cores; part 5 states its count and memory budget as a product.
+M1: fixed: the cost section states two assumptions (one verb call in a hundred is a run; 50 file calls a run) and multiplies them: 1,500 runs and 75,000 added verb calls, steps and rows a day, 10 a second at peak, and 64 GiB worst-case memory on an assumed 16 cores; part 5 states its count and memory budget as a product. READ, confirmed: lines 236-245 state the two assumptions and the arithmetic holds (150,000 × 1% = 1,500; × 50 = 75,000; 20 a second × 1% × 50 = 10 a second; 4 × 16 × 1 GiB = 64 GiB; INFERRED).
 
-M2: fixed: part 6 owns the closure of a run (no host `Grant`, no `host=`, no `gate=` or `tools=` but part 13's, nothing of the host's environment, a test counting the call's keywords) and decides the system actor's answer, with `line_refusal` as the precedent.
+M2: fixed: part 6 owns the closure of a run (no host `Grant`, no `host=`, no `gate=` or `tools=` but part 13's, nothing of the host's environment, a test counting the call's keywords) and decides the system actor's answer, with `line_refusal` as the precedent. READ, confirmed: part 6's row (line 213) owns the closure (no `Grant`, no `host=`, no `gate=` or `tools=` but part 13's, no host environment, a keyword-counting test) and the system actor's answer, citing `src/vfs/shell/host.py:454-455` and `src/vfs/base.py:3861` (READ, both refuse the system actor).
 
-L1: fixed: eight runs, and the 7.8 s reading, absent from the saved output, is dropped.
+L1: fixed: eight runs, and the 7.8 s reading, absent from the saved output, is dropped. READ, confirmed (line 126, line 247).
 
-L2: fixed: both "Not checked" lines are replaced as the finding gives.
+L2: fixed: both "Not checked" lines are replaced as the finding gives. READ, confirmed (lines 284 and 289).
 
-L3: fixed: the ownership paragraph says each module is made by one part and added to only where the table says (parts 4, 9, 11 and 13).
+L3: fixed: the ownership paragraph says each module is made by one part and added to only where the table says (parts 4, 9, 11 and 13). READ, confirmed (line 205).
 
-L4: fixed: part 12 follows 3, 4, 5 and 6.
+L4: fixed: part 12 follows 3, 4, 5 and 6. READ, confirmed (line 185).
 
-L5: fixed: the default is cited at `src/vfs/base.py:575`.
+L5: fixed: the default is cited at `src/vfs/base.py:575`. READ, confirmed (line 105).
 
-L6: fixed: part 8's row and the 6/7-against-8 seam say part 8's table answers spec 8's builtin-or-wasiverse choice for every name wasiverse ships, and spec 8 decides only the others.
+L6: fixed: part 8's row and the 6/7-against-8 seam say part 8's table answers spec 8's builtin-or-wasiverse choice for every name wasiverse ships, and spec 8 decides only the others. READ, confirmed (lines 215 and 228).
 
-L7: fixed: the cost line states the path and handle shapes and gives part 3 the choice or the memory statement.
+L7: fixed: the cost line states the path and handle shapes and gives part 3 the choice or the memory statement. READ, confirmed (line 251).
 
-L8: fixed: whichever of part 7 and spec 5's part 15 lands second pins `search` in its test.
+L8: fixed: whichever of part 7 and spec 5's part 15 lands second pins `search` in its test. READ, confirmed (line 191).
 
-L9: fixed: part 2 owns the answer, kind and status for a word read as installed whose files are gone at its run.
+L9: fixed: part 2 owns the answer, kind and status for a word read as installed whose files are gone at its run. READ, confirmed (line 209).
 
-L10: fixed: the block prints 79 for `ls /bin | grep -c .` (48 shell entries and 31 wasiverse words, every program installed) and one line of `summarise.mjs`.
+L10: fixed: the block prints 79 for `ls /bin | grep -c .` (48 shell entries and 31 wasiverse words, every program installed) and one line of `summarise.mjs`. READ, confirmed (lines 28-31). 79 holds on either side of part 8: 49 shell entries (spec 5 part 19 decision 4, `trav` included) and 30 wasiverse words before it, 48 and 31 after it (INFERRED).
 
 ## Verdict
 
 Not yet: H1 (part 8's table of homes follows the parts that run and list every name, and `/bin/sed` gets two homes), H2 (part 5 owns a stdin change in `catalogue.py` that exists only after part 6), H3 (wasiverse's deadline does not bound a file call in flight, and no part owns vfs's own deadline or what a cancelled verb leaves), H4 (no part owns the test store under the 100% coverage gate); and M1, M2. On `40895603`, plan SHA-256 beginning `681b21670245`.
+
+2026-12-16, re-read on plan SHA-256 beginning `10c30ead182d`: Fit to build: every High and Medium is closed in the amended text, and the four Round 2 findings are Lows, each with its fix text.
+
+## Round 2
+
+Re-read: the amended plan in full, SHA-256 beginning `10c30ead182d`, an uncommitted draft over `40895603`, against each Disposition line above and the code it cites. The seams that moved were checked for a thing with two owners or none: `unavailable.py` now has one owner (part 6), the name check of `add_tool` one owner (part 6, with part 8 moving `sed`), connected input one owner (part 6) and its bound one (part 5), the test store one (part 2), the run's closure and the system actor one (part 6). The order holds: 2, 3, then 4 and 5, then 6 with 7 to `dev` together, 8 after 7, 9 and 11 after 6, 10 after 6 with 9 and 11, 12 after 3 to 6, 13 after 6, 14 after 13 and spec 3; no part reads a name a later part makes, except as R2-2 says.
+
+1. **R2-1. Low. "The run ends at vfs's deadline" holds only on one of the two sides part 5 may take** (Cost, the lock line, line 252): part 5 may let a file call in flight finish, shielded, and a shielded verb that waits on a lock has no bound of its own (INFERRED from the review's deadline probe, where the provider call ran to its end). Fix text: replace the line's first sentence with "**No lock and no transaction is held across a run, and the run's answer is returned at vfs's deadline.** wasiverse's `deadline_s` does not bound a file call in flight, so part 5 puts vfs's own deadline around the run, answers the caller at that deadline whichever side it takes, and, if it lets a file call in flight finish shielded, states the bound on how long that call may run after the answer and counts its row in the test of what a run ended at its deadline leaves."
+2. **R2-2. Low. Part 5's outer deadline is applied at call sites parts 6 and 12 make** (part 5's row, line 212; "Part 5 and parts 3, 4 and 6", line 226): part 5 changes "nothing outside `src/vfs/programs/`" and owns "one outer deadline around the call of wasiverse", but the calls of `run_async` and `run_wasm_async` are made by part 6 (`words.py`) and part 12 after it. Fix text: add to the seam line "Part 5 makes the outer deadline as one function of `limits.py` that takes the awaitable of a run and returns its end; part 6 wraps its call of `run_async` in it and part 12 its call of `run_wasm_async`, and neither decides a figure or a status of the deadline. Part 5's test drives that function over a run started directly with part 3's and part 4's provider, since no `exec` of a word exists before part 6."
+3. **R2-3. Low. The coverage sentence of the test store names programs that cannot write** (part 2's row, line 209): `utils` and `jq` write no file (READ, `artifacts.toml:192`: the sixteen utilities read; `jq` filters), so the write half of part 4, `mkdir`, removal and rename, is not reached by them; it is reached either by calling the provider directly or by a program that writes (`awk` by `print > "f"`, 287,371 bytes, READ `artifacts.toml:179`; `perl` or `python` for rename and removal). Fix text: replace "the smallest program the unit tier runs (`utils`, then `jq`) so that coverage of `src/vfs/programs/` needs no Python set" with "the unit tier covers `src/vfs/programs/` with no Python set: the provider's two halves and `limits.py` are tested by direct calls with no program, and the smallest programs run end to end are `utils` and `jq` for reads and `awk` for a write; a test that needs `perl` or `python` is marked so the hook deselects it where those files are absent, and the gate's machine holds every program's files".
+4. **R2-4. Low. The first paragraph says the plan is not reviewed again** (line 3): this Round 2 re-reads it. Fix text: "It was reviewed the same day, "Not yet" ([the review](reviews/part-1-spec-review.md)); this text answers every finding, the review's Disposition says how, and the review's Round 2 re-read it."
+
+Checked in Round 2 and found clean: the cost arithmetic (M1 line); the 79 of the outcome on either side of part 8 (L10 line); `src/vfs/catalogue.py:667-700` and `src/vfs/shell/host.py:454-455` say what the amended rows cite (READ); ruling 3 of 2026-12-15 (`sed` and `jq` from wasiverse) is carried for `jq` by part 6, a core part, and for `sed` by part 8, a full part, so `sed` comes from wasiverse only once part 8 lands, which spec 5 part 19 decision 21 allows ("`sed` is the shell's until wasiverse's is run").
+
+2026-12-16, re-read on `10c30ead182d`: Fit to build: no High or Medium stands; R2-1 to R2-4 are Lows with their fix text.
+
+2026-12-16, after the re-read: R2-1 to R2-4 are written into the plan as their fix text gives them. No further review of the plan is made.
