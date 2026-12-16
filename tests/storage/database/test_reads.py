@@ -1933,3 +1933,31 @@ async def test_glob_direct_child_parent_and_visibility_pushdown(tmp_path, monkey
         assert tight_selects and all("json_each" not in sql for sql in tight_selects)
     finally:
         await storage.close()
+
+
+async def test_glob_character_class_tail_matching_separator_skips_parent_id_shortcut(tmp_path) -> None:
+    """Guards: _direct_child_parent restricting class-bearing tails ([!x], [.-0], [z-a!]) that can match '/'."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        entries = [
+            Entry(path=Path("/users/a/b"), content="lantern dot"),
+            Entry(path=Path("/users/a/b.txt"), content="lantern txt"),
+        ]
+        assert (await storage.write(entries=entries, parents=True)).success is True
+        for pattern in ("/users/a[!x]b", "/users/a[.-0]b", "/users/a[z-a!]b"):
+            recorded = _recorded(storage)
+            found = await storage.glob(patterns=(pattern,))
+            assert found.success is True, pattern
+            assert [str(r.path) for r in found.rows] == ["/users/a/b"], pattern
+            selects = [sql for sql, _ in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
+            assert selects and all("parent_id =" not in sql for sql in selects), pattern
+
+        pattern = "/users/a[!x]*.txt"
+        grepped = await storage.grep(pattern="lantern", globs=(pattern,))
+        assert grepped.success is True
+        assert [str(r.path) for r in grepped.rows] == ["/users/a/b.txt"]
+        searched = await storage.search(query="lantern", globs=(pattern,))
+        assert searched.success is True
+        assert [str(r.path) for r in searched.rows] == ["/users/a/b.txt"]
+    finally:
+        await storage.close()

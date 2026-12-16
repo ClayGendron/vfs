@@ -1086,7 +1086,8 @@ def _direct_child_parent(glob: GlobFilter, *, fold: bool, trashed: bool) -> str 
         return None
     sep = glob.pattern.rfind("/")
     tail = glob.pattern[sep + 1 :]
-    if sep < 0 or not tail or "**" in tail:
+    # Character classes ([!x], [.-0], [z-a!]) can match "/", so only class-free single segments stay beneath head.
+    if sep < 0 or not tail or "**" in tail or "[" in tail:
         return None
     head = glob.pattern[:sep] or "/"
     if not head.startswith("/") or any(ch in _GLOB_META for ch in head):
