@@ -5,6 +5,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal
 
+import pytest
 from pydantic import BaseModel, ConfigDict, create_model
 
 from vfs.binding import (
@@ -617,3 +618,106 @@ def test_schema_variants_overflows_enums_and_operand_errors() -> None:
     assert "argument 1 (--cnt)" in rop_bad.stderr
     assert isinstance(rarr_bad := bind_words(table, ["1", "bad-item"], stdin_connected=False), BindRefusal)
     assert "argument 2 (--arr-ints)" in rarr_bad.stderr
+
+
+def test_part6_review_regressions() -> None:
+    """Mutant: skip stdin_property checks, fabricate dropped --no-x, drop nullable $ref unions, or poison aliases."""
+    # S-M3: BindingTable.from_schema rejects missing or non-stdinable stdin_property with TypeError.
+    with pytest.raises(TypeError, match="missing"):
+        BindingTable.from_schema(
+            "t", {"type": "object", "properties": {"a": {"type": "string"}}}, stdin_property="missing"
+        )
+    with pytest.raises(TypeError, match="count"):
+        BindingTable.from_schema(
+            "t", {"type": "object", "properties": {"count": {"type": "integer"}}}, stdin_property="count"
+        )
+
+    # S-M4/C-M1: boolean value refusal never suggests a dropped/colliding --no-<x> flag.
+    for colliding_schema in (
+        {"type": "object", "properties": {"cache": {"type": "boolean"}, "no_cache": {"type": "boolean"}}},
+        {"type": "object", "properties": {"cache": {"type": "boolean"}, "no-cache": {"type": "string"}}},
+    ):
+        t_col = BindingTable.from_schema("col", colliding_schema)
+        assert t_col.properties["cache"].display_negation is None
+        ref = bind_words(t_col, ["--cache", "false"], stdin_connected=False)
+        assert isinstance(ref, BindRefusal)
+        assert "--cache=false" in ref.stderr
+        assert "--no-cache" not in ref.stderr
+
+    # C-L1: 3-way {cache, no_cache, no_no_cache} preserves --no-no-cache alias on no_no_cache.
+    t_three = BindingTable.from_schema(
+        "three",
+        {
+            "type": "object",
+            "properties": {
+                "cache": {"type": "boolean"},
+                "no_cache": {"type": "boolean"},
+                "no_no_cache": {"type": "boolean"},
+            },
+        },
+    )
+    assert t_three.properties["cache"].display_negation is None
+    assert t_three.properties["no_cache"].display_option == "--no_cache"
+    assert t_three.properties["no_cache"].display_negation == "--no-no_cache"
+    assert t_three.properties["no_no_cache"].display_option == "--no-no-cache"
+    assert t_three.properties["no_no_cache"].display_negation == "--no-no-no-cache"
+    r_three = bind_words(t_three, ["--no-no-cache"], stdin_connected=False)
+    assert isinstance(r_three, BoundWords) and r_three.values == {"no_no_cache": True}
+
+    # Alias negation vs another property's alias: --no-dry-run is dropped from both dry_run and no_dry_run.
+    t_alias_neg = BindingTable.from_schema(
+        "aneg",
+        {"type": "object", "properties": {"dry_run": {"type": "boolean"}, "no_dry_run": {"type": "boolean"}}},
+    )
+    assert t_alias_neg.properties["dry_run"].display_option == "--dry-run"
+    assert t_alias_neg.properties["dry_run"].display_negation == "--no-dry_run"
+    assert t_alias_neg.properties["no_dry_run"].display_option == "--no_dry_run"
+    assert isinstance(bind_words(t_alias_neg, ["--no-dry-run"], stdin_connected=False), BindRefusal)
+
+    # C-M2: nullable $ref to a union accepts null -> None (and non-null arms still bind).
+    t_null_ref = BindingTable.from_schema(
+        "nref",
+        {
+            "$defs": {
+                "IntOrBool": {"anyOf": [{"type": "integer"}, {"type": "boolean"}]},
+                "IntOrStr": {"anyOf": [{"type": "integer"}, {"type": "string"}]},
+            },
+            "type": "object",
+            "properties": {
+                "ib": {"anyOf": [{"$ref": "#/$defs/IntOrBool"}, {"type": "null"}]},
+                "is_": {"anyOf": [{"$ref": "#/$defs/IntOrStr"}, {"type": "null"}]},
+            },
+        },
+    )
+    r_nr = bind_words(t_null_ref, ["--ib", "null", "--is-", "null"], stdin_connected=False)
+    assert isinstance(r_nr, BoundWords) and r_nr.values == {"ib": None, "is_": None}
+    r_nr2 = bind_words(t_null_ref, ["--ib", "true", "--is-", "plain"], stdin_connected=False)
+    assert isinstance(r_nr2, BoundWords) and r_nr2.values == {"ib": True, "is_": "plain"}
+
+    # C-L2: 1-element Draft-7 type lists normalize cleanly.
+    t_one = BindingTable.from_schema(
+        "one",
+        {
+            "type": "object",
+            "properties": {
+                "s": {"type": ["string"]},
+                "n": {"type": ["null"]},
+            },
+        },
+    )
+    assert t_one.properties["s"].spec.kind == "string"
+    assert t_one.properties["n"].spec.null_only is True
+    r_one = bind_words(t_one, ["--s", "hello", "--n", "null"], stdin_connected=False)
+    assert isinstance(r_one, BoundWords) and r_one.values == {"s": "hello", "n": None}
+
+    # Base64 edge cases: empty, URL-safe, unpadded/padded canonical, bad pad, mixed, non-zero tail, non-ASCII.
+    t_b64 = BindingTable.from_schema(
+        "b64",
+        {"type": "object", "properties": {"d": {"type": "string", "contentEncoding": "base64"}}},
+    )
+    for good in ("", "aGk=", "aGk", "YWJj", "a-b_", "a+b/", "YQ==", "YQ"):
+        ok = bind_words(t_b64, ["--d", good], stdin_connected=False)
+        assert isinstance(ok, BoundWords) and ok.values == {"d": good}, good
+    for bad in ("=", "====", "a", "aGk==", "aGl=", "aGl", "a-b+", "aGk\n", "aGké", "ab=c"):
+        ref_b = bind_words(t_b64, ["--d", bad], stdin_connected=False)
+        assert isinstance(ref_b, BindRefusal), bad

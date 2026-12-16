@@ -19,13 +19,12 @@ in one place (:func:`named_paths`), which passes each through the path gate.
 
 from __future__ import annotations
 
-import posixpath
 from functools import partial
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Protocol
 
 from vfs.deadline import current_verb_ceilings
 from vfs.offload import at_the_wall, call_offloaded, offload_pool
-from vfs.paths import resolve_path
+from vfs.paths import absolute_from_cwd, resolve_path
 from vfs.results import ErrorKind, kind_family
 from vfs.results.kinds import KIND_CONTRACTS
 
@@ -403,7 +402,7 @@ def quoted(word: str) -> str:
 
 def absolute(cwd: str, path: str) -> str:
     """``path`` as an absolute vfs path, read from ``cwd`` as the machine reads it."""
-    return "/" + posixpath.normpath(posixpath.join(cwd, path)).lstrip("/")
+    return absolute_from_cwd(cwd, path)
 
 
 def listed(data: bytes, cwd: str) -> list[tuple[str, str]]:

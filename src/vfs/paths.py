@@ -1202,6 +1202,11 @@ def check_mount_target_path(rel: Path, mount: Path, *, verb: str) -> tuple[bool,
     return False, reason.replace(f"'{TRASH_ROOT}'", f"'{shown_head}'")
 
 
+def absolute_from_cwd(cwd: str, path: str) -> str:
+    """Resolve *path* against *cwd* into an absolute POSIX path without calling the path gate."""
+    return "/" + posixpath.normpath(posixpath.join(cwd, path)).lstrip("/")
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------

@@ -512,6 +512,14 @@ async def test_install_time_hint_and_schema_resolution_and_refusals() -> None:
         assert param in str(exc_def.value)
         assert caught == []
 
+    # S-L3: Field(alias=...) whose schema key differs from parameter name raises TypeError (not KeyError).
+    @tool
+    def _aliased(x: Annotated[str, Field(alias="y")]) -> str:
+        return x
+
+    with pytest.raises(TypeError, match="x"):
+        fs.add_tool(_aliased)
+
     # Failed add_tool calls leave tools() unchanged.
     assert [t.name for t in fs.tools()] == ["_forward_ref_tool", "_opaque_return"]
     await fs.close()

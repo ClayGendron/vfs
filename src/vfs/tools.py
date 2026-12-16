@@ -240,16 +240,13 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
             has_default[param_name] = not (isinstance(param.default, FieldInfo) and param.default.is_required())
 
     model, input_schema = _build_input_schema(descriptor.name, fields, sig)
+    props = input_schema.get("properties", {})
+    for param_name in sig.parameters:
+        if param_name not in props:
+            msg = f"tool {descriptor.name!r}: parameter {param_name!r} uses an unsupported field alias"
+            raise TypeError(msg)
     _check_defaults(descriptor.name, input_schema, has_default)
     binding = BindingTable.from_schema(descriptor.name, input_schema, stdin_property=descriptor.stdin)
-    if descriptor.stdin is not None:
-        stdin_prop = binding.properties.get(descriptor.stdin)
-        if stdin_prop is None or stdin_prop.stdin_kind is None:
-            msg = (
-                f"tool {descriptor.name!r}: stdin parameter {descriptor.stdin!r} "
-                "must be a string, base64 string, array, or object"
-            )
-            raise TypeError(msg)
     output_schema = _build_output_schema(hints)
     manual = _render_manual(doc, sig, input_schema, output_schema, has_default, binding)
     face = Path(f"/bin/{descriptor.name}")

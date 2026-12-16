@@ -35,6 +35,7 @@ from vfs import (
 )
 from vfs import catalogue as catalogue_module
 from vfs import offload as offload_module
+from vfs import tool_input as tool_input_module
 from vfs.catalogue import (
     CATALOGUE_SLICE,
     TOOL_CHECK_OFFLOAD_BYTES,
@@ -2042,7 +2043,7 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
     release = threading.Event()
     finished = threading.Event()
 
-    @tool(deadline=0.04)
+    @tool(deadline=0.12)
     def slow_plain() -> str:
         entered.set()
         release.wait(timeout=5.0)
@@ -2052,7 +2053,7 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
     swallow_started = asyncio.Event()
     swallow_release = asyncio.Event()
 
-    @tool(deadline=0.04)
+    @tool(deadline=0.12)
     async def swallow_cancel() -> str:
         swallow_started.set()
         try:
@@ -2063,7 +2064,7 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
 
     late_err_release = asyncio.Event()
 
-    @tool(deadline=0.04)
+    @tool(deadline=0.12)
     async def late_async_raise() -> str:
         try:
             await late_err_release.wait()
@@ -2921,11 +2922,40 @@ async def test_a_caller_below_contribute_sees_no_usage() -> None:
         fs._catalogue, root_mount, Path("/bin/secret_op"), who=SYSTEM, words=("--json", "-")
     )
     assert not await catalogue_module.answer_bin_takes_stdin(
+        fs._catalogue, root_mount, Path("/bin"), who=SYSTEM, words=()
+    )
+    assert not await catalogue_module.answer_bin_takes_stdin(
         fs._catalogue, root_mount, Path("/bin/secret_op/extra"), who=SYSTEM, words=()
     )
     assert not await catalogue_module.answer_bin_takes_stdin(
         fs._catalogue, root_mount, Path("/bin/absent_tool"), who=SYSTEM, words=()
     )
+    # Oversized words or lone surrogates return False without parsing.
+    assert not await catalogue_module.answer_bin_takes_stdin(
+        fs._catalogue, root_mount, Path("/bin/secret_op"), who=SYSTEM, words=("a" * (TOOL_INPUT_BYTES + 1),)
+    )
+    assert not await catalogue_module.answer_bin_takes_stdin(
+        fs._catalogue, root_mount, Path("/bin/secret_op"), who=SYSTEM, words=("\ud800",)
+    )
+    # Mount with deny_ops={"exec"} returns False with 0 storage rung calls.
+    rung_calls = 0
+    denied_store = InMemoryStorage()
+    orig_rungs = denied_store.rungs_at
+
+    async def _count_rungs(*a: Any, **kw: Any) -> Any:
+        nonlocal rung_calls
+        rung_calls += 1
+        return await orig_rungs(*a, **kw)
+
+    denied_store.rungs_at = _count_rungs  # type: ignore[method-assign]
+    fs_denied = AsyncVirtualFileSystem(storage=denied_store, deny_ops=frozenset({"exec"}))
+    fs_denied.add_tool(secret_op)
+    assert not await catalogue_module.answer_bin_takes_stdin(
+        fs_denied._catalogue, fs_denied._mounts[Path("/")], Path("/bin/secret_op"), who=ANN, words=()
+    )
+    assert rung_calls == 0
+    await fs_denied.close()
+
     bad_store = InMemoryStorage()
 
     async def _fail_rungs(*a: Any, **kw: Any) -> Any:
@@ -3290,7 +3320,20 @@ async def test_a_path_word_reads_the_callers_file(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(fs, "read", _soft_err_read)
     r_soft = await fs.exec("/bin/take_files", ["--body", "@/work/note.txt"], authority=ANN)
-    assert r_soft.exit_code == 1 and r_soft.errors[0].kind == ErrorKind.unavailable
+    assert not r_soft.success and r_soft.exit_code == 1 and r_soft.errors[0].kind == ErrorKind.unavailable
+
+    real_stat = fs.stat
+
+    async def _empty_stat(path: str, *a: Any, **kw: Any) -> Any:
+        if path == "/work/note.txt":
+            return Rows(ops=("stat",), rows=(), errors=[])
+        return await real_stat(path, *a, **kw)
+
+    monkeypatch.setattr(fs, "stat", _empty_stat)
+    r_empty_stat = await fs.exec("/bin/take_files", ["--body", "@/work/note.txt"], authority=ANN)
+    assert not r_empty_stat.success and r_empty_stat.exit_code == 1
+    assert r_empty_stat.errors[0].kind == ErrorKind.unavailable
+    monkeypatch.setattr(fs, "stat", real_stat)
     monkeypatch.setattr(fs, "read", real_read)
     monkeypatch.setattr(catalogue_module, "TOOL_INPUT_BYTES", TOOL_INPUT_BYTES)
 
@@ -3472,3 +3515,107 @@ async def test_the_manual_shows_usage_and_spellings() -> None:
     assert "Usage: req_reserved <json> [options]\n" in req_json_manual
     assert "(by --json only)" not in req_json_manual
     await fs.close()
+
+
+async def test_part6_review_offload_deadlines_and_surrogates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: run large bind_words/stdin/@path on loop thread, skip deadline timeout, or leak surrogate error."""
+    loop_tid = threading.get_ident()
+    observed_tids: dict[str, list[int]] = {"bind": [], "json_stdin": [], "stdin_val": [], "file_bytes": []}
+
+    real_bind = tool_input_module.bind_words
+    real_dec_json = tool_input_module._decode_json_stdin
+    real_bind_stdin = tool_input_module._bind_stdin_value
+    real_finalize = tool_input_module._finalize_file_bytes
+
+    def _spy_bind(*a: Any, **kw: Any) -> Any:
+        observed_tids["bind"].append(threading.get_ident())
+        return real_bind(*a, **kw)
+
+    def _spy_dec_json(*a: Any, **kw: Any) -> Any:
+        observed_tids["json_stdin"].append(threading.get_ident())
+        return real_dec_json(*a, **kw)
+
+    def _spy_bind_stdin(*a: Any, **kw: Any) -> Any:
+        observed_tids["stdin_val"].append(threading.get_ident())
+        return real_bind_stdin(*a, **kw)
+
+    def _spy_finalize(*a: Any, **kw: Any) -> Any:
+        observed_tids["file_bytes"].append(threading.get_ident())
+        return real_finalize(*a, **kw)
+
+    monkeypatch.setattr(tool_input_module, "bind_words", _spy_bind)
+    monkeypatch.setattr(tool_input_module, "_decode_json_stdin", _spy_dec_json)
+    monkeypatch.setattr(tool_input_module, "_bind_stdin_value", _spy_bind_stdin)
+    monkeypatch.setattr(tool_input_module, "_finalize_file_bytes", _spy_finalize)
+    monkeypatch.setattr(catalogue_module, "TOOL_CHECK_OFFLOAD_BYTES", 64)
+    monkeypatch.setattr(catalogue_module, "TOOL_CHECK_OFFLOAD_VALUES", 6)
+
+    @tool(deadline=0.05)
+    def accept_text(body: str) -> int:
+        return len(body)
+
+    @tool(deadline=0.05)
+    def accept_blob(blob: bytes) -> int:
+        return len(blob)
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(accept_text)
+    fs.add_tool(accept_blob)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+    assert (await fs.write(path="/work/big.bin", data=b"\x01\x02" * 50, authority=SYSTEM)).success
+
+    # 1. Offloaded execution runs off the event-loop thread for all four large input stages.
+    r_words = await fs.exec("/bin/accept_text", ["--body", "W" * 80], authority=SYSTEM)
+    assert r_words.success and r_words.stdout == "80\n"
+    assert observed_tids["bind"][-1] != loop_tid
+
+    r_json_in = await fs.exec(
+        "/bin/accept_text", ["--json", "-"], stdin=json.dumps({"body": "J" * 80}).encode(), authority=SYSTEM
+    )
+    assert r_json_in.success and r_json_in.stdout == "80\n"
+    assert observed_tids["json_stdin"][-1] != loop_tid
+
+    r_stdin_val = await fs.exec("/bin/accept_text", stdin=b"S" * 80, authority=SYSTEM)
+    assert r_stdin_val.success and r_stdin_val.stdout == "80\n"
+    assert observed_tids["stdin_val"][-1] != loop_tid
+
+    r_file = await fs.exec("/bin/accept_blob", ["--blob", "@/work/big.bin"], authority=SYSTEM)
+    assert r_file.success and r_file.stdout == "100\n"
+    assert observed_tids["file_bytes"][-1] != loop_tid
+
+    # 2. Lone-surrogate word in non-json word mode answers status 2 vfs.invalid cleanly.
+    r_sur = await fs.exec("/bin/accept_text", ["--body", "\ud800"], authority=SYSTEM)
+    assert not r_sur.success and r_sur.exit_code == 2 and r_sur.errors[0].kind == ErrorKind.invalid
+
+    # 3. When all tool worker places are held, each offloaded stage times out cleanly with status 124.
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    h_in = threading.Event()
+    h_rel = threading.Event()
+
+    @tool(deadline=5.0)
+    def occupy() -> str:
+        h_in.set()
+        h_rel.wait(timeout=5.0)
+        return "done"
+
+    fs.add_tool(occupy)
+    holder = asyncio.create_task(fs.exec("/bin/occupy", authority=SYSTEM))
+    await asyncio.to_thread(h_in.wait, 2.0)
+    try:
+        t_words = await fs.exec("/bin/accept_text", ["--body", "W" * 80], authority=SYSTEM)
+        assert not t_words.success and t_words.exit_code == 124 and t_words.errors[0].kind == ErrorKind.timeout
+
+        t_json = await fs.exec(
+            "/bin/accept_text", ["--json", "-"], stdin=json.dumps({"body": "J" * 80}).encode(), authority=SYSTEM
+        )
+        assert not t_json.success and t_json.exit_code == 124 and t_json.errors[0].kind == ErrorKind.timeout
+
+        t_stdin = await fs.exec("/bin/accept_text", stdin=b"S" * 80, authority=SYSTEM)
+        assert not t_stdin.success and t_stdin.exit_code == 124 and t_stdin.errors[0].kind == ErrorKind.timeout
+
+        t_file = await fs.exec("/bin/accept_blob", ["--blob", "@/work/big.bin"], authority=SYSTEM)
+        assert not t_file.success and t_file.exit_code == 124 and t_file.errors[0].kind == ErrorKind.timeout
+    finally:
+        h_rel.set()
+        await holder
+        await fs.close()

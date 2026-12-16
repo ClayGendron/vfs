@@ -18,7 +18,7 @@ from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, NoReturn
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -42,12 +42,23 @@ _ALIAS_BOUNDARY_RE: Final = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-
 _INTEGER_RE: Final = re.compile(r"\A-?(?:0|[1-9][0-9]*)\Z", re.ASCII)
 _NUMBER_RE: Final = re.compile(r"\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z", re.ASCII)
 
-# Canonical base64 alphabets (standard and URL-safe, never mixed).
-_STD_B64_RE: Final = re.compile(r"\A[A-Za-z0-9+/]*={0,2}\Z", re.ASCII)
-_URL_B64_RE: Final = re.compile(r"\A[A-Za-z0-9_-]*={0,2}\Z", re.ASCII)
+# Fast URL-safe to standard base64 character translation table.
+_URL_B64_TO_STD: Final = str.maketrans("-_", "+/")
 
 # Rows whose required properties can be filled by positional operands.
 _OPERAND_KINDS: Final[frozenset[PropKind]] = frozenset({"string", "base64", "integer", "number", "enum"})
+
+
+# ---------------------------------------------------------------------------
+# Public binding types
+# ---------------------------------------------------------------------------
+
+
+class OptionTarget(NamedTuple):
+    """One registered option spelling pointing at its property name and polarity."""
+
+    prop_name: str
+    is_negation: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +127,11 @@ class BindRefusal:
     stderr: str
 
 
+# ---------------------------------------------------------------------------
+# Compiled binding table and entry points
+# ---------------------------------------------------------------------------
+
+
 @dataclass(frozen=True, slots=True)
 class BindingTable:
     """Immutable option and operand table built once from a tool's JSON Schema."""
@@ -124,7 +140,7 @@ class BindingTable:
     properties: Mapping[str, PropertyBinding]
     required: tuple[str, ...]
     stdin_property: str | None
-    option_map: Mapping[str, tuple[str, bool]]
+    option_map: Mapping[str, OptionTarget]
     usage_line: str
     option_labels: Mapping[str, str]
 
@@ -159,18 +175,18 @@ class BindingTable:
         specs = {
             name: _classify_schema(prop_schema, defs, allow_array=True) for name, prop_schema in prop_schemas.items()
         }
-        exact_map, alias_map, neg_map = _resolve_spellings(specs)
+        spellings = _resolve_spellings(specs)
 
         bindings: dict[str, PropertyBinding] = {}
-        option_map: dict[str, tuple[str, bool]] = {}
+        option_map: dict[str, OptionTarget] = {}
         option_labels: dict[str, str] = {}
         usage_tokens: list[str] = [tool_name]
 
         for name, spec in specs.items():
             is_req = name in req_seen
-            exact_opt = exact_map.get(name)
-            alias_opt = alias_map.get(name)
-            negations = neg_map.get(name, ())
+            exact_opt = spellings.exact.get(name)
+            alias_opt = spellings.alias.get(name)
+            negations = spellings.negations.get(name, ())
             display_opt = alias_opt or exact_opt
             display_neg = _pick_display_negation(display_opt, negations)
             takes_op = is_req and spec.kind in _OPERAND_KINDS
@@ -193,13 +209,22 @@ class BindingTable:
                 json_only=json_only,
             )
             if exact_opt is not None:
-                option_map[exact_opt] = (name, False)
+                option_map[exact_opt] = OptionTarget(name, False)
             if alias_opt is not None:
-                option_map[alias_opt] = (name, False)
+                option_map[alias_opt] = OptionTarget(name, False)
             for neg in negations:
-                option_map[neg] = (name, True)
+                option_map[neg] = OptionTarget(name, True)
             if display_opt is not None:
                 option_labels[name] = display_opt
+
+        if stdin_property is not None:
+            stdin_prop = bindings.get(stdin_property)
+            if stdin_prop is None or stdin_prop.stdin_kind is None:
+                msg = (
+                    f"tool {tool_name!r}: stdin parameter {stdin_property!r} "
+                    "must be a string, base64 string, array, or object"
+                )
+                raise TypeError(msg)
 
         for req_name in required:
             binding = bindings[req_name]
@@ -238,18 +263,100 @@ def bind_words(
 ) -> BoundWords | BindJson | BindRefusal:
     """Bind command-line *words* and *stdin_connected* against *table* into values or one refusal."""
     if words and words[0] == "--json":
-        if len(words) == 1:
-            return table.format_refusal("option --json requires a value")
-        if len(words) > 2:
-            return table.format_refusal("--json cannot be combined with other words")
-        if words[1] == "-":
-            if not stdin_connected:
-                return table.format_refusal("--json - requires connected input")
-            return BindJson(from_stdin=True, text="")
-        if stdin_connected:
-            return table.format_refusal("standard input was not read")
-        return BindJson(from_stdin=False, text=words[1])
+        return _bind_json_words(table, words, stdin_connected=stdin_connected)
 
+    parsed = _parse_options_and_operands(table, words)
+    if isinstance(parsed, BindRefusal):
+        return parsed
+
+    bound_ops = _bind_operands(table, parsed)
+    if isinstance(bound_ops, BindRefusal):
+        return bound_ops
+
+    stdin_target: PropertyBinding | None = None
+    if stdin_connected:
+        stdin_target = _waiting_stdin_property(table, parsed.set_props)
+        if stdin_target is None:
+            return table.format_refusal("standard input was not read")
+
+    return BoundWords(values=parsed.values, file_reads=tuple(parsed.file_reads), stdin_target=stdin_target)
+
+
+def words_take_stdin(table: BindingTable, words: Sequence[str]) -> bool:
+    """Return whether *words* accept connected stdin (either ``--json -`` or a waiting input property)."""
+    if words and words[0] == "--help":
+        return False
+    bound = bind_words(table, words, stdin_connected=True)
+    if isinstance(bound, BindJson):
+        return bound.from_stdin
+    if isinstance(bound, BoundWords):
+        return bound.stdin_target is not None
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+class _Spellings(NamedTuple):
+    """Resolved exact options, kept aliases, and kept boolean negations per property."""
+
+    exact: dict[str, str]
+    alias: dict[str, str]
+    negations: dict[str, tuple[str, ...]]
+
+
+class _ParsedOptions(NamedTuple):
+    """Intermediate state after scanning options and collecting positional operands."""
+
+    values: dict[str, Any]
+    set_props: set[str]
+    array_options: dict[str, list[Any]]
+    file_reads: list[FileReadRequest]
+    operands: list[tuple[int, str]]
+
+
+class _ParsedJson(NamedTuple):
+    """One strictly parsed RFC 8259 JSON value."""
+
+    value: Any
+
+
+class _Converted(NamedTuple):
+    """One successfully converted word value."""
+
+    value: Any
+
+
+class _ConvertError(NamedTuple):
+    """One secret-free word conversion failure reason."""
+
+    reason: str
+
+
+def _bind_json_words(
+    table: BindingTable,
+    words: Sequence[str],
+    *,
+    stdin_connected: bool,
+) -> BindJson | BindRefusal:
+    """Handle calls beginning with the reserved ``--json`` word."""
+    if len(words) == 1:
+        return table.format_refusal("option --json requires a value")
+    if len(words) > 2:
+        return table.format_refusal("--json cannot be combined with other words")
+    if words[1] == "-":
+        if not stdin_connected:
+            return table.format_refusal("--json - requires connected input")
+        return BindJson(from_stdin=True, text="")
+    if stdin_connected:
+        return table.format_refusal("standard input was not read")
+    return BindJson(from_stdin=False, text=words[1])
+
+
+def _parse_options_and_operands(table: BindingTable, words: Sequence[str]) -> _ParsedOptions | BindRefusal:
+    """Single-pass scan binding options and recording positional operands in word order."""
     values: dict[str, Any] = {}
     set_props: set[str] = set()
     array_options: dict[str, list[Any]] = {}
@@ -272,9 +379,7 @@ def bind_words(
                 continue
             if prev_bare_bool is not None and word in ("true", "false"):
                 used_opt, bool_prop = prev_bare_bool
-                pos_opt = bool_prop.display_option or used_opt
-                neg_opt = bool_prop.display_negation or f"--no-{pos_opt[2:]}"
-                return table.format_refusal(f"{used_opt} takes no separate value; use {pos_opt}=false or {neg_opt}")
+                return table.format_refusal(_boolean_value_refusal(used_opt, bool_prop))
             prev_bare_bool = None
 
             if word == "--json":
@@ -283,32 +388,29 @@ def bind_words(
             if word.startswith("--"):
                 has_eq = "=" in word
                 head, eq_val = word.split("=", 1) if has_eq else (word, None)
-                found = table.option_map.get(head)
-                if found is None:
+                target = table.option_map.get(head)
+                if target is None or (target.is_negation and has_eq):
                     return table.format_refusal(_unknown_option_reason(head, pos))
-                prop_name, is_negation = found
-                if is_negation and has_eq:
-                    return table.format_refusal(_unknown_option_reason(head, pos))
-                prop = table.properties[prop_name]
+                prop = table.properties[target.prop_name]
 
                 if prop.spec.kind == "boolean":
-                    if prop_name in set_props:
+                    if target.prop_name in set_props:
                         return table.format_refusal(f"option {head} was given more than once")
-                    if is_negation:
-                        values[prop_name] = False
+                    if target.is_negation:
+                        values[target.prop_name] = False
                         prev_bare_bool = (head, prop)
                     elif has_eq:
                         assert eq_val is not None
                         if eq_val == "true":
-                            values[prop_name] = True
+                            values[target.prop_name] = True
                         elif eq_val == "false":
-                            values[prop_name] = False
+                            values[target.prop_name] = False
                         else:
                             return table.format_refusal(f"option {head} expects true or false")
                     else:
-                        values[prop_name] = True
+                        values[target.prop_name] = True
                         prev_bare_bool = (head, prop)
-                    set_props.add(prop_name)
+                    set_props.add(target.prop_name)
                     idx += 1
                     continue
 
@@ -322,45 +424,9 @@ def bind_words(
                     val_word = words[idx + 1]
                     idx += 2
 
-                if prop.spec.kind == "array":
-                    item_spec = prop.spec.item_spec
-                    assert item_spec is not None
-                    ok, converted, why = _convert_word(item_spec, val_word)
-                    if not ok:
-                        return table.format_refusal(f"option {head} {why}")
-                    array_options.setdefault(prop_name, []).append(converted)
-                    set_props.add(prop_name)
-                    continue
-
-                if prop_name in set_props:
-                    return table.format_refusal(f"option {head} was given more than once")
-                set_props.add(prop_name)
-
-                if prop.spec.kind in ("string", "base64") and val_word.startswith("@"):
-                    if val_word.startswith("@@"):
-                        literal = val_word[1:]
-                        ok, converted, why = _convert_word(prop.spec, literal)
-                        if not ok:
-                            return table.format_refusal(f"option {head} {why}")
-                        values[prop_name] = converted
-                    else:
-                        raw_path = val_word[1:]
-                        if not raw_path:
-                            return table.format_refusal(f"option {head} requires a path after @")
-                        file_reads.append(
-                            FileReadRequest(
-                                prop_name=prop_name,
-                                option_label=head,
-                                raw_path=raw_path,
-                                as_base64=prop.spec.kind == "base64",
-                            )
-                        )
-                    continue
-
-                ok, converted, why = _convert_word(prop.spec, val_word)
-                if not ok:
-                    return table.format_refusal(f"option {head} {why}")
-                values[prop_name] = converted
+                err = _apply_value_option(prop, head, val_word, values, set_props, array_options, file_reads)
+                if err is not None:
+                    return table.format_refusal(err)
                 continue
 
             if word.startswith("-") and word != "-":
@@ -370,11 +436,66 @@ def bind_words(
         operands.append((pos, word))
         idx += 1
 
-    # Bind operands in required order to whatever scalar slots the options left unset.
+    return _ParsedOptions(values, set_props, array_options, file_reads, operands)
+
+
+def _apply_value_option(
+    prop: PropertyBinding,
+    head: str,
+    val_word: str,
+    values: dict[str, Any],
+    set_props: set[str],
+    array_options: dict[str, list[Any]],
+    file_reads: list[FileReadRequest],
+) -> str | None:
+    """Bind one value-taking option, returning an error reason or ``None``."""
+    if prop.spec.kind == "array":
+        item_spec = prop.spec.item_spec
+        assert item_spec is not None
+        converted = _convert_word(item_spec, val_word)
+        if isinstance(converted, _ConvertError):
+            return f"option {head} {converted.reason}"
+        array_options.setdefault(prop.name, []).append(converted.value)
+        set_props.add(prop.name)
+        return None
+
+    if prop.name in set_props:
+        return f"option {head} was given more than once"
+    set_props.add(prop.name)
+
+    if prop.spec.kind in ("string", "base64") and val_word.startswith("@"):
+        if val_word.startswith("@@"):
+            converted = _convert_word(prop.spec, val_word[1:])
+            if isinstance(converted, _ConvertError):
+                return f"option {head} {converted.reason}"
+            values[prop.name] = converted.value
+            return None
+        raw_path = val_word[1:]
+        if not raw_path:
+            return f"option {head} requires a path after @"
+        file_reads.append(
+            FileReadRequest(
+                prop_name=prop.name,
+                option_label=head,
+                raw_path=raw_path,
+                as_base64=prop.spec.kind == "base64",
+            )
+        )
+        return None
+
+    converted = _convert_word(prop.spec, val_word)
+    if isinstance(converted, _ConvertError):
+        return f"option {head} {converted.reason}"
+    values[prop.name] = converted.value
+    return None
+
+
+def _bind_operands(table: BindingTable, parsed: _ParsedOptions) -> BindRefusal | None:
+    """Bind collected positional operands in ``required`` order to slots left unset by options."""
     unset_scalar_slots = [
         table.properties[name]
         for name in table.required
-        if name not in set_props and table.properties[name].takes_operand
+        if name not in parsed.set_props and table.properties[name].takes_operand
     ]
     trailing_array = (
         table.properties[table.required[-1]]
@@ -383,58 +504,42 @@ def bind_words(
     )
     trailing_items: list[Any] = []
 
-    for op_idx, (word_pos, word) in enumerate(operands):
+    for op_idx, (word_pos, word) in enumerate(parsed.operands):
         if op_idx < len(unset_scalar_slots):
             slot = unset_scalar_slots[op_idx]
-            ok, converted, why = _convert_word(slot.spec, word)
-            if not ok:
+            converted = _convert_word(slot.spec, word)
+            if isinstance(converted, _ConvertError):
                 label = slot.display_option or slot.name
-                return table.format_refusal(f"argument {word_pos} ({label}) {why}")
-            values[slot.name] = converted
-            set_props.add(slot.name)
+                return table.format_refusal(f"argument {word_pos} ({label}) {converted.reason}")
+            parsed.values[slot.name] = converted.value
+            parsed.set_props.add(slot.name)
         elif trailing_array is not None:
-            if trailing_array.name in array_options:
+            if trailing_array.name in parsed.array_options:
                 label = trailing_array.display_option or trailing_array.name
                 return table.format_refusal(f"cannot mix {label} with positional arguments")
             item_spec = trailing_array.spec.item_spec
             assert item_spec is not None
-            ok, converted, why = _convert_word(item_spec, word)
-            if not ok:
+            converted = _convert_word(item_spec, word)
+            if isinstance(converted, _ConvertError):
                 label = trailing_array.display_option or trailing_array.name
-                return table.format_refusal(f"argument {word_pos} ({label}) {why}")
-            trailing_items.append(converted)
+                return table.format_refusal(f"argument {word_pos} ({label}) {converted.reason}")
+            trailing_items.append(converted.value)
         else:
             return table.format_refusal(f"unexpected argument at position {word_pos}")
 
-    values.update(array_options)
+    parsed.values.update(parsed.array_options)
     if trailing_array is not None and trailing_items:
-        values[trailing_array.name] = trailing_items
-        set_props.add(trailing_array.name)
-
-    stdin_target: PropertyBinding | None = None
-    if stdin_connected:
-        stdin_target = _waiting_stdin_property(table, set_props)
-        if stdin_target is None:
-            return table.format_refusal("standard input was not read")
-
-    return BoundWords(values=values, file_reads=tuple(file_reads), stdin_target=stdin_target)
+        parsed.values[trailing_array.name] = trailing_items
+        parsed.set_props.add(trailing_array.name)
+    return None
 
 
-def words_take_stdin(table: BindingTable, words: Sequence[str]) -> bool:
-    """Return whether *words* accept connected stdin (either ``--json -`` or a waiting input property)."""
-    if words and words[0] == "--help":
-        return False
-    bound = bind_words(table, words, stdin_connected=True)
-    if isinstance(bound, BindJson):
-        return bound.from_stdin
-    if isinstance(bound, BoundWords):
-        return bound.stdin_target is not None
-    return False
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
+def _boolean_value_refusal(used_opt: str, bool_prop: PropertyBinding) -> str:
+    """Format the refusal when bare ``true`` or ``false`` immediately follows a boolean option."""
+    pos_opt = bool_prop.display_option or used_opt
+    if bool_prop.display_negation is not None:
+        return f"{used_opt} takes no separate value; use {pos_opt}=false or {bool_prop.display_negation}"
+    return f"{used_opt} takes no separate value; use {pos_opt}=false"
 
 
 def _collect_defs(schema: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
@@ -479,7 +584,7 @@ def _follow_local_ref(schema: Mapping[str, Any], defs: Mapping[str, Mapping[str,
 def _unwrap_nullable_and_ref(
     schema: Mapping[str, Any], defs: Mapping[str, Mapping[str, Any]]
 ) -> tuple[Mapping[str, Any], bool]:
-    """Set aside a sole ``null`` alternative, then follow one local ``$ref``."""
+    """Set aside a sole ``null`` alternative, normalize 1-element ``type`` lists, then follow one local ``$ref``."""
     nullable = False
     current: Mapping[str, Any] = schema
 
@@ -495,10 +600,18 @@ def _unwrap_nullable_and_ref(
     if not nullable:
         prop_type = current.get("type")
         if isinstance(prop_type, list):
-            non_null_types = [t for t in prop_type if t != "null"]
-            if len(non_null_types) == 1 and len(non_null_types) < len(prop_type) and isinstance(non_null_types[0], str):
-                current = {**current, "type": non_null_types[0]}
-                nullable = True
+            if len(prop_type) == 1 and isinstance(prop_type[0], str):
+                current = {**current, "type": prop_type[0]}
+                nullable = prop_type[0] == "null"
+            else:
+                non_null_types = [t for t in prop_type if t != "null"]
+                if (
+                    len(non_null_types) == 1
+                    and len(non_null_types) < len(prop_type)
+                    and isinstance(non_null_types[0], str)
+                ):
+                    current = {**current, "type": non_null_types[0]}
+                    nullable = True
 
     return _follow_local_ref(current, defs), nullable
 
@@ -541,7 +654,8 @@ def _classify_schema(
 
     union_types = _extract_union_types(unwrapped, defs)
     if union_types is not None:
-        return ValueSpec(kind="json", union_types=union_types, nullable=nullable)
+        effective = union_types | {"null"} if nullable else union_types
+        return ValueSpec(kind="json", union_types=effective, nullable=nullable)
     if prop_type == "object" or "properties" in unwrapped or "additionalProperties" in unwrapped:
         return ValueSpec(kind="json", object_only=True, nullable=nullable)
     if prop_type == "null":
@@ -603,9 +717,7 @@ def _stdin_kind_for(spec: ValueSpec) -> StdinKind | None:
     return None
 
 
-def _resolve_spellings(
-    specs: Mapping[str, ValueSpec],
-) -> tuple[dict[str, str], dict[str, str], dict[str, tuple[str, ...]]]:
+def _resolve_spellings(specs: Mapping[str, ValueSpec]) -> _Spellings:
     """Compute exact options, uncontested aliases, and uncontested boolean negations."""
     usable = [name for name in specs if name not in RESERVED_OPTIONS and _USABLE_NAME_RE.fullmatch(name) is not None]
     exact_owners = {name: name for name in usable}
@@ -620,7 +732,20 @@ def _resolve_spellings(
         name: a for name, a in cand_alias.items() if a is not None and a not in exact_owners and a not in contested
     }
 
-    # Resolve collisions between kept aliases and boolean --no- negations without letting dropped names be stolen.
+    # Resolve alias collisions against exact-name negations first so dropped aliases never poison a third name.
+    exact_neg_owners: dict[str, set[str]] = {}
+    for name in usable:
+        if (a := active_alias.get(name)) is not None:
+            exact_neg_owners.setdefault(a, set()).add(name)
+        if specs[name].kind == "boolean":
+            exact_neg_owners.setdefault(f"no-{name}", set()).add(name)
+    for spelling, owners in exact_neg_owners.items():
+        if len(owners) > 1:
+            contested.add(spelling)
+    for name in [name for name, a in active_alias.items() if a in contested]:
+        del active_alias[name]
+
+    # Now resolve collisions involving negations of remaining kept aliases.
     while True:
         non_exact_owners: dict[str, set[str]] = {}
         for name in usable:
@@ -653,7 +778,7 @@ def _resolve_spellings(
             for neg in candidates
             if neg not in exact_owners and neg not in RESERVED_OPTIONS and neg not in contested
         )
-    return exact_map, alias_map, neg_map
+    return _Spellings(exact=exact_map, alias=alias_map, negations=neg_map)
 
 
 def _pick_display_negation(display_opt: str | None, negations: tuple[str, ...]) -> str | None:
@@ -680,7 +805,8 @@ def _waiting_stdin_property(table: BindingTable, set_props: set[str]) -> Propert
     if table.stdin_property is not None:
         if table.stdin_property in set_props:
             return None
-        return table.properties.get(table.stdin_property)
+        prop = table.properties.get(table.stdin_property)
+        return prop if prop is not None and prop.stdin_kind is not None else None
     unset_required = [table.properties[name] for name in table.required if name not in set_props]
     if len(unset_required) == 1 and unset_required[0].stdin_kind is not None:
         return unset_required[0]
@@ -700,12 +826,12 @@ def _parse_finite_float(token: str) -> float:
     return value
 
 
-def _parse_strict_json(word: str) -> tuple[bool, Any]:
+def _parse_strict_json(word: str) -> _ParsedJson | None:
     """Parse *word* as strict RFC 8259 JSON, rejecting non-finite numbers and deep recursion."""
     try:
-        return True, json.loads(word, parse_constant=_reject_json_constant, parse_float=_parse_finite_float)
+        return _ParsedJson(json.loads(word, parse_constant=_reject_json_constant, parse_float=_parse_finite_float))
     except (ValueError, RecursionError):
-        return False, None
+        return None
 
 
 def _json_type_of(value: Any) -> str:
@@ -740,9 +866,9 @@ def _is_valid_base64(word: str) -> bool:
     """Return whether *word* is canonical standard or URL-safe base64 (padded or unpadded, no whitespace)."""
     if word == "":
         return True
-    is_std = _STD_B64_RE.fullmatch(word) is not None
-    is_url = not is_std and _URL_B64_RE.fullmatch(word) is not None
-    if not is_std and not is_url:
+    has_url = ("-" in word) or ("_" in word)
+    has_std = ("+" in word) or ("/" in word)
+    if has_url and has_std:
         return False
     raw = word.rstrip("=")
     pad = len(word) - len(raw)
@@ -752,102 +878,104 @@ def _is_valid_base64(word: str) -> bool:
     expected_pad = (4 - rem) % 4
     if pad > 0 and (len(word) % 4 != 0 or pad != expected_pad):
         return False
-    padded = raw + ("=" * expected_pad)
+    std_raw = raw.translate(_URL_B64_TO_STD) if has_url else raw
+    padded = std_raw + ("=" * expected_pad)
     try:
-        if is_std:
-            decoded = base64.b64decode(padded, validate=True)
-            return base64.b64encode(decoded).decode("ascii") == padded
-        decoded = base64.urlsafe_b64decode(padded)
-        return base64.urlsafe_b64encode(decoded).decode("ascii") == padded
-    except (binascii.Error, ValueError):  # pragma: no cover - guarded by regex and length checks above
+        base64.b64decode(padded, validate=True)
+    except (binascii.Error, ValueError):
         return False
+    if rem != 0:
+        tail = padded[-4:]
+        if base64.b64encode(base64.b64decode(tail, validate=True)).decode("ascii") != tail:
+            return False
+    return True
 
 
-def _convert_word(spec: ValueSpec, word: str) -> tuple[bool, Any, str]:
-    """Convert one word by *spec*'s row into ``(ok, value, failure_reason)``."""
+def _convert_word(spec: ValueSpec, word: str) -> _Converted | _ConvertError:
+    """Convert one word by *spec*'s row into :class:`_Converted` or :class:`_ConvertError`."""
     kind = spec.kind
     if kind == "string":
-        return True, word, ""
+        return _Converted(word)
     if kind == "base64":
-        if _is_valid_base64(word):
-            return True, word, ""
-        return False, None, "expects valid base64"
+        return _Converted(word) if _is_valid_base64(word) else _ConvertError("expects valid base64")
     if kind == "integer":
         if _INTEGER_RE.fullmatch(word) is None:
-            return False, None, "expects an integer"
+            return _ConvertError("expects an integer")
         try:
-            return True, int(word), ""
+            return _Converted(int(word))
         except ValueError:
-            return False, None, "expects an integer"
+            return _ConvertError("expects an integer")
     if kind == "number":
         if _NUMBER_RE.fullmatch(word) is None:
-            return False, None, "expects a number"
+            return _ConvertError("expects a number")
         if _INTEGER_RE.fullmatch(word) is not None:
             try:
-                return True, int(word), ""
+                return _Converted(int(word))
             except ValueError:
-                return False, None, "expects a number"
+                return _ConvertError("expects a number")
         val = float(word)
         if not math.isfinite(val):
-            return False, None, "expects a finite number"
-        return True, val, ""
+            return _ConvertError("expects a finite number")
+        return _Converted(val)
     if kind == "boolean":
         if word == "true":
-            return True, True, ""
+            return _Converted(True)
         if word == "false":
-            return True, False, ""
-        return False, None, "expects true or false"
+            return _Converted(False)
+        return _ConvertError("expects true or false")
     if kind == "enum":
         return _convert_enum_word(spec.enum_values, word)
     if kind == "array":
-        ok, parsed = _parse_strict_json(word)
-        if ok and (isinstance(parsed, list) or (parsed is None and spec.nullable)):
-            return True, parsed, ""
-        return False, None, "expects a JSON array"
+        parsed_arr = _parse_strict_json(word)
+        if parsed_arr is not None and (
+            isinstance(parsed_arr.value, list) or (parsed_arr.value is None and spec.nullable)
+        ):
+            return _Converted(parsed_arr.value)
+        return _ConvertError("expects a JSON array")
 
     # Last row: object, model, union of several types, or untyped JSON.
-    ok, parsed = _parse_strict_json(word)
+    parsed = _parse_strict_json(word)
     if spec.union_types is not None:
-        if ok:
-            jtype = _json_type_of(parsed)
+        if parsed is not None:
+            jtype = _json_type_of(parsed.value)
             if (
                 "*" in spec.union_types
                 or jtype in spec.union_types
                 or (jtype == "integer" and "number" in spec.union_types)
             ):
-                return True, parsed, ""
+                return _Converted(parsed.value)
         if "string" in spec.union_types:
-            return True, word, ""
-        return False, None, "expects a valid JSON value"
-    if not ok:
-        return False, None, "expects valid JSON"
+            return _Converted(word)
+        return _ConvertError("expects a valid JSON value")
+    if parsed is None:
+        return _ConvertError("expects valid JSON")
     if spec.object_only:
-        if isinstance(parsed, dict) or (parsed is None and spec.nullable):
-            return True, parsed, ""
-        return False, None, "expects a JSON object"
+        if isinstance(parsed.value, dict) or (parsed.value is None and spec.nullable):
+            return _Converted(parsed.value)
+        return _ConvertError("expects a JSON object")
     if spec.null_only:
-        if parsed is None:
-            return True, None, ""
-        return False, None, "expects null"
-    return True, parsed, ""
+        if parsed.value is None:
+            return _Converted(None)
+        return _ConvertError("expects null")
+    return _Converted(parsed.value)
 
 
-def _convert_enum_word(members: tuple[Any, ...], word: str) -> tuple[bool, Any, str]:
+def _convert_enum_word(members: tuple[Any, ...], word: str) -> _Converted | _ConvertError:
     """Match *word* against enum/const *members*, letting a string member win any tie."""
     for member in members:
         if isinstance(member, str) and word == member:
-            return True, member, ""
+            return _Converted(member)
     for member in members:
         if isinstance(member, str):
             continue
         if isinstance(member, bool):
             if (member is True and word == "true") or (member is False and word == "false"):
-                return True, member, ""
+                return _Converted(member)
         elif isinstance(member, int):
             if _INTEGER_RE.fullmatch(word) is not None:
                 try:
                     if int(word) == member:
-                        return True, member, ""
+                        return _Converted(member)
                 except ValueError:
                     continue
         elif isinstance(member, float):
@@ -858,12 +986,12 @@ def _convert_enum_word(members: tuple[Any, ...], word: str) -> tuple[bool, Any, 
                 except (ValueError, OverflowError):
                     continue
                 if math.isfinite(num_f) and num_f == member:
-                    return True, member, ""
+                    return _Converted(member)
         elif member is None:
             if word == "null":
-                return True, None, ""
+                return _Converted(None)
         else:
-            ok, parsed = _parse_strict_json(word)
-            if ok and _json_equal(parsed, member):
-                return True, member, ""
-    return False, None, "expects one of the allowed values"
+            parsed = _parse_strict_json(word)
+            if parsed is not None and _json_equal(parsed.value, member):
+                return _Converted(member)
+    return _ConvertError("expects one of the allowed values")
