@@ -2045,6 +2045,7 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     ]
     results = await asyncio.gather(*waiters)
     assert all(not r.success and r.exit_code == 124 for r in results)
+    assert all(r.errors[0].message.endswith("; it did not start") for r in results)
     assert v_entered == 0 and pol_entered == 0 and body_entered == 0
     assert qfs._tool_places.waiting_count == 0
 
@@ -2053,6 +2054,7 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
         *(qfs.exec("/bin/plain_waiter", arguments={"data": "x"}, authority=SYSTEM) for _ in range(3))
     )
     assert all(not r.success and r.exit_code == 124 for r in plain_small)
+    assert all(r.errors[0].message.endswith("; it did not start") for r in plain_small)
     assert body_entered == 0 and qfs._tool_places.waiting_count == 0
 
     release_hold.set()
@@ -2300,7 +2302,7 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
     for t in (slow_plain, swallow_cancel, late_async_raise, default_deadline_hang, cancellable):
         fs.add_tool(t)
 
-    # Plain deadline: returns 124 while still waiting; late return logs DEBUG on vfs.tools and changes nothing.
+    # Plain deadline: returns 124 while still waiting with one WARNING; late return logs DEBUG and changes nothing.
     with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
         caplog.clear()
         r_plain = await fs.exec("/bin/slow_plain", authority=SYSTEM)
@@ -2314,7 +2316,9 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
                 break
             await asyncio.sleep(0.005)
         assert any(rec.levelno == logging.DEBUG for rec in caplog.records)
-        assert all(rec.levelno <= logging.DEBUG for rec in caplog.records)
+        assert [rec.getMessage() for rec in caplog.records if rec.levelno > logging.DEBUG] == [
+            "tool slow_plain outlived its call; its thread keeps one of the file system's places until it returns"
+        ]
 
     # Async swallowing cancellation answers 124 immediately at deadline; its late return logs DEBUG.
     with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
@@ -2398,7 +2402,7 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
     await t_h
 
     # Subprocess tests: daemon thread does not hold process open, closed-loop thread frees place for 2nd loop
-    # with zero logs above DEBUG and zero uncaught thread exceptions, and os.fork() resets held places to 0.
+    # with one WARNING for the held place, zero uncaught thread exceptions, and os.fork() resets held places to 0.
     script = (
         "import asyncio, logging, os, threading, time\n"
         "from vfs import AsyncVirtualFileSystem, Authority, tool\n"
@@ -2445,7 +2449,7 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
         "        break\n"
         "    time.sleep(0.005)\n"
         "assert fs._tool_places.held_count == 0\n"
-        "assert all(lvl <= logging.DEBUG for lvl, _ in records), records\n"
+        "assert [lvl for lvl, _ in records if lvl > logging.DEBUG] == [logging.WARNING], records\n"
         "assert not thread_errors, thread_errors\n"
         "loop2 = asyncio.new_event_loop()\n"
         "r2 = loop2.run_until_complete(fs.exec('/bin/quick', authority=Authority.system()))\n"
@@ -2472,6 +2476,81 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
         timeout=20,
     )
     assert proc.returncode == 0 and proc.stderr == "", proc.stderr
+
+
+async def test_a_call_with_no_place_did_not_start_and_a_body_that_outlives_its_call_warns_once(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutant: tell a call that never got a place the tool may still be running, or log a held place never or twice."""
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    quick_entered = 0
+
+    @tool(deadline=0.05)
+    def hang() -> str:
+        entered.set()
+        release.wait(timeout=5.0)
+        finished.set()
+        return "late"
+
+    @tool(deadline=0.05)
+    def quick() -> str:
+        nonlocal quick_entered
+        quick_entered += 1
+        return "fast"
+
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(hang)
+    fs.add_tool(quick)
+    with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
+        caplog.clear()
+        r_hang = await fs.exec("/bin/hang", authority=SYSTEM)
+        assert r_hang.exit_code == 124 and entered.is_set()
+        assert r_hang.errors[0].message.endswith(": hang: deadline passed; the tool may still be running")
+        warnings_seen = [rec for rec in caplog.records if rec.levelno >= logging.WARNING]
+        assert len(warnings_seen) == 1
+        assert warnings_seen[0].levelno == logging.WARNING and warnings_seen[0].name == "vfs.tools"
+        assert warnings_seen[0].getMessage() == (
+            "tool hang outlived its call; its thread keeps one of the file system's places until it returns"
+        )
+
+        r_quick = await fs.exec("/bin/quick", authority=SYSTEM)
+        assert r_quick.exit_code == 124 and quick_entered == 0
+        assert r_quick.errors[0].kind == ErrorKind.timeout
+        assert r_quick.errors[0].message.endswith(
+            ": quick: deadline passed before the tool got a place; it did not start"
+        )
+
+        release.set()
+        await asyncio.to_thread(finished.wait, 2.0)
+        for _ in range(200):
+            if fs._tool_places.held_count == 0:
+                break
+            await asyncio.sleep(0.005)
+        assert (await fs.exec("/bin/quick", authority=SYSTEM)).stdout == "fast"
+        assert len([rec for rec in caplog.records if rec.levelno >= logging.WARNING]) == 1
+
+    # A caller cancelled while the body runs leaves the body holding its place: one WARNING, as at a deadline.
+    entered.clear()
+    release.clear()
+    finished.clear()
+    with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
+        caplog.clear()
+        t_hang = asyncio.create_task(fs.exec("/bin/hang", authority=SYSTEM))
+        await asyncio.to_thread(entered.wait, 2.0)
+        t_hang.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t_hang
+        warnings_seen = [rec for rec in caplog.records if rec.levelno >= logging.WARNING]
+        assert [rec.getMessage() for rec in warnings_seen] == [
+            "tool hang outlived its call; its thread keeps one of the file system's places until it returns"
+        ]
+        release.set()
+        await asyncio.to_thread(finished.wait, 2.0)
+    await fs.close()
 
 
 async def test_exec_call_log_and_session_cut_save(tmp_path: FsPath) -> None:
@@ -2851,7 +2930,7 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
     assert r_na_json.success and r_na_arg.success and r_na_json.stdout == r_na_arg.stdout
     monkeypatch.setattr(catalogue_module, "TOOL_INPUT_BYTES", TOOL_INPUT_BYTES)
 
-    # S-M3 / C-M2: late unserializable return after deadline logs ONLY <= DEBUG (never ERROR).
+    # S-M3 / C-M2: a late unserializable return logs only DEBUG (never ERROR), beside the held place's WARNING.
     late_gate = threading.Event()
     late_done = threading.Event()
 
@@ -2874,7 +2953,7 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
             if any(rec.levelno == logging.DEBUG for rec in caplog.records):
                 break
             await asyncio.sleep(0.005)
-        assert all(rec.levelno <= logging.DEBUG for rec in caplog.records), caplog.records
+        assert [rec.levelno for rec in caplog.records if rec.levelno > logging.DEBUG] == [logging.WARNING]
 
     # C-L2: plain tool returning a coroutine after deadline closes it with zero RuntimeWarning.
     coro_gate = threading.Event()

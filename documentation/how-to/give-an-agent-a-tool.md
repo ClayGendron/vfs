@@ -140,7 +140,7 @@ Every `exec` call returns a `Run`. Check `run.success` and `run.exit_code`:
 - `0` — the function returned within its deadline and output budget.
 - `1` — the function raised `ToolError` (its message is on `stderr`), another exception (`<name>: tool failed` on `stderr`, traceback logged on `vfs.tools`), returned an unserializable value or failed verb answer, or an `@path` file read was refused (carrying the read's own error). `success` is `True` when the function ran and `False` when an `@path` read was refused before entry.
 - `2` — invalid words, unexpected `stdin`, or invalid argument object (`vfs.invalid`), naming each option or field path without echoing the rejected value.
-- `124` — deadline passed (`vfs.timeout`); the message notes that the tool may still be running.
+- `124` — deadline passed (`vfs.timeout`); the message notes that the tool may still be running, or, where every plain-tool place was held until the deadline, that the tool did not start.
 - `126` — refused without running (insufficient rung, policy denial, masked `exec`, or unauthenticated caller).
 - `127` — unknown tool or one the caller may not list (`vfs.not_found`).
 - `137` — input (words, connected input, `@path` files, base64 growth, and serialized JSON) or output exceeded its byte budget, or nested `exec` depth exceeded `hop_budget` (`vfs.budget_exhausted`).
@@ -191,7 +191,7 @@ async def fetch_note(name: str) -> str:
     return name
 ```
 
-Set `deadline=` (in seconds) on `@tool` when a tool needs a shorter or longer ceiling than the file system's default (`shell_deadline_ms`, 30 seconds). Write tools that talk to slow or hanging external services as `async def` so cancellation reaches them at the deadline instead of leaving a daemon thread occupying one of the file system's 32 plain-tool worker places.
+Set `deadline=` (in seconds) on `@tool` when a tool needs a shorter or longer ceiling than the file system's default (`shell_deadline_ms`, 30 seconds). Write tools that talk to slow or hanging external services as `async def` so cancellation reaches them at the deadline instead of leaving a daemon thread occupying one of the file system's 32 plain-tool worker places. Each plain body that outlives its call logs one `WARNING` on `vfs.tools` naming the tool; while all 32 places are held, every later plain tool call answers `124` saying the tool did not start.
 
 ## Operational Notes
 

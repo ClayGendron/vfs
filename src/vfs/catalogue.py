@@ -832,9 +832,11 @@ async def answer_bin_exec(
             if deadline is None:
                 deadline = Deadline.after(timeout_seconds)
             try:
-                checked = await run_in_tool_thread(runtime.places, _check_work, deadline, logger=_tools_log)
-            except TimeoutError:
-                return _streams_of(timeout_run(entry.name, parsed.face))
+                checked = await run_in_tool_thread(
+                    runtime.places, _check_work, deadline, logger=_tools_log, name=entry.name
+                )
+            except TimeoutError as exc:
+                return _streams_of(timeout_run(entry.name, parsed.face, exc))
         else:
             checked = _check_work()
         if isinstance(checked, Run):
@@ -895,9 +897,10 @@ async def answer_bin_exec(
                         logger=_tools_log,
                         on_drop=_drop_plain_outcome,
                         lends=place_borrow,
+                        name=entry.name,
                     )
-                except TimeoutError:
-                    return _streams_of(timeout_run(entry.name, parsed.face))
+                except TimeoutError as exc:
+                    return _streams_of(timeout_run(entry.name, parsed.face, exc))
                 finally:
                     if place_borrow is not None:
                         place_borrow.revoke()
@@ -1722,8 +1725,9 @@ async def _run_async_and_convert(
                 partial(_convert_return_to_run, entry.name, face, value),
                 deadline,
                 logger=_tools_log,
+                name=entry.name,
             )
-        except TimeoutError:
+        except TimeoutError:  # the body already ran, so a conversion with no place never says it did not start
             return _streams_of(timeout_run(entry.name, face))
     else:
         converted = _convert_return_to_run(entry.name, face, value)

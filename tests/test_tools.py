@@ -993,7 +993,9 @@ async def test_tool_places_and_run_in_tool_thread_edges(
                 break
             await asyncio.sleep(0.005)
         assert any("late error" in rec.getMessage() for rec in caplog.records)
-        assert all(rec.levelno <= logging.DEBUG for rec in caplog.records)
+        assert [rec.getMessage() for rec in caplog.records if rec.levelno > logging.DEBUG] == [
+            "a tool thread outlived its call; its thread keeps one of the file system's places until it returns"
+        ]
 
     # Late value dropped on a closed loop invokes on_drop cleanly.
     dropped_closed: list[str] = []

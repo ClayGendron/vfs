@@ -375,6 +375,10 @@ _places_lock: threading.Lock = threading.Lock()
 _tool_places: weakref.WeakSet[ToolPlaces] = weakref.WeakSet()
 
 
+class ToolNotStartedError(TimeoutError):
+    """The deadline passed before the work got a place on a tool thread, so none of it ran."""
+
+
 class ToolPlaces:
     """Loop-independent count of concurrent plain tool threads admitted for one file system.
 
@@ -587,6 +591,7 @@ async def run_in_tool_thread(
     logger: logging.Logger = _log,
     on_drop: Callable[[T], None] | None = None,
     lends: PlaceBorrow | None = None,
+    name: str | None = None,
 ) -> T:
     """Run *work* on a dedicated daemon thread admitted by *places*, returning by *deadline*.
 
@@ -599,11 +604,13 @@ async def run_in_tool_thread(
     acquire their own slots from *places*. *lends* is the lease *work* lends to
     its own nested calls: the slot goes back only once no nested call borrows it.
 
-    Raises ``TimeoutError`` if *deadline* passes while waiting for a place or
-    while *work* runs. When *deadline* fires while *work* is running, the
-    thread continues and gives its place back when it finishes; any late value
-    or exception is dropped (passing a late value to *on_drop* if provided) and
-    logged at ``DEBUG`` on *logger*.
+    Raises :class:`ToolNotStartedError`, a ``TimeoutError``, if *deadline*
+    passes before *work* got a place, and ``TimeoutError`` if it passes while
+    *work* runs. When the caller leaves, by its deadline or by cancellation,
+    while *work* is running, the thread continues and gives its place back when
+    it finishes: one ``WARNING`` on *logger* says so, naming the tool *name*
+    where one is given, and any late value or exception is dropped (passing a
+    late value to *on_drop* if provided) and logged at ``DEBUG`` on *logger*.
     """
     lease = _nearest_lease(_HELD_TOOL_PLACES.get(), places)
     borrowed = lease if (lease is not None and lease.try_acquire()) else None
@@ -621,15 +628,16 @@ async def run_in_tool_thread(
             lends.retire(_give_back)
 
     if borrowed is None and not await places.acquire(deadline):
-        raise TimeoutError
+        raise ToolNotStartedError
     remaining = deadline.remaining()
     if remaining is not None and remaining <= 0:
         _release_place()
-        raise TimeoutError
+        raise ToolNotStartedError
 
     loop = asyncio.get_running_loop()
     done: asyncio.Future[_ThreadOutcome] = loop.create_future()
     caller_ctx = contextvars.copy_context()
+    work_ended = threading.Event()
 
     def _worker() -> None:
         outcome: _ThreadOutcome
@@ -640,6 +648,7 @@ async def run_in_tool_thread(
         else:
             outcome = _ThreadOutcome(ok=True, payload=value)
         finally:
+            work_ended.set()
             _release_place()
         if loop.is_closed():
             if outcome.ok and on_drop is not None:
@@ -660,10 +669,15 @@ async def run_in_tool_thread(
         _release_place()
         raise
 
-    if remaining is None:
-        outcome = await done
-    else:
-        outcome = await asyncio.wait_for(done, timeout=remaining)
+    try:
+        if remaining is None:
+            outcome = await done
+        else:
+            outcome = await asyncio.wait_for(done, timeout=remaining)
+    except (TimeoutError, asyncio.CancelledError):
+        if not work_ended.is_set():
+            _warn_place_outlives_call(logger, name)
+        raise
     if outcome.ok:
         return outcome.payload
     raise outcome.payload
@@ -701,6 +715,15 @@ def _wake_tool_waiter(waiter: asyncio.Future[None]) -> None:
     """Wake *waiter*, which holds the place handed to it, unless it already left and passed the place on."""
     if not waiter.done():
         waiter.set_result(None)
+
+
+def _warn_place_outlives_call(logger: logging.Logger, name: str | None) -> None:
+    """Log the one ``WARNING`` for a tool thread whose caller left while it runs and keeps its place."""
+    tail = "outlived its call; its thread keeps one of the file system's places until it returns"
+    if name is None:
+        logger.warning("a tool thread %s", tail)
+    else:
+        logger.warning("tool %s %s", name, tail)
 
 
 def _deliver_tool_result(

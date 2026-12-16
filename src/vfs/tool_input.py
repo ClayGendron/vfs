@@ -30,7 +30,7 @@ from vfs.binding import (
     words_take_stdin,
 )
 from vfs.deadline import Deadline
-from vfs.offload import ToolPlaces, run_in_tool_thread
+from vfs.offload import ToolNotStartedError, ToolPlaces, run_in_tool_thread
 from vfs.ops import ByteRange
 from vfs.paths import Path, absolute_from_cwd
 from vfs.results import ErrorKind, Rows, Run, Severity, classified, refused
@@ -244,9 +244,16 @@ def bind_refusal_run(face: Path, refusal: BindRefusal) -> Run:
     )
 
 
-def timeout_run(tool_name: str, face: Path) -> Run:
-    """Build a status-124 timeout ``Run`` stating that the tool may still be running."""
-    detail = f"{tool_name}: deadline passed; the tool may still be running"
+def timeout_run(tool_name: str, face: Path, cause: TimeoutError | None = None) -> Run:
+    """Build a status-124 timeout ``Run`` stating that the tool may still be running.
+
+    Where *cause* is :class:`ToolNotStartedError`, the deadline passed before the
+    work got a place, and the ``Run`` states instead that the tool did not start.
+    """
+    if isinstance(cause, ToolNotStartedError):
+        detail = f"{tool_name}: deadline passed before the tool got a place; it did not start"
+    else:
+        detail = f"{tool_name}: deadline passed; the tool may still be running"
     return run_of(refused("exec", classified(ErrorKind.timeout, face, detail=detail)))
 
 
@@ -290,7 +297,9 @@ async def prepare_call_input(
     if words_bytes > input_budget:
         return input_budget_run(table.tool_name, face, input_budget)
 
-    on_timeout = (lambda: unsent_timeout_run(face)) if unsent_timeout else (lambda: timeout_run(table.tool_name, face))
+    on_timeout: Callable[[TimeoutError], Run] = (
+        (lambda _exc: unsent_timeout_run(face)) if unsent_timeout else partial(timeout_run, table.tool_name, face)
+    )
 
     if not is_json_text_word and (words_bytes >= offload_bytes or len(words) >= offload_values):
         deadline = deadline or Deadline.after(timeout_seconds)
@@ -301,8 +310,8 @@ async def prepare_call_input(
                 deadline,
                 logger=logger,
             )
-        except TimeoutError:
-            return on_timeout()
+        except TimeoutError as exc:
+            return on_timeout(exc)
     else:
         bound = bind_words(table, words, stdin_connected=stdin is not None)
 
@@ -320,8 +329,8 @@ async def prepare_call_input(
                     decoded = await run_in_tool_thread(
                         places, partial(_decode_json_stdin, table, face, stdin), deadline, logger=logger
                     )
-                except TimeoutError:
-                    return on_timeout()
+                except TimeoutError as exc:
+                    return on_timeout(exc)
             else:
                 decoded = _decode_json_stdin(table, face, stdin)
             if isinstance(decoded, Run):
@@ -346,8 +355,8 @@ async def prepare_call_input(
                     deadline,
                     logger=logger,
                 )
-            except TimeoutError:
-                return on_timeout()
+            except TimeoutError as exc:
+                return on_timeout(exc)
         else:
             stdin_bound = _bind_stdin_value(table, face, bound.stdin_target, stdin, total_brought, input_budget)
         if isinstance(stdin_bound, Run):
@@ -476,7 +485,7 @@ async def _read_at_path(
     logger: logging.Logger,
     stat_file: StatFile,
     read_file: ReadFile,
-    on_timeout: Callable[[], Run],
+    on_timeout: Callable[[TimeoutError], Run],
 ) -> tuple[str, int, Deadline | None] | Run:
     """Resolve one ``@path`` via public ``stat`` and bounded ranged ``read`` as the caller."""
     target_path = absolute_from_cwd(str(cwd), req.raw_path)
@@ -525,8 +534,8 @@ async def _read_at_path(
                 deadline,
                 logger=logger,
             )
-        except TimeoutError:
-            return on_timeout()
+        except TimeoutError as exc:
+            return on_timeout(exc)
     else:
         finalized = _finalize_file_bytes(table, face, req, raw_bytes, text_val, total_brought)
 
