@@ -132,17 +132,6 @@ FINDINGS: tuple[Finding, ...] = (
         "engine_work",
         shape=True,
     ),
-    Finding(
-        "A page of vectors is one statement",
-        "1bc11eba",
-        "postgres",
-        _PAGE,
-        "largest_flight_sent",
-        note=(
-            f"the head below already sends the page as one flight of {{below:{_PAGE}:largest_flight_sent}} "
-            "bytes, its driver pipelining the rows"
-        ),
-    ),
     Finding("A page of vectors is one statement", "1bc11eba", "postgres", _PAGE, "temp_blocks_written"),
     Finding(
         "The rights cache counts entries and bytes fill first",
@@ -292,7 +281,7 @@ _FINDINGS_NOTE = (
 _SHAPES_NOTE = (
     "Each cell is the measured ratio (or value) and its verdict against the head below; the first head on "
     "each engine has no baseline, so a value past its bound reads *red* there and fails nothing. Only checks "
-    "that are not a pass on some file are listed."
+    "that are not a pass on some file are listed; a check absent everywhere else is left out."
 )
 _LEDGER_NOTE = (
     "What each commit added to the code against the one below, computed from the diff: lines under `src/` "
@@ -448,12 +437,12 @@ def _shapes(by_engine: dict[str, list[dict[str, Any]]]) -> list[str]:
     passing = 0
     for shape in SHAPES:
         cells = [found.get((shape.name, shape.count)) for found in verdicts]
-        if all(v is not None and v.kind == "pass" for v in cells):
+        if all(v is None or v.kind in ("pass", "absent") for v in cells):
             passing += 1
             continue
         shown = [_shape_cell(v) for v in cells]
         lines.append(f"| `{shape.name}` | {shape.count} | {shape.bound} | {' | '.join(shown)} |")
-    return [*lines, "", f"{passing} other shape checks pass on every file.", ""]
+    return [*lines, "", f"{passing} other shape checks pass, or do not apply, on every file.", ""]
 
 
 def _ledger(results: list[dict[str, Any]]) -> list[str]:
