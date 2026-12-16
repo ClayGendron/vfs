@@ -23,3 +23,5 @@ manual = (await fs.read("/bin/word_count", authority=Authority.system())).one().
 ::: vfs.tool
 
 ::: vfs.Tool
+
+::: vfs.ToolError

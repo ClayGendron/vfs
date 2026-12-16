@@ -97,7 +97,11 @@ schedule.close()
 
 On SQLite the pass shares the file's one writer with your writes, so run a long pass while the file is quiet. Postgres has no such wait.
 
-## Step 7: Rebuild After You Upgrade
+## Step 7: Close `/bin` Before Giving Agents Tools
+
+Because a new file system gives everyone `read_write` at `/`, and a registered [tool](../reference/glossary.md#tool)'s rights follow the tree, any caller who can write everywhere can call every tool unless `/bin` has its own posture. Before registering tools for agents, close `/bin` with `set_posture("/bin", "none", authority=Authority.system())` and grant `contribute` (to run) or `read` (to inspect the manual) per tool and principal.
+
+## Step 8: Rebuild After You Upgrade
 
 **After you upgrade VFS, run `rebuild`.** An upgrade can change how the index's grams are made. Until `rebuild` publishes a new index, a `grep` that reads the index may answer `unavailable`, and the error says to run `rebuild`. Every other call is served while you wait, and so is a `grep` that reads no index.
 
@@ -109,4 +113,5 @@ Upgrade every process on a store before you run `rebuild`. A process older than 
 - **You kept the records with the files.** A database mounted beneath a memory root keeps only its files, and VFS warns once when that is the shape.
 - **You chose the engine for the load.** SQLite for a local application, Postgres for long batches and many writers.
 - **You scheduled the retention pass.** `destroy`, run once a day as the system actor beside `rebuild`, removes what has expired from the trash and the kernel's records including the call log, and nothing is removed until it runs.
+- **You closed `/bin` before granting tools.** Setting a `"none"` posture on `/bin` ensures tools are invisible and uncallable until granted.
 - **You rebuild after an upgrade.** Until the rebuild publishes, a `grep` that reads the index may answer `unavailable`.

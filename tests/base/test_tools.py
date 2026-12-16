@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import datetime
+import json
+import logging
+import subprocess
+import sys
+import threading
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import pytest
+from pydantic import AfterValidator, BaseModel
+from sqlalchemy import select
 
 from tests.support.base_doubles import BindableStorage, RecorderStorage
 from tests.support.server_schemas import server_storage
@@ -17,25 +27,35 @@ from vfs import (
     InMemoryStorage,
     Principal,
     SQLiteStorage,
+    Tool,
+    ToolError,
     policy,
     tool,
 )
 from vfs import catalogue as catalogue_module
-from vfs.catalogue import CATALOGUE_SLICE
+from vfs import offload as offload_module
+from vfs.catalogue import (
+    CATALOGUE_SLICE,
+    TOOL_CHECK_OFFLOAD_BYTES,
+    TOOL_CHECK_OFFLOAD_VALUES,
+    TOOL_INPUT_BYTES,
+    TOOL_OUTPUT_BYTES,
+)
 from vfs.deadline import row_ceiling, verb_ceilings
 from vfs.kernel_store.stamps import Stamp, stamps_in_turn
 from vfs.kernel_store.turns import NO_TURN
 from vfs.offload import MEASURE_OFFLOAD_ITEMS
 from vfs.paths import MAX_PATH_LENGTH, Path
-from vfs.results import ErrorKind, Outcome, Rows, Rungs, Severity, classified
-from vfs.steps import LsStep, ReadStep, StatStep
+from vfs.results import ErrorKind, Outcome, Rows, Run, Rungs, Severity, classified
+from vfs.steps import ExecStep, LsStep, ReadStep, StatStep, WriteStep
 from vfs.storage import TransportError
 from vfs.storage.protocol import RUNGS_AT
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Callable
     from pathlib import Path as FsPath
 
+    from vfs.kernel_store.store import KernelStore, Transaction
     from vfs.ops import Op
     from vfs.session import AsyncSession
     from vfs.storage.backends.database import DatabaseStorage
@@ -1112,3 +1132,1298 @@ async def test_ten_thousand_tools_rights_and_page_counts(engine: str, tmp_path: 
         dense_page = await fs.ls("/bin", limit=50, authority=carol)
         assert dense_page.success and len(dense_page.rows) == 50 and dense_page.next_after is not None
         assert rungs_calls == 1 and asked_widths == [CATALOGUE_SLICE + 1]
+
+
+# ---------------------------------------------------------------------------
+# Part 5: exec of registered tools under /bin
+# ---------------------------------------------------------------------------
+
+
+async def _fetch_call_rows(store: KernelStore) -> list[dict[str, Any]]:
+    await store.drain()
+    calls = store.tables.calls
+
+    async def _read(tx: Transaction) -> list[dict[str, Any]]:
+        result = await tx.execute(select(calls).order_by(calls.c.call_id))
+        return [dict(row) for row in result.mappings().all()]
+
+    return await store.query(_read)
+
+
+def _annotated_tool(
+    fn: Callable[..., Any],
+    annotations: dict[str, Any],
+    *,
+    name: str | None = None,
+    deadline: float | None = None,
+) -> Tool:
+    """Attach live annotation objects under PEP 563 and wrap with ``@tool``."""
+    fn.__annotations__ = annotations
+    return tool(name=name, deadline=deadline)(fn)
+
+
+async def test_exec_rung_table_capabilities_mask_head_closed_and_storage_support() -> None:
+    """Mutant: admit below contribute, leak via validator, allow masked exec, or misreport capabilities."""
+    body_calls: list[str] = []
+    validator_calls: list[str] = []
+
+    def _spy_check(v: str) -> str:
+        validator_calls.append(v)
+        return v
+
+    def _echo_impl(text: str) -> str:
+        """Echo text back."""
+        body_calls.append(text)
+        return text
+
+    echo_tool = _annotated_tool(
+        _echo_impl,
+        {"text": Annotated[str, AfterValidator(_spy_check)], "return": str},
+        name="echo_tool",
+    )
+
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    # Without tools, capabilities() omits exec; once registered, capabilities() holds exec.
+    assert "exec" not in fs.capabilities()
+    fs.add_tool(echo_tool)
+    assert "exec" in fs.capabilities()
+
+    # /bin itself answers vfs.unsupported, 126, "is a directory", with zero rights reads.
+    rec = recorded(storage)
+    head_run = await fs.exec("/bin", authority=ANN)
+    assert not head_run.success and head_run.exit_code == 126
+    assert head_run.errors[0].kind == ErrorKind.unsupported and "is a directory" in head_run.errors[0].message
+    assert len(rec.verbs()) == 0
+
+    # Rung table across every level for registered and absent names.
+    assert (await fs.set_posture("/bin", "none", authority=SYSTEM)).success
+    levels: tuple[tuple[str, str, ErrorKind | None, int], ...] = (
+        ("none", "u_none", ErrorKind.not_found, 127),
+        ("list", "u_list", ErrorKind.permission_denied, 126),
+        ("read", "u_read", ErrorKind.permission_denied, 126),
+        ("add", "u_add", ErrorKind.permission_denied, 126),
+        ("contribute", "u_contrib", None, 0),
+        ("read_write", "u_rw", None, 0),
+    )
+    for level, principal, expected_kind, expected_code in levels:
+        who = Authority.of(Principal(principal))
+        if level != "none":
+            assert (await fs.grant("/bin/echo_tool", principal, level, authority=SYSTEM)).success  # type: ignore[arg-type]
+            assert (await fs.grant("/bin/absent_tool", principal, level, authority=SYSTEM)).success  # type: ignore[arg-type]
+        body_calls.clear()
+        validator_calls.clear()
+        reg_res = await fs.exec("/bin/echo_tool", arguments={"text": "hi"}, authority=who)
+        if expected_kind is None:
+            assert reg_res.success and reg_res.exit_code == 0 and reg_res.stdout == "hi"
+            assert body_calls == ["hi"] and validator_calls == ["hi"]
+        else:
+            assert not reg_res.success and reg_res.exit_code == expected_code
+            assert [e.kind for e in reg_res.errors] == [expected_kind]
+            if expected_kind == ErrorKind.permission_denied:
+                assert "contribute" in reg_res.errors[0].message
+            assert body_calls == [] and validator_calls == []
+
+        abs_res = await fs.exec("/bin/absent_tool", arguments={"text": "hi"}, authority=who)
+        assert not abs_res.success and abs_res.exit_code == 127
+        assert [e.kind for e in abs_res.errors] == [ErrorKind.not_found]
+
+    # Deeper path under a visible tool answers wrong_kind (126), never enters host code.
+    deeper = await fs.exec("/bin/echo_tool/extra", arguments={"text": "hi"}, authority=SYSTEM)
+    assert not deeper.success and deeper.exit_code == 126 and deeper.errors[0].kind == ErrorKind.wrong_kind
+
+    # Failed rungs_at enters no host code and answers classified refusal.
+    async def _fail_rungs(*_a: Any, **_kw: Any) -> Rungs:
+        return Rungs(ops=(RUNGS_AT,), errors=[classified(ErrorKind.unavailable, Path("/"), detail="down")])
+
+    storage.rungs_at = _fail_rungs  # type: ignore[method-assign]
+    body_calls.clear()
+    validator_calls.clear()
+    failed_proof = await fs.exec("/bin/echo_tool", arguments={"text": "hi"}, authority=ANN)
+    assert not failed_proof.success and failed_proof.exit_code == 126
+    assert failed_proof.errors[0].kind == ErrorKind.unavailable
+    assert body_calls == [] and validator_calls == []
+
+    # Closed file system answers closed refusal before anything else.
+    await fs.close()
+    closed_res = await fs.exec("/bin/echo_tool", arguments={"text": "hi"}, authority=SYSTEM)
+    assert not closed_res.success and closed_res.exit_code == 126
+    assert closed_res.errors[0].kind == ErrorKind.backend_unavailable
+
+    # Root built with deny_ops=["exec"] masks exec with 0 rights reads and omits exec from capabilities().
+    masked_store = InMemoryStorage()
+    masked_fs = AsyncVirtualFileSystem(storage=masked_store, deny_ops=("exec",))
+    masked_fs.add_tool(echo_tool)
+    assert "exec" not in masked_fs.capabilities()
+    rec_m = recorded(masked_store)
+    for caller in (SYSTEM, ANN, ANON):
+        for target in ("/bin/echo_tool", "/bin/absent_tool"):
+            r = await masked_fs.exec(target, arguments={"text": "hi"}, authority=caller)
+            assert not r.success and r.exit_code == 126 and r.errors[0].kind == ErrorKind.unsupported
+    assert len(rec_m.verbs()) == 0
+    await masked_fs.close()
+
+    # Storage declaring no grant verbs runs the tool for every caller; grant storage without rungs_at refuses 126.
+    class _OpenStore:
+        name = "open"
+        description = "No grants."
+
+        def capabilities(self) -> frozenset[Op]:
+            return frozenset({"read", "stat", "ls"})
+
+        async def read(self, **_kw: Any) -> Rows[Any]:
+            return Rows(ops=("read",))
+
+        async def stat(self, **_kw: Any) -> Rows[Any]:
+            return Rows(ops=("stat",))
+
+        async def ls(self, **_kw: Any) -> Rows[Any]:
+            return Rows(ops=("ls",))
+
+        async def tree(self, **_kw: Any) -> Rows[Any]:
+            return Rows(ops=("tree",))
+
+    class _GrantsOnlyStore(_OpenStore):
+        name = "grants-only"
+
+        def capabilities(self) -> frozenset[Op]:
+            return frozenset({"read", "stat", "ls", "grant", "grants"})
+
+        async def grant(self, **_kw: Any) -> Outcome:
+            return Outcome(ops=("grant",))
+
+    open_fs = AsyncVirtualFileSystem(storage=_OpenStore())
+    open_fs.add_tool(echo_tool)
+    assert (await open_fs.exec("/bin/echo_tool", arguments={"text": "ok"}, authority=ANN)).stdout == "ok"
+    assert (await open_fs.exec("/bin/echo_tool", arguments={"text": "ok"}, authority=ANON)).stdout == "ok"
+    await open_fs.close()
+
+    unsup_fs = AsyncVirtualFileSystem(storage=_GrantsOnlyStore())
+    unsup_fs.add_tool(echo_tool)
+    for target in ("/bin/echo_tool", "/bin/absent_tool"):
+        r = await unsup_fs.exec(target, arguments={"text": "ok"}, authority=ANN)
+        assert not r.success and r.exit_code == 126 and r.errors[0].kind == ErrorKind.unsupported
+    await unsup_fs.close()
+
+
+async def test_exec_non_leakage_anonymous_and_policy_consultation(tmp_path: FsPath) -> None:
+    """Mutant: leak hidden tool presence via exec, misclassify anonymous, or allow non-system policy re-entry."""
+    s_with = SQLiteStorage(path=tmp_path / "exec_with.db")
+    s_without = SQLiteStorage(path=tmp_path / "exec_without.db")
+    f_with = AsyncVirtualFileSystem(storage=s_with)
+    f_without = AsyncVirtualFileSystem(storage=s_without)
+
+    @tool
+    def visible_tool(x: int = 1) -> int:
+        return x
+
+    @tool
+    def hidden_tool(x: int) -> int:
+        return x
+
+    for fs in (f_with, f_without):
+        fs.add_tool(visible_tool)
+        assert (await fs.set_posture("/bin", "none", authority=SYSTEM)).success
+        assert (await fs.grant("/bin/visible_tool", "ann", "contribute", authority=SYSTEM)).success
+    f_with.add_tool(hidden_tool)
+
+    oversized = "{" + " " * (TOOL_INPUT_BYTES + 1) + "}"
+    leak_probes = [
+        lambda f: f.exec("/bin/hidden_tool", authority=ANN),
+        lambda f: f.exec("/bin/hidden_tool", ["--help"], authority=ANN),
+        lambda f: f.exec("/bin/hidden_tool", arguments={"bad": 1}, authority=ANN),
+        lambda f: f.exec("/bin/hidden_tool", arguments={"x": 1}, authority=ANN),
+        lambda f: f.exec("/bin/hidden_tool", ["--flag"], authority=ANN),
+        lambda f: f.exec("/bin/hidden_tool", stdin=b"in", authority=ANN),
+        lambda f: f.exec("/bin/hidden_tool", ["--json", oversized], authority=ANN),
+    ]
+    for probe in leak_probes:
+        sql_w = recorded(s_with)
+        sql_wo = recorded(s_without)
+        rw = await probe(f_with)
+        rwo = await probe(f_without)
+        assert (rw.success, rw.exit_code, rw.stdout, rw.stderr) == (rwo.success, rwo.exit_code, rwo.stdout, rwo.stderr)
+        assert [(e.kind, e.path, e.message) for e in rw.errors] == [(e.kind, e.path, e.message) for e in rwo.errors]
+        assert len(sql_w) == len(sql_wo)
+
+    # Anonymous beneath none, list, read, add -> vfs.unauthenticated (126) for registered and absent alike.
+    for posture in ("none", "list", "read", "add"):
+        assert (await f_with.set_posture("/bin", posture, authority=SYSTEM)).success  # type: ignore[arg-type]
+        for target in ("/bin/hidden_tool", "/bin/no_such"):
+            ans = await f_with.exec(target, arguments={"x": 1}, authority=ANON)
+            assert not ans.success and ans.exit_code == 126
+            assert [e.kind for e in ans.errors] == [ErrorKind.unauthenticated]
+    assert (await f_with.set_posture("/bin", "contribute", authority=SYSTEM)).success
+    assert (await f_with.exec("/bin/hidden_tool", arguments={"x": 7}, authority=ANON)).stdout == "7\n"
+    await f_with.close()
+    await f_without.close()
+
+    # Tool call from inside a policy consultation: vfs.invalid for named (0 rights reads, 0 validators); system runs.
+    store = InMemoryStorage()
+    v_hits: list[int] = []
+    pol_results: list[Run] = []
+    pol_calls: list[str] = []
+
+    def _val(n: int) -> int:
+        v_hits.append(n)
+        return n
+
+    def _inner_impl(n: int = 1) -> int:
+        return n + 1
+
+    inner_tool = _annotated_tool(
+        _inner_impl,
+        {"n": Annotated[int, AfterValidator(_val)], "return": int},
+        name="inner_tool",
+    )
+
+    holder: list[AsyncVirtualFileSystem] = []
+
+    @policy
+    async def reentrant(step: ExecStep) -> Decision:
+        pol_calls.append(step.path)
+        if step.path == "/bin/outer_tool":
+            rec_inner = recorded(store)
+            pol_results.append(await holder[0].exec("/bin/inner_tool", arguments={"n": 2}, authority=ANN))
+            assert len(rec_inner.verbs()) == 0
+            pol_results.append(await holder[0].exec("/bin/inner_tool", arguments={"n": 2}, authority=SYSTEM))
+        return Decision.allow()
+
+    @tool
+    def outer_tool() -> str:
+        return "outer"
+
+    pfs = AsyncVirtualFileSystem(storage=store, policies=[reentrant])
+    holder.append(pfs)
+    pfs.add_tool(outer_tool)
+    pfs.add_tool(inner_tool)
+    res = await pfs.exec("/bin/outer_tool", authority=ANN)
+    assert res.success and res.stdout == "outer"
+    assert not pol_results[0].success and pol_results[0].exit_code == 2
+    assert pol_results[0].errors[0].kind == ErrorKind.invalid
+    assert pol_results[1].success and pol_results[1].stdout == "3\n"
+    assert v_hits == [2]  # only system's inner call ran the validator
+    assert pol_calls == ["/bin/outer_tool"]  # system's inner call asked no policy
+    await pfs.close()
+
+
+async def test_exec_help_spellings_policies_validator_order_and_mutation_isolation() -> None:
+    """Mutant: diverge --json vs arguments= steps, run policy before validator, or let policy mutate args."""
+    order: list[str] = []
+    seen_steps: list[ExecStep] = []
+    received: list[Any] = []
+    deny_flag = False
+    default_list: list[str] = ["orig"]
+
+    def _track_val(x: str) -> str:
+        order.append("validator")
+        return x
+
+    def _work_impl(text: str = "def", items: list[str] = default_list) -> dict[str, Any]:
+        """Do work on text."""
+        order.append("body")
+        received.append((text, items))
+        return {"text": text, "items": items, "same_default": items is default_list}
+
+    work = _annotated_tool(
+        _work_impl,
+        {
+            "text": Annotated[str, AfterValidator(_track_val)],
+            "items": list[str],
+            "return": dict[str, Any],
+        },
+        name="work",
+    )
+
+    @policy
+    async def judge_exec(step: ExecStep) -> Decision:
+        order.append("policy")
+        seen_steps.append(step)
+        if step.arguments is not None and isinstance(step.arguments.get("items"), list):
+            step.arguments["items"].append("MUTATED_BY_POLICY")
+        if deny_flag:
+            return Decision.deny("blocked by host")
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(policies=[judge_exec])
+    fs.add_tool(work)
+    assert (await fs.set_posture("/bin", "none", authority=SYSTEM)).success
+    assert (await fs.grant("/bin/work", "ann", "contribute", authority=SYSTEM)).success
+    bob = Authority.of(Principal("bob"))
+    carol = Authority.of(Principal("carol"))
+    assert (await fs.grant("/bin/work", "bob", "read", authority=SYSTEM)).success
+    assert (await fs.grant("/bin/work", "carol", "list", authority=SYSTEM)).success
+
+    # --help at read prints exact manual, runs nothing, asks policy once; at list refuses permission_denied.
+    manual = (await fs.read("/bin/work", authority=bob)).one().content
+    help_run = await fs.exec("/bin/work", ["--help"], authority=bob)
+    assert help_run.success and help_run.exit_code == 0 and help_run.stdout == manual
+    assert received == []
+    assert len(seen_steps) == 1 and seen_steps[0].args == ("--help",) and seen_steps[0].arguments is None
+
+    help_list = await fs.exec("/bin/work", ["--help"], authority=carol)
+    assert not help_list.success and help_list.exit_code == 126
+    assert help_list.errors[0].kind == ErrorKind.permission_denied
+
+    # arguments={...} and --json produce equal answers and equal ExecSteps; validator runs before policy;
+    # policy mutation does not reach function; omitted keys keep function's own mutable default object.
+    seen_steps.clear()
+    order.clear()
+    r_obj = await fs.exec("/bin/work", arguments={"text": "hello", "items": ["a"]}, authority=ANN)
+    assert order == ["validator", "policy", "body"]
+    order.clear()
+    r_json = await fs.exec("/bin/work", ["--json", '{"text": "hello", "items": ["a"]}'], authority=ANN)
+    assert order == ["validator", "policy", "body"]
+    assert r_obj.stdout == r_json.stdout == '{"text":"hello","items":["a"],"same_default":false}\n'
+    assert len(seen_steps) == 2
+    assert seen_steps[0].args == () and seen_steps[1].args == ()
+    assert seen_steps[0].path == seen_steps[1].path == Path("/bin/work")
+    assert received == [("hello", ["a"]), ("hello", ["a"])]
+
+    # No word and no object runs with empty object and keeps the function's own mutable default object.
+    r_empty = await fs.exec("/bin/work", authority=ANN)
+    assert r_empty.success and json.loads(r_empty.stdout) == {
+        "text": "def",
+        "items": ["orig"],
+        "same_default": True,
+    }
+
+    # Policy denial answers vfs.permission_denied.policy (126) and never enters body; system skips policy.
+    deny_flag = True
+    received.clear()
+    denied = await fs.exec("/bin/work", arguments={"text": "nope"}, authority=ANN)
+    assert not denied.success and denied.exit_code == 126
+    assert denied.errors[0].kind == ErrorKind.policy_denied
+    assert received == []
+
+    sys_ok = await fs.exec("/bin/work", arguments={"text": "sys"}, authority=SYSTEM)
+    assert sys_ok.success and len(received) == 1
+
+    # Call sent twice runs twice; cwd and env accepted and reach nothing.
+    deny_flag = False
+    received.clear()
+    assert (await fs.exec("/bin/work", arguments={"text": "twice"}, cwd="/", env={"K": "V"}, authority=ANN)).success
+    assert (await fs.exec("/bin/work", arguments={"text": "twice"}, cwd="/", env={"K": "V"}, authority=ANN)).success
+    assert len(received) == 2
+    await fs.close()
+
+
+async def test_exec_strict_validation_secrets_arguments_walk_budgets_and_words(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Mutant: coerce lax types, leak secrets in errors/logs, allow non-JSON arguments, or parse oversized input."""
+    secret = "SUPER_SECRET_TOKEN_987654"
+    parse_called = False
+
+    class _Nested(BaseModel):
+        region: Literal["us", "eu"]
+
+    def _bad_val(v: str) -> str:
+        if v == secret:
+            msg = f"rejected secret value {v}"
+            raise ValueError(msg)
+        return v
+
+    def _strict_impl(
+        count: int,
+        ratio: float = 1.0,
+        target: Any = None,
+        secret_field: str = "ok",
+        payload: bytes = b"",
+    ) -> dict[str, Any]:
+        nonlocal parse_called
+        parse_called = True
+        return {"count": count, "ratio": ratio, "payload_len": len(payload), "payload": payload}
+
+    strict_tool = _annotated_tool(
+        _strict_impl,
+        {
+            "count": int,
+            "ratio": float,
+            "target": _Nested | None,
+            "secret_field": Annotated[str, AfterValidator(_bad_val)],
+            "payload": bytes,
+            "return": dict[str, Any],
+        },
+        name="strict_tool",
+    )
+
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(strict_tool)
+
+    # Strict refusals: missing, extra_forbidden, str for int, 2.0 for int, NaN, nested bad choice,
+    # bad JSON, array root, 5000-deep array, and AfterValidator leaking secret in its message.
+    bad_json_cases: list[tuple[str, str]] = [
+        ("{}", "missing"),
+        (f'{{"count": 1, "unknown": "{secret}"}}', "extra_forbidden"),
+        (f'{{"count": "{secret}"}}', "int_type"),
+        ('{"count": 2.0}', "int_type"),
+        ('{"count": 1, "ratio": NaN}', "finite_number"),
+        (f'{{"count": 1, "target": {{"region": "{secret}"}}}}', "literal_error"),
+        (f'{{"count": 1, "secret_field": "{secret}"}}', "value_error"),
+        (f"not json {secret}", "json_invalid"),
+        (f'["{secret}"]', "model_type"),
+        ("[" * 5000 + "]" * 5000, "json_invalid"),
+    ]
+    with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
+        for raw, expected_type in bad_json_cases:
+            caplog.clear()
+            r = await fs.exec("/bin/strict_tool", ["--json", raw], authority=SYSTEM)
+            assert not r.success and r.exit_code == 2 and r.errors[0].kind == ErrorKind.invalid
+            assert expected_type in r.stderr, (raw, r.stderr)
+            assert "strict_tool" in r.stderr
+            assert secret not in r.stdout and secret not in r.stderr
+            assert all(secret not in e.message for e in r.errors)
+            assert all(secret not in rec.getMessage() for rec in caplog.records)
+        # Nested path format check: target.region
+        r_nest = await fs.exec(
+            "/bin/strict_tool", ["--json", '{"count": 1, "target": {"region": "ap"}}'], authority=SYSTEM
+        )
+        assert "target.region" in r_nest.stderr and "literal_error" in r_nest.stderr
+
+    # Int accepted for float, duplicate JSON key keeps last, int > 2^53 exact, bytes base64 in both spellings.
+    big_int = (1 << 53) + 12345
+    raw_bytes = b"\xff\x00\xfeabc"
+    b64 = base64.b64encode(raw_bytes).decode("ascii")
+    r_dup = await fs.exec(
+        "/bin/strict_tool",
+        ["--json", f'{{"count": 1, "count": {big_int}, "ratio": 1, "payload": "{b64}"}}'],
+        authority=SYSTEM,
+    )
+    assert r_dup.success and json.loads(r_dup.stdout)["count"] == big_int
+    assert json.loads(r_dup.stdout)["payload_len"] == len(raw_bytes)
+    assert base64.urlsafe_b64decode(json.loads(r_dup.stdout)["payload"]) == raw_bytes
+
+    r_obj_b64 = await fs.exec(
+        "/bin/strict_tool",
+        arguments={"count": 3, "ratio": 1, "payload": b64},
+        authority=SYSTEM,
+    )
+    assert r_obj_b64.success and base64.urlsafe_b64decode(json.loads(r_obj_b64.stdout)["payload"]) == raw_bytes
+
+    # arguments= walk refusals: set, date, integer key, non-finite float, self-reference cycle.
+    cyclic: dict[str, Any] = {}
+    cyclic["self"] = cyclic
+    bad_arg_cases: list[tuple[dict[str, Any], str]] = [
+        ({"count": 1, "extra": {1, 2}}, "extra"),
+        ({"count": 1, "when": datetime.date(2026, 1, 1)}, "when"),
+        ({"count": 1, "nested": {1: "bad"}}, "nested"),
+        ({"count": 1, "ratio": float("inf")}, "ratio"),
+        ({"count": 1, "loop": cyclic}, "loop"),
+    ]
+    for bad_obj, expected_place in bad_arg_cases:
+        r_bad = await fs.exec("/bin/strict_tool", arguments=bad_obj, authority=SYSTEM)
+        assert not r_bad.success and r_bad.exit_code == 2 and r_bad.errors[0].kind == ErrorKind.invalid
+        assert expected_place in r_bad.stderr
+
+    # One byte past TOOL_INPUT_BYTES answers 137 before parser; other words and connected stdin answer 2.
+    parse_called = False
+    too_big = "{" + " " * (TOOL_INPUT_BYTES - 1) + "}"
+    assert len(too_big.encode("utf-8")) == TOOL_INPUT_BYTES + 1
+    r_big = await fs.exec("/bin/strict_tool", ["--json", too_big], authority=SYSTEM)
+    assert not r_big.success and r_big.exit_code == 137 and r_big.errors[0].kind == ErrorKind.budget_exhausted
+    assert not parse_called
+
+    r_word = await fs.exec("/bin/strict_tool", ["--count", "1"], authority=SYSTEM)
+    assert not r_word.success and r_word.exit_code == 2 and "--json" in r_word.errors[0].message
+
+    r_stdin = await fs.exec("/bin/strict_tool", arguments={"count": 1}, stdin=b"hello", authority=SYSTEM)
+    assert not r_stdin.success and r_stdin.exit_code == 2 and r_stdin.errors[0].kind == ErrorKind.invalid
+    await fs.close()
+
+
+async def test_exec_return_conversions_output_budget_and_exceptions(caplog: pytest.LogCaptureFixture) -> None:
+    """Mutant: misconvert returns, drop Run normalization, allow oversized output, or leak traceback/kill loop."""
+    secret = "ARG_SECRET_XYZ"
+
+    class _Item(BaseModel):
+        k: str
+
+    class _Opaque:
+        pass
+
+    @tool
+    def ret_none() -> None:
+        return None
+
+    @tool
+    def ret_str() -> str:
+        return "plain no newline"
+
+    @tool
+    def ret_bytes() -> bytes:
+        return b"raw\xffbytes"
+
+    @tool
+    def ret_bytearray() -> bytearray:
+        return bytearray(b"ba")
+
+    @tool
+    def ret_memview() -> Any:
+        return memoryview(b"mv")
+
+    @tool
+    def ret_run() -> Run:
+        return Run(
+            ops=("cli",),
+            stdout="out\n",
+            stderr="err\n",
+            exit_code=126,
+            statuses=((126,),),
+            fuel_used=99,
+            errors=[classified(ErrorKind.policy_denied, Path("/x"), detail="blocked")],
+        )
+
+    @tool
+    def ret_failed_read() -> Rows[Any]:
+        return Rows(ops=("read",), errors=[classified(ErrorKind.not_found, Path("/missing"))])
+
+    @tool
+    def ret_ok_read() -> Rows[Any]:
+        return Rows(ops=("read",))
+
+    @tool
+    def ret_json(kind: str) -> Any:
+        if kind == "model":
+            return _Item(k="v")
+        if kind == "tuple":
+            return (1, 2)
+        if kind == "set":
+            return {7}
+        if kind == "dict_bytes":
+            return {"b": b"hi", "u": "café"}
+        if kind == "nan":
+            return float("nan")
+        return _Opaque()
+
+    @tool
+    def ret_huge() -> str:
+        return "x" * (TOOL_OUTPUT_BYTES + 1)
+
+    @tool
+    def raise_tool_err() -> str:
+        msg = "no such target"
+        raise ToolError(msg)
+
+    @tool
+    def raise_boom(secret_arg: str) -> str:
+        msg = f"boom without {len(secret_arg)}"
+        raise RuntimeError(msg)
+
+    @tool
+    def sync_sys_exit() -> str:
+        raise SystemExit(2)
+
+    @tool
+    async def async_sys_exit() -> str:
+        raise SystemExit(2)
+
+    @tool
+    def sync_kb() -> str:
+        raise KeyboardInterrupt
+
+    @tool
+    async def async_kb() -> str:
+        raise KeyboardInterrupt
+
+    @tool
+    def plain_thread_and_awaitable(mode: str) -> Any:
+        if mode == "thread":
+            return threading.get_ident()
+
+        async def _inner() -> str:
+            await asyncio.sleep(0)
+            return "awaited"
+
+        return _inner()
+
+    fs = AsyncVirtualFileSystem()
+    for t in (
+        ret_none,
+        ret_str,
+        ret_bytes,
+        ret_bytearray,
+        ret_memview,
+        ret_run,
+        ret_failed_read,
+        ret_ok_read,
+        ret_json,
+        ret_huge,
+        raise_tool_err,
+        raise_boom,
+        sync_sys_exit,
+        async_sys_exit,
+        sync_kb,
+        async_kb,
+        plain_thread_and_awaitable,
+    ):
+        fs.add_tool(t)
+
+    # Every row of return conversion table.
+    r0 = await fs.exec("/bin/ret_none", authority=SYSTEM)
+    assert r0.success and r0.exit_code == 0 and r0.stdout == "" and r0.stderr == ""
+
+    r1 = await fs.exec("/bin/ret_str", authority=SYSTEM)
+    assert r1.success and r1.exit_code == 0 and r1.stdout == "plain no newline"
+
+    r2 = await fs.exec("/bin/ret_bytes", authority=SYSTEM)
+    assert r2.success and r2.exit_code == 0 and r2.stdout == "raw\ufffdbytes"
+
+    assert (await fs.exec("/bin/ret_bytearray", authority=SYSTEM)).stdout == "ba"
+    assert (await fs.exec("/bin/ret_memview", authority=SYSTEM)).stdout == "mv"
+
+    r_run = await fs.exec("/bin/ret_run", authority=SYSTEM)
+    assert r_run.ops == ("exec",) and r_run.success and r_run.exit_code == 126
+    assert r_run.stdout == "out\n" and r_run.stderr == "err\n"
+    assert r_run.statuses == () and r_run.fuel_used == 0 and r_run.saved == ()
+    assert len(r_run.errors) == 1 and r_run.errors[0].severity == Severity.warning
+
+    r_fail_read = await fs.exec("/bin/ret_failed_read", authority=SYSTEM)
+    assert r_fail_read.success and r_fail_read.exit_code == 1 and r_fail_read.stdout == ""
+    assert "/missing" in r_fail_read.stderr
+    assert len(r_fail_read.errors) == 1 and r_fail_read.errors[0].severity == Severity.warning
+
+    r_ok_read = await fs.exec("/bin/ret_ok_read", authority=SYSTEM)
+    assert r_ok_read.success and r_ok_read.exit_code == 0
+
+    assert (await fs.exec("/bin/ret_json", arguments={"kind": "model"}, authority=SYSTEM)).stdout == '{"k":"v"}\n'
+    assert (await fs.exec("/bin/ret_json", arguments={"kind": "tuple"}, authority=SYSTEM)).stdout == "[1,2]\n"
+    assert (await fs.exec("/bin/ret_json", arguments={"kind": "set"}, authority=SYSTEM)).stdout == "[7]\n"
+    assert (
+        await fs.exec("/bin/ret_json", arguments={"kind": "dict_bytes"}, authority=SYSTEM)
+    ).stdout == '{"b":"aGk=","u":"café"}\n'
+    for bad_kind in ("nan", "opaque"):
+        rb = await fs.exec("/bin/ret_json", arguments={"kind": bad_kind}, authority=SYSTEM)
+        assert rb.success and rb.exit_code == 1 and rb.stderr == "ret_json: tool failed\n"
+
+    # Output 1 byte past TOOL_OUTPUT_BYTES -> 137 with empty streams, success=False, message says tool ran.
+    rh = await fs.exec("/bin/ret_huge", authority=SYSTEM)
+    assert not rh.success and rh.exit_code == 137 and rh.stdout == "" and rh.stderr == ""
+    assert rh.errors[0].kind == ErrorKind.budget_exhausted and "ran" in rh.errors[0].message.lower()
+
+    # Exceptions: ToolError, generic Exception (logged with traceback without args), SystemExit, KeyboardInterrupt.
+    rt = await fs.exec("/bin/raise_tool_err", authority=SYSTEM)
+    assert rt.success and rt.exit_code == 1 and rt.stderr == "no such target\n" and rt.errors == []
+
+    with caplog.at_level(logging.ERROR, logger="vfs.tools"):
+        caplog.clear()
+        re_boom = await fs.exec("/bin/raise_boom", arguments={"secret_arg": secret}, authority=SYSTEM)
+        assert re_boom.success and re_boom.exit_code == 1 and re_boom.stderr == "raise_boom: tool failed\n"
+        assert len(caplog.records) == 1
+        assert "RuntimeError" in caplog.records[0].getMessage()
+        assert secret not in caplog.records[0].getMessage()
+
+    for name in ("sync_sys_exit", "async_sys_exit", "sync_kb"):
+        rf = await fs.exec(f"/bin/{name}", authority=SYSTEM)
+        assert rf.success and rf.exit_code == 1 and rf.stderr == f"{name}: tool failed\n"
+        assert (await fs.ls("/", authority=SYSTEM)).success
+
+    # KeyboardInterrupt from an async body on the main thread's loop passes through uncaught.
+    with pytest.raises(KeyboardInterrupt):
+        await fs.exec("/bin/async_kb", authority=SYSTEM)
+
+    # Plain function runs off the loop thread; plain function returning an awaitable has it awaited.
+    loop_tid = threading.get_ident()
+    r_tid = await fs.exec("/bin/plain_thread_and_awaitable", arguments={"mode": "thread"}, authority=SYSTEM)
+    assert int(r_tid.stdout.strip()) != loop_tid
+    r_aw = await fs.exec("/bin/plain_thread_and_awaitable", arguments={"mode": "await"}, authority=SYSTEM)
+    assert r_aw.success and r_aw.stdout == "awaited"
+    await fs.close()
+
+
+async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: check/convert huge objects on the loop, use call_offloaded, or leak waiting places on timeout."""
+    loop_tid = threading.get_ident()
+    thread_starts: list[str] = []
+    offload_calls = 0
+
+    real_run_in_thread = offload_module.run_in_tool_thread
+
+    async def _spy_run_in_thread(*args: Any, **kwargs: Any) -> Any:
+        thread_starts.append("thread")
+        return await real_run_in_thread(*args, **kwargs)
+
+    async def _spy_call_offloaded(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal offload_calls
+        offload_calls += 1
+        msg = "call_offloaded must not be used for host tools"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(offload_module, "run_in_tool_thread", _spy_run_in_thread)
+    monkeypatch.setattr(catalogue_module, "run_in_tool_thread", _spy_run_in_thread)
+    monkeypatch.setattr(catalogue_module, "call_offloaded", _spy_call_offloaded)
+
+    step_tids: list[int] = []
+
+    @tool
+    async def async_echo(data: Any = None) -> Any:
+        return data
+
+    @tool
+    def plain_dict() -> dict[str, Any]:
+        return {"tid": threading.get_ident(), "n": 1}
+
+    @tool
+    async def async_big_ret(big: bool) -> Any:
+        if big:
+            return list(range(TOOL_CHECK_OFFLOAD_VALUES))
+        return {"small": 1}
+
+    @policy
+    async def spy_policy(step: ExecStep) -> Decision:
+        step_tids.append(threading.get_ident())
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(policies=[spy_policy], log=False)
+    fs.add_tool(async_echo)
+    fs.add_tool(plain_dict)
+    fs.add_tool(async_big_ret)
+
+    # JSON text 1 byte below TOOL_CHECK_OFFLOAD_BYTES -> checked on loop; at TOOL_CHECK_OFFLOAD_BYTES -> offloaded.
+    prefix = '{"data":"'
+    suffix = '"}'
+    below = prefix + ("a" * (TOOL_CHECK_OFFLOAD_BYTES - len(prefix) - len(suffix) - 1)) + suffix
+    at_cap = prefix + ("a" * (TOOL_CHECK_OFFLOAD_BYTES - len(prefix) - len(suffix))) + suffix
+    assert len(below.encode("utf-8")) == TOOL_CHECK_OFFLOAD_BYTES - 1
+    assert len(at_cap.encode("utf-8")) == TOOL_CHECK_OFFLOAD_BYTES
+
+    thread_starts.clear()
+    assert (await fs.exec("/bin/async_echo", ["--json", below], authority=ANN)).success
+    assert thread_starts == []
+
+    thread_starts.clear()
+    assert (await fs.exec("/bin/async_echo", ["--json", at_cap], authority=ANN)).success
+    assert len(thread_starts) == 1
+
+    # arguments= with TOOL_CHECK_OFFLOAD_VALUES values: walked, written, checked & step object built on tool thread.
+    big_list = list(range(TOOL_CHECK_OFFLOAD_VALUES))
+    real_dumps = json.dumps
+    real_loads = json.loads
+    dumps_tids: list[int] = []
+    loads_tids: list[int] = []
+
+    def _spy_dumps(*a: Any, **kw: Any) -> str:
+        dumps_tids.append(threading.get_ident())
+        return real_dumps(*a, **kw)
+
+    def _spy_loads(*a: Any, **kw: Any) -> Any:
+        loads_tids.append(threading.get_ident())
+        return real_loads(*a, **kw)
+
+    monkeypatch.setattr(catalogue_module.json, "dumps", _spy_dumps)
+    monkeypatch.setattr(catalogue_module.json, "loads", _spy_loads)
+    thread_starts.clear()
+    dumps_tids.clear()
+    loads_tids.clear()
+    assert (await fs.exec("/bin/async_echo", arguments={"data": big_list}, authority=ANN)).success
+    assert len(thread_starts) >= 1
+    assert dumps_tids and all(tid != loop_tid for tid in dumps_tids)
+    assert loads_tids and all(tid != loop_tid for tid in loads_tids)
+    monkeypatch.setattr(catalogue_module.json, "dumps", real_dumps)
+    monkeypatch.setattr(catalogue_module.json, "loads", real_loads)
+
+    # Plain function dict converted on its own thread (1 thread start total for body+conversion).
+    thread_starts.clear()
+    rp = await fs.exec("/bin/plain_dict", authority=ANN)
+    assert rp.success and json.loads(rp.stdout)["tid"] != loop_tid
+    assert len(thread_starts) == 1
+
+    # Async function: small return converted on loop (0 starts); big return converted on admitted thread (1 start).
+    thread_starts.clear()
+    assert (await fs.exec("/bin/async_big_ret", arguments={"big": False}, authority=ANN)).success
+    assert thread_starts == []
+    thread_starts.clear()
+    assert (await fs.exec("/bin/async_big_ret", arguments={"big": True}, authority=ANN)).success
+    assert len(thread_starts) == 1
+    assert offload_calls == 0
+
+    # With TOOL_WORKERS patched to 1 and place held: N offloaded checks to plain & async tools answer 124
+    # without entering parser, validator, or policy, and waiting count is 0 afterwards.
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    entered_hold = threading.Event()
+    release_hold = threading.Event()
+    v_entered = 0
+    pol_entered = 0
+    body_entered = 0
+
+    def _never_val(v: str) -> str:
+        nonlocal v_entered
+        v_entered += 1
+        return v
+
+    @tool(deadline=0.05)
+    def blocker() -> str:
+        entered_hold.set()
+        release_hold.wait(timeout=5.0)
+        return "done"
+
+    def _plain_waiter_impl(data: str) -> str:
+        nonlocal body_entered
+        body_entered += 1
+        return data
+
+    plain_waiter = _annotated_tool(
+        _plain_waiter_impl,
+        {"data": Annotated[str, AfterValidator(_never_val)], "return": str},
+        name="plain_waiter",
+        deadline=0.04,
+    )
+
+    async def _async_waiter_impl(data: str) -> str:
+        nonlocal body_entered
+        body_entered += 1
+        return data
+
+    async_waiter = _annotated_tool(
+        _async_waiter_impl,
+        {"data": Annotated[str, AfterValidator(_never_val)], "return": str},
+        name="async_waiter",
+        deadline=0.04,
+    )
+
+    @policy
+    async def count_pol(step: ExecStep) -> Decision:
+        nonlocal pol_entered
+        if step.path in ("/bin/plain_waiter", "/bin/async_waiter"):
+            pol_entered += 1
+        return Decision.allow()
+
+    qfs = AsyncVirtualFileSystem(policies=[count_pol])
+    for t in (blocker, plain_waiter, async_waiter):
+        qfs.add_tool(t)
+    t_block = asyncio.create_task(qfs.exec("/bin/blocker", authority=SYSTEM))
+    await asyncio.to_thread(entered_hold.wait, 2.0)
+
+    # 3 plain + 3 async calls with offloaded JSON text all answer 124 without touching validator/policy/body.
+    waiters = [qfs.exec("/bin/plain_waiter", ["--json", at_cap], authority=ANN) for _ in range(3)] + [
+        qfs.exec("/bin/async_waiter", ["--json", at_cap], authority=ANN) for _ in range(3)
+    ]
+    results = await asyncio.gather(*waiters)
+    assert all(not r.success and r.exit_code == 124 for r in results)
+    assert v_entered == 0 and pol_entered == 0 and body_entered == 0
+    assert qfs._tool_places.waiting_count == 0
+
+    # Plain calls waiting on a held place also answer 124; after held body releases, next call runs.
+    plain_small = await asyncio.gather(
+        *(qfs.exec("/bin/plain_waiter", arguments={"data": "x"}, authority=SYSTEM) for _ in range(3))
+    )
+    assert all(not r.success and r.exit_code == 124 for r in plain_small)
+    assert body_entered == 0 and qfs._tool_places.waiting_count == 0
+
+    release_hold.set()
+    await t_block
+    # Wait until blocker thread has released its place (poll state, no fixed sleep).
+    for _ in range(200):
+        if qfs._tool_places.held_count == 0:
+            break
+        await asyncio.sleep(0.005)
+    assert qfs._tool_places.held_count == 0
+    after_free = await qfs.exec("/bin/plain_waiter", arguments={"data": "ok"}, authority=SYSTEM)
+    assert after_free.success and after_free.stdout == "ok" and body_entered == 1
+    await qfs.close()
+    await fs.close()
+
+
+async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutant: wait for late threads/tasks at deadline, leak places across cancel/loop/fork, or hang close."""
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    @tool(deadline=0.04)
+    def slow_plain() -> str:
+        entered.set()
+        release.wait(timeout=5.0)
+        finished.set()
+        return "late-value"
+
+    swallow_started = asyncio.Event()
+    swallow_release = asyncio.Event()
+
+    @tool(deadline=0.04)
+    async def swallow_cancel() -> str:
+        swallow_started.set()
+        try:
+            await swallow_release.wait()
+        except asyncio.CancelledError:
+            await swallow_release.wait()
+        return "swallowed"
+
+    late_err_release = asyncio.Event()
+
+    @tool(deadline=0.04)
+    async def late_async_raise() -> str:
+        try:
+            await late_err_release.wait()
+        except asyncio.CancelledError:
+            await late_err_release.wait()
+            msg = "late boom"
+            raise RuntimeError(msg) from None
+        return "never"
+
+    @tool
+    async def default_deadline_hang() -> str:
+        await asyncio.sleep(60)
+        return "never"
+
+    cancel_started = asyncio.Event()
+    cancel_seen = False
+
+    @tool(deadline=5.0)
+    async def cancellable() -> str:
+        nonlocal cancel_seen
+        cancel_started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancel_seen = True
+            raise
+        return "never"
+
+    fs = AsyncVirtualFileSystem(shell_budgets={"deadline_ms": 50})
+    for t in (slow_plain, swallow_cancel, late_async_raise, default_deadline_hang, cancellable):
+        fs.add_tool(t)
+
+    # Plain deadline: returns 124 while still waiting; late return logs DEBUG on vfs.tools and changes nothing.
+    with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
+        caplog.clear()
+        r_plain = await fs.exec("/bin/slow_plain", authority=SYSTEM)
+        assert not r_plain.success and r_plain.exit_code == 124
+        assert "still be running" in r_plain.errors[0].message
+        assert entered.is_set() and not finished.is_set()
+        release.set()
+        await asyncio.to_thread(finished.wait, 2.0)
+        for _ in range(50):
+            if any(rec.levelno == logging.DEBUG for rec in caplog.records):
+                break
+            await asyncio.sleep(0.005)
+        assert any(rec.levelno == logging.DEBUG for rec in caplog.records)
+        assert all(rec.levelno <= logging.DEBUG for rec in caplog.records)
+
+    # Async swallowing cancellation answers 124 immediately at deadline; its late return logs DEBUG.
+    with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
+        caplog.clear()
+        r_swallow = await fs.exec("/bin/swallow_cancel", authority=SYSTEM)
+        assert not r_swallow.success and r_swallow.exit_code == 124
+        assert swallow_started.is_set()
+        swallow_release.set()
+        for _ in range(100):
+            if any("returned after deadline" in rec.getMessage() for rec in caplog.records):
+                break
+            await asyncio.sleep(0.005)
+        assert any("returned after deadline" in rec.getMessage() for rec in caplog.records)
+        assert all(rec.levelno <= logging.DEBUG for rec in caplog.records)
+
+    # Left task that later raises logs DEBUG and nothing above.
+    with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
+        caplog.clear()
+        r_late = await fs.exec("/bin/late_async_raise", authority=SYSTEM)
+        assert not r_late.success and r_late.exit_code == 124
+        late_err_release.set()
+        for _ in range(100):
+            if any("failed after deadline" in rec.getMessage() for rec in caplog.records):
+                break
+            await asyncio.sleep(0.005)
+        assert any("failed after deadline" in rec.getMessage() for rec in caplog.records)
+        assert all(rec.levelno <= logging.DEBUG for rec in caplog.records)
+
+    # Tool without deadline= uses shell_deadline_ms.
+    r_def = await fs.exec("/bin/default_deadline_hang", authority=SYSTEM)
+    assert not r_def.success and r_def.exit_code == 124
+
+    # Caller cancelling exec propagates CancelledError and cancels the tool task.
+    t_cancel = asyncio.create_task(fs.exec("/bin/cancellable", authority=SYSTEM))
+    await cancel_started.wait()
+    t_cancel.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t_cancel
+    assert cancel_seen
+
+    # Cancel while awaiting a place leaves count whole.
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    h_in = threading.Event()
+    h_rel = threading.Event()
+
+    @tool(deadline=5.0)
+    def hold_one() -> str:
+        h_in.set()
+        h_rel.wait(timeout=5.0)
+        return "held"
+
+    @tool(deadline=5.0)
+    def wait_one() -> str:
+        return "ran"
+
+    fs.add_tool(hold_one)
+    fs.add_tool(wait_one)
+    t_h = asyncio.create_task(fs.exec("/bin/hold_one", authority=SYSTEM))
+    await asyncio.to_thread(h_in.wait, 2.0)
+    t_w = asyncio.create_task(fs.exec("/bin/wait_one", authority=SYSTEM))
+    for _ in range(100):
+        if fs._tool_places.waiting_count == 1:
+            break
+        await asyncio.sleep(0.005)
+    t_w.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t_w
+    assert fs._tool_places.waiting_count == 0
+
+    # Leave a fresh swallowing task running at close() to verify close() cancels left tasks and returns immediately.
+    swallow_started.clear()
+    swallow_release.clear()
+    r_swallow2 = await fs.exec("/bin/swallow_cancel", authority=SYSTEM)
+    assert not r_swallow2.success and r_swallow2.exit_code == 124
+    assert len(fs._left_tool_tasks._tasks) >= 1
+
+    # close() cancels left tasks and returns even while a plain body is still held.
+    await fs.close()
+    swallow_release.set()
+    h_rel.set()
+    await t_h
+
+    # Subprocess tests: daemon thread does not hold process open, closed-loop thread frees place for 2nd loop,
+    # and os.fork() with a place held gives the child full TOOL_WORKERS places.
+    script = (
+        "import asyncio, os, threading\n"
+        "from vfs import AsyncVirtualFileSystem, Authority, tool\n"
+        "from vfs.offload import TOOL_WORKERS\n"
+        "entered = threading.Event()\n"
+        "release = threading.Event()\n"
+        "@tool(deadline=0.04)\n"
+        "def hold():\n"
+        "    entered.set()\n"
+        "    release.wait(timeout=10.0)\n"
+        "    return 'ok'\n"
+        "@tool\n"
+        "def quick():\n"
+        "    return 'fast'\n"
+        "fs = AsyncVirtualFileSystem()\n"
+        "fs.add_tool(hold)\n"
+        "fs.add_tool(quick)\n"
+        "loop1 = asyncio.new_event_loop()\n"
+        "r1 = loop1.run_until_complete(fs.exec('/bin/hold', authority=Authority.system()))\n"
+        "assert r1.exit_code == 124 and entered.is_set()\n"
+        "loop1.close()\n"
+        "if hasattr(os, 'fork'):\n"
+        "    pid = os.fork()\n"
+        "    if pid == 0:\n"
+        "        ok = (fs._tool_places.held_count == 0)\n"
+        "        os._exit(0 if ok else 1)\n"
+        "    _, status = os.waitpid(pid, 0)\n"
+        "    assert os.waitstatus_to_exitcode(status) == 0\n"
+        "release.set()\n"
+        "loop2 = asyncio.new_event_loop()\n"
+        "r2 = loop2.run_until_complete(fs.exec('/bin/quick', authority=Authority.system()))\n"
+        "assert r2.success and r2.stdout == 'fast'\n"
+        "loop2.run_until_complete(fs.close())\n"
+        "loop2.close()\n"
+        "# Leave another daemon plain tool held when process exits.\n"
+        "fs2 = AsyncVirtualFileSystem()\n"
+        "e2 = threading.Event()\n"
+        "@tool(deadline=0.03)\n"
+        "def forever():\n"
+        "    e2.set()\n"
+        "    threading.Event().wait(timeout=60.0)\n"
+        "    return 'never'\n"
+        "fs2.add_tool(forever)\n"
+        "r3 = asyncio.run(fs2.exec('/bin/forever', authority=Authority.system()))\n"
+        "assert r3.exit_code == 124 and e2.is_set()\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", script], check=False, capture_output=True, text=True, timeout=20)
+    assert proc.returncode == 0, proc.stderr
+
+
+async def test_exec_call_log_and_session_cut_save(tmp_path: FsPath) -> None:
+    """Mutant: drop call log rows, alter logged arguments/words, or bypass session output cutting/saving."""
+    seen_steps: list[Any] = []
+
+    @policy
+    async def observe(step: ExecStep | WriteStep) -> Decision:
+        seen_steps.append(step)
+        return Decision.allow()
+
+    @tool
+    def big_printer(size: int) -> str:
+        return "A" * size
+
+    storage = SQLiteStorage(path=tmp_path / "exec_log.db")
+    fs = AsyncVirtualFileSystem(storage=storage, policies=[observe])
+    fs.add_tool(big_printer)
+
+    # Direct call with arguments= vs --json: non-session returns 40,000 whole with saved=().
+    r_direct = await fs.exec("/bin/big_printer", arguments={"size": 40_000}, authority=ANN)
+    assert r_direct.success and len(r_direct.stdout) == 40_000 and r_direct.saved == ()
+    r_json = await fs.exec("/bin/big_printer", ["--json", '{"size": 10}'], authority=ANN)
+    assert r_json.success and len(r_json.stdout) == 10
+
+    direct_rows = await _fetch_call_rows(fs._kernel_store)
+    exec_rows = [row for row in direct_rows if row["verb"] == "exec"]
+    assert len(exec_rows) == 2
+    assert exec_rows[0]["parent_call_id"] is None and exec_rows[1]["parent_call_id"] is None
+    # Pin existing call log rule: arguments= keeps the object, --json keeps the words.
+    assert "40000" in (exec_rows[0]["arguments"] or "")
+    assert "--json" in (exec_rows[1]["arguments"] or "")
+
+    # Session call printing 40,000 chars: cut to <= 32,768, saved names 1 file under session folder with all 40,000,
+    # policy saw 1 ExecStep + 1 WriteStep, log holds call row with session/turn + 1 child write row.
+    seen_steps.clear()
+    sess = await fs.session("s1", principal="ann")
+    await sess.start_turn("turn-1")
+    r_sess = await sess.exec("/bin/big_printer", arguments={"size": 40_000})
+    assert r_sess.success
+    assert len(r_sess.stdout) + len(r_sess.stderr) <= 32_768
+    assert len(r_sess.saved) == 1
+    saved_path = r_sess.saved[0].path
+    saved_body = (await fs.read(saved_path, authority=SYSTEM)).one().content
+    assert saved_body == "A" * 40_000
+    step_types = [type(s) for s in seen_steps]
+    assert ExecStep in step_types and WriteStep in step_types
+
+    all_rows = await _fetch_call_rows(fs._kernel_store)
+    sess_exec = [r for r in all_rows if r["verb"] == "exec" and r["session_id"] == "s1"]
+    assert len(sess_exec) == 1
+    assert sess_exec[0]["session_owner_id"] == "ann" and sess_exec[0]["turn_id"] == "turn-1"
+    child_writes = [r for r in all_rows if r["verb"] == "write" and r["parent_call_id"] == sess_exec[0]["call_id"]]
+    assert len(child_writes) == 1
+    await fs.close()
+
+
+async def test_exec_edge_cases_help_denial_validator_failures_self_cancel_and_conversion_offload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutant: bypass --help policy denial, crash on validator/self-cancel errors, or skip conversion offload paths."""
+
+    # --help denied by policy returns vfs.permission_denied.policy (126).
+    @policy
+    async def deny_help(step: ExecStep) -> Decision:
+        if step.args == ("--help",):
+            return Decision.deny("help denied")
+        return Decision.allow()
+
+    @tool
+    def simple(x: Any = None) -> Any:
+        """Simple tool."""
+        return x
+
+    fs = AsyncVirtualFileSystem(policies=[deny_help])
+    fs.add_tool(simple)
+    r_hd = await fs.exec("/bin/simple", ["--help"], authority=ANN)
+    assert not r_hd.success and r_hd.exit_code == 126 and r_hd.errors[0].kind == ErrorKind.policy_denied
+
+    # Offloaded arguments= walk catches invalid non-JSON value on worker thread.
+    big_bad = {"ok": list(range(TOOL_CHECK_OFFLOAD_VALUES)), "bad": {1, 2}}
+    r_big_bad = await fs.exec("/bin/simple", arguments=big_bad, authority=SYSTEM)
+    assert not r_big_bad.success and r_big_bad.exit_code == 2 and "bad" in r_big_bad.stderr
+
+    # arguments= exceeding TOOL_INPUT_BYTES answers 137 budget_exhausted.
+    monkeypatch.setattr(catalogue_module, "TOOL_INPUT_BYTES", 64)
+    r_over = await fs.exec("/bin/simple", arguments={"x": "a" * 100}, authority=SYSTEM)
+    assert not r_over.success and r_over.exit_code == 137 and r_over.errors[0].kind == ErrorKind.budget_exhausted
+    monkeypatch.setattr(catalogue_module, "TOOL_INPUT_BYTES", TOOL_INPUT_BYTES)
+
+    # Validator raising ToolError, RuntimeError, and KeyboardInterrupt (on main thread & on offloaded thread).
+    def _val_err(v: str) -> str:
+        if v == "tool_err":
+            msg = "validator says no"
+            raise ToolError(msg)
+        if v == "runtime":
+            msg = "validator crash"
+            raise RuntimeError(msg)
+        if v.startswith("kb"):
+            raise KeyboardInterrupt
+        return v
+
+    def _val_tool_impl(v: str) -> str:
+        return v
+
+    val_tool = _annotated_tool(
+        _val_tool_impl,
+        {"v": Annotated[str, AfterValidator(_val_err)], "return": str},
+        name="val_tool",
+    )
+    fs.add_tool(val_tool)
+
+    r_vt = await fs.exec("/bin/val_tool", arguments={"v": "tool_err"}, authority=SYSTEM)
+    assert r_vt.success and r_vt.exit_code == 1 and r_vt.stderr == "validator says no\n"
+    r_vr = await fs.exec("/bin/val_tool", arguments={"v": "runtime"}, authority=SYSTEM)
+    assert r_vr.success and r_vr.exit_code == 1 and r_vr.stderr == "val_tool: tool failed\n"
+    with pytest.raises(KeyboardInterrupt):
+        await fs.exec("/bin/val_tool", arguments={"v": "kb"}, authority=SYSTEM)
+    # Offloaded validator raising KeyboardInterrupt on worker thread -> tool failed (status 1).
+    r_vkb_off = await fs.exec(
+        "/bin/val_tool",
+        arguments={"v": "kb" + ("x" * TOOL_CHECK_OFFLOAD_BYTES)},
+        authority=SYSTEM,
+    )
+    assert r_vkb_off.success and r_vkb_off.exit_code == 1 and r_vkb_off.stderr == "val_tool: tool failed\n"
+
+    # Async tool raising ToolError and async tool self-raising CancelledError.
+    @tool
+    async def async_tool_err() -> str:
+        msg = "async domain error"
+        raise ToolError(msg)
+
+    @tool
+    async def async_self_cancel() -> str:
+        raise asyncio.CancelledError
+
+    fs.add_tool(async_tool_err)
+    fs.add_tool(async_self_cancel)
+    r_ate = await fs.exec("/bin/async_tool_err", authority=SYSTEM)
+    assert r_ate.success and r_ate.exit_code == 1 and r_ate.stderr == "async domain error\n"
+    r_asc = await fs.exec("/bin/async_self_cancel", authority=SYSTEM)
+    assert r_asc.success and r_asc.exit_code == 1 and r_asc.stderr == "async_self_cancel: tool failed\n"
+
+    # _run_async_and_convert with an already-expired deadline closes a pending coroutine and answers 124.
+    async def _never_run() -> str:
+        return "late"
+
+    coro = _never_run()
+    entry = fs._catalogue.entries["async_tool_err"]
+    r_exp = await catalogue_module._run_async_and_convert(
+        entry,
+        Path("/bin/async_tool_err"),
+        {},
+        awaitable=coro,
+        deadline=catalogue_module.Deadline(at=-1.0),
+        places=fs._tool_places,
+        left_tasks=fs._left_tool_tasks,
+    )
+    assert not r_exp.success and r_exp.exit_code == 124
+    assert coro.cr_frame is None
+
+    # _needs_conversion_offload paths: big string in dict, small & big bytes in dict, shared ref, BaseModel, timeout.
+    class _OutModel(BaseModel):
+        items: list[str]
+
+    @tool(deadline=0.04)
+    async def async_ret_shapes(kind: str) -> Any:
+        if kind == "big_str_dict":
+            return {"s": "x" * TOOL_CHECK_OFFLOAD_BYTES}
+        if kind == "small_bytes_dict":
+            return {"b": b"abc"}
+        if kind == "big_bytes_dict":
+            return {"b": b"x" * TOOL_CHECK_OFFLOAD_BYTES}
+        if kind == "shared_ref":
+            shared = [1, 2]
+            return {"a": shared, "b": shared}
+        return _OutModel(items=["a", "b"])
+
+    fs.add_tool(async_ret_shapes)
+    for k in ("big_str_dict", "small_bytes_dict", "big_bytes_dict", "shared_ref", "model"):
+        rk = await fs.exec("/bin/async_ret_shapes", arguments={"kind": k}, authority=SYSTEM)
+        assert rk.success and rk.exit_code == 0
+
+    # Offloaded return conversion timing out when places are full -> 124 timeout.
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    assert await fs._tool_places.acquire(catalogue_module.Deadline.never())
+    try:
+        r_conv_to = await fs.exec("/bin/async_ret_shapes", arguments={"kind": "big_str_dict"}, authority=SYSTEM)
+        assert not r_conv_to.success and r_conv_to.exit_code == 124
+    finally:
+        fs._tool_places.release()
+
+    await fs.close()

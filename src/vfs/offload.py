@@ -50,12 +50,17 @@ Python side neither owns nor re-makes; the synchronous face's loop
 thread (``vfs.sync``); the executor a local embedding provider is
 constructed with; and the shell runtime's epoch thread, one per process
 in the extension, which advances the WebAssembly engine's clock every
-10 ms so a deadline or a cancel ends a running slice of a line; and the
+10 ms so a deadline or a cancel ends a running slice of a line; the
 short-lived thread each slice of a line runs on, started by the extension
-from a shell pool worker with a stack of the module's own size.
+from a shell pool worker with a stack of the module's own size; and the
+daemon thread each admitted plain host tool call (or offloaded large tool
+check or return conversion) runs on, bounded per file system by
+:class:`ToolPlaces` (:data:`TOOL_WORKERS`, 32) and started by
+:func:`run_in_tool_thread`.
 
 Across a fork, a child forgets the inherited pools and makes each anew
-on its first hop to it. The engine's pool is not covered. A forked child may
+on its first hop to it, and resets every live :class:`ToolPlaces` count to
+whole since no parent thread runs in the child. The engine's pool is not covered. A forked child may
 write, and may hop pure-Python work. If its parent ran a parallel
 kernel before the fork, the child's own kernel calls (grep, glob,
 search, rebuild) never return once a batch is large enough to go
@@ -66,11 +71,14 @@ or ``forkserver`` to avoid that.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import threading
+import weakref
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import TYPE_CHECKING, Final, TypeVar
+from typing import TYPE_CHECKING, Any, Final, TypeVar
 
 from vfs.deadline import WALL_TIME_CAUSE
 from vfs.models import MEASURE_OFFLOAD_BYTES, MEASURED_BODY, Entry, measure_bytes, measure_text
@@ -100,12 +108,17 @@ OFFLOAD_WORKERS: Final = os.cpu_count() or 1
 # work that releases the GIL, and wider only oversubscribes.
 SHELL_WORKERS: Final = os.cpu_count() or 1
 
+# Concurrent plain host tool threads (and offloaded tool checks/conversions) admitted per file system.
+TOOL_WORKERS: Final = 32
+
 # Bytes of bodies one hop holds at once: content is fetched, matched or
 # counted, and released in batches cut to this size.
 CONTENT_BYTE_BUDGET: Final = 32 * 1024 * 1024
 
 # Item count at or past which offloaded_per_call hops to the pool even for tiny or empty bodies.
 MEASURE_OFFLOAD_ITEMS: Final = 256
+
+_log: Final = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -352,6 +365,190 @@ class VerifyOffload:
 
 
 # ---------------------------------------------------------------------------
+# Admitted daemon threads for host tools
+# ---------------------------------------------------------------------------
+
+_places_lock: threading.Lock = threading.Lock()
+_tool_places: weakref.WeakSet[ToolPlaces] = weakref.WeakSet()
+
+
+class ToolPlaces:
+    """Loop-independent count of concurrent plain tool threads admitted for one file system.
+
+    Guarded by its own lock so a file system may be used from one event loop
+    after another, and tracked weakly so a forked child resets every live
+    instance to zero held places when parent threads vanish.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._held = 0
+        self._waiters: deque[tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = deque()
+        with _places_lock:
+            _tool_places.add(self)
+
+    @property
+    def held_count(self) -> int:
+        """Number of tool thread places currently held."""
+        with self._lock:
+            return self._held
+
+    @property
+    def waiting_count(self) -> int:
+        """Number of callers currently queued waiting for a place."""
+        with self._lock:
+            return len(self._waiters)
+
+    async def acquire(self, deadline: Deadline) -> bool:
+        """Acquire one place within *deadline*; return ``False`` on timeout without holding a place."""
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            if self._held < TOOL_WORKERS:
+                self._held += 1
+                return True
+            remaining = deadline.remaining()
+            if remaining is not None and remaining <= 0:
+                return False
+            waiter: asyncio.Future[None] = loop.create_future()
+            self._waiters.append((loop, waiter))
+
+        try:
+            if remaining is None:
+                await waiter
+            else:
+                await asyncio.wait_for(asyncio.shield(waiter), timeout=remaining)
+            return True
+        except TimeoutError:
+            self._cancel_waiter(loop, waiter)
+            return False
+        except BaseException:
+            self._cancel_waiter(loop, waiter)
+            raise
+
+    def release(self) -> None:
+        """Return one held place, waking the next live waiter on its own loop if one is waiting."""
+        while True:
+            with self._lock:
+                if not self._waiters:
+                    self._held = max(0, self._held - 1)
+                    return
+                w_loop, w_fut = self._waiters.popleft()
+            if w_loop.is_closed() or w_fut.done():
+                continue
+            try:
+                w_loop.call_soon_threadsafe(_wake_tool_waiter, self, w_fut)
+                return
+            except RuntimeError:  # pragma: no cover - closed between is_closed() and call_soon_threadsafe
+                continue
+
+    def _cancel_waiter(self, loop: asyncio.AbstractEventLoop, waiter: asyncio.Future[None]) -> None:
+        """Remove *waiter* from the queue, or release a permit that was already transferred to it."""
+        give_back = False
+        with self._lock:
+            try:
+                self._waiters.remove((loop, waiter))
+            except ValueError:
+                if waiter.done():
+                    give_back = not waiter.cancelled()
+                else:
+                    # release() already scheduled _wake_tool_waiter; cancelling tells it to release the slot.
+                    waiter.cancel()
+        if give_back:
+            self.release()
+
+    def _reset_after_fork(self) -> None:  # pragma: no cover - runs only in a forked child
+        """Reset lock, held count, and waiters in a forked child where no parent thread runs."""
+        self._lock = threading.Lock()
+        self._held = 0
+        self._waiters = deque()
+
+
+def _wake_tool_waiter(places: ToolPlaces, waiter: asyncio.Future[None]) -> None:
+    """Deliver a transferred place to *waiter*, or give it back if *waiter* was cancelled or timed out."""
+    if waiter.done():
+        places.release()
+        return
+    waiter.set_result(None)
+
+
+def _deliver_tool_result(
+    done: asyncio.Future[tuple[bool, Any]],
+    outcome: tuple[bool, Any],
+    logger: logging.Logger,
+) -> None:
+    """Resolve *done* with a tool thread's outcome, or log and drop it if the caller already left."""
+    if done.done():
+        ok, payload = outcome
+        if ok:
+            logger.debug("tool thread returned after deadline or cancellation; dropping late value")
+        else:
+            logger.debug(
+                "tool thread raised %s after deadline or cancellation; dropping late error",
+                type(payload).__name__,
+            )
+        return
+    done.set_result(outcome)
+
+
+async def run_in_tool_thread(
+    places: ToolPlaces,
+    work: Callable[[], T],
+    deadline: Deadline,
+    *,
+    logger: logging.Logger = _log,
+) -> T:
+    """Run *work* on a dedicated daemon thread admitted by *places*, returning by *deadline*.
+
+    Raises ``TimeoutError`` if *deadline* passes while waiting for a place or
+    while *work* runs. When *deadline* fires while *work* is running, the
+    thread continues and gives its place back when it finishes; any late value
+    or exception is dropped and logged at ``DEBUG`` on *logger*.
+    """
+    if not await places.acquire(deadline):
+        raise TimeoutError
+    remaining = deadline.remaining()
+    if remaining is not None and remaining <= 0:
+        places.release()
+        raise TimeoutError
+
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[tuple[bool, Any]] = loop.create_future()
+
+    def _worker() -> None:
+        outcome: tuple[bool, Any]
+        try:
+            value = work()
+        except BaseException as exc:
+            outcome = (False, exc)
+        else:
+            outcome = (True, value)
+        finally:
+            places.release()
+        if loop.is_closed():
+            logger.debug("tool thread finished after its event loop closed; dropping late result")
+            return
+        try:
+            loop.call_soon_threadsafe(_deliver_tool_result, done, outcome, logger)
+        except RuntimeError:  # pragma: no cover - loop closed between is_closed() and call_soon_threadsafe
+            logger.debug("tool thread finished after its event loop closed; dropping late result")
+
+    thread = threading.Thread(target=_worker, name="vfs-tool", daemon=True)
+    try:
+        thread.start()
+    except BaseException:  # pragma: no cover - OS thread creation failure
+        places.release()
+        raise
+
+    if remaining is None:
+        ok, payload = await done
+    else:
+        ok, payload = await asyncio.wait_for(done, timeout=remaining)
+    if ok:
+        return payload
+    raise payload
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
@@ -360,13 +557,16 @@ def _forget_pool() -> None:  # pragma: no cover - runs only in a forked child; p
     """Drop the pools and the lock a forked child inherited; its first hop to each makes one of its own.
 
     The inherited executors' threads do not exist in the child, so they are
-    dropped without a shutdown; and a lock another thread held at the
-    fork is held in the child by no thread, so the lock is replaced.
+    dropped without a shutdown; a lock another thread held at the fork is
+    replaced; and every live :class:`ToolPlaces` is reset to zero held places.
     """
-    global _pool, _shell_pool, _lock
+    global _pool, _shell_pool, _lock, _places_lock
     _pool = None
     _shell_pool = None
     _lock = threading.Lock()
+    _places_lock = threading.Lock()
+    for places in list(_tool_places):
+        places._reset_after_fork()
 
 
 if hasattr(os, "register_at_fork"):

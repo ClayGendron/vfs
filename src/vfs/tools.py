@@ -14,6 +14,8 @@ from __future__ import annotations
 import functools
 import inspect
 import json
+import logging
+import math
 import re
 import sys
 import typing
@@ -69,10 +71,24 @@ _SHADOW_WARNING_RE: Final = r'Field name ".*" shadows an attribute in parent "Ba
 # Pydantic warning emitted when a field default is dropped because it is not JSON-serializable.
 _DEFAULT_WARNING_RE: Final = r"Default value .* is not JSON serializable"
 
+# Shared logger for host tool execution and background tool threads/tasks ("vfs.tools").
+TOOLS_LOGGER: Final = logging.getLogger(__name__)
+
 
 # ---------------------------------------------------------------------------
-# Public descriptor and decorator
+# Public error, descriptor, and decorator
 # ---------------------------------------------------------------------------
+
+
+class ToolError(Exception):
+    """Domain failure raised by a registered :term:`tool` and shown to the caller on standard error.
+
+    Raising ``ToolError("no such target")`` inside a tool exits the ``exec``
+    call with status ``1``, prints the message followed by a newline on
+    standard error, and leaves ``success`` true. Any other exception answers
+    status ``1`` with ``<name>: tool failed`` and logs its traceback on the
+    ``vfs.tools`` logger instead of exposing host internals to an agent.
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +105,7 @@ class Tool:
     name: str
     function: Callable[..., Any]
     is_async: bool
+    deadline: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str):
@@ -97,6 +114,9 @@ class Tool:
         if not isinstance(self.is_async, bool):
             msg = f"tool is_async must be a bool, got {type(self.is_async).__name__}"
             raise TypeError(msg)
+        checked_deadline = _validate_deadline(self.deadline)
+        if checked_deadline != self.deadline or type(checked_deadline) is not type(self.deadline):
+            object.__setattr__(self, "deadline", checked_deadline)
         _, expected_async = _validate_callable(self.function, name=self.name, require_explicit_name=False)
         if self.is_async is not expected_async:
             msg = f"tool {self.name!r}: is_async={self.is_async} does not match the wrapped callable"
@@ -112,7 +132,7 @@ def tool(function: Callable[..., Any], /) -> Tool: ...
 
 
 @overload
-def tool(*, name: str | None = None) -> Callable[[Callable[..., Any]], Tool]: ...
+def tool(*, name: str | None = None, deadline: float | None = None) -> Callable[[Callable[..., Any]], Tool]: ...
 
 
 def tool(
@@ -120,15 +140,18 @@ def tool(
     /,
     *,
     name: str | None = None,
+    deadline: float | None = None,
 ) -> Tool | Callable[[Callable[..., Any]], Tool]:
     """Mark a Python function or callable object as a VFS :term:`tool`.
 
-    Use bare as ``@tool`` (taking the function's own ``__name__``) or with an
-    explicit name as ``@tool(name="...")``. Accepts plain ``def``, ``async def``,
-    and callable objects (which require ``name=``); refuses classes,
-    ``functools.partial``, generators, async generators, unannotated parameters,
-    positional-only parameters, ``*args``, ``**kwargs``, and parameters whose
-    names begin with ``_`` or ``model_``.
+    Use bare as ``@tool`` (taking the function's own ``__name__``) or with
+    options as ``@tool(name="...", deadline=seconds)``. Accepts plain ``def``,
+    ``async def``, and callable objects (which require ``name=``); refuses
+    classes, ``functools.partial``, generators, async generators, unannotated
+    parameters, positional-only parameters, ``*args``, ``**kwargs``, and
+    parameters whose names begin with ``_`` or ``model_``. ``deadline``, when
+    given, must be a positive finite number of seconds (never a ``bool``); when
+    omitted, calls use the file system's ``shell_deadline_ms`` ceiling.
 
     Decorating resolves no type hints and calls nothing; pass the returned
     :class:`Tool` to ``add_tool`` on a file system to compile its schema and
@@ -137,13 +160,14 @@ def tool(
     if name is not None and not isinstance(name, str):
         msg = f"tool name must be a str, got {type(name).__name__}"
         raise TypeError(msg)
+    checked_deadline = _validate_deadline(deadline)
     if function is None:
 
         def _wrap(target: Callable[..., Any]) -> Tool:
-            return _build_descriptor(target, name=name)
+            return _build_descriptor(target, name=name, deadline=checked_deadline)
 
         return _wrap
-    return _build_descriptor(function, name=name)
+    return _build_descriptor(function, name=name, deadline=checked_deadline)
 
 
 # ---------------------------------------------------------------------------
@@ -227,6 +251,20 @@ class _ToolJsonSchema(GenerateJsonSchema):
         return {"type": "string", "contentEncoding": "base64"}
 
 
+def _validate_deadline(deadline: Any) -> float | None:
+    """Validate that *deadline* is ``None`` or a positive finite number (never a ``bool``)."""
+    if deadline is None:
+        return None
+    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
+        msg = f"tool deadline must be a positive finite number of seconds, got {deadline!r}"
+        raise ValueError(msg)
+    value = float(deadline)
+    if not math.isfinite(value) or value <= 0:
+        msg = f"tool deadline must be a positive finite number of seconds, got {deadline!r}"
+        raise ValueError(msg)
+    return value
+
+
 def _validate_name(name: str) -> None:
     """Validate that *name* is an ASCII command word within ``MAX_SEGMENT_LENGTH`` bytes."""
     if not name or len(name.encode("utf-8")) > MAX_SEGMENT_LENGTH or _TOOL_NAME_RE.fullmatch(name) is None:
@@ -295,10 +333,10 @@ def _validate_callable(fn: Any, *, name: str | None, require_explicit_name: bool
     return raw_name, is_async
 
 
-def _build_descriptor(fn: Any, *, name: str | None) -> Tool:
+def _build_descriptor(fn: Any, *, name: str | None, deadline: float | None = None) -> Tool:
     """Validate a callable's kind, name, and raw signature at decoration without resolving hints."""
     raw_name, is_async = _validate_callable(fn, name=name, require_explicit_name=True)
-    return Tool(name=raw_name, function=fn, is_async=is_async)
+    return Tool(name=raw_name, function=fn, is_async=is_async, deadline=deadline)
 
 
 def _callable_parts(fn: Callable[..., Any]) -> tuple[Any, str | None, inspect.Signature]:
@@ -352,7 +390,13 @@ def _build_input_schema(
     sig: inspect.Signature,
 ) -> tuple[type[BaseModel], dict[str, Any]]:
     """Build the tool's Pydantic input model and JSON schema, naming the first failing parameter on error."""
-    config = ConfigDict(extra="forbid", val_json_bytes="base64", ser_json_bytes="base64", protected_namespaces=())
+    config = ConfigDict(
+        extra="forbid",
+        val_json_bytes="base64",
+        ser_json_bytes="base64",
+        protected_namespaces=(),
+        allow_inf_nan=False,
+    )
     try:
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message=_SHADOW_WARNING_RE, category=UserWarning)

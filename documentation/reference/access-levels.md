@@ -34,11 +34,15 @@ The table shows each call on a file that someone else created. "Yes" means the c
 | `write` with `if_absent=True` | Permission denied | Permission denied | Permission denied | Already exists | Already exists | Already exists |
 | `edit` | Not found | Permission denied | Permission denied | Permission denied | Yes | Yes |
 | `chmod` | Not found | Permission denied | Permission denied | Permission denied | Yes | Yes |
+| `exec` of a tool (`/bin/<name>`) | Not found | Permission denied | Permission denied | Permission denied | Yes | Yes |
+| `exec` with `--help` on a tool | Not found | Permission denied | Yes | Yes | Yes | Yes |
 | `delete`, `move`, `restore` | Not found | Permission denied | Permission denied | Permission denied | Permission denied | Yes |
 | `grant`, `revoke`, `set_posture` | Not found | Permission denied | Permission denied | Permission denied | Permission denied | Yes |
 | `destroy` of a deleted file | Not found | Permission denied | Permission denied | Permission denied | Permission denied | Yes, where everyone holds `read_write` |
 
 `destroy` removes a deleted file for good, and `delete` moves a file to the trash. **Only the system actor destroys a file that everyone does not hold `read_write` on.** Any other caller is refused there with "Permission denied", whatever level it holds and even when it owns the file. The retention pass, `destroy` of `/trash` (or `/trash/<mount>` for another mount), is refused to any other caller wherever a posture of the mount is below `read_write`. A mount's permission map governs writes and retention at the mount's paths, so setting a mount read-only refuses retention there as well.
+
+A registered [tool](glossary.md#tool) at `/bin/<name>` follows the same levels: `read` lets a caller read its [manual](glossary.md#manual) (and run `--help`), and `contribute` admits calling it with `exec`. Because a level covers a path and everything below it, a caller who holds `contribute` or `read_write` at `/` may call every tool unless `/bin` is closed with a tighter posture.
 
 An append at `add` keeps every byte the file held, and the file keeps its old body as a version. An append that would turn a text file into a bytes file needs `contribute`, as a write does. Bytes that are not text turn a text file into a bytes file, and a read of it then returns no text.
 

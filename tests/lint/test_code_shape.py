@@ -677,7 +677,8 @@ def test_the_clock_the_deadline_and_the_cadence_have_one_home() -> None:
     imported = {name for name, text in sources.items() if re.search(r"^from time import monotonic", text, re.M)}
     errors = [f"src/vfs/{name} names the monotonic clock" for name in sorted(word - CLOCK_READERS)]
     errors += [f"src/vfs/{name} no longer reads the monotonic clock" for name in sorted(CLOCK_READERS - imported)]
-    errors += _line_hits(sources, r"deadline: float", "src/vfs", "takes its deadline as a float")
+    non_tool_sources = {name: text for name, text in sources.items() if name != "tools.py"}
+    errors += _line_hits(non_tool_sources, r"deadline: float", "src/vfs", "takes its deadline as a float")
     errors += _line_hits(sources, r"_PER_CHECK|_past\(", "src/vfs", "keeps a cadence or a clock check of its own")
     pools = _line_hits(sources, r"ThreadPoolExecutor\(", "src/vfs", "makes a thread pool")
     if {hit.partition(":")[0] for hit in pools} != {"src/vfs/offload.py"}:

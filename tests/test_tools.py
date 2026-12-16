@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
+import logging
 import pathlib
 import threading
 import warnings
@@ -13,8 +15,11 @@ from typing import Annotated, Any, Literal
 import pytest
 from pydantic import BaseModel, Field
 
-from vfs import AsyncVirtualFileSystem, Authority, Principal, Tool, VirtualFileSystem, tool
+from vfs import AsyncVirtualFileSystem, Authority, Principal, Tool, ToolError, VirtualFileSystem, tool
+from vfs import offload as offload_module
+from vfs.deadline import Deadline
 from vfs.native import extension
+from vfs.offload import ToolPlaces, _wake_tool_waiter, run_in_tool_thread
 from vfs.paths import MAX_SEGMENT_LENGTH
 from vfs.shell.manuals import SPELLINGS
 from vfs.shell.programs import PROGRAMS
@@ -809,3 +814,127 @@ async def test_seven_argument_probe_schema_order_required_and_properties() -> No
     assert schema["properties"]["target"] == {"$ref": "#/$defs/_Target"}
     assert json.loads(output_line) == {"additionalProperties": {"type": "integer"}, "type": "object"}
     await fs.close()
+
+
+def test_tool_deadline_validation_and_tool_error_export() -> None:
+    """Mutant: accept non-positive, non-finite, or bool deadline on @tool or Tool(...)."""
+    assert issubclass(ToolError, Exception)
+
+    @tool(deadline=2)
+    def int_deadline(x: str) -> str:
+        return x
+
+    @tool(deadline=0.25)
+    def float_deadline(x: str) -> str:
+        return x
+
+    direct_int = Tool(name="direct_int", function=int_deadline.function, is_async=False, deadline=3)
+    assert direct_int.deadline == 3.0 and isinstance(direct_int.deadline, float)
+    assert int_deadline.deadline == 2.0 and isinstance(int_deadline.deadline, float)
+    assert float_deadline.deadline == 0.25
+
+    bad_deadlines: tuple[Any, ...] = (0, -1, -0.5, float("inf"), float("-inf"), float("nan"), True, False, "5")
+    for bad in bad_deadlines:
+        with pytest.raises(ValueError):
+
+            @tool(deadline=bad)
+            def _fn(x: str) -> str:
+                return x
+
+        def _plain(x: str) -> str:
+            return x
+
+        with pytest.raises(ValueError):
+            Tool(name="bad_dl", function=_plain, is_async=False, deadline=bad)
+
+
+async def test_tool_places_and_run_in_tool_thread_edges(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Mutant: leak places across wake/cancel races, ignore expired deadlines, or drop worker errors."""
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    places = ToolPlaces()
+
+    # Already-expired deadline while full returns False immediately without queuing.
+    assert await places.acquire(Deadline.never())
+    expired = Deadline(at=-1.0)
+    assert await places.acquire(expired) is False
+    assert places.waiting_count == 0
+
+    # Waiter with unbounded Deadline.never() is woken by release() and takes the place.
+    waiter_task = asyncio.create_task(places.acquire(Deadline.never()))
+    await asyncio.sleep(0)
+    assert places.waiting_count == 1
+    places.release()
+    assert await waiter_task is True
+    assert places.held_count == 1 and places.waiting_count == 0
+
+    # release() skips waiters whose loop is closed or future is already done, then wakes next live waiter.
+    closed_loop = asyncio.new_event_loop()
+    dead_fut = closed_loop.create_future()
+    closed_loop.close()
+    running_loop = asyncio.get_running_loop()
+    done_fut: asyncio.Future[None] = running_loop.create_future()
+    done_fut.set_result(None)
+    places._waiters.append((closed_loop, dead_fut))
+    places._waiters.append((running_loop, done_fut))
+    live_task = asyncio.create_task(places.acquire(Deadline.after(2.0)))
+    await asyncio.sleep(0)
+    places.release()
+    assert await live_task is True
+    assert places.held_count == 1
+
+    # _cancel_waiter races: waiter already popped & done(result), vs already popped & still pending wake.
+    raced_done: asyncio.Future[None] = running_loop.create_future()
+    raced_done.set_result(None)
+    places._cancel_waiter(running_loop, raced_done)
+    assert places.held_count == 0
+
+    assert await places.acquire(Deadline.never())
+    raced_pending: asyncio.Future[None] = running_loop.create_future()
+    places._cancel_waiter(running_loop, raced_pending)
+    assert raced_pending.cancelled()
+    # _wake_tool_waiter on a cancelled waiter gives the transferred place back.
+    _wake_tool_waiter(places, raced_pending)
+    assert places.held_count == 0
+
+    # run_in_tool_thread: unbounded deadline, synchronous exception propagation, post-acquire expiry, late exception.
+    assert await run_in_tool_thread(places, lambda: 42, Deadline.never()) == 42
+
+    def _boom() -> int:
+        msg = "worker boom"
+        raise ValueError(msg)
+
+    with pytest.raises(ValueError, match="worker boom"):
+        await run_in_tool_thread(places, _boom, Deadline.after(2.0))
+
+    # Deadline expired right after acquire() releases the place and raises TimeoutError without starting thread.
+    with pytest.raises(TimeoutError):
+        await run_in_tool_thread(places, lambda: 1, Deadline(at=-1.0))
+    assert places.held_count == 0
+
+    # Late exception raised by a timed-out tool thread is dropped and logged at DEBUG.
+    gate = threading.Event()
+    finished = threading.Event()
+
+    def _late_boom() -> int:
+        gate.wait(timeout=2.0)
+        try:
+            msg = "late thread boom"
+            raise RuntimeError(msg)
+        finally:
+            finished.set()
+
+    with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
+        caplog.clear()
+        with pytest.raises(TimeoutError):
+            await run_in_tool_thread(places, _late_boom, Deadline.after(0.02), logger=logging.getLogger("vfs.tools"))
+        gate.set()
+        await asyncio.to_thread(finished.wait, 2.0)
+        for _ in range(50):
+            if any("late error" in rec.getMessage() for rec in caplog.records):
+                break
+            await asyncio.sleep(0.005)
+        assert any("late error" in rec.getMessage() for rec in caplog.records)
+        assert all(rec.levelno <= logging.DEBUG for rec in caplog.records)

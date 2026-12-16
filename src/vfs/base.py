@@ -73,6 +73,8 @@ from vfs.catalogue import (
     EMPTY_CATALOGUE,
     Catalogue,
     GrepViewOptions,
+    LeftToolTasks,
+    answer_bin_exec,
     answer_bin_read,
     dispatch_view_batch,
     dispatch_view_fanout,
@@ -151,7 +153,7 @@ from vfs.mounts import (
     validate_posture,
     version_read_refusal,
 )
-from vfs.offload import judge_rows, measured_entry, offload_pool, wall_truncation
+from vfs.offload import ToolPlaces, judge_rows, measured_entry, offload_pool, wall_truncation
 from vfs.ops import (
     ACCEPT_BODY_SYSTEM_ONLY,
     MUTATING_OPS,
@@ -574,6 +576,8 @@ class AsyncVirtualFileSystem(Kernel):
         self._policies = PolicySet.from_policies(policies)
         self._tool_lock = threading.Lock()
         self._catalogue: Catalogue = EMPTY_CATALOGUE
+        self._tool_places = ToolPlaces()
+        self._left_tool_tasks = LeftToolTasks()
         self.name = name
         self.title = title
         self.description = description
@@ -890,6 +894,7 @@ class AsyncVirtualFileSystem(Kernel):
             mounts = [*self._mounts.values(), *self._removals.drain()]
             self._mounts = {}
             self._rebuild_sorted_mounts()
+        self._left_tool_tasks.cancel_all()
 
         targets = dict(self._stranded_disposals)
         for mount in mounts:
@@ -1493,10 +1498,15 @@ class AsyncVirtualFileSystem(Kernel):
         The set of a mount is what its storage declared when it was mounted, less the operations its
         mounter masked. Nothing is worked out from the methods a storage happens to have. A storage that
         wraps a kernel, in this process or over a wire, declares the set of the kernel it wraps.
+        ``exec`` is also included while at least one :term:`tool` is registered and the root mount does
+        not mask ``exec``.
         """
         caps: set[str] = set()
         for mount in self._mounts.values():
             caps |= mount.caps
+        root = self._mounts.get(ROOT)
+        if root is not None and self._catalogue.names and "exec" not in root.deny_ops:
+            caps.add("exec")
         return frozenset(caps)
 
     def add_policy(self, policy: Policy) -> None:
@@ -3291,10 +3301,15 @@ class AsyncVirtualFileSystem(Kernel):
         value that holds a NUL character, a name that is empty or holds ``=``, and a ``cwd`` the path
         check refuses are each ``invalid`` before any storage is called.
 
-        A storage that declares ``exec`` runs the thing, and it judges the caller's rights at the path
-        itself, so the permission maps are not asked. Nothing else runs anything in this release:
-        where no storage serves the path, the answer is ``unsupported``, exit status 126. A call is
-        sent to the storage once, and a call sent twice runs twice: the verb takes no request key.
+        A registered :term:`tool` at ``/bin/<name>`` is run by the kernel for any caller who holds
+        ``contribute`` at that path, given an object via ``arguments=``, ``["--json", text]``, or no
+        arguments for an empty object; ``["--help"]`` prints its :term:`manual` at ``read`` without
+        running host code. A tool's own failure (raising :class:`~vfs.ToolError`, another exception,
+        or returning an unserializable value or failed verb answer) is returned as exit status 1 with
+        ``success`` true rather than a kernel refusal. A storage that declares ``exec`` runs paths on
+        its mount and judges the caller's rights at the path itself, so the permission maps are not
+        asked. Where neither the catalogue nor a storage serves the path, the answer is ``unsupported``,
+        exit status 126. A call sent twice runs twice: the verb takes no request key.
 
         Every answer is a :class:`~vfs.results.Run`, refusals included. ``success``
         says the thing was run, and ``exit_code`` says how it fared. A refusal's status is read from its
@@ -3329,8 +3344,52 @@ class AsyncVirtualFileSystem(Kernel):
             return run_of(refused("exec", meta_err))
         asked["cwd"] = directory.path
         call["cwd"] = directory.path
-        # A storage may answer exec with a type of its own, which is lifted, so the route asks for any answer.
-        answer = await self._route_single("exec", Outcome, path, None, call=call, authority=authority, **asked)
+        root_mount = self._mounts.get(ROOT)
+        if root_mount is None:
+            return run_of(refused("exec", closed_error()))
+        full = self._resolve_face_path(path)
+        if isinstance(full, ResultError):
+            return run_of(refused("exec", full))
+        if full == BIN_HEAD or view_name(full) == "bin":
+            if "exec" in root_mount.deny_ops:
+                detail = "exec is disabled on this mount"
+                return run_of(refused("exec", classified(ErrorKind.unsupported, full, detail=detail)))
+            if full == BIN_HEAD:
+                return run_of(refused("exec", classified(ErrorKind.unsupported, BIN_HEAD, detail="is a directory")))
+            ctx = decisions.current_context()
+            who = caller_for(authority, self._default_authority, op="exec")
+            if self in ctx.consulting and not who.is_system:
+                return run_of(refused("exec", classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)))
+            note_current_mount(self, str(ROOT))
+            has_exec_policy = (
+                bool(self._policies.for_op("exec"))
+                and not who.is_system
+                and self not in ctx.inner
+                and self not in ctx.consulting
+            )
+
+            async def _admit_exec(policy_call: Mapping[str, object]) -> Run | None:
+                admitted = await self._admit("exec", Run, policy_call, plan=())
+                return admitted.answer
+
+            answer: Outcome = await answer_bin_exec(
+                self._catalogue,
+                root_mount,
+                full,
+                who=who,
+                words=words,
+                arguments=arguments,
+                stdin=stdin,
+                call_template=call,
+                has_exec_policy=has_exec_policy,
+                admit_exec=_admit_exec,
+                places=self._tool_places,
+                left_tasks=self._left_tool_tasks,
+                default_deadline_ms=self.shell_deadline_ms(),
+            )
+        else:
+            # A storage may answer exec with a type of its own, which is lifted, so the route asks for any answer.
+            answer = await self._route_single("exec", Outcome, path, None, call=call, authority=authority, **asked)
         # Only the kernel names a saved file: what a storage put there is dropped before the save.
         run = run_of(answer).model_copy(update={"saved": ()})
         return await self._with_saved_output(run, effective_caller(authority, self._default_authority))

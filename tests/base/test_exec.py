@@ -135,11 +135,15 @@ async def test_a_failed_storage_answer_never_reports_status_zero() -> None:
 
 async def test_exec_where_nothing_serves_the_path_is_unsupported_with_status_126() -> None:
     fs = AsyncVirtualFileSystem()
-    for path in ("/tool", "tool", "/bin/paint"):
+    for path in ("/tool", "tool", "/other/paint"):
         answer = await fs.exec(path)
         assert type(answer) is Run, path
         assert [error.kind for error in answer.errors] == [ErrorKind.unsupported], path
         assert (answer.exit_code, answer.stdout, answer.stderr) == (126, "", ""), path
+    missing_bin = await fs.exec("/bin/paint")
+    assert type(missing_bin) is Run
+    assert [error.kind for error in missing_bin.errors] == [ErrorKind.not_found]
+    assert (missing_bin.exit_code, missing_bin.stdout, missing_bin.stderr) == (127, "", "")
     meta = await fs.exec("/.vfs/bin/paint")
     assert type(meta) is Run
     assert [error.kind for error in meta.errors] == [ErrorKind.invalid]
