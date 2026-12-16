@@ -22,7 +22,7 @@ from typing import Any
 from vfs import AsyncVirtualFileSystem, Authority, Decision, Principal, Step, policy
 from vfs import decisions
 from vfs.base import _hop_budget
-from vfs.call_ids import current_call, current_session_id
+from vfs.call_ids import current_call, current_session
 from vfs.models import EntryRow
 from vfs.paths import Path
 from vfs.results import Outcome, Rows, Run
@@ -40,7 +40,7 @@ def bound(label: str, fs: object) -> None:
         f"{label}: call bound={call is not None}, "
         f"parent set={call is not None and call.parent_call_id is not None}, "
         f"session of the call={call.session_id if call else None!r}, "
-        f"current_session_id={current_session_id(fs)!r}, via={context.via!r}, "
+        f"current_session={current_session(fs)!r}, via={context.via!r}, "
         f"inner holds the file system={fs in context.inner}, hop budget={_hop_budget.get()!r}"
     )
 
@@ -146,7 +146,7 @@ async def main() -> None:
         NOTES.clear()
         SEEN.clear()
         print("## The same call through a session of ann's, id `s1`\n")
-        session = fs.session(ANN, "s1")
+        session = await fs.session("s1", authority=ANN)
         run = await session.exec("/legacy/paint", cwd="/work")
         print(f"- the answer: success={run.success}, exit_code={run.exit_code}")
         for note in NOTES:

@@ -1,6 +1,6 @@
 # What the part 13 probe printed
 
-Run on 2026-12-15 on the work branch, built on `dev` at `c279eb26`, Python 3.13.18, `mcp` 2.3.0, `httpx2` 2.18.1, by `uv run --no-sync python` on [the probe](part_13_a_credential_that_shows_nothing_and_a_header_sent_to_one_origin.py). The type and the carrier in the probe are sketches held by the probe; nothing in `src/` was changed.
+Run on 2026-12-15 on the work branch, built on `dev` at `c279eb26`, Python 3.13.18, `mcp` 2.3.0, `httpx2` 2.18.1, by `uv run --no-sync python` on [the probe](part_13_a_credential_that_shows_nothing_and_a_header_sent_to_one_origin.py). The type and the carrier in the probe are sketches held by the probe; nothing in `src/` was changed. Run again on 2026-12-15 on the work branch at `e33b6af1`, which holds `dev` at `29591618`: every line was printed as below but the fields of an authority, which gained `session_folder` and are given as that run printed them.
 
 ```text
 a credential:
@@ -53,7 +53,7 @@ the SDK's HTTP transport:
   redirects one request may follow within its origin: ['ABC', 'MCP_DEFAULT_SSE_READ_TIMEOUT', 'MCP_DEFAULT_TIMEOUT', '_AUTH_REDIRECT_LIMIT', '_SSE_HEADERS']
 
 what an authority holds:
-  fields: ['actor', 'door', 'is_anonymous', 'is_system', 'narrowing', 'owner_subject', 'provenance', 'source_identity', 'subject_names', 'subjects']
+  fields: ['actor', 'door', 'is_anonymous', 'is_system', 'narrowing', 'owner_subject', 'provenance', 'session_folder', 'source_identity', 'subject_names', 'subjects']
   actor 'ann'; subjects ['ann']
   the system: actor 'system'; anonymous: subjects ['anon']
 ```

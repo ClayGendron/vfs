@@ -1,6 +1,6 @@
 # The names a line holds and the schema of a signature: the output
 
-Run on 2026-12-15 at `5b216f0a`, whose `src/` and `crates/` are those of `dev` at `c279eb26`, on Python 3.13, by [the probe](part_4_the_names_a_line_holds_and_the_schema_of_a_signature.py).
+Run on 2026-12-15 at `5b216f0a`, whose `src/` and `crates/` are those of `dev` at `c279eb26`, on Python 3.13, by [the probe](part_4_the_names_a_line_holds_and_the_schema_of_a_signature.py). Run again on 2026-12-15 on the work branch at `e33b6af1`, which holds `dev` at `29591618`: every line was printed as below but the extension's exports about the shell, which gained `SHELL_ENV_BYTES` and `SHELL_HOST_SET` and are given as that run printed them.
 
 ```
 ## The tables that hold a line's own command words
@@ -16,7 +16,7 @@ Run on 2026-12-15 at `5b216f0a`, whose `src/` and `crates/` are those of `dev` a
 - `awk` is in: ['hint']
 - `bash` is in: no table Python reads
 - `sh` is in: no table Python reads
-- what the extension exports about the shell: ['SHELL_BUDGETS', 'SHELL_BUDGET_STATUS', 'SHELL_CANCELLED_STATUS', 'SHELL_DEADLINE_STATUS', 'SHELL_GREP_LONG_NAMES', 'SHELL_PROGRAMS', 'SHELL_UNCOUNTED_OPS']
+- what the extension exports about the shell: ['SHELL_BUDGETS', 'SHELL_BUDGET_STATUS', 'SHELL_CANCELLED_STATUS', 'SHELL_DEADLINE_STATUS', 'SHELL_ENV_BYTES', 'SHELL_GREP_LONG_NAMES', 'SHELL_HOST_SET', 'SHELL_PROGRAMS', 'SHELL_UNCOUNTED_OPS']
 - the longest path segment, `MAX_SEGMENT_LENGTH`: 255 bytes
 
 ## What Pydantic builds from a signature

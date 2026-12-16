@@ -1,6 +1,6 @@
 # The output of the probe for part 14, the command
 
-Run on 2026-12-15 on the work branch, built on `dev` at `c279eb26`, by `uv run --no-sync python agents/2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/probes/part_14_what_a_glob_for_skill_manifests_answers_and_what_it_reads.py`. Python 3.13, SQLite. The exit status was 0.
+Run on 2026-12-15 on the work branch, built on `dev` at `c279eb26`, by `uv run --no-sync python agents/2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/probes/part_14_what_a_glob_for_skill_manifests_answers_and_what_it_reads.py`. Python 3.13, SQLite. The exit status was 0. Run again on 2026-12-15 on the work branch at `e33b6af1`, which holds `dev` at `29591618`: every line was printed as below but the count of statements for a page of 5 among 2,000 other files, which was 8 and is 10, and is given as that run printed it.
 
 ## What `glob` and `read` answer
 
@@ -38,7 +38,7 @@ Run on 2026-12-15 on the work branch, built on `dev` at `c279eb26`, by `uv run -
 
 ## What SQLite reads for `glob SKILL.md`, by the size of the corpus
 
-- 2,000 other `.md` files and 10 manifests; a page of 5 was 8 statements.
+- 2,000 other `.md` files and 10 manifests; a page of 5 was 10 statements.
   - as `dev` builds the table; as issued, the name by LIKE: SEARCH vfs_entries USING INDEX ix_vfs_entries_kind (kind=?); USE TEMP B-TREE FOR ORDER BY
   - as `dev` builds the table; the name by =: SEARCH vfs_entries USING INDEX ix_vfs_entries_kind (kind=?); USE TEMP B-TREE FOR ORDER BY
   - with an index on (name, path) of the live rows; as issued, the name by LIKE: SEARCH vfs_entries USING INDEX ix_vfs_entries_kind (kind=?); USE TEMP B-TREE FOR ORDER BY

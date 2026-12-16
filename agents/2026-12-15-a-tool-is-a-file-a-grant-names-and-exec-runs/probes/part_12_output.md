@@ -1,10 +1,10 @@
 # What one `call_tool` of the locked MCP SDK sends, and what comes back
 
-The output of [the probe](part_12_what_one_call_of_a_servers_tool_sends_and_what_comes_back.py), run on 2026-12-15 on `dev` at `c279eb26`, on Python 3.13.18 with `mcp` 2.3.0, against a server the probe builds in its own process. What the server logged on standard error is left out.
+The output of [the probe](part_12_what_one_call_of_a_servers_tool_sends_and_what_comes_back.py), run on 2026-12-15 on `dev` at `c279eb26`, on Python 3.13.18 with `mcp` 2.3.0, against a server the probe builds in its own process. What the server logged on standard error is left out. Run again on 2026-12-15 on the work branch at `e33b6af1`, which holds `dev` at `29591618`: every line was printed as below but the line of the kernel store's format, which is given as that run printed it.
 
 ```text
 python 3.13.18; mcp 2.3.0
-the kernel store's format is 3, and its tables begin with ('vfs_kernel_', 'vfs_session', 'vfs_job', 'vfs_call')
+the kernel store's format is 7, and its tables begin with ('vfs_kernel_', 'vfs_session', 'vfs_job', 'vfs_call', 'vfs_audience')
 outside a kernel call, current_call() is None
 
 what each reply holds:

@@ -1,6 +1,6 @@
 # Output of the probe for the root layout of part 2
 
-Run on 2026-12-15 on the work branch at `edf6924b`, whose `src/` and `crates/` are those of `dev` at `c279eb26`, with `uv run --no-sync python agents/2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/probes/part_2_what_the_root_answers_today_at_the_names_the_layout_reserves.py`, on Python 3.13 and the default in-memory SQLite storage. `dev` moved to `29591618` the same day and reserves `/tmp` there; the run was not repeated on it.
+Run on 2026-12-15 on the work branch at `edf6924b`, whose `src/` and `crates/` are those of `dev` at `c279eb26`, with `uv run --no-sync python agents/2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/probes/part_2_what_the_root_answers_today_at_the_names_the_layout_reserves.py`, on Python 3.13 and the default in-memory SQLite storage. `dev` moved to `29591618` the same day and reserves `/tmp` there. Run again on 2026-12-15 on the work branch at `e33b6af1`, which holds `dev` at `29591618`: every line was printed as below but `ls /` as ann, a named caller through no session, which no longer prints `tmp` and is given as that run printed it.
 
 ## Each reserved name, before anything is stored there
 
@@ -77,5 +77,5 @@ wrote three files: success=True
 - `cat /dev/null; echo $?` as ann: status=0, stdout='0\n', stderr=''
 - `ls /dev` as ann: status=0, stdout='x.md\n', stderr=''
 - `echo out > /dev/stdout; echo err > /dev/stderr` as ann: status=0, stdout='out\n', stderr='err\n'
-- `ls /` as ann: status=0, stdout='bin\ndata\ndev\ndocs\nhome\nmcp\nproc\ntmp\ntop\ntrash\n', stderr=''
+- `ls /` as ann: status=0, stdout='bin\ndata\ndev\ndocs\nhome\nmcp\nproc\ntop\ntrash\n', stderr=''
 - stat /dev/null through the face: success=False, errors=[('vfs.not_found', '/dev/null', 'Not found')], paths=[]
