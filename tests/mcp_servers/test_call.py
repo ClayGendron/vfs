@@ -1335,6 +1335,71 @@ async def test_the_step_a_policy_is_shown_holds_the_object_and_no_words(
         await fs.close()
 
 
+async def test_a_policy_judges_an_object_checked_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: skip the policies when the check of a large object runs on a tool thread, in any input shape."""
+    counts: collections.Counter[str] = collections.Counter()
+    checks_off_loop = 0
+    real_run_in_thread = call_module.run_in_tool_thread
+
+    async def _spy_run_in_thread(places: Any, work: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal checks_off_loop
+        if getattr(work, "__name__", "") in {"_parse_and_check", "_validate_dict"}:
+            checks_off_loop += 1
+        return await real_run_in_thread(places, work, *args, **kwargs)
+
+    monkeypatch.setattr(call_module, "run_in_tool_thread", _spy_run_in_thread)
+    steps: list[ExecStep] = []
+    verdict = Decision.deny("large objects are judged too")
+
+    @policy
+    async def judge(step: ExecStep) -> Decision:
+        steps.append(step)
+        return verdict
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[_tool("act", schema={"type": "object"})])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        return types.CallToolResult(content=[types.TextContent(type="text", text="ran")])
+
+    srv = Server("large-srv", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+    _patch_inproc(monkeypatch, lambda _t: srv, method_counts=counts)
+
+    big = "a" * call_module.TOOL_CHECK_OFFLOAD_BYTES
+    big_json = json.dumps({"text": big})
+    values = list(range(call_module.TOOL_CHECK_OFFLOAD_VALUES))
+    shapes: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
+        ("arguments= values", {"arguments": {"items": values}}, {"items": values}),
+        ("arguments= text", {"arguments": {"text": big}}, {"text": big}),
+        ("--json text", {"args": ["--json", big_json]}, {"text": big}),
+        ("--json -", {"args": ["--json", "-"], "stdin": big_json.encode()}, {"text": big}),
+    ]
+    fs = AsyncVirtualFileSystem(policies=(judge,))
+    try:
+        await fs.add_mcp("srv", "https://srv.example/mcp")
+        await fs.grant("/mcp/srv/tools", "ann", "contribute", authority=SYSTEM)
+        for label, call, shown in shapes:
+            steps.clear()
+            counts.clear()
+            checks_off_loop = 0
+            verdict = Decision.deny("large objects are judged too")
+            denied = await fs.exec("/mcp/srv/tools/act", authority=ANN, **call)
+            assert checks_off_loop == 1, label
+            assert (denied.exit_code, [e.kind for e in denied.errors]) == (126, [ErrorKind.policy_denied]), label
+            assert len(steps) == 1 and counts.get("tools/call", 0) == 0, label
+
+            steps.clear()
+            counts.clear()
+            checks_off_loop = 0
+            verdict = Decision.allow()
+            allowed = await fs.exec("/mcp/srv/tools/act", authority=ANN, **call)
+            assert checks_off_loop == 1, label
+            assert allowed.success and counts.get("tools/call", 0) == 1, label
+            assert len(steps) == 1 and steps[0].args == () and steps[0].arguments == shown, label
+    finally:
+        await fs.close()
+
+
 async def test_a_lines_sooner_deadline_ends_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
     """When called inside a shell line whose deadline is sooner than shell_deadline_ms, the line's deadline wins."""
     seen_deadlines: list[float | None] = []

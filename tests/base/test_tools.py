@@ -2064,6 +2064,78 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     await fs.close()
 
 
+async def test_a_policy_judges_an_object_checked_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: skip the policies when the check of a large object runs on a tool thread, in any input shape."""
+    checks_off_loop = 0
+    real_run_in_thread = catalogue_module.run_in_tool_thread
+
+    async def _spy_run_in_thread(places: Any, work: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal checks_off_loop
+        if getattr(work, "__name__", "") == "_check_work":
+            checks_off_loop += 1
+        return await real_run_in_thread(places, work, *args, **kwargs)
+
+    monkeypatch.setattr(catalogue_module, "run_in_tool_thread", _spy_run_in_thread)
+
+    bodies = 0
+    steps: list[ExecStep] = []
+    verdict = Decision.deny("large objects are judged too")
+
+    @tool
+    def wide(text: str = "", items: list[int] | None = None) -> str:
+        nonlocal bodies
+        bodies += 1
+        return "ran"
+
+    @tool
+    def narrow(text: str) -> str:
+        nonlocal bodies
+        bodies += 1
+        return "ran"
+
+    @policy
+    async def judge(step: ExecStep) -> Decision:
+        steps.append(step)
+        return verdict
+
+    fs = AsyncVirtualFileSystem(policies=[judge], log=False)
+    fs.add_tool(wide)
+    fs.add_tool(narrow)
+    big = "a" * TOOL_CHECK_OFFLOAD_BYTES
+    big_json = json.dumps({"text": big})
+    values = list(range(TOOL_CHECK_OFFLOAD_VALUES))
+    assert (await fs.write(path="/big.txt", content=big, authority=SYSTEM)).success
+    shapes: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = [
+        ("arguments= values", "/bin/wide", {"arguments": {"items": values}}, {"items": values}),
+        ("arguments= text", "/bin/wide", {"arguments": {"text": big}}, {"text": big}),
+        ("--json text", "/bin/wide", {"args": ["--json", big_json]}, {"text": big}),
+        ("one long word", "/bin/wide", {"args": ["--text", big]}, {"text": big}),
+        ("many words", "/bin/wide", {"args": [w for i in values for w in ("--items", str(i))]}, {"items": values}),
+        ("--json -", "/bin/wide", {"args": ["--json", "-"], "stdin": big_json.encode()}, {"text": big}),
+        ("stdin word", "/bin/narrow", {"args": [], "stdin": big.encode()}, {"text": big}),
+        ("@path word", "/bin/narrow", {"args": ["--text", "@/big.txt"]}, {"text": big}),
+    ]
+
+    for label, path, call, shown in shapes:
+        steps.clear()
+        checks_off_loop = 0
+        verdict = Decision.deny("large objects are judged too")
+        denied = await fs.exec(path, authority=ANN, **call)
+        assert checks_off_loop == 1, label
+        assert (denied.exit_code, [e.kind for e in denied.errors]) == (126, [ErrorKind.policy_denied]), label
+        assert len(steps) == 1 and bodies == 0, label
+
+        steps.clear()
+        checks_off_loop = 0
+        verdict = Decision.allow()
+        allowed = await fs.exec(path, authority=ANN, **call)
+        assert checks_off_loop == 1, label
+        assert allowed.success and allowed.stdout == "ran" and bodies == 1, label
+        assert len(steps) == 1 and steps[0].args == () and steps[0].arguments == shown, label
+        bodies = 0
+    await fs.close()
+
+
 async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
