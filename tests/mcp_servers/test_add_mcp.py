@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import json
 import sys
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
+import httpx2
 import mcp.types as types
 import pytest
 from mcp.client.stdio import StdioServerParameters
@@ -733,4 +735,88 @@ async def test_cancelled_add_mcp_leaves_no_unretrieved_future_exception(
         assert unhandled == []
     finally:
         loop.set_exception_handler(prev_handler)
+        await fs.close()
+
+
+def _held_delete_transport(*, list_ok: bool, delete_seen: asyncio.Event, delete_ended: list[str]) -> Any:
+    """An HTTP server that opens a session, answers or rejects ``tools/list``, and never answers the DELETE."""
+
+    def _reply(payload: dict[str, Any], request: httpx2.Request, **headers: str) -> httpx2.Response:
+        hdrs = {"content-type": "application/json", **headers}
+        return httpx2.Response(200, headers=hdrs, content=json.dumps(payload).encode(), request=request)
+
+    class _Held(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            if request.method == "GET":
+                return httpx2.Response(405, request=request)
+            if request.method == "DELETE":
+                delete_seen.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    delete_ended.append("abandoned")
+                    raise
+            body = json.loads(request.content)
+            method = body.get("method", "")
+            if method == "initialize":
+                result = {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "held", "version": "1"},
+                }
+                session = {"mcp-session-id": "s1"}
+                return _reply({"jsonrpc": "2.0", "id": body["id"], "result": result}, request, **session)
+            if method == "tools/list" and list_ok:
+                tools = {"tools": [{"name": "ping", "inputSchema": {"type": "object"}}]}
+                return _reply({"jsonrpc": "2.0", "id": body["id"], "result": tools}, request)
+            if "id" in body:
+                error = {"code": -32603, "message": "no"}
+                return _reply({"jsonrpc": "2.0", "id": body["id"], "error": error}, request)
+            return httpx2.Response(202, request=request)
+
+    return _Held()
+
+
+async def test_a_failed_first_walk_leaves_a_held_session_within_the_connect_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    delete_seen = asyncio.Event()
+    delete_ended: list[str] = []
+    monkeypatch.setattr(
+        transport_module,
+        "build_http_transport",
+        lambda: _held_delete_transport(list_ok=False, delete_seen=delete_seen, delete_ended=delete_ended),
+    )
+    monkeypatch.setattr(owner_module, "MCP_CONNECT_MS", 500)
+    fs = AsyncVirtualFileSystem()
+    try:
+        # The server holds its DELETE forever; the guard is ten times the patched connect bound.
+        with pytest.raises(ConnectionError, match="sent a list that was rejected"):
+            await asyncio.wait_for(fs.add_mcp("held", "https://held.example/mcp"), timeout=5.0)
+        assert delete_seen.is_set()
+        assert delete_ended == ["abandoned"]
+        assert fs.mcp_servers() == ()
+    finally:
+        await fs.close()
+
+
+async def test_remove_mcp_leaves_a_held_session_within_the_leave_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    delete_seen = asyncio.Event()
+    delete_ended: list[str] = []
+    monkeypatch.setattr(
+        transport_module,
+        "build_http_transport",
+        lambda: _held_delete_transport(list_ok=True, delete_seen=delete_seen, delete_ended=delete_ended),
+    )
+    monkeypatch.setattr(owner_module, "_LEAVE_MS", 200)
+    fs = AsyncVirtualFileSystem(close_timeout=30.0)
+    try:
+        await fs.add_mcp("held", "https://held.example/mcp")
+        # The owner ends well inside close_timeout: remove_mcp raises no TimeoutError.
+        await asyncio.wait_for(fs.remove_mcp("held"), timeout=5.0)
+        assert delete_seen.is_set()
+        assert delete_ended == ["abandoned"]
+        assert fs.mcp_servers() == ()
+        assert fs._mcp.ending == {}
+    finally:
         await fs.close()

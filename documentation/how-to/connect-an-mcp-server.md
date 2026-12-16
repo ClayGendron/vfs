@@ -35,7 +35,7 @@ assert fs.mcp_servers() == ("local", "maps")
 
 For a child process, the first word is resolved once when registered via `shutil.which` and made absolute via `os.path.abspath`, so later reconnects start the exact same executable. The child receives only the host's `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, and `USER` environment variables, runs in the host's working directory, and writes its standard error straight to the host's own terminal (not into any VFS log).
 
-`add_mcp` connects and completes the first snapshot walk before it returns. A connection or initial walk that fails raises `ConnectionError` with one of five fixed phrases (`could not be started`, `could not be reached`, `did not answer in time`, `sent a list that was rejected`, or `speaks no protocol this client does`) and no underlying cause attached. Disconnect with `await fs.remove_mcp(name)`, and inspect connected names in sorted order with `fs.mcp_servers()`.
+`add_mcp` connects and completes the first snapshot walk before it returns. A connection or initial walk that fails raises `ConnectionError` with one of five fixed phrases (`could not be started`, `could not be reached`, `did not answer in time`, `sent a list that was rejected`, or `speaks no protocol this client does`) and no underlying cause attached. The wait is bounded by `MCP_CONNECT_MS` (30 seconds), leaving the client of a failed attempt included. Disconnect with `await fs.remove_mcp(name)`; leaving a server's client takes at most five seconds, and a session `DELETE` the server holds open past that is abandoned. Inspect connected names in sorted order with `fs.mcp_servers()`.
 
 ### Optional Bounds on `add_mcp`
 
@@ -118,7 +118,7 @@ Reading `/mcp/<server>/resources/<id>` at `read` rung or above sends one live `r
 
 ### How Lists Age
 
-A list is read again only when the server is read or one of its tools is called. A read that finds the list due is answered from the list held and starts a new one, so the first read after an idle period shows the list of the last walk, however old, and a read after the walk ends shows the new one. Calling a tool whose snapshot is due waits for the walk to finish first; if any list of a connected server fails, every tool call on that server is refused unsent (`vfs.unavailable.backend`, exit `126`) for as long as the failure persists, until a walk succeeds.
+A list is read again only when the server is read or one of its tools is called. A read that finds the list due is answered from the list held and starts a new one, so the first read after an idle period shows the list of the last walk, however old, and a read after the walk ends shows the new one. Calling a tool whose snapshot is due waits for the walk to finish first; if any list of a connected server fails, every tool call on that server is refused unsent (`vfs.unavailable.backend`, exit `126`) for as long as the failure persists, until a walk succeeds. A server that answers a resource read with an error marks its list due at once, since a resource it dropped is the likeliest cause; that early walk happens at most once a floor, so a server that keeps refusing a resource it still lists is walked once a floor, not once a read.
 
 ### When a Server Is Down
 

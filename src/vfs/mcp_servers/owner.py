@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 from collections import deque
 from dataclasses import dataclass
@@ -28,10 +29,11 @@ from vfs.mcp_servers.snapshot import (
     MCP_MAX_TTL_MS,
     MCP_RESOURCE_BYTES,
     MCP_SNAPSHOT_OFFLOAD_BYTES,
+    DescriptorJson,
     ResourceReadResult,
     ServerSnapshot,
     build_snapshot,
-    descriptor_bytes,
+    compact_descriptor_json,
     resource_id_of,
 )
 from vfs.mcp_servers.transport import (
@@ -61,7 +63,7 @@ from vfs.offload import call_offloaded, offload_pool
 from vfs.results import ErrorKind
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable
 
     from vfs.mcp_servers.reply import RawToolReply
 
@@ -70,6 +72,8 @@ _log: Final = logging.getLogger(__name__)
 # Initial and maximum exponential reconnect backoff in milliseconds.
 _BACKOFF_INITIAL_MS: Final = 250
 _BACKOFF_MAX_MS: Final = 30_000
+# Most milliseconds spent leaving a client, such as a session DELETE a server holds open.
+_LEAVE_MS: Final = 5_000
 
 SnapshotFreshness = Literal["ok", "walk_failed", "walk_blocked", "timeout", "disconnected"]
 
@@ -125,7 +129,15 @@ class ServerSource(Protocol):
 
 
 class ServerOwner:
-    """Single-task connection owner for one connected MCP server."""
+    """Single-task connection owner for one connected MCP server.
+
+    A snapshot is walked again no sooner than ``list_floor_ms``. An error the
+    server sends for a resource read marks the snapshot due at once, so the first
+    walk after it notices a resource the server dropped; such a forced walk runs
+    at most once a floor, and a refusal inside that floor keeps the mark for the
+    first walk the floor allows, so a server that keeps refusing a resource it
+    still lists costs one walk a floor, not one a read.
+    """
 
     def __init__(
         self,
@@ -153,6 +165,7 @@ class ServerOwner:
         self._walk_failed_logged = False
         self._last_walk_attempt_at: float | None = None
         self._forced_due = False
+        self._last_forced_walk_at: float | None = None
         self._walking = False
         self._reconnecting = False
         self._backoff_ms = _BACKOFF_INITIAL_MS
@@ -446,19 +459,25 @@ class ServerOwner:
 
     def _snapshot_needs_refresh(self, now: float) -> bool:
         assert self._snapshot is not None
-        if self._forced_due or self._last_walk_failed:
+        if self._forced_walk_due(now) or self._last_walk_failed:
             return True
         effective_ms = max(self._list_floor_ms, self._snapshot.min_ttl_ms)
         return (now - self._snapshot.taken_at) >= (effective_ms / 1000.0)
 
+    def _forced_walk_due(self, now: float) -> bool:
+        if not self._forced_due:
+            return False
+        last = self._last_forced_walk_at
+        return last is None or (now - last) >= (self._list_floor_ms / 1000.0)
+
     def _walk_allowed_now(self, now: float) -> bool:
-        if self._forced_due or self._last_walk_attempt_at is None:
+        if self._forced_walk_due(now) or self._last_walk_attempt_at is None:
             return True
         return (now - self._last_walk_attempt_at) >= (self._list_floor_ms / 1000.0)
 
     def _snapshot_is_due(self, now: float) -> bool:
         assert self._snapshot is not None
-        if self._forced_due:
+        if self._forced_walk_due(now):
             return True
         if not self._walk_allowed_now(now):
             return False
@@ -564,9 +583,12 @@ class ServerOwner:
         phase = "connect"
         scope = asyncio.timeout(deadline.remaining())
         self._active_connect_scope = scope
+        leave = _ClientLeave(self._name, deadline)
         try:
             async with scope:
-                client = await stack.enter_async_context(open_mcp_client(self._target, frame_bytes=self._frame_bytes))
+                client = await stack.enter_async_context(
+                    leave.around(open_mcp_client(self._target, frame_bytes=self._frame_bytes))
+                )
                 phase = "walk"
                 snap = await self._walk_client(client, deadline)
         except BaseException as exc:
@@ -598,6 +620,7 @@ class ServerOwner:
             self._active_connect_scope = None
             ACTIVE_HTTP_OBS.reset(token)
 
+        leave.connect_deadline = None
         self._publish_snapshot(snap)
         self._connected = True
         self._backoff_ms = _BACKOFF_INITIAL_MS
@@ -673,8 +696,10 @@ class ServerOwner:
         obs = HttpObservation()
         token = ACTIVE_HTTP_OBS.set(obs)
         succeeded = False
-        # Consume the forced-due flag before starting so a failed walk obeys list_floor_ms.
-        self._forced_due = False
+        # Consume the forced-due flag before starting; a forced walk then waits a floor for the next.
+        if self._forced_due:
+            self._forced_due = False
+            self._last_forced_walk_at = _now()
         try:
             snap = await self._walk_client(client, deadline)
             self._publish_snapshot(snap)
@@ -718,9 +743,8 @@ class ServerOwner:
             if isinstance(exc, sdk.InputRequiredRoundsExceededError):
                 result = ResourceReadResult(error_kind=ErrorKind.unsupported, detail="the server asked for input")
             elif isinstance(exc, sdk.MCPError) and not breaks_connection_exc(exc) and not obs.is_session_expired():
-                # Whole connection, server JSON-RPC error reply: mark snapshot due for next read.
+                # Whole connection, server JSON-RPC error reply: mark the snapshot due, at most one walk a floor.
                 self._forced_due = True
-                self._last_walk_attempt_at = None
                 result = ResourceReadResult(
                     error_kind=ErrorKind.backend_unavailable, detail="the server refused the read"
                 )
@@ -809,16 +833,20 @@ class ServerOwner:
         resources_raw: list[dict[str, Any]] = []
         templates_raw: list[dict[str, Any]] = []
         prompts_raw: list[dict[str, Any]] = []
+        tools_json: list[str] = []
+        resources_json: list[str] = []
+        templates_json: list[str] = []
+        prompts_json: list[str] = []
 
         if caps.tools is not None:
-            tools_raw, total_bytes, min_ttl = await self._walk_one_list(
+            tools_raw, tools_json, total_bytes, min_ttl = await self._walk_one_list(
                 client.list_tools, "tools", deadline, total_bytes, min_ttl
             )
         if caps.resources is not None:
-            resources_raw, total_bytes, min_ttl = await self._walk_one_list(
+            resources_raw, resources_json, total_bytes, min_ttl = await self._walk_one_list(
                 client.list_resources, "resources", deadline, total_bytes, min_ttl
             )
-            templates_raw, total_bytes, min_ttl = await self._walk_one_list(
+            templates_raw, templates_json, total_bytes, min_ttl = await self._walk_one_list(
                 client.list_resource_templates,
                 "resource_templates",
                 deadline,
@@ -827,7 +855,7 @@ class ServerOwner:
                 allow_method_not_found=True,
             )
         if caps.prompts is not None:
-            prompts_raw, total_bytes, min_ttl = await self._walk_one_list(
+            prompts_raw, prompts_json, total_bytes, min_ttl = await self._walk_one_list(
                 client.list_prompts, "prompts", deadline, total_bytes, min_ttl
             )
 
@@ -844,6 +872,9 @@ class ServerOwner:
             min_ttl_ms=effective_ttl,
             previous=self._snapshot,
             uri_namer=self._uri_namer,
+            descriptor_json=DescriptorJson(
+                tools=tools_json, resources=resources_json, templates=templates_json, prompts=prompts_json
+            ),
         )
         if total_bytes >= MCP_SNAPSHOT_OFFLOAD_BYTES:
             if deadline.expired():
@@ -861,10 +892,21 @@ class ServerOwner:
         min_ttl: int | None,
         *,
         allow_method_not_found: bool = False,
-    ) -> tuple[list[dict[str, Any]], int, int | None]:
+    ) -> tuple[list[dict[str, Any]], list[str], int, int | None]:
+        """Page one list to its end, adding its descriptors' compact-JSON bytes to ``total_bytes``.
+
+        Each descriptor is dumped and serialised once, on the event loop beside the SDK's own
+        parse of its page, because the byte bound must stop a walk before the next page is
+        asked. The text is returned with the descriptors, in the same order, and the snapshot
+        build reuses it, so no descriptor is serialised a second time on or off the loop.
+
+        Each cursor seen is kept as a fixed-size digest, never as its text, so beyond its
+        descriptors a walk holds a constant per page and the one cursor it sends next.
+        """
         sdk = require_mcp_sdk()
         collected: list[dict[str, Any]] = []
-        seen_cursors: set[str] = set()
+        collected_json: list[str] = []
+        seen_cursors: set[bytes] = set()
         cursor: str | None = None
         pages = 0
 
@@ -884,7 +926,7 @@ class ServerOwner:
                     and cursor is None
                     and getattr(error_data, "code", None) == CODE_METHOD_NOT_FOUND
                 ):
-                    return [], total_bytes, min_ttl
+                    return [], [], total_bytes, min_ttl
                 raise
 
             raw_ttl = getattr(page, "ttl_ms", None)
@@ -896,19 +938,23 @@ class ServerOwner:
             if next_cursor is not None:
                 if not items:
                     raise _WalkRejectedError("non-last page added no entries")
-                if next_cursor in seen_cursors or next_cursor == cursor:
+                # A digest, not the cursor, so what a walk keeps a page is a constant a server cannot grow.
+                cursor_digest = hashlib.sha256(next_cursor.encode("utf-8", "surrogatepass")).digest()
+                if cursor_digest in seen_cursors:
                     raise _WalkRejectedError("repeated pagination cursor")
-                seen_cursors.add(next_cursor)
+                seen_cursors.add(cursor_digest)
 
             for item in items:
                 dumped = item.model_dump(exclude_none=True, by_alias=True, mode="json")
-                total_bytes += descriptor_bytes(dumped)
+                encoded = compact_descriptor_json(dumped)
+                total_bytes += len(encoded.encode("utf-8"))
                 if total_bytes > self._catalogue_bytes:
                     raise _WalkRejectedError("catalogue byte limit exceeded")
                 collected.append(dumped)
+                collected_json.append(encoded)
 
             if next_cursor is None:
-                return collected, total_bytes, min_ttl
+                return collected, collected_json, total_bytes, min_ttl
             cursor = next_cursor
 
     def _publish_snapshot(self, snap: ServerSnapshot) -> None:
@@ -995,6 +1041,50 @@ def _fail_disconnected_cmd(cmd: _ReadCmd | _CallCmd) -> None:
         cmd.reply.set_result(
             _committed_unsent(ErrorKind.backend_unavailable, 126, "the server is disconnected; the call was not sent")
         )
+
+
+class _ClientLeave:
+    """Hold one client's context so that leaving it takes at most ``_LEAVE_MS``.
+
+    Before the client served, the leave is bounded by what is left of *connect_deadline* too, so a
+    failed connection or first walk ends within ``MCP_CONNECT_MS``. The bound is a level-triggered
+    cancel scope around the whole client, given its deadline as the leave starts, so every await of
+    the leave is cancelled once it passes, a session DELETE the server holds included. An abandoned
+    leave lets the exception that ended the client through, a cancellation from outside passes, and
+    a child process is still reaped by the SDK's own shielded and bounded shutdown.
+    """
+
+    def __init__(self, name: str, deadline: Deadline) -> None:
+        self._name = name
+        self.connect_deadline: Deadline | None = deadline
+
+    def budget(self) -> float:
+        """Seconds the leave may take, read as it starts."""
+        budget = _LEAVE_MS / 1000.0
+        if self.connect_deadline is not None:
+            remaining = self.connect_deadline.remaining()
+            assert remaining is not None, "a connect deadline always has an instant"
+            budget = min(budget, remaining)
+        return budget
+
+    @contextlib.asynccontextmanager
+    async def around(self, inner: contextlib.AbstractAsyncContextManager[Any]) -> AsyncGenerator[Any, None]:
+        """Enter *inner* and leave it within :meth:`budget`, abandoning a leave that overruns."""
+        anyio = require_mcp_sdk().anyio
+        ended_by: BaseException | None = None
+        with anyio.CancelScope() as scope:
+            async with inner as client:
+                try:
+                    yield client
+                except BaseException as exc:
+                    ended_by = exc
+                    raise
+                finally:
+                    scope.deadline = anyio.current_time() + self.budget()
+        if scope.cancelled_caught:
+            _log.warning("mcp server %s: the client was left before its close finished", self._name)
+            if ended_by is not None:
+                raise ended_by
 
 
 class _WalkRejectedError(Exception):
