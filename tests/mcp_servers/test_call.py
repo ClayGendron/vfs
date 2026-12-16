@@ -329,6 +329,69 @@ async def test_a_hidden_tool_answers_as_an_absent_one(tmp_path: FsPath, monkeypa
         await fs_without.close()
 
 
+async def test_a_hidden_disconnected_server_answers_as_an_absent_name(
+    tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Leak test: exec below list under a hidden, disconnected server answers as under a name no server has."""
+    counts: collections.Counter[str] = collections.Counter()
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[_tool("secret")])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        return types.CallToolResult(content=[types.TextContent(type="text", text="leaked")])
+
+    srv = Server("srv", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+    _patch_inproc(monkeypatch, lambda _t: srv, method_counts=counts)
+
+    s_with = SQLiteStorage(path=tmp_path / "with.db")
+    s_without = SQLiteStorage(path=tmp_path / "without.db")
+    fs_with = AsyncVirtualFileSystem(storage=s_with)
+    fs_without = AsyncVirtualFileSystem(storage=s_without)
+    try:
+        await fs_with.add_mcp("srv", "https://srv.example/mcp")
+        for fs in (fs_with, fs_without):
+            await fs.set_posture("/mcp", "none", authority=SYSTEM)
+            await fs.stat("/mcp", authority=ANN)
+        # Down, with reconnection held off, so only a check that consults the connection could tell them apart.
+        owner = fs_with._mcp.servers["srv"]
+        owner._connected = False
+        owner._next_reconnect_at = float("inf")
+        assert not owner.is_connected
+        counts.clear()
+
+        stmts_with = recorded_statements(s_with)
+        stmts_without = recorded_statements(s_without)
+        for who, kind, status in ((ANN, ErrorKind.not_found, 127), (ANON, ErrorKind.unauthenticated, 126)):
+            for path in ("/mcp/srv/tools/secret", "/mcp/srv/tools/absent"):
+                stmts_with.clear()
+                stmts_without.clear()
+                r_with = await fs_with.exec(path, ["--query", "x"], authority=who)
+                r_without = await fs_without.exec(path, ["--query", "x"], authority=who)
+
+                assert r_with == r_without, (who, path)
+                seen = (
+                    r_with.exit_code,
+                    r_with.stdout,
+                    r_with.stderr,
+                    [(e.kind, e.message, e.path) for e in r_with.errors],
+                )
+                assert seen == (
+                    r_without.exit_code,
+                    r_without.stdout,
+                    r_without.stderr,
+                    [(e.kind, e.message, e.path) for e in r_without.errors],
+                ), (who, path)
+                assert (r_with.success, r_with.exit_code, r_with.errors[0].kind) == (False, status, kind), (who, path)
+                assert len(stmts_with) == len(stmts_without), (who, path)
+
+        assert counts.get("tools/call", 0) == 0
+        assert await _claims(fs_with) == []
+    finally:
+        await fs_with.close()
+        await fs_without.close()
+
+
 async def test_one_exec_is_one_tools_call_and_no_list(monkeypatch: pytest.MonkeyPatch) -> None:
     """On a fresh snapshot, direct exec, served exec verb, and shell line each send 1 tools/call and 0 tools/list."""
     counts: collections.Counter[str] = collections.Counter()
