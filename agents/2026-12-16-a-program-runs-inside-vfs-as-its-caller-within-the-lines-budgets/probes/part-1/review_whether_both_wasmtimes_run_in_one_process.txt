@@ -1,0 +1,7 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+vfs line before: exit 0 stdout '2\n'
+wasiverse fuel trap: exit None trapped out of fuel
+vfs line after the trap: exit 0 stdout '2\n'
+pandas over vfs verbs: exit 0 stdout b'6\n' stderr b''
+provider calls: ['read /d.csv']
+wasiverse stats: {'compiled': 0, 'loaded': 1, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}
