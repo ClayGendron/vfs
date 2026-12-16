@@ -235,12 +235,13 @@ class Path(str):
 
         The single unchecked construction site, called only where canonicality
         is proven: :func:`resolve_path` (on a string it has just normalized and
-        validated), the rebase helpers :meth:`with_mount`, :meth:`without_mount`,
-        and :func:`local_after` (canonical-absolute concat/strip of branded
-        paths, length checked explicitly), the router's trash-path rewrite
-        (``vfs.mounts.gated_rel``, stripping the known ``TRASH_ROOT`` prefix off
-        a branded path), branded constants minted from ``TRASH_ROOT``, and
-        backend row hydration (a stored path passed the gate at write time, so
+        validated), the path-slicing and rebase helpers (:func:`compute_parent_dir`,
+        :func:`split_path`, ``ancestor_chain``, :meth:`with_mount`,
+        :meth:`without_mount`, and :func:`local_after`, which slice or join
+        branded paths with length checked explicitly), the router's trash-path
+        rewrite (``vfs.mounts.gated_rel``, stripping the known ``TRASH_ROOT``
+        prefix off a branded path), branded constants minted from ``TRASH_ROOT``,
+        and backend row hydration (a stored path passed the gate at write time, so
         re-gating every read row is pure overhead — among them ``delete_rows``'
         claimed directories and a transfer's mapped path, a stored path rebased
         onto a branded destination), and a session's folder path, which the

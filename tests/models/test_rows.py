@@ -774,8 +774,9 @@ class TestULIDKey:
         # that keeps binary identity indexes time-local.
         assert sorted(bound) == bound
         assert [key.process_result_value(b, dialect) for b in bound] == ulids
-        with pytest.raises(ValueError, match="Encoded ULID"):
-            key.process_bind_param(ulids[0].lower(), dialect)
+        for invalid in (ulids[0].lower(), "0" * 25 + "\xa0", "0" + "\uff10" * 25, "0" + "\u0660" * 25):
+            with pytest.raises(ValueError, match="Encoded ULID"):
+                key.process_bind_param(invalid, dialect)
         assert key.process_bind_param(None, dialect) is None
         assert key.process_result_value(None, dialect) is None
 

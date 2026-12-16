@@ -203,6 +203,13 @@ class TestWriteMechanics:
         # parent bump + the stamp hold — O(tables), never O(entries).
         own = [statement for statement in statements if not is_statistics_statement(statement)]
         assert len(own) <= 14, own
+        # A 1,100-row layer exceeds SQLAlchemy's default 1,000-row insertmanyvalues page size
+        # yet fits one 28-column statement (budget 1,167), so it must still issue one INSERT.
+        statements.clear()
+        wide = [Entry(path=Path(f"/w{i:04}.txt"), content="x") for i in range(1_100)]
+        assert (await storage.write(entries=wide)).success is True
+        entry_inserts = [s for s in statements if s.lstrip().upper().startswith("INSERT INTO VFS_ENTRIES")]
+        assert len(entry_inserts) == 1, len(entry_inserts)
         await storage.close()
 
     async def test_write_statement_counts_are_pinned(self, tmp_path) -> None:

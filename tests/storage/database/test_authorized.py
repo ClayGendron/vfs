@@ -761,7 +761,7 @@ async def _probes(storage: DatabaseStorage) -> dict[str, tuple[str, tuple[Any, .
     pair = [ResolvedPair(src=Path("/src"), dest=Path("/dst/c"))]
 
     def record(conn, cursor, statement, parameters, context, executemany) -> None:
-        if "UNION ALL" in statement:
+        if "UNION ALL" in statement and "vfs_entries" in statement:
             seen.append((statement, tuple(parameters)))
 
     event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)

@@ -10,11 +10,13 @@ a starved bind budget, so the chunked fan splits every predicate.
 from __future__ import annotations
 
 import asyncio
+import gc
 import pathlib
 import random
 import shutil
 import sqlite3
 import threading
+import weakref
 from contextlib import asynccontextmanager, closing
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -50,6 +52,7 @@ from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import addressing as addressing_module
 from vfs.storage.backends.database import backend as backend_module
+from vfs.storage.backends.database import descent as descent_module
 from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database import rights_history as rights_history_module
@@ -1567,6 +1570,22 @@ async def test_hidden_point_read_fetches_no_secret_body_bytes(tmp_path: pathlib.
             10,
         )
         assert guarded == (None, 0)
+
+
+def test_cached_table_statements_and_aliases_collect_with_table_family() -> None:
+    """Statement and alias caches attached to Table.info are garbage-collected when VFSTables is evicted."""
+    refs: list[weakref.ReferenceType[Any]] = []
+    for i in range(4):
+        tables = build_vfs_tables(schema=f"gc_cache_test_{i}")
+        rights_module._entry_road_alias(tables.entry)
+        descent_module._newest_id(tables.entry, tables.entry.c.path)
+        tables.principal_revisions.info[rights_module._REVALIDATE_STMT_KEY] = tables.principal_revisions.select()
+        refs.append(weakref.ref(tables.entry))
+    del tables
+    build_vfs_tables.cache_clear()
+    gc.collect()
+    gc.collect()
+    assert all(ref() is None for ref in refs)
 
 
 @asynccontextmanager

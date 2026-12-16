@@ -723,6 +723,7 @@ async def _upsert_layer(
         constructor(entry)
         .on_conflict_do_nothing(index_elements=["parent_id", "name_generation", "name"])
         .returning(entry.c.entry_id, entry.c.path, entry.c.version)
+        .execution_options(insertmanyvalues_page_size=per_statement)
     )
     pairs = list(zip(layer, rows, strict=True))
     errors: list[ResultError] = []
@@ -1167,11 +1168,12 @@ async def _replace_bodies(
 ) -> None:
     """Delete-then-insert the batch's body rows — portable, idempotent.
 
-    Both body tables are cleared for every bearing row that existed
-    before this batch: a write that switches a row's source leaves no
-    body in the other table, and a bytes write drops the rendering its
-    stamp no longer vouches for. A row minted by this batch (*fresh_ids*)
-    has no body to clear, so it skips both deletes. Text inserts page under the dialect's parameter budget inside
+    Preexisting rows clear ``vfs_content`` unconditionally and clear
+    ``vfs_blobs`` only when their prior source was not ``text`` (a text
+    row holds no blob row; a bytes row clears both its blob and any
+    rendering its stamp no longer vouches for). A row minted by this
+    batch (*fresh_ids*) has no body to clear, so it skips both deletes.
+    Text inserts page under the dialect's parameter budget inside
     ``bulk_insert``; blob inserts page by bytes in flight first, under
     *page* — the declared page metered raw, or the engine's packet
     metered as the driver sends it when that is tighter.

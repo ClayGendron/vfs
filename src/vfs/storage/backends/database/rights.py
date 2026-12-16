@@ -77,7 +77,6 @@ from collections import OrderedDict
 from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
-from weakref import WeakKeyDictionary
 
 from sqlalchemy import (
     and_,
@@ -214,8 +213,9 @@ _MAX_RANK: Final = max(LEVEL_RANK.values())
 # Session flag set by authorized.fenced so gate posture reads can be watched and shared with labels_for.
 _FENCED_KEY: Final = "vfs_fenced"
 
-# Cached revalidation statement per principal_revisions Table, released when the table family is collected.
-_REVALIDATE_STMTS: WeakKeyDictionary[Table, Any] = WeakKeyDictionary()
+# Table.info keys for cached statement/alias objects released automatically with their VFSTables family.
+_REVALIDATE_STMT_KEY: Final = "vfs_revalidate_stmt"
+_ROAD_ALIAS_KEY: Final = "vfs_road_alias"
 
 # Why an anonymous scoped call is refused whole when its posture gate reaches the wall.
 POSTURE_WALL_DETAIL: Final = (
@@ -1650,7 +1650,7 @@ async def _revalidate(
         stamp = await principal_revision(session, tables, profile, membership_budget, unique)
         return stamp, await inflight_marks(session, tables)
     revisions = tables.principal_revisions
-    stmt = _REVALIDATE_STMTS.get(revisions)
+    stmt = revisions.info.get(_REVALIDATE_STMT_KEY)
     if stmt is None:
         relabels = tables.relabels
         stamp_leg = select(
@@ -1659,7 +1659,7 @@ async def _revalidate(
         ).where(revisions.c.principal_id.in_(bindparam("ids", expanding=True)))
         marks_leg = select(relabels.c.path_prefix, relabels.c.revision)
         stmt = union_all(stamp_leg, marks_leg)
-        _REVALIDATE_STMTS[revisions] = stmt
+        revisions.info[_REVALIDATE_STMT_KEY] = stmt
     stamp = 0
     marks: list[Mark] = []
     for row in await session.execute(stmt, {"ids": unique}):
@@ -1722,15 +1722,12 @@ def _piece_units(column: ColumnElement[Any], found: Pieces) -> list[Clause]:
     return [*points, *opens]
 
 
-_ENTRY_ROAD_ALIASES: WeakKeyDictionary[Table, Any] = WeakKeyDictionary()
-
-
 def _entry_road_alias(entry: Table) -> Any:
-    """Cached ``entry.alias("r")`` per entries Table, avoiding per-call column proxy cloning."""
-    alias = _ENTRY_ROAD_ALIASES.get(entry)
+    """Cached ``entry.alias("r")`` on ``entry.info``, released with the table family."""
+    alias = entry.info.get(_ROAD_ALIAS_KEY)
     if alias is None:
         alias = entry.alias("r")
-        _ENTRY_ROAD_ALIASES[entry] = alias
+        entry.info[_ROAD_ALIAS_KEY] = alias
     return alias
 
 

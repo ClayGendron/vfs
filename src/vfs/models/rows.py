@@ -326,7 +326,7 @@ _ULID_LUT: Final[tuple[str, ...]] = tuple(a + b for a in _ULID_ALPHA for b in _U
 
 def _ulid_to_int(value: str) -> int:
     """Decode a canonical 26-char Crockford Base32 ULID to its 128-bit integer, falling back to ``ULID.from_str``."""
-    if len(value) == 26 and "0" <= value[0] <= "7":
+    if len(value) == 26 and value.isascii() and "0" <= value[0] <= "7":
         try:
             return int(value.translate(_CROCKFORD_TO_BASE32), 32)
         except ValueError:
