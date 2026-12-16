@@ -3473,7 +3473,15 @@ class AsyncVirtualFileSystem(Kernel):
         if view_name(full) == "bin":
             words = tuple(args) if isinstance(args, (tuple, list)) else ()
             who = caller_for(authority, self._default_authority, op="exec")
-            return await answer_bin_takes_stdin(self._catalogue, root_mount, full, who=who, words=words)
+            return await answer_bin_takes_stdin(
+                self._catalogue,
+                root_mount,
+                full,
+                who=who,
+                words=words,
+                places=self._tool_places,
+                default_deadline_ms=self.shell_deadline_ms(),
+            )
         return True
 
     @logged_as("exec")
@@ -3550,6 +3558,8 @@ class AsyncVirtualFileSystem(Kernel):
         )
         # Only the kernel names a saved file: what a storage put there is dropped before the save.
         run = streams.run.model_copy(update={"saved": ()})
+        if authority is not None and not isinstance(authority, Authority):
+            return run
         return await self._with_saved_output(run, effective_caller(authority, self._default_authority))
 
     async def _exec_core(

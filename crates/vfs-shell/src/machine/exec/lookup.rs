@@ -12,6 +12,25 @@ use crate::machine::io;
 use crate::machine::shell::Shell;
 use crate::machine::{EntryKind, LookupEntry, ProgramKind, Reply, Request};
 
+/// Why an existing path could not be executed (status 126).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotRunnableReason {
+    IsDir,
+    NotDir,
+    PermissionDenied,
+}
+
+impl NotRunnableReason {
+    /// The message bash prints for this 126 refusal.
+    pub const fn message(self) -> &'static str {
+        match self {
+            NotRunnableReason::IsDir => "Is a directory",
+            NotRunnableReason::NotDir => "Not a directory",
+            NotRunnableReason::PermissionDenied => "Permission denied",
+        }
+    }
+}
+
 /// What resolving and running a command word produced.
 pub enum ExecOutcome {
     /// A command ran and exited with this status.
@@ -20,8 +39,8 @@ pub enum ExecOutcome {
     Refused { status: i32, message: String },
     /// No candidate was found (bare word -> 127 command not found; slash word -> 127 ENOENT).
     NotFound,
-    /// A candidate was seen but could not be executed (126 Is a directory / Permission denied).
-    NotRunnable { is_dir: bool },
+    /// A candidate was seen but could not be executed (126).
+    NotRunnable(NotRunnableReason),
 }
 
 /// What a `Lookup` request returned.
@@ -42,7 +61,7 @@ pub enum LookupOutcome {
 /// colon-separated component of `PATH` (or `sh.default_path` when `use_default_path` is true); an
 /// empty component, or an empty/unset `PATH`, means `sh.cwd`.
 pub fn candidates_for(sh: &Shell, name: &str, use_default_path: bool) -> Vec<String> {
-    if name.is_empty() {
+    if name.is_empty() || name == "." || name == ".." {
         return Vec::new();
     }
     if name.contains('/') {
@@ -115,6 +134,13 @@ pub async fn lookup_all_runnable(
     use_default_path: bool,
 ) -> Result<Vec<String>, Flow> {
     let has_slash = name.contains('/');
+    if !has_slash && sh.refused_programs.contains(name) {
+        return Ok(Vec::new());
+    }
+    // A trailing slash demands a directory, so no regular file can be runnable there.
+    if name.len() > 1 && name.ends_with('/') {
+        return Ok(Vec::new());
+    }
     let candidates = candidates_for(sh, name, use_default_path);
     match lookup_candidates(sh, candidates, None).await? {
         LookupOutcome::Found {
@@ -162,6 +188,7 @@ pub async fn execute_request(
     interpreter: bool,
     arg0: Option<String>,
 ) -> Result<ExecOutcome, Flow> {
+    let timeout_ms = sh.bounds.min_left();
     let key = sh.key();
     let request = Request::Execute {
         path,
@@ -171,7 +198,7 @@ pub async fn execute_request(
         env: sh.exported(),
         interpreter,
         arg0,
-        timeout_ms: sh.bounds.min_left(),
+        timeout_ms,
     };
     match io::host_call(&sh.hub, key.clone(), request).await? {
         Reply::Started { input } => match run_host_outcome(sh, label, key, input).await? {
@@ -179,7 +206,19 @@ pub async fn execute_request(
             HostOutcome::Refused { status, message } => {
                 Ok(ExecOutcome::Refused { status, message })
             }
+            HostOutcome::TimedOut => {
+                if let Some(ms) = timeout_ms {
+                    sh.bounds.mark_timed_out(ms);
+                }
+                Ok(ExecOutcome::Ran(124))
+            }
         },
+        Reply::TimedOut => {
+            if let Some(ms) = timeout_ms {
+                sh.bounds.mark_timed_out(ms);
+            }
+            Ok(ExecOutcome::Ran(124))
+        }
         Reply::Refused { status, message } => Ok(ExecOutcome::Refused { status, message }),
         Reply::Error(error) => Ok(ExecOutcome::Refused {
             status: 126,
@@ -226,6 +265,7 @@ pub async fn resolve_and_execute(
                     HostOutcome::Refused { status, message } => {
                         Ok(ExecOutcome::Refused { status, message })
                     }
+                    HostOutcome::TimedOut => Ok(ExecOutcome::Ran(124)),
                 };
             }
             Reply::Refused { status, message } => {
@@ -251,8 +291,10 @@ pub async fn resolve_and_execute(
         let Some(entry) = entries.into_iter().find(|entry| entry.index == 0) else {
             return Ok(ExecOutcome::NotFound);
         };
+        let wants_dir = name.len() > 1 && name.ends_with('/');
         return match entry.kind {
-            EntryKind::Directory => Ok(ExecOutcome::NotRunnable { is_dir: true }),
+            EntryKind::Directory => Ok(ExecOutcome::NotRunnable(NotRunnableReason::IsDir)),
+            EntryKind::File if wants_dir => Ok(ExecOutcome::NotRunnable(NotRunnableReason::NotDir)),
             EntryKind::File if entry.executable && entry.readable => {
                 let path = candidates
                     .into_iter()
@@ -261,7 +303,9 @@ pub async fn resolve_and_execute(
                 let args = words.into_iter().skip(1).collect();
                 execute_request(sh, name, path, args, false, None).await
             }
-            EntryKind::File => Ok(ExecOutcome::NotRunnable { is_dir: false }),
+            EntryKind::File => Ok(ExecOutcome::NotRunnable(
+                NotRunnableReason::PermissionDenied,
+            )),
         };
     }
 
@@ -282,7 +326,9 @@ pub async fn resolve_and_execute(
         }
     }
     if first_seen_file.is_some() {
-        return Ok(ExecOutcome::NotRunnable { is_dir: false });
+        return Ok(ExecOutcome::NotRunnable(
+            NotRunnableReason::PermissionDenied,
+        ));
     }
     Ok(ExecOutcome::NotFound)
 }

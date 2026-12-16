@@ -50,7 +50,7 @@ from vfs import decisions
 from vfs.deadline import Deadline, current_exec_depth, exec_depth
 from vfs.native import extension
 from vfs.offload import call_offloaded, shell_pool
-from vfs.paths import Path, normalize_path, resolve_path, validate_path
+from vfs.paths import Path, normalize_path, validate_path
 from vfs.results import ErrorKind, ResultError, Run, Severity, classified, refused
 from vfs.results.execution import CARET_WINDOW as CARET_WINDOW
 from vfs.results.execution import ExecStreams, failed_status, run_of, with_caret
@@ -112,17 +112,20 @@ from vfs.shell.host_components import (
     LINE_FACTS as LINE_FACTS,
 )
 from vfs.shell.host_components import (
+    LOOKUP_COLUMNS as LOOKUP_COLUMNS,
+)
+from vfs.shell.host_components import (
     READING_BYTES as READING_BYTES,
 )
 from vfs.shell.host_components import (
     SPELLINGS as SPELLINGS,
 )
 from vfs.shell.host_components import (
+    CommandLookup,
     ExecRunner,
     OpenFileCache,
     ProgramRunner,
     RefusalLog,
-    lookup_refusal_message,
 )
 from vfs.shell.manuals import HOST_MANUALS, HOST_SPELLINGS, SHELL_BRAND
 from vfs.shell.programs import PROGRAMS
@@ -199,9 +202,6 @@ LISTING_PAGE: Final = 1_000
 
 STAT_COLUMNS: Final = frozenset({"path", "kind", "size_bytes", "executable", "updated_at", "can_read", "can_write"})
 """What a ``Stat`` request reads of a row: its kind, size, bit and time, and what the caller may do with it."""
-
-LOOKUP_COLUMNS: Final = frozenset({"path", "kind", "executable", "can_read"})
-"""What a ``Lookup`` request reads of each candidate row: its path, kind, executable bit, and readability."""
 
 LIST_COLUMNS: Final = frozenset({"path", "kind", "executable", "can_read", "can_write"})
 """What a ``List`` request reads of each child: its name, kind and bit, and what the caller may do with it."""
@@ -605,6 +605,7 @@ async def _line_run(
         host_manuals=list(HOST_MANUALS),
         host_spellings=list(HOST_SPELLINGS),
         default_path=DEFAULT_PATH,
+        refused_programs=sorted(REFUSED_PROGRAMS),
     )
     held = _HELD.get()
     via = Line(text=line, cwd=cwd)
@@ -895,6 +896,7 @@ class _Host:
         self._log = RefusalLog(limit=LINE_FACTS)
         self._files = OpenFileCache(fs, authority, self._log, max_bytes=READING_BYTES, capture=capture)
         self._programs = ProgramRunner(self._log)
+        self._lookup = CommandLookup(fs, authority, self._log, draw=self.draw)
         self._executor = ExecRunner(fs, authority, self._log, run_interpreter=self._run_interpreter)
 
     @property
@@ -950,7 +952,7 @@ class _Host:
         if op == "start":
             return await self._start(args)
         if op == "lookup":
-            return await self._lookup(args["candidates"], args.get("command"))
+            return await self._lookup.lookup(args["candidates"], args.get("command"))
         if op == "execute":
             return await self._executor.execute(args)
         if op == "feed":
@@ -961,61 +963,6 @@ class _Host:
 
     async def _start(self, args: dict[str, Any]) -> tuple[str, object]:
         return await self._programs.start(self, args)
-
-    async def _lookup(self, candidates: Sequence[str], command: str | None) -> tuple[str, object]:
-        """Resolve command candidates in one ``stat`` (or one per candidate for an anonymous caller)."""
-        by_path: dict[str, int] = {}
-        for index, raw in enumerate(candidates):
-            resolved = resolve_path(raw)
-            if resolved.path is not None:
-                by_path.setdefault(str(resolved.path), index)
-        if not by_path:
-            return self._lookup_miss(command)
-        if self._authority.is_anonymous:
-            entries: list[tuple[int, str, bool, bool]] = []
-            for path, index in by_path.items():
-                result = await self._fs.stat(path, columns=LOOKUP_COLUMNS, authority=self._authority)
-                fatal = [fact for fact in result.failures if not _is_lookup_miss(fact, anonymous=True)]
-                if fatal:
-                    for fact in fatal:
-                        self._log.keep(fact)
-                    return "refused", (126, lookup_refusal_message(fatal[0]))
-                if result.rows:
-                    row = result.rows[0]
-                    kind = _KIND_OF.get(row.kind or "", "file")
-                    executable = row.executable is True
-                    readable = row.can_read is True
-                    entries.append((index, kind, executable, readable))
-                    if command is not None and kind == "file" and executable and readable:
-                        return "found", entries
-            if not any(kind == "file" for _, kind, _, _ in entries):
-                return self._lookup_miss(command, entries)
-            return "found", entries
-        result = await self._fs.stat(paths=list(by_path), columns=LOOKUP_COLUMNS, authority=self._authority)
-        fatal = [fact for fact in result.failures if not _is_lookup_miss(fact, anonymous=False)]
-        if fatal:
-            for fact in fatal:
-                self._log.keep(fact)
-            return "refused", (126, lookup_refusal_message(fatal[0]))
-        rows_by_path = {str(row.path): row for row in result.rows}
-        entries = []
-        for path, index in by_path.items():
-            row = rows_by_path.get(path)
-            if row is not None:
-                kind = _KIND_OF.get(row.kind or "", "file")
-                entries.append((index, kind, row.executable is True, row.can_read is True))
-        if not any(kind == "file" for _, kind, _, _ in entries):
-            return self._lookup_miss(command, entries)
-        return "found", entries
-
-    def _lookup_miss(
-        self, command: str | None, entries: list[tuple[int, str, bool, bool]] | None = None
-    ) -> tuple[str, object]:
-        """Answer a lookup miss with a host hint when *command* is in ``UNKNOWN_PROGRAMS``, else ``found``."""
-        if command is not None and (hint := UNKNOWN_PROGRAMS.get(command)) is not None:
-            self._log.keep(classified(ErrorKind.unrecognized, detail=f"{command}: {hint}"))
-            return "refused", (127, hint)
-        return "found", [] if entries is None else entries
 
     async def _run_interpreter(
         self,
@@ -1028,12 +975,7 @@ class _Host:
         arg0: str | None,
     ) -> ExecStreams:
         """Run ``bash FILE`` or ``sh FILE`` directly at ``read`` alone, with no ``exec`` call."""
-        resolved = resolve_path(path)
-        if resolved.path is None:
-            return ExecStreams(
-                (), run_of(refused("exec", classified(ErrorKind.not_found, detail="No such file or directory")))
-            )
-        target: Path = resolved.path
+        target = Path(path)
         if current_exec_depth() >= self._hop_budget:
             detail = f"exec depth exceeded the budget of {self._hop_budget}"
             return ExecStreams(
@@ -1175,12 +1117,3 @@ def _value(name: str, user: str = "") -> tuple[str, object]:
     if name == "random":
         return "text", str(random.randrange(32768))
     return "error", "unsupported"
-
-
-def _is_lookup_miss(fact: ResultError, *, anonymous: bool) -> bool:
-    """Whether a ``stat`` failure during command lookup counts as an absent candidate rather than a lookup failure."""
-    if fact.kind == ErrorKind.not_found:
-        return True
-    if anonymous and fact.kind == ErrorKind.unauthenticated:
-        return True
-    return fact.kind in (ErrorKind.wrong_kind, ErrorKind.invalid) and fact.path is not None

@@ -167,6 +167,7 @@ fn new_shell(hub: HubRef, source: Rc<str>, config: &Config) -> Result<Shell, Fat
             host_manuals: Rc::new(config.host_manuals.iter().cloned().collect()),
             host_spellings: Rc::new(config.host_spellings.iter().cloned().collect()),
             default_path: Rc::from(config.default_path.as_str()),
+            refused_programs: Rc::new(config.refused_programs.iter().cloned().collect()),
             hub,
             dir_stack: Vec::new(),
             umask: 0o022,
@@ -626,7 +627,8 @@ pub use command::{
     Expanded, HostOutcome, call_function, exec_command, nest, run_program, run_program_with_path,
 };
 pub use lookup::{
-    ExecOutcome, execute_request, lookup_all_runnable, lookup_first_runnable, resolve_and_execute,
+    ExecOutcome, NotRunnableReason, execute_request, lookup_all_runnable, lookup_first_runnable,
+    resolve_and_execute,
 };
 pub use redirect::{
     BROKEN_PIPE, absolute, flush_all, normalize, read_whole, read_whole_terminal, sync_path,

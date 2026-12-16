@@ -1,4 +1,4 @@
-"""Stored-script loading and execution for ``exec``: bounded reads, checks, and shell handoff.
+"""Stored-script loading and validation for ``exec`` and ``bash``/``sh``: bounded reads and checks.
 
 A stored file is validated in strict order — executable bit, source budget,
 body kind, and ``#!`` line — so an unexecutable file always answers

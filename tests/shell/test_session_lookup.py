@@ -116,5 +116,18 @@ async def test_a_script_typed_in_a_sessions_line_passes_the_guard() -> None:
         ).success
         r_pipe = await sess.cli("printf 'piped\\n' | ./cat_in.sh", cwd="/work")
         assert (r_pipe.success, r_pipe.exit_code, r_pipe.stdout) == (True, 0, "piped\n")
+
+        # 7. A script refusing /tmp inside a session line prints the session-folder hint only once.
+        assert (
+            await fs.write(
+                path="/work/tmp_fail.sh",
+                content="#!/bin/bash\necho nope > /tmp/blocked.txt\n",
+                executable=True,
+                authority=SYSTEM,
+            )
+        ).success
+        r_tmp = await sess.cli("./tmp_fail.sh", cwd="/work")
+        assert r_tmp.exit_code != 0
+        assert r_tmp.stderr.count(sess.temp_path) == 1
     finally:
         await fs.close()

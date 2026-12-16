@@ -118,7 +118,7 @@ impl ShellMachine {
     /// `host_programs` are the program names the host resolves at each start, as `programs`
     /// are the library's.
     #[new]
-    #[pyo3(signature = (source, *, env, cwd, name, args, stdin, programs, pid, host_programs=Vec::new(), limits=None, fuel=None, deadline=None, brand=None, host_manuals=Vec::new(), host_spellings=Vec::new(), default_path=None))]
+    #[pyo3(signature = (source, *, env, cwd, name, args, stdin, programs, pid, host_programs=Vec::new(), limits=None, fuel=None, deadline=None, brand=None, host_manuals=Vec::new(), host_spellings=Vec::new(), default_path=None, refused_programs=Vec::new()))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -138,6 +138,7 @@ impl ShellMachine {
         host_manuals: Vec<(String, String)>,
         host_spellings: Vec<(String, String)>,
         default_path: Option<String>,
+        refused_programs: Vec<String>,
     ) -> PyResult<Self> {
         let config = Config {
             env,
@@ -156,6 +157,7 @@ impl ShellMachine {
             host_manuals,
             host_spellings,
             default_path: default_path.unwrap_or_else(|| Config::default().default_path),
+            refused_programs,
         };
         let start = wire::encode_start(source, &config);
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -885,6 +887,7 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
             let (status, message): (i32, String) = value.extract()?;
             Reply::Refused { status, message }
         }
+        "timed_out" => Reply::TimedOut,
         "found" => {
             let mut entries = Vec::new();
             for item in value.try_iter()? {

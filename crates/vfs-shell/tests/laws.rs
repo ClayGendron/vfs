@@ -1277,4 +1277,128 @@ fn xargs_env_and_timeout_resolve_a_command_as_a_line_does() {
     // find -exec stays refused.
     let find_out = run_with(&mut host, "find /work -exec ./s.sh {} \\;");
     assert_ne!(find_out.status, 0);
+
+    // Trailing slash on a regular file is 126 Not a directory, not executable, and bash refuses it too.
+    let slash_out = run_with(&mut host, "./s.sh/");
+    assert_eq!(slash_out.status, 126);
+    assert!(
+        String::from_utf8_lossy(&slash_out.stderr).contains("Not a directory"),
+        "{:?}",
+        String::from_utf8_lossy(&slash_out.stderr)
+    );
+    let type_slash = run_with(&mut host, "type ./s.sh/");
+    assert_eq!(type_slash.status, 1);
+    let bash_slash = run_with(&mut host, "bash ./s.sh/");
+    assert_eq!(bash_slash.status, 126);
+    assert!(
+        String::from_utf8_lossy(&bash_slash.stderr).contains("Not a directory"),
+        "{:?}",
+        String::from_utf8_lossy(&bash_slash.stderr)
+    );
+
+    // Bare `..` never lexically collapses a PATH component to execute a regular file.
+    let dotdot_out = run_with(&mut host, "PATH=/work/s.sh/anything ..");
+    assert_eq!(dotdot_out.status, 127);
+
+    // hash -l with no operands prints nothing and exits 0.
+    let hash_l = run_with(&mut host, "hash -l");
+    assert_eq!(hash_l.status, 0);
+    assert!(hash_l.stdout.is_empty());
+
+    // refused_programs (e.g. curl) are never reported on PATH by type/which/command/hash.
+    host.add_executable("/work/curl", b"echo no\n");
+    let mut cfg = config(&host, Limits::default());
+    cfg.cwd = "/work".to_owned();
+    cfg.env.push(("PATH".to_owned(), "/work:/bin".to_owned()));
+    cfg.refused_programs = vec!["curl".to_owned()];
+    let refused_queries = host.run(
+        "type curl 2>/dev/null; echo t=$?; which curl; echo w=$?; command -v curl; echo c=$?; hash -t curl 2>/dev/null; echo h=$?",
+        cfg,
+    );
+    assert_eq!(
+        String::from_utf8(refused_queries.stdout).unwrap(),
+        "t=1\nw=1\nc=1\nh=1\n"
+    );
+    assert!(
+        !refused_queries
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup")),
+        "{:?}",
+        refused_queries.requests
+    );
+}
+
+#[test]
+fn execute_timed_out_marks_timeout_bounds_reached() {
+    use shell::machine::{EntryKind, LookupEntry, Machine, Reply, Request, Status};
+    use shell::programs;
+
+    let run_timed = |source: &str| -> (i32, String, String, usize) {
+        let cfg = Config {
+            cwd: "/work".to_owned(),
+            env: vec![("PATH".to_owned(), "/bin".to_owned())],
+            programs: programs::NAMES
+                .iter()
+                .map(|n| ((*n).to_owned(), ProgramKind::Library))
+                .collect(),
+            ..Config::default()
+        };
+        let mut m = Machine::with_library(source, cfg, Some(programs::run_boxed)).unwrap();
+        let mut replies = Vec::new();
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut exec_count = 0usize;
+        loop {
+            let step = m.step(std::mem::take(&mut replies));
+            for (stream, bytes) in step.output {
+                match stream {
+                    shell::machine::Stream::Stdout => stdout.extend_from_slice(&bytes),
+                    shell::machine::Stream::Stderr => stderr.extend_from_slice(&bytes),
+                }
+            }
+            match step.status {
+                Status::Running => {
+                    for (key, req) in step.requests {
+                        let reply = match req {
+                            Request::Lookup { .. } => Reply::Found {
+                                entries: vec![LookupEntry {
+                                    index: 0,
+                                    kind: EntryKind::File,
+                                    executable: true,
+                                    readable: true,
+                                }],
+                            },
+                            Request::Execute { .. } => {
+                                exec_count += 1;
+                                Reply::TimedOut
+                            }
+                            _ => Reply::Done,
+                        };
+                        replies.push((key, reply));
+                    }
+                }
+                Status::Done(code) | Status::Ended(_, code) => {
+                    return (
+                        code,
+                        String::from_utf8_lossy(&stdout).into_owned(),
+                        String::from_utf8_lossy(&stderr).into_owned(),
+                        exec_count,
+                    );
+                }
+            }
+        }
+    };
+
+    let (rc_kill, _, _, _) = run_timed("timeout -s KILL 1 ./hang.sh");
+    assert_eq!(rc_kill, 137);
+    let (rc_pres, _, _, _) = run_timed("timeout --preserve-status 1 ./hang.sh");
+    assert_eq!(rc_pres, 143);
+    let (rc_verb, _, err_verb, _) = run_timed("timeout -v 1 ./hang.sh");
+    assert_eq!(rc_verb, 124);
+    assert!(err_verb.contains("sending signal TERM"), "{err_verb}");
+    let (rc_xargs, _, _, execs) =
+        run_timed("printf 'a\\nb\\nc\\n' | timeout 1 xargs -n1 ./hang.sh");
+    assert_eq!(rc_xargs, 124);
+    assert_eq!(execs, 1);
 }

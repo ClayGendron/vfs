@@ -868,6 +868,36 @@ async fn bash_builtin(sh: &mut Shell, name: &str, args: &[String]) -> Status {
         return Ok(127);
     }
     let full = absolute(sh, file_arg);
+    if file_arg.len() > 1 && file_arg.ends_with('/') {
+        return match sh.stat_path(&full).await? {
+            Reply::Stat {
+                kind: EntryKind::File,
+                ..
+            } => {
+                err(sh, name, &format!("{file_arg}: Not a directory")).await?;
+                Ok(126)
+            }
+            Reply::Stat {
+                kind: EntryKind::Directory,
+                ..
+            } => {
+                err(sh, name, &format!("{file_arg}: Is a directory")).await?;
+                Ok(126)
+            }
+            Reply::Error(HostError::NotFound) => {
+                err(sh, name, &format!("{file_arg}: No such file or directory")).await?;
+                Ok(127)
+            }
+            Reply::Error(error) => {
+                err(sh, name, &format!("{file_arg}: {}", error.message())).await?;
+                Ok(126)
+            }
+            _ => {
+                err(sh, name, &format!("{file_arg}: No such file or directory")).await?;
+                Ok(127)
+            }
+        };
+    }
     match execute_request(
         sh,
         name,
@@ -887,13 +917,8 @@ async fn bash_builtin(sh: &mut Shell, name: &str, args: &[String]) -> Status {
             err(sh, name, &format!("{file_arg}: No such file or directory")).await?;
             Ok(127)
         }
-        ExecOutcome::NotRunnable { is_dir } => {
-            let reason = if is_dir {
-                "Is a directory"
-            } else {
-                "Permission denied"
-            };
-            err(sh, name, &format!("{file_arg}: {reason}")).await?;
+        ExecOutcome::NotRunnable(reason) => {
+            err(sh, name, &format!("{file_arg}: {}", reason.message())).await?;
             Ok(126)
         }
     }
@@ -906,6 +931,7 @@ async fn hash_builtin(sh: &mut Shell, args: &[String]) -> Status {
     };
     let mut show_targets = false;
     let mut clear_only = false;
+    let mut list_format = false;
     let mut delete_or_path = false;
     let mut index = 0usize;
     while let Some(flag) = flags.get(index) {
@@ -913,6 +939,7 @@ async fn hash_builtin(sh: &mut Shell, args: &[String]) -> Status {
         match flag.as_str() {
             "-t" => show_targets = true,
             "-r" => clear_only = true,
+            "-l" => list_format = true,
             "-d" => delete_or_path = true,
             "-p" => {
                 delete_or_path = true;
@@ -955,7 +982,7 @@ async fn hash_builtin(sh: &mut Shell, args: &[String]) -> Status {
         return Ok(status);
     }
     if rest.is_empty() {
-        if !clear_only && !delete_or_path {
+        if !clear_only && !delete_or_path && !list_format {
             out(sh, "hash: hash table empty\n").await?;
         }
         return Ok(0);

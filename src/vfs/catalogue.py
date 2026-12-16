@@ -686,6 +686,8 @@ async def answer_bin_takes_stdin(
     *,
     who: Authority,
     words: Sequence[str],
+    places: ToolPlaces | None = None,
+    default_deadline_ms: int = 30_000,
 ) -> bool:
     """Prove mask and ``contribute`` at ``/bin/<name>`` first and return whether *words* accept connected stdin."""
     if full == BIN_HEAD or "exec" in mount.deny_ops:
@@ -704,7 +706,16 @@ async def answer_bin_takes_stdin(
     words_bytes = total_words_bytes(words)
     if words_bytes is None or words_bytes > TOOL_INPUT_BYTES:
         return False
-    return words_take_stdin(entry.binding, words)
+    binding = entry.binding
+    if places is not None and (words_bytes >= TOOL_CHECK_OFFLOAD_BYTES or len(words) >= TOOL_CHECK_OFFLOAD_VALUES):
+        deadline = Deadline.after(default_deadline_ms / 1000.0)
+        try:
+            return await run_in_tool_thread(
+                places, lambda: words_take_stdin(binding, words), deadline, logger=_tools_log
+            )
+        except TimeoutError:
+            return False
+    return words_take_stdin(binding, words)
 
 
 async def answer_bin_exec(

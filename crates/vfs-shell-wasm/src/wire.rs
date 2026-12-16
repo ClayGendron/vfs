@@ -176,6 +176,13 @@ pub fn decode_start(text: &str) -> Result<(String, Config), String> {
     if let Some(default_path) = doc.get("default_path").and_then(Json::text) {
         config.default_path = default_path.to_owned();
     }
+    config.refused_programs = doc
+        .get("refused_programs")
+        .map(Json::list)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| p.text().map(str::to_owned))
+        .collect();
     Ok((source, config))
 }
 
@@ -288,6 +295,7 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                     .unwrap_or_default()
                     .to_owned(),
             },
+            "timed_out" => Reply::TimedOut,
             _ => Reply::Error(
                 item.get("error")
                     .and_then(Json::text)
@@ -621,9 +629,10 @@ pub fn encode_start(source: &str, config: &Config) -> String {
         .iter()
         .map(|(k, v)| format!("[{},{}]", quote(k), quote(v)))
         .collect();
+    let refused_programs: Vec<String> = config.refused_programs.iter().map(|p| quote(p)).collect();
     let l = &config.limits;
     format!(
-        "{{\"source\":{},\"env\":[{}],\"cwd\":{},\"name\":{},\"args\":[{}],\"stdin\":\"{}\",\"programs\":[{}],\"host_programs\":[{}],\"pid\":{},\"brand\":{},\"host_manuals\":[{}],\"host_spellings\":[{}],\"default_path\":{},\"limits\":{{\"memory_bytes\":{},\"loop_iterations\":{},\"function_depth\":{},\"nesting\":{},\"slice\":{},\"output_bytes\":{},\"verb_calls\":{},\"source_bytes\":{},\"tokens\":{},\"depth\":{},\"pipeline_stages\":{}}}}}",
+        "{{\"source\":{},\"env\":[{}],\"cwd\":{},\"name\":{},\"args\":[{}],\"stdin\":\"{}\",\"programs\":[{}],\"host_programs\":[{}],\"pid\":{},\"brand\":{},\"host_manuals\":[{}],\"host_spellings\":[{}],\"default_path\":{},\"refused_programs\":[{}],\"limits\":{{\"memory_bytes\":{},\"loop_iterations\":{},\"function_depth\":{},\"nesting\":{},\"slice\":{},\"output_bytes\":{},\"verb_calls\":{},\"source_bytes\":{},\"tokens\":{},\"depth\":{},\"pipeline_stages\":{}}}}}",
         quote(source),
         pairs.join(","),
         quote(&config.cwd),
@@ -637,6 +646,7 @@ pub fn encode_start(source: &str, config: &Config) -> String {
         host_manuals.join(","),
         host_spellings.join(","),
         quote(&config.default_path),
+        refused_programs.join(","),
         l.memory_bytes,
         l.loop_iterations,
         l.function_depth,
@@ -739,6 +749,7 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                     "{{\"key\":{key},\"reply\":\"refused\",\"status\":{status},\"message\":{}}}",
                     quote(message)
                 ),
+                Reply::TimedOut => format!("{{\"key\":{key},\"reply\":\"timed_out\"}}"),
             }
         })
         .collect();

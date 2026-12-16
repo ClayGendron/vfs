@@ -10,7 +10,9 @@
 //! caller's. Only the line's fatal ends cross back; an `exit` in the child is
 //! its status.
 
-use super::exec::{Ctx, ExecOutcome, Expanded, Flow, flush_all, nest, resolve_and_execute};
+use super::exec::{
+    Ctx, ExecOutcome, Expanded, Flow, NotRunnableReason, flush_all, nest, resolve_and_execute,
+};
 use super::shell::{Fd, Shell};
 use super::{builtins, vars};
 
@@ -62,11 +64,17 @@ pub async fn run(
                     ExecOutcome::Ran(status) => Child::Ran(status),
                     ExecOutcome::Refused { status, message } => Child::Refused { status, message },
                     ExecOutcome::NotFound => Child::NotFound,
-                    ExecOutcome::NotRunnable { is_dir: true } => Child::Refused {
+                    ExecOutcome::NotRunnable(NotRunnableReason::IsDir) => Child::Refused {
                         status: 126,
                         message: "Is a directory".to_owned(),
                     },
-                    ExecOutcome::NotRunnable { is_dir: false } => Child::NotACommand,
+                    ExecOutcome::NotRunnable(NotRunnableReason::NotDir) => Child::Refused {
+                        status: 126,
+                        message: "Not a directory".to_owned(),
+                    },
+                    ExecOutcome::NotRunnable(NotRunnableReason::PermissionDenied) => {
+                        Child::NotACommand
+                    }
                 })
         };
         let resolved = match outcome {

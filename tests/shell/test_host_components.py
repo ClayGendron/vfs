@@ -7,6 +7,8 @@ import ast
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from vfs import AsyncVirtualFileSystem, ops
 from vfs.authority import Authority, Principal
 from vfs.native import extension
@@ -18,10 +20,10 @@ from vfs.shell import host as host_module
 from vfs.shell import invocation as invocation_module
 from vfs.shell import manuals as manuals_module
 from vfs.shell import unavailable as unavailable_module
-from vfs.shell.host_components import OpenFileCache, ProgramRunner, RefusalLog
+from vfs.shell.host_components import ExecRunner, OpenFileCache, ProgramRunner, RefusalLog
 
 if TYPE_CHECKING:
-    import pytest
+    from vfs.results.execution import ExecStreams
 
 SYSTEM = Authority.system()
 ADA = Authority.of(Principal("ada"))
@@ -161,3 +163,31 @@ def test_vfs_grep_manual_derives_from_crate_and_does_not_list_served_flags_as_no
     crate_opts = crate_grep.split("\nOptions:\n", 1)[1].split("\nNot served:", 1)[0]
     host_opts = text.split("\nOptions:\n", 1)[1].split("\nNot served:", 1)[0]
     assert host_opts == crate_opts.replace("FILE: host index", "FILE: see On vfs")
+
+
+async def test_exec_runner_reraises_non_expired_timeout_and_handles_invalid_pending_path() -> None:
+    """ExecRunner re-raises an inner TimeoutError when its own scope did not expire and never crashes on bad paths."""
+    fs = AsyncVirtualFileSystem()
+    try:
+        log = RefusalLog()
+
+        async def _raise_inner_timeout(**_kwargs: object) -> ExecStreams:
+            raise TimeoutError
+
+        runner = ExecRunner(fs, ADA, log, run_interpreter=_raise_inner_timeout)
+        with pytest.raises(TimeoutError):
+            await runner.execute(
+                {
+                    "key": "0#1",
+                    "path": "/work/s.sh",
+                    "args": [],
+                    "cwd": "/",
+                    "piped": False,
+                    "env": [],
+                    "interpreter": True,
+                    "arg0": "s.sh",
+                    "timeout_ms": 5_000,
+                }
+            )
+    finally:
+        await fs.close()

@@ -602,6 +602,7 @@ pub async fn run_library(
 pub enum HostOutcome {
     Ran(i32),
     Refused { status: i32, message: String },
+    TimedOut,
 }
 
 /// Run a program the host runs: feed it standard input a chunk at a time, and write what it
@@ -657,6 +658,9 @@ pub async fn run_host_outcome(
             Reply::Refused { status, message } => {
                 return Ok(HostOutcome::Refused { status, message });
             }
+            Reply::TimedOut => {
+                return Ok(HostOutcome::TimedOut);
+            }
             _ => {
                 sh.error_text(&format!("{name}: the host ended the program\n"))
                     .await?;
@@ -683,13 +687,9 @@ pub async fn run_program_with_path(
             sh.error_line(&format!("{name}: {message}")).await?;
             Ok(status)
         }
-        super::lookup::ExecOutcome::NotRunnable { is_dir } => {
-            let reason = if is_dir {
-                "Is a directory"
-            } else {
-                "Permission denied"
-            };
-            sh.error_line(&format!("{name}: {reason}")).await?;
+        super::lookup::ExecOutcome::NotRunnable(reason) => {
+            sh.error_line(&format!("{name}: {}", reason.message()))
+                .await?;
             Ok(126)
         }
         super::lookup::ExecOutcome::NotFound => {

@@ -76,4 +76,15 @@ impl Bounds {
     pub fn min_left(&self) -> Option<u64> {
         self.0.iter().map(|bound| bound.left.get()).min()
     }
+
+    /// Spend `elapsed_ms` after a host-enforced `Execute` timeout and mark each exhausted bound reached.
+    pub fn mark_timed_out(&self, elapsed_ms: u64) {
+        for bound in &self.0 {
+            let left = bound.left.get().saturating_sub(elapsed_ms);
+            bound.left.set(left);
+            if left == 0 {
+                bound.reached.set(true);
+            }
+        }
+    }
 }

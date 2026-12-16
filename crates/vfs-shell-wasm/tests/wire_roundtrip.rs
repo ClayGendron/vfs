@@ -649,15 +649,21 @@ fn lookup_and_execute_round_trip() {
                 message: "No such file or directory".to_owned(),
             },
         ),
+        (key(7), Reply::TimedOut),
     ];
     let text = wire::encode_replies(&replies);
     assert_eq!(wire::decode_replies(&text).unwrap(), replies, "{text}");
 
     let cfg = shell::machine::Config {
         default_path: "/custom/bin".to_owned(),
+        refused_programs: vec!["curl".to_owned(), "wget".to_owned()],
         ..Default::default()
     };
     let encoded_start = wire::encode_start("command -p foo", &cfg);
     let (_, decoded_cfg) = wire::decode_start(&encoded_start).unwrap();
     assert_eq!(decoded_cfg.default_path, "/custom/bin");
+    assert_eq!(
+        decoded_cfg.refused_programs,
+        vec!["curl".to_owned(), "wget".to_owned()]
+    );
 }

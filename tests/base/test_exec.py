@@ -12,7 +12,7 @@ import asyncio
 import json
 from collections.abc import Iterator, Mapping
 from pathlib import Path as FsPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
@@ -250,6 +250,11 @@ async def test_exec_and_exec_streams_are_one_call_and_one_row() -> None:
         assert len(exec_rows) == 2
         assert all(row.status == "ok" and row.exit_code == 0 for row in exec_rows)
         assert await fs.exec_takes_input("bad\tpath", authority=ALICE) is False
+
+        # Invalid authority returns a refused Run instead of crashing in _with_saved_output.
+        invalid_auth: Any = "bad"
+        bad_auth = await fs.exec("/tools/x", authority=invalid_auth)
+        assert (bad_auth.success, bad_auth.exit_code) == (False, 2)
     finally:
         await fs.close()
     assert await fs.exec_takes_input("/bin/x", authority=ALICE) is False

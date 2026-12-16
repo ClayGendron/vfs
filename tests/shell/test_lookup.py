@@ -24,6 +24,7 @@ from vfs import (
     policy,
     tool,
 )
+from vfs import catalogue as catalogue_mod
 from vfs.models import EntryRow
 from vfs.results import ErrorKind, Rows, classified, refused
 from vfs.shell import host as host_module
@@ -396,23 +397,25 @@ async def test_a_right_taken_away_after_the_lookup_is_answered_by_the_call(monke
         assert "Permission denied" in r.stderr
         assert script_machines == 0
 
-        # Also verify a policy revoking read when shown StatStep (with posture list) yields 126 and 0 machines.
+        # Also verify revoking right after storage.stat returns can_read=True forces exec to refuse 126 with 0 machines.
         assert (await fs.grant("/work", "ann", "read", authority=SYSTEM)).success
-        stat_revoked = False
+        post_stat_revoked = False
+        orig_stat = fs.stat
 
-        @policy
-        async def revoke_on_stat(step: StatStep) -> Decision:
-            nonlocal stat_revoked
-            if not stat_revoked and any(str(p) == "/work/s.sh" for p in (step.paths or (step.path,))):
-                stat_revoked = True
+        async def stat_then_revoke(*args: Any, **kwargs: Any) -> Any:
+            nonlocal post_stat_revoked
+            ans = await orig_stat(*args, **kwargs)
+            if not post_stat_revoked:
+                post_stat_revoked = True
                 assert (await fs.revoke("/work", "ann", authority=SYSTEM)).success
-            return Decision.allow()
+            return ans
 
-        fs.add_policy(revoke_on_stat)
-        r_stat = await fs.cli("/work/s.sh", authority=ANN)
-        assert stat_revoked is True
-        assert r_stat.exit_code == 126
-        assert "Permission denied" in r_stat.stderr
+        fs.stat = stat_then_revoke  # type: ignore[method-assign]
+        r_after_stat = await fs.cli("/work/s.sh", authority=ANN)
+        assert post_stat_revoked is True
+        assert exec_seen == 2
+        assert r_after_stat.exit_code == 126
+        assert "Permission denied" in r_after_stat.stderr
         assert script_machines == 0
     finally:
         await fs.close()
@@ -542,7 +545,7 @@ async def test_a_scripts_bytes_reach_a_redirect_exactly() -> None:
 
 
 async def test_each_refusal_prints_bashs_line() -> None:
-    """Every row of Decision 19's refusal table prints its expected words and exit status."""
+    """Every refusal case prints bash's words and the expected exit status."""
     fs = AsyncVirtualFileSystem()
     try:
 
@@ -551,9 +554,20 @@ async def test_each_refusal_prints_bashs_line() -> None:
             """Deploy to target."""
             return f"deployed {target}"
 
+        @tool(deadline=0.05)
+        async def fail_deadline() -> str:
+            """Hang past the tool's own deadline."""
+            await asyncio.Future()
+            return "never"
+
         fs.add_tool(deploy)
+        fs.add_tool(fail_deadline)
+        await fs.add_mount(InMemoryStorage(), "/noexec", deny_ops=frozenset({"exec"}), authority=SYSTEM)
         assert (await fs.mkdir("/work/adir", parents=True, authority=SYSTEM)).success
         assert (await fs.write(path="/work/nobit.sh", content="echo hi\n", executable=False, authority=SYSTEM)).success
+        assert (
+            await fs.write(path="/noexec/s.sh", content="#!/bin/bash\necho no\n", executable=True, authority=SYSTEM)
+        ).success
         assert (
             await fs.write(
                 path="/work/py.sh", content="#!/usr/bin/python3\nprint(1)\n", executable=True, authority=SYSTEM
@@ -565,6 +579,7 @@ async def test_each_refusal_prints_bashs_line() -> None:
         assert (await fs.write(path="/work/bad.sh", content="if then\n", executable=True, authority=SYSTEM)).success
         assert (await fs.set_posture("/bin/deploy", "read", authority=SYSTEM)).success
         assert (await fs.grant("/bin/deploy", "bob", "contribute", authority=SYSTEM)).success
+        assert (await fs.grant("/bin/fail_deadline", "bob", "contribute", authority=SYSTEM)).success
 
         # 1. nothing found, bare word (plain + hinted)
         r_bare = await fs.cli("no_such_cmd", authority=ANN)
@@ -606,11 +621,19 @@ async def test_each_refusal_prints_bashs_line() -> None:
         r_bin = await fs.cli("/work/bin.exe", authority=ANN)
         assert r_bin.exit_code == 126 and "cannot execute binary file: Exec format error" in r_bin.stderr
 
-        # 8. words a tool's grammar refuses -> Part 6 lines, status 2
+        # 8. words a tool's grammar refuses -> status 2
         r_bad_args = await fs.cli("deploy --unknown x", authority=BOB)
         assert r_bad_args.exit_code == 2 and "deploy:" in r_bad_args.stderr
 
-        # 9. script that does not parse prints its own shell's message
+        # 9. any other failed call -> error words and exec's status (deny_ops=exec -> 126, tool deadline -> 124)
+        r_noexec = await fs.cli("/noexec/s.sh", authority=ANN)
+        assert r_noexec.exit_code == 126 and "Operation not supported" in r_noexec.stderr
+        r_dl = await fs.cli("fail_deadline", authority=BOB)
+        assert r_dl.exit_code == 124
+        assert "fail_deadline: deadline passed" in r_dl.stderr
+        assert "fail_deadline: fail_deadline:" not in r_dl.stderr
+
+        # Script that does not parse prints its own shell's message.
         r_syntax = await fs.cli("/work/bad.sh", authority=ANN)
         assert r_syntax.exit_code == 2 and "/work/bad.sh:" in r_syntax.stderr
 
@@ -628,7 +651,7 @@ async def test_each_refusal_prints_bashs_line() -> None:
 
 
 async def test_a_hinted_name_is_looked_up_and_a_refused_one_is_not() -> None:
-    """git hints on miss, runs when on PATH; curl refuses before lookup with zero stat calls."""
+    """git hints on miss, runs when on PATH; curl refuses and queries not-found before lookup with zero stat calls."""
     fs = AsyncVirtualFileSystem()
     try:
         r_miss = await fs.cli("git", authority=ANN)
@@ -666,7 +689,17 @@ async def test_a_hinted_name_is_looked_up_and_a_refused_one_is_not() -> None:
         r_curl = await fs.cli("PATH=/tools:$PATH curl", authority=ANN)
         assert r_curl.exit_code == 126
         assert NETWORK_REFUSAL in r_curl.stderr
+        r_queries = await fs.cli(
+            "PATH=/tools:$PATH; type curl 2>/dev/null; echo t=$?; which curl; echo w=$?; "
+            "command -v curl; echo c=$?; hash -t curl 2>/dev/null; echo h=$?",
+            authority=ANN,
+        )
+        assert r_queries.stdout == "t=1\nw=1\nc=1\nh=1\n"
         assert stat_calls == 0
+
+        # Explicit slash path still runs and is reported by type.
+        r_slash_curl = await fs.cli("type /tools/curl && /tools/curl", authority=ANN)
+        assert (r_slash_curl.exit_code, r_slash_curl.stdout) == (0, "/tools/curl is /tools/curl\ncustom-curl\n")
     finally:
         await fs.close()
 
@@ -896,10 +929,17 @@ async def test_piped_input_tells_nothing_of_a_tool_the_caller_may_not_call(tmp_p
         await fs.close()
 
 
-async def test_bash_and_sh_run_a_file_at_read() -> None:
+async def test_bash_and_sh_run_a_file_at_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """bash/sh run a readable file without bit or exec step, support bytes bodies, and refuse other forms."""
     fs = AsyncVirtualFileSystem()
     try:
+
+        @tool
+        def deploy(target: str) -> str:
+            """Deploy target."""
+            return target
+
+        fs.add_tool(deploy)
         assert (await fs.mkdir("/work/adir", parents=True, authority=SYSTEM)).success
         assert (await fs.mkdir("/other", parents=True, authority=SYSTEM)).success
         assert (await fs.write(path="/work/data.txt", content="v\n", authority=SYSTEM)).success
@@ -935,15 +975,27 @@ async def test_bash_and_sh_run_a_file_at_read() -> None:
         cli_id = cli_rows[-1]["call_id"]
         assert any(row["verb"] == "read" and row["parent_call_id"] == cli_id for row in rows)
 
-        # sh works identically and bytes-stored script runs via 2 reads.
+        # sh works identically and a bytes-stored script runs via exactly 2 reads.
+        bytes_reads = 0
+        orig_read = fs.read
+
+        async def count_bytes_reads(*args: Any, **kwargs: Any) -> Any:
+            nonlocal bytes_reads
+            target = args[0] if args else kwargs.get("path")
+            if str(target) == "/work/bytes.sh":
+                bytes_reads += 1
+            return await orig_read(*args, **kwargs)
+
+        fs.read = count_bytes_reads  # type: ignore[method-assign]
         r_sh = await fs.cli("sh bytes.sh arg2", cwd="/work", authority=ANN)
         assert (r_sh.success, r_sh.exit_code, r_sh.stdout) == (True, 0, "bytes:bytes.sh:arg2\n")
+        assert bytes_reads == 2
 
         # bash name does NOT search PATH.
         r_nopath = await fs.cli("PATH=/other bash onpath.sh", cwd="/work", authority=ANN)
         assert r_nopath.exit_code == 127 and "No such file or directory" in r_nopath.stderr
 
-        # Refused forms (Decision 29) -> status 2 with words naming what to type.
+        # Refused forms -> status 2 with words naming what to type.
         r_c = await fs.cli("bash -c 'echo hi'", authority=ANN)
         assert r_c.exit_code == 2 and "bash: -c: not taken; type the line itself" in r_c.stderr
         r_s = await fs.cli("bash -s", authority=ANN)
@@ -953,13 +1005,23 @@ async def test_bash_and_sh_run_a_file_at_read() -> None:
         r_none = await fs.cli("bash", authority=ANN)
         assert r_none.exit_code == 2 and "bash:" in r_none.stderr
 
-        # Missing file (127), invalid path (127), directory (126), binary body (126).
+        # Missing file (127), invalid path (127, even with oversized stdin), directory (126), binary body (126).
         r_miss = await fs.cli("bash missing.sh", cwd="/work", authority=ANN)
         assert r_miss.exit_code == 127 and "No such file or directory" in r_miss.stderr
         r_bad_path = await fs.cli("bash $'bad\\tfile.sh'", cwd="/work", authority=ANN)
         assert r_bad_path.exit_code == 127 and "No such file or directory" in r_bad_path.stderr
+        monkeypatch.setattr(host_components, "DEFAULT_STDIN_BYTES", 32)
+        r_bad_piped = await fs.cli("bash $'bad\\tfile.sh' < /dev/stdin", cwd="/work", stdin=b"x" * 64, authority=ANN)
+        assert r_bad_piped.exit_code == 127 and "No such file or directory" in r_bad_piped.stderr
         r_dir = await fs.cli("bash adir", cwd="/work", authority=ANN)
         assert r_dir.exit_code == 126 and "Is a directory" in r_dir.stderr
+        for view_dir in ("/bin", "/dev", "/mcp"):
+            r_vdir = await fs.cli(f"bash {view_dir}", authority=ANN)
+            assert r_vdir.exit_code == 126 and "Is a directory" in r_vdir.stderr
+        r_notdir = await fs.cli("bash /bin/deploy/sub", authority=ANN)
+        assert r_notdir.exit_code == 126 and "Not a directory" in r_notdir.stderr
+        r_trail = await fs.cli("bash notes.sh/", cwd="/work", authority=ANN)
+        assert r_trail.exit_code == 126 and "Not a directory" in r_trail.stderr
         r_bin = await fs.cli("bash bin.dat", cwd="/work", authority=ANN)
         assert r_bin.exit_code == 126 and "cannot execute binary file" in r_bin.stderr
     finally:
@@ -1094,16 +1156,17 @@ async def test_a_tool_is_found_by_its_bare_name() -> None:
 
 
 async def test_xargs_env_and_timeout_run_scripts_and_enforce_timeout() -> None:
-    """env, xargs, and timeout resolve stored scripts, and timeout ends a blocked script with status 124."""
-    entered = asyncio.Event()
+    """env, xargs, and timeout resolve stored scripts, and timeout marks Bounds reached for -v, -s, and xargs."""
+    read_hits = 0
 
     class _SlowReadStorage(InMemoryStorage):
         async def read(self, *args: Any, **kwargs: Any) -> Rows[EntryRow]:
+            nonlocal read_hits
             single = kwargs.get("path")
             many = kwargs.get("paths") or ()
             targets = (single,) if single is not None else many
             if any(str(p) == "/work/slow.txt" for p in targets):
-                entered.set()
+                read_hits += 1
                 await asyncio.Future()
             return await super().read(*args, **kwargs)
 
@@ -1137,7 +1200,111 @@ async def test_xargs_env_and_timeout_run_scripts_and_enforce_timeout() -> None:
         assert (r_ok_to.success, r_ok_to.exit_code, r_ok_to.stdout) == (True, 0, "A=:fast\n")
 
         r_timed = await fs.cli("timeout 0.05 ./hang.sh", cwd="/work", authority=ANN)
-        assert entered.is_set()
         assert r_timed.exit_code == 124
+        assert read_hits == 1
+
+        # Piped timeout also propagates TimedOut cleanly through feed().
+        r_piped_to = await fs.cli("printf x | timeout 0.05 ./hang.sh", cwd="/work", authority=ANN)
+        assert r_piped_to.exit_code == 124
+
+        # -v, -s KILL, and --preserve-status observe bound.reached().
+        r_verb = await fs.cli("timeout -v 0.05 ./hang.sh", cwd="/work", authority=ANN)
+        assert r_verb.exit_code == 124 and "sending signal TERM" in r_verb.stderr
+        r_kill = await fs.cli("timeout -s KILL 0.05 ./hang.sh", cwd="/work", authority=ANN)
+        assert r_kill.exit_code == 137
+        r_pres = await fs.cli("timeout --preserve-status 0.05 ./hang.sh", cwd="/work", authority=ANN)
+        assert r_pres.exit_code == 143
+
+        # timeout N xargs -n1 stops after the first timed-out child and exits 124.
+        before_xargs = read_hits
+        r_tx = await fs.cli("printf 'a\\nb\\nc\\n' | timeout 0.05 xargs -n1 ./hang.sh", cwd="/work", authority=ANN)
+        assert r_tx.exit_code == 124
+        assert read_hits - before_xargs == 1
+    finally:
+        await fs.close()
+
+
+async def test_meta_paths_dotdot_trailing_slash_and_anonymous_budget_in_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Meta paths on PATH do not poison lookup; .. and trailing slash are refused; anonymous lookup is metered."""
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mount(InMemoryStorage(), "/m", authority=SYSTEM)
+        assert (
+            await fs.write(
+                path="/work/tool",
+                content="#!/bin/bash\necho work-tool\n",
+                parents=True,
+                executable=True,
+                authority=SYSTEM,
+            )
+        ).success
+        assert (await fs.set_posture("/work", "read", authority=SYSTEM)).success
+        assert (await fs.set_posture("/m", "read", authority=SYSTEM)).success
+
+        # Root /.vfs, mount /m/.vfs, and overlong /trash/... (<= 1024 total, live > 1013) never hide /work/tool.
+        long_trash = "/trash/" + ("a" * 250 + "/") * 4 + "bbbb"
+        for caller in (ANN, ANON):
+            for path_val in (
+                "/.vfs/bin:/work",
+                "/work:/.vfs/bin",
+                "/work:/m/.vfs/x",
+                "/m/.vfs/x:/work",
+                f"{long_trash}:/work",
+            ):
+                r = await fs.cli(f"PATH={path_val} tool", authority=caller)
+                assert (r.exit_code, r.stdout) == (0, "work-tool\n"), (caller, path_val, r)
+
+        # All candidates under /m/.vfs/... yields a clean 127 miss (not 126).
+        r_only_meta = await fs.cli("PATH=/m/.vfs/x tool", authority=ANN)
+        assert r_only_meta.exit_code == 127 and "command not found" in r_only_meta.stderr
+
+        # Trailing slash on regular file refuses 126 Not a directory; type returns 1.
+        r_trail = await fs.cli("/work/tool/", authority=ANN)
+        assert r_trail.exit_code == 126 and "Not a directory" in r_trail.stderr
+        r_type_trail = await fs.cli("type /work/tool/", authority=ANN)
+        assert r_type_trail.exit_code == 1
+
+        # Bare .. never lexically collapses a PATH component to execute /work/tool.
+        r_dotdot = await fs.cli("PATH=/work/tool/anything ..", authority=ANN)
+        assert r_dotdot.exit_code == 127
+
+        # hash -l prints nothing and exits 0.
+        r_hash_l = await fs.cli("hash -l", authority=ANN)
+        assert (r_hash_l.exit_code, r_hash_l.stdout, r_hash_l.stderr) == (0, "", "")
+
+        # Anonymous lookup over many PATH dirs meters each extra stat against verb_calls.
+        stat_calls = 0
+        orig_stat = fs.stat
+
+        async def count_stat(*args: Any, **kwargs: Any) -> Any:
+            nonlocal stat_calls
+            stat_calls += 1
+            return await orig_stat(*args, **kwargs)
+
+        fs.stat = count_stat  # type: ignore[method-assign]
+        many_dirs = ":".join(f"/d{i}" for i in range(40))
+        r_anon_cap = await fs.cli(f"PATH={many_dirs} nope", limits={"verb_calls": 5}, authority=ANON)
+        assert r_anon_cap.exit_code == 137
+        assert any(e.kind == ErrorKind.budget_exhausted for e in r_anon_cap.errors)
+        assert stat_calls <= 5
+
+        # exec_takes_input offloads large word payloads onto ToolPlaces and returns False on offload timeout.
+        @tool
+        def takes_text(body: str, note: str = "") -> str:
+            """Accept body on stdin."""
+            return f"{note}:{body}"
+
+        fs.add_tool(takes_text)
+        assert (await fs.grant("/bin/takes_text", "ann", "contribute", authority=SYSTEM)).success
+        big_words = ("--note", "x" * 300_000)
+        assert await fs.exec_takes_input("/bin/takes_text", big_words, authority=ANN) is True
+
+        async def _timeout_offload(*_args: Any, **_kwargs: Any) -> Any:
+            raise TimeoutError
+
+        monkeypatch.setattr(catalogue_mod, "run_in_tool_thread", _timeout_offload)
+        assert await fs.exec_takes_input("/bin/takes_text", big_words, authority=ANN) is False
     finally:
         await fs.close()

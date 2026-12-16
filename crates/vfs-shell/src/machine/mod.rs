@@ -132,6 +132,8 @@ pub struct Config {
     pub host_spellings: Vec<(String, String)>,
     /// The default `PATH` searched by `command -p`, whatever the line changes `PATH` to.
     pub default_path: String,
+    /// Bare command names refused outright before `PATH` lookup (never reported by `type`/`which`/`hash`).
+    pub refused_programs: Vec<String>,
 }
 
 impl Default for Config {
@@ -149,6 +151,7 @@ impl Default for Config {
             host_manuals: Vec::new(),
             host_spellings: Vec::new(),
             default_path: "/bin".to_owned(),
+            refused_programs: Vec::new(),
         }
     }
 }
@@ -547,6 +550,8 @@ pub enum Reply {
         status: i32,
         message: String,
     },
+    /// To an `Execute` or `Feed`: the host ended the call at its `timeout_ms` bound.
+    TimedOut,
 }
 
 // ---------------------------------------------------------------------------

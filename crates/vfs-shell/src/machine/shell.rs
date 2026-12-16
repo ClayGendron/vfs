@@ -343,6 +343,8 @@ pub struct ShellState {
     pub host_spellings: Rc<BTreeMap<String, String>>,
     /// The host's default `PATH`, read by `command -p`.
     pub default_path: Rc<str>,
+    /// Bare command names refused outright before `PATH` lookup.
+    pub refused_programs: Rc<BTreeSet<String>>,
     pub hub: HubRef,
     pub dir_stack: Vec<String>,
     /// The mask `umask` sets and prints; the file system, not the shell, gives files their modes.
