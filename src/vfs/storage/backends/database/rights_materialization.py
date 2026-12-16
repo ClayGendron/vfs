@@ -359,7 +359,7 @@ async def sweep_stale_caller_spans(session: AsyncSession, tables: VFSTables) -> 
 
 
 def road_hint_column(entry: Table, tables: VFSTables, mat: MaterializedSpans) -> ColumnElement[bool]:
-    """Scalar ``EXISTS`` proving *entry* is a live grant-road directory via its materialized ``sample_root``."""
+    """Correlated point-lookup proving *entry* is a live grant-road directory via its materialized ``sample_root``."""
     roads = tables.caller_roads
     probe = entry.alias("vfs_road_probe")
     return (
@@ -371,7 +371,11 @@ def road_hint_column(entry: Table, tables: VFSTables, mat: MaterializedSpans) ->
             roads.c.keeps_folders == mat.keeps_folders,
             roads.c.child_path == entry.c.path,
         )
-        .exists()
+        .limit(literal_column("1"))
+        .offset(literal_column("0"))
+        .correlate(entry)
+        .scalar_subquery()
+        .is_not(None)
         .label(ROAD_HINT_COL)
     )
 

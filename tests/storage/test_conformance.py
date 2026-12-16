@@ -34,6 +34,8 @@ import pytest
 from sqlalchemy import event, func, insert, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.expression import ClauseElement, Executable
 
 from tests.ranking.corpora import vfs_native
 from tests.ranking.driver import load_corpus
@@ -56,7 +58,7 @@ from tests.support.storage_contract import StorageContract
 from tests.support.vid_contract import VidContract
 from vfs.authority import Authority, Principal
 from vfs.embedding import HashEmbeddingProvider
-from vfs.models import Entry
+from vfs.models import Edge, Entry
 from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
@@ -67,6 +69,7 @@ from vfs.storage.backends.database.dialects import PGVECTOR_ITERATIVE_SCAN
 from vfs.storage.backends.database.embed import unit_vector
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.segments import path_segments
+from vfs.storage.backends.database.traverse import GraphRequest, Site, cte_frontier_statement, cte_meet_statement
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
 
@@ -1281,3 +1284,215 @@ class TestPostgresGrantMaterialization:
             raced_grep = await storage.grep(pattern="needle", authority=alice)
             assert raced_grep.success is True and len(raced_grep.rows) == 41
             monkeypatch.undo()
+
+
+class _PgExplainAnalyze(Executable, ClauseElement):
+    inherit_cache = False
+
+    def __init__(self, element: object) -> None:
+        self.element = element
+
+
+@compiles(_PgExplainAnalyze, "postgresql")
+def _compile_pg_explain(element: _PgExplainAnalyze, compiler: Any, **kw: Any) -> str:
+    return "EXPLAIN (ANALYZE, BUFFERS) " + str(compiler.process(element.element, **kw))
+
+
+@pytest.mark.postgres
+class TestPostgresRecursiveCteTraverse:
+    """Covering adjacency index-only scans, constant SQL counts, and opacity on real Postgres."""
+
+    async def test_recursive_cte_security_and_constant_statements_on_postgres(self) -> None:
+        """Hidden depth-1 nodes never leak depth-2 visible nodes across all modes; SQL count stays constant."""
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            entries = [
+                Entry(path=Path("/g/seed.md"), content="seed"),
+                Entry(path=Path("/g/secret.md"), content="secret"),
+                Entry(path=Path("/g/behind.md"), content="behind"),
+                Entry(path=Path("/g/a.md"), content="a"),
+                Entry(path=Path("/g/b.md"), content="b"),
+                Entry(path=Path("/g/target.md"), content="target"),
+                Entry(path=Path("/r/road_dir/child.md"), content="child"),
+                Entry(path=Path("/r/dead_dir/hidden.md"), content="hidden"),
+                *(Entry(path=Path(f"/pad/f{i:03d}.md"), content="x") for i in range(40)),
+            ]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            for p in (
+                "/g/seed.md",
+                "/g/behind.md",
+                "/g/a.md",
+                "/g/b.md",
+                "/g/target.md",
+                "/r/road_dir/child.md",
+                *(f"/pad/f{i:03d}.md" for i in range(40)),
+            ):
+                assert (await storage.grant(path=Path(p), principal="bob", level="read", authority=SYSTEM)).success
+            edges = [
+                Edge(source=Path("/g/seed.md"), target=Path("/g/secret.md"), edge_type="refs"),
+                Edge(source=Path("/g/secret.md"), target=Path("/g/behind.md"), edge_type="refs"),
+                Edge(source=Path("/g/seed.md"), target=Path("/r/dead_dir"), edge_type="refs"),
+                Edge(source=Path("/r/dead_dir"), target=Path("/g/behind.md"), edge_type="refs"),
+                Edge(source=Path("/g/seed.md"), target=Path("/r/road_dir"), edge_type="refs"),
+                Edge(source=Path("/r/road_dir"), target=Path("/g/target.md"), edge_type="refs"),
+                Edge(source=Path("/g/seed.md"), target=Path("/g/a.md"), edge_type="refs"),
+                Edge(source=Path("/g/a.md"), target=Path("/g/b.md"), edge_type="refs"),
+                Edge(source=Path("/g/b.md"), target=Path("/g/target.md"), edge_type="refs"),
+            ]
+            assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+            # Settle materialized spans & roads for bob.
+            assert (await storage.stat(path=Path("/g/seed.md"), authority=BOB)).success is True
+            await storage._host.settle_rights_materialization()
+            assert (await storage.stat(path=Path("/g/seed.md"), authority=BOB)).success is True
+
+            # Opacity across outbound, neighborhood, and meet.
+            out = await storage.traverse(method="outbound", path=Path("/g/seed.md"), depth=3, authority=BOB)
+            assert {str(n.path): n.depth for n in out.nodes} == {
+                "/g/seed.md": 0,
+                "/g/a.md": 1,
+                "/r/road_dir": 1,
+                "/g/b.md": 2,
+                "/g/target.md": 2,
+            }
+            nbr = await storage.traverse(method="neighborhood", path=Path("/g/seed.md"), depth=2, authority=BOB)
+            assert "/g/behind.md" not in {str(n.path) for n in nbr.nodes}
+            assert "/r/dead_dir" not in {str(n.path) for n in nbr.nodes}
+            blocked_meet = await storage.traverse(
+                method="meet", paths=[Path("/g/seed.md"), Path("/g/behind.md")], depth=3, authority=BOB
+            )
+            assert {str(n.path): n.depth for n in blocked_meet.nodes} == {"/g/seed.md": 0, "/g/behind.md": 0}
+            road_meet = await storage.traverse(
+                method="meet", paths=[Path("/g/seed.md"), Path("/g/target.md")], depth=3, authority=BOB
+            )
+            assert {str(n.path): n.depth for n in road_meet.nodes} == {
+                "/g/seed.md": 0,
+                "/g/target.md": 0,
+                "/r/road_dir": 1,
+            }
+
+            # Verify constant statement count (<= 3 SQL: revalidate + seeds + 1 CTE) across depths 1..4
+            # once no unmaterialized non-road directory triggers a fallback view.road() probe.
+            assert (
+                await storage.rmedge(
+                    edges=[Edge(source=Path("/g/seed.md"), target=Path("/r/dead_dir"), edge_type="refs")],
+                    authority=SYSTEM,
+                )
+            ).success
+            statements: list[str] = []
+
+            def record(_conn, _cursor, stmt, _params, _ctx, _many) -> None:
+                if not is_statistics_statement(stmt):
+                    statements.append(stmt)
+
+            sync = storage._host.engine.sync_engine
+            event.listen(sync, "before_cursor_execute", record)
+            try:
+                for depth in (1, 2, 3, 4):
+                    for method, paths in (
+                        ("outbound", [Path("/g/seed.md")]),
+                        ("neighborhood", [Path("/g/seed.md")]),
+                        ("meet", [Path("/g/seed.md"), Path("/g/target.md")]),
+                    ):
+                        statements.clear()
+                        res = await storage.traverse(method=method, paths=paths, depth=depth, authority=BOB)
+                        assert res.success is True
+                        assert len(statements) <= 3, (method, depth, len(statements), statements)
+            finally:
+                event.remove(sync, "before_cursor_execute", record)
+
+    async def test_postgres_explain_uses_index_only_scans_on_covering_edge_indexes(self) -> None:
+        """VACUUM ANALYZE + EXPLAIN (ANALYZE, BUFFERS) proves Index Only Scan with Heap Fetches: 0 on edge indexes."""
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            count = 400
+            entries = [Entry(path=Path(f"/e/n{i:04d}.md"), content="x") for i in range(count)]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            edges = [
+                Edge(
+                    source=Path(f"/e/n{i:04d}.md"),
+                    target=Path(f"/e/n{(i + 1) % count:04d}.md"),
+                    edge_type="refs",
+                    weight=1.0,
+                    distance=0.5,
+                )
+                for i in range(count)
+            ]
+            assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+            schema = storage._host.tables.edges.schema
+            assert schema is not None
+            async with storage._host.engine.connect() as conn:
+                ac = await conn.execution_options(isolation_level="AUTOCOMMIT")
+                await ac.execute(text(f"VACUUM ANALYZE {schema}.vfs_edges"))
+                await ac.execute(text(f"VACUUM ANALYZE {schema}.vfs_entries"))
+
+            async with storage._host.session_factory() as session:
+                entry = storage._host.tables.entry
+                id0 = (
+                    await session.execute(select(entry.c.entry_id).where(entry.c.path == "/e/n0000.md"))
+                ).scalar_one()
+                id1 = (
+                    await session.execute(select(entry.c.entry_id).where(entry.c.path == "/e/n0004.md"))
+                ).scalar_one()
+                site = Site(
+                    storage._host.tables, storage._host.profile, storage._host.membership_budget, storage._host.mint
+                )
+                for method, ids, expected_indexes in (
+                    ("outbound", [id0], ("ix_vfs_edges_fwd",)),
+                    ("inbound", [id0], ("ix_vfs_edges_rev",)),
+                    ("neighborhood", [id0], ("ix_vfs_edges_fwd", "ix_vfs_edges_rev")),
+                    ("meet", [id0, id1], ("ix_vfs_edges_fwd", "ix_vfs_edges_rev")),
+                ):
+                    req = GraphRequest(method, 3, ("refs",), (), False, 100, frozenset({"path", "kind"}))
+                    stmt = (
+                        cte_meet_statement(site, req, ids, None, 2048)
+                        if method == "meet"
+                        else cte_frontier_statement(site, req, ids, None, 2048)
+                    )
+                    plan_text = "\n".join(row[0] for row in (await session.execute(_PgExplainAnalyze(stmt))).fetchall())
+                    for idx_name in expected_indexes:
+                        assert f"Index Only Scan using {idx_name}" in plan_text, (method, idx_name, plan_text)
+                    assert "Heap Fetches: 0" in plan_text, (method, plan_text)
+
+    async def test_postgres_max_width_road_index_and_large_edge_type_meet_stay_within_limits(self) -> None:
+        """Max-width UTF-8 principal + 1024-byte path fits Postgres B-tree cap; 6450-type meet stays within binds."""
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            # 1. Meet with 6,450 edge_types falls back to chunked iterative walk instead of overflowing binds.
+            assert (
+                await storage.write(
+                    entries=[Entry(path=Path("/m/a.md"), content="a"), Entry(path=Path("/m/b.md"), content="b")],
+                    parents=True,
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (
+                await storage.mkedge(
+                    edges=[Edge(source=Path("/m/a.md"), target=Path("/m/b.md"), edge_type="t0000")],
+                    authority=SYSTEM,
+                )
+            ).success
+            many_types = tuple(f"t{i:04d}" for i in range(6_450))
+            met = await storage.traverse(
+                method="meet",
+                paths=[Path("/m/a.md"), Path("/m/b.md")],
+                depth=2,
+                edge_types=many_types,
+                authority=SYSTEM,
+            )
+            assert met.success is True
+            assert {str(n.path): n.depth for n in met.nodes} == {"/m/a.md": 0, "/m/b.md": 0}
+            assert len(met.edges) == 1
+
+            # 2. Insert a 255-char 4-byte UTF-8 principal and 1024-byte path directly into vfs_rights_roads.
+            long_principal = "😀" * 255
+            long_path = "/" + "a" * 1023
+            async with storage._host.session_factory() as session, session.begin():
+                await session.execute(
+                    insert(storage._host.tables.caller_roads).values(
+                        principal_id=long_principal,
+                        stamp=1,
+                        keeps_folders=0,
+                        parent_path="/",
+                        child_name="a" * 255,
+                        child_path=long_path,
+                        sample_root=long_path,
+                    )
+                )

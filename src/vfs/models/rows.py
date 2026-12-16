@@ -46,6 +46,11 @@ spans and grant-road edges per ``(principal_id, stamp, keeps_folders)`` for
 high-share callers so read verbs join server-side indexes without writing
 inside read transactions or re-binding large span lists per call; stale
 stamps are swept asynchronously during maintenance.
+
+``vfs_edges`` carries covering forward and reverse adjacency indexes
+(``ix_vfs_edges_fwd`` and ``ix_vfs_edges_rev``) over both endpoints and
+``edge_type``, with ``INCLUDE (id, weight, distance, provenance)`` on
+Postgres so graph traversals resolve adjacency through index-only scans.
 """
 
 from __future__ import annotations
@@ -90,8 +95,11 @@ from vfs.models.vector import NativeEmbeddingConfig, VectorType
 from vfs.paths import MAX_PATH_LENGTH, MAX_SEGMENT_LENGTH
 
 if TYPE_CHECKING:
-    from sqlalchemy.engine import Dialect
+    from sqlalchemy.engine import Connection, Dialect
     from sqlalchemy.sql import FromClause
+    from sqlalchemy.sql.compiler import DDLCompiler
+    from sqlalchemy.sql.ddl import BaseDDLElement
+    from sqlalchemy.sql.schema import SchemaItem
     from sqlalchemy.types import TypeEngine
 
     from vfs.vid import Vid, VidMint
@@ -157,7 +165,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 42
+SCHEMA_FORMAT_VERSION: Final = 43
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -444,6 +452,22 @@ class VFSTables(NamedTuple):
     def epoch_scoped(self) -> tuple[Table, ...]:
         """Every table keyed by gram epoch — what a build fills and a reclaim sweeps."""
         return (self.posting_list, self.lex_docs, self.lex_postings, self.lex_df, self.lex_stats, self.gram_epochs)
+
+
+def _not_sqlite_ddl(
+    ddl: BaseDDLElement,
+    target: SchemaItem | str,
+    bind: Connection | None,
+    tables: list[Table] | None = None,
+    state: Any = None,
+    *,
+    dialect: Dialect,
+    compiler: DDLCompiler | None = None,
+    checkfirst: bool = False,
+) -> bool:
+    """Emit a DDL item on every non-SQLite dialect."""
+    del ddl, target, bind, tables, state, compiler, checkfirst
+    return dialect.name != "sqlite"
 
 
 @functools.lru_cache(maxsize=TABLE_FAMILY_CACHE)
@@ -734,8 +758,22 @@ def build_vfs_tables(
         # on every authored row.
         Column("context", String(MAX_LINK_CONTEXT_LENGTH)),
         UniqueConstraint("source_id", "target_id", "edge_type", name="uq_vfs_edges_src_tgt_type"),
-        Index("ix_vfs_edges_fwd", "source_id", "edge_type"),
-        Index("ix_vfs_edges_rev", "target_id", "edge_type"),
+        # Covering adjacency indexes: both engines cover the far endpoint;
+        # Postgres INCLUDEs edge payload columns for index-only scans.
+        Index(
+            "ix_vfs_edges_fwd",
+            "source_id",
+            "edge_type",
+            "target_id",
+            postgresql_include=["id", "weight", "distance", "provenance"],
+        ),
+        Index(
+            "ix_vfs_edges_rev",
+            "target_id",
+            "edge_type",
+            "source_id",
+            postgresql_include=["id", "weight", "distance", "provenance"],
+        ),
         # Single-parent hardening: at most one fs in-edge per entry, emitted
         # only where the engine has partial/filtered indexes; elsewhere the
         # conformance invariant is the declared floor.
@@ -1057,7 +1095,18 @@ def build_vfs_tables(
         Column("child_name", BytewiseString(MAX_SEGMENT_LENGTH), primary_key=True),
         Column("child_path", BytewiseString(MAX_PATH_LENGTH), nullable=False),
         Column("sample_root", BytewiseString(MAX_PATH_LENGTH), nullable=False),
-        Index("ix_vfs_rights_roads_child", "principal_id", "stamp", "keeps_folders", "child_path"),
+        # SQLite needs sample_root covered to choose child_path seeks over PK; Postgres keeps 4 columns under 2,704 B.
+        Index(
+            "ix_vfs_rights_roads_child_cov",
+            "principal_id",
+            "stamp",
+            "keeps_folders",
+            "child_path",
+            "sample_root",
+        ).ddl_if(dialect="sqlite"),
+        Index("ix_vfs_rights_roads_child", "principal_id", "stamp", "keeps_folders", "child_path").ddl_if(
+            callable_=_not_sqlite_ddl
+        ),
         schema=schema,
         sqlite_with_rowid=False,
     )

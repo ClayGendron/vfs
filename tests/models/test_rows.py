@@ -263,10 +263,35 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
         assert keys["ix_vfs_entries_owner_id"] == ["owner_id", "path"]
+        road_indexes = {
+            str(index.name): [column.name for column in index.columns] for index in tables.caller_roads.indexes
+        }
+        assert road_indexes["ix_vfs_rights_roads_child_cov"] == [
+            "principal_id",
+            "stamp",
+            "keeps_folders",
+            "child_path",
+            "sample_root",
+        ]
+        assert road_indexes["ix_vfs_rights_roads_child"] == ["principal_id", "stamp", "keeps_folders", "child_path"]
+        for url, expected_name in (
+            ("sqlite://", "ix_vfs_rights_roads_child_cov"),
+            ("postgresql://", "ix_vfs_rights_roads_child"),
+        ):
+            emitted: list[str] = []
+            mock = create_mock_engine(url, lambda sql, *a, _m=emitted, **kw: _m.append(str(sql)))
+            tables.caller_roads.create(mock, checkfirst=False)
+            assert any(expected_name in s for s in emitted)
+            other = (
+                "ix_vfs_rights_roads_child_cov"
+                if expected_name == "ix_vfs_rights_roads_child"
+                else "ix_vfs_rights_roads_child "
+            )
+            assert not any(other in s for s in emitted)
 
-    def test_the_schema_format_is_42(self) -> None:
-        # Adds vfs_principal_closure, vfs_rights_span_state, vfs_rights_spans, and vfs_rights_roads.
-        assert SCHEMA_FORMAT_VERSION == 42
+    def test_the_schema_format_is_43(self) -> None:
+        # Extends ix_vfs_edges_fwd and ix_vfs_edges_rev to covering adjacency indexes.
+        assert SCHEMA_FORMAT_VERSION == 43
 
     def test_the_family_holds_the_session_changes_table_its_key_and_its_one_index(self, tables: VFSTables) -> None:
         changes = tables.session_changes
@@ -561,8 +586,15 @@ class TestBuildVFSTables:
         assert cast("String", tables.edges.c.context.type).length == MAX_LINK_CONTEXT_LENGTH
         assert tables.edges.c.provenance.default is None
         by_name = {str(index.name): index for index in tables.edges.indexes}
-        assert [c.name for c in by_name["ix_vfs_edges_fwd"].columns] == ["source_id", "edge_type"]
-        assert [c.name for c in by_name["ix_vfs_edges_rev"].columns] == ["target_id", "edge_type"]
+        assert [c.name for c in by_name["ix_vfs_edges_fwd"].columns] == ["source_id", "edge_type", "target_id"]
+        assert [c.name for c in by_name["ix_vfs_edges_rev"].columns] == ["target_id", "edge_type", "source_id"]
+        for name in ("ix_vfs_edges_fwd", "ix_vfs_edges_rev"):
+            assert list(by_name[name].dialect_options["postgresql"]["include"]) == [
+                "id",
+                "weight",
+                "distance",
+                "provenance",
+            ]
 
     def test_single_parent_index_is_filtered_and_gated_by_dialect(self, tables: VFSTables) -> None:
         # Emitted only where the engine has partial/filtered indexes; a plain

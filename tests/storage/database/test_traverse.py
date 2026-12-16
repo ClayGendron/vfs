@@ -6,19 +6,24 @@ parity with the readable oracles on random digraphs.
 
 from __future__ import annotations
 
+import gc
 import itertools
 import math
 import random
 import threading
+import weakref
 from contextlib import contextmanager
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select, text
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.expression import ClauseElement, Executable
 
 from tests.support.clocks import answers_cut_at_each_read
+from tests.support.database_helpers import begin_as_writer
 from tests.support.oracles import graph_walk, meeting_subgraph
 from tests.support.statements import is_statistics_statement
 from tests.support.vids import TEST_MINT
@@ -33,7 +38,16 @@ from vfs.storage.backends.database import traverse as traverse_module
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, PROFILES, SQLITE, membership_budget
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.rights import Resolution, Visibility
-from vfs.storage.backends.database.traverse import TRAVERSE_OPS, GraphRequest, Site, frontier_budget, hop_statement
+from vfs.storage.backends.database.rights_materialization import MaterializedSpans, road_hint_column
+from vfs.storage.backends.database.traverse import (
+    TRAVERSE_OPS,
+    GraphRequest,
+    Site,
+    cte_frontier_statement,
+    cte_meet_statement,
+    frontier_budget,
+    hop_statement,
+)
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.grants import OwnerArm, Rights, cover
 
@@ -316,10 +330,9 @@ class TestStatements:
             assert all(binds <= cap for _text, binds in recorded.statements)
 
     @pytest.mark.slow
-    async def test_the_cycle_bomb_issues_two_hop_statements_at_any_depth(self, storage: InMemoryStorage) -> None:
-        # A 200-node fully connected cluster: the second hop finds nothing
-        # new and the walk stops; every node was expanded, so no induced
-        # fetch runs. The recursive statement would enumerate 1.58 billion paths.
+    async def test_the_cycle_bomb_issues_one_cte_statement_at_any_depth(self, storage: InMemoryStorage) -> None:
+        # A 200-node fully connected cluster: the UNION-deduplicated recursive
+        # CTE collapses every depth level and induced edge into one statement.
         nodes = [f"/k/{n:03}.md" for n in range(200)]
         assert (await storage.write(entries=[Entry(path=Path(p), content="x") for p in nodes], parents=True)).success
         edges = [Edge(source=Path(a), target=Path(b), edge_type="calls") for a in nodes for b in nodes if a != b]
@@ -327,7 +340,7 @@ class TestStatements:
         with recording(storage) as recorded:
             result = await storage.traverse(method="outbound", path=Path(nodes[0]), depth=4, limit=None)
         assert len(_nodes(result)) == 200 and len(_edges(result)) == 199 * 200
-        assert len(recorded.seeds()) == 1 and len(recorded.edges()) == 2
+        assert len(recorded.seeds()) == 1 and len(recorded.edges()) == 1
 
     @pytest.mark.slow
     async def test_meet_stops_when_the_seeds_join(self, storage: InMemoryStorage) -> None:
@@ -642,8 +655,8 @@ async def test_traverse_hop_uses_row_predicate_without_materializing_visible_ent
         ("/u/seed.md", "/h/road_dir", "refs"),
         ("/h/road_dir", "/h/road_dir/child.md", "refs"),
     }
-    # Two hops, one statement per hop (road check folded in) and no full-corpus visible_entries CTE.
-    assert len(rec.hops()) == 2, rec.hops()
+    # At most two hops (one recursive CTE hop when materialized roads fold in) and no full-corpus visible_entries CTE.
+    assert 1 <= len(rec.hops()) <= 2, rec.hops()
     assert not any("WITH visible" in sql for sql in rec.hops()), rec.hops()
 
 
@@ -760,3 +773,476 @@ def test_traverse_hop_deducts_visibility_binds_under_multi_subject_and_generic_f
         len(s.compile(dialect=sqlite.dialect(), compile_kwargs={"render_postcompile": True}).params) <= g_cap
         for s in g_stmts
     )
+
+
+# ---------------------------------------------------------------------------
+# Recursive CTE traversal: constant queries, security opacity, parity & plans
+# ---------------------------------------------------------------------------
+
+
+class _ExplainPlan(Executable, ClauseElement):
+    inherit_cache = False
+
+    def __init__(self, element: object) -> None:
+        self.element = element
+
+
+@compiles(_ExplainPlan, "sqlite")
+def _compile_sqlite_explain(element: _ExplainPlan, compiler: Any, **kw: Any) -> str:
+    return "EXPLAIN QUERY PLAN " + str(compiler.process(element.element, **kw))
+
+
+async def test_recursive_cte_issues_constant_statements_across_depths(storage: InMemoryStorage) -> None:
+    """Bounded walks issue one recursive edge statement regardless of depth (1..4) for system and materialized views."""
+    nodes = [f"/c/n{i}.md" for i in range(6)]
+    extra = [f"/s/f{i:03d}.md" for i in range(40)]
+    assert (
+        await storage.write(entries=[Entry(path=Path(p), content="x") for p in (*nodes, *extra)], parents=True)
+    ).success
+    edges = [
+        *(
+            Edge(source=Path(a), target=Path(b), edge_type="refs", weight=1.0, distance=0.5)
+            for a, b in itertools.pairwise(nodes)
+        ),
+        Edge(source=Path(nodes[0]), target=Path(nodes[2]), edge_type="refs", weight=2.0, distance=0.25),
+    ]
+    assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    for p in (*nodes, *extra):
+        assert (await storage.grant(path=Path(p), principal="bob", level="read", authority=SYSTEM)).success is True
+    # Trigger and settle out-of-band materialization for bob (>32 spans).
+    assert (await storage.stat(path=Path(nodes[0]), authority=BOB)).success is True
+    await storage._host.settle_rights_materialization()
+    assert (await storage.stat(path=Path(nodes[0]), authority=BOB)).success is True
+
+    for authority, max_total in ((SYSTEM, 2), (BOB, 3)):
+        for depth in (1, 2, 3, 4):
+            for method, paths in (
+                ("outbound", [Path(nodes[0])]),
+                ("inbound", [Path(nodes[-1])]),
+                ("neighborhood", [Path(nodes[2])]),
+                ("meet", [Path(nodes[0]), Path(nodes[-1])]),
+            ):
+                with recording(storage) as rec:
+                    res = await storage.traverse(method=method, paths=paths, depth=depth, authority=authority)
+                assert res.success is True
+                assert len(rec.edges()) == 1, (authority, method, depth, rec.edges())
+                data_sql = [s for s, _ in rec.statements if s != "BEGIN"]
+                assert len(data_sql) <= max_total, (authority, method, depth, len(data_sql))
+
+
+async def test_recursive_cte_hidden_node_never_leaks_and_road_dirs_relax_cleanly(storage: InMemoryStorage) -> None:
+    """Hidden files/non-road dirs block depth-2 discovery across modes; road dirs stay sound inline & materialized."""
+    entries = [
+        Entry(path=Path("/g/seed.md"), content="seed"),
+        Entry(path=Path("/g/secret.md"), content="secret"),
+        Entry(path=Path("/g/behind.md"), content="behind"),
+        Entry(path=Path("/g/other.md"), content="other"),
+        Entry(path=Path("/g/a.md"), content="a"),
+        Entry(path=Path("/g/b.md"), content="b"),
+        Entry(path=Path("/g/target.md"), content="target"),
+        Entry(path=Path("/r/road_dir/child.md"), content="child"),
+        Entry(path=Path("/r/road_dir/sibling.md"), content="sibling"),
+        Entry(path=Path("/r/dead_dir/hidden.md"), content="hidden"),
+        *(Entry(path=Path(f"/pad/f{i:03d}.md"), content="x") for i in range(40)),
+    ]
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    visible = (
+        "/g/seed.md",
+        "/g/behind.md",
+        "/g/other.md",
+        "/g/a.md",
+        "/g/b.md",
+        "/g/target.md",
+        "/r/road_dir/child.md",
+        "/r/road_dir/sibling.md",
+    )
+    for path in visible:
+        assert (await storage.grant(path=Path(path), principal="bob", level="read", authority=SYSTEM)).success is True
+    edges = [
+        # Hidden file and hidden non-road dir block /g/behind.md and /g/other.md.
+        Edge(source=Path("/g/seed.md"), target=Path("/g/secret.md"), edge_type="refs"),
+        Edge(source=Path("/g/secret.md"), target=Path("/g/behind.md"), edge_type="refs"),
+        Edge(source=Path("/g/seed.md"), target=Path("/r/dead_dir"), edge_type="refs"),
+        Edge(source=Path("/r/dead_dir"), target=Path("/g/other.md"), edge_type="refs"),
+        # Road dir gives a shorter depth-2 path to /g/target.md than seed -> a -> b -> target (depth 3).
+        Edge(source=Path("/g/seed.md"), target=Path("/r/road_dir"), edge_type="refs"),
+        Edge(source=Path("/g/a.md"), target=Path("/r/road_dir"), edge_type="refs"),
+        Edge(source=Path("/r/road_dir"), target=Path("/g/target.md"), edge_type="refs"),
+        Edge(source=Path("/g/seed.md"), target=Path("/g/a.md"), edge_type="refs"),
+        Edge(source=Path("/g/a.md"), target=Path("/g/b.md"), edge_type="refs"),
+        Edge(source=Path("/g/b.md"), target=Path("/g/target.md"), edge_type="refs"),
+    ]
+    assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+
+    async def check_all() -> None:
+        out = await storage.traverse(method="outbound", path=Path("/g/seed.md"), depth=3, authority=BOB)
+        assert _nodes(out) == {
+            "/g/seed.md": 0,
+            "/g/a.md": 1,
+            "/r/road_dir": 1,
+            "/g/b.md": 2,
+            "/g/target.md": 2,
+        }
+        # Limit cut stops before expanding depth-1 road_dir when depth <= 1 already hits limit.
+        cut = await storage.traverse(method="outbound", path=Path("/g/seed.md"), depth=3, limit=2, authority=BOB)
+        assert len(cut.nodes) == 2 and cut.errors[0].data == {"limit": 2, "nodes_found": 3, "depth_reached": 1}
+
+        inb = await storage.traverse(method="inbound", path=Path("/g/behind.md"), depth=2, authority=BOB)
+        assert _nodes(inb) == {"/g/behind.md": 0}
+
+        nbr = await storage.traverse(method="neighborhood", path=Path("/g/seed.md"), depth=2, authority=BOB)
+        assert (
+            "/g/behind.md" not in _nodes(nbr) and "/g/other.md" not in _nodes(nbr) and "/r/dead_dir" not in _nodes(nbr)
+        )
+        assert _nodes(nbr)["/r/road_dir"] == 1 and _nodes(nbr)["/g/target.md"] == 2
+
+        # Meet never crosses hidden file or non-road dir, and DOES cross confirmed road dir.
+        blocked_meet = await storage.traverse(
+            method="meet", paths=[Path("/g/seed.md"), Path("/g/behind.md")], depth=2, authority=BOB
+        )
+        assert _nodes(blocked_meet) == {"/g/seed.md": 0, "/g/behind.md": 0}
+        assert any(e.kind == ErrorKind.not_found for e in blocked_meet.errors)
+
+        blocked_dir_meet = await storage.traverse(
+            method="meet", paths=[Path("/g/seed.md"), Path("/g/other.md")], depth=2, authority=BOB
+        )
+        assert _nodes(blocked_dir_meet) == {"/g/seed.md": 0, "/g/other.md": 0}
+
+        road_meet = await storage.traverse(
+            method="meet", paths=[Path("/g/seed.md"), Path("/g/target.md")], depth=2, authority=BOB
+        )
+        assert _nodes(road_meet) == {"/g/seed.md": 0, "/g/target.md": 0, "/r/road_dir": 1}
+
+    # 1. Inline (non-materialized) view.
+    await check_all()
+
+    # 2. Materialized (>32 spans) view: road_hint_column folds /r/road_dir directly inside the CTE.
+    for i in range(40):
+        assert (
+            await storage.grant(path=Path(f"/pad/f{i:03d}.md"), principal="bob", level="read", authority=SYSTEM)
+        ).success
+    assert (await storage.stat(path=Path("/g/seed.md"), authority=BOB)).success is True
+    await storage._host.settle_rights_materialization()
+    assert (await storage.stat(path=Path("/g/seed.md"), authority=BOB)).success is True
+    await check_all()
+
+    # 3. Delete sample_root: sibling.md still keeps /r/road_dir on the road via road_leg fallback.
+    assert (await storage.delete(path=Path("/r/road_dir/child.md"), authority=SYSTEM)).success is True
+    await check_all()
+
+
+@pytest.mark.parametrize("seed", range(10))
+async def test_recursive_cte_bounded_parity_with_oracles_and_iterative_fallback(
+    seed: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bounded CTE walks agree bit-for-bit with pure oracles and iterative fallback across limits, filters, and meet."""
+    rng = random.Random(10_000 + seed)
+    nodes, edges = _random_graph(rng, size=14)
+    storage = InMemoryStorage()
+    try:
+        assert (await storage.write(entries=[Entry(path=Path(p), content="x") for p in nodes], parents=True)).success
+        rows = [Edge(source=Path(s), target=Path(t), edge_type=k) for s, t, k in edges]
+        assert (await storage.mkedge(edges=rows)).success is True
+        unjoined = replace(storage._host.profile, range_source=None)
+        for method in ("outbound", "inbound", "neighborhood"):
+            depth = rng.choice((1, 2, 3, 4))
+            limit = rng.choice((None, 3, 6))
+            start = [Path(p) for p in rng.sample(nodes, rng.choice((1, 2, 3)))]
+            edge_types = ("imports",) if seed % 3 == 0 else ()
+            edge_types_not = ("refs",) if seed % 3 == 1 else ()
+            cte_res = await storage.traverse(
+                method=method,
+                paths=start,
+                depth=depth,
+                limit=limit,
+                edge_types=edge_types,
+                edge_types_not=edge_types_not,
+            )
+            monkeypatch.setattr(EngineHost, "profile", property(lambda _self: unjoined))
+            iter_res = await storage.traverse(
+                method=method,
+                paths=start,
+                depth=depth,
+                limit=limit,
+                edge_types=edge_types,
+                edge_types_not=edge_types_not,
+            )
+            monkeypatch.undo()
+            assert _nodes(cte_res) == _nodes(iter_res)
+            assert _edges(cte_res) == _edges(iter_res)
+            assert [(e.kind, e.data) for e in cte_res.errors] == [(e.kind, e.data) for e in iter_res.errors]
+
+        # Bounded meet: 2-seed (stop_depth cut) and 3-seed (uncached path), minimal=False/True, radius_spent.
+        for seed_count in (2, 3):
+            meeters = [Path(p) for p in rng.sample(nodes, seed_count)]
+            depth = rng.choice((1, 2, 3))
+            for minimal in (False, True):
+                cte_m = await storage.traverse(method="meet", paths=meeters, depth=depth, limit=None, minimal=minimal)
+                monkeypatch.setattr(EngineHost, "profile", property(lambda _self: unjoined))
+                iter_m = await storage.traverse(method="meet", paths=meeters, depth=depth, limit=None, minimal=minimal)
+                monkeypatch.undo()
+                assert _nodes(cte_m) == _nodes(iter_m), (seed, seed_count, depth, minimal)
+                assert _edges(cte_m) == _edges(iter_m), (seed, seed_count, depth, minimal)
+                assert [(e.kind, e.data) for e in cte_m.errors] == [(e.kind, e.data) for e in iter_m.errors]
+    finally:
+        await storage.close()
+
+
+async def test_recursive_cte_overflow_cache_eviction_and_deadline_cuts(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CTE row-cap overflow, cache eviction, deep fallback, single-seed meet, and deadline cuts stay exact."""
+    chain = [f"/ov/n{i}.md" for i in range(6)]
+    assert (await storage.write(entries=[Entry(path=Path(p), content="x") for p in chain], parents=True)).success
+    edges = [Edge(source=Path(a), target=Path(b), edge_type="refs") for a, b in itertools.pairwise(chain)]
+    assert (await storage.mkedge(edges=edges)).success is True
+
+    # 1. Row-cap overflow fallback for both frontier and meet.
+    monkeypatch.setattr(traverse_module, "_CTE_ROW_CAP", 2)
+    out_ov = await storage.traverse(method="outbound", path=Path(chain[0]), depth=4)
+    assert _nodes(out_ov) == {chain[i]: i for i in range(5)}
+    meet_ov = await storage.traverse(method="meet", paths=[Path(chain[0]), Path(chain[3])], depth=2)
+    assert _nodes(meet_ov) == {chain[0]: 0, chain[1]: 1, chain[2]: 1, chain[3]: 0}
+    monkeypatch.undo()
+
+    # 2. Boundary radius_spent (seeds 5 hops apart at depth=1 -> radius_spent=True with data={"depth": 1})
+    #    and boundary-hop meeting (seeds 3 = 2*1 + 1 hops apart at depth=1 -> join!).
+    short_miss = await storage.traverse(method="meet", paths=[Path(chain[0]), Path(chain[5])], depth=1)
+    assert short_miss.errors[0].data == {"seeds": 2, "components": 2, "depth": 1}
+    boundary_hit = await storage.traverse(method="meet", paths=[Path(chain[0]), Path(chain[3])], depth=1)
+    assert _nodes(boundary_hit) == {chain[0]: 0, chain[1]: 1, chain[2]: 1, chain[3]: 0} and boundary_hit.errors == []
+
+    # 3. Single-seed meet and depth > _CTE_MAX_DEPTH (7) fall back cleanly.
+    one_seed = await storage.traverse(method="meet", paths=[Path(chain[0])], depth=2)
+    assert _nodes(one_seed) == {chain[0]: 0}
+    deep_walk = await storage.traverse(method="outbound", path=Path(chain[0]), depth=7)
+    assert _nodes(deep_walk) == {chain[i]: i for i in range(6)}
+
+    # 4. Statement cache eviction (_CTE_STMT_CACHE_MAX = 2) across distinct shapes.
+    storage._host.tables.entry.info.pop(traverse_module._CTE_STMT_CACHE_KEY, None)
+    monkeypatch.setattr(traverse_module, "_CTE_STMT_CACHE_MAX", 2)
+    for m in ("outbound", "inbound", "neighborhood"):
+        assert (await storage.traverse(method=m, path=Path(chain[2]), depth=2)).success is True
+    assert len(storage._host.tables.entry.info[traverse_module._CTE_STMT_CACHE_KEY]) == 2
+    monkeypatch.undo()
+
+    # 5. Wall-time deadline cuts inside _cte_meet_walk (including with a road dir candidate) and _cte_frontier_walk.
+    assert (await storage.write(entries=[Entry(path=Path("/rd/dir/leaf.md"), content="x")], parents=True)).success
+    assert (
+        await storage.mkedge(
+            edges=[
+                Edge(source=Path(chain[0]), target=Path("/rd/dir"), edge_type="refs"),
+                Edge(source=Path("/rd/dir"), target=Path("/rd/dir/leaf.md"), edge_type="refs"),
+                Edge(source=Path("/rd/dir/leaf.md"), target=Path(chain[4]), edge_type="refs"),
+            ]
+        )
+    ).success
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+    for p in (chain[0], chain[4], "/rd/dir/leaf.md"):
+        assert (await storage.grant(path=Path(p), principal="bob", level="read", authority=SYSTEM)).success
+
+    async def bob_meet() -> Graph:
+        return await storage.traverse(method="meet", paths=[Path(chain[0]), Path(chain[4])], depth=3, authority=BOB)
+
+    meet_cuts = await answers_cut_at_each_read(monkeypatch, bob_meet)
+    assert meet_cuts and all(cut.success and any(at_the_wall(e) for e in cut.errors) for cut in meet_cuts)
+
+    async def bob_out() -> Graph:
+        return await storage.traverse(method="outbound", path=Path(chain[0]), depth=3, authority=BOB)
+
+    out_cuts = await answers_cut_at_each_read(monkeypatch, bob_out)
+    assert out_cuts and all(cut.success and any(at_the_wall(e) for e in cut.errors) for cut in out_cuts)
+
+
+def test_recursive_cte_compiles_covering_joins_on_sqlite_and_lateral_on_postgres() -> None:
+    """Compiled CTE SQL pins CROSS JOIN / OR on SQLite and JOIN LATERAL / UNION ALL on Postgres."""
+    tables = build_vfs_tables()
+    rights = Rights("list", cover("/grant"), (OwnerArm("bob", ("/",)),))
+    mat = MaterializedSpans("bob", 1, 0, (("list", 1), ("read", 2), ("add", 0), ("contribute", 0), ("read_write", 0)))
+    res = Resolution({rights.level: rights}).with_materialization(1, mat)
+    for name, dialect in (("sqlite", sqlite.dialect()), ("postgresql", postgresql.dialect())):
+        profile = PROFILES[name]
+        site = Site(tables, profile, 1_000, mint=TEST_MINT)
+        view = Visibility(res, "list", tables, profile, 1_000, 32_700)
+        for method in ("outbound", "inbound", "neighborhood"):
+            req = GraphRequest(method, 3, (), (), False, 100, frozenset({"path", "kind"}))
+            sql = str(cte_frontier_statement(site, req, ["0" * 26], view, 2048).compile(dialect=dialect))
+            assert "WITH RECURSIVE" in sql and "UNION " in sql
+            if name == "sqlite":
+                assert "CROSS JOIN vfs_edges" in sql
+            elif method == "neighborhood":
+                assert "JOIN LATERAL" in sql and "UNION ALL" in sql
+        for roots in (["0" * 26, "1" * 26], ["0" * 26, "1" * 26, "2" * 26]):
+            req = GraphRequest("meet", 3, (), (), False, 100, frozenset({"path", "kind"}))
+            sql = str(cte_meet_statement(site, req, roots, view, 2048).compile(dialect=dialect))
+            assert "WITH RECURSIVE" in sql
+            if name == "postgresql":
+                assert "JOIN LATERAL" in sql
+
+
+async def test_recursive_cte_sqlite_explain_uses_covering_indexes_under_poisoned_stats(
+    storage: InMemoryStorage,
+) -> None:
+    """Under poisoned 50M-row sqlite_stat1, CTE plans seek covering edge and road indexes with zero table scans."""
+    entries = [
+        *(Entry(path=Path(f"/p/n{i:03d}.md"), content="x") for i in range(45)),
+        Entry(path=Path("/r/road/child.md"), content="x"),
+    ]
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    edges = [
+        Edge(source=Path(f"/p/n{i:03d}.md"), target=Path(f"/p/n{(i + 1) % 45:03d}.md"), edge_type="refs")
+        for i in range(45)
+    ]
+    assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    for i in range(40):
+        assert (
+            await storage.grant(path=Path(f"/p/n{i:03d}.md"), principal="bob", level="read", authority=SYSTEM)
+        ).success
+    assert (await storage.grant(path=Path("/r/road/child.md"), principal="bob", level="read", authority=SYSTEM)).success
+    assert (await storage.stat(path=Path("/p/n000.md"), authority=BOB)).success is True
+    await storage._host.settle_rights_materialization()
+    assert (await storage.stat(path=Path("/p/n000.md"), authority=BOB)).success is True
+
+    async with storage._host.session_factory() as session:
+        await begin_as_writer(session)
+        await session.execute(text("ANALYZE"))
+        await session.execute(text("UPDATE sqlite_stat1 SET stat = '50000000 50 1' WHERE tbl = 'vfs_edges'"))
+        await session.execute(text("UPDATE sqlite_stat1 SET stat = '10000000 1' WHERE tbl = 'vfs_entries'"))
+        await session.execute(text("ANALYZE sqlite_master"))
+        await session.commit()
+
+    async with storage._host.session_factory() as session:
+        entry = storage._host.tables.entry
+        id0 = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/p/n000.md"))).scalar_one()
+        id1 = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/p/n004.md"))).scalar_one()
+        res = await storage._resolution(session, BOB)
+        assert isinstance(res, Resolution) and res.materialized is not None
+        view = Visibility(
+            res,
+            "list",
+            storage._host.tables,
+            storage._host.profile,
+            storage._host.membership_budget,
+            storage._host.parameter_budget,
+            owner="bob",
+        )
+        site = Site(storage._host.tables, storage._host.profile, storage._host.membership_budget, storage._host.mint)
+        for method, ids, expected_idx in (
+            ("outbound", [id0], "COVERING INDEX ix_vfs_edges_fwd"),
+            ("inbound", [id0], "COVERING INDEX ix_vfs_edges_rev"),
+            ("neighborhood", [id0], "MULTI-INDEX OR"),
+            ("meet", [id0, id1], "COVERING INDEX ix_vfs_rights_roads_child_cov"),
+        ):
+            req = GraphRequest(method, 3, (), (), False, 100, frozenset({"path", "kind"}))
+            stmt = (
+                cte_meet_statement(site, req, ids, view, 2048)
+                if method == "meet"
+                else cte_frontier_statement(site, req, ids, view, 2048)
+            )
+            plan = [row[3] for row in (await session.execute(_ExplainPlan(stmt))).fetchall()]
+            joined_plan = "\n".join(plan)
+            assert expected_idx in joined_plan, (method, joined_plan)
+            assert "SCAN vfs_edges" not in joined_plan, (method, joined_plan)
+            assert "SCAN vfs_entries" not in joined_plan, (method, joined_plan)
+
+
+async def test_recursive_cte_preserves_boundary_induced_edges_with_confirmed_road_dirs(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CTE boundary nodes keep every induced edge to road-confirmed and road-discovered nodes in every direction."""
+    entries = [
+        Entry(path=Path("/g/seed.md"), content="x"),
+        Entry(path=Path("/g/a.md"), content="x"),
+        Entry(path=Path("/g/b.md"), content="x"),
+        Entry(path=Path("/g/y.md"), content="x"),
+        Entry(path=Path("/r/road_dir/child.md"), content="x"),
+        Entry(path=Path("/in/seed.md"), content="x"),
+        Entry(path=Path("/in/a.md"), content="x"),
+        Entry(path=Path("/in/road_dir/child.md"), content="x"),
+    ]
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    for p in (
+        "/g/seed.md",
+        "/g/a.md",
+        "/g/b.md",
+        "/g/y.md",
+        "/r/road_dir/child.md",
+        "/in/seed.md",
+        "/in/a.md",
+        "/in/road_dir/child.md",
+    ):
+        assert (await storage.grant(path=Path(p), principal="bob", level="read", authority=SYSTEM)).success is True
+    edges = [
+        Edge(source=Path("/g/seed.md"), target=Path("/g/a.md"), edge_type="refs"),
+        Edge(source=Path("/g/seed.md"), target=Path("/r/road_dir"), edge_type="refs"),
+        Edge(source=Path("/g/a.md"), target=Path("/r/road_dir"), edge_type="refs"),
+        Edge(source=Path("/g/a.md"), target=Path("/g/b.md"), edge_type="refs"),
+        Edge(source=Path("/r/road_dir"), target=Path("/g/y.md"), edge_type="refs"),
+        Edge(source=Path("/g/b.md"), target=Path("/g/y.md"), edge_type="refs"),
+        Edge(source=Path("/g/b.md"), target=Path("/r/road_dir"), edge_type="refs"),
+        Edge(source=Path("/in/a.md"), target=Path("/in/seed.md"), edge_type="refs"),
+        Edge(source=Path("/in/road_dir"), target=Path("/in/seed.md"), edge_type="refs"),
+        Edge(source=Path("/in/road_dir"), target=Path("/in/a.md"), edge_type="refs"),
+    ]
+    assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+    unjoined = replace(storage._host.profile, range_source=None)
+    for method, seed_path, depth in (
+        ("outbound", Path("/g/seed.md"), 1),
+        ("outbound", Path("/g/seed.md"), 2),
+        ("neighborhood", Path("/g/seed.md"), 1),
+        ("inbound", Path("/in/seed.md"), 1),
+    ):
+        cte = await storage.traverse(method=method, path=seed_path, depth=depth, authority=BOB)
+        monkeypatch.setattr(EngineHost, "profile", property(lambda _self: unjoined))
+        it = await storage.traverse(method=method, path=seed_path, depth=depth, authority=BOB)
+        monkeypatch.undo()
+        assert _nodes(cte) == _nodes(it), (method, depth)
+        assert _edges(cte) == _edges(it), (method, depth)
+
+
+def test_cte_bind_budgets_road_hint_binds_and_cache_gc() -> None:
+    """road_hint_column stays at 3 binds, _can_use_recursive_cte tracks multiplicity, and cache frees cleanly."""
+    tables = build_vfs_tables.__wrapped__(schema="cte_gc_check")
+    mat = MaterializedSpans("bob", 1, 0, (("list", 1), ("read", 2), ("add", 0), ("contribute", 0), ("read_write", 0)))
+    hint = select(road_hint_column(tables.entry, tables, mat))
+    for dialect in (sqlite.dialect(), postgresql.dialect()):
+        compiled = hint.compile(dialect=dialect, compile_kwargs={"render_postcompile": True})
+        assert len(compiled.params) == 3, (dialect.name, compiled.params)
+
+    # Postgres meet emits 7x type_filter: 6,450 edge_types must fall back instead of exceeding 32,700 binds.
+    rights = Rights("list", cover("/grant"), (OwnerArm("bob", ("/",)),))
+    res = Resolution({rights.level: rights}).with_materialization(1, mat)
+    for name, dialect in (("sqlite", sqlite.dialect()), ("postgresql", postgresql.dialect())):
+        profile = PROFILES[name]
+        cap = 32_700
+        mb = membership_budget(profile, cap)
+        site = Site(tables, profile, mb, mint=TEST_MINT)
+        view = Visibility(res, "list", tables, profile, mb, cap)
+        roots = [
+            traverse_module.WalkNode("0" * 26, "/a.md", "file", 0, True, None),
+            traverse_module.WalkNode("1" * 26, "/b.md", "file", 0, True, None),
+        ]
+        too_many = GraphRequest(
+            "meet", 2, tuple(f"t{i}" for i in range(6_450)), (), False, 100, frozenset({"path", "kind"})
+        )
+        if name == "postgresql":
+            assert traverse_module._can_use_recursive_cte(site, too_many, roots, view) is False
+        for method in ("meet", "neighborhood", "outbound"):
+            ok_req = GraphRequest(
+                method, 2, tuple(f"t{i}" for i in range(2_000)), (), False, 100, frozenset({"path", "kind"})
+            )
+            assert traverse_module._can_use_recursive_cte(site, ok_req, roots, view) is True
+            stmt, params = traverse_module._cached_cte_exec(site, ok_req, ["0" * 26, "1" * 26], view, 2048)
+            bound = stmt.params(**params) if params is not None else stmt
+            compiled_cte = bound.compile(dialect=dialect, compile_kwargs={"render_postcompile": True})
+            assert len(compiled_cte.params) <= cap
+
+    # Storing the statement cache on entry.info never pins evicted VFSTables/MetaData across gc.collect().
+    meta_ref = weakref.ref(tables.metadata)
+    del tables, hint, compiled, site, view, stmt, params, bound, compiled_cte
+    gc.collect()
+    assert meta_ref() is None
