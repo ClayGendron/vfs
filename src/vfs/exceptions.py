@@ -75,6 +75,7 @@ _KIND_TO_EXC: dict[ErrorKind, type[VFSError]] = {
     ErrorKind.exists: WriteConflictError,
     ErrorKind.not_empty: WriteConflictError,
     ErrorKind.conflict: WriteConflictError,
+    ErrorKind.changed: WriteConflictError,
     ErrorKind.cross_mount: WriteConflictError,
     ErrorKind.unauthenticated: UnauthenticatedError,
     ErrorKind.permission_denied: WriteConflictError,

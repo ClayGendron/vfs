@@ -63,7 +63,7 @@ ADAPTER_IMPORTERS = frozenset(
 # belongs to the unit that is its deepest named prefix, and units that share a rung stay apart.
 LAYERS: Ladder = (
     ("vfs.native",),
-    ("vfs.deadline", "vfs.batching", "vfs.ops", "vfs.paths", "vfs.vid", "vfs.call_ids"),
+    ("vfs.deadline", "vfs.batching", "vfs.ops", "vfs.paths", "vfs.vid", "vfs.call_ids", "vfs.turns"),
     ("vfs.result_errors",),
     ("vfs.authority",),
     ("vfs.models",),
@@ -84,10 +84,12 @@ LAYERS: Ladder = (
         "vfs.chain",
     ),
     ("vfs.session_ids",),
+    ("vfs.session_records", "vfs.session_folders"),
     ("vfs.kernel_store",),
     ("vfs.mounts",),
     ("vfs.listing", "vfs.cursor", "vfs.shell", "vfs.preconditions", "vfs.pairs", "vfs.call_log"),
     ("vfs.caller_rights",),
+    ("vfs.session_guard", "vfs.rewind"),
     ("vfs.base",),
     ("vfs.session", "vfs.skills"),
     ("vfs.sync_session",),
@@ -102,10 +104,10 @@ LAYERS: Ladder = (
 # The package root: the prefix of every module, so a module it alone places has no rung of its own.
 ROOT = "vfs"
 # The modules that import no vfs module of either kind, whatever the ladder places beneath them.
-IMPORTS_NO_VFS_MODULE = ("vfs.deadline", "vfs.batching", "vfs.native", "vfs.vid", "vfs.call_ids")
+IMPORTS_NO_VFS_MODULE = ("vfs.deadline", "vfs.batching", "vfs.native", "vfs.vid", "vfs.call_ids", "vfs.turns")
 
 # The kernel and its faces, which keep every statement about a record in the kernel's store.
-SQLALCHEMY_FREE = ("base.py", "call_log.py", "session.py", "sync.py", "sync_session.py")
+SQLALCHEMY_FREE = ("base.py", "call_log.py", "session.py", "session_guard.py", "sync.py", "sync_session.py")
 
 # The only modules that read the monotonic clock: the deadline's, and the renderers timing their own work.
 CLOCK_READERS = frozenset(
@@ -693,6 +695,17 @@ def test_the_kernel_store_holds_no_name_with_sweep() -> None:
     sources = {str(path.relative_to(SRC / "kernel_store")): path.read_text() for path in files}
     hits = _line_hits(sources, r"(?i)sweep", "src/vfs/kernel_store", "holds the word sweep")
     assert (named, hits) == ([], [])
+
+
+def test_only_the_kernel_calls_in_session() -> None:
+    """A call's folder is set by the kernel's ``session`` alone: no other module of ``src/vfs`` calls the door."""
+    callers = sorted(
+        str(path.relative_to(SRC))
+        for path in SRC.rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "in_session"
+    )
+    assert callers == ["base.py"]
 
 
 def test_the_kernel_and_its_faces_import_no_sqlalchemy() -> None:

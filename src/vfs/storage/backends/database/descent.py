@@ -47,9 +47,19 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
 
-from sqlalchemy import and_, bindparam, column, or_, select, true, values
+from sqlalchemy import and_, bindparam, column, not_, or_, select, true, values
 
-from vfs.paths import MAX_PATH_LENGTH, METADATA_ROOT, ROOT, TRASH_ROOT, Path, address_of, byte_length, trash_path_of
+from vfs.paths import (
+    MAX_PATH_LENGTH,
+    METADATA_ROOT,
+    ROOT,
+    TMP_ROOT,
+    TRASH_ROOT,
+    Path,
+    address_of,
+    byte_length,
+    trash_path_of,
+)
 from vfs.results import ErrorKind, ResultError, classified, wrong_kind
 from vfs.results.kinds import DELETED_AT_KEY, TRASH_PATH_KEY, TRASHED_KEY
 from vfs.storage.backends.database.dialects import chunked
@@ -330,6 +340,15 @@ def targets_with_ancestors(targets: Iterable[Path]) -> set[str]:
 def subtree_filter(entry: Table, root: str, profile: DialectProfile) -> ColumnElement[bool]:
     """*root* itself or any strict descendant, on the entry table's path."""
     return or_(entry.c.path == root, descendant_filter(entry, root, profile))
+
+
+def outside_tmp(entry: FromClause, profile: DialectProfile, *, keeps_folders: bool) -> list[ColumnElement[bool]]:
+    """The terms that leave out every row beneath ``/tmp``: one where the storage keeps session folders, else none.
+
+    Every reader of the index carries them, so no body beneath ``/tmp`` is posted, ranked or returned
+    by a search whatever flags its row holds. The term compares a path each statement already reads.
+    """
+    return [not_(descendants(entry.c.path, TMP_ROOT, profile))] if keeps_folders else []
 
 
 def descendant_filter(entry: Table, root: str, profile: DialectProfile) -> ColumnElement[bool]:

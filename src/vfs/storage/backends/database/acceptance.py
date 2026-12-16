@@ -43,6 +43,7 @@ from vfs.storage.backends.database.dialects import StaleSnapshot, lock_rows
 from vfs.storage.backends.database.integrity import UNDECODABLE_TEXT, BodyCheck, Finding, FindingReason, integrity_error
 from vfs.storage.backends.database.revision import read_revision
 from vfs.storage.backends.database.seams import seam
+from vfs.storage.backends.database.session_changes import ChangeNote, notes_of
 from vfs.storage.backends.database.versions import completed_fallback_row, live_version_row
 
 if TYPE_CHECKING:
@@ -79,6 +80,9 @@ class _Candidate(NamedTuple):
     raw_bytes: bytes
     text: str | None
     metrics: BodyMetrics
+    kind: str
+    mime_type: str | None
+    executable: bool
 
 
 # ---------------------------------------------------------------------------
@@ -201,6 +205,9 @@ async def _prepare_acceptance(
         raw_bytes=measured.raw_bytes,
         text=measured.text,
         metrics=measured.metrics,
+        kind=kind,
+        mime_type=row["mime_type"],
+        executable=bool(row["executable"]),
     )
 
 
@@ -213,6 +220,8 @@ async def _fetch_entry(session: AsyncSession, tables: VFSTables, path: Path) -> 
         entry.c.body_version,
         entry.c.source,
         entry.c.content_hash,
+        entry.c.mime_type,
+        entry.c.executable,
     ).where(
         tombstone_side(entry, trashed=False),
         entry.c.path == str(path),
@@ -270,6 +279,20 @@ async def _commit_acceptance(
     await _update_entry(session, tables, candidate, new_version=new_version, now=now)
     if candidate.source == "bytes":
         await session.execute(delete(tables.content).where(tables.content.c.entry_id == candidate.entry_id))
+
+    if (notes := notes_of(session)) is not None:
+        notes.append(
+            ChangeNote(
+                "written",
+                candidate.kind,
+                candidate.entry_id,
+                str(candidate.path),
+                version_before=candidate.version,
+                version_after=new_version,
+                mime_before=candidate.mime_type,
+                executable_before=candidate.executable,
+            )
+        )
 
     await seam("accept_body:after-history")
 

@@ -405,6 +405,7 @@ async def judge_destroy(
             authority=who,
             shows=lambda row: gate.whole or gate.view.shows(row),
             trash_days=host.trash_days,
+            keeps_folders=host.keeps_folders,
         )
         return Judged(gate, plan.refusals, plan)
 

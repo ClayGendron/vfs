@@ -86,7 +86,7 @@ from vfs.results.envelope import (
     bound_wire_errors,
     sanitize_bytes,
 )
-from vfs.results.execution import LINE_HINT, FittedRun, Run, fit_run
+from vfs.results.execution import LINE_HINT, FittedRun, Run, fit_run, marker_floor, run_hint
 from vfs.results.grants import Grants
 from vfs.results.graph import Graph
 from vfs.results.maintenance import Maintenance
@@ -98,6 +98,7 @@ from vfs.results.render import (
     fit_graph,
     fit_result,
     hint_of,
+    printed_line_count,
     render_errors,
     render_placeholder,
     render_write_errors,
@@ -276,11 +277,13 @@ def _project_run(
     room = max(1, budgets.text - len(status) - 1) if status else budgets.text
     rendered_errors = render_errors(bounded)
     output = answer.stdout + answer.stderr
-    hint = LINE_HINT if answer.op == "cli" else None
-    rows_rem = _count_printed_lines(output)
+    hint = run_hint(answer)
+    rows_rem = printed_line_count(output)
     marker_len = len(_run_marker(len(output), rows_rem, hint)) if output else 0
     sep_len = len(_SECTION_SEP)
-    floor_overhead = (min(len(output), marker_len) + sep_len) if output else 0
+    # The floor holds the one joined marker, or what the shares draw beside the facts: a whole stream and a marker.
+    markers = marker_floor(answer, max(0, room - sep_len - len(rendered_errors)))
+    floor_overhead = (max(min(len(output), marker_len), markers) + sep_len) if output else 0
     needs_clip = bool(rendered_errors) and (
         len(rendered_errors) > room
         or (
@@ -289,9 +292,15 @@ def _project_run(
             and len(rendered_errors) + floor_overhead > room
         )
     )
+    fitted: FittedRun | None = None
     if not needs_clip:
         run_for_fit = answer if bounded == answer.errors else answer.model_copy(update={"errors": bounded})
         fitted = fit_run(run_for_fit, budget=room, max_errors=None)
+        # A share narrower than its marker draws past the room: the facts then give way to one joined marker.
+        if rendered_errors and output and len(fitted.text) > room:
+            fitted = None
+    if fitted is not None:
+        pass
     elif output and room > floor_overhead:
         clipped = clip_errors_text(rendered_errors, room - floor_overhead)
         if len(output) + sep_len + len(clipped) <= room:
@@ -319,7 +328,7 @@ def _project_run(
     payload["success"] = answer.success
     worst_elided: dict[str, Any] = {
         "characters": len(answer.stdout) + len(answer.stderr) + 1,
-        "rows": _count_printed_lines(answer.stdout + answer.stderr) + 1,
+        "rows": printed_line_count(answer.stdout + answer.stderr) + 1,
         "statuses": len(answer.statuses) + 1,
         "extras": len(answer.model_extra or {}) + 1,
     }
@@ -731,13 +740,6 @@ def _wire_next_versions(answer: Versions, kept_indices: Sequence[int]) -> dict[s
     else:
         keys = answer.next_versions_keeping(frozenset(kept_indices))
     return {str(path): token for path, token in keys.items()}
-
-
-def _count_printed_lines(output: str) -> int:
-    if not output:
-        return 0
-    *ended, last = output.split("\n")
-    return len(ended) + (1 if last else 0)
 
 
 def _verb_hint(op: str | None) -> str | None:

@@ -19,6 +19,8 @@ SHELL_BUDGETS: list[tuple[str, int]]
 SHELL_BUDGET_STATUS: int
 SHELL_DEADLINE_STATUS: int
 SHELL_CANCELLED_STATUS: int
+SHELL_ENV_BYTES: int
+SHELL_HOST_SET: list[str]
 SHELL_UNCOUNTED_OPS: list[str]
 SHELL_GREP_LONG_NAMES: list[str]
 
@@ -133,3 +135,7 @@ class ShellMachine:
     def memory_used(self) -> int: ...
     @property
     def fuel_used(self) -> int: ...
+    @property
+    def terminal_span(self) -> tuple[str, int, int] | None: ...
+    @property
+    def end_state(self) -> tuple[str, int, list[tuple[str, str]] | None] | None: ...

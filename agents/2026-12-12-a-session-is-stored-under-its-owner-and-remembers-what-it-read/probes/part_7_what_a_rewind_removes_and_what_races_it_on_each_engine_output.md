@@ -1,0 +1,115 @@
+# What a rewind removes and what races it, on SQLite and on Postgres 16
+
+The output of [the probe](part_7_what_a_rewind_removes_and_what_races_it_on_each_engine.py), run on 2026-12-13 against `dev` at `63e83d8d`, and again the same day with the amendment's runs at `445fe8d3`, whose `src/` is the same, with `uv run --no-sync python agents/2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/probes/part_7_what_a_rewind_removes_and_what_races_it_on_each_engine.py "host=/var/run/postgresql port=15419 user=postgres dbname=vfs"`. The stamps table has part 5's six columns. Times are of one machine, research only, and no test reads one.
+
+- **SQLite: version:** 3.53.1
+- **SQLite: rows the run was made on:** 200009 stamps and 30005 turns in 2002 sessions
+- **SQLite: the plan of the hold of the session's row:** SEARCH vfs_sessions USING INDEX sqlite_autoindex_vfs_sessions_1 (owner_id=? AND id=?)
+- **SQLite: the plan of the read of the cut:** SEARCH vfs_session_turns USING INDEX sqlite_autoindex_vfs_session_turns_2 (session_key=? AND turn_id=?)
+- **SQLite: the plan of the removal of stamps:** SEARCH vfs_session_stamps USING PRIMARY KEY (session_key=?)
+- **SQLite: the plan of the removal of turns:** SEARCH vfs_session_turns USING INDEX sqlite_autoindex_vfs_session_turns_1 (session_key=? AND number>?)
+- **SQLite: the plan of the guard's one read of the key and the turn:** SEARCH s USING INDEX sqlite_autoindex_vfs_sessions_1 (owner_id=? AND id=?); CORRELATED SCALAR SUBQUERY 1; SEARCH t USING COVERING INDEX sqlite_autoindex_vfs_session_turns_1 (session_key=? AND number=?)
+- **SQLite: the plan of the flush's read of live numbers, 512 pairs:** SEARCH vfs_session_turns USING COVERING INDEX sqlite_autoindex_vfs_session_turns_1 (session_key=? AND number=?); LIST SUBQUERY 514; SCAN 512 CONSTANT ROWS
+- **SQLite: the current stamps of the short session before:** [('/notes/a.md', 'v4a'), ('/notes/b.md', 'v4b'), ('/notes/c.md', 'v0c'), ('/notes/d.md', 'v3d'), ('/notes/e.md', None), ('/notes/f.md', 'v3f')]
+- **SQLite: a rewind before msg_3 of the short session:** cut at 3; 5 stamps removed in about 0 steps; 2 turns removed in about 0 steps
+- **SQLite: the current stamps of the short session after:** [('/notes/a.md', 'v2a'), ('/notes/c.md', 'v0c'), ('/notes/d.md', 'v0d'), ('/notes/e.md', 'v1e')]
+- **SQLite: the rows left under number 0:** [('turn', 0, '{"cwd":"/ground","env":{"HOME":"/"}}'), ('/notes/c.md', 0, 'v0c'), ('/notes/d.md', 0, 'v0d')]
+- **SQLite: the state a line of a new turn, numbered 5, starts from:** [('{"cwd":"/two","env":{"HOME":"/"}}',)]
+- **SQLite: the read of msg_3 after the rewind:** []
+- **SQLite: the guard's read for a handle left in turn 3:** [(1, 0)]
+- **SQLite: the guard's read for a handle in turn 2:** [(1, 1)]
+- **SQLite: the guard's read for a handle outside every turn:** [(1, 1)]
+- **SQLite: a line of turn 3 that ends having changed its state stores:** 0 rows
+- **SQLite: the flush's read of live numbers for (short, 3), (short, 2), (short, 0):** [(1, 0), (1, 2)]
+- **SQLite: had the flush stored the stamp of turn 3 anyway, the current stamp of a.md would be:** [('/notes/a.md', 'v3a-late')]
+- **SQLite: the forgetting beneath /notes under the removed number 3 writes:** 0 rows
+- **SQLite: the same forgetting under the live number 2 writes:** 4 rows
+- **SQLite: a rewind before the last of 10000 turns with 100000 stamps:** 10 stamps in about 400100 steps, 1 turn in about 0 steps; 5.9 ms for the commit
+- **SQLite: a rewind before the first turn of what is left:** 99990 stamps in about 799900 steps, 9999 turns in about 160000 steps; 42.0 ms for the commit
+- **SQLite: stamps and turns of the other sessions left:** (100000, 20000)
+- **SQLite: a plain read on another connection while the rewind is open, with no wait allowed:** returned at once, and saw 5 stamps and 5 turns: the rows before the rewind
+- **SQLite: a second writer while the rewind is open, with no wait allowed:** refused: database is locked
+- **SQLite: the same read after the rewind commits:** 1 turn
+- **Postgres: server:** 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)
+- **Postgres: isolation:** read committed
+- **Postgres: rows the run was made on:** 200009 stamps and 30005 turns in 2002 sessions
+- **Postgres: the hold of the session's row, as run:** LockRows (actual rows=1 loops=1); Buffers: shared hit=4; ->  Index Scan using uq_vfs_sessions_owner_id on vfs_sessions (actual rows=1 loops=1); Buffers: shared hit=3; Buffers: shared hit=40
+- **Postgres: the read of the cut, as run:** Index Scan using uq_vfs_session_turns_id on vfs_session_turns (actual rows=1 loops=1); Buffers: shared hit=6; Buffers: shared hit=11
+- **Postgres: the removal of the short session's stamps from turn 3, as run:** Delete on vfs_session_stamps (actual rows=0 loops=1); Buffers: shared hit=9; ->  Index Scan using vfs_session_stamps_pkey on vfs_session_stamps (actual rows=5 loops=1); Buffers: shared hit=4; Buffers: shared hit=6
+- **Postgres: the removal of its turns from 3, as run:** Delete on vfs_session_turns (actual rows=0 loops=1); Buffers: shared hit=5; ->  Index Scan using vfs_session_turns_pkey on vfs_session_turns (actual rows=2 loops=1); Buffers: shared hit=3
+- **Postgres: the removal of the long session's stamps of its last turn, as run:** Delete on vfs_session_stamps (actual rows=0 loops=1); Buffers: shared hit=2051; ->  Seq Scan on vfs_session_stamps (actual rows=10 loops=1); Rows Removed by Filter: 199999; Buffers: shared hit=2041
+- **Postgres: the removal of the long session's stamps from its first turn, as run:** Delete on vfs_session_stamps (actual rows=0 loops=1); Buffers: shared hit=102041; ->  Seq Scan on vfs_session_stamps (actual rows=100000 loops=1); Rows Removed by Filter: 100009; Buffers: shared hit=2041
+- **Postgres: the removal of the long session's turns from its first, as run:** Delete on vfs_session_turns (actual rows=0 loops=1); Buffers: shared hit=10251; ->  Seq Scan on vfs_session_turns (actual rows=10000 loops=1); Rows Removed by Filter: 20005; Buffers: shared hit=251
+- **Postgres: the same removal of the last turn's stamps with sequential scans off, as run:** Delete on vfs_session_stamps (actual rows=0 loops=1); Buffers: shared hit=1482; ->  Index Scan using vfs_session_stamps_pkey on vfs_session_stamps (actual rows=10 loops=1); Buffers: shared hit=1472
+- **Postgres: the same removal of the last turn's row with sequential scans off, as run:** Delete on vfs_session_turns (actual rows=0 loops=1); Buffers: shared hit=4; ->  Index Scan using vfs_session_turns_pkey on vfs_session_turns (actual rows=1 loops=1); Buffers: shared hit=3
+- **Postgres: the guard's one read of the key and the turn, as run:** Index Scan using uq_vfs_sessions_owner_id on vfs_sessions s (actual rows=1 loops=1); Buffers: shared hit=6; SubPlan 1; ->  Index Only Scan using vfs_session_turns_pkey on vfs_session_turns t (actual rows=1 loops=1); Buffers: shared hit=3; Buffers: shared hit=6
+- **Postgres: the flush's read of live numbers for 1,024 pairs, as run:** Bitmap Heap Scan on vfs_session_turns (actual rows=1024 loops=1); Buffers: shared hit=2099; Buffers: shared hit=2088; ->  Bitmap Index Scan on vfs_session_turns_pkey (actual rows=10000 loops=1); Buffers: shared hit=40; ->  BitmapOr (actual rows=0 loops=1); Buffers: shared hit=2048; ->  Bitmap Index Scan on vfs_session_turns_pkey (actual rows=1 loops=1); Buffers: shared hit=2; ->  Bitmap Index Scan on vfs_session_turns_pkey (actual rows=1 loops=1); Buffers: shared hit=2; ->  Bitmap Index Scan on vfs_session_turns_pkey (actual rows=1 loops=1); … and 2044 more lines of the same shape
+- **Postgres: the forgetting beneath a directory with the test of a live number, as run:** Insert on vfs_session_stamps (actual rows=0 loops=1); Tuples Inserted: 3; Buffers: shared hit=83 dirtied=1 written=1; InitPlan 3 (returns $3); ->  Index Only Scan using vfs_session_turns_pkey on vfs_session_turns t (actual rows=1 loops=1); Buffers: shared hit=3; Buffers: shared hit=39; ->  Index Scan using vfs_session_stamps_pkey on vfs_session_stamps s (actual rows=5 loops=1); Filter: ((vid IS NOT NULL) AND (turn_number = (SubPlan 2))); Rows Removed by Filter: 4; Buffers: shared hit=36; SubPlan 2; … and 6 more lines of the same shape
+- **Postgres: the current stamps of the short session before:** [('/notes/a.md', 'v4a'), ('/notes/b.md', 'v4b'), ('/notes/c.md', 'v0c'), ('/notes/d.md', 'v3d'), ('/notes/e.md', None), ('/notes/f.md', 'v3f')]
+- **Postgres: a rewind before msg_3 of the short session:** cut at 3; 5 stamps and 2 turns removed in one commit of four statements
+- **Postgres: the current stamps of the short session after:** [('/notes/a.md', 'v2a'), ('/notes/c.md', 'v0c'), ('/notes/d.md', 'v0d'), ('/notes/e.md', 'v1e')]
+- **Postgres: the state a line of a new turn, numbered 5, starts from:** [('{"cwd":"/two","env":{"HOME":"/"}}',)]
+- **Postgres: a line of turn 3 that ends having changed its state stores:** 0 rows
+- **Postgres: a rewind of the long session before the last turn left:** 10 stamps and 1 turns removed; 16.6 ms for the commit
+- **Postgres: a rewind of the long session before the first turn left:** 99990 stamps and 9999 turns removed; 51.1 ms for the commit
+- **Postgres: stamps and turns of the other sessions left:** (100000, 20000)
+- **Postgres: a plain read of the session's row while a rewind is open:** did not wait
+- **Postgres: a read of its current stamps meanwhile:** did not wait
+- **Postgres: what that read returned for a.md:** [('/notes/a.md', 'v4a')]
+- **Postgres: a read of the state a line starts from meanwhile:** did not wait
+- **Postgres: the guard's one read meanwhile:** did not wait
+- **Postgres: resolve of the session, FOR KEY SHARE, as a flush, a start or a store sends it, meanwhile:** waited
+- **Postgres: a take of a turn number in the session meanwhile:** waited
+- **Postgres: a touch of the session meanwhile:** waited
+- **Postgres: the close of a removal of the session meanwhile:** waited
+- **Postgres: a second rewind's hold of the session meanwhile:** waited
+- **Postgres: resolve of another session meanwhile:** did not wait
+- **Postgres: an upsert of another session's stamp meanwhile:** did not wait
+- **Postgres: a rewind's hold while a flush that stored a stamp of turn 4 holds the session FOR KEY SHARE:** waited
+- **Postgres: the rewind is still waiting after one second:** True
+- **Postgres: once the flush commits, the rewind removes:** 5 stamps and 2 turns
+- **Postgres: stamps of numbers 3 and above left:** 0
+- **Postgres: a flush that began while the rewind was open is still waiting at resolve after one second:** True
+- **Postgres: once the rewind commits, that flush:** read live [(2005, 2)]; stored [('/notes/c.md', 2), ('/notes/d.md', 0)]; dropped [('/notes/a.md', 4)]
+- **Postgres: stamps of numbers 3 and above left:** 0
+- **Postgres: had a flush stored the stamp of removed turn 4 anyway, the current stamp of a.md would be:** [('/notes/a.md', 'v4a-late')]
+- **Postgres: a start_turn of msg_5 begun while a rewind before msg_3 is open is still waiting after one second:** True
+- **Postgres: once the rewind commits, the start:** stored msg_5 as number 5
+- **Postgres: the turns of that session are then:** [(0, None), (1, 'msg_1'), (2, 'msg_2'), (5, 'msg_5')]
+- **Postgres: a rewind's hold while a start_turn of msg_5 is not committed:** waited
+- **Postgres: once the start commits, the rewind before msg_3:** removed 5 stamps and 3 turns from number 3
+- **Postgres: the turns of that session are then:** [(0, None), (1, 'msg_1'), (2, 'msg_2')]
+- **Postgres: a rewind before msg_3 begun while one before msg_2 is open:** waiting after one second: True; once the first commits: found no turn msg_3: refused as a turn the session does not have
+- **Postgres: the turns left:** [(0, None), (1, 'msg_1')]
+- **Postgres: a rewind before msg_2 begun while one before msg_3 is open:** waiting after one second: True; once the first commits: removed 1 stamps and 1 turns from number 2
+- **Postgres: the turns left:** [(0, None), (1, 'msg_1')]
+- **Postgres: a rewind begun while a removal's close is not committed is still waiting after one second:** True
+- **Postgres: once the close commits, the rewind:** found no live row of the session: refused as not stored
+- **Postgres: a fork that resolved its source read turns, then stamps, while a rewind was asked between:** the rewind waiting after one second: True; the fork read 4 turns and then 7 stamps of turns, all from before the rewind; then the rewind removed removed 5 stamps and 2 turns from number 3
+- **Postgres: the schema probe_part_7:** dropped
+
+## The amendment's runs
+
+The flush of part 5's `write_stamps` with the read of live numbers before its deletes, after them and not at all; part 5's forgetting with the live test in each of its statements; and a rewind before the first turn of a session at part 5's bound of stamps with 100,000 and 1,000,000 turns. Each order runs on a session of its own whose turns 1 to 4 and 6 are live and whose turn 5 was removed.
+
+- **SQLite: a flush of a late stamp of removed turn 5 at /x.md and a stamp of live turn 6 at /y.md, the read of live numbers before the deletes:** 3 statements; the deletes removed 0 rows; the upsert stored 1; /x.md now reads [('/x.md', 'v6')]; rows left [('/x.md', 2, 'v2'), ('/x.md', 6, 'v6'), ('/y.md', 6, 'v6y')]
+- **SQLite: a flush of a late stamp of removed turn 5 at /x.md and a stamp of live turn 6 at /y.md, the read of live numbers after the deletes:** 4 statements; the deletes removed 1 rows; the upsert stored 1; /x.md now reads [('/x.md', 'v2')]; rows left [('/x.md', 2, 'v2'), ('/y.md', 6, 'v6y')]
+- **SQLite: a flush of a late stamp of removed turn 5 at /x.md and a stamp of live turn 6 at /y.md, no read of live numbers:** 4 statements; the deletes removed 1 rows; the upsert stored 2; /x.md now reads [('/x.md', 'v5-late')]; rows left [('/x.md', 2, 'v2'), ('/x.md', 5, 'v5-late'), ('/y.md', 6, 'v6y')]
+- **SQLite: a forgetting beneath /d under removed turn 5, the live test in both statements:** deleted 0, wrote 0; /d/a.md now reads [('/d/a.md', 'v6')]; rows left [('/d/a.md', 2, 'v2'), ('/d/a.md', 6, 'v6'), ('/e.md', 6, 'v6e')]
+- **SQLite: a forgetting beneath /d under removed turn 5, the live test in the insert alone:** deleted 1, wrote 0; /d/a.md now reads [('/d/a.md', 'v2')]; rows left [('/d/a.md', 2, 'v2'), ('/e.md', 6, 'v6e')]
+- **SQLite: a forgetting beneath /d under removed turn 5, the live test in the delete alone:** deleted 0, wrote 1; /d/a.md now reads [('/d/a.md', 'v6')]; rows left [('/d/a.md', 2, 'v2'), ('/d/a.md', 5, None), ('/d/a.md', 6, 'v6'), ('/e.md', 6, 'v6e')]
+- **SQLite: a forgetting beneath /d under removed turn 5, the live test in neither:** deleted 1, wrote 1; /d/a.md now reads [('/d/a.md', None)]; rows left [('/d/a.md', 2, 'v2'), ('/d/a.md', 5, None), ('/e.md', 6, 'v6e')]
+- **SQLite: the same forgetting under live turn 6, the test in both:** deleted 0, wrote 1; rows left [('/d/a.md', 2, 'v2'), ('/d/a.md', 6, None)]
+- **SQLite: a rewind before the first of 100000 turns with 53600 stamps:** 4 statements in one commit; removed 53600 stamps and 100000 turns; a writer of another session (key 2) that allowed no wait while it was open: refused, database is locked; a plain read beside it returned at once with 100000 turns; 110 ms from the hold to the commit
+- **SQLite: a rewind before the first of 1000000 turns with 53600 stamps:** 4 statements in one commit; removed 53600 stamps and 1000000 turns; a writer of another session (key 4) that allowed no wait while it was open: refused, database is locked; a plain read beside it returned at once with 1000000 turns; 827 ms from the hold to the commit
+- **Postgres: a flush of a late stamp of removed turn 5 at /x.md and a stamp of live turn 6 at /y.md, the read of live numbers before the deletes:** 3 statements; the deletes removed 0 rows; the upsert stored 1; /x.md now reads [('/x.md', 'v6')]; rows left [('/x.md', 2, 'v2'), ('/x.md', 6, 'v6'), ('/y.md', 6, 'v6y')]
+- **Postgres: a flush of a late stamp of removed turn 5 at /x.md and a stamp of live turn 6 at /y.md, the read of live numbers after the deletes:** 4 statements; the deletes removed 1 rows; the upsert stored 1; /x.md now reads [('/x.md', 'v2')]; rows left [('/x.md', 2, 'v2'), ('/y.md', 6, 'v6y')]
+- **Postgres: a flush of a late stamp of removed turn 5 at /x.md and a stamp of live turn 6 at /y.md, no read of live numbers:** 4 statements; the deletes removed 1 rows; the upsert stored 2; /x.md now reads [('/x.md', 'v5-late')]; rows left [('/x.md', 2, 'v2'), ('/x.md', 5, 'v5-late'), ('/y.md', 6, 'v6y')]
+- **Postgres: a forgetting beneath /d under removed turn 5, the live test in both statements:** deleted 0, wrote 0; /d/a.md now reads [('/d/a.md', 'v6')]; rows left [('/d/a.md', 2, 'v2'), ('/d/a.md', 6, 'v6'), ('/e.md', 6, 'v6e')]
+- **Postgres: a forgetting beneath /d under removed turn 5, the live test in the insert alone:** deleted 1, wrote 0; /d/a.md now reads [('/d/a.md', 'v2')]; rows left [('/d/a.md', 2, 'v2'), ('/e.md', 6, 'v6e')]
+- **Postgres: a forgetting beneath /d under removed turn 5, the live test in the delete alone:** deleted 0, wrote 1; /d/a.md now reads [('/d/a.md', 'v6')]; rows left [('/d/a.md', 2, 'v2'), ('/d/a.md', 5, None), ('/d/a.md', 6, 'v6'), ('/e.md', 6, 'v6e')]
+- **Postgres: a forgetting beneath /d under removed turn 5, the live test in neither:** deleted 1, wrote 1; /d/a.md now reads [('/d/a.md', None)]; rows left [('/d/a.md', 2, 'v2'), ('/d/a.md', 5, None), ('/e.md', 6, 'v6e')]
+- **Postgres: the same forgetting under live turn 6, the test in both:** deleted 0, wrote 1; rows left [('/d/a.md', 2, 'v2'), ('/d/a.md', 6, None)]
+- **Postgres: a rewind before the first of 100000 turns with 53600 stamps:** 4 statements in one commit; removed 53600 stamps and 100000 turns; while it was open a resolve of the session waited, a resolve of another session did not wait, and a plain read returned 100000 turns; 49 ms for the four statements and the commit, the waits beside it left out
+- **Postgres: a rewind before the first of 1000000 turns with 53600 stamps:** 4 statements in one commit; removed 53600 stamps and 1000000 turns; while it was open a resolve of the session waited, a resolve of another session did not wait, and a plain read returned 1000000 turns; 395 ms for the four statements and the commit, the waits beside it left out
+- **Postgres: the schema probe_part_7, after the amendment's runs:** dropped

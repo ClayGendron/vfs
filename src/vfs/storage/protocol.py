@@ -25,7 +25,10 @@ Every path a backend method receives is already gated and terminal-relative,
 and it arrives as a branded :class:`~vfs.paths.Path` — the router resolves,
 gates, and rebases first. A bare ``str`` at this seam is out of contract:
 backends assume the branded type and may fail on anything else arbitrarily
-(string-holding callers go through the router, which resolves them). Every
+(string-holding callers go through the router, which resolves them). The one
+exception is the members the kernel alone calls, for a session's folder and
+for a rewind's reads: no caller's verb reaches them, so they take the plain
+``str`` the kernel built from segments it checked. Every
 path a backend *returns* is likewise terminal-relative and normalized — the
 funnel validates and rebases on the way out.  Every op method returns an answer
 — the single classified failure channel.  The answer is of the type its verb
@@ -95,10 +98,18 @@ if TYPE_CHECKING:
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
-    from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, Rows, Run, Versions
+    from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, ResultError, Rows, Run, Versions
     from vfs.storage.calls import ChangingCall, KeyedStorageCall
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
+    from vfs.storage.session_changes import (
+        Beneath,
+        ChangeCursor,
+        ChangePage,
+        EntryNow,
+        PathNow,
+        VersionReadTarget,
+    )
     from vfs.vid import VidOrAbsent
 
 
@@ -122,6 +133,7 @@ TraitKey = Literal[
     "atomic_unit",
     "replay",
     "transfer_replace",
+    "session_changes",
 ]
 TRAIT_KEYS: Final[frozenset[str]] = frozenset(get_args(TraitKey))
 
@@ -142,6 +154,7 @@ TRAIT_VALUES: Final[dict[str, frozenset[str]]] = {
     "atomic_unit": frozenset({"call", "mount", "row"}),
     "replay": frozenset({"keyed"}),
     "transfer_replace": frozenset({"undoable"}),
+    "session_changes": frozenset({"recorded"}),
 }
 """Per-key value vocabulary; the traits drift test pins declarations to it."""
 
@@ -760,6 +773,124 @@ class SupportsOpenPostures(Protocol):
     """
 
     async def open_postures(self) -> Sequence[tuple[Path, Rung]]: ...
+
+
+FolderLeft = Literal["empty", "deleted_rows", "live_folder"]
+"""What a purge slice left at its path: nothing, deleted rows still to remove, or a live row that stops it."""
+
+NO_LIFE: Final = ""
+"""The life answered for a live directory at a folder's path that no session's make wrote a life on."""
+
+
+@runtime_checkable
+class SupportsSessionFolders(Protocol):
+    """Optional: a root storage that keeps each session's folder under ``/tmp``.
+
+    The kernel calls these five members and no caller's verb reaches
+    them. ``keep_session_folders`` is called once, when the kernel is
+    built, and from then on the storage keeps every caller out of
+    ``/tmp`` except through the folder its authority names. A folder is
+    the directory ``/tmp/<owner's segment>/<id>``, and its life is the
+    life of the session row it was made for. A live directory at a
+    folder's path that carries no life, which only the system authority
+    can make, is answered as :data:`NO_LIFE` and is deleted by it: it
+    is no session's, and it is ended like a folder of an ended life. A
+    classified failure of a read or a make is returned as a
+    :class:`~vfs.results.ResultError`, never raised.
+    """
+
+    def keep_session_folders(self) -> None:
+        """Seal ``/tmp`` from every caller that reaches it through no session; called once, with no I/O."""
+        ...
+
+    async def session_folder_life(self, folder: str) -> str | ResultError | None:
+        """The life of the live folder at *folder*: ``None`` for no live row, ``NO_LIFE`` for a row with no life."""
+        ...
+
+    async def make_session_folder(self, folder: str, *, life: str) -> str | ResultError | None:
+        """Make the folder for *life* where no row stands at or beneath it, and answer the life that stands.
+
+        A live folder is left as it is and its own life is answered.
+        ``None`` says deleted rows stand at or beneath the path and
+        nothing was made. ``/tmp`` and the owner's directory are made
+        with it when they are missing.
+        """
+        ...
+
+    async def delete_session_folder(self, folder: str, *, life: str) -> Rows[Change]:
+        """Delete the live folder at *folder* and every row beneath it when it carries *life*; else change nothing."""
+        ...
+
+    async def purge_session_folder(self, path: str, *, limit: int) -> tuple[Rows[Change], FolderLeft]:
+        """Remove for good at most *limit* deleted rows at or beneath *path*, deepest first.
+
+        A live row at *path* stops the slice before it removes a row,
+        and the answer says ``live_folder``. Live rows beneath a path
+        with no live row of its own are left.
+        """
+        ...
+
+
+@runtime_checkable
+class SupportsSessionChanges(Protocol):
+    """Optional: a storage that keeps the record of what sessions changed on it.
+
+    A storage that declares the trait ``session_changes`` as
+    ``recorded`` takes the keyword ``filing`` on each changing method
+    and writes one row for each entry the change touched, in the
+    change's own transaction. The kernel calls these members and no
+    caller's verb reaches them: the first two keep and end the record,
+    and the other three are what a rewind that puts files back reads.
+    """
+
+    async def session_changes(
+        self, *, life: str, from_turn: int, after: ChangeCursor | None = None, limit: int
+    ) -> ChangePage | ResultError:
+        """One page of what the session of *life* changed in turns numbered *from_turn* and later, newest first.
+
+        ``ValueError`` is raised for a *limit* outside 1 to
+        ``CHANGES_PAGE_MAX`` and for a negative *from_turn*. A storage
+        that cannot be read answers its fact in place of a page.
+        """
+        ...
+
+    async def end_session_changes(self, lives: Sequence[str]) -> Mapping[str, ResultError]:
+        """Remove every row of each of *lives*, and answer each life that could not be ended with why."""
+        ...
+
+    async def find_entries(
+        self,
+        *,
+        entries: Sequence[tuple[str, int]],
+        paths: Sequence[str],
+        members: Sequence[tuple[str, str]] = (),
+        authority: Authority | None = None,
+    ) -> tuple[Mapping[str, EntryNow], Mapping[str, PathNow], Mapping[tuple[str, str], str]] | ResultError:
+        """Where each of *entries*, an entry id and a version, stands, and the live entry at each of *paths*.
+
+        Each of *members* is the root of a trash set and a path, and is
+        answered with the id of the set's row at that path, where it
+        holds one. An entry, a path or a member *authority* may not
+        list is answered as absent. A storage that cannot be read
+        answers its fact.
+        """
+        ...
+
+    async def read_versions(
+        self, *, targets: Sequence[VersionReadTarget], authority: Authority | None = None
+    ) -> Rows[EntryRow]:
+        """Each target's entry as it was at the version named, judged as ``read`` judges *authority* at its path."""
+        ...
+
+    async def entries_beneath(
+        self, *, entry_id: str, after: str | None = None, limit: int
+    ) -> tuple[Sequence[Beneath], str | None] | ResultError:
+        """One page, by path, of the entries that go with the directory *entry_id* when it is deleted.
+
+        The second value is where the next page begins, or ``None`` at
+        the end. Every entry is answered, whoever may list it.
+        """
+        ...
 
 
 @runtime_checkable

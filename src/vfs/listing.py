@@ -26,7 +26,7 @@ from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.exceptions import raise_lone_or_group
 from vfs.models import EntryRow
 from vfs.offload import wall_truncation
-from vfs.paths import ROOT, Path
+from vfs.paths import ROOT, Path, parent_of
 from vfs.pattern_matching import ScopeChannel, compile_gates
 from vfs.permissions import PermissionLayer
 from vfs.results import ErrorKind, Graph, Outcome, ResultError, Rows, classified
@@ -195,7 +195,7 @@ class MountListing:
         while node != ROOT:
             if (mount := self.mounts.get(node)) is not None:
                 found.append(mount)
-            node = _parent(node)
+            node = parent_of(node)
         if root is not None:
             found.append(root)
         return tuple(reversed(found))
@@ -235,7 +235,7 @@ class MountListing:
         """
         if mount.path not in self.above or local_path == ROOT:
             return None
-        parent = _parent(local_path)
+        parent = parent_of(local_path)
         if parent == ROOT:
             return None
         max_parts = self.deepest - mount.path.depth
@@ -401,7 +401,7 @@ class MountListing:
             kept = _recovered(answer) if deeper.path in self.above and not answer.success else None
             answers[deeper.path] = _at_mount(answer, deeper) if kept is None else kept
         failed = {path for path, answer in answers.items() if not answer.success}
-        hidden = {deeper.path for deeper, _left in reached if self._owner(_parent(deeper.path)) in failed}
+        hidden = {deeper.path for deeper, _left in reached if self._owner(parent_of(deeper.path)) in failed}
         head = {row.path: [row] for row in heads.rows if row.path not in hidden}
         roads: dict[Path, list[EntryRow]] = {}
         between = {above for deeper, _left in reached for above in _between(deeper.path, full)} - self.mounts.keys()
@@ -701,7 +701,7 @@ class MountListing:
 
     def _shown(self, path: Path, mount: Mount) -> bool:
         """Whether ``path``, in an answer of ``mount``, is the mount's own or lies beneath no deeper mount."""
-        return path == mount.path or self._owner(_parent(path), mount.path) == mount.path
+        return path == mount.path or self._owner(parent_of(path), mount.path) == mount.path
 
     def _uncovered(self, result: Rows[EntryRow], mount: Mount) -> Rows[EntryRow]:
         """Return ``result``, which ``mount`` gave, without the stored directory at a deeper mount's path.
@@ -727,7 +727,7 @@ class MountListing:
             return ROOT
         node = path
         while node not in (stop, ROOT) and node not in self.mounts:
-            node = _parent(node)
+            node = parent_of(node)
         mount = self.mounts.get(node)
         return stop if mount is None else mount.path
 
@@ -740,7 +740,7 @@ class MountListing:
         too. ``None`` stands for the whole mount. The test walks up the path, so it costs the depth
         of the path and never the number of failures.
         """
-        key = self._owner(_parent(path))
+        key = self._owner(parent_of(path))
         region = regions.get(key)
         if not region:
             return False
@@ -751,7 +751,7 @@ class MountListing:
         """Return whether ``path`` lies strictly beneath one of ``roots``. No prefix is checked again."""
         node = path
         while node != ROOT:
-            node = _parent(node)
+            node = parent_of(node)
             if node in roots:
                 return True
         return False
@@ -850,11 +850,6 @@ def _at_mount(answer: Rows[EntryRow], mount: Mount) -> Rows[EntryRow]:
         for error in answer.errors
     ]
     return answer.model_copy(update={"errors": errors})
-
-
-def _parent(path: str) -> str:
-    """Return the directory that holds ``path``, as plain text. The root is its own parent."""
-    return path[: path.rfind("/")] or ROOT
 
 
 def _raised_for(error: ResultError, root: Path) -> Path | None:

@@ -45,7 +45,8 @@ from vfs import decisions
 from vfs.deadline import Deadline
 from vfs.native import extension
 from vfs.offload import call_offloaded, shell_pool
-from vfs.results import ErrorKind, ResultError, Run, classified
+from vfs.paths import normalize_path, validate_path
+from vfs.results import ErrorKind, ResultError, Run, Severity, classified
 from vfs.results.execution import CARET_WINDOW as CARET_WINDOW
 from vfs.results.execution import with_caret
 from vfs.results.render import is_bytes_sourced, render_placeholder
@@ -134,6 +135,7 @@ from vfs.shell.unavailable import (
     UNKNOWN_PROGRAMS as UNKNOWN_PROGRAMS,
 )
 from vfs.steps import Line
+from vfs.turns import ShellState
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -155,6 +157,15 @@ ENVIRONMENT: Final[tuple[tuple[str, str], ...]] = (
     ("TZ", "UTC"),
 )
 """The environment a line starts with."""
+
+SHELL_ENV_BYTES: Final[int] = extension().SHELL_ENV_BYTES
+"""The bytes of exported names and values a session keeps of a line's end; it is the machine's own count."""
+
+HOST_SET: Final[frozenset[str]] = frozenset(extension().SHELL_HOST_SET)
+"""The variables the host sets for every line, ``PWD`` and ``TMPDIR``; a session never keeps one."""
+
+START_STATE: Final = ShellState("/", tuple(sorted(ENVIRONMENT)))
+"""Where the first line of a session's shell starts: the root, with :data:`ENVIRONMENT`."""
 
 DEADLINE_SECONDS: Final[float] = DEFAULT_DEADLINE_MS / 1000
 """The wall a line runs under, from its start to its end, the time its verbs take included."""
@@ -251,49 +262,10 @@ async def run_line(
     behind it. A cancelled call cancels the line: the slice running then
     ends within one tick of the runtime's clock.
     """
-    deadline = deadline if deadline is not None else Deadline.after(DEADLINE_SECONDS)
-    limits = {} if limits is None else limits
-    detail = validate_budget_mapping(limits, LIMITS)
-    if detail is not None:
-        return refused_line(classified(ErrorKind.invalid, detail=detail))
-    if authority.actor.is_system:
-        detail = "a line never runs as the system actor; name the caller's authority"
-        return refused_line(classified(ErrorKind.invalid, detail=detail))
-    if fuel is not None and not is_budget_count(fuel):
-        return refused_line(classified(ErrorKind.invalid, detail="fuel is a count from 0 to 2**64 - 1"))
-    start = partial(
-        extension().ShellMachine,
-        line,
-        env=[*env, ("PWD", cwd)],
-        cwd=cwd,
-        name=SHELL_NAME,
-        args=[],
-        stdin=stdin,
-        programs=library_programs(),
-        host_programs=[*PROGRAMS, *SPELLINGS],
-        pid=PID,
-        limits=dict(limits),
-        fuel=fuel,
-        brand=SHELL_BRAND,
-        host_manuals=list(HOST_MANUALS),
-        host_spellings=list(HOST_SPELLINGS),
+    run, _end = await _line_run(
+        fs, line, authority, cwd=cwd, stdin=stdin, env=env, limits=limits, fuel=fuel, deadline=deadline, turns=turns
     )
-    held = _HELD.get()
-    via = Line(text=line, cwd=cwd)
-    if turns is None or turns in held:
-        with decisions.in_line(via):
-            return await _driven(fs, line, authority, start, limits, deadline)
-    try:
-        await _within(deadline, turns.acquire)
-    except _DeadlinePassedError:
-        return _timed_out()
-    token = _HELD.set((*held, turns))
-    try:
-        with decisions.in_line(via):
-            return await _driven(fs, line, authority, start, limits, deadline)
-    finally:
-        _HELD.reset(token)
-        turns.release()
+    return run
 
 
 # ---------------------------------------------------------------------------
@@ -318,15 +290,107 @@ async def run_cli(
     the call as ``invalid`` with exit status 2, before the line starts or asks anything. ``lines`` holds the
     router's budgets and its bound on its running lines, which :func:`run_line` takes as ``turns``.
     """
+    run, _end = await _cli_run(fs, line, authority, lines, limits=limits, cwd=cwd, stdin=stdin, env=ENVIRONMENT)
+    return run
+
+
+# ---------------------------------------------------------------------------
+# A line of a session's shell
+# ---------------------------------------------------------------------------
+
+
+def line_refusal(authority: Authority, lines: RouterLines, limits: Mapping[str, int] | None) -> Run | None:
+    """The answer of a ``cli`` call that is refused before anything is read or run, or ``None`` for one that is not.
+
+    It is what :func:`run_cli` answers for a ``limits`` it refuses and for the system actor, so a
+    caller that must read something before the line starts asks this first and reads nothing for
+    a line that will not run.
+    """
     lowered, detail = lines.budgets.lower(limits)
     if lowered is None:
         return refused_line(classified(ErrorKind.invalid, detail=detail or ""))
-    return await run_line(
+    if authority.actor.is_system:
+        return refused_line(classified(ErrorKind.invalid, detail=_SYSTEM_ACTOR_DETAIL))
+    return None
+
+
+async def run_session_cli(
+    fs: Router,
+    line: str,
+    authority: Authority,
+    lines: RouterLines,
+    *,
+    state: ShellState,
+    cwd: str | None = None,
+    limits: Mapping[str, int] | None = None,
+    stdin: bytes = b"",
+) -> tuple[Run, ShellState | None]:
+    """A ``cli`` call of a session: ``line`` run from ``state``, and the state its shell ended in.
+
+    The line starts in ``state``'s directory, or in ``cwd`` when one is given, with ``state``'s
+    variables as its whole environment beside the two the host sets. The second value is ``None``
+    for a line that did not run to its end: one that did not parse, or that a budget, the deadline
+    or a cancel ended. Otherwise it is what the session keeps:
+
+    - the directory the line ended in, normalized, when a ``cd`` left the directory the line
+      started in and the path is one a storage would take; else ``state``'s own directory;
+    - the scalar variables the line had exported at its end, the host's two left out.
+
+    More than ``SHELL_ENV_BYTES`` of exported names and values are not kept: the state holds the
+    new directory with ``state``'s variables, and the run carries one warning of the kind
+    ``vfs.budget_exhausted.truncated``.
+    """
+    start = state.cwd if cwd is None else cwd
+    run, end = await _cli_run(fs, line, authority, lines, limits=limits, cwd=start, stdin=stdin, env=state.env)
+    if end is None:
+        return run, None
+    left, counted, exported = end
+    reached = normalize_path(left)
+    moved = reached != normalize_path(start) and validate_path(reached)[0]
+    directory = reached if moved else state.cwd
+    if exported is not None:
+        return run, ShellState(directory, tuple(sorted(exported)))
+    detail = (
+        f"the line left {counted} bytes of exported variables and a session keeps {SHELL_ENV_BYTES}; "
+        "the directory was kept and the variables are as the line found them"
+    )
+    warning = classified(ErrorKind.truncated, severity=Severity.warning, detail=detail)
+    return run.model_copy(update={"errors": [*run.errors, warning]}), ShellState(directory, state.env)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+# What the machine reports of a line that ran to its end: its directory, the bytes counted, the variables kept.
+_End = tuple[str, int, list[tuple[str, str]] | None]
+
+_NOT_UNICODE: Final = "the line and its directory are Unicode text, and one holds a lone surrogate"
+_SYSTEM_ACTOR_DETAIL: Final = "a line never runs as the system actor; name the caller's authority"
+
+
+async def _cli_run(
+    fs: Router,
+    line: str,
+    authority: Authority,
+    lines: RouterLines,
+    *,
+    limits: Mapping[str, int] | None,
+    cwd: str,
+    stdin: bytes,
+    env: Sequence[tuple[str, str]],
+) -> tuple[Run, _End | None]:
+    """``line`` under the router's budgets as :func:`run_cli` runs it, and what the machine reported of its end."""
+    lowered, detail = lines.budgets.lower(limits)
+    if lowered is None:
+        return refused_line(classified(ErrorKind.invalid, detail=detail or "")), None
+    return await _line_run(
         fs,
         line,
         authority,
         cwd=cwd,
         stdin=stdin,
+        env=env,
         limits=lowered.to_limits(),
         fuel=lowered.fuel,
         deadline=Deadline.after(lowered.deadline_ms / 1000),
@@ -334,9 +398,62 @@ async def run_cli(
     )
 
 
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
+async def _line_run(
+    fs: Router,
+    line: str,
+    authority: Authority,
+    *,
+    cwd: str,
+    stdin: bytes,
+    env: Sequence[tuple[str, str]],
+    limits: Mapping[str, int] | None,
+    fuel: int | None,
+    deadline: Deadline | None,
+    turns: asyncio.Semaphore | None,
+) -> tuple[Run, _End | None]:
+    """``line`` as :func:`run_line` runs it, and what the machine reported of its end when it ran to it."""
+    deadline = deadline if deadline is not None else Deadline.after(DEADLINE_SECONDS)
+    limits = {} if limits is None else limits
+    detail = validate_budget_mapping(limits, LIMITS)
+    if detail is not None:
+        return refused_line(classified(ErrorKind.invalid, detail=detail)), None
+    if authority.actor.is_system:
+        return refused_line(classified(ErrorKind.invalid, detail=_SYSTEM_ACTOR_DETAIL)), None
+    if fuel is not None and not is_budget_count(fuel):
+        return refused_line(classified(ErrorKind.invalid, detail="fuel is a count from 0 to 2**64 - 1")), None
+    start = partial(
+        extension().ShellMachine,
+        line,
+        env=[*_with_tmpdir(env, authority), ("PWD", cwd)],
+        cwd=cwd,
+        name=SHELL_NAME,
+        args=[],
+        stdin=stdin,
+        programs=library_programs(),
+        host_programs=[*PROGRAMS, *SPELLINGS],
+        pid=PID,
+        limits=dict(limits),
+        fuel=fuel,
+        brand=SHELL_BRAND,
+        host_manuals=list(HOST_MANUALS),
+        host_spellings=list(HOST_SPELLINGS),
+    )
+    held = _HELD.get()
+    via = Line(text=line, cwd=cwd)
+    if turns is None or turns in held:
+        with decisions.in_line(via):
+            return await _driven(fs, line, authority, start, limits, deadline)
+    try:
+        await _within(deadline, turns.acquire)
+    except _DeadlinePassedError:
+        return _timed_out(), None
+    token = _HELD.set((*held, turns))
+    try:
+        with decisions.in_line(via):
+            return await _driven(fs, line, authority, start, limits, deadline)
+    finally:
+        _HELD.reset(token)
+        turns.release()
 
 
 def _timed_out() -> Run:
@@ -382,24 +499,31 @@ async def _driven(
     start: Callable[..., Any],
     limits: Mapping[str, int],
     deadline: Deadline,
-) -> Run:
-    """Make the machine on a worker of the shell's pool and drive it to its end, under ``deadline``."""
+) -> tuple[Run, _End | None]:
+    """Make the machine on a worker of the shell's pool and drive it to its end, under ``deadline``.
+
+    The second value is what the machine reported of a line that ran to its end, and ``None`` for any other.
+    """
     capture = active_capture()
     reset_capture = clear_active_capture()
     try:
         try:
             machine = await _within(deadline, partial(call_offloaded, shell_pool(), partial(_started, start, deadline)))
         except _DeadlinePassedError:
-            return _timed_out()
+            return _timed_out(), None
+        except UnicodeError:
+            fact = classified(ErrorKind.invalid, detail=_NOT_UNICODE)
+            printed = f"{SHELL_NAME}: {_NOT_UNICODE}\n"
+            return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2), None
         except ValueError as error:
             kind, message, fields = error.args
             if kind == "timeout":
-                return _timed_out()
+                return _timed_out(), None
             data = with_caret(line, dict(fields))
             fact = classified(_FAILURE_KIND.get(kind, ErrorKind.internal), detail=message, data=data or None)
             where = f"line {data['line']}: " if "line" in data else ""
             printed = f"{SHELL_NAME}: {where}{message}\n"
-            return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2)
+            return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2), None
         verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
         host = _Host(fs, authority, verb_calls, deadline, capture=capture)
         stdout = bytearray()
@@ -407,6 +531,7 @@ async def _driven(
         statuses: list[tuple[int, ...]] = []
         replies: list[tuple[str, str, object]] = []
         ended_info: Mapping[str, Any] | None = None
+        owed: str | None = None
         try:
             while True:
                 stepped = partial(call_offloaded, shell_pool(), partial(machine.step, replies))
@@ -414,7 +539,14 @@ async def _driven(
                 statuses.extend(tuple(pipeline) for pipeline in ended)
                 for stream, chunk in output:
                     (stdout if stream == 1 else stderr).extend(chunk)
+                # The sentence follows the words of the program that met the refusal, and a silent one owes none.
+                if owed is not None and any(chunk for stream, chunk in output if stream != 1):
+                    stderr.extend(f"{SHELL_NAME}: {owed}\n".encode())
+                    owed = None
+                elif ended:
+                    owed = None
                 replies = await _answered(host, requests, deadline)
+                owed = host.take_hint() or owed
                 if state != "running":
                     break
         except asyncio.CancelledError:
@@ -437,7 +569,7 @@ async def _driven(
         if state == "ended":
             errors.append(ended_fact(ended_info))
             stderr.extend(budget_sentence(ended_info, shell_name=SHELL_NAME).encode())
-        return Run(
+        run = Run(
             ops=LINE_OPS,
             errors=errors,
             stdout=stdout.decode(errors="replace"),
@@ -446,8 +578,17 @@ async def _driven(
             statuses=tuple(statuses),
             fuel_used=machine.fuel_used,
         )
+        return run, machine.end_state if state == "done" else None
     finally:
         restore_active_capture(reset_capture)
+
+
+def _with_tmpdir(env: Sequence[tuple[str, str]], authority: Authority) -> list[tuple[str, str]]:
+    """``env`` and the folder of the caller's session as ``TMPDIR``, where ``env`` names none of its own."""
+    folder = authority.session_folder
+    if folder is None or any(name == "TMPDIR" for name, _ in env):
+        return list(env)
+    return [*env, ("TMPDIR", folder)]
 
 
 async def _answered(host: _Host, requests: Sequence[Any], deadline: Deadline) -> list[tuple[str, str, object]]:
@@ -576,6 +717,10 @@ class _Host:
     def keep(self, fact: ResultError) -> None:
         """Keep ``fact`` as a warning of the line, once, while fewer than ``LINE_FACTS`` are kept."""
         self._log.keep(fact)
+
+    def take_hint(self) -> str | None:
+        """The folder sentence the last step's refusals owe standard error, once."""
+        return self._log.take_hint()
 
     async def answer(self, op: str, args: dict[str, Any]) -> tuple[str, object]:
         """The reply to one request, as the machine reads it."""

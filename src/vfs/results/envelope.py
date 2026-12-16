@@ -121,6 +121,15 @@ def stale_vid(path: Path, version: int | None, vid: Vid | None) -> ResultError:
     return classified(ErrorKind.conflict, path, detail=STALE_VID_DETAIL, data=data)
 
 
+def changed_since_read(path: Path) -> ResultError:
+    """The ``conflict.changed`` of a change through a session whose file at *path* is not the version it was shown.
+
+    It carries no version and no vid: a caller handed the file's current
+    vid could send it straight back and write over what it has not read.
+    """
+    return classified(ErrorKind.changed, path)
+
+
 def validation_message(exc: ValidationError) -> str:
     """Flatten a pydantic ``ValidationError`` into one agent-facing line.
 

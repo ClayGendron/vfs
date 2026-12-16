@@ -17,7 +17,9 @@ from vfs.models import Entry
 from vfs.ops import (
     ALL_OPS,
     DEVELOPER_OPS,
+    EXEC_OPS,
     KEYED_OPS,
+    MUTATING_OPS,
     RUNGS,
     TRAVERSE_DEPTH_DEFAULT,
     TRAVERSE_LIMIT_DEFAULT,
@@ -27,6 +29,8 @@ from vfs.params import GRANTABLE, INT_CEILING, PARAMS, POSTURES, RULES, ParamKin
 from vfs.results import ErrorKind, ResultError, Run, classified
 from vfs.results.render import _PARENTS_OPS
 from vfs.session import AsyncSession
+from vfs.session_guard import GuardedVerbs, SessionGuard
+from vfs.storage.backends.database.backend import DatabaseStorage
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
 from vfs.sync import Session, VirtualFileSystem
 from vfs.vid import ABSENT
@@ -167,6 +171,40 @@ def test_request_key_matches_the_keyed_set_on_every_face() -> None:
         spec = specs[names.index("request_key")]
         assert (spec.kind, spec.nullable, spec.required, spec.default) == ("request_key", True, False, None), op
         assert names[names.index("request_key") + 1] == "authority", op
+
+
+def test_the_filing_keyword_sits_on_the_twelve_changing_methods_of_a_storage_and_on_no_face() -> None:
+    """Breaks if a changing storage method loses ``filing``, another method gains it, or a face offers it."""
+    for op in ALL_OPS - EXEC_OPS:
+        names = inspect.signature(getattr(DatabaseStorage, op)).parameters
+        if op not in MUTATING_OPS:
+            assert "filing" not in names, op
+            continue
+        param = names["filing"]
+        assert param.kind is inspect.Parameter.KEYWORD_ONLY, op
+        assert param.default is None and param.annotation == "Filing | None", op
+    assert len(MUTATING_OPS) == 12
+    for face in (*_ROUTER_FACES, *_SESSION_FACES):
+        for op in ALL_OPS:
+            assert "filing" not in inspect.signature(getattr(face, op)).parameters, (face.__name__, op)
+    assert all(spec.name != "filing" for specs in PARAMS.values() for spec in specs)
+
+
+GUARDED = ("read", "write", "edit", "delete", "move", "copy", "chmod", "restore", "accept_body")
+PRECONDITIONS = frozenset({"if_vid", "if_vids", "if_dest_vid", "if_dest_vids"})
+
+
+@pytest.mark.parametrize("op", GUARDED)
+def test_a_guarded_verb_takes_the_kernels_arguments_but_the_preconditions_it_fills(op: str) -> None:
+    def shape(owner: type, *, without: frozenset[str] | set[str]) -> list[tuple[str, object, object]]:
+        taken = inspect.signature(getattr(owner, op)).parameters.values()
+        return [(each.name, each.default, each.kind) for each in taken if each.name not in without]
+
+    guard = shape(SessionGuard, without=set())
+    assert guard == shape(AsyncVirtualFileSystem, without=PRECONDITIONS)
+    assert shape(AsyncSession, without=set()) == [each for each in guard if each[0] != "authority"]
+    protocol = [each.name for each in inspect.signature(getattr(GuardedVerbs, op)).parameters.values()]
+    assert protocol == [name for name, _, _ in shape(AsyncVirtualFileSystem, without=set())]
 
 
 def test_the_traverse_signature_defaults_equal_the_table_defaults() -> None:

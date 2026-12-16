@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::machine::{
-    Config, Entry, EntryKind, Fatal, HostError, Machine, ProgramKind, Reply, Request, RequestKey,
-    Status, Stream, ValueKind, WriteMode,
+    Config, EndState, Entry, EntryKind, Fatal, HostError, Machine, ProgramKind, Reply, Request,
+    RequestKey, Status, Stream, ValueKind, WriteMode,
 };
 use crate::programs;
 
@@ -47,6 +47,8 @@ pub struct Outcome {
     pub ended: Option<Fatal>,
     /// The `PIPESTATUS` of each pipeline of the line's top level that ran.
     pub statuses: Vec<Vec<i32>>,
+    /// Where the line ended, when it ran to its end.
+    pub end: Option<EndState>,
 }
 
 /// A program the host runs itself: its arguments and the whole of its standard input in, and
@@ -267,6 +269,7 @@ impl MemoryHost {
                 Status::Running => {}
                 Status::Done(status) => {
                     outcome.status = status;
+                    outcome.end = step.end;
                     return outcome;
                 }
                 Status::Ended(fatal, status) => {

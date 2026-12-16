@@ -58,6 +58,9 @@ DESTROY_ADDRESS = "destroy acts on the trash: delete the entry, then destroy `/.
 # Reserved user-space capability root. Unlike METADATA_ROOT (derived, no indexable
 # content), /.agents holds real files, so a tool's/skill's manifest indexes normally.
 AGENTS_ROOT = "/.agents"
+
+# The one directory of a root storage that holds every session's folder; no storage is mounted at or beneath it.
+TMP_ROOT = "/tmp"
 AGENT_FAMILIES = frozenset({"tools", "skills"})
 TOOL_MANIFEST = "TOOL.md"
 SKILL_MANIFEST = "SKILL.md"
@@ -240,7 +243,8 @@ class Path(str):
         backend row hydration (a stored path passed the gate at write time, so
         re-gating every read row is pure overhead — among them ``delete_rows``'
         claimed directories and a transfer's mapped path, a stored path rebased
-        onto a branded destination). Going through the public ``Path(...)``
+        onto a branded destination), and a session's folder path, which the
+        kernel builds from segments it checked. Going through the public ``Path(...)``
         constructor at those sites would recurse back into the gate; every other
         mint runs the full validation.
         """
@@ -814,6 +818,25 @@ def is_meta_path(path: Path) -> bool:
     Takes a canonical :class:`Path` and does not re-normalize.
     """
     return _under_meta_root(path)
+
+
+def parent_of(path: str) -> str:
+    """Return the directory that holds *path*, as plain text. The root is its own parent."""
+    return path[: path.rfind("/")] or ROOT
+
+
+def is_within(path: str, directory: str) -> bool:
+    """Whether *path* is *directory* or beneath it, as plain text. ``/d-x`` is not within ``/d``."""
+    return path == directory or path.startswith(directory + "/")
+
+
+def beneath_tmp(path: str) -> bool:
+    """Whether *path* addresses ``/tmp`` or a path beneath it; a trash path is judged at the path it addresses.
+
+    ``/.vfs/trash/tmp/ann/s1`` is beneath ``/tmp``. ``/tmp-x`` and ``/tmp0`` are not.
+    """
+    stored = address_of(path).stored
+    return stored == TMP_ROOT or stored.startswith(TMP_ROOT + "/")
 
 
 def is_trash_path(value: str) -> bool:

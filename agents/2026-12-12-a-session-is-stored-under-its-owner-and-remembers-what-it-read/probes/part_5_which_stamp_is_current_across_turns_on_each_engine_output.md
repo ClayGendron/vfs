@@ -1,0 +1,87 @@
+# Part 5: which stamp is current across turns, a stamp of a removed turn, and a keyed change sent twice
+
+Run on 2026-12-13 against `dev` at `63e83d8d`, by [the probe beside this page](part_5_which_stamp_is_current_across_turns_on_each_engine.py), on SQLite 3.53.1 and on Postgres 16.16 at READ COMMITTED, for the amendment that answers [the review of part 5](../reviews/2026-12-13-part-5-spec-review.md) and [the review of part 6](../reviews/2026-12-13-part-6-spec-review.md). Each statement was sent as text, through `sqlite3` and `psycopg`, and not through the kernel store. "As reviewed" is the statement of the draft the reviews read: an upsert alone, and a forgetting that writes its null rows alone. "As amended" is decision 5's: a write first deletes the same session's and path's rows of a higher turn number. A vid is written `v` and nineteen digits. The read of live numbers is the statement part 7 adds by the rule of part 5's decision 5. The Postgres plans and bytes were read on 460,020 rows, 400,000 of them of 4,000 other sessions, after `VACUUM FULL` and `ANALYZE`; the earlier probe's 303 bytes a row were read after a plain `VACUUM`, so the two figures are not compared. The deadlock was set up by sending each flush's statements one at a time, with a deadlock timeout of 200 ms. The lines marked `dev` ran `write`, `edit`, `delete`, `move` and `copy` on a file system in memory on `dev`, with the vid a guard would fill. Run again on 2026-12-13 for the second round of both reviews, which added: a key of 64 characters in place of 36, its sizes read in a fresh table, because a snapshot held by another client of the scratch server kept an `UPDATE`'s dead rows through `VACUUM FULL`; the size of a row-value `IN` list; two flushes of one path whose transactions overlap; the keyed `delete`, `move` and `copy` sent again; one key sent by two callers; and, on a kernel store in memory, the order in which a keyed kind's write is handed its rows and the trim's eight taken by the order of put, the rest put behind again. Run a third time on 2026-12-13 for the third round of the review, which replaced the line that counted rows waiting under one scope with a count over all twelve keys after one drain and after a second, and added: the same twelve trim rows put and the store closed at once; and a miniature of the guard's steps 4 and 6 and of decision 9, on SQLite in memory and on a `PostgresStorage` in the scratch schema, which sends each keyed verb in its batch form twice, one path of each batch read first, with each order of step 4 and a key of its own for each order. Every other line is as the first run printed it.
+
+- **SQLite: version:** 3.53.1
+- **SQLite: as reviewed, turn 5's v1 and then turn 4's v2 leave current:** [('/a.md', 'v0000000000000000001', None, None)]
+- **SQLite: as amended, the same two stamps leave current:** [('/a.md', 'v0000000000000000002', None, None)]
+- **SQLite: and the rows of that path left:** [('/a.md', 4, 'v0000000000000000002')]
+- **SQLite: a handle outside every turn is then shown v3: current, and the rows left:** ([('/a.md', 'v0000000000000000003', None, None)], [('/a.md', 0, 'v0000000000000000003')])
+- **SQLite: the same handle then reads it as not found, a null stamp: current:** [('/a.md', None, None, None)]
+- **SQLite: a handle in turn 6 is then shown v4: current, and the rows left:** ([('/a.md', 'v0000000000000000004', None, None)], [('/a.md', 0, None), ('/a.md', 6, 'v0000000000000000004')])
+- **SQLite: as reviewed, a forgetting beneath /d under 0 beside turn 5's v7 leaves current:** [('/d/a.md', 'v0000000000000000007', None, None), ('/d/b.md', None, None, None), ('/e.md', 'v0000000000000000009', None, None)]
+- **SQLite: as amended, the same forgetting deletes and writes:** 2 rows above 0 and 1 null rows
+- **SQLite: and leaves current, /d/a.md left out as never shown:** [('/d/b.md', None, None, None), ('/e.md', 'v0000000000000000009', None, None)]
+- **SQLite: the amended forgetting sent again deletes and writes:** (0, 0)
+- **SQLite: as reviewed, current after a rewind before turn 4, then before 3, then before 2:** ([('/r.md', 'v0000000000000000013', None, None)], [('/r.md', 'v0000000000000000016', None, None)], [('/r.md', 'v0000000000000000011', None, None)])
+- **SQLite: as amended, current after a rewind before turn 4, then before 3, then before 2:** ([('/r.md', 'v0000000000000000016', None, None)], [('/r.md', 'v0000000000000000016', None, None)], [('/r.md', 'v0000000000000000011', None, None)])
+- **SQLite: with no test of a live number, a late stamp of the removed turn 5 leaves current, and the rows left:** ([('/late.md', 'v0000000000000000020', None, None)], [('/late.md', 5, 'v0000000000000000020')])
+- **SQLite: part 7's read of live numbers for (7, 5) and (7, 6) returns:** [(7, 6)]
+- **SQLite: the late stamp of turn 5 is then dropped, and current is:** [('/late.md', 'v0000000000000000021', None, None)]
+- **SQLite: a flush of four rows in turns 2, 3 and 9: deletes sent, rows each deleted, rows upserted:** (3, [1, 1, 0], 4)
+- **SQLite: and current:** [('/f1.md', 'v0000000000000000031', None, None), ('/f2.md', 'v0000000000000000032', None, None), ('/f3.md', 'v0000000000000000033', None, None), ('/f4.md', 'v0000000000000000034', None, None)]
+- **SQLite: a stamp of v41 stored, then a null stamp held in another process lands: current:** [('/x.md', None, None, None)]
+- **SQLite: the stamp a keyed write leaves, as the lookup returns it:** [('/k.md', 'v0000000000000000051', 'req-1', 'v0000000000000000050')]
+- **SQLite: the plan of the delete above, for two pairs:** SEARCH vfs_session_stamps USING PRIMARY KEY (session_key=? AND path=? AND turn_number>?); LIST SUBQUERY 3; SCAN 2 CONSTANT ROWS
+- **SQLite: the plan of the forgetting's delete above:** SEARCH vfs_session_stamps USING PRIMARY KEY (session_key=? AND path>? AND path<?)
+- **SQLite: the plan of the read of live numbers:** SEARCH vfs_session_turns USING COVERING INDEX sqlite_autoindex_vfs_session_turns_1 (session_key=? AND number=?); LIST SUBQUERY 4; SCAN 2 CONSTANT ROWS
+- **SQLite: bytes a row at 100,000 rows of a 61-byte path, 4 columns:** 93
+- **SQLite: bytes a row at 100,000 rows of a 61-byte path, 6 columns, the two new ones null:** 96
+- **SQLite: bytes a row at 100,000 rows of a 61-byte path, 6 columns, every row keyed with a 64-byte digest:** 186
+- **Postgres: server:** 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)
+- **Postgres: as reviewed, turn 5's v1 and then turn 4's v2 leave current:** [('/a.md', 'v0000000000000000001', None, None)]
+- **Postgres: as amended, the same two stamps leave current:** [('/a.md', 'v0000000000000000002', None, None)]
+- **Postgres: and the rows of that path left:** [('/a.md', 4, 'v0000000000000000002')]
+- **Postgres: a handle outside every turn is then shown v3: current, and the rows left:** ([('/a.md', 'v0000000000000000003', None, None)], [('/a.md', 0, 'v0000000000000000003')])
+- **Postgres: the same handle then reads it as not found, a null stamp: current:** [('/a.md', None, None, None)]
+- **Postgres: a handle in turn 6 is then shown v4: current, and the rows left:** ([('/a.md', 'v0000000000000000004', None, None)], [('/a.md', 0, None), ('/a.md', 6, 'v0000000000000000004')])
+- **Postgres: as reviewed, a forgetting beneath /d under 0 beside turn 5's v7 leaves current:** [('/d/a.md', 'v0000000000000000007', None, None), ('/d/b.md', None, None, None), ('/e.md', 'v0000000000000000009', None, None)]
+- **Postgres: as amended, the same forgetting deletes and writes:** 2 rows above 0 and 1 null rows
+- **Postgres: and leaves current, /d/a.md left out as never shown:** [('/d/b.md', None, None, None), ('/e.md', 'v0000000000000000009', None, None)]
+- **Postgres: the amended forgetting sent again deletes and writes:** (0, 0)
+- **Postgres: as reviewed, current after a rewind before turn 4, then before 3, then before 2:** ([('/r.md', 'v0000000000000000013', None, None)], [('/r.md', 'v0000000000000000016', None, None)], [('/r.md', 'v0000000000000000011', None, None)])
+- **Postgres: as amended, current after a rewind before turn 4, then before 3, then before 2:** ([('/r.md', 'v0000000000000000016', None, None)], [('/r.md', 'v0000000000000000016', None, None)], [('/r.md', 'v0000000000000000011', None, None)])
+- **Postgres: with no test of a live number, a late stamp of the removed turn 5 leaves current, and the rows left:** ([('/late.md', 'v0000000000000000020', None, None)], [('/late.md', 5, 'v0000000000000000020')])
+- **Postgres: part 7's read of live numbers for (7, 5) and (7, 6) returns:** [(7, 6)]
+- **Postgres: the late stamp of turn 5 is then dropped, and current is:** [('/late.md', 'v0000000000000000021', None, None)]
+- **Postgres: a flush of four rows in turns 2, 3 and 9: deletes sent, rows each deleted, rows upserted:** (3, [1, 1, 0], 4)
+- **Postgres: and current:** [('/f1.md', 'v0000000000000000031', None, None), ('/f2.md', 'v0000000000000000032', None, None), ('/f3.md', 'v0000000000000000033', None, None), ('/f4.md', 'v0000000000000000034', None, None)]
+- **Postgres: a stamp of v41 stored, then a null stamp held in another process lands: current:** [('/x.md', None, None, None)]
+- **Postgres: the stamp a keyed write leaves, as the lookup returns it:** [('/k.md', 'v0000000000000000051', 'req-1', 'v0000000000000000050')]
+- **Postgres: the plan of the delete above for 1,024 pairs of the session of 60,000 rows, each node named once:** Delete on vfs_session_stamps; ->  Bitmap Heap Scan on vfs_session_stamps; ->  BitmapAnd; ->  Bitmap Index Scan on vfs_session_stamps_pkey; ->  BitmapOr
+- **Postgres: bitmap index scans of the primary key in that plan:** 1025
+- **Postgres: rows that delete removes, turn numbers 2 above 1:** 341
+- **Postgres: the plan of the forgetting's delete above, one range:** Delete on vfs_session_stamps; ->  Bitmap Heap Scan on vfs_session_stamps; ->  Bitmap Index Scan on vfs_session_stamps_pkey
+- **Postgres: rows, and bytes a row of the six-column table with its key's index, and of the table alone, the two new columns null, after VACUUM FULL:** 460020, 240 and 134
+- **Postgres: the same in a fresh table whose every row is keyed by a 64-byte digest and its held vid:** 327 and 221
+- **Postgres: a delete above with a row-value IN list of 1,024, 7,000 and 8,000 pairs:** {1024: 'ran', 7000: 'ran', 8000: '54001 stack depth limit exceeded'}
+- **Postgres: flush A deletes above 4 for /p1.md, flush B above 5 for /p2.md, then A above 4 for /p2.md and B upserts /p1.md at 5:** {'b': 'DeadlockDetected 40P01', 'a': 'ran'}
+- **Postgres: turn 5's flush open with v1, turn 0's flush deletes above 0 and stores v2, five commits, then zero: rows turn 0 deleted, rows left, current:** (0, [(0, 'v2'), (5, 'v1')], [('/o.md', 'v1', None, None)])
+- **dev: a write with request_key req-1 held to the vid shown:** ok
+- **dev: sent again held to the vid it left, as the reviewed guard fills it:** vfs.invalid (error)
+- **dev: sent again held to the stamp's held vid, as the amended guard fills it:** vfs.replayed (info)
+- **dev: another key held to the stamp's vid, which the amended guard fills for any other key:** ok
+- **dev: an edit with request_key req-3 sent with no vid, the session holding none:** ok
+- **dev: sent again with no vid, the stamp's held being null:** vfs.replayed (info)
+- **dev: sent again held to the vid it left:** vfs.invalid (error)
+- **dev: a move keyed mv-1 held to the source's vid: its rows:** [('/mb.md', 'file', 'created')]
+- **dev: sent again with nothing at the source, the source's null stamp holding no held vid:** vfs.invalid (error)
+- **dev: sent again held to the source's held vid, as the source's null stamp now keeps it:** vfs.replayed (info)
+- **dev: a delete keyed rm-1 held to the file's vid: its rows:** [('/md.md', 'file', 'deleted')]
+- **dev: sent again held to the deleted row's held vid:** vfs.replayed (info)
+- **dev: a copy with replace keyed cp-1 held to the destination's vid:** ok
+- **dev: sent again held to the vid it left at the destination:** vfs.invalid (error)
+- **dev: sent again held to the destination's held vid:** vfs.replayed (info)
+- **dev: request_id_of for ann and for bob with one key: lengths, and whether they differ:** (64, 64, True)
+- **dev: ann's write keyed k-1 held to the vid shown:** ok
+- **dev: bob's write with the same key, held to ann's held vid, as a guard matching the key alone fills it:** vfs.conflict (error)
+- **dev: bob's write with the same key, held to the stamp's vid, as a guard matching caller and key fills it:** ok
+- **store: trim rows put in this order:** ['s11', 's03', 's07', 's01', 's09', 's05', 's12', 's02', 's10', 's04', 's08', 's06']
+- **store: the order each flush's write was handed its rows:** [['s01', 's02', 's03', 's04', 's05', 's06', 's07', 's08', 's09', 's10', 's11', 's12'], ['s04', 's06', 's08', 's10']]
+- **store: the eight trimmed in each flush, by the order of put:** [['s11', 's03', 's07', 's01', 's09', 's05', 's12', 's02'], ['s10', 's04', 's08', 's06']]
+- **store: rows waiting after one drain with no scope, after a second, and rows dropped:** (4, 0, 0)
+- **store: the same twelve put and the store closed at once: trimmed in each flush, and rows dropped:** ([['s11', 's03', 's07', 's01', 's09', 's05', 's12', 's02']], 4)
+- **dev on SQLite: each keyed batch sent twice, as step 4 read, a null stamp sent as written first: first send, second send:** {'write(entries)': ['ok', 'vfs.replayed (info)'], 'edit(paths)': ['ok', 'vfs.replayed (info)'], 'delete(paths)': ['ok', 'vfs.invalid (error)'], 'move(moves)': ['ok', 'vfs.invalid (error)'], 'copy(copies, replace=True)': ['ok', 'vfs.replayed (info)']}
+- **dev on SQLite: each keyed batch sent twice, the request id compared first, whatever the stamp's vid: first send, second send:** {'write(entries)': ['ok', 'vfs.replayed (info)'], 'edit(paths)': ['ok', 'vfs.replayed (info)'], 'delete(paths)': ['ok', 'vfs.replayed (info)'], 'move(moves)': ['ok', 'vfs.replayed (info)'], 'copy(copies, replace=True)': ['ok', 'vfs.replayed (info)']}
+- **dev on Postgres: each keyed batch sent twice, as step 4 read, a null stamp sent as written first: first send, second send:** {'write(entries)': ['ok', 'vfs.replayed (info)'], 'edit(paths)': ['ok', 'vfs.replayed (info)'], 'delete(paths)': ['ok', 'vfs.invalid (error)'], 'move(moves)': ['ok', 'vfs.invalid (error)'], 'copy(copies, replace=True)': ['ok', 'vfs.replayed (info)']}
+- **dev on Postgres: each keyed batch sent twice, the request id compared first, whatever the stamp's vid: first send, second send:** {'write(entries)': ['ok', 'vfs.replayed (info)'], 'edit(paths)': ['ok', 'vfs.replayed (info)'], 'delete(paths)': ['ok', 'vfs.replayed (info)'], 'move(moves)': ['ok', 'vfs.replayed (info)'], 'copy(copies, replace=True)': ['ok', 'vfs.replayed (info)']}

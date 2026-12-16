@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import tracemalloc
 from typing import Any
 
 import pytest
@@ -11,8 +12,24 @@ from pydantic import ValidationError
 from vfs.models import EntryRow
 from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, Rows, Run, Severity, classified
-from vfs.results.execution import NOT_RUN, exit_status, fit_run, run_of
-from vfs.results.render import render_errors
+from vfs.results.execution import (
+    EXEC_HINT,
+    LINE_HINT,
+    NOT_RUN,
+    REPLY_CHARACTERS,
+    SavedStream,
+    Stream,
+    exit_status,
+    fit_run,
+    marker_floor,
+    reply_cut,
+    run_hint,
+    run_of,
+    shell_word,
+    stream_hint,
+    with_cut,
+)
+from vfs.results.render import printed_line_count, render_errors, whole_lines_within
 
 _MARKER = re.compile(r"\[output truncated: (\d+) characters? removed, (\d+) rows? remaining(?:; [^\]]+)?\]")
 """The marker of a cut text, its two counts captured."""
@@ -54,7 +71,8 @@ def _errors() -> list[ResultError]:
 
 def test_exit_status_reads_the_kind_and_its_parents() -> None:
     members = list(ErrorKind)
-    assert len(members) == 29
+    assert len(members) == 30
+    assert exit_status(ErrorKind.changed) == 126
     assert {kind: exit_status(kind) for kind in members} == {kind: _EXPECTED.get(kind, 126) for kind in members}
     assert exit_status("vfs.invalid.unindexable_pattern") == 2
     assert exit_status("vfs.budget_exhausted.truncated") == 137
@@ -131,7 +149,6 @@ _NUMBERED = "".join(f"line {i}\n" for i in range(1, 1_001))
 """What a loop that echoes a thousand numbered lines prints."""
 _CAT = "cat: /nope: No such file or directory\n"
 """What ``cat`` prints to standard error for a path that is not there."""
-_LINE_HINT = "narrow the command or redirect it to a file"
 
 
 def _cat_warning() -> ResultError:
@@ -139,34 +156,35 @@ def _cat_warning() -> ResultError:
 
 
 def test_a_run_under_a_budget_cuts_its_output_by_lines_and_keeps_its_facts() -> None:
-    """Breaks if the cut ends inside a printed line, or drops the facts to fit."""
+    """Breaks if the cut ends inside a printed line, drops the facts to fit, or drops a short standard error."""
     ran = Run(ops=("cli",), stdout=_NUMBERED, stderr=_CAT, errors=[_cat_warning()])
     text = ran.to_str(budget=500)
-    kept = "".join(f"line {i}\n" for i in range(1, 38))
-    marker = f"[output truncated: 8644 characters removed, 964 rows remaining; {_LINE_HINT}]"
-    assert text == f"{kept}{marker}\n\n{render_errors([_cat_warning()])}"
-    assert len(text) == 497
+    kept = "".join(f"line {i}\n" for i in range(1, 31))
+    marker = f"[output truncated: 8662 characters removed, 970 rows remaining; {LINE_HINT}]"
+    assert text == f"{kept}{marker}\n{_CAT}\n{render_errors([_cat_warning()])}"
+    assert len(text) == 498
     assert ran.stdout.count("\n") == 1_000
 
 
-def test_an_exec_run_cut_names_no_hint() -> None:
+def test_an_exec_run_cut_says_nothing_was_saved() -> None:
     ran = Run(ops=("exec",), stdout=_NUMBERED, stderr=_CAT, errors=[_cat_warning()])
-    marker = ran.to_str(budget=500).split("\n\n")[0].split("\n")[-1]
-    assert marker.startswith("[output truncated: ") and marker.endswith("rows remaining]")
+    marker = ran.to_str(budget=500).split(_CAT)[0].split("\n")[-2]
+    assert marker.startswith("[output truncated: ") and marker.endswith("rows remaining; nothing was saved]")
 
 
 def test_the_marker_of_a_run_starts_its_own_line() -> None:
     ran = Run(ops=("cli",), stdout="".join(f"line {i}\n" for i in range(1, 31)))
     assert ran.to_str(budget=150) == (
-        "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n"
-        "[output truncated: 189 characters removed, 24 rows remaining; narrow the command or redirect it to a file]\n"
+        "line 1\nline 2\nline 3\n"
+        "[output truncated: 210 characters removed, 27 rows remaining; "
+        "nothing was saved: narrow the command or redirect it to a file]\n"
     )
 
 
 def test_a_run_counts_a_line_without_its_newline() -> None:
     """Breaks if a last line printed without its newline is not counted as a row."""
     text = Run(ops=("exec",), stdout="x\n" * 200 + "end").to_str(budget=300)
-    assert text == "x\n" * 118 + "[output truncated: 167 characters removed, 83 rows remaining]\n"
+    assert text == "x\n" * 108 + "[output truncated: 187 characters removed, 93 rows remaining; nothing was saved]\n"
 
 
 def test_a_run_rolls_its_facts_past_max_errors() -> None:
@@ -182,11 +200,11 @@ def test_a_run_rolls_its_facts_past_max_errors() -> None:
 
 
 def test_fit_run_is_the_text_and_the_head_of_each_stream() -> None:
-    """Breaks if the shown head is split off by one, or a count is not the one the marker prints.
+    """Breaks if a shown head is split off by one, or a count is not the one its marker prints.
 
-    Each count is read from the text the cut drew, never from the seam: the marker's two numbers, and the
-    head of the output the text begins with. A standard output with no last newline joins the first line
-    of standard error, so the seam can fall inside a kept line. A run of no op gives no hint, as ``exec`` does.
+    Each stream is cut by its own share, so each count is read from the marker that ends that stream's
+    head in the text the cut drew, and the sums are the sums of the two. A run of no op is hinted as
+    ``exec`` is.
     """
     runs = [
         Run(ops=("cli",), stdout=_NUMBERED[:400], stderr=_CAT * 5, errors=[_cat_warning()]),
@@ -195,21 +213,28 @@ def test_fit_run_is_the_text_and_the_head_of_each_stream() -> None:
         Run(ops=(), stdout=_NUMBERED[:300], stderr=_CAT * 3),
     ]
     for run in runs:
-        output = run.stdout + run.stderr
+        facts = render_errors(run.errors)
+        tail = f"\n{facts}" if facts else ""
         for budget in range(1, len(run.to_str()) + 2):
             fitted = fit_run(run, budget=budget, max_errors=None)
-            assert fitted.hint == (_LINE_HINT if run.op == "cli" else None)
-            found = _MARKER.search(fitted.text)
-            if found is None:
-                assert (fitted.stdout, fitted.stderr) == (run.stdout, run.stderr)
-                assert (fitted.characters_removed, fitted.rows_remaining) == (0, 0)
-                continue
-            assert (int(found.group(1)), int(found.group(2))) == (fitted.characters_removed, fitted.rows_remaining)
-            head = fitted.stdout + fitted.stderr
-            assert head == output[: len(output) - fitted.characters_removed]
-            assert fitted.text.startswith(head)
-            assert fitted.stdout == run.stdout[: len(fitted.stdout)]
-            assert fitted.stderr == "" or fitted.stdout == run.stdout
+            assert fitted.hint == (LINE_HINT if run.op == "cli" else EXEC_HINT)
+            assert len(_MARKER.findall(fitted.text)) == len(fitted.cuts)
+            drawn = {"stdout": run.stdout, "stderr": run.stderr}
+            for cut in fitted.cuts:
+                whole = drawn[cut.stream]
+                found = _MARKER.fullmatch(cut.marker)
+                assert found is not None
+                assert (int(found.group(1)), int(found.group(2))) == (cut.characters_removed, cut.rows_remaining)
+                assert cut.head == whole[: len(whole) - cut.characters_removed]
+                assert cut.head == getattr(fitted, cut.stream)
+                separator = "\n" if cut.head and not cut.head.endswith("\n") else ""
+                drawn[cut.stream] = f"{cut.head}{separator}{cut.marker}\n"
+                assert len(drawn[cut.stream]) < len(whole)
+            assert fitted.text == f"{drawn['stdout']}{drawn['stderr']}{tail}"
+            assert fitted.characters_removed == sum(cut.characters_removed for cut in fitted.cuts)
+            assert fitted.rows_remaining == sum(cut.rows_remaining for cut in fitted.cuts)
+            uncut = {"stdout", "stderr"} - {cut.stream for cut in fitted.cuts}
+            assert all(getattr(fitted, stream) == getattr(run, stream) for stream in uncut)
 
 
 # ---------------------------------------------------------------------------
@@ -330,3 +355,308 @@ def test_a_run_read_from_a_damaged_payload_fails_with_nonzero_status() -> None:
         Run.from_payload({"ops": ["cli"], "statuses": [[False]]}, strict=True)
     with pytest.raises(ValidationError):
         Run.from_payload({"ops": ["cli"], "statuses": [{True}]}, strict=True)
+
+
+# ---------------------------------------------------------------------------
+# The cut of a reply, stream by stream
+# ---------------------------------------------------------------------------
+
+_OUT_PATH = "/tmp/ann/thread-7/output/k5v2p7m3q4x4c3d2n6b2r7t5wa.stdout.txt"
+_ERR_PATH = "/tmp/ann/thread-7/output/k5v2p7m3q4x4c3d2n6b2r7t5wa.stderr.txt"
+_PATHS: dict[Stream, str] = {"stdout": _OUT_PATH, "stderr": _ERR_PATH}
+_NARROW = "narrow the command or redirect it to a file"
+
+
+def _numbered(lines: int, word: str = "line") -> str:
+    return "".join(f"{word} {i}\n" for i in range(1, lines + 1))
+
+
+def _kernel_reply(run: Run) -> Run:
+    """*run* as the kernel returns it through a session whose save landed: cut by the shares, each cut named."""
+    hints = {stream: stream_hint(stream, op=run.op or "", path=path) for stream, path in _PATHS.items()}
+    cuts = reply_cut(run, budget=REPLY_CHARACTERS, hints=hints)
+    saved = tuple(
+        SavedStream(
+            stream=cut.stream,
+            path=_PATHS[cut.stream],
+            characters_removed=cut.characters_removed,
+            rows_remaining=cut.rows_remaining,
+        )
+        for cut in cuts
+    )
+    return with_cut(run, cuts, saved=saved, refusal=None)
+
+
+def _left_out(whole: str, marker_line: str) -> str:
+    """What ``tail -n R`` prints of *whole*, R read from *marker_line*."""
+    found = _MARKER.search(marker_line)
+    assert found is not None, marker_line
+    rows = int(found.group(2))
+    return "".join(whole.splitlines(keepends=True)[-rows:]) if rows else ""
+
+
+def test_a_run_within_the_reply_is_not_cut() -> None:
+    """Breaks if a reply that fits is cut, or the bound is off by one."""
+    fits = Run(ops=("cli",), stdout="x" * 16_384 + "\n" + "y" * 16_000, stderr="z" * 383)
+    assert len(fits.stdout) + len(fits.stderr) == REPLY_CHARACTERS == 32_768
+    assert reply_cut(fits, budget=REPLY_CHARACTERS, hints={}) == ()
+    assert with_cut(fits, (), saved=(), refusal=None) == fits
+
+
+def test_a_stream_of_at_most_half_the_reply_is_kept_whole_and_the_other_takes_the_rest() -> None:
+    """Guards a short standard error behind a long standard output, and the reverse."""
+    errors = _CAT * 3
+    for run in (
+        Run(ops=("cli",), stdout=_numbered(20_000), stderr=errors),
+        Run(ops=("cli",), stdout=errors, stderr=_numbered(20_000)),
+    ):
+        long, short = ("stdout", "stderr") if run.stdout != errors else ("stderr", "stdout")
+        reply = _kernel_reply(run)
+        assert getattr(reply, short) == errors
+        assert [saved.stream for saved in reply.saved] == [long]
+        cut = getattr(reply, long)
+        assert len(cut) <= REPLY_CHARACTERS - len(errors) < len(getattr(run, long))
+        assert len(cut) > REPLY_CHARACTERS - len(errors) - len("line 20000\n")
+        assert len(reply.stdout) + len(reply.stderr) <= REPLY_CHARACTERS
+
+
+def test_two_long_streams_are_each_cut_to_half_the_reply() -> None:
+    run = Run(ops=("cli",), stdout=_numbered(20_000), stderr=_numbered(9_000, "oops"))
+    reply = _kernel_reply(run)
+    assert [saved.stream for saved in reply.saved] == ["stdout", "stderr"]
+    for stream in (reply.stdout, reply.stderr):
+        assert 16_384 - len("line 20000\n") < len(stream) <= 16_384
+    assert str(reply) == reply.stdout + reply.stderr
+
+
+def test_a_cut_stream_keeps_whole_lines_and_ends_with_its_marker() -> None:
+    """Breaks if the head ends inside a line, the marker is not the last line, or a count is not the head's."""
+    run = Run(ops=("cli",), stdout=_numbered(20_000))
+    (cut,) = reply_cut(run, budget=REPLY_CHARACTERS, hints={"stdout": stream_hint("stdout", op="cli", path=_OUT_PATH)})
+    reply = _kernel_reply(run)
+    assert cut.stream == "stdout" and run.stdout.startswith(cut.head) and cut.head.endswith("\n")
+    assert reply.stdout == f"{cut.head}{cut.marker}\n"
+    assert cut.characters_removed == len(run.stdout) - len(cut.head)
+    assert cut.rows_remaining == 20_000 - cut.head.count("\n")
+    assert cut.marker == (
+        f"[output truncated: {cut.characters_removed} characters removed, {cut.rows_remaining} rows remaining; "
+        f"stdout is saved whole in {_OUT_PATH}]"
+    )
+    assert reply.saved == (
+        SavedStream(
+            stream="stdout",
+            path=_OUT_PATH,
+            characters_removed=cut.characters_removed,
+            rows_remaining=cut.rows_remaining,
+        ),
+    )
+    assert (reply.exit_code, reply.errors, reply.stderr) == (run.exit_code, run.errors, "")
+
+
+def test_the_rows_a_marker_counts_are_the_rows_tail_reads_from_the_whole_stream() -> None:
+    """Guards the one promise of a marker: ``tail -n R`` of the saved file is what the reply left out."""
+    for whole in (_numbered(20_000), _numbered(20_000) + "no newline at the end"):
+        reply = _kernel_reply(Run(ops=("cli",), stdout=whole))
+        *head, marker = reply.stdout.splitlines(keepends=True)
+        assert "".join(head) + _left_out(whole, marker) == whole
+
+
+def test_each_marker_reads_as_decided() -> None:
+    """Pins the seven hints of a stream's marker and the four of a whole reply, word for word."""
+    kind = ErrorKind.read_only
+    assert stream_hint("stdout", op="cli", path=_OUT_PATH) == f"stdout is saved whole in {_OUT_PATH}"
+    assert stream_hint("stderr", op="exec", path=_ERR_PATH) == f"stderr is saved whole in {_ERR_PATH}"
+    assert stream_hint("stdout", op="cli", refusal=kind) == f"stdout was not saved (vfs.read_only): {_NARROW}"
+    assert stream_hint("stdout", op="exec", refusal=kind) == "stdout was not saved (vfs.read_only)"
+    assert stream_hint("stderr", op="cli", other_saved=True) == f"stderr was not saved: {_NARROW}"
+    assert stream_hint("stderr", op="exec", other_saved=True) == "stderr was not saved"
+    assert stream_hint("stdout", op="cli") == f"nothing was saved: {_NARROW}" == LINE_HINT
+    assert stream_hint("stdout", op="exec") == "nothing was saved" == EXEC_HINT
+
+    out = SavedStream(stream="stdout", path=_OUT_PATH, characters_removed=5, rows_remaining=1)
+    err = SavedStream(stream="stderr", path=_ERR_PATH, characters_removed=5, rows_remaining=1)
+    assert run_hint(Run(ops=("cli",))) == LINE_HINT
+    assert run_hint(Run(ops=("exec",))) == EXEC_HINT
+    assert run_hint(Run(ops=("cli",), saved=(out,))) == f"stdout is saved whole in {_OUT_PATH}"
+    assert run_hint(Run(ops=("exec",), saved=(err,))) == f"stderr is saved whole in {_ERR_PATH}"
+    assert run_hint(Run(ops=("cli",), saved=(out, err))) == (
+        f"stdout is saved whole in {_OUT_PATH}, and stderr in {_ERR_PATH}"
+    )
+
+
+def test_a_path_a_shell_word_keeps_is_printed_bare_and_any_other_is_single_quoted() -> None:
+    """Guards a marker's path pasted into a line: an id with a space or a quote must stay one word."""
+    assert shell_word(_OUT_PATH) == _OUT_PATH
+    assert shell_word("/tmp/a_b@c%d+e=f:g,h.i/j-k") == "/tmp/a_b@c%d+e=f:g,h.i/j-k"
+    assert shell_word("/tmp/ann/my thread/output/x.stdout.txt") == "'/tmp/ann/my thread/output/x.stdout.txt'"
+    assert shell_word("/tmp/ann/it's/x") == "'/tmp/ann/it'\"'\"'s/x'"
+    assert shell_word("/tmp/ann/$(id)/x") == "'/tmp/ann/$(id)/x'"
+    assert shell_word("/tmp/zoë/x") == "'/tmp/zoë/x'"
+    spaced = "/tmp/ann/my thread/output/x.stdout.txt"
+    assert stream_hint("stdout", op="cli", path=spaced) == f"stdout is saved whole in '{spaced}'"
+
+
+def test_saved_round_trips_through_the_payload() -> None:
+    reply = _kernel_reply(Run(ops=("cli",), stdout=_numbered(20_000), stderr=_numbered(9_000, "oops")))
+    payload = reply.to_payload()
+    assert payload["saved"] == [saved.model_dump() for saved in reply.saved] and len(payload["saved"]) == 2
+    assert Run.from_payload(payload) == reply
+    assert Run(ops=("cli",), stdout="x").to_payload()["saved"] == []
+
+
+def test_a_kernel_cut_reply_drawn_at_the_render_budget_keeps_its_short_stderr_and_its_marker_reads_the_file() -> None:
+    """Guards the line that says why a command ended: a drawer at the same budget must still show it."""
+    whole = _numbered(100_000)
+    sentence = "bash: the line printed more than its output budget\n"
+    fact = classified(ErrorKind.budget_exhausted, detail="output_bytes")
+    reply = _kernel_reply(Run(ops=("cli",), stdout=whole, stderr=sentence, errors=[fact], exit_code=137))
+    for budget in (REPLY_CHARACTERS, REPLY_CHARACTERS - len("[exit status 137]") - 1, 8_000):
+        text = reply.to_str(budget=budget)
+        assert len(text) <= budget
+        assert sentence in text and render_errors([fact]) in text
+        (marker,) = [line for line in text.splitlines(keepends=True) if line.startswith("[output truncated")]
+        assert marker.endswith(f"; stdout is saved whole in {_OUT_PATH}]\n")
+        head = text[: text.index(marker)]
+        assert head + _left_out(whole, marker) == whole
+
+
+@pytest.mark.parametrize("budget", [20_000, 12_000, 3_000])
+def test_a_saved_stream_cut_again_counts_against_its_whole_saved_stream(budget: int) -> None:
+    """Breaks if a second cut counts against the reply's stream, whose marker line is no row of the file."""
+    out, err = _numbered(20_000), _numbered(9_000, "oops")
+    for run in (Run(ops=("cli",), stdout=out), Run(ops=("cli",), stdout=out, stderr=err)):
+        reply = _kernel_reply(run)
+        fitted = fit_run(reply, budget=budget, max_errors=None)
+        assert len(fitted.text) <= budget
+        assert [cut.stream for cut in fitted.cuts] == [saved.stream for saved in reply.saved]
+        for cut in fitted.cuts:
+            whole = getattr(run, cut.stream)
+            assert cut.marker.endswith(f"; {cut.stream} is saved whole in {_PATHS[cut.stream]}]")
+            assert cut.head + _left_out(whole, cut.marker) == whole
+            assert cut.characters_removed == len(whole) - len(cut.head)
+            assert f"{cut.head}{cut.marker}\n" in fitted.text
+        assert fitted.text.count("[output truncated") == len(fitted.cuts)
+        assert fitted.characters_removed == sum(cut.characters_removed for cut in fitted.cuts)
+        assert fitted.rows_remaining == sum(cut.rows_remaining for cut in fitted.cuts)
+
+
+def test_a_run_with_saved_streams_cut_again_names_every_saved_path() -> None:
+    reply = _kernel_reply(Run(ops=("cli",), stdout=_numbered(20_000), stderr=_numbered(9_000, "oops")))
+    fitted = fit_run(reply, budget=12_000, max_errors=None)
+    assert _OUT_PATH in fitted.text and _ERR_PATH in fitted.text
+    assert fitted.hint == f"stdout is saved whole in {_OUT_PATH}, and stderr in {_ERR_PATH}"
+    within = fit_run(reply, budget=REPLY_CHARACTERS, max_errors=None)
+    assert (within.text, within.cuts) == (reply.stdout + reply.stderr, ())
+
+
+def test_a_stream_within_its_share_is_never_cut_where_a_reply_is_drawn() -> None:
+    """Guards a short standard error for a call with no session: today's joined cut drops it first."""
+    errors = _CAT * 3
+    run = Run(ops=("cli",), stdout=_numbered(2_000), stderr=errors, errors=[_cat_warning()])
+    fitted = fit_run(run, budget=2_000, max_errors=None)
+    assert fitted.stderr == errors and errors in fitted.text
+    assert [cut.stream for cut in fitted.cuts] == ["stdout"]
+    assert fitted.cuts[0].marker.endswith(f"; nothing was saved: {_NARROW}]")
+    assert fitted.text == f"{fitted.stdout}{fitted.cuts[0].marker}\n{errors}\n{render_errors([_cat_warning()])}"
+    assert len(fitted.text) <= 2_000
+
+
+def test_a_first_line_longer_than_its_share_leaves_an_empty_head_and_every_row_remaining() -> None:
+    whole = "x" * 40_000 + "\nsecond\n"
+    (cut,) = reply_cut(Run(ops=("exec",), stdout=whole), budget=REPLY_CHARACTERS, hints={"stdout": EXEC_HINT})
+    assert (cut.head, cut.characters_removed, cut.rows_remaining) == ("", len(whole), 2)
+    assert cut.marker == "[output truncated: 40008 characters removed, 2 rows remaining; nothing was saved]"
+
+
+@pytest.mark.parametrize("kind", list(ErrorKind))
+def test_a_cut_worked_out_with_each_not_saved_hint_holds_its_share(kind: ErrorKind) -> None:
+    """Guards the reply's bound when a save fails: the not-saved hint is wider than a short folder's path."""
+    one = Run(ops=("cli",), stdout=_numbered(20_000))
+    two = Run(ops=("cli",), stdout=_numbered(20_000), stderr=_numbered(9_000, "oops"))
+    for run in (one, two):
+        hints = {stream: stream_hint(stream, op="cli", refusal=kind) for stream in _PATHS}
+        refusal = classified(kind, Path("/tmp/a/b/output/x.stdout.txt"), detail="not saved", severity=Severity.warning)
+        reply = with_cut(run, reply_cut(run, budget=REPLY_CHARACTERS, hints=hints), saved=(), refusal=refusal)
+        assert len(reply.stdout) + len(reply.stderr) <= REPLY_CHARACTERS
+        assert reply.stdout.endswith(f"; stdout was not saved ({kind.value}): {_NARROW}]\n")
+        assert (reply.saved, reply.errors, reply.success) == ((), [refusal], True)
+
+
+def test_a_run_drawn_at_every_budget_is_never_longer_than_its_whole_text() -> None:
+    """Breaks if a marker line wider than a small share is drawn in place of the stream it would cut."""
+    run = Run(ops=("cli",), stdout="o" * 59 + "\n", stderr="e" * 49 + "\n", errors=[_cat_warning()])
+    whole = run.to_str()
+    facts = f"\n{render_errors([_cat_warning()])}"
+    for budget in range(1, len(whole) + 140):
+        text = run.to_str(budget=budget)
+        assert len(text) <= len(whole), budget
+        assert text.endswith(facts), budget
+        markers = text.count("[output truncated")
+        if markers == 0:
+            assert text == whole, budget
+
+
+# ---------------------------------------------------------------------------
+# What a cut costs, and the edges of the shares
+# ---------------------------------------------------------------------------
+
+
+def test_a_cut_of_two_million_lines_builds_nothing_for_each_line() -> None:
+    """Guards a cut whose memory grows with the lines of the whole stream, where only its head is kept."""
+    run = Run(ops=("exec",), stdout="y\n" * 2_000_000, stderr="e\n" * 2_000_000)
+    hints = {stream: stream_hint(stream, op="exec") for stream in ("stdout", "stderr")}
+    tracemalloc.start()
+    try:
+        cuts = reply_cut(run, budget=REPLY_CHARACTERS, hints=hints)  # ty: ignore[invalid-argument-type]
+        floor = marker_floor(run, REPLY_CHARACTERS)
+        _now, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert [(cut.stream, cut.rows_remaining > 1_990_000) for cut in cuts] == [("stdout", True), ("stderr", True)]
+    assert 0 < floor < 200
+    # The heads and markers are a few times the reply; a list of every line was hundreds of megabytes.
+    assert peak < 8 * REPLY_CHARACTERS
+
+
+def test_a_stream_of_exactly_half_the_reply_is_kept_whole() -> None:
+    """Guards the edge of the shares: at half the reply a stream is whole, and one character past it is cut."""
+    half = REPLY_CHARACTERS // 2
+    hints = {stream: stream_hint(stream, op="cli") for stream in ("stdout", "stderr")}
+    at = Run(ops=("cli",), stdout=_numbered(2_000)[:half], stderr=_numbered(9_000, "err"))
+    past = Run(ops=("cli",), stdout=_numbered(2_000)[: half + 1], stderr=_numbered(9_000, "err"))
+    flipped = Run(ops=("cli",), stdout=_numbered(9_000), stderr=_numbered(2_000, "err")[:half])
+    assert [cut.stream for cut in reply_cut(at, budget=REPLY_CHARACTERS, hints=hints)] == ["stderr"]  # ty: ignore[invalid-argument-type]
+    assert [cut.stream for cut in reply_cut(past, budget=REPLY_CHARACTERS, hints=hints)] == ["stdout", "stderr"]  # ty: ignore[invalid-argument-type]
+    assert [cut.stream for cut in reply_cut(flipped, budget=REPLY_CHARACTERS, hints=hints)] == ["stdout"]  # ty: ignore[invalid-argument-type]
+
+
+def test_a_stream_cut_beside_a_saved_one_is_told_it_was_not_saved_where_a_reply_is_drawn() -> None:
+    """Guards a drawn reply that tells a stream nothing was saved while its other stream names a file."""
+    saved = SavedStream(
+        stream="stdout", path="/tmp/ann/s1/output/a.stdout.txt", characters_removed=50, rows_remaining=5
+    )
+    kept = "".join(f"line {n}\n" for n in range(40)) + "[output truncated: 50 characters removed, 5 rows remaining]\n"
+    run = Run(ops=("cli",), stdout=kept, stderr=_numbered(400, "err"), saved=(saved,))
+    fitted = fit_run(run, budget=600, max_errors=None)
+    by_stream = {cut.stream: cut.marker for cut in fitted.cuts}
+    assert by_stream["stdout"].endswith("; stdout is saved whole in /tmp/ann/s1/output/a.stdout.txt]")
+    assert by_stream["stderr"].endswith("; stderr was not saved: narrow the command or redirect it to a file]")
+
+
+def test_the_lift_drops_an_extra_named_saved() -> None:
+    """Guards a storage's plain answer whose extra names a file the kernel never wrote."""
+    claimed = [{"stream": "stdout", "path": "/tmp/ann/s1/planted.txt", "characters_removed": 1, "rows_remaining": 1}]
+    answer = Rows[EntryRow].model_validate({"ops": ["exec"], "saved": claimed, "note": "kept"})
+    lifted = run_of(answer)
+    assert lifted.saved == ()
+    assert (lifted.model_extra or {}) == {"note": "kept"}
+
+
+def test_the_whole_lines_within_an_allowance_are_all_of_a_text_that_fits_and_end_at_a_line_break_otherwise() -> None:
+    text = "one\ntwo\nthree"
+    assert whole_lines_within(text, len(text)) == text
+    assert whole_lines_within(text, len(text) + 50) == text
+    assert whole_lines_within(text, len(text) - 1) == "one\ntwo\n"
+    assert whole_lines_within(text, 5) == "one\n"
+    assert whole_lines_within(text, 2) == whole_lines_within(text, 0) == whole_lines_within(text, -3) == ""
+    assert [printed_line_count(part) for part in ("", "one", "one\n", text)] == [0, 1, 1, 3]

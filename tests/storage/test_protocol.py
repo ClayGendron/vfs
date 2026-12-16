@@ -38,6 +38,7 @@ from vfs.storage import (
     SupportsRankedSearch,
     SupportsRebuild,
     SupportsReplayLookup,
+    SupportsSessionChanges,
     SupportsTraits,
     SupportsTraversal,
     TransportError,
@@ -48,6 +49,7 @@ from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.postgres import PostgresStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.storage.protocol import METHOD_ATOMICITY, Atomicity
+from vfs.storage.session_changes import records_changes
 
 if TYPE_CHECKING:
     from vfs.models import Change, EdgeChange, EntryRow, GrepHit
@@ -434,6 +436,29 @@ def test_traits_does_not_affect_capability_derivation() -> None:
 def test_the_atomic_unit_trait_has_three_values() -> None:
     assert "atomic_unit" in TRAIT_KEYS
     assert TRAIT_VALUES["atomic_unit"] == frozenset({"call", "mount", "row"})
+
+
+def test_the_trait_session_changes_has_the_one_value_recorded() -> None:
+    assert "session_changes" in TRAIT_KEYS
+    assert TRAIT_VALUES["session_changes"] == frozenset({"recorded"})
+
+
+async def test_a_database_storage_is_a_supports_session_changes(tmp_path: FilePath) -> None:
+    """Each database storage declares the trait and answers the two calls the kernel makes for it."""
+    sqlite = SQLiteStorage(path=str(tmp_path / "changes.sqlite"))
+    postgres = PostgresStorage(url="postgresql+asyncpg://user:pass@localhost/vfs")
+    memory = InMemoryStorage()
+    try:
+        for storage in (sqlite, postgres, memory):
+            assert isinstance(storage, SupportsSessionChanges)
+            assert storage.traits()["session_changes"] == "recorded" and records_changes(storage)
+            for name in ("session_changes", "end_session_changes"):
+                assert name not in storage_ops(storage) and name not in storage.capabilities()
+        assert not isinstance(ReadOnly(), SupportsSessionChanges) and not records_changes(ReadOnly())
+    finally:
+        await sqlite.close()
+        await postgres.close()
+        await memory.close()
 
 
 # ----------------------------------------------------------------------

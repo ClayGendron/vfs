@@ -76,7 +76,7 @@ from vfs.models.links import link_generation
 from vfs.models.postings import postings_builder
 from vfs.models.rows import ENCODING_DELTA_VARINT
 from vfs.offload import call_offloaded
-from vfs.paths import Path
+from vfs.paths import Path, beneath_tmp
 from vfs.results import ErrorKind, Maintenance, ResultError, Severity, classified, refused
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.dialects import (
@@ -271,6 +271,7 @@ async def chunk_dirty(
     carry_embeddings: bool = True,
     verb: str = "rebuild",
     seek: bool = False,
+    keeps_folders: bool = False,
 ) -> Maintenance:
     """Re-derive per-entry state for the next slice of live content entries that are stale.
 
@@ -298,7 +299,12 @@ async def chunk_dirty(
     ride the slice: markdown bodies their stamp pair does not cover parse
     in the same offload hop, their out-edges are rewritten
     (:func:`~vfs.storage.backends.database.links.publish_links`), and the
-    stamps flip with ``chunked``; the counts add to the cursor's.
+    stamps flip with ``chunked``; the counts add to the cursor's. With
+    *keeps_folders* a row beneath ``/tmp`` is a body the index does not
+    take: it is stamped ``chunked``, ``NOT indexable`` and ``encoded``,
+    since it awaits nothing, and gets no chunk row and no extracted
+    link. A grep reaches such a row by its path and never by the rows
+    awaiting the index.
 
     The CPU runs on the offload pool (:func:`~vfs.offload.call_offloaded`),
     inline only across a shutdown of the captured pool. Residency,
@@ -344,7 +350,11 @@ async def chunk_dirty(
     )
     rows = (await session.execute(dirty)).all()
     await seam(f"{verb}:before-chunk-split")
-    work = await call_offloaded(executor, partial(_assess_and_split, rows, generation, links_generation))
+    # A keeper's rows beneath /tmp are stamped as bodies the index does not take, and are never parsed.
+    kept_out = [row for row in rows if beneath_tmp(row.path)] if keeps_folders else []
+    taken = [row for row in rows if not beneath_tmp(row.path)] if kept_out else rows
+    work = await call_offloaded(executor, partial(_assess_and_split, taken, generation, links_generation))
+    left_out = [(row.entry_id, row.version) for row in kept_out]
     await seam(f"{verb}:before-chunk-flip")
     provenance = {
         "chunk_source_hash": entry.c.content_hash,
@@ -356,6 +366,9 @@ async def chunk_dirty(
     await _flip_flags(session, entry, profile, parameter_budget, membership_budget, work.eligible, assignments=stamp)
     stamp = {"chunked": True, "indexable": False, **provenance}
     await _flip_flags(session, entry, profile, parameter_budget, membership_budget, work.ineligible, assignments=stamp)
+    # A row the index never takes awaits nothing, so it leaves the side every grep scans.
+    stamp = {**stamp, "encoded": True}
+    await _flip_flags(session, entry, profile, parameter_budget, membership_budget, left_out, assignments=stamp)
     # A re-split entry's stamp goes before its rows do, keyed by the primary key the flips hold:
     # a seek of the entry_id index here would wait on a relabel that holds it and waits on us.
     surrogate, unstamped = {row.entry_id: row.id for row in rows}, update(entry).values(indexed_epoch=None)
@@ -384,7 +397,13 @@ async def chunk_dirty(
 # ---------------------------------------------------------------------------
 
 
-async def build_epoch(session: AsyncSession, tables: VFSTables, state: RebuildState, executor: Executor) -> Maintenance:
+async def build_epoch(
+    session: AsyncSession,
+    tables: VFSTables,
+    state: RebuildState,
+    executor: Executor,
+    index_bounds: Sequence[ColumnElement[bool]] = (),
+) -> Maintenance:
     """Build the full posting set under a fresh epoch, or no-op.
 
     The no-op check: no live entry awaits encoding and the current
@@ -424,7 +443,7 @@ async def build_epoch(session: AsyncSession, tables: VFSTables, state: RebuildSt
     """
     entry = tables.entry
     state.previous_epoch = await current_epoch(session, tables)
-    if not await _work_pending(session, tables, state.previous_epoch):
+    if not await _work_pending(session, tables, state.previous_epoch, index_bounds):
         return Maintenance(ops=("rebuild",))
     built = (await session.execute(select(func.max(tables.gram_epochs.c.epoch)))).scalar_one()
     epoch = max(built or 0, state.previous_epoch or 0) + 1
@@ -432,6 +451,7 @@ async def build_epoch(session: AsyncSession, tables: VFSTables, state: RebuildSt
         select(entry.c.id, entry.c.entry_id, entry.c.version, tables.content.c.content)
         .select_from(tables.content_joined())
         .where(entry.c.chunked, entry.c.indexable, entry.c.deleted_at.is_(None), tables.content.c.content.isnot(None))
+        .where(*index_bounds)
         .order_by(entry.c.id)
     )
     try:
@@ -456,6 +476,7 @@ async def build_delta(
     executor: Executor,
     profile: DialectProfile,
     membership_budget: int,
+    index_bounds: Sequence[ColumnElement[bool]] = (),
 ) -> Maintenance:
     """List the dirty entries a live segment already holds, and post the rest under a fresh delta on the base.
 
@@ -466,7 +487,7 @@ async def build_delta(
     """
     state.base = await current_epoch(session, tables)
     assert state.base is not None
-    kept, posting = _delta_scans(tables, state.base)
+    kept, posting = _delta_scans(tables, state.base, index_bounds)
     state.kept = [(row.entry_id, row.version) for row in await session.execute(kept)]
     built = (await session.execute(select(func.max(tables.gram_epochs.c.epoch)))).scalar_one()
     epoch = max(built or 0, state.base) + 1
@@ -818,7 +839,9 @@ def _indexable(content: str) -> bool:
     return distinct_gram_count(folded_bytes(content), MAX_DISTINCT_GRAMS) <= MAX_DISTINCT_GRAMS
 
 
-async def _work_pending(session: AsyncSession, tables: VFSTables, current: Epoch | None) -> bool:
+async def _work_pending(
+    session: AsyncSession, tables: VFSTables, current: Epoch | None, index_bounds: Sequence[ColumnElement[bool]] = ()
+) -> bool:
     """A dirty live entry, fingerprint drift, or live deltas to fold back into one epoch."""
     if current is None or not await _fingerprint_matches(session, tables, current):
         return True
@@ -826,7 +849,7 @@ async def _work_pending(session: AsyncSession, tables: VFSTables, current: Epoch
     deltas = select(literal(1)).where(epochs.c.base_epoch == current, epochs.c.published_at.isnot(None)).limit(1)
     if (await session.execute(deltas)).first() is not None:
         return True
-    return (await session.execute(_pending_probe(tables.entry))).first() is not None
+    return (await session.execute(_pending_probe(tables.entry).where(*index_bounds))).first() is not None
 
 
 async def _fingerprint_matches(session: AsyncSession, tables: VFSTables, epoch: Epoch) -> bool:
@@ -878,11 +901,13 @@ async def _post_epoch(
     return covered
 
 
-def _delta_scans(tables: VFSTables, base: Epoch) -> tuple[Select[Any], Select[Any]]:
+def _delta_scans(
+    tables: VFSTables, base: Epoch, index_bounds: Sequence[ColumnElement[bool]] = ()
+) -> tuple[Select[Any], Select[Any]]:
     """The dirty live content rows awaiting the gram index, as two scans: the kept ones a live segment already
     posted, by ``(entry_id, version)`` alone, and the rest with their bodies, both in id order."""
     entry, content = tables.entry, tables.content
-    dirty = (~entry.c.encoded, entry.c.chunked, entry.c.indexable, entry.c.deleted_at.is_(None))
+    dirty = (~entry.c.encoded, entry.c.chunked, entry.c.indexable, entry.c.deleted_at.is_(None), *index_bounds)
     kept = select(entry.c.entry_id, entry.c.version).where(*dirty, entry.c.indexed_epoch >= base)
     unposted = or_(entry.c.indexed_epoch.is_(None), entry.c.indexed_epoch < base)
     posting = select(entry.c.id, entry.c.entry_id, entry.c.version, content.c.content).select_from(

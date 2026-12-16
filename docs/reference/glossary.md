@@ -48,7 +48,7 @@ Terms used across the identity and permission surface, in alphabetical order. A 
 
 **Search.** The ranked verb: text in, one fused ranked list of entries out, each with its `score` and `matches`; formerly `glean`.
 
-**Session.** vfs's side of one conversation, reached through a handle that `fs.session(authority, id)` returns. The handle holds one authority, one id and one filesystem, costs nothing to ask for and has nothing to close. Every verb on it is the filesystem verb with the authority filled in. `AsyncSession` is the kernel's, `Session` the synchronous face's. See [AsyncSession](session.md) and [the synchronous face](sync.md).
+**Session.** vfs's side of one conversation, stored under its owner id and its id, and reached through a handle that `await fs.session(id, ...)` returns. The handle holds one authority, the session's name and one filesystem, and has nothing to close. Every verb on it is the filesystem verb with the authority filled in. `AsyncSession` is the kernel's, `Session` the synchronous face's. See [AsyncSession](session.md) and [the synchronous face](sync.md).
 
 **Source identity.** The raw edge identity behind an authority, such as an issuer and subject pair. Set once at the edge, stored on version rows, never interpreted by the filesystem.
 

@@ -19,8 +19,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 use shell::machine::{
     BUDGET_STATUS as SHELL_BUDGET_STATUS, BudgetKey, CANCELLED_STATUS as SHELL_CANCELLED_STATUS,
-    Config, Entry, EntryKind, Fatal, HostError, Limits, ProgramKind, Reply, Request, Stream,
-    WriteMode,
+    Config, ENV_BYTES as SHELL_ENV_BYTES, Entry, EntryKind, Fatal, HOST_SET as SHELL_HOST_SET,
+    HostError, Limits, ProgramKind, Reply, Request, Stream, WriteMode,
 };
 use shell_wasm::wire::{self, StartField, WireStatus};
 use wasmtime::{
@@ -46,6 +46,11 @@ const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub const DEADLINE_STATUS: i32 = 124;
 pub const BUDGET_STATUS: i32 = SHELL_BUDGET_STATUS;
 pub const CANCELLED_STATUS: i32 = SHELL_CANCELLED_STATUS;
+
+/// Bytes of exported names and values a line's end reports; over it, the count alone.
+pub const ENV_BYTES: usize = SHELL_ENV_BYTES;
+/// The variables a host sets for every line, which a line's end never reports.
+pub const HOST_SET: &[&str] = &SHELL_HOST_SET;
 
 /// Request op names that do not count against `verb_calls` (matches `Request::is_counted`).
 pub const UNCOUNTED_OPS: &[&str] = &["value", "wait", "feed"];
@@ -81,6 +86,9 @@ pub fn default_budgets() -> Vec<(&'static str, u64)> {
     ]
 }
 
+/// A line's end as Python reads it: the directory, the bytes counted, and the variables kept.
+type EndTuple = (String, u64, Option<Vec<(String, String)>>);
+
 type StepTuple<'py> = (
     Vec<(u8, Bound<'py, PyBytes>)>,
     Vec<(String, &'static str, Bound<'py, PyDict>)>,
@@ -98,6 +106,7 @@ pub struct ShellMachine {
     memory_used: AtomicU64,
     fuel_used: AtomicU64,
     terminal_span: Mutex<Option<(String, u64, u64)>>,
+    end_state: Mutex<Option<EndTuple>>,
 }
 
 #[pymethods]
@@ -204,6 +213,7 @@ impl ShellMachine {
             memory_used: AtomicU64::new(0),
             fuel_used: AtomicU64::new(used),
             terminal_span: Mutex::new(None),
+            end_state: Mutex::new(None),
         })
     }
 
@@ -274,6 +284,7 @@ impl ShellMachine {
                     step.terminal
                         .map(|span| (span.open.to_string(), span.start, span.end)),
                 );
+                self.set_end_state(step.end.map(|end| (end.cwd, end.bytes, end.exported)));
                 ("done", code, None)
             }
             WireStatus::Ended(fatal, code) => {
@@ -311,6 +322,13 @@ impl ShellMachine {
             .lock()
             .ok()
             .and_then(|guard| guard.clone())
+    }
+
+    /// Where a line that ran to its end left its shell: `(cwd, bytes, exported)`, with
+    /// `exported` `None` when the bytes are over `SHELL_ENV_BYTES`. `None` for any other line.
+    #[getter]
+    fn end_state(&self) -> Option<EndTuple> {
+        self.end_state.lock().ok().and_then(|guard| guard.clone())
     }
 }
 
@@ -352,6 +370,12 @@ impl ShellMachine {
     fn set_terminal_span(&self, span: Option<(String, u64, u64)>) {
         if let Ok(mut guard) = self.terminal_span.lock() {
             *guard = span;
+        }
+    }
+
+    fn set_end_state(&self, end: Option<EndTuple>) {
+        if let Ok(mut guard) = self.end_state.lock() {
+            *guard = end;
         }
     }
 }

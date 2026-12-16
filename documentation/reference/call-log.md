@@ -31,12 +31,14 @@ One row for each call to a routed verb, `cli`, or a mount-table mutation on an o
 | `source_identity` | text | yes | The upstream identity the caller came from, when present. |
 | `mount` | text | yes | Path of the single mount the call reached; null when it reached zero or several mounts. |
 | `mounts` | integer | no | Number of distinct mounts the call itself reached. |
-| `path` | text | yes | Normalized path when the call named one path or a one-item batch; null otherwise. |
+| `path` | text | yes | Normalized path when the call named one path or a one-item batch; null otherwise. A `cli` line holds its `cwd` here, and a line through a session that gave no `cwd` holds null: it starts where the session's shell stood. |
 | `target` | text | yes | Normalized second path of a single `move`, `copy`, `mkedge`, or `rmedge`; null otherwise. |
 | `path_count` | integer | no | Total number of paths the call named, including unnormalizable paths. |
 | `paths` | text | yes | Compact JSON array of up to 16 normalized paths (at most 2,048 characters) for multi-item batches; null otherwise. |
+| `session_owner_id` | text | yes | Owner id of the session when called through a session handle on the same kernel; null otherwise. With `session_id` it names one session. |
 | `session_id` | text | yes | Session id when called through a session handle on the same kernel; null otherwise. |
-| `turn_id` | text | yes | Turn id when a turn is open; null until turns are built. |
+| `turn_id` | text | yes | Id of the turn the handle was in when it made the call; null for a call outside every turn. |
+| `turn_number` | big integer | yes | Number of that turn in its session; null for a call outside every turn. |
 | `job_id` | text | yes | Job id when a job made the call; null until jobs are built. |
 | `request_key` | text | yes | Valid caller `request_key` on keyed verbs; null when absent, unkeyed, or invalid. |
 | `client` | text | yes | Unverified `name/version` (or `name`) self-reported by an MCP client when lawful; null otherwise. |
@@ -107,6 +109,7 @@ The five loss reasons are:
 | the key | `vfs_calls` | `call_id` |
 | `ix_vfs_calls_started_at` | `vfs_calls` | `started_at` |
 | `ix_vfs_calls_actor` | `vfs_calls` | `actor`, `started_at` |
+| `ix_vfs_calls_session` | `vfs_calls` | `session_owner_id`, `session_id`, `turn_id` |
 | the key | `vfs_call_subjects` | `call_id`, `principal_id` |
 | `ix_vfs_call_subjects_principal` | `vfs_call_subjects` | `principal_id`, `started_at` |
 | the key | `vfs_call_writers` | `writer` |

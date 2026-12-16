@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 RENDER_CHARACTER_BUDGET: Final[int] = 32_768
-"""The declared budget of an answer's text in characters, for a caller that opts in with ``to_str(budget=...)``."""
+"""The declared budget of an answer's text in characters: what ``to_str(budget=...)`` is handed, and a reply's bound."""
 
 # ---------------------------------------------------------------------------
 # A body of blocks

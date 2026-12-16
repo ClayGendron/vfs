@@ -19,7 +19,7 @@ from vfs.authority import EVERYONE_NAME, Authority
 from vfs.call_ids import current_call_id
 from vfs.paths import ROOT
 from vfs.storage.backends.database.bulk import bulk_insert
-from vfs.storage.backends.database.failures import plain
+from vfs.storage.request_keys import plain
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence

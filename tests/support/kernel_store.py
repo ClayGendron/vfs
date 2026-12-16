@@ -47,6 +47,9 @@ START: Final = datetime(2026, 1, 1, tzinfo=UTC)
 """Where a stepped clock starts."""
 
 TASK_NAME: Final = "vfs-kernel-store"
+
+# How the read of a session's life begins, which a change through a session sends twice.
+LIFE_READ: Final = "SELECT vfs_sessions.life"
 """The name of the store's one background task, as the tests look for it."""
 
 IN_A_FILE = pytest.param("file", id="file")
@@ -200,6 +203,16 @@ def statements_of(store: KernelStore) -> list[Sent]:
         sent.append(Sent(statement, binds, executemany, rows))
 
     return sent
+
+
+def filing_reads(sent: list[Sent]) -> list[Sent]:
+    """The reads of a session's life among *sent*: a change's own before its storage is called, and its confirm."""
+    return [item for item in sent if item.sql.startswith(LIFE_READ)]
+
+
+def besides_filing(sent: list[Sent]) -> list[Sent]:
+    """*sent* without each ``BEGIN`` and without the reads of a session's life that file a change."""
+    return [item for item in sent if not item.sql.startswith(("BEGIN", LIFE_READ))]
 
 
 def begins(sent: list[Sent]) -> list[str]:

@@ -2,8 +2,8 @@
 //! string in base64. A host in any language can speak it with its own JSON.
 
 use shell::machine::{
-    BudgetKey, Config, Entry, EntryKind, Fatal, HostError, Limits, ProgramKind, Reply, Request,
-    RequestKey, StartError, Status, Step, Stream, TerminalSpan, ValueKind, WriteMode,
+    BudgetKey, Config, EndState, Entry, EntryKind, Fatal, HostError, Limits, ProgramKind, Reply,
+    Request, RequestKey, StartError, Status, Step, Stream, TerminalSpan, ValueKind, WriteMode,
 };
 use shell::syntax::{ParseError, Position};
 
@@ -331,6 +331,23 @@ pub fn encode_step(step: &Step, memory: usize) -> String {
             span.start,
             span.end
         ));
+    }
+    if matches!(step.status, Status::Done(_))
+        && let Some(end) = &step.end
+    {
+        out.push_str(&format!(
+            ",\"end\":{{\"cwd\":{},\"bytes\":{}",
+            quote(&end.cwd),
+            end.bytes
+        ));
+        if let Some(exported) = &end.exported {
+            let pairs: Vec<String> = exported
+                .iter()
+                .map(|(name, value)| format!("[{},{}]", quote(name), quote(value)))
+                .collect();
+            out.push_str(&format!(",\"env\":[{}]", pairs.join(",")));
+        }
+        out.push('}');
     }
     out.push('}');
     out
@@ -669,6 +686,8 @@ pub struct WireStep {
     pub memory: u64,
     /// The completed terminal plain `cat` stdout byte range, present only on `WireStatus::Done`.
     pub terminal: Option<TerminalSpan>,
+    /// Where the line ended, present only on `WireStatus::Done`.
+    pub end: Option<EndState>,
 }
 
 /// Read what `step` left in the buffer; an `error` document is returned as `Err`.
@@ -752,6 +771,41 @@ pub fn decode_step(text: &str) -> Result<WireStep, String> {
     } else {
         None
     };
+    let end = if matches!(status, WireStatus::Done(_))
+        && let Some(obj @ Json::Object(_)) = doc.get("end")
+    {
+        let cwd = obj
+            .get("cwd")
+            .and_then(Json::text)
+            .ok_or("an end state without a directory")?;
+        let bytes = obj
+            .get("bytes")
+            .and_then(Json::as_u64)
+            .ok_or("an end state without a byte count")?;
+        let exported = match obj.get("env") {
+            None => None,
+            Some(env) => {
+                let pairs: Option<Vec<(String, String)>> = env
+                    .list()
+                    .iter()
+                    .map(|pair| match pair.list() {
+                        [Json::Text(name), Json::Text(value)] => {
+                            Some((name.clone(), value.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                Some(pairs.ok_or("an exported variable the host cannot read")?)
+            }
+        };
+        Some(EndState {
+            cwd: cwd.to_owned(),
+            bytes,
+            exported,
+        })
+    } else {
+        None
+    };
     Ok(WireStep {
         output,
         requests,
@@ -759,6 +813,7 @@ pub fn decode_step(text: &str) -> Result<WireStep, String> {
         statuses,
         memory: doc.u64_or("memory", 0),
         terminal,
+        end,
     })
 }
 

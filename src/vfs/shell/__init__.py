@@ -8,6 +8,15 @@ line passes the same gate as the caller's own call would.
 
     answer = await fs.cli("grep -rn TODO /docs | head -3", authority=alice)
     print(answer.stdout)
+
+A line run with ``fs.cli`` starts a new shell and keeps nothing. A line run
+through a session starts where the session's last line ended: the session
+keeps the shell's directory and its exported variables, and nothing else of
+the shell. A function, an alias, an option, a variable that is not exported
+and ``OLDPWD`` end with their line.
+
+    await session.cli("cd /docs && export TEAM=core")
+    answer = await session.cli("pwd; echo $TEAM")   # /docs, then core
 """
 
 from __future__ import annotations

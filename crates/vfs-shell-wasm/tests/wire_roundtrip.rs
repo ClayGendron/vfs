@@ -260,6 +260,7 @@ fn a_steps_statuses_read_back_as_themselves() {
         status: Status::Done(3),
         statuses: vec![vec![1, 0], vec![255], Vec::new()],
         terminal: None,
+        end: None,
     };
     let read = wire::decode_step(&wire::encode_step(&step, 7)).unwrap();
     assert_eq!(read.statuses, step.statuses);
@@ -412,6 +413,7 @@ fn integers_above_2_to_53_and_negative_values_cross_the_wire_unchanged() {
         status: Status::Done(-1),
         statuses: vec![vec![-1, 0, 127]],
         terminal: Some(span.clone()),
+        end: None,
     };
     let decoded_step = wire::decode_step(&wire::encode_step(&step, 0)).unwrap();
     assert_eq!(decoded_step.requests, vec![(key(2), read_req)]);
@@ -479,6 +481,7 @@ fn every_value_kind_and_fatal_variant_roundtrips_as_structured_wire_data() {
             status: Status::Ended(fatal.clone(), code),
             statuses: Vec::new(),
             terminal: None,
+            end: None,
         };
         let encoded = wire::encode_step(&step, 12);
         assert!(
@@ -511,4 +514,43 @@ fn start_config_roundtrips_brand_host_manuals_and_spellings() {
     assert_eq!(decoded.brand, config.brand);
     assert_eq!(decoded.host_manuals, config.host_manuals);
     assert_eq!(decoded.host_spellings, config.host_spellings);
+}
+
+#[test]
+fn a_done_steps_end_state_reads_back_as_itself_and_no_other_status_carries_one() {
+    use shell::machine::{EndState, Status, Step};
+    let step_with = |status: Status, end: Option<EndState>| Step {
+        output: Vec::new(),
+        requests: Vec::new(),
+        status,
+        statuses: Vec::new(),
+        terminal: None,
+        end,
+    };
+    let kept = EndState {
+        cwd: "/caf\u{e9}/a \"b\"\\c\n".to_owned(),
+        bytes: 21,
+        exported: Some(vec![
+            ("EMPTY".to_owned(), String::new()),
+            ("K".to_owned(), "line\none\ttab \u{1}\u{1f680}".to_owned()),
+        ]),
+    };
+    let done = step_with(Status::Done(0), Some(kept.clone()));
+    let text = wire::encode_step(&done, 0);
+    assert_eq!(wire::decode_step(&text).unwrap().end, Some(kept.clone()));
+
+    let over = EndState {
+        cwd: "/".to_owned(),
+        bytes: 40_000,
+        exported: None,
+    };
+    let text = wire::encode_step(&step_with(Status::Done(1), Some(over.clone())), 0);
+    assert!(!text.contains("\"env\""));
+    assert_eq!(wire::decode_step(&text).unwrap().end, Some(over));
+
+    let running = wire::encode_step(&step_with(Status::Running, Some(kept)), 0);
+    assert!(!running.contains("\"end\""));
+    assert_eq!(wire::decode_step(&running).unwrap().end, None);
+    let plain = wire::encode_step(&step_with(Status::Done(0), None), 0);
+    assert_eq!(wire::decode_step(&plain).unwrap().end, None);
 }

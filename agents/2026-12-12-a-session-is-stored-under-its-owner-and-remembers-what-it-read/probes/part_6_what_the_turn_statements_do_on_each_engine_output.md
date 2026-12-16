@@ -1,0 +1,79 @@
+# Part 6: what the statements for a turn and for the shell's state do on each engine
+
+Run on 2026-12-13 against `dev` at `63e83d8d`, by [the probe beside this page](part_6_what_the_turn_statements_do_on_each_engine.py), on SQLite 3.53.1 and on Postgres 16.16 at READ COMMITTED. The statements were sent as text, through `sqlite3` and `psycopg`, and not through the kernel store. "Waited" means a lock timeout of half a second fired; "did not wait" means the statement returned inside it. The Postgres plans were read after `ANALYZE` on 899,996 turn rows: 200,000 sessions of 4 turns with one stored state each, and one session of 100,000 turns with 50,000 stored states. Where 32 starts ran at once, the value the counter ends at and which caller's insert wins differ from run to run; the count of rows, of different numbers and of ids answered with one number do not. The plans named "written as a join" and "with the key as a subquery" are forms the spec does not take, printed beside the forms it does.
+
+- **SQLite: version:** 3.53.1
+- **SQLite: the first take of a number returns:** 1
+- **SQLite: the insert of a new turn id writes:** 1 row
+- **SQLite: a second insert of the same turn id, under the number 2, writes:** 0 rows
+- **SQLite: the turn is then read under:** 1
+- **SQLite: a take of a number for a session that has no row returns:** None
+- **SQLite: 32 starts of 16 ids at once, each on its own connection:** 16 rows, 16 different numbers, 16 ids answered with one number to every caller, and the counter stands at 31
+- **SQLite: the first store of the ground's state writes:** 1 row
+- **SQLite: a second store of the ground's state writes:** 1 row
+- **SQLite: the ground row is:** [(0, None, '{"cwd":"/b","env":{"HOME":"/"}}')]
+- **SQLite: a ground row of a second session, whose turn id is null as well, writes:** 1 row
+- **SQLite: a store of the state on turn 4 changes:** 1 row
+- **SQLite: a store of the state on turn 700 changes:** 1 row
+- **SQLite: a store of the state on a turn that has no row changes:** 0 rows
+- **SQLite: the state a line of turn 0 starts from:** []
+- **SQLite: the state a line of turn 3 starts from:** []
+- **SQLite: the state a line of turn 4 starts from:** [('{"cwd":"/a","env":{"HOME":"/"}}',)]
+- **SQLite: the state a line of turn 699 starts from:** [('{"cwd":"/a","env":{"HOME":"/"}}',)]
+- **SQLite: the state a line of turn 700 starts from:** [('{"cwd":"/b","env":{"HOME":"/"}}',)]
+- **SQLite: the state a line of turn 1000 starts from:** [('{"cwd":"/b","env":{"HOME":"/"}}',)]
+- **SQLite: the plan of the read of a turn by the session's name and the turn's id:** SEARCH s USING COVERING INDEX sqlite_autoindex_vfs_sessions_1 (owner_id=? AND id=?); SEARCH t USING INDEX sqlite_autoindex_vfs_session_turns_2 (session_key=? AND turn_id=?)
+- **SQLite: the plan of the take of a number:** SEARCH vfs_sessions USING INTEGER PRIMARY KEY (rowid=?)
+- **SQLite: the plan of the read of the state a line starts from:** SEARCH vfs_session_turns USING INDEX ix_vfs_session_turns_state (session_key=? AND number<?); SCALAR SUBQUERY 1; SEARCH vfs_sessions USING COVERING INDEX sqlite_autoindex_vfs_sessions_1 (owner_id=? AND id=?)
+- **SQLite: the plan of the store of a turn's state:** SEARCH vfs_session_turns USING INDEX sqlite_autoindex_vfs_session_turns_1 (session_key=? AND number=?)
+- **SQLite: the plan of the read of a session's key by its name:** SEARCH vfs_sessions USING COVERING INDEX sqlite_autoindex_vfs_sessions_1 (owner_id=? AND id=?)
+- **SQLite: the plan of a page of turns:** SEARCH vfs_session_turns USING INDEX sqlite_autoindex_vfs_session_turns_1 (session_key=? AND number>?)
+- **SQLite: the plan of the removal of a chunk of turns:** SEARCH vfs_session_turns USING COVERING INDEX sqlite_autoindex_vfs_session_turns_1 (session_key=? AND number=?); LIST SUBQUERY 2; SEARCH vfs_session_turns USING COVERING INDEX sqlite_autoindex_vfs_session_turns_1 (session_key=?)
+- **SQLite: the plan of the test that a turn is live:** SCAN CONSTANT ROW; SCALAR SUBQUERY 1; SEARCH vfs_session_turns USING COVERING INDEX sqlite_autoindex_vfs_session_turns_1 (session_key=? AND number=?)
+- **SQLite: turn 0 with no row is live:** True
+- **SQLite: turn 7 with a row is live:** True
+- **SQLite: turn 5000 with no row is live:** False
+- **SQLite: a page of 3 after 0:** [(1, 'msg_1'), (2, 'msg_2'), (3, 'msg_3')]
+- **SQLite: after turns 990 to 1000 are removed, msg_990 started again is numbered:** 1001
+- **SQLite: the removal of 12001 turns of one session, 5,000 to a statement, removed:** [5000, 5000, 2001]
+- **SQLite: rows of the other session left:** 0
+- **Postgres: server:** 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)
+- **Postgres: isolation:** read committed
+- **Postgres: the first transaction takes the number:** 1
+- **Postgres: a second take of a number in the same session while the first is not committed:** waited
+- **Postgres: a take of a number in another session meanwhile:** did not wait
+- **Postgres: a plain read of the session's row meanwhile:** did not wait
+- **Postgres: a read of the session's row FOR KEY SHARE meanwhile, as resolve sends it:** did not wait
+- **Postgres: a read of the session's turns meanwhile:** did not wait
+- **Postgres: a touch of the session's row meanwhile:** waited
+- **Postgres: the mark of the session's row meanwhile:** waited
+- **Postgres: after the first commits, the second transaction takes the number:** 2
+- **Postgres: a take of a number while another transaction holds the row FOR KEY SHARE:** did not wait
+- **Postgres: a second start of the same id is still waiting after one second:** True
+- **Postgres: the second start of the same id, once the first committed:** took the number 4, its insert wrote 0 rows, and it read the turn under 3
+- **Postgres: 32 starts of 16 ids at once, each on its own connection:** 16 rows, 16 different numbers, 16 ids answered with one number to every caller, and the counter stands at 30
+- **Postgres: the first store of the ground's state writes:** 1 row
+- **Postgres: a second store of the ground's state writes:** 1 row
+- **Postgres: the ground row is:** [(0, None, '{"cwd":"/b","env":{"HOME":"/"}}')]
+- **Postgres: a ground row of a second session, whose turn id is null as well, writes:** 1 row
+- **Postgres: a second store of one turn's state while the first is not committed:** waited
+- **Postgres: a read of the state a line starts from meanwhile:** did not wait
+- **Postgres: turn rows the plans were read on:** 899996
+- **Postgres: the plan of the read of a turn by the session's name and the turn's id:** Nested Loop; ->  Index Scan using uq_vfs_sessions_owner_id on vfs_sessions s; ->  Index Scan using uq_vfs_session_turns_id on vfs_session_turns t
+- **Postgres: the plan of the take of a number:** Update on vfs_sessions; ->  Index Scan using vfs_sessions_pkey on vfs_sessions
+- **Postgres: the plan of the read of the state a line starts from:** Limit; InitPlan 1 (returns $0); ->  Index Scan using uq_vfs_sessions_owner_id on vfs_sessions; ->  Index Scan Backward using ix_vfs_session_turns_state on vfs_session_turns
+- **Postgres: the rows that read visited for turn 99,999 of the session of 100,000 turns and 50,000 states:** ->  Index Scan using uq_vfs_sessions_owner_id on vfs_sessions (actual rows=1 loops=1); ->  Index Scan Backward using ix_vfs_session_turns_state on vfs_session_turns (actual rows=1 loops=1)
+- **Postgres: the state it returned:** [('{"cwd":"/b","env":{"HOME":"/"}}',)]
+- **Postgres: the plan of the same read written as a join:** Limit; ->  Sort; Sort Key: t.number DESC; ->  Nested Loop; ->  Index Scan using uq_vfs_sessions_owner_id on vfs_sessions s; ->  Index Scan using ix_vfs_session_turns_state on vfs_session_turns t
+- **Postgres: the plan of the store of a turn's state:** Update on vfs_session_turns; ->  Bitmap Heap Scan on vfs_session_turns; ->  Bitmap Index Scan on vfs_session_turns_pkey
+- **Postgres: the plan of the read of a session's key by its name:** Index Scan using uq_vfs_sessions_owner_id on vfs_sessions
+- **Postgres: the plan of a page of turns:** Limit; ->  Index Scan using vfs_session_turns_pkey on vfs_session_turns
+- **Postgres: the rows the first page of 101 visited in the session of 100,000 turns:** ->  Index Scan using vfs_session_turns_pkey on vfs_session_turns (actual rows=101 loops=1)
+- **Postgres: the rows a page of 101 after turn 50,000 visited there:** ->  Index Scan using vfs_session_turns_pkey on vfs_session_turns (actual rows=101 loops=1)
+- **Postgres: the rows a page visited in a session of 4 turns:** ->  Index Scan using vfs_session_turns_pkey on vfs_session_turns (actual rows=4 loops=1)
+- **Postgres: the rows the first page visited with the key as a subquery:** ->  Index Scan using uq_vfs_sessions_owner_id on vfs_sessions (actual rows=1 loops=1); ->  Index Scan using vfs_session_turns_pkey on vfs_session_turns (actual rows=101 loops=1)
+- **Postgres: the rows the page after turn 50,000 visited written as a join:** ->  Sort (actual rows=101 loops=1); Sort Key: t.number; Sort Method: top-N heapsort  Memory: 32kB; ->  Index Scan using uq_vfs_sessions_owner_id on vfs_sessions s (actual rows=1 loops=1); ->  Index Scan using vfs_session_turns_pkey on vfs_session_turns t (actual rows=50000 loops=1)
+- **Postgres: the plan of the removal of a chunk of turns:** Delete on vfs_session_turns; ->  Nested Loop; ->  Subquery Scan on "ANY_subquery"; ->  Limit; ->  Index Only Scan using vfs_session_turns_pkey on vfs_session_turns vfs_session_turns_1; ->  Index Scan using vfs_session_turns_pkey on vfs_session_turns
+- **Postgres: the plan of the test that a turn is live:** InitPlan 1 (returns $0); ->  Index Only Scan using vfs_session_turns_pkey on vfs_session_turns
+- **Postgres: the removal of the 100,000 turns of one session, 5,000 to a statement, removed:** 20 chunks of 5,000 and one of 0
+- **Postgres: turn rows of every other session left:** 799996

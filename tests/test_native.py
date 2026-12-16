@@ -19,6 +19,7 @@ import subprocess
 import sys
 import unicodedata
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -720,3 +721,36 @@ class TestFoldedBytes:
         for text in ("Hello\r\nWorld", "İstanbul ısı", "plain"):  # noqa: RUF001
             grams = set(iter_byte_trigrams(folded_bytes(text)))
             assert grams == unique_code_grams(text, folded=True)
+
+
+def _line(source: str, *, env: list[tuple[str, str]], **options: object) -> Any:
+    """A machine over *source* with no programs and no host, run to its end."""
+    machine = native.extension().ShellMachine(
+        source, env=env, cwd="/", name="bash", args=[], stdin=b"", programs=[], pid=1000, **options
+    )
+    while machine.step([])[2][0] == "running":
+        pass
+    return machine
+
+
+def test_the_machine_reports_an_end_state_only_when_done() -> None:
+    """Mutation guarded: an end state kept from a line a budget ended, or one that names what the host sets."""
+    env = [("HOME", "/"), ("PWD", "/"), ("TMPDIR", "/tmp/ann/s1")]
+    done = _line("export K=v; unset HOME; L=plain", env=env)
+    assert done.end_state == ("/", 2, [("K", "v")])
+
+    ended = _line("export K=v; while :; do :; done", env=env, limits={"loop_iterations": 10})
+    assert ended.end_state is None
+
+    with pytest.raises(ValueError, match="syntax"):
+        _line("if", env=env)
+
+
+def test_the_bound_on_kept_variables_is_the_crates() -> None:
+    bound = native.extension().SHELL_ENV_BYTES
+    assert bound == 32_768
+    assert native.extension().SHELL_HOST_SET == ["PWD", "TMPDIR"]
+    at = _line(f"export K=$(printf '%{bound - 1}s' x)", env=[])
+    assert at.end_state == ("/", bound, [("K", " " * (bound - 2) + "x")])
+    over = _line(f"export K=$(printf '%{bound}s' x)", env=[])
+    assert over.end_state == ("/", bound + 1, None)

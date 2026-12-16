@@ -7,10 +7,12 @@ import concurrent.futures
 import gc
 import inspect
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
 import warnings
+from datetime import timedelta
 from pathlib import Path as FsPath
 from typing import TYPE_CHECKING, Any
 
@@ -28,12 +30,14 @@ from tests.support.statements import is_statistics_statement
 from vfs import Authority, Decision, Principal, Step, WriteStep, policy
 from vfs.base import AsyncVirtualFileSystem
 from vfs.embedding import HashEmbeddingProvider
+from vfs.exceptions import ValidationError, WriteConflictError
 from vfs.models import Entry, EntryRow, SearchHit, SearchRegion
 from vfs.mounts import Kernel
 from vfs.ops import ALL_OPS, FRONT_METHODS, MANAGEMENT_METHODS, Op
 from vfs.paths import Path
 from vfs.results import ANSWERS, ErrorKind, Ranking, Rows
 from vfs.session import AsyncSession
+from vfs.session_records import AsyncSessionAudience
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
@@ -45,6 +49,7 @@ from vfs.sync import (
     Session,
     VirtualFileSystem,
 )
+from vfs.sync_session import SessionAudience
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -172,6 +177,9 @@ MANAGEMENT_CALLS: dict[str, Callable[[VirtualFileSystem], Any]] = {
     "locate": lambda fs: fs.locate("/low/l1"),
     "locate_edge": lambda fs: fs.locate_edge("/low/l1", "/high/h1"),
     "open_mounts": lambda fs: fs.open_mounts(),
+    "session": lambda fs: fs.session("c", authority=ALICE),
+    "sessions": lambda fs: fs.sessions(authority=Authority.system()),
+    "remove_session": lambda fs: fs.remove_session("alice", "c", authority=Authority.system()),
 }
 
 
@@ -352,7 +360,7 @@ def test_every_session_coroutine_has_a_sync_twin(name: str) -> None:
 
 
 def test_the_constructors_and_the_context_managers_are_twins() -> None:
-    assert len(SESSION_COROUTINES) == len(ALL_OPS) + 1  # cli, which is no op
+    assert len(SESSION_COROUTINES) == len(ALL_OPS) + 5  # cli, fork, rewind, start_turn and turns, which are no op
     _assert_twins(AsyncVirtualFileSystem.__init__, VirtualFileSystem.__init__)
     _assert_twins(AsyncSession.__init__, Session.__init__)
     _assert_twins(AsyncVirtualFileSystem.session, VirtualFileSystem.session)
@@ -858,7 +866,7 @@ def test_a_sync_session_verb_is_the_facade_call_with_the_authority_filled_in(op:
         VirtualFileSystem(storage=session_storage) as routed,
     ):
         expected = getattr(direct, op)(**CALLS[op], authority=ALICE)
-        s = routed.session(ALICE, "c")
+        s = routed.session("c", authority=ALICE)
         assert isinstance(s, Session)
         assert s.authority == ALICE and s.id == "c"
         result = getattr(s, op)(**CALLS[op])
@@ -867,12 +875,32 @@ def test_a_sync_session_verb_is_the_facade_call_with_the_authority_filled_in(op:
     assert all(authority == ALICE for _op, authority in seen(session_storage))
 
 
+def test_the_synchronous_handle_rewinds_with_files_and_previews() -> None:
+    system = Authority.system()
+    with VirtualFileSystem(storage=InMemoryStorage()) as fs:
+        assert fs.write(path="/a.md", content="first\n", authority=system).success
+        handle = fs.session("thread-7", principal="ann")
+        handle.start_turn("t1")
+        assert handle.write(path="/a.md", content="second\n").success
+
+        preview = handle.rewind(before_turn="t1", files=True, preview=True)
+        assert preview.files is not None and (preview.turns, preview.edges) == (0, 0)
+        assert [(str(row.path), row.status) for row in preview.files.rows] == [("/a.md", "updated")]
+        assert fs.read(path="/a.md", authority=system).rows[0].content == "second\n"
+
+        answer = handle.rewind(before_turn="t1", files=True)
+        assert answer.files is not None and answer.turns == 1
+        assert fs.read(path="/a.md", authority=system).rows[0].content == "first\n"
+        with pytest.raises(ValidationError, match="pass both"):
+            handle.rewind(before_turn="t1", preview=True)
+
+
 @pytest.mark.parametrize("op", sorted(ALL_OPS))
 def test_a_sync_handle_on_a_closed_facade_answers_as_the_facade(op: Op) -> None:
     """One closed fact, the facade's: a handle has none of its own."""
     storage = RecorderStorage()
     fs = VirtualFileSystem(storage=storage)
-    s = fs.session(ALICE, "c")
+    s = fs.session("c", authority=ALICE)
     fs.close()
     result = getattr(s, op)(**CALLS[op])
     assert type(result) is ANSWERS[op]
@@ -881,11 +909,50 @@ def test_a_sync_handle_on_a_closed_facade_answers_as_the_facade(op: Op) -> None:
     assert storage.calls == []
 
 
+def test_a_change_through_the_synchronous_handle_is_recorded(tmp_path: FsPath) -> None:
+    """Breaks if the sync face sends a handle's change around the kernel's filing."""
+    place = tmp_path / "mount.sqlite"
+    with VirtualFileSystem(storage=SQLiteStorage(path=str(place))) as fs:
+        s = fs.session("c", authority=ALICE)
+        s.start_turn("msg_1")
+        assert s.write(path="/tmp/alice/c/a.md", content="x").success
+    connection = sqlite3.connect(place)
+    try:
+        filed = connection.execute("SELECT turn_number, what, path FROM vfs_session_changes").fetchall()
+    finally:
+        connection.close()
+    assert filed == [(1, "made", "/tmp/alice/c/a.md")]
+
+
+def test_a_sync_session_holds_a_change_to_what_it_read_unless_the_guard_is_off() -> None:
+    """Breaks if the sync face drops ``write_guard``, or sends a handle's change around the guard."""
+    system = Authority.system()
+    with VirtualFileSystem(storage=InMemoryStorage()) as fs:
+        held, unheld = fs.session("c", authority=ALICE), fs.session("c", authority=ALICE, write_guard=False)
+        assert (held.write_guard, unheld.write_guard) == (True, False)
+        with pytest.raises(AttributeError):
+            held.write_guard = False  # ty: ignore[invalid-assignment]
+        with pytest.raises(TypeError, match=r"^write_guard is True or False$"):
+            fs.session("c", authority=ALICE, write_guard=1)  # ty: ignore[invalid-argument-type]
+        assert fs.write(path="/f.txt", content="first", authority=system).success is True
+        assert held.read("/f.txt").success is True
+        assert fs.write(path="/f.txt", content="theirs", authority=system).success is True
+
+        refused = held.write(path="/f.txt", content="mine")
+
+        assert [(error.kind, str(error.path)) for error in refused.errors] == [(ErrorKind.changed, "/f.txt")]
+        assert fs.read("/f.txt", authority=system).rows[0].content == "theirs"
+        assert unheld.write(path="/f.txt", content="mine").success is True
+        assert held.cli("cat /f.txt").stdout == "mine"
+        assert fs.write(path="/f.txt", content="theirs", authority=system).success is True
+        assert [error.kind for error in held.cli("echo mine > /f.txt").errors] == [ErrorKind.changed]
+
+
 def test_the_sync_faces_forward_a_request_key() -> None:
     """Breaks if a sync twin, or the sync session, drops ``request_key`` on its way to the router."""
     storage = RecorderStorage(replay=True)
     with VirtualFileSystem(storage=storage) as fs:
-        s = fs.session(ALICE)
+        s = fs.session(authority=ALICE)
         for face in (fs, s):
             extra: dict[str, Any] = {"authority": ALICE} if face is fs else {}
             for key in ("K-1", None):
@@ -905,7 +972,7 @@ def test_the_sync_face_and_a_session_search_the_paths_handed_on() -> None:
         found = fs.glob("/*").paths
         assert found == ("/a.md", "/b.txt")
         assert fs.search("lantern", paths=found, ext=("md",)).paths == ("/a.md",)
-        s = fs.session(ALICE)
+        s = fs.session(authority=ALICE)
         assert s.search("lantern", paths=found, ext=("md",)).paths == ("/a.md",)
 
 
@@ -924,6 +991,9 @@ def test_the_management_allowlist_is_owned_by_ops() -> None:
         "locate",
         "locate_edge",
         "open_mounts",
+        "session",
+        "sessions",
+        "remove_session",
     }
     assert frozenset(expected) == MANAGEMENT_METHODS
     assert frozenset({"cli"}) == FRONT_METHODS
@@ -989,8 +1059,8 @@ def test_the_plain_name_is_the_synchronous_face() -> None:
 async def test_a_sync_verb_on_a_foreign_running_loop_warns_once_and_serves() -> None:
     """The test's own loop is the foreign one; the notice names the caller's file, then falls silent.
 
-    Three fresh facades, whose first calls are a verb, a session verb and a
-    management method, so each hop is pinned as the first to warn.
+    Three fresh facades, whose first calls are a verb, the making of a session
+    and a management method, so each hop is pinned as the first to warn.
     """
     with VirtualFileSystem(storage=InMemoryStorage()) as fs, warnings.catch_warnings(record=True) as first:
         warnings.simplefilter("always")
@@ -999,7 +1069,7 @@ async def test_a_sync_verb_on_a_foreign_running_loop_warns_once_and_serves() -> 
         with warnings.catch_warnings(record=True) as rest:
             warnings.simplefilter("always")
             assert fs.read("/a.txt").success is True
-            assert fs.session(ALICE).read("/a.txt").success is True
+            assert fs.session(authority=ALICE).read("/a.txt").success is True
             fs.locate("/a.txt")
     assert [w.category for w in first] == [RuntimeWarning]
     assert "VirtualFileSystem.write" in str(first[0].message) and "AsyncVirtualFileSystem" in str(first[0].message)
@@ -1007,9 +1077,9 @@ async def test_a_sync_verb_on_a_foreign_running_loop_warns_once_and_serves() -> 
     assert rest == []
     with VirtualFileSystem(storage=InMemoryStorage()) as other, warnings.catch_warnings(record=True) as again:
         warnings.simplefilter("always")
-        assert other.session(ALICE).ls("/").success is True
+        assert other.session(authority=ALICE).ls("/").success is True
     assert [w.category for w in again] == [RuntimeWarning]
-    assert "VirtualFileSystem.ls" in str(again[0].message)
+    assert "VirtualFileSystem.session" in str(again[0].message)
     assert again[0].filename == __file__
     with VirtualFileSystem(storage=InMemoryStorage()) as third, warnings.catch_warnings(record=True) as managed:
         warnings.simplefilter("always")
@@ -1117,3 +1187,45 @@ def test_a_policy_that_calls_the_synchronous_face_is_refused_not_hung() -> None:
     assert len(seen_refusal) == 1
     assert seen_refusal[0].success is False
     assert seen_refusal[0].errors[0].kind is ErrorKind.invalid
+
+
+def test_the_session_calls_have_twins_that_answer_as_the_kernels_own() -> None:
+    """Guards a facade whose ``session``, ``sessions`` or ``remove_session`` is missing or answers another way."""
+    with VirtualFileSystem(storage=InMemoryStorage()) as fs:
+        room = fs.session("c", audience=["ann", "bob"], actor="bot")
+        assert isinstance(room, Session) and isinstance(room.audience, SessionAudience)
+        assert (room.owner_id, room.audience.id, room.audience.members) == (
+            room.owner_id,
+            room.owner_id,
+            ("ann", "bob"),
+        )
+        assert room.owner_id.startswith("audience:")
+        assert room.audience.add_member("cy").added == ("cy",)
+        assert room.audience.remove_member("cy").removed == ("cy",)
+        assert room.audience.set_members(["ann", "bob", "dee"]).members == ("ann", "bob", "dee")
+        assert fs.session("c", audience=["dee", "bob", "ann"], actor="bot").owner_id == room.owner_id
+        own = fs.session("c", principal="ann")
+        with pytest.raises(ValidationError, match="takes no member"):
+            own.audience.add_member("bob")
+        page = fs.sessions(authority=Authority.system())
+        assert [(row.owner_id, row.id) for row in page.rows] == [(room.owner_id, "c"), ("ann", "c")]
+        assert [row.id for row in fs.sessions(subject="dee", limit=1, authority=Authority.system()).rows] == ["c"]
+        with pytest.raises(WriteConflictError, match="only the system authority lists sessions"):
+            fs.sessions()
+        assert fs.remove_session("ann", "c", authority=Authority.system()) is True
+        assert fs.remove_session("ann", "c", authority=Authority.system()) is False
+    twins: list[tuple[type, type, str]] = [
+        (VirtualFileSystem, AsyncVirtualFileSystem, name) for name in ("session", "sessions", "remove_session")
+    ]
+    twins += [(SessionAudience, AsyncSessionAudience, name) for name in ("add_member", "remove_member", "set_members")]
+    for face, kernel, name in twins:
+        ours, theirs = inspect.signature(getattr(face, name)), inspect.signature(getattr(kernel, name))
+        assert list(ours.parameters) == list(theirs.parameters), name
+
+
+def test_session_lifetime_is_passed_to_the_kernel() -> None:
+    with VirtualFileSystem(storage=InMemoryStorage(), session_lifetime=None) as fs:
+        fs.session("c", principal="ann")
+        assert fs.sessions(authority=Authority.system()).rows[0].expires_at is None
+    with pytest.raises(ValueError, match="session_lifetime must be None or a timedelta greater than zero"):
+        VirtualFileSystem(storage=InMemoryStorage(), session_lifetime=timedelta(0))

@@ -852,6 +852,8 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SHELL_BUDGET_STATUS", crate::shell_binding::BUDGET_STATUS)?;
     m.add("SHELL_DEADLINE_STATUS", crate::shell_binding::DEADLINE_STATUS)?;
     m.add("SHELL_CANCELLED_STATUS", crate::shell_binding::CANCELLED_STATUS)?;
+    m.add("SHELL_ENV_BYTES", crate::shell_binding::ENV_BYTES)?;
+    m.add("SHELL_HOST_SET", crate::shell_binding::HOST_SET.to_vec())?;
     m.add("SHELL_UNCOUNTED_OPS", crate::shell_binding::UNCOUNTED_OPS.to_vec())?;
     m.add("SHELL_GREP_LONG_NAMES", shell::programs::grep_long_names())?;
     m.add_function(wrap_pyfunction!(distinct_gram_count, m)?)?;

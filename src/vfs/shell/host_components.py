@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, Severity, classified
+from vfs.session_folders import TEMP_PATH_KEY, folder_hint
 from vfs.shell.invocation import (
     Invocation,
     Ran,
@@ -57,6 +58,7 @@ class RefusalLog:
         self._limit = limit
         self._facts: dict[tuple[str, str | None, str], ResultError] = {}
         self._unkept = 0
+        self._owed_hint: str | None = None
 
     @property
     def evidence(self) -> list[ResultError]:
@@ -70,6 +72,7 @@ class RefusalLog:
 
     def keep(self, fact: ResultError) -> None:
         """Keep ``fact`` as a warning of the line, once, while fewer than the limit are kept."""
+        self._owe_hint(fact)
         key = (str(fact.kind), fact.path, fact.message)
         if key in self._facts:
             return
@@ -78,11 +81,21 @@ class RefusalLog:
             return
         self._facts[key] = fact.model_copy(update={"severity": Severity.warning})
 
+    def take_hint(self) -> str | None:
+        """The folder sentence owed since the last take, once: a verb was refused beneath ``/tmp``, kept or not."""
+        owed, self._owed_hint = self._owed_hint, None
+        return owed
+
+    def _owe_hint(self, fact: ResultError) -> None:
+        if TEMP_PATH_KEY in (fact.data or {}):
+            self._owed_hint = folder_hint((fact.data or {})[TEMP_PATH_KEY])
+
     def refusal(self, result: Outcome, *, keep: bool = True) -> tuple[str, object] | None:
         """The host error for a refused verb, kept as evidence; ``None`` when the verb succeeded."""
         if result.success:
             return None
         fact = result.failures[0]
+        self._owe_hint(fact)
         if keep:
             self.keep(fact)
         if fact.kind == ErrorKind.wrong_kind:

@@ -7,10 +7,18 @@ from pathlib import PurePosixPath
 
 import pytest
 
-from vfs.exceptions import ValidationError
+from vfs.exceptions import NotFoundError, ValidationError, VFSError
 from vfs.paths import normalize_path
-from vfs.results import ErrorKind
-from vfs.session_ids import SESSION_ID_MAX_BYTES, check_session_id, new_session_id
+from vfs.results import ErrorKind, classified
+from vfs.session_ids import (
+    SESSION_ID_MAX_BYTES,
+    check_session_id,
+    check_turn_id,
+    new_session_id,
+    new_session_life,
+    session_error,
+    turn_refusal,
+)
 
 LAWFUL = {
     "plain": "conv_123",
@@ -100,3 +108,60 @@ def test_a_made_id_is_thirty_lawful_characters() -> None:
     for value in made:
         assert len(value) == 30 and value.startswith("ses_")
         assert check_session_id(value) == value
+
+
+def test_a_life_is_twenty_six_lower_case_characters_and_a_thousand_made_are_a_thousand_different() -> None:
+    made = {new_session_life() for _ in range(1_000)}
+    assert len(made) == 1_000
+    for value in made:
+        assert len(value) == 26 and value == value.lower() and value.isalnum() and value.isascii()
+
+
+def test_a_session_error_is_of_the_class_its_kind_maps_to_and_names_its_op() -> None:
+    error = session_error(classified(ErrorKind.not_found, detail="gone"), op="audience")
+    assert isinstance(error, NotFoundError)
+    assert error.result is not None and error.result.errors[0].kind is ErrorKind.not_found
+    assert error.result.ops == ("audience",) and "gone" in str(error)
+    assert type(session_error(classified(ErrorKind.unavailable, detail="later"))) is VFSError
+
+
+# ---------------------------------------------------------------------------
+# A turn id
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("case", [*LAWFUL, *UNLAWFUL])
+def test_a_turn_id_is_held_to_every_rule_of_a_session_id(case: str) -> None:
+    """Mutant: give a turn id a rule of its own, and an id one check takes the other refuses."""
+    if case in LAWFUL:
+        assert check_turn_id(LAWFUL[case]) == check_session_id(LAWFUL[case]) == LAWFUL[case]
+        return
+    with pytest.raises(ValidationError) as of_session:
+        check_session_id(UNLAWFUL[case])
+    with pytest.raises(ValidationError) as of_turn:
+        check_turn_id(UNLAWFUL[case])
+    assert of_turn.value.result is not None and of_session.value.result is not None
+    [turn], [session] = of_turn.value.result.errors, of_session.value.result.errors
+    assert turn.kind is ErrorKind.invalid
+    assert turn.message == session.message.replace("a session id", "a turn id")
+    assert "a session id" not in turn.message
+
+
+@pytest.mark.parametrize("value", [123, None, uuid.UUID(int=7), b"msg"], ids=["int", "none", "uuid", "bytes"])
+def test_a_turn_id_that_is_no_str_raises_type_error(value: object) -> None:
+    with pytest.raises(TypeError, match=f"a turn id is a str, got {type(value).__name__}"):
+        check_turn_id(value)
+
+
+def test_a_turn_refusal_says_turn_and_names_its_op() -> None:
+    refusal = turn_refusal("a turn id may not be empty")
+    assert isinstance(refusal, ValidationError)
+    assert refusal.result is not None and refusal.result.ops == ("start_turn",)
+    [error] = refusal.result.errors
+    assert (error.kind, error.message) == (ErrorKind.invalid, "Invalid: a turn id may not be empty")
+    with pytest.raises(ValidationError) as named:
+        check_turn_id("a/b", op="rewind")
+    assert named.value.result is not None and named.value.result.ops == ("rewind",)
+    with pytest.raises(ValidationError) as default:
+        check_turn_id("")
+    assert default.value.result is not None and default.value.result.ops == ("start_turn",)

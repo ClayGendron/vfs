@@ -127,7 +127,8 @@ def _sampled() -> list[tuple[str, str, dict[str, Any], bool, bool]]:
     chosen = [case for case in _cases() if case[0] not in known and "# tier: program" not in case[1]]
     # A line's answer is text: a case whose recorded output is not UTF-8 is held on the reference host alone.
     chosen = [case for case in chosen if "stdout_base64" not in case[2] and "stderr_base64" not in case[2]]
-    return chosen[::SAMPLE]
+    # A caller with no session has no /tmp here, so a case that works there is held on the reference host alone.
+    return [case for case in chosen[::SAMPLE] if "/tmp" not in case[1]]
 
 
 @pytest.mark.slow
@@ -1391,7 +1392,7 @@ async def test_every_line_result_names_its_call() -> None:
         await fs.cli("if", authority=ADA),
         await fs.cli("echo hi", authority=SYSTEM),
         await run_line(fs, "echo hi", ADA, limits={"nope": 1}),
-        await fs.session(ADA).cli("if"),
+        await (await fs.session(authority=ADA)).cli("if"),
     ]
     assert [r.ops for r in results] == [("cli",)] * 5
     assert [r.success for r in results] == [True, False, False, False, False]
@@ -1440,14 +1441,15 @@ async def test_a_line_result_under_a_budget_cuts_its_output_by_lines_and_keeps_i
     line = 'for ((i=1;i<=1000;i++)); do echo "line $i"; done; cat /nope'
     result = await AsyncVirtualFileSystem().cli(line, authority=ADA)
     text = result.to_str(budget=500)
-    kept = "".join(f"line {i}\n" for i in range(1, 38))
+    kept = "".join(f"line {i}\n" for i in range(1, 31))
     marker = (
-        "[output truncated: 8644 characters removed, 964 rows remaining; narrow the command or redirect it to a file]"
+        "[output truncated: 8662 characters removed, 970 rows remaining; "
+        "nothing was saved: narrow the command or redirect it to a file]"
     )
     whole = str(result)
     facts = whole.split("\n\n")[-1]
-    assert text == f"{kept}{marker}\n\n{facts}"
-    assert len(text) == 497
+    assert text == f"{kept}{marker}\ncat: /nope: No such file or directory\n\n{facts}"
+    assert len(text) == 498
     assert result.stdout.count("\n") == 1_000
     assert whole == f"{result.stdout}cat: /nope: No such file or directory\n\n{facts}"
     assert facts.startswith("WARNING /nope: Not found") and len(whole) == 9_032
@@ -1460,20 +1462,20 @@ async def test_a_line_result_under_a_budget_cuts_its_output_by_lines_and_keeps_i
 
 async def test_a_session_runs_a_line_as_its_authority() -> None:
     fs = AsyncVirtualFileSystem()
-    session = fs.session(ADA)
+    session = await fs.session(authority=ADA)
     assert (await session.cli("echo $((6 * 7))")).stdout == "42\n"
 
 
 def test_the_sync_facade_runs_a_line() -> None:
     with VirtualFileSystem() as fs:
         assert fs.cli("printf '%s\\n' a b | wc -l", authority=ADA).stdout == "2\n"
-        session = fs.session(ADA)
+        session = fs.session(authority=ADA)
         assert session.cli("echo hi", stdin=b"").stdout == "hi\n"
 
 
 def test_a_closed_facade_answers_a_line_with_a_classified_refusal() -> None:
     fs = VirtualFileSystem()
-    session = fs.session(ADA)
+    session = fs.session(authority=ADA)
     fs.close()
     closed_facade = fs.cli("echo hi", authority=ADA)
     assert session.cli("echo hi") == closed_facade
@@ -1913,3 +1915,28 @@ async def test_shell_mv_and_cp_overwrite_by_default_and_respect_n_and_f() -> Non
     assert mv_nf.exit_code == 0, mv_nf.stderr
     assert (await fs.read("/target.txt", authority=SYSTEM)).rows[0].content == "moved2\n"
     await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# A line run through a session is told its folder
+# ---------------------------------------------------------------------------
+
+
+async def test_a_line_through_a_session_finds_its_folder_in_tmpdir() -> None:
+    fs = AsyncVirtualFileSystem()
+    session = await fs.session("c", principal="ada")
+
+    told = await session.cli('echo "$TMPDIR"; echo kept > "$TMPDIR/out.txt"; cat "$TMPDIR/out.txt"')
+    own = await run_line(fs, 'echo "$TMPDIR"', session.authority, env=[("TMPDIR", "/elsewhere")])
+
+    assert (told.stdout, told.exit_code) == ("/tmp/ada/c\nkept\n", 0), told.stderr
+    assert own.stdout == "/elsewhere\n"
+
+
+async def test_a_line_with_no_session_has_no_tmpdir() -> None:
+    fs = AsyncVirtualFileSystem()
+    await fs.session("c", principal="ada")
+
+    told = await fs.cli('echo "[$TMPDIR]"', authority=ADA)
+
+    assert told.stdout == "[]\n"

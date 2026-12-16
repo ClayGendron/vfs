@@ -30,6 +30,13 @@ with no column yet, so the drift test can pin each model to its own table.
 Binary collation is pinned in DDL on path/name key columns — a
 pagination-correctness and LIKE-sargability prerequisite, not an ordering
 nicety.
+
+``vfs_session_changes`` is the record of what sessions changed on this
+mount: one row for each entry a change through a session made, wrote,
+moved, deleted, restored or destroyed, and for each edge it made, changed
+or removed, with what the entry was before. A row is written in the
+change's own transaction, names its session by the session's life and
+nothing else, and is removed only when that life is ended.
 """
 
 from __future__ import annotations
@@ -140,7 +147,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 39
+SCHEMA_FORMAT_VERSION: Final = 41
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -226,6 +233,15 @@ def _on_side(*, trashed: bool) -> dict[str, Any]:
     An engine outside the two builds the index whole, which serves the same reads with the other side in it.
     """
     predicate = text("deleted_at IS NOT NULL" if trashed else "deleted_at IS NULL")
+    return {"sqlite_where": predicate, "postgresql_where": predicate}
+
+
+def _in_a_set() -> dict[str, Any]:
+    """The predicate of an index that holds the rows of deleted sets alone, as :func:`_on_side` gives a side.
+
+    Only a deleted row names a root, and every reader compares the root, which implies the predicate on each engine.
+    """
+    predicate = text("trash_root_id IS NOT NULL")
     return {"sqlite_where": predicate, "postgresql_where": predicate}
 
 
@@ -357,6 +373,7 @@ class VFSTables(NamedTuple):
     principal_revisions: Table
     replays: Table
     replay_pages: Table
+    session_changes: Table
 
     def content_joined(self) -> FromClause:
         """Entries LEFT-joined to content on ``entry_id`` — the one canonical join."""
@@ -518,7 +535,8 @@ def build_vfs_tables(
             "name_generation",
             **_on_side(trashed=True),
         ),
-        Index("ix_vfs_entries_trash_root", "trash_root_id"),
+        # A deleted set by its root, and its rows beneath a path as one range: a restore, a purge, the rights gate.
+        Index("ix_vfs_entries_trash_root_path", "trash_root_id", "path", **_in_a_set()),
         # The twin lookups: a body hash shared by many rows is found by index, never a scan.
         Index("ix_vfs_entries_content_hash", "content_hash"),
         # The unrendered count, the pending probe and the pending page's keyset seek over live rows.
@@ -674,6 +692,38 @@ def build_vfs_tables(
             postgresql_where=fs_where,
             # The stub narrows ``dialect`` to str; the runtime accepts a tuple.
         ).ddl_if(dialect=("sqlite", "postgresql")),  # ty: ignore[invalid-argument-type]
+        schema=schema,
+        sqlite_autoincrement=True,
+    )
+
+    # What sessions changed here: one row an entry, written in the change's own transaction under the
+    # session's life. No owner, id or key is written: a life is never given to another session.
+    session_changes = Table(
+        "vfs_session_changes",
+        metadata,
+        Column("id", BigInteger().with_variant(Integer, "sqlite"), Identity(), primary_key=True),
+        Column("life", BytewiseString(ULID_LENGTH), nullable=False),
+        Column("turn_number", BigInteger, nullable=False),
+        Column("call_id", ULIDKey()),
+        Column("what", String(16), nullable=False),
+        Column("kind", String(32), nullable=False),
+        Column("entry_id", ULIDKey(), nullable=False),
+        Column("path", BytewiseString(MAX_PATH_LENGTH), nullable=False),
+        Column("path_before", BytewiseString(MAX_PATH_LENGTH)),
+        Column("version_before", BigInteger),
+        Column("version_after", BigInteger),
+        Column("mime_before", String(MAX_SEGMENT_LENGTH)),
+        Column("executable_before", Boolean),
+        Column("target_id", ULIDKey()),
+        Column("edge_type", String(MAX_SEGMENT_LENGTH)),
+        Column("weight_before", Float),
+        Column("distance_before", Float),
+        Column("provenance_before", String(16)),
+        Column("context_before", String(MAX_LINK_CONTEXT_LENGTH)),
+        # The id of the oldest row of the entry that a rewind's step undid; null on every other row.
+        Column("undoes", BigInteger().with_variant(Integer, "sqlite")),
+        # The one read, newest first from a turn on, and the ending of a life are each a range of this.
+        Index("ix_vfs_session_changes_life", "life", "turn_number", "id"),
         schema=schema,
         sqlite_autoincrement=True,
     )
@@ -1046,6 +1096,7 @@ def build_vfs_tables(
         principal_revisions=principal_revisions,
         replays=replays,
         replay_pages=replay_pages,
+        session_changes=session_changes,
     )
 
 

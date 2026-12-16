@@ -278,10 +278,14 @@ from vfs import (
 `cli` and `exec` return a `Run`: what was printed and how it exited. Its `success` says whether the line or the thing was run as written, and `exit_code` says how it fared, so a program that ran and exited 1 is `success=True` with `exit_code=1`. A `Run` holds no rows and has no length. `statuses` and `fuel_used` are a line's, and `exec` leaves them empty and 0. [The Shell](../shell.md) says how a line runs.
 
 ```python
-from vfs import Run
+from vfs import Run, SavedStream
 ```
 
 ::: vfs.Run
+
+A `cli` or an `exec` made through a [session](../glossary.md#session) returns at most 32,768 characters of its two streams. A stream past its share keeps its first whole lines and one marker line, and the whole stream is saved as a file in the [session folder](../glossary.md#session-folder). `Run.saved` names each file with a `SavedStream`.
+
+::: vfs.SavedStream
 
 ## The Text of an Answer
 
@@ -315,7 +319,7 @@ The errors grow with the distinct failures of the call, and no budget bounds the
 
 A listing page cut by the budget prints a `more: after=` key that skips no row the text left out. Passed on as `after`, the key resumes the listing. It may show again a row the text already showed, as a tree can, but it never loses one. When not even the first row fits, the page prints no `more:` line, and the marker's hint says how to narrow the call.
 
-A `Run` is cut the same way, by the lines the program printed. It keeps the lines that fit, then the marker, then every fact. The marker of a `cli` line ends with "narrow the command or redirect it to a file".
+A `Run` is cut the same way, by the lines the program printed, and each of its two streams is cut by itself. A stream of at most half the budget is kept whole and the other takes the rest, so a short standard error is shown beside a long standard output. A stream past its share keeps the lines that fit and then its own marker, and every fact follows. Where `Run.saved` names the file that holds a stream, its marker ends with the path, as "stdout is saved whole in /tmp/ann/thread-7/output/k5v2p7m3q4x4c3d2n6b2r7t5wa.stdout.txt", and counts against that file. Where nothing was saved, the marker of a `cli` line ends with "nothing was saved: narrow the command or redirect it to a file", and the marker of an `exec` with "nothing was saved".
 
 The declared budget is 32,768 characters. A caller opts in by passing `budget=32_768`.
 

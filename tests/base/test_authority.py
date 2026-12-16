@@ -249,7 +249,8 @@ async def test_a_keyed_call_needs_a_named_caller(caplog: pytest.LogCaptureFixtur
         assert seen(storage) == [("write", expected)]
     storage = RecorderStorage(replay=True)
     fs = RecorderFS(storage)
-    assert (await fs.session(ALICE).write(path="/f.txt", content="x", request_key="k")).success is True
+    session = await fs.session(authority=ALICE)
+    assert (await session.write(path="/f.txt", content="x", request_key="k")).success is True
     assert seen(storage) == [("write", ALICE)]
     # Without a key, the anonymous calls run as they always have.
     for unkeyed in (RecorderFS(storage).write(path="/f.txt", content="x"), RecorderFS(storage).write([])):
@@ -323,7 +324,7 @@ async def test_a_session_verb_is_the_direct_call_with_the_authority_filled_in(op
     direct = AsyncVirtualFileSystem(storage=direct_storage)
     routed = AsyncVirtualFileSystem(storage=session_storage)
     expected = await getattr(direct, op)(**CALLS[op], authority=ALICE)
-    s = routed.session(ALICE, "c")
+    s = await routed.session("c", authority=ALICE)
     assert s.authority == ALICE and s.id == "c"
     result = await getattr(s, op)(**CALLS[op])
     assert result == expected
@@ -347,15 +348,20 @@ def test_session_verbs_take_no_identity_argument(op: Op) -> None:
 
 @pytest.mark.parametrize("face", [AsyncSession, Session])
 def test_a_session_cannot_reach_a_mount(face: type) -> None:
-    # A mount carries its storage, and reaching the storage would go around
-    # permissions: a session is the verbs, cli, its authority and its id, nothing else.
+    # A mount carries its storage, and reaching the storage would go around permissions.
+    # A session is the verbs, cli, its turns, its fork, its authority, its name and its people.
     public = {name for name in dir(face) if not name.startswith("_")}
-    assert public == ALL_OPS | {"authority", "cli", "id"}
+    turns = {"fork", "parent", "rewind", "start_turn", "turn", "turns"}
+    assert public == ALL_OPS | turns | {"audience", "authority", "cli", "id", "owner_id", "temp_path", "write_guard"}
+    facts = {"authority": "Authority", "id": "str", "owner_id": "str", "audience": f"{face.__name__}Audience"}
+    facts |= {"temp_path": "str | None", "write_guard": "bool"}
+    facts |= {"rewind": "Rewind", "start_turn": "Turn", "turn": "Turn | None", "turns": "TurnPage"}
+    facts |= {"fork": face.__name__, "parent": "SessionParent | None"}
     for name in sorted(public):
         member = inspect.getattr_static(face, name)
         returns = inspect.signature(member.fget if isinstance(member, property) else member).return_annotation
         # A verb answers with the type the table of answers names for it, and nothing wider.
-        expected = ANSWERS[name].__name__ if name in ANSWERS else {"authority": "Authority", "id": "str"}[name]
+        expected = ANSWERS[name].__name__ if name in ANSWERS else facts[name]
         assert returns == expected, name
     lifecycle = {"close", "closed", "__enter__", "__exit__", "__aenter__", "__aexit__"}
     assert lifecycle.isdisjoint(dir(face))
@@ -364,7 +370,7 @@ def test_a_session_cannot_reach_a_mount(face: type) -> None:
 async def test_a_session_needs_no_default_on_the_filesystem() -> None:
     storage = RecorderStorage()
     fs = AsyncVirtualFileSystem(storage=storage)
-    s = fs.session(ALICE)
+    s = await fs.session(authority=ALICE)
     assert (await s.ls("/")).success is True
     assert seen(storage) == [("ls", ALICE)]
 
@@ -389,6 +395,8 @@ async def test_accept_body_discloses_nothing_to_other_actors(monkeypatch: pytest
 
         monkeypatch.setattr(offload_module, "call_offloaded", trap_hop)
 
+        # A session is made before the count: making it makes its folder, which is the storage's work.
+        bound = await fs.session(authority=ALICE)
         stmts = recorded(storage)
         refusals = [
             await fs.accept_body("/f.txt", authority=ALICE),  # owner
@@ -397,7 +405,7 @@ async def test_accept_body_discloses_nothing_to_other_actors(monkeypatch: pytest
             await fs.accept_body("/f.txt", authority=ANON),  # explicit anonymous
             await fs.accept_body("/f.txt"),  # omitted authority (no system default)
             await fs.accept_body("/does-not-exist.txt", authority=ALICE),  # nonexistent path -> identical refusal
-            await fs.session(ALICE).accept_body("/f.txt"),  # bound non-system session
+            await bound.accept_body("/f.txt"),  # bound non-system session
             await storage.accept_body(path=Path("/f.txt"), authority=None),  # direct storage authority=None
             await storage.accept_body(path=Path("/f.txt"), authority=ALICE),  # direct storage non-system
         ]
@@ -409,7 +417,7 @@ async def test_accept_body_discloses_nothing_to_other_actors(monkeypatch: pytest
 
         # Default system authority and bound system sessions (async + sync) succeed.
         sys_fs = AsyncVirtualFileSystem(storage=storage, default_authority=SYSTEM)
-        ans = await sys_fs.session(SYSTEM).accept_body("/f.txt")
+        ans = await (await sys_fs.session(authority=SYSTEM)).accept_body("/f.txt")
         assert ans.success is True and ans.one().status == "updated" and ans.one().version == 2
         again = await sys_fs.accept_body("/f.txt")
         assert again.success is True and again.one().status == "unchanged" and again.one().version == 2
@@ -420,9 +428,9 @@ async def test_accept_body_discloses_nothing_to_other_actors(monkeypatch: pytest
 def test_accept_body_authority_on_sync_face() -> None:
     with VirtualFileSystem(storage=InMemoryStorage(), default_authority=SYSTEM) as sync_fs:
         assert sync_fs.write(path="/s.txt", content="hello").success is True
-        denied = sync_fs.session(ALICE).accept_body("/s.txt")
+        denied = sync_fs.session(authority=ALICE).accept_body("/s.txt")
         assert denied.success is False and denied.errors[0].kind is ErrorKind.permission_denied
-        ok = sync_fs.session(SYSTEM).accept_body("/s.txt")
+        ok = sync_fs.session(authority=SYSTEM).accept_body("/s.txt")
         assert ok.success is True and ok.one().status == "unchanged"
 
 
@@ -454,7 +462,8 @@ def _door_function(entry: str) -> Callable[..., object]:
 def test_each_door_passes_the_token_at_exactly_one_site() -> None:
     """A door that drops the token, passes it twice or through a local name, or a token used outside a door fails.
 
-    So does a door that takes a provenance on its own, and a rebuild door that is public or exported.
+    So does a door that takes a provenance on its own, and a rebuild door that is public or exported:
+    the one public rebuild door is ``in_session``, which only the kernel calls and a lint holds to that.
     """
     doors = (*vfs.authority._DOORS, *vfs.authority._REBUILD_DOORS)
     for entry in doors:
@@ -463,7 +472,8 @@ def test_each_door_passes_the_token_at_exactly_one_site() -> None:
     source = pathlib.Path(vfs.authority.__file__).read_text()
     assert len(re.findall(r"\b_DOOR\b", source)) == len(doors) + 2
     for entry in vfs.authority._REBUILD_DOORS:
-        assert entry.startswith("_") and inspect.isfunction(getattr(vfs.authority, entry)), entry
+        private = entry.startswith("_") and inspect.isfunction(getattr(vfs.authority, entry))
+        assert private or entry == "Authority.in_session", entry
         assert entry not in vfs.authority._DOORS and entry not in vfs.__all__, entry
 
 

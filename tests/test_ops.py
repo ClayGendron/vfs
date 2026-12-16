@@ -447,3 +447,9 @@ def test_no_declared_name_is_missing_from_its_op() -> None:
             str_params = {spec.name for spec in PARAMS[op] if spec.kind == "str"}
             assert names <= str_params, (table_name, op, names - str_params)
             assert names, (table_name, op)
+
+
+def test_making_listing_and_removing_sessions_are_management_methods() -> None:
+    """Each spans the kernel's own records and no mount, so none is an op a mount masks or a shell runs."""
+    assert {"session", "sessions", "remove_session"} <= MANAGEMENT_METHODS
+    assert not {"session", "sessions", "remove_session"} & ALL_OPS

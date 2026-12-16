@@ -1,4 +1,4 @@
-"""Verified version-body reads for ``DatabaseStorage`` — ``read(version=N)`` and ``_read_versions``.
+"""Verified version-body reads for ``DatabaseStorage`` — ``read(version=N)`` and ``read_versions``.
 
 Serves floor-seek reads (newest stored body at or below ``N``, carrying that stored row's
 own ``version`` and ``vid``) through one verification pipeline backed by
@@ -12,15 +12,16 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 from sqlalchemy import and_, column, literal, select, true, union_all, values
 
 from vfs.batching import byte_chunked
-from vfs.models import EntryRow
+from vfs.models import CONTENT_KINDS, EntryRow
 from vfs.models.rows import vid_at
 from vfs.models.version import BodyField, body_field
 from vfs.models.versioning import SNAPSHOT_INTERVAL
-from vfs.results import ErrorKind, ResultError, Rows, classified
+from vfs.results import ErrorKind, ResultError, Rows, classified, wrong_kind
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, arm_budget, chunked, raw_content
 from vfs.storage.backends.database.integrity import BodyCheck, Finding
 from vfs.storage.backends.database.membership import membership, pair_select_statements
 from vfs.storage.backends.database.reads import ALWAYS_ON_FIELDS, admit_live_files
+from vfs.storage.backends.database.rights import RIGHTS_FIELDS
 from vfs.storage.backends.database.slices import SQL_INT_MAX
 
 if TYPE_CHECKING:
@@ -31,23 +32,18 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.models.rows import VFSTables
-    from vfs.paths import Path
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.rights import Visibility
+    from vfs.storage.session_changes import VersionReadTarget
     from vfs.vid import Vid, VidMint
 
 _HISTORICAL_META_FIELDS: Final[frozenset[str]] = frozenset(
     {"path", "kind", "version", "vid", "content_hash", "size_bytes", "source", "created_at"}
 )
-
-
-class VersionReadTarget(NamedTuple):
-    """Internal version-read target for ``DatabaseStorage._read_versions``."""
-
-    path: Path
-    version: int
-    columns: frozenset[str] | None = None
-    verify: bool = True
+# What admission reads of an entry named by its id; a view adds the rights fields.
+_NAMED_FIELDS: Final[frozenset[str]] = frozenset(
+    {"entry_id", "path", "kind", "version", "content_hash", "body_version"}
+)
 
 
 class _Admitted(NamedTuple):
@@ -404,17 +400,23 @@ async def _admit_targets(
     view: Visibility | None,
     errors: list[ResultError],
 ) -> list[_Admitted]:
-    """Validate version bounds, screen live file targets against rights, and collect admitted entries."""
-    valid_paths = [target.path for target in targets if not _bad_version(target.version)]
+    """Validate version bounds, screen each target against rights, and collect admitted entries.
+
+    A target with no entry id is the live file at its path. A target
+    that names its entry is that entry's row, live or deleted.
+    """
+    lawful = [target for target in targets if not _bad_version(target.version)]
     admitted_rows, refusals = await admit_live_files(
         session,
         tables,
         profile,
         membership_budget,
-        valid_paths,
+        [target.path for target in lawful if target.entry_id is None],
         ALWAYS_ON_FIELDS | {"content_hash", "body_version"},
         view,
     )
+    named = sorted({target.entry_id for target in lawful if target.entry_id is not None})
+    by_id = await _rows_by_id(session, tables, profile, membership_budget, named, view)
 
     admitted: list[_Admitted] = []
     for idx, target in enumerate(targets):
@@ -427,10 +429,15 @@ async def _admit_targets(
                 )
             )
             continue
-        if (refusal := refusals.get(target.path)) is not None:
+        if target.entry_id is not None:
+            mapping = by_id.get(target.entry_id)
+            refusal = _named_refusal(target, mapping, view)
+        else:
+            refusal, mapping = refusals.get(target.path), admitted_rows.get(target.path)
+        if refusal is not None:
             errors.append(refusal)
             continue
-        mapping = admitted_rows[target.path]
+        assert mapping is not None
         if target.version > mapping["version"]:
             errors.append(classified(ErrorKind.not_found, target.path, detail=f"no version {target.version}"))
             continue
@@ -444,6 +451,37 @@ async def _admit_targets(
             )
         )
     return admitted
+
+
+async def _rows_by_id(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    entry_ids: Sequence[str],
+    view: Visibility | None,
+) -> dict[str, RowMapping]:
+    """The row of each of *entry_ids*, live or deleted, one statement a membership chunk on the entry-id index."""
+    entry = tables.entry
+    fields = sorted(_NAMED_FIELDS | (RIGHTS_FIELDS if view is not None else frozenset()))
+    rows: dict[str, RowMapping] = {}
+    for chunk in chunked(entry_ids, membership_budget):
+        by_id = select(*(entry.c[field] for field in fields)).where(membership(entry.c.entry_id, chunk, profile))
+        rows.update({row["entry_id"]: row for row in (await session.execute(by_id)).mappings()})
+    return rows
+
+
+def _named_refusal(
+    target: VersionReadTarget, mapping: RowMapping | None, view: Visibility | None
+) -> ResultError | None:
+    """Why a target that names its entry is not read: absent or unlisted, not a file, or not the caller's to read."""
+    if mapping is None or (view is not None and not view.shows(mapping)):
+        return classified(ErrorKind.not_found, target.path)
+    if mapping["kind"] not in CONTENT_KINDS:
+        return wrong_kind(mapping["kind"], target.path)
+    if view is not None and not view.reads(mapping):
+        return classified(ErrorKind.permission_denied, target.path)
+    return None
 
 
 def _version_meta_columns(tables: VFSTables) -> tuple[Any, ...]:

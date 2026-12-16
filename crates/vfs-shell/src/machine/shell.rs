@@ -495,6 +495,41 @@ impl Shell {
             .collect()
     }
 
+    /// Where this shell stands and what it has exported, for a line that ran to its end.
+    ///
+    /// The bytes are counted before any value is copied, so variables over `limit` cost a
+    /// count and are not reported. The names of `HOST_SET` are neither counted nor reported.
+    pub fn end_state(&self, limit: usize) -> super::EndState {
+        let kept: Vec<(String, &str)> = self
+            .vars
+            .names()
+            .into_iter()
+            .filter(|name| !super::HOST_SET.contains(&name.as_str()))
+            .filter_map(|name| {
+                let var = self.vars.get(&name)?;
+                match var.value.as_ref()? {
+                    Value::Scalar(text) if var.has(super::vars::EXPORT) => {
+                        Some((name, text.as_str()))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        let bytes = kept.iter().fold(0usize, |sum, (name, text)| {
+            sum.saturating_add(name.len()).saturating_add(text.len())
+        });
+        let exported = (bytes <= limit).then(|| {
+            kept.into_iter()
+                .map(|(name, text)| (name, text.to_owned()))
+                .collect()
+        });
+        super::EndState {
+            cwd: self.cwd.clone(),
+            bytes: bytes as u64,
+            exported,
+        }
+    }
+
     // -- output --------------------------------------------------------------
 
     /// Write to a descriptor of this shell. A closed or broken one reports why.

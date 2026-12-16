@@ -1410,7 +1410,8 @@ class TestVidCost:
             assert any(row.vid is not None for row in rows), verb
             counts[verb] = len(_own(statements))
             event.remove(storage._host.engine.sync_engine, "before_cursor_execute", statements.recorder)
-        expected = {"stat": 1, "read": 1, "ls": 2, "tree": 2, "glob": 1, "grep": 7, "search": 8, "traverse": 3}
+        # A root keeps session folders, so its grep reads the files beneath /tmp, which no index holds, in one more.
+        expected = {"stat": 1, "read": 1, "ls": 2, "tree": 2, "glob": 1, "grep": 8, "search": 8, "traverse": 3}
         assert counts == expected
         await storage.close()
 

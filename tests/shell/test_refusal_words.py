@@ -503,3 +503,62 @@ async def test_a_function_named_trav_wins() -> None:
     fs = await _granted()
     result = await fs.cli("trav() { echo mine; }; trav outbound /", authority=ADA)
     assert result.stdout == "mine\n"
+
+
+# ---------------------------------------------------------------------------
+# A refusal beneath /tmp names the caller's folder
+# ---------------------------------------------------------------------------
+
+
+async def test_a_line_that_names_another_folder_is_told_its_own() -> None:
+    fs = AsyncVirtualFileSystem()
+    session = await fs.session("c", principal="ada")
+    other = await fs.session("d", principal="ada")
+    assert (await other.write(path="/tmp/ada/d/notes.txt", content="hers")).success
+
+    told = await session.cli("cat /tmp/ada/d/notes.txt; cat /tmp/ada/d/never.txt; echo done")
+    through_none = await fs.cli("cat /tmp/ada/d/notes.txt", authority=ADA)
+    inside = await session.cli("cat /tmp/ada/c/never.txt")
+
+    words = "cat: /tmp/ada/d/notes.txt: No such file or directory\n"
+    never = "cat: /tmp/ada/d/never.txt: No such file or directory\n"
+    sentence = "bash: the temporary directory of this session is /tmp/ada/c\n"
+    assert told.stderr == words + sentence + never + sentence
+    assert told.stdout == "done\n"
+    none = "bash: this call was made through no session, and a temporary directory is reached only through its session"
+    assert through_none.stderr == words + none + "\n"
+    assert inside.stderr == "cat: /tmp/ada/c/never.txt: No such file or directory\n"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cd /tmp/ada/d",
+        "echo hi > /tmp/ada/d/new.txt",
+        "cp /tmp/ada/d/notes.txt /tmp/ada/c/",
+        "mv /tmp/ada/d/notes.txt /tmp/ada/c/",
+        "rm -r /tmp/ada/d",
+        "ls /tmp/ada/d",
+    ],
+)
+async def test_every_program_that_fails_at_another_folder_prints_its_words_and_then_the_sentence(line: str) -> None:
+    fs = AsyncVirtualFileSystem()
+    session = await fs.session("c", principal="ada")
+    other = await fs.session("d", principal="ada")
+    assert (await other.write(path="/tmp/ada/d/notes.txt", content="hers")).success
+
+    told = await session.cli(line)
+
+    sentence = "bash: the temporary directory of this session is /tmp/ada/c\n"
+    assert told.stderr.endswith("No such file or directory\n" + sentence) and told.stderr.count(sentence) == 1
+    assert told.stderr.count("\n") == 2
+
+
+async def test_a_program_that_says_nothing_of_another_folder_is_told_nothing() -> None:
+    fs = AsyncVirtualFileSystem()
+    session = await fs.session("c", principal="ada")
+    await fs.session("d", principal="ada")
+
+    asked = await session.cli("test -e /tmp/ada/d/notes.txt; echo $?")
+
+    assert (asked.stdout, asked.stderr) == ("1\n", "")

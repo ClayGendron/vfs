@@ -33,7 +33,7 @@ from vfs.results import (
     kind_family,
     refused,
 )
-from vfs.results.envelope import _QUARANTINE_CLIP
+from vfs.results.envelope import _QUARANTINE_CLIP, changed_since_read
 
 
 def entry(path: str, **kwargs: object) -> EntryRow:
@@ -215,6 +215,27 @@ class TestKindContracts:
         answer = refused("edit", error)
         assert Rows[Change].from_payload(answer.to_payload()) == answer
         assert exception_for_kind(ErrorKind.policy_denied).__name__ == "WriteConflictError"
+
+    def test_changed_is_a_child_of_conflict_with_its_own_words(self) -> None:
+        """Guards the one refusal of a session: its value, its words, and the family a newer child degrades to."""
+        assert ErrorKind.changed == "vfs.conflict.changed"
+        contract = KIND_CONTRACTS[ErrorKind.changed]
+        assert (contract.phrase, contract.retry_class) == ("Changed since it was read", RetryClass.refresh)
+        assert contract.hint == (
+            "This file changed after it was last read in this conversation, so nothing was changed. "
+            "Read it again, then make the change."
+        )
+        assert kind_family(ErrorKind.changed) is ErrorKind.changed
+        assert kind_family("vfs.conflict.changed.again") is ErrorKind.changed
+        assert kind_family("vfs.conflict.other") is ErrorKind.conflict
+        assert exception_for_kind(ErrorKind.changed).__name__ == "WriteConflictError"
+        error = changed_since_read(Path("/notes/a.md"))
+        assert (error.kind, error.path, error.message) == (
+            ErrorKind.changed,
+            "/notes/a.md",
+            "Changed since it was read",
+        )
+        assert (error.data, error.retryable, error.severity) == (None, False, Severity.error)
 
     def test_the_in_doubt_hint_tells_every_caller_to_read_first_and_names_no_argument(self) -> None:
         """Guards a hint that tells a caller to resend with its key, which no keyless caller may do safely."""

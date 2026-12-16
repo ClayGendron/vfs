@@ -63,8 +63,8 @@ CLI_DESCRIPTION: Final[str] = (
     "grep with no match) without failing the tool call, while a shell refusal, "
     "exhausted budget or timeout is a tool error. A re-sent line runs again. "
     f"timeout_ms may shorten the deadline (up to {WIRE_DEADLINE_MS} ms). A final plain cat of "
-    "one image can return it inline within the media budget. Use head, tail or "
-    "sed -n to narrow large output."
+    "one image can return it inline within the media budget. Output past the reply "
+    "is cut and not saved: narrow it with head, tail or sed -n, or redirect it to a file."
 )
 """Fixed single-paragraph tool description for ``cli`` at ``/mcp``."""
 

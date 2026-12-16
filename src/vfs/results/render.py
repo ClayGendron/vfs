@@ -442,10 +442,10 @@ def fit_output(
     whole = f"{output}\n{facts}" if facts else output
     if limit is None or len(whole) <= limit:
         return FittedOutput(whole, len(output), 0)
-    body = Body(_printed_lines(output), "")
+    body = Body(printed_lines(output), "")
     tail = f"\n{facts}" if facts else ""
     # A newline before the marker, the marker drawn at its widest, the newline after it, then the facts.
-    reservation = 1 + len(_marker(len(output), len(body.blocks), hint)) + 1 + len(tail)
+    reservation = 1 + len(output_marker(len(output), len(body.blocks), hint)) + 1 + len(tail)
     cut = cut_body(body, max(0, limit - reservation))
     text = f"{_with_marker(cut, hint)}\n{tail}"
     if len(text) < len(whole):
@@ -539,7 +539,7 @@ def _fitted(
         widths.append(len(_MORE) + max([len(next_after), *map(len, paths)]))
     rows = sum(block.rows for block in body.blocks)
     max_footer = max((1 + len(block.footer) for block in body.blocks if block.footer), default=0)
-    reservation = 1 + len(_marker(len(drawn), rows, hint)) + max_footer + sum(2 + width for width in widths)
+    reservation = 1 + len(output_marker(len(drawn), rows, hint)) + max_footer + sum(2 + width for width in widths)
     cut = cut_body(body, max(0, budget - reservation))
     if next_after is not None and cut.rows_remaining:
         key = resume_key(paths, cut.shown)
@@ -657,7 +657,7 @@ class _WireFitter:
             if max_key:
                 widths.append(len(_MORE) + max_key)
         rows = sum(block.rows for block in self._body.blocks)
-        return 1 + len(_marker(len(self._drawn), rows, self._hint)) + sum(2 + width for width in widths)
+        return 1 + len(output_marker(len(self._drawn), rows, self._hint)) + sum(2 + width for width in widths)
 
     def _key_lines_len(self, paths: Iterable[str]) -> int:
         """The characters the key lines of *paths* take at the widest key, each line with its newline."""
@@ -736,7 +736,7 @@ class _WireFitter:
         ):
             rows = sum(block.rows for block in self._body.blocks)
             whole_head = _joined(self._drawn, self._all_fallback, self._note, self._more)
-            cut_head = _joined(_marker(len(self._drawn), rows, self._hint), self._note)
+            cut_head = _joined(output_marker(len(self._drawn), rows, self._hint), self._note)
             floor_overhead = min(len(whole_head), len(cut_head)) + 2
             if len(self._errors) + floor_overhead > self._budget:
                 if self._budget <= floor_overhead:
@@ -810,7 +810,7 @@ def _joined(*parts: str) -> str:
     return "\n\n".join(part for part in parts if part)
 
 
-def _printed_lines(output: str) -> list[Block]:
+def printed_lines(output: str) -> list[Block]:
     """Each line of *output* as a block of one row, its ``"\\n"`` kept, so the blocks join to *output*."""
     *ended, last = output.split("\n")
     blocks = [Block(f"{line}\n", 1, ()) for line in ended]
@@ -819,7 +819,23 @@ def _printed_lines(output: str) -> list[Block]:
     return blocks
 
 
-def _marker(removed: int, remaining: int, hint: str | None) -> str:
+def printed_line_count(output: str) -> int:
+    """The lines of *output* as :func:`printed_lines` counts them, with no object built for a line."""
+    return output.count("\n") + (1 if output and not output.endswith("\n") else 0)
+
+
+def whole_lines_within(output: str, allowance: int) -> str:
+    """The longest run of the first whole lines of *output* within *allowance* characters; all of it when it fits.
+
+    It reads at most *allowance* characters of a longer *output*, so a
+    cut costs what it keeps and never what the stream holds.
+    """
+    if len(output) <= allowance:
+        return output
+    return output[: output.rfind("\n", 0, max(0, allowance)) + 1]
+
+
+def output_marker(removed: int, remaining: int, hint: str | None) -> str:
     """``[output truncated: N characters removed, R rows remaining; <hint>]``, without the hint when none."""
     counts = f"{_pluralize('character', removed)} removed, {_pluralize('row', remaining)} remaining"
     return f"[output truncated: {counts}]" if hint is None else f"[output truncated: {counts}; {hint}]"
@@ -827,7 +843,7 @@ def _marker(removed: int, remaining: int, hint: str | None) -> str:
 
 def _with_marker(cut: Cut, hint: str | None) -> str:
     """The kept text, then the marker on a line of its own."""
-    marker = _marker(cut.characters_removed, cut.rows_remaining, hint)
+    marker = output_marker(cut.characters_removed, cut.rows_remaining, hint)
     return f"{cut.text}\n{marker}" if cut.open_line else f"{cut.text}{marker}"
 
 

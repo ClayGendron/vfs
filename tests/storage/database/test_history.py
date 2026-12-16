@@ -24,7 +24,7 @@ from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database.dialects import POSTGRESQL
 from vfs.storage.backends.database.history import batch_version_meta_statement
 from vfs.storage.backends.database.membership import pair_select_statements
-from vfs.storage.backends.database.version_reads import VersionReadTarget
+from vfs.storage.session_changes import VersionReadTarget
 
 if TYPE_CHECKING:
     from pathlib import Path as FsPath
@@ -198,7 +198,7 @@ async def test_versions_surfaces_accepted_as_version_only_on_marked_rows_and_kee
 @pytest.mark.slow
 @pytest.mark.parametrize("env_var", ENGINE_LEGS)
 async def test_postgres_versions_and_read_versions_handle_past_row_constructor_limit(env_var: str) -> None:
-    """versions() serves 7,275 and 10,000 paths and _read_versions() serves 7,300 pairs on Postgres in one statement."""
+    """versions() serves 7,275 and 10,000 paths and read_versions() serves 7,300 pairs on Postgres in one statement."""
     async with server_storage(env_var) as storage:
         assert (await storage.mkdir(path=Path("/bulk"), authority=SYSTEM)).success is True
         entries = [Entry(path=Path(f"/bulk/f{n:05}.txt"), content=f"body-{n}\n") for n in range(10_000)]
@@ -227,7 +227,7 @@ async def test_postgres_versions_and_read_versions_handle_past_row_constructor_l
         re_entries = [Entry(path=p, content=f"v2-{i}\n") for i, p in enumerate(paths[:7_300])]
         assert (await storage.write(entries=re_entries, authority=ALICE)).success is True
         targets = [VersionReadTarget(path=p, version=1) for p in paths[:7_300]]
-        read_res = await storage._read_versions(targets=targets, authority=ALICE)
+        read_res = await storage.read_versions(targets=targets, authority=ALICE)
         assert read_res.success is True, read_res.errors
         assert len(read_res.rows) == 7_300
         assert read_res.rows[0].content == "body-0\n"

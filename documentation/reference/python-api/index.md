@@ -11,6 +11,7 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 
 - [`AsyncSession`](sessions.md#vfs.AsyncSession): one caller and one file system, with calls you `await`.
 - [`Session`](sessions.md#vfs.Session): the same, with plain calls.
+- [`session_temp_path`](sessions.md#vfs.session_temp_path): the path of a session's folder under `/tmp`, from its owner id and id.
 
 ## Steps
 
@@ -114,6 +115,16 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`ScopeChannel`](storage.md#vfs.ScopeChannel): the scope of a search, as a backend gets it.
 - [`RecordPlace`](storage.md#vfs.RecordPlace): the database a root storage names for the file system's records.
 - [`VidMint`](storage.md#vfs.VidMint): what a storage backend makes its vids with.
+- [`FolderLeft`](storage.md#vfs.FolderLeft): what one slice of a session folder's purge left standing.
+- [`Filing`](storage.md#vfs.Filing): where a change through a session is recorded, and the check that the session still stands.
+- [`SessionChange`](storage.md#vfs.SessionChange): one row of what a session changed on a mount, with what the entry was before.
+- [`ChangeWhat`](storage.md#vfs.ChangeWhat): the words a row of a session's changes says what was done in.
+- [`ChangePage`](storage.md#vfs.ChangePage): one page of what a session changed on a mount, newest first.
+- [`ChangeCursor`](storage.md#vfs.ChangeCursor): where the next page of a session's changes begins.
+- [`EntryNow`](storage.md#vfs.EntryNow): where one entry a session changed stands now, as a rewind's plan reads it.
+- [`PathNow`](storage.md#vfs.PathNow): the live entry at one path, as a rewind's plan reads it.
+- [`Beneath`](storage.md#vfs.Beneath): one entry that goes with a directory when it is deleted.
+- [`VersionReadTarget`](storage.md#vfs.VersionReadTarget): one body a storage is asked for, by its path and an earlier version.
 
 ## Search
 

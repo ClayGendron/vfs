@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal, TypeVar, assert_never, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar, assert_never, cast
 
 from sqlalchemy import update
 from sqlalchemy.exc import SQLAlchemyError
@@ -33,7 +33,7 @@ from vfs.deadline import WALL_TIME_BUDGET
 from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.offload import offload_pool
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, VERB_RUNGS
-from vfs.paths import TRASH_ROOT, Path, address_of
+from vfs.paths import TMP_ROOT, TRASH_ROOT, Path, address_of
 from vfs.pattern_matching import PatternError, ScopeChannel, folds
 from vfs.rendering.registry import RendererRegistry
 from vfs.rendering.seam import RenderLimits
@@ -58,7 +58,7 @@ from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.authorized import fenced, opening, remember
 from vfs.storage.backends.database.caller_rights import names_caller_fields, stamped, view_for
 from vfs.storage.backends.database.commits import CommitInDoubt, commit
-from vfs.storage.backends.database.descent import ROOT
+from vfs.storage.backends.database.descent import ROOT, outside_tmp
 from vfs.storage.backends.database.dialects import (
     StaleSnapshot,
     op_execution_options,
@@ -74,7 +74,6 @@ from vfs.storage.backends.database.embed import (
     vector_leg_for,
 )
 from vfs.storage.backends.database.engine import EngineHost
-from vfs.storage.backends.database.failures import plain
 from vfs.storage.backends.database.grep import grep_rows
 from vfs.storage.backends.database.history import version_rows
 from vfs.storage.backends.database.integrity import BodyCheck
@@ -129,11 +128,29 @@ from vfs.storage.backends.database.rights_reads import held, listed_grants, open
 from vfs.storage.backends.database.scoped_gate import ScopedGate, scoped_gate, scoped_refusals
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.search import VectorLeg, search_rows
+from vfs.storage.backends.database.session_changes import (
+    beneath_page,
+    end_chunk,
+    find_rows,
+    page_of,
+    page_statement,
+    recorded,
+    set_members,
+)
+from vfs.storage.backends.database.session_folders import claim_folder, folder_life, folder_state
 from vfs.storage.backends.database.topology import transfer_rows
-from vfs.storage.backends.database.trash import DestroyPlan, RestorePlan, delete_rows, destroy_rows, restore_rows
+from vfs.storage.backends.database.trash import (
+    DestroyPlan,
+    RestorePlan,
+    delete_by_life,
+    delete_rows,
+    destroy_rows,
+    purge_slice,
+    restore_rows,
+)
 from vfs.storage.backends.database.trash_history import DEFAULT_HISTORY_DAYS, checked_history_days
 from vfs.storage.backends.database.traverse import GraphRequest, Site, traverse_rows
-from vfs.storage.backends.database.version_reads import VersionReadTarget, read_version_rows
+from vfs.storage.backends.database.version_reads import read_version_rows
 from vfs.storage.backends.database.writes import append_rows, edit_rows, measured_entries, mkdir_rows, write_rows
 from vfs.storage.calls import (
     ChangingCall,
@@ -152,6 +169,8 @@ from vfs.storage.calls import (
 )
 from vfs.storage.protocol import HOLDS, storage_ops, targets_of
 from vfs.storage.ranking import Ranker
+from vfs.storage.request_keys import plain
+from vfs.storage.session_changes import CHANGES_PAGE, CHANGES_PAGE_MAX, VersionReadTarget
 
 if TYPE_CHECKING:
     import asyncio
@@ -166,10 +185,11 @@ if TYPE_CHECKING:
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Needs, Op, Rung
     from vfs.paths import ObjectKind
     from vfs.results import Maintenance
-    from vfs.storage import RecordPlace, ResolvedPair
+    from vfs.storage import FolderLeft, RecordPlace, ResolvedPair
     from vfs.storage.backends.database.rights import Resolution
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
+    from vfs.storage.session_changes import Beneath, ChangeCursor, ChangePage, EntryNow, Filing, PathNow
     from vfs.vid import Vid
 
     # One transaction's body: the session in, its verb's answer out.
@@ -178,6 +198,13 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 _SYSTEM = Authority.system()
+
+
+class _Unsealed:
+    """The answer of a folder's make that found no posture at ``/tmp`` and wrote nothing."""
+
+
+_UNSEALED: Final = _Unsealed()
 
 QUERY_VECTOR_CACHE = 256
 """Embedded queries remembered per mount — a re-asked question costs no provider call."""
@@ -225,6 +252,13 @@ class DatabaseStorage:
     expired answers. An answer is kept only when every value in its extras and its errors' ``data`` is a ``dict`` with
     ``str`` keys, a ``list``, a ``str``, an ``int``, a ``float``, a ``bool``, ``None`` or a ``datetime``; a ``str`` or
     ``int`` subclass is kept as its plain value, so a subclass that adds an extra knows what is kept.
+
+    What a session changes is recorded. A changing call handed a ``filing`` writes one row for each entry it changed
+    into ``vfs_session_changes``, in the transaction of the change, so a change and its record commit together or not
+    at all. Before its body the call confirms that the session still stands: a change of a session that is no longer
+    stored is refused ``vfs.not_found`` and changes nothing, and so is one whose session is removed while it runs. A
+    call with no ``filing`` writes no row and sends no statement to that table. The storage declares the record as the
+    trait ``session_changes``, and :meth:`end_session_changes` removes a session's rows when the session ends.
     """
 
     def __init__(
@@ -380,7 +414,7 @@ class DatabaseStorage:
             if paths is not None or range is not None or path is None:
                 return refused("read", classified(ErrorKind.invalid, detail="read version takes one path and no range"))
             target = VersionReadTarget(path, version, columns, verify=verify)
-            return await self._read_versions(targets=[target], authority=authority)
+            return await self.read_versions(targets=[target], authority=authority)
         targets, host, check = targets_of(path, paths), self._host, BodyCheck(offload_pool(), salvage=not verify)
         return await self._viewed(
             "read",
@@ -401,12 +435,17 @@ class DatabaseStorage:
             Rows[EntryRow],
         )
 
-    async def _read_versions(
+    async def read_versions(
         self,
         *,
         targets: Sequence[VersionReadTarget],
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
+        """Each target's entry as it was at the version named, read as *authority*; a rewind reads bodies by it.
+
+        Every target is judged as ``read`` judges its path, and a
+        version the mount no longer holds is that target's error.
+        """
         host, check = self._host, BodyCheck(offload_pool())
         return await self._viewed(
             "read",
@@ -696,6 +735,7 @@ class DatabaseStorage:
                 host.membership_budget,
                 offload_pool(),
                 view=view,
+                kept_out=self._kept_out(authority),
                 pattern=pattern,
                 ext=ext,
                 ext_not=ext_not,
@@ -771,6 +811,7 @@ class DatabaseStorage:
                 ranker=self._ranker,
                 records=records,
                 scope=admitted,
+                index_bounds=outside_tmp(host.tables.entry, host.profile, keeps_folders=host.keeps_folders),
                 mint=self._host.mint,
             ),
             Ranking,
@@ -799,6 +840,7 @@ class DatabaseStorage:
         parents: bool = False,
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         host, check = self._host, BodyCheck(offload_pool())
         unkeyed = None if request_key is None else self._replays.refusal("write", request_key, authority, Rows[Change])
@@ -868,8 +910,8 @@ class DatabaseStorage:
             )
 
         if append:
-            return await self._execute_locked_write("write", run, keyed)
-        return await self._execute_file_write("write", run, keyed, Rows[Change])
+            return await self._execute_locked_write("write", run, keyed, filing)
+        return await self._execute_file_write("write", run, keyed, Rows[Change], filing)
 
     async def chmod(
         self,
@@ -878,6 +920,7 @@ class DatabaseStorage:
         path: Path | None = None,
         paths: Sequence[Path] | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         targets = targets_of(path, paths)
         host = self._host
@@ -900,6 +943,7 @@ class DatabaseStorage:
                 gate=gate,
                 mint=host.mint,
             ),
+            filing=filing,
         )
 
     async def edit(
@@ -911,6 +955,7 @@ class DatabaseStorage:
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         targets = targets_of(path, paths)
         host, check = self._host, BodyCheck(offload_pool())
@@ -943,8 +988,8 @@ class DatabaseStorage:
             )
 
         if len(targets) == 1:
-            return await self._execute_locked_write("edit", run, keyed)
-        return await self._execute_file_write("edit", run, keyed, Rows[Change])
+            return await self._execute_locked_write("edit", run, keyed, filing)
+        return await self._execute_file_write("edit", run, keyed, Rows[Change], filing)
 
     async def delete(
         self,
@@ -955,6 +1000,7 @@ class DatabaseStorage:
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         """Soft-delete targets and record caller and claimed roots in trash history (kept for ``history_days``)."""
         targets = targets_of(path, paths)
@@ -990,6 +1036,7 @@ class DatabaseStorage:
                 mint=self._host.mint,
             ),
             keyed,
+            filing,
         )
 
     async def restore(
@@ -1002,6 +1049,7 @@ class DatabaseStorage:
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         """Restore deleted entries and record the caller and restored rows in trash history for ``history_days``."""
         if prelude_refusals := restore_prelude(path=path, paths=paths, to=to):
@@ -1040,8 +1088,10 @@ class DatabaseStorage:
                 self._host.membership_budget,
                 judge=judge,
                 mint=self._host.mint,
+                keeps_folders=self._host.keeps_folders,
             ),
             keyed,
+            filing,
         )
 
     async def destroy(
@@ -1049,6 +1099,7 @@ class DatabaseStorage:
         *,
         path: Path,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         """Destroy a trashed root or run retention, recording changes in trash history (kept for ``history_days``)."""
         if prelude_refusals := destroy_prelude(path=path):
@@ -1073,6 +1124,7 @@ class DatabaseStorage:
                         judge=judge,
                         mint=self._host.mint,
                     ),
+                    filing=filing,
                 )
             )._drop_overlong()
         if (refusal := await self._host.ensure_ready()) is not None:
@@ -1093,6 +1145,7 @@ class DatabaseStorage:
             mint=self._host.mint,
             instant=datetime.now(UTC),
             path=path,
+            keeps_folders=self._host.keeps_folders,
         )
         result = self._host.take_advisories(outcome.result)
         # The retention pass at the trash's head also gives back the space of expired kept answers,
@@ -1101,7 +1154,9 @@ class DatabaseStorage:
         reclaimed = await self._replays.reclaim(result, lambda op, fn: self._mutate(op, fn, options, Rows[Change]))
         return reclaimed._drop_overlong()
 
-    async def accept_body(self, *, path: Path, authority: Authority | None = None) -> Rows[Change]:
+    async def accept_body(
+        self, *, path: Path, authority: Authority | None = None, filing: Filing | None = None
+    ) -> Rows[Change]:
         if refusals := accept_body_prelude(authority, self._host):
             return refused("accept_body", *refusals)
         options = topology_execution_options(self._host.profile)
@@ -1109,7 +1164,12 @@ class DatabaseStorage:
             self._host,
             path,
             run_read=lambda fn: self._rows("accept_body", fn),
-            run_commit=lambda fn: self._mutate("accept_body", fn, options, Rows[Change]),
+            run_commit=lambda fn: self._mutate(
+                "accept_body",
+                recorded(fn, filing, op="accept_body", answer=Rows[Change], host=self._host),
+                options,
+                Rows[Change],
+            ),
         )
 
     async def mkdir(
@@ -1120,6 +1180,7 @@ class DatabaseStorage:
         exist_ok: bool = False,
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         host = self._host
         who = self._named(authority)
@@ -1146,7 +1207,7 @@ class DatabaseStorage:
                 mint=host.mint,
             )
 
-        return await self._execute_file_write("mkdir", run, keyed, Rows[Change])
+        return await self._execute_file_write("mkdir", run, keyed, Rows[Change], filing)
 
     async def move(
         self,
@@ -1157,6 +1218,7 @@ class DatabaseStorage:
         if_dest_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         return await self._execute_transfer(
             "move",
@@ -1166,6 +1228,7 @@ class DatabaseStorage:
             if_dest_vids=if_dest_vids,
             request_key=request_key,
             authority=authority,
+            filing=filing,
         )
 
     async def copy(
@@ -1177,6 +1240,7 @@ class DatabaseStorage:
         if_dest_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         return await self._execute_transfer(
             "copy",
@@ -1186,6 +1250,7 @@ class DatabaseStorage:
             if_dest_vids=if_dest_vids,
             request_key=request_key,
             authority=authority,
+            filing=filing,
         )
 
     async def mkedge(
@@ -1195,6 +1260,7 @@ class DatabaseStorage:
         provenance: str = "system",
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[EdgeChange]:
         host = self._host
         who = self._named(authority)
@@ -1219,7 +1285,7 @@ class DatabaseStorage:
                 authority=authority,
             )
 
-        return await self._execute_file_write("mkedge", run, keyed, Rows[EdgeChange])
+        return await self._execute_file_write("mkedge", run, keyed, Rows[EdgeChange], filing)
 
     async def rmedge(
         self,
@@ -1227,6 +1293,7 @@ class DatabaseStorage:
         edges: list[Edge],
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[EdgeChange]:
         host = self._host
         who = self._named(authority)
@@ -1252,7 +1319,7 @@ class DatabaseStorage:
                 unnamed=unnamed,
             )
 
-        return await self._execute_file_write("rmedge", run, keyed, Rows[EdgeChange])
+        return await self._execute_file_write("rmedge", run, keyed, Rows[EdgeChange], filing)
 
     # -------------------------------------------------------------------
     # Grants — the rows that decide who sees and writes what
@@ -1364,6 +1431,214 @@ class DatabaseStorage:
         if (refusal := await self._host.ensure_ready()) is not None:
             raise RuntimeError(refusal.message)
         return await self._rows("open_postures", lambda session: open_posture_rows(session, self._host))
+
+    # -------------------------------------------------------------------
+    # Session changes — the record of what each session changed here
+    # -------------------------------------------------------------------
+
+    async def session_changes(
+        self, *, life: str, from_turn: int, after: ChangeCursor | None = None, limit: int = CHANGES_PAGE
+    ) -> ChangePage | ResultError:
+        """One page of what the session of *life* changed here in turns *from_turn* and later, newest first.
+
+        The page is one statement on the life's index, with no lock: by
+        turn, newest first, and inside a turn by the order the rows were
+        written, newest first. ``cursor`` is where the next page begins,
+        passed back as *after*, and ``None`` at the end. ``ValueError``
+        for a *limit* outside 1 to ``CHANGES_PAGE_MAX`` and for a
+        negative *from_turn*. The kernel is the caller: it reads the
+        life from the kernel store, and the record is never searched by
+        a session's name. A mount that cannot be read answers its fact
+        in place of a page.
+        """
+        if not 1 <= limit <= CHANGES_PAGE_MAX:
+            msg = f"limit is 1 to {CHANGES_PAGE_MAX}, got {limit}"
+            raise ValueError(msg)
+        if from_turn < 0:
+            msg = f"from_turn is 0 or more, got {from_turn}"
+            raise ValueError(msg)
+        host = self._host
+        statement = page_statement(
+            host.tables.session_changes, host.profile, life=life, from_turn=from_turn, after=after, limit=limit
+        )
+        rows = await self._record_read("session_changes", lambda session: session.execute(statement))
+        return rows if isinstance(rows, ResultError) else page_of(rows.all(), limit)
+
+    async def find_entries(
+        self,
+        *,
+        entries: Sequence[tuple[str, int]],
+        paths: Sequence[str],
+        members: Sequence[tuple[str, str]] = (),
+        authority: Authority | None = None,
+    ) -> tuple[dict[str, EntryNow], dict[str, PathNow], dict[tuple[str, str], str]] | ResultError:
+        """Where each of *entries* stands, the live entry at each of *paths*, and each of *members*.
+
+        Each entry is named by its id and a version, and is answered,
+        live or deleted, with the vid it has now and the vid it had at
+        that version. A member is the root of a trash set and a path,
+        answered with the id of the set's row at that path. Three
+        statements for each membership chunk of entries and paths and
+        one for each chunk of members, with no lock and no body read.
+        An entry, a path or a member the caller may not list is
+        answered as absent, as ``stat`` answers it. A mount that cannot
+        be read answers its fact in place of the three maps.
+        """
+        host, who = self._host, self._named(authority)
+
+        async def read(
+            session: AsyncSession,
+        ) -> tuple[dict[str, EntryNow], dict[str, PathNow], dict[tuple[str, str], str]] | ResultError:
+            resolution = await self._resolution(session, who)
+            if isinstance(resolution, ResultError):
+                return resolution
+            view = None
+            if not resolution.at("list").whole:
+                view = view_for(resolution, "list", host, who, stamps=False)
+                await view.prepare(session)
+            stands, at_paths = await find_rows(session, host, view, entries, paths)
+            return stands, at_paths, await set_members(session, host, view, members)
+
+        return await self._record_read("find_entries", read)
+
+    async def entries_beneath(
+        self, *, entry_id: str, after: str | None = None, limit: int = CHANGES_PAGE_MAX
+    ) -> tuple[tuple[Beneath, ...], str | None] | ResultError:
+        """One page of the entries that go with the directory *entry_id* when it is deleted, by path.
+
+        A live directory answers every live entry beneath it at any
+        depth; a deleted one the members of its trash set beneath its
+        path. Every entry is answered, whoever may list it, since the
+        delete that follows takes every one. The second value is where
+        the next page begins, passed back as *after*, and ``None`` at
+        the end. ``ValueError`` for a *limit* outside 1 to
+        ``CHANGES_PAGE_MAX``.
+        """
+        if not 1 <= limit <= CHANGES_PAGE_MAX:
+            msg = f"limit is 1 to {CHANGES_PAGE_MAX}, got {limit}"
+            raise ValueError(msg)
+        host = self._host
+        return await self._record_read(
+            "entries_beneath", lambda session: beneath_page(session, host, entry_id, after, limit)
+        )
+
+    async def end_session_changes(self, lives: Sequence[str]) -> dict[str, ResultError]:
+        """Remove every row of each of *lives* from this mount; answers each life it could not end, with why.
+
+        Each life is ended in transactions of its own, ``END_CHUNK`` rows
+        at most in each, whether or not it holds a row here: a change
+        that has confirmed and not committed holds rows no read can see,
+        and only the life's point makes the ending wait for them. Every
+        transaction takes the point whole as its first statement and runs
+        under the topology pin, never the op pin: at READ COMMITTED the
+        delete reads what a change committed while the point waited, and
+        a repeatable snapshot taken at the point's own statement would
+        miss it. A life whose transaction failed is answered with that
+        failure's fact, and the lives after it are still tried. A mount
+        that is not ready answers every life with that one fact, after
+        one first touch.
+        """
+        host = self._host
+        options = topology_execution_options(host.profile)
+        failed: dict[str, ResultError] = {}
+        if (refusal := await host.ensure_ready()) is not None:
+            return dict.fromkeys(lives, refusal)
+        for life in dict.fromkeys(lives):
+            more = True
+            while more:
+                left: list[bool] = []
+
+                async def chunk(session: AsyncSession, life: str = life, left: list[bool] = left) -> Outcome:
+                    left.append(await end_chunk(session, host, life))
+                    return Outcome(ops=("end_session_changes",))
+
+                ended = await self._mutate("end_session_changes", chunk, options, Outcome)
+                if not ended.success:
+                    failed[life] = ended.errors[0]
+                    break
+                more = left[-1]
+        return failed
+
+    # -------------------------------------------------------------------
+    # Session folders
+    # -------------------------------------------------------------------
+
+    def keep_session_folders(self) -> None:
+        """Seal ``/tmp`` from every caller that reaches it through no session; no I/O.
+
+        Rights resolved before the call are dropped, so none of them reaches ``/tmp`` after it.
+        """
+        self._host.keeps_folders = True
+        self._rights = RightsCache()
+
+    async def session_folder_life(self, folder: str) -> str | ResultError | None:
+        """The life of the live folder at *folder*, in one read; ``None`` when no live row stands there."""
+        entry = self._host.tables.entry
+
+        async def read(session: AsyncSession) -> str | None:
+            return await folder_life(session, entry, folder)
+
+        return await self._record_read("session_folder_life", read)
+
+    async def make_session_folder(self, folder: str, *, life: str) -> str | ResultError | None:
+        """Make the folder for *life* where no row stands at or beneath it, and answer the life that stands.
+
+        One transaction, which takes no serialization point: a live
+        folder answers its own life, any other row at or beneath the
+        path answers ``None``, and otherwise the folder is made with
+        its missing parents, as ``mkdir`` with ``parents`` makes them,
+        and *life* is written on its row. A storage's first make finds
+        no posture at ``/tmp``; it then makes ``/tmp`` and sets
+        everyone's posture there to ``none`` in transactions of their
+        own, and runs the make again. A make that lost that race to
+        a rival's first make finds the posture the rival wrote, and
+        goes on.
+        """
+        made = await self._make_folder(folder, life)
+        if not isinstance(made, _Unsealed):
+            return made
+        refusal = await self._seal_tmp()
+        made = await self._make_folder(folder, life)
+        if not isinstance(made, _Unsealed):
+            return made
+        if refusal is not None:
+            return refusal
+        return classified(ErrorKind.unavailable, detail="the posture at /tmp was removed while a folder was made")
+
+    async def delete_session_folder(self, folder: str, *, life: str) -> Rows[Change]:
+        """Delete the live folder at *folder* and every row beneath it when it carries *life*; else change nothing."""
+        host = self._host
+        return await self._execute_topology(
+            "delete",
+            lambda session: delete_by_life(
+                session,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                folder=folder,
+                life=life,
+                mint=host.mint,
+            ),
+        )
+
+    async def purge_session_folder(self, path: str, *, limit: int) -> tuple[Rows[Change], FolderLeft]:
+        """Remove for good at most *limit* deleted rows at or beneath *path*, deepest first; one transaction.
+
+        A slice that failed answers its errors and ``deleted_rows``, since it proved nothing gone.
+        """
+        host = self._host
+        left: FolderLeft = "deleted_rows"
+
+        async def run(session: AsyncSession) -> Rows[Change]:
+            nonlocal left
+            removed, left = await purge_slice(
+                session, host.tables, host.profile, host.membership_budget, path=path, limit=limit, mint=host.mint
+            )
+            return removed
+
+        removed = await self._execute_topology("destroy", run)
+        return removed, left if removed.success else "deleted_rows"
 
     async def admits(self, call: ChangingCall, *, authority: Authority | None = None) -> Outcome:
         """Judge whether *authority* would be admitted to run typed changing *call*.
@@ -1622,6 +1897,7 @@ class DatabaseStorage:
             host.membership_budget,
             self._named(authority),
             self._rights if cached else None,
+            keeps_folders=self._host.keeps_folders,
         )
 
     async def _viewed(
@@ -1751,6 +2027,69 @@ class DatabaseStorage:
         relabel = RelabelReport(rows=done.rows, statements=done.statements, transactions=done.transactions)
         return Grants(ops=("set_posture",), grants=written.grants, errors=list(written.errors), relabel=relabel)
 
+    def _kept_out(self, authority: Authority | None) -> tuple[str, ...]:
+        """The directories beneath ``/tmp`` that *authority* reaches and no index takes: all, its folder, or none."""
+        if not self._host.keeps_folders:
+            return ()
+        caller = self._named(authority)
+        if caller.is_system:
+            return (TMP_ROOT,)
+        return () if caller.session_folder is None else (caller.session_folder,)
+
+    async def _make_folder(self, folder: str, life: str) -> str | ResultError | _Unsealed | None:
+        """One try of a folder's make: the life that stands, ``None``, a failure, or that ``/tmp`` has no posture."""
+        host = self._host
+        entry = host.tables.entry
+        path = Path._brand(folder)
+        answered: str | _Unsealed | None = None
+
+        async def run(session: AsyncSession) -> Rows[Change]:
+            nonlocal answered
+            unchanged = Rows[Change](ops=("mkdir",), rows=[])
+            state = await folder_state(session, host.tables, host.profile, folder)
+            if state.live or state.occupied:
+                answered = state.life if state.live else None
+                return unchanged
+            if not state.sealed:
+                answered = _UNSEALED
+                return unchanged
+            judged = await judge_mkdir(session, host, self._gate, _SYSTEM, path=path, parents=True)
+            if judged.refusals:
+                return refused("mkdir", *judged.refusals)
+            made = await mkdir_rows(
+                session,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                path=path,
+                parents=True,
+                exist_ok=False,
+                authority=_SYSTEM,
+                mint=host.mint,
+            )
+            if made.success:
+                await claim_folder(session, entry, folder, life)
+            elif any(error.kind is not ErrorKind.exists for error in made.errors):
+                return made
+            state = await folder_state(session, host.tables, host.profile, folder)
+            if not state.live:
+                raise StaleSnapshot("a folder made beside this make was removed before it was read")
+            answered = state.life
+            return made if made.success else unchanged
+
+        made = await self._mutate("mkdir", fenced(run, host), write_execution_options(host.profile), Rows[Change])
+        return answered if made.success else made.errors[0]
+
+    async def _seal_tmp(self) -> ResultError | None:
+        """Make ``/tmp`` and set everyone's posture there to ``none``, each by the storage's own verb as the system."""
+        tmp = Path._brand(TMP_ROOT)
+        made = await self.mkdir(path=tmp, exist_ok=True, authority=_SYSTEM)
+        if not made.success:
+            return made.errors[0]
+        sealed = await self.set_posture(path=tmp, posture="none", authority=_SYSTEM)
+        return None if sealed.success else sealed.errors[0]
+
     async def _execute_as(self, op: str, fn: Body[A], answer: type[A]) -> A:
         """One op = one session under retry; failures come back classified, as the *answer* of its verb.
 
@@ -1780,6 +2119,16 @@ class DatabaseStorage:
 
         return await self._host.with_retry(attempt)
 
+    async def _record_read(self, op: str, fn: Callable[[AsyncSession], Awaitable[T]]) -> T | ResultError:
+        """One read a rewind or the kernel makes of the record or the entries: *fn*'s answer, or the mount's fact."""
+        host = self._host
+        if (refusal := await host.ensure_ready()) is not None:
+            return refusal
+        try:
+            return await self._rows(op, fn)
+        except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
+            return host.classify_failure(exc, context=op)
+
     async def _prepare_keyed(
         self, call: KeyedStorageCall, request_key: str | None, authority: Authority | None, answer: type[A]
     ) -> KeyedCall[A] | A | None:
@@ -1801,10 +2150,16 @@ class DatabaseStorage:
         outcome = await self._mutate(op, body, options, Grants, keyed)
         return self._host.take_advisories(outcome)
 
-    async def _execute_file_write(self, op: str, fn: Body[A], keyed: KeyedCall[A] | None, answer: type[A]) -> A:
-        """:meth:`_execute_write` at the declared write level, where a create waits for a sibling's parent bump."""
+    async def _execute_file_write(
+        self, op: str, fn: Body[A], keyed: KeyedCall[A] | None, answer: type[A], filing: Filing | None = None
+    ) -> A:
+        """:meth:`_execute_write` at the declared write level, where a create waits for a sibling's parent bump.
+
+        A change made through a session carries *filing*, and its body runs innermost in :func:`recorded`.
+        """
         options = write_execution_options(self._host.profile)
-        outcome = await self._mutate(op, fenced(self._replays.kept(fn, keyed), self._host), options, answer, keyed)
+        body = recorded(fn, filing, op=op, answer=answer, host=self._host)
+        outcome = await self._mutate(op, fenced(self._replays.kept(body, keyed), self._host), options, answer, keyed)
         return self._host.take_advisories(outcome)
 
     async def _execute_maintenance(self, op: str, fn: Body[A], answer: type[A]) -> A:
@@ -1831,6 +2186,7 @@ class DatabaseStorage:
         if_dest_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         """Move or copy under the gate: sources modified/read, destinations created or replaced."""
         if prelude_refusals := transfer_prelude(op, replace=replace, if_dest_vids=if_dest_vids):
@@ -1887,12 +2243,18 @@ class DatabaseStorage:
                 if_vids=if_vids,
                 if_dest_vids=if_dest_vids,
                 mint=host.mint,
+                keeps_folders=host.keeps_folders,
             ),
             keyed,
+            filing,
         )
 
     async def _execute_locked_write(
-        self, op: str, fn: Body[Rows[Change]], keyed: KeyedCall[Rows[Change]] | None = None
+        self,
+        op: str,
+        fn: Body[Rows[Change]],
+        keyed: KeyedCall[Rows[Change]] | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         """Row-locked write (``append``, single-target ``edit``, ``chmod``) under READ COMMITTED.
 
@@ -1901,14 +2263,22 @@ class DatabaseStorage:
         snapshot. Delegates to :meth:`_execute_topology`, which opens the same ``topology_execution_options``
         isolation level without taking the mount-wide topology lock.
         """
-        return await self._execute_topology(op, fn, keyed)
+        return await self._execute_topology(op, fn, keyed, filing)
 
     async def _execute_topology(
-        self, op: str, fn: Body[Rows[Change]], keyed: KeyedCall[Rows[Change]] | None = None
+        self,
+        op: str,
+        fn: Body[Rows[Change]],
+        keyed: KeyedCall[Rows[Change]] | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
-        """One serialized topology batch under topology isolation, taking held advisories on return."""
+        """One serialized topology batch under topology isolation, taking held advisories on return.
+
+        A change made through a session carries *filing*, and its body runs innermost in :func:`recorded`.
+        """
         options = topology_execution_options(self._host.profile)
-        body = fenced(self._replays.kept(fn, keyed), self._host)
+        noted = recorded(fn, filing, op=op, answer=Rows[Change], host=self._host)
+        body = fenced(self._replays.kept(noted, keyed), self._host)
         outcome = await self._mutate(op, body, options, Rows[Change], keyed)
         return self._host.take_advisories(outcome)
 

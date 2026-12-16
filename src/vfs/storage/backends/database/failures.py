@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple
 
 from vfs.results.kinds import ENGINE_ERROR_KEY
 from vfs.storage.backends.database.dialects import StaleSnapshot, driver_origin, retryable_link
+from vfs.storage.request_keys import plain
 
 if TYPE_CHECKING:
     from vfs.storage.backends.database.dialects import DialectProfile
@@ -93,14 +94,6 @@ def engine_error_data(profile: DialectProfile, exc: BaseException) -> dict[str, 
         exc = link
     record = engine_error(profile.name, exc)
     return None if record is None else {ENGINE_ERROR_KEY: record.as_data()}
-
-
-def plain(value: str) -> str:
-    """*value* as an exact ``str``: a string a driver or a caller hands in never reaches a record as its subclass.
-
-    The one spelling of that rule, for a driver's code read here and for a caller's string an answer echoes.
-    """
-    return str.__str__(value) if isinstance(value, str) else value
 
 
 # ---------------------------------------------------------------------------
