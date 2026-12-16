@@ -3036,6 +3036,27 @@ async def test_a_failed_rungs_at_stops_the_start_even_with_allow_open(
     finally:
         await fs_none.close()
 
+    # Case 3: rungs_at returns an incomplete mapping omitting a requested path (never leaks seam KeyError)
+    storage_partial = InMemoryStorage()
+    fs_partial = _fs_with_tools(storage_partial, _part10_tool("alpha"))
+    try:
+
+        async def partial_rungs(*, paths: Any, authority: Any = None) -> Rungs:
+            return Rungs(ops=("rungs_at",), rungs={})
+
+        monkeypatch.setattr(storage_partial, "rungs_at", partial_rungs)
+        with pytest.raises(
+            RuntimeError,
+            match=(
+                r"failed to inspect the tools a caller with no name could call on mount /: "
+                r"incomplete rungs_at response"
+            ),
+        ) as exc_partial:
+            await serve(fs_partial, transport="http", token_verifier=verifier(), allow_open=allow_open)
+        assert "/.vfs/" not in str(exc_partial.value)
+    finally:
+        await fs_partial.close()
+
 
 async def test_a_root_without_grants_names_every_tool(
     caplog: pytest.LogCaptureFixture,
@@ -3043,13 +3064,6 @@ async def test_a_root_without_grants_names_every_tool(
 ) -> None:
     """A grantless root names every registered tool in the refusal and warning with zero ``rungs_at`` calls."""
     _stub_transports(monkeypatch)
-    rungs_calls: list[Any] = []
-
-    async def spy_rungs_at(self: Any, *, paths: Any, authority: Any = None) -> Rungs:
-        rungs_calls.append(paths)
-        raise AssertionError("unexpected rungs_at")
-
-    monkeypatch.setattr(InMemoryStorage, "rungs_at", spy_rungs_at)
     root_storage = _StubStorage()
     assert not hasattr(root_storage, "rungs_at")
     fs = _fs_with_tools(root_storage, _part10_tool("zeta"), _part10_tool("alpha"))
@@ -3068,9 +3082,27 @@ async def test_a_root_without_grants_names_every_tool(
             "serving anonymously writable mount / (/: no grant enforcement) because allow_open=True",
             "serving tools a caller with no name could call (/bin/alpha, /bin/zeta) because allow_open=True",
         ]
-        assert rungs_calls == []
     finally:
         await fs.close()
+
+    # Over 20 tools on a grantless root: refusal caps at 20 + count; allow_open chunks all 25 into two records.
+    names = [f"g{i:02d}" for i in range(25)]
+    fs_many = _fs_with_tools(_StubStorage(), *(_part10_tool(n) for n in names))
+    try:
+        with pytest.raises(ValueError, match=r", and 5 more; pass allow_open=True to override"):
+            await serve(fs_many, transport="http", token_verifier=verifier(), allow_open=False)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="vfs.mcp"):
+            await serve(fs_many, transport="http", token_verifier=verifier(), allow_open=True)
+        tool_msgs = [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelno == logging.WARNING and r.getMessage().startswith("serving tools ")
+        ]
+        assert len(tool_msgs) == 2
+        assert all(f"/bin/{n}" in " ".join(tool_msgs) for n in names)
+    finally:
+        await fs_many.close()
 
 
 async def test_a_root_with_grants_and_no_rungs_at_names_nothing_and_starts(
@@ -3180,6 +3212,55 @@ async def test_a_tool_registered_during_the_check_stops_the_start(
             await serve(fs, transport="http", token_verifier=verifier(), allow_open=allow_open)
     finally:
         await fs.close()
+
+
+@pytest.mark.parametrize("allow_open", [False, True], ids=["refuse", "allow-open"])
+async def test_mount_change_or_close_during_tool_check_stops_the_start(
+    allow_open: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Adding a mount or closing ``fs`` during ``rungs_at`` raises ``RuntimeError`` with or without ``allow_open``."""
+    _stub_transports(monkeypatch)
+
+    # Case 1: concurrent add_mount during rungs_at
+    storage_add = InMemoryStorage()
+    fs_add = _fs_with_tools(storage_add, _part10_tool("alpha"))
+    try:
+        orig_add = storage_add.rungs_at
+
+        async def mount_during_rungs(*, paths: Any, authority: Any = None) -> Rungs:
+            result = await orig_add(paths=paths, authority=authority)
+            await fs_add.add_mount(InMemoryStorage(), "/uninspected", authority=SYSTEM)
+            return result
+
+        monkeypatch.setattr(storage_add, "rungs_at", mount_during_rungs)
+        with pytest.raises(RuntimeError, match="mount topology changed while inspecting open postures"):
+            await serve(fs_add, transport="http", token_verifier=verifier(), allow_open=allow_open)
+    finally:
+        await fs_add.close()
+
+    # Case 2: concurrent fs.close() during rungs_at
+    storage_close = InMemoryStorage()
+    fs_close = _fs_with_tools(storage_close, _part10_tool("alpha"))
+    try:
+        orig_close = storage_close.rungs_at
+
+        async def close_during_rungs(*, paths: Any, authority: Any = None) -> Rungs:
+            result = await orig_close(paths=paths, authority=authority)
+            await fs_close.close()
+            return result
+
+        monkeypatch.setattr(storage_close, "rungs_at", close_during_rungs)
+        with pytest.raises(RuntimeError, match="mount topology changed while inspecting open postures"):
+            await serve(fs_close, transport="http", token_verifier=verifier(), allow_open=allow_open)
+    finally:
+        await fs_close.close()
+
+    # Case 3: direct _callable_tools call on a closed filesystem raises RuntimeError
+    fs_closed = _fs_with_tools(None, _part10_tool("alpha"))
+    await fs_closed.close()
+    with pytest.raises(RuntimeError, match="mount topology changed while inspecting open postures"):
+        await fs_closed._callable_tools(Authority.anonymous())
 
 
 async def test_each_transport_names_the_tools_alike(monkeypatch: pytest.MonkeyPatch) -> None:

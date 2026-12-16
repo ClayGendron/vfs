@@ -965,9 +965,20 @@ async def callable_by(catalogue: Catalogue, mount: Mount, authority: Authority) 
         raise RuntimeError(msg)
     rungs = answered.rungs
     need = LEVEL_RANK[TOOL_CALL_RUNG]
-    return tuple(
-        entry.face for name in catalogue.names if LEVEL_RANK[rungs[(entry := catalogue.entries[name]).seam]] >= need
-    )
+    callable_paths: list[Path] = []
+    for name in catalogue.names:
+        entry = catalogue.entries[name]
+        rung = rungs.get(entry.seam)
+        rank = LEVEL_RANK.get(rung) if rung is not None else None
+        if rank is None:
+            msg = (
+                f"failed to inspect the tools {who_label} could call on mount {mount.path}: "
+                "incomplete rungs_at response"
+            )
+            raise RuntimeError(msg)
+        if rank >= need:
+            callable_paths.append(entry.face)
+    return tuple(callable_paths)
 
 
 # ---------------------------------------------------------------------------

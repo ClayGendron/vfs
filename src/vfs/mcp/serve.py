@@ -79,7 +79,6 @@ from vfs.authority import (
 )
 from vfs.base import AsyncVirtualFileSystem
 from vfs.call_ids import client_scope
-from vfs.catalogue import callable_by
 from vfs.mcp.auth import TokenVerifier
 from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets
 from vfs.mcp.line_tool import CLI_TOOL_NAME, call_cli, cli_tool_definition
@@ -92,8 +91,6 @@ from vfs.serve_options import normalize_bind_host
 
 if TYPE_CHECKING:
     from starlette.types import Receive, Scope, Send
-
-    from vfs.paths import Path
 
 
 _log: Final = logging.getLogger(__name__)
@@ -111,6 +108,7 @@ MAX_SESSIONS_PER_OWNER: Final[int] = 64
 
 _SHIELDED_OPS: Final[frozenset[Op]] = WRITE_GATED_OPS | EXEC_OPS
 _SCOPE_AUTH_KEY: Final[str] = "vfs.mcp.request_auth"
+# Maximum callable tool paths named in a refusal message and emitted per allow_open warning record.
 _TOOL_NAME_LIMIT: Final[int] = 20
 
 _CACHE_HINTS: Final[dict[CacheableMethod, CacheHint]] = {
@@ -257,10 +255,10 @@ async def serve(
     value as *transport* or the legacy ``"stdio"`` / ``"http"`` string plus
     keyword settings. Validates all settings and inspects every mounted storage
     for anonymously writable postures before binding a socket or reading stdin.
-    Where an open or unverified mount is found, the refusal (or the
-    ``allow_open=True`` warnings, twenty names a record) also names every
-    registered tool a caller with no name could call. Never closes the
-    host-owned *fs*.
+    Where an open or unverified mount is found, the refusal names up to the
+    first 20 registered tools a caller with no name could call (and the count
+    of the rest), and ``allow_open=True`` logs every callable tool in warnings
+    of twenty names a record. Never closes the host-owned *fs*.
 
     Each keyword is a setting of one or both transports, the fields of the
     two values: ``stdio`` takes *authority*, *tools*, *allow_open* and
@@ -469,14 +467,7 @@ async def _check_open_postures(fs: AsyncVirtualFileSystem, *, allow_open: bool) 
     if not findings:
         return
 
-    catalogue = fs._catalogue
-    callable_tools: tuple[Path, ...] = ()
-    if catalogue.names:
-        root = fs.mounts()[0]
-        callable_tools = await callable_by(catalogue, root, Authority.anonymous())
-        if fs._catalogue is not catalogue:
-            msg = "tool catalogue changed while inspecting open postures"
-            raise RuntimeError(msg)
+    callable_tools = await fs._callable_tools(Authority.anonymous())
 
     if not allow_open:
         details = "; ".join(f"{binding} ({detail})" for binding, detail in findings)

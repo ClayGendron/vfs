@@ -78,6 +78,7 @@ from vfs.catalogue import (
     answer_bin_exec,
     answer_bin_read,
     answer_bin_takes_stdin,
+    callable_by,
     dispatch_view_batch,
     dispatch_view_fanout,
     dispatch_view_single,
@@ -1583,6 +1584,25 @@ class AsyncVirtualFileSystem(Kernel):
     def tools(self) -> tuple[Tool, ...]:
         """Return this kernel's registered :class:`~vfs.Tool` descriptors in name order."""
         return self._catalogue.descriptors()
+
+    async def _callable_tools(self, authority: Authority) -> tuple[Path, ...]:
+        """Return the face paths of registered tools *authority* may call, enforcing snapshot and mount stability."""
+        catalogue = self._catalogue
+        if not catalogue.names:
+            return ()
+        mounts_before = [(mount.path, id(mount.storage)) for mount in self.mounts()]
+        root = self._mounts.get(ROOT)
+        if root is None:
+            msg = "mount topology changed while inspecting open postures"
+            raise RuntimeError(msg)
+        found = await callable_by(catalogue, root, authority)
+        if [(mount.path, id(mount.storage)) for mount in self.mounts()] != mounts_before:
+            msg = "mount topology changed while inspecting open postures"
+            raise RuntimeError(msg)
+        if self._catalogue is not catalogue:
+            msg = "tool catalogue changed while inspecting open postures"
+            raise RuntimeError(msg)
+        return found
 
     async def _attach_mount(
         self,
