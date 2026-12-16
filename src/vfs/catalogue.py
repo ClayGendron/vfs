@@ -20,10 +20,14 @@ import json
 import threading
 import traceback
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, is_dataclass
+from dataclasses import fields as dataclass_fields
+from datetime import date, time, timedelta
+from enum import Enum
 from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
+from uuid import UUID
 
 import pydantic_core
 from pydantic import BaseModel, ValidationError
@@ -45,7 +49,7 @@ from vfs.offload import (
     MEASURE_OFFLOAD_ITEMS,
     ToolPlaces,
     call_offloaded,
-    clear_held_tool_place,
+    forwarded_tool_place,
     held_tool_place,
     offload_pool,
     run_in_tool_thread,
@@ -135,6 +139,9 @@ _MANUAL_META_FIELDS: Final[frozenset[str]] = frozenset({"source", "mime_type", "
 
 # Guidance on grep wall-time truncation over manuals.
 _GREP_WALL_HINT: Final = "narrow the pattern or add globs to match fewer tool manuals"
+
+# Return kinds an async tool's conversion writes in a bounded number of characters, counted as one value each.
+_FIXED_SIZE_RETURNS: Final = (date, time, timedelta, UUID)
 
 
 class _BinTarget(NamedTuple):
@@ -818,9 +825,11 @@ async def answer_bin_exec(
             if deadline is None:
                 deadline = Deadline.after(timeout_seconds)
             try:
-                checked = await run_in_tool_thread(runtime.places, _check_work, deadline, logger=_tools_log)
-            except TimeoutError:
-                return _streams_of(timeout_run(entry.name, parsed.face))
+                checked = await run_in_tool_thread(
+                    runtime.places, _check_work, deadline, logger=_tools_log, name=entry.name
+                )
+            except TimeoutError as exc:
+                return _streams_of(timeout_run(entry.name, parsed.face, exc))
         else:
             checked = _check_work()
         if isinstance(checked, Run):
@@ -848,10 +857,11 @@ async def answer_bin_exec(
 
         lifecycle: ToolContextLifecycle | None = None
         place_borrow: PlaceBorrow | None = None
+        place_hop: PlaceBorrow | None = None
         body_kwargs = checked.kwargs
         if entry.context_param is not None:
             if entry.descriptor.is_async:
-                with clear_held_tool_place(runtime.places):
+                with forwarded_tool_place(runtime.places) as place_hop:
                     call_ctx = contextvars.copy_context()
             else:
                 with held_tool_place(runtime.places) as place_borrow:
@@ -879,9 +889,11 @@ async def answer_bin_exec(
                         deadline,
                         logger=_tools_log,
                         on_drop=_drop_plain_outcome,
+                        lends=place_borrow,
+                        name=entry.name,
                     )
-                except TimeoutError:
-                    return _streams_of(timeout_run(entry.name, parsed.face))
+                except TimeoutError as exc:
+                    return _streams_of(timeout_run(entry.name, parsed.face, exc))
                 finally:
                     if place_borrow is not None:
                         place_borrow.revoke()
@@ -907,6 +919,8 @@ async def answer_bin_exec(
                 on_body_done=lifecycle.end if lifecycle is not None else None,
             )
         finally:
+            if place_hop is not None:
+                place_hop.revoke()
             if lifecycle is not None:
                 lifecycle.end()
 
@@ -1624,7 +1638,11 @@ async def _run_async_and_convert(
     left_tasks: LeftToolTasks,
     on_body_done: Callable[[], None] | None = None,
 ) -> ExecStreams:
-    """Await an async tool body (or returned awaitable) under *deadline* and convert its return value."""
+    """Await an async tool body (or returned awaitable) under *deadline* and convert its return value.
+
+    The await happens once. A coroutine that the awaited body itself returns is closed unawaited, and the
+    call answers `tool failed` because a coroutine is not a value conversion can write.
+    """
     remaining = deadline.remaining()
     if remaining is not None and remaining <= 0:
         if inspect.iscoroutine(awaitable):
@@ -1645,6 +1663,8 @@ async def _run_async_and_convert(
             return _BodyOutcome(converted=_tool_error_run(entry.name, face, str(exc)))
         except BaseException:
             return _BodyOutcome(failed_tb=_format_safe_traceback())
+        if inspect.iscoroutine(value):  # awaited once only: closed here, its conversion then answers `tool failed`
+            value.close()
         return _BodyOutcome(value=value)
 
     task = asyncio.create_task(_run_coro())
@@ -1687,8 +1707,9 @@ async def _run_async_and_convert(
                 partial(_convert_return_to_run, entry.name, face, value),
                 deadline,
                 logger=_tools_log,
+                name=entry.name,
             )
-        except TimeoutError:
+        except TimeoutError:  # the body already ran, so a conversion with no place never says it did not start
             return _streams_of(timeout_run(entry.name, face))
     else:
         converted = _convert_return_to_run(entry.name, face, value)
@@ -1698,10 +1719,16 @@ async def _run_async_and_convert(
 
 
 def _needs_conversion_offload(value: Any, *, value_cap: int, char_cap: int) -> bool:
-    """Count values and string/bytes lengths in an async tool's return to decide whether to convert off-loop."""
+    """Count values and string/bytes lengths in an async tool's return to decide whether to convert off-loop.
+
+    The walk enters a dict, a list, a tuple, a set, a frozenset, a model's fields and a dataclass's fields, takes
+    an enum member's value, and counts a number, a date, a time, a duration and a UUID as one value each. Any other
+    object cannot be sized without writing it, so it is sent off the loop unentered. A container met again is counted
+    again, as the conversion writes it again, and a cycle so reaches the cap. The walk stops at the first of
+    ``value_cap`` values and ``char_cap`` characters, so its own work on the loop is bounded whatever the return.
+    """
     values = 0
     chars = 0
-    seen: set[int] = set()
     stack: list[Any] = [value]
     while stack:
         obj = stack.pop()
@@ -1720,10 +1747,6 @@ def _needs_conversion_offload(value: Any, *, value_cap: int, char_cap: int) -> b
             if chars >= char_cap:
                 return True
             continue
-        obj_id = id(obj)
-        if obj_id in seen:
-            continue
-        seen.add(obj_id)
         if isinstance(obj, dict):
             if values + len(obj) >= value_cap:
                 return True
@@ -1736,6 +1759,15 @@ def _needs_conversion_offload(value: Any, *, value_cap: int, char_cap: int) -> b
             stack.extend(obj)
         elif isinstance(obj, BaseModel):
             stack.extend(getattr(obj, field_name) for field_name in type(obj).model_fields)
+        elif is_dataclass(obj) and not isinstance(obj, type):
+            names = [field.name for field in dataclass_fields(obj)]
+            if values + len(names) >= value_cap:
+                return True
+            stack.extend(getattr(obj, name) for name in names)
+        elif isinstance(obj, Enum):
+            stack.append(obj.value)
+        elif not isinstance(obj, _FIXED_SIZE_RETURNS):
+            return True
     return False
 
 

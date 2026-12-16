@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import collections
+import dataclasses
 import datetime
+import decimal
+import enum
+import gc
 import inspect
 import json
 import logging
@@ -12,6 +17,7 @@ import pickle
 import subprocess
 import sys
 import threading
+import uuid
 import warnings
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
@@ -74,7 +80,7 @@ from vfs.storage.protocol import RUNGS_AT
 from vfs.tool_context import build_tool_context
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
     from pathlib import Path as FsPath
 
     from vfs.kernel_store.store import KernelStore, Transaction
@@ -2041,6 +2047,7 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     ]
     results = await asyncio.gather(*waiters)
     assert all(not r.success and r.exit_code == 124 for r in results)
+    assert all(r.errors[0].message.endswith("; it did not start") for r in results)
     assert v_entered == 0 and pol_entered == 0 and body_entered == 0
     assert qfs._tool_places.waiting_count == 0
 
@@ -2049,6 +2056,7 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
         *(qfs.exec("/bin/plain_waiter", arguments={"data": "x"}, authority=SYSTEM) for _ in range(3))
     )
     assert all(not r.success and r.exit_code == 124 for r in plain_small)
+    assert all(r.errors[0].message.endswith("; it did not start") for r in plain_small)
     assert body_entered == 0 and qfs._tool_places.waiting_count == 0
 
     release_hold.set()
@@ -2062,6 +2070,174 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     after_free = await qfs.exec("/bin/plain_waiter", arguments={"data": "ok"}, authority=SYSTEM)
     assert after_free.success and after_free.stdout == "ok" and body_entered == 1
     await qfs.close()
+    await fs.close()
+
+
+class _CountingList(list):
+    """A list that counts the items handed out by iteration, so a test sees how far a walk entered it."""
+
+    iterated = 0
+
+    def __iter__(self) -> Iterator[Any]:
+        for item in super().__iter__():
+            _CountingList.iterated += 1
+            yield item
+
+
+@dataclasses.dataclass
+class _Box:
+    items: Any
+
+
+class _Colour(enum.Enum):
+    red = "red"
+
+
+async def test_an_async_return_the_walk_cannot_size_is_converted_off_the_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutant: count a dataclass, a deque, an unknown object or a repeated container once, converting it on the loop."""
+    loop_tid = threading.get_ident()
+    convert_on_loop: list[bool] = []
+    real_convert = catalogue_module._convert_return_to_run
+
+    def _spy_convert(name: str, face: Path, value: Any) -> Any:
+        convert_on_loop.append(threading.get_ident() == loop_tid)
+        return real_convert(name, face, value)
+
+    monkeypatch.setattr(catalogue_module, "_convert_return_to_run", _spy_convert)
+    many = TOOL_CHECK_OFFLOAD_VALUES * 4
+
+    # One list of ten held 1,000 times: the walk meets 40 objects, the conversion writes 10,000 values.
+    shared = [[[list(range(10))] * 10] * 10] * 10
+    cyclic: list[Any] = []
+    cyclic.append(cyclic)
+
+    @tool
+    async def shaped(kind: str) -> Any:
+        shapes: dict[str, Any] = {
+            "shared": shared,
+            "cyclic": cyclic,
+            "dataclass": _Box(items=list(range(many))),
+            "deque": collections.deque(range(many)),
+            "dataclass_list": [_Box(items=_CountingList(range(1_000))) for _ in range(500)],
+            "unknown_nested": {"n": decimal.Decimal("1.5")},
+            "small_dataclass": _Box(items=[1, 2]),
+            "small_scalars": {
+                "at": datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC),
+                "id": uuid.UUID(int=1),
+                "colour": _Colour.red,
+                "gap": datetime.timedelta(seconds=1),
+            },
+        }
+        return shapes[kind]
+
+    fs = AsyncVirtualFileSystem(log=False)
+    fs.add_tool(shaped)
+    for kind in ("dataclass", "deque", "dataclass_list", "unknown_nested", "shared"):
+        convert_on_loop.clear()
+        _CountingList.iterated = 0
+        r = await fs.exec("/bin/shaped", arguments={"kind": kind}, authority=SYSTEM)
+        assert r.success and r.exit_code == 0, kind
+        assert convert_on_loop == [False], kind
+        assert _CountingList.iterated <= TOOL_CHECK_OFFLOAD_VALUES, kind
+    # A container met again is counted again, so a cycle reaches the cap and fails off the loop.
+    convert_on_loop.clear()
+    r = await fs.exec("/bin/shaped", arguments={"kind": "cyclic"}, authority=SYSTEM)
+    assert r.success and r.exit_code == 1 and r.stderr == "shaped: tool failed\n"
+    assert convert_on_loop == [False]
+    for kind, expected in (
+        ("small_dataclass", {"items": [1, 2]}),
+        (
+            "small_scalars",
+            {"at": "2026-01-01T00:00:00Z", "id": str(uuid.UUID(int=1)), "colour": "red", "gap": "PT1S"},
+        ),
+    ):
+        convert_on_loop.clear()
+        r = await fs.exec("/bin/shaped", arguments={"kind": kind}, authority=SYSTEM)
+        assert r.success and json.loads(r.stdout) == expected, kind
+        assert convert_on_loop == [True], kind
+
+    # An object the walk cannot size is sent off the loop without being entered, a dataclass's class included.
+    caps = {"value_cap": TOOL_CHECK_OFFLOAD_VALUES, "char_cap": TOOL_CHECK_OFFLOAD_BYTES}
+    assert catalogue_module._needs_conversion_offload(object(), **caps)
+    assert catalogue_module._needs_conversion_offload(_Box, **caps)
+    assert not catalogue_module._needs_conversion_offload(_Box(items={"a": "b"}), **caps)
+    wide_names = [f"f{i}" for i in range(TOOL_CHECK_OFFLOAD_VALUES)]
+    wide = dataclasses.make_dataclass("Wide", wide_names)(**dict.fromkeys(wide_names, 0))
+    assert catalogue_module._needs_conversion_offload(wide, **caps)
+    await fs.close()
+
+
+async def test_a_policy_judges_an_object_checked_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: skip the policies when the check of a large object runs on a tool thread, in any input shape."""
+    checks_off_loop = 0
+    real_run_in_thread = catalogue_module.run_in_tool_thread
+
+    async def _spy_run_in_thread(places: Any, work: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal checks_off_loop
+        if getattr(work, "__name__", "") == "_check_work":
+            checks_off_loop += 1
+        return await real_run_in_thread(places, work, *args, **kwargs)
+
+    monkeypatch.setattr(catalogue_module, "run_in_tool_thread", _spy_run_in_thread)
+
+    bodies = 0
+    steps: list[ExecStep] = []
+    verdict = Decision.deny("large objects are judged too")
+
+    @tool
+    def wide(text: str = "", items: list[int] | None = None) -> str:
+        nonlocal bodies
+        bodies += 1
+        return "ran"
+
+    @tool
+    def narrow(text: str) -> str:
+        nonlocal bodies
+        bodies += 1
+        return "ran"
+
+    @policy
+    async def judge(step: ExecStep) -> Decision:
+        steps.append(step)
+        return verdict
+
+    fs = AsyncVirtualFileSystem(policies=[judge], log=False)
+    fs.add_tool(wide)
+    fs.add_tool(narrow)
+    big = "a" * TOOL_CHECK_OFFLOAD_BYTES
+    big_json = json.dumps({"text": big})
+    values = list(range(TOOL_CHECK_OFFLOAD_VALUES))
+    assert (await fs.write(path="/big.txt", content=big, authority=SYSTEM)).success
+    shapes: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = [
+        ("arguments= values", "/bin/wide", {"arguments": {"items": values}}, {"items": values}),
+        ("arguments= text", "/bin/wide", {"arguments": {"text": big}}, {"text": big}),
+        ("--json text", "/bin/wide", {"args": ["--json", big_json]}, {"text": big}),
+        ("one long word", "/bin/wide", {"args": ["--text", big]}, {"text": big}),
+        ("many words", "/bin/wide", {"args": [w for i in values for w in ("--items", str(i))]}, {"items": values}),
+        ("--json -", "/bin/wide", {"args": ["--json", "-"], "stdin": big_json.encode()}, {"text": big}),
+        ("stdin word", "/bin/narrow", {"args": [], "stdin": big.encode()}, {"text": big}),
+        ("@path word", "/bin/narrow", {"args": ["--text", "@/big.txt"]}, {"text": big}),
+    ]
+
+    for label, path, call, shown in shapes:
+        steps.clear()
+        checks_off_loop = 0
+        verdict = Decision.deny("large objects are judged too")
+        denied = await fs.exec(path, authority=ANN, **call)
+        assert checks_off_loop == 1, label
+        assert (denied.exit_code, [e.kind for e in denied.errors]) == (126, [ErrorKind.policy_denied]), label
+        assert len(steps) == 1 and bodies == 0, label
+
+        steps.clear()
+        checks_off_loop = 0
+        verdict = Decision.allow()
+        allowed = await fs.exec(path, authority=ANN, **call)
+        assert checks_off_loop == 1, label
+        assert allowed.success and allowed.stdout == "ran" and bodies == 1, label
+        assert len(steps) == 1 and steps[0].args == () and steps[0].arguments == shown, label
+        bodies = 0
     await fs.close()
 
 
@@ -2128,7 +2304,7 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
     for t in (slow_plain, swallow_cancel, late_async_raise, default_deadline_hang, cancellable):
         fs.add_tool(t)
 
-    # Plain deadline: returns 124 while still waiting; late return logs DEBUG on vfs.tools and changes nothing.
+    # Plain deadline: returns 124 while still waiting with one WARNING; late return logs DEBUG and changes nothing.
     with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
         caplog.clear()
         r_plain = await fs.exec("/bin/slow_plain", authority=SYSTEM)
@@ -2142,7 +2318,9 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
                 break
             await asyncio.sleep(0.005)
         assert any(rec.levelno == logging.DEBUG for rec in caplog.records)
-        assert all(rec.levelno <= logging.DEBUG for rec in caplog.records)
+        assert [rec.getMessage() for rec in caplog.records if rec.levelno > logging.DEBUG] == [
+            "tool slow_plain outlived its call; its thread keeps one of the file system's places until it returns"
+        ]
 
     # Async swallowing cancellation answers 124 immediately at deadline; its late return logs DEBUG.
     with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
@@ -2226,7 +2404,7 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
     await t_h
 
     # Subprocess tests: daemon thread does not hold process open, closed-loop thread frees place for 2nd loop
-    # with zero logs above DEBUG and zero uncaught thread exceptions, and os.fork() resets held places to 0.
+    # with one WARNING for the held place, zero uncaught thread exceptions, and os.fork() resets held places to 0.
     script = (
         "import asyncio, logging, os, threading, time\n"
         "from vfs import AsyncVirtualFileSystem, Authority, tool\n"
@@ -2273,7 +2451,7 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
         "        break\n"
         "    time.sleep(0.005)\n"
         "assert fs._tool_places.held_count == 0\n"
-        "assert all(lvl <= logging.DEBUG for lvl, _ in records), records\n"
+        "assert [lvl for lvl, _ in records if lvl > logging.DEBUG] == [logging.WARNING], records\n"
         "assert not thread_errors, thread_errors\n"
         "loop2 = asyncio.new_event_loop()\n"
         "r2 = loop2.run_until_complete(fs.exec('/bin/quick', authority=Authority.system()))\n"
@@ -2300,6 +2478,81 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
         timeout=20,
     )
     assert proc.returncode == 0 and proc.stderr == "", proc.stderr
+
+
+async def test_a_call_with_no_place_did_not_start_and_a_body_that_outlives_its_call_warns_once(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutant: tell a call that never got a place the tool may still be running, or log a held place never or twice."""
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    quick_entered = 0
+
+    @tool(deadline=0.05)
+    def hang() -> str:
+        entered.set()
+        release.wait(timeout=5.0)
+        finished.set()
+        return "late"
+
+    @tool(deadline=0.05)
+    def quick() -> str:
+        nonlocal quick_entered
+        quick_entered += 1
+        return "fast"
+
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(hang)
+    fs.add_tool(quick)
+    with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
+        caplog.clear()
+        r_hang = await fs.exec("/bin/hang", authority=SYSTEM)
+        assert r_hang.exit_code == 124 and entered.is_set()
+        assert r_hang.errors[0].message.endswith(": hang: deadline passed; the tool may still be running")
+        warnings_seen = [rec for rec in caplog.records if rec.levelno >= logging.WARNING]
+        assert len(warnings_seen) == 1
+        assert warnings_seen[0].levelno == logging.WARNING and warnings_seen[0].name == "vfs.tools"
+        assert warnings_seen[0].getMessage() == (
+            "tool hang outlived its call; its thread keeps one of the file system's places until it returns"
+        )
+
+        r_quick = await fs.exec("/bin/quick", authority=SYSTEM)
+        assert r_quick.exit_code == 124 and quick_entered == 0
+        assert r_quick.errors[0].kind == ErrorKind.timeout
+        assert r_quick.errors[0].message.endswith(
+            ": quick: deadline passed before the tool got a place; it did not start"
+        )
+
+        release.set()
+        await asyncio.to_thread(finished.wait, 2.0)
+        for _ in range(200):
+            if fs._tool_places.held_count == 0:
+                break
+            await asyncio.sleep(0.005)
+        assert (await fs.exec("/bin/quick", authority=SYSTEM)).stdout == "fast"
+        assert len([rec for rec in caplog.records if rec.levelno >= logging.WARNING]) == 1
+
+    # A caller cancelled while the body runs leaves the body holding its place: one WARNING, as at a deadline.
+    entered.clear()
+    release.clear()
+    finished.clear()
+    with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
+        caplog.clear()
+        t_hang = asyncio.create_task(fs.exec("/bin/hang", authority=SYSTEM))
+        await asyncio.to_thread(entered.wait, 2.0)
+        t_hang.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t_hang
+        warnings_seen = [rec for rec in caplog.records if rec.levelno >= logging.WARNING]
+        assert [rec.getMessage() for rec in warnings_seen] == [
+            "tool hang outlived its call; its thread keeps one of the file system's places until it returns"
+        ]
+        release.set()
+        await asyncio.to_thread(finished.wait, 2.0)
+    await fs.close()
 
 
 async def test_exec_call_log_and_session_cut_save(tmp_path: FsPath) -> None:
@@ -2679,7 +2932,7 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
     assert r_na_json.success and r_na_arg.success and r_na_json.stdout == r_na_arg.stdout
     monkeypatch.setattr(catalogue_module, "TOOL_INPUT_BYTES", TOOL_INPUT_BYTES)
 
-    # S-M3 / C-M2: late unserializable return after deadline logs ONLY <= DEBUG (never ERROR).
+    # S-M3 / C-M2: a late unserializable return logs only DEBUG (never ERROR), beside the held place's WARNING.
     late_gate = threading.Event()
     late_done = threading.Event()
 
@@ -2702,7 +2955,7 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
             if any(rec.levelno == logging.DEBUG for rec in caplog.records):
                 break
             await asyncio.sleep(0.005)
-        assert all(rec.levelno <= logging.DEBUG for rec in caplog.records), caplog.records
+        assert [rec.levelno for rec in caplog.records if rec.levelno > logging.DEBUG] == [logging.WARNING]
 
     # C-L2: plain tool returning a coroutine after deadline closes it with zero RuntimeWarning.
     coro_gate = threading.Event()
@@ -2874,6 +3127,28 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
     loop_live.close()
     assert fs_xl.mounts() == ()
     await fs.close()
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+async def test_an_async_tool_returning_a_coroutine_closes_it_and_fails() -> None:
+    """Mutant: hand an async body's returned coroutine to conversion unclosed, so it is never awaited."""
+
+    async def inner() -> str:
+        return "hi"
+
+    @tool
+    async def returns_coro() -> Any:
+        return inner()
+
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(returns_coro)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        run = await fs.exec("/bin/returns_coro", authority=SYSTEM)
+        gc.collect()
+    await fs.close()
+    assert run.exit_code == 1 and run.stdout == "" and run.stderr == "returns_coro: tool failed\n"
+    assert not [w for w in caught if "was never awaited" in str(w.message)]
 
 
 # ---------------------------------------------------------------------------
@@ -4475,6 +4750,43 @@ async def test_a_plain_tool_runs_a_plain_tool_under_one_place(monkeypatch: pytes
     res = await fs.exec("/bin/outer_plain", cwd="/work", authority=ANN)
     assert res.success and res.exit_code == 0 and res.stdout == "inner:ok:/work"
     assert inner_entries == 1
+    assert fs._tool_places.held_count == 0
+    await fs.close()
+
+
+@pytest.mark.parametrize("places", [1, 4])
+async def test_n_callers_of_a_plain_async_plain_chain_finish_at_n_places(
+    monkeypatch: pytest.MonkeyPatch, places: int
+) -> None:
+    """Mutant: the async hop drops its caller's place, so every outer plain call waits on a place nobody frees."""
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", places)
+    leaf_entries = 0
+    leaf_lock = threading.Lock()
+
+    @tool(deadline=2.0)
+    def chain_leaf(ctx: ToolContext) -> str:
+        nonlocal leaf_entries
+        with leaf_lock:
+            leaf_entries += 1
+        return "leaf"
+
+    @tool(deadline=2.0)
+    async def chain_middle(ctx: AsyncToolContext) -> str:
+        r = await ctx.exec("/bin/chain_leaf")
+        return f"middle:{r.exit_code}:{r.stdout}"
+
+    @tool(deadline=2.0)
+    def chain_top(ctx: ToolContext) -> str:
+        r = ctx.exec("/bin/chain_middle")
+        return f"top:{r.exit_code}:{r.stdout}"
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    for t in (chain_leaf, chain_middle, chain_top):
+        fs.add_tool(t)
+    runs = await asyncio.gather(*(fs.exec("/bin/chain_top", authority=ANN) for _ in range(places)))
+    assert [r.exit_code for r in runs] == [0] * places, [r.errors for r in runs]
+    assert {r.stdout for r in runs} == {"top:0:middle:0:leaf"}
+    assert leaf_entries == places
     assert fs._tool_places.held_count == 0
     await fs.close()
 
