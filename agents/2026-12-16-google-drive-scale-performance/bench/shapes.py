@@ -1,11 +1,13 @@
 """The shapes region: structures that break a scale assumption, at the same fixed size at every scale.
 
 Each is a region of its own under ``/shapes``, so the workloads of the original corpus and their
-counts do not move. A wide directory and a narrow one; a graph with a hub, a dense cluster, a chain
-and a small star; a ladder of callers holding 1 to 10,000 direct grants on paths that never merge,
-and a group of 20 members holding 1,000 through the group, one of whom owns 5 files spread through each
-directory. Hostile and control files for the term
-interner are generated at run time, as are the pages of the wide vector write.
+counts do not move. A wide directory and a narrow one; a graph with a hub, two dense clusters of
+different sizes, a chain and a small star; a ladder of callers holding 1 to 10,000 direct grants, and
+a group of 20 members holding 1,000 through the group, one of whom owns 5 files spread through each
+directory. Every rung's first grant is the ladder's common directory, so each read verb aimed there
+returns the same answer at every rung; the other grants are single files that never merge into fewer
+ranges. Hostile and control files for the term interner are generated at run time, as are the pages
+of the wide vector write.
 """
 
 from __future__ import annotations
@@ -36,12 +38,15 @@ TARGETS = 5
 GRAPH = "/shapes/graph"
 HUB_EDGES = 5_000
 STAR_EDGES = 10
-CLUSTER_NODES, CLUSTER_DEGREE = 500, 20
+CLUSTERS = {"cluster": (500, 20), "cluster_large": (2_000, 50)}
+"""Two dense clusters, nodes and edges per node; a call's cost should follow its answer, not the cluster."""
 CHAIN_DEPTH = 12
 
 LADDER, LADDER_DIRS, LADDER_PER_DIR = "/shapes/ladder", 100, 100
 LADDER_FILES = LADDER_DIRS * LADDER_PER_DIR
-LADDER_EDGES = 100
+COMMON, COMMON_FILES = "/shapes/ladder/common", 10
+COMMON_WORDS = "zephyr quartz beacon"
+"""Words only the common files hold, so a grep or a search for them answers the same at every rung."""
 GROUP, GROUP_MEMBERS, GROUP_GRANTS = "group:ladder", 20, 1_000
 OWNER = "ladder-m01"
 """A member of the group who owns 5 files spread through each of the wide and the narrow directory."""
@@ -68,9 +73,9 @@ def narrow_file(i: int) -> str:
     return f"{NARROW}/f{i:05d}.txt"
 
 
-def cluster_node(i: int) -> str:
-    """The *i*-th node of the dense cluster."""
-    return f"{GRAPH}/cluster/c{i:03d}.md"
+def cluster_node(i: int, cluster: str = "cluster") -> str:
+    """The *i*-th node of one dense cluster."""
+    return f"{GRAPH}/{cluster}/c{i:04d}.md"
 
 
 def chain_node(i: int) -> str:
@@ -83,17 +88,24 @@ def ladder_file(i: int) -> str:
     return f"{LADDER}/d{i // LADDER_PER_DIR:02d}/f{i:05d}.txt"
 
 
+def common_file(k: int) -> str:
+    """The *k*-th file of the ladder's common directory, which every rung can read."""
+    return f"{COMMON}/c{k:02d}.txt"
+
+
 def rung_principal(rung: str) -> str:
     """The caller of one rung; the group rung is measured as the group's first member."""
     return "ladder-m00" if rung == GROUP_RUNG else f"ladder-{rung}"
 
 
 def rung_paths(rung: str) -> list[str]:
-    """The ladder files one rung holds grants on, spread evenly so no two share a directory grant."""
+    """The paths one rung holds grants on: single files spread evenly, then the common directory."""
     if rung == GROUP_RUNG:
-        return [ladder_file(i) for i in range(5, LADDER_FILES, LADDER_FILES // GROUP_GRANTS)]
-    grants = int(rung[1:])
-    return [ladder_file(i) for i in range(0, LADDER_FILES, LADDER_FILES // grants)][:grants]
+        files = [ladder_file(i) for i in range(5, LADDER_FILES, LADDER_FILES // GROUP_GRANTS)]
+        return [*files[: GROUP_GRANTS - 1], COMMON]
+    others = int(rung[1:]) - 1
+    files = [ladder_file(i) for i in range(0, LADDER_FILES, max(1, LADDER_FILES // max(1, others)))]
+    return [*files[:others], COMMON]
 
 
 def all_rungs() -> list[str]:
@@ -114,9 +126,12 @@ async def build_shapes(storage: DatabaseStorage) -> dict[str, Any]:
     for root in (WIDE, NARROW):
         entries += [Entry(path=Path(f"{root}/target_{k}.txt"), content=f"target {k}\n") for k in range(TARGETS)]
     entries += [Entry(path=Path(f"{GRAPH}/{name}.md"), content=f"{name}\n") for name in ("hub", "star")]
-    entries += [Entry(path=Path(cluster_node(i)), content=f"cluster node {i}\n") for i in range(CLUSTER_NODES)]
+    for cluster, (nodes, _) in CLUSTERS.items():
+        entries += [Entry(path=Path(cluster_node(i, cluster)), content=f"{cluster} node {i}\n") for i in range(nodes)]
     entries += [Entry(path=Path(chain_node(i)), content=f"chain node {i}\n") for i in range(CHAIN_DEPTH + 1)]
     entries += [Entry(path=Path(ladder_file(i)), content=_ladder_body(i)) for i in range(LADDER_FILES)]
+    common = [Entry(path=Path(common_file(k)), content=f"common {k}\n{COMMON_WORDS}\n") for k in range(COMMON_FILES)]
+    entries += common
     entries += [Entry(path=Path(path), content=f"owned {path}\n") for path in _owned_paths()]
     for start in range(0, len(entries), 2_000):
         written = await storage.write(entries=entries[start : start + 2_000], parents=True, authority=system)
@@ -135,7 +150,7 @@ async def build_shapes(storage: DatabaseStorage) -> dict[str, Any]:
         "owner": OWNER,
         "files": len(entries),
         "edges": len(edges),
-        "rungs": {rung: {"principal": rung_principal(rung), "first": rung_paths(rung)[0]} for rung in all_rungs()},
+        "rungs": {rung: {"principal": rung_principal(rung), "first": common_file(0)} for rung in all_rungs()},
     }
 
 
@@ -167,18 +182,19 @@ def control_bodies(call: int, files: int) -> list[str]:
 
 
 def _ladder_body(i: int) -> str:
-    return f"ladder file {i}\nwidget_{i % 97} handler_{i % 13}\nmarker_{i % 1000:04d}\n"
+    return f"ladder file {i}\nwidget_{i % 97} handler_{i % 13}\n"
 
 
 def _edges() -> list[Edge]:
     pairs = [(f"{GRAPH}/hub.md", wide_file(i)) for i in range(HUB_EDGES)]
     pairs += [(f"{GRAPH}/star.md", narrow_file(i)) for i in range(STAR_EDGES)]
     rng = random.Random(20261216)
-    for i in range(CLUSTER_NODES):
-        others = rng.sample([j for j in range(CLUSTER_NODES) if j != i], CLUSTER_DEGREE)
-        pairs += [(cluster_node(i), cluster_node(j)) for j in others]
+    for cluster, (nodes, degree) in CLUSTERS.items():
+        for i in range(nodes):
+            others = rng.sample([j for j in range(nodes) if j != i], degree)
+            pairs += [(cluster_node(i, cluster), cluster_node(j, cluster)) for j in others]
     pairs += [(chain_node(i), chain_node(i + 1)) for i in range(CHAIN_DEPTH)]
-    pairs += [(ladder_file(i), ladder_file(i + 1)) for i in range(LADDER_EDGES)]
+    pairs += [(common_file(k), common_file(k + 1)) for k in range(COMMON_FILES - 1)]
     return [Edge(source=Path(s), target=Path(t), edge_type="imports") for s, t in pairs]
 
 

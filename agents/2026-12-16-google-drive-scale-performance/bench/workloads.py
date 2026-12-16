@@ -275,7 +275,6 @@ def traverse(m: CorpusManifest) -> list[Workload]:
 
 DIRECTORIES = "Directories"
 GRAPH_ROWS = "Agent verb calls (traverse over derived edges)"
-SHAPE_QUERY = "ladder widget handler marker"
 
 
 def wide(m: CorpusManifest) -> list[Workload]:
@@ -297,51 +296,44 @@ def wide(m: CorpusManifest) -> list[Workload]:
 
 
 def graph(m: CorpusManifest) -> list[Workload]:
-    """Neighbourhoods from a hub, a dense cluster and a small star; meets in the cluster; a walk of a chain."""
+    """Neighbourhoods from a hub, two dense clusters and a small star; meets in each cluster; a walk of a chain.
+
+    The two clusters differ only in size, so the 4-seed meet and the depth-6 neighbourhood of limit 10
+    are run in both: their answers are the same size, and their cost should be too.
+    """
     who = Authority.of(Principal(m.shapes["reader"]))
     hub, star = Path(f"{shapes.GRAPH}/hub.md"), Path(f"{shapes.GRAPH}/star.md")
     cluster = Path(shapes.cluster_node(0))
+
+    def walk(name: str, method: str, seed: Path, depth: int, limit: int) -> Workload:
+        return Workload(name, "graph", "reader", GRAPH_ROWS, _walk(method, seed, depth, limit, who), ordered=False)
+
     out = [
-        Workload(
-            f"graph_neighborhood_d{depth}_l{limit}_{label}",
-            "graph",
-            "reader",
-            GRAPH_ROWS,
-            _walk("neighborhood", seed, depth, limit, who),
-            ordered=False,
-        )
+        walk(f"graph_neighborhood_d{depth}_l{limit}_{label}", "neighborhood", seed, depth, limit)
         for label, seed in (("hub", hub), ("cluster", cluster))
         for depth in (2, 6)
         for limit in (10, 128)
     ]
-    out.append(
-        Workload(
-            "graph_neighborhood_d2_l10_star",
-            "graph",
-            "reader",
-            GRAPH_ROWS,
-            _walk("neighborhood", star, 2, 10, who),
-            ordered=False,
-        )
-    )
-    for seeds in (4, 8):
-        nodes = [Path(shapes.cluster_node(i)) for i in range(seeds)]
-        out.append(
-            Workload(
-                f"graph_meet_{seeds}_seeds", "graph", "reader", GRAPH_ROWS, _meet(nodes, 3, 128, who), ordered=False
-            )
-        )
-    walk = _walk("outbound", Path(shapes.chain_node(0)), shapes.CHAIN_DEPTH, 128, who)
-    out.append(Workload("graph_chain_walk_d12", "graph", "reader", GRAPH_ROWS, walk, ordered=False))
+    out.append(walk("graph_neighborhood_d2_l10_star", "neighborhood", star, 2, 10))
+    large = "cluster_large"
+    out.append(walk(f"graph_neighborhood_d6_l10_{large}", "neighborhood", Path(shapes.cluster_node(0, large)), 6, 10))
+    for name in shapes.CLUSTERS:
+        nodes = [Path(shapes.cluster_node(i, name)) for i in range(4)]
+        meet = _meet(nodes, 3, 128, who)
+        out.append(Workload(f"graph_meet_4_seeds_{name}", "graph", "reader", GRAPH_ROWS, meet, ordered=False))
+    out.append(walk("graph_chain_walk_d12", "outbound", Path(shapes.chain_node(0)), shapes.CHAIN_DEPTH, 128))
     return out
 
 
 def ladder(m: CorpusManifest) -> list[Workload]:
-    """Every read verb, cold and warm, by callers of 1 to 10,000 direct grants and by a member of a group."""
+    """Every read verb, cold and warm, by callers of 1 to 10,000 direct grants and by a member of a group.
+
+    Each verb is aimed at the common directory every rung can read, so its answer is the same at every
+    rung and only the grants the caller holds elsewhere change.
+    """
     out = []
     for rung, facts in m.shapes["rungs"].items():
-        who = Authority.of(Principal(facts["principal"]))
-        calls = _read_verbs(Path(facts["first"]), who, marker="marker_0005" if rung == GROUP_RUNG else "marker_0000")
+        calls = _read_verbs(Path(facts["first"]), Authority.of(Principal(facts["principal"])))
         out += [
             Workload(
                 ladder_name(verb, rung, mode),
@@ -363,7 +355,7 @@ def ladder(m: CorpusManifest) -> list[Workload]:
 def fresh(m: CorpusManifest) -> list[Workload]:
     """Every read verb once on a storage that has opened no connection, by the 1,000-grant caller."""
     facts = m.shapes["rungs"][rung_label(1_000)]
-    calls = _read_verbs(Path(facts["first"]), Authority.of(Principal(facts["principal"])), marker="marker_0000")
+    calls = _read_verbs(Path(facts["first"]), Authority.of(Principal(facts["principal"])))
     return [
         Workload(
             f"fresh_{verb}",
@@ -380,10 +372,11 @@ def fresh(m: CorpusManifest) -> list[Workload]:
 
 
 def hostile(m: CorpusManifest) -> list[Workload]:
-    """An index refresh of 1, 2 and 4 files whose tokens collide in the term interner, and of control files.
+    """An index refresh of 2 and 4 files whose tokens collide in the term interner, and of control files.
 
-    No warmup and no embedder: each file is 2 MiB, the interner needs no vectors, and the front's setup
-    has already folded the snapshot's dirty overlay into the index.
+    Linear work doubles from 2 files to 4; the control's doubling cancels the machine. No warmup and no
+    embedder: each file is 2 MiB, the interner needs no vectors, and the front's setup has already
+    folded the snapshot's dirty overlay into the index.
     """
     del m
     seq = itertools.count(0)
@@ -397,11 +390,10 @@ def hostile(m: CorpusManifest) -> list[Workload]:
             before=_dirty(kind, files, bodies, seq),
             embedder=False,
             warmup=0,
-            iterations=3 if files == 2 else 1,
             deadline_s=180,
         )
         for kind, bodies in (("hostile", shapes.hostile_bodies), ("control", shapes.control_bodies))
-        for files in (1, 2, 4)
+        for files in (2, 4)
     ]
 
 
@@ -549,21 +541,18 @@ def _meet(seeds: list[Path], depth: int, limit: int, who: Authority) -> Callable
     return call
 
 
-def _read_verbs(first: Path, who: Authority, marker: str) -> dict[str, Callable[[DatabaseStorage], Any]]:
-    """The eight read verbs of the ladder, aimed at the ladder region; the answers stay small at every rung."""
+def _read_verbs(first: Path, who: Authority) -> dict[str, Callable[[DatabaseStorage], Any]]:
+    """The eight read verbs of the ladder, aimed at its common directory; the answers are the same at every rung."""
     directory = Path(str(first).rsplit("/", 1)[0])
-
-    async def grep_marker(s: DatabaseStorage) -> Any:
-        return await s.grep(pattern=marker, fixed_strings=True, max_count=50, authority=who)
-
+    word = shapes.COMMON_WORDS.split()[0]
     return {
         "stat": _stat(first, who),
         "read": _read(first, who),
         "ls": _ls(directory, who, limit=100),
         "glob": _glob((f"{directory}/*.txt",), who, limit=100),
-        "grep": grep_marker,
-        "search_vector": _search(who, query=SHAPE_QUERY),
-        "search_lexical": _search(who, query=SHAPE_QUERY),
+        "grep": _grep(word, who),
+        "search_vector": _search(who, query=shapes.COMMON_WORDS),
+        "search_lexical": _search(who, query=shapes.COMMON_WORDS),
         "traverse": _walk("outbound", first, 2, 10, who),
     }
 
