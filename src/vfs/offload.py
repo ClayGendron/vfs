@@ -78,7 +78,7 @@ import weakref
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final, TypeVar
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeVar
 
 from vfs.deadline import WALL_TIME_CAUSE
 from vfs.models import MEASURE_OFFLOAD_BYTES, MEASURED_BODY, Entry, measure_bytes, measure_text
@@ -383,7 +383,7 @@ class ToolPlaces:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._held = 0
-        self._waiters: deque[tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = deque()
+        self._waiters: deque[_ToolWaiter] = deque()
         with _places_lock:
             _tool_places.add(self)
 
@@ -402,59 +402,69 @@ class ToolPlaces:
     async def acquire(self, deadline: Deadline) -> bool:
         """Acquire one place within *deadline*; return ``False`` on timeout without holding a place."""
         loop = asyncio.get_running_loop()
-        with self._lock:
-            if self._held < TOOL_WORKERS:
-                self._held += 1
-                return True
-            remaining = deadline.remaining()
-            if remaining is not None and remaining <= 0:
-                return False
-            waiter: asyncio.Future[None] = loop.create_future()
-            self._waiters.append((loop, waiter))
-
-        try:
-            if remaining is None:
-                await waiter
-            else:
-                await asyncio.wait_for(asyncio.shield(waiter), timeout=remaining)
-            return True
-        except TimeoutError:
-            self._cancel_waiter(loop, waiter)
-            return False
-        except BaseException:
-            self._cancel_waiter(loop, waiter)
-            raise
-
-    def release(self) -> None:
-        """Return one held place, waking the next live waiter on its own loop if one is waiting."""
         while True:
             with self._lock:
-                if not self._waiters:
-                    self._held = max(0, self._held - 1)
-                    return
-                w_loop, w_fut = self._waiters.popleft()
-            if w_loop.is_closed() or w_fut.done():
-                continue
+                if self._held < TOOL_WORKERS:
+                    self._held += 1
+                    return True
+                remaining = deadline.remaining()
+                if remaining is not None and remaining <= 0:
+                    return False
+                waiter = _ToolWaiter(loop, loop.create_future())
+                self._waiters.append(waiter)
+
             try:
-                w_loop.call_soon_threadsafe(_wake_tool_waiter, self, w_fut)
+                if remaining is None:
+                    await waiter.future
+                else:
+                    await asyncio.wait_for(asyncio.shield(waiter.future), timeout=remaining)
+            except TimeoutError:
+                self._remove_waiter(waiter)
+                return False
+            except BaseException:
+                self._remove_waiter(waiter)
+                raise
+
+    def release(self) -> None:
+        """Return one held place and wake the front live waiter on each distinct waiting loop."""
+        with self._lock:
+            self._held = max(0, self._held - 1)
+        self._notify_waiters()
+
+    def _notify_waiters(self) -> None:
+        """Pop and schedule wakeups for the front live waiter of each distinct event loop."""
+        to_wake: list[_ToolWaiter] = []
+        seen_loops: set[int] = set()
+        kept: deque[_ToolWaiter] = deque()
+        with self._lock:
+            if self._held >= TOOL_WORKERS or not self._waiters:
                 return
-            except RuntimeError:  # pragma: no cover - closed between is_closed() and call_soon_threadsafe
+            while self._waiters:
+                waiter = self._waiters.popleft()
+                if waiter.loop.is_closed() or waiter.future.done():
+                    continue
+                loop_id = id(waiter.loop)
+                if loop_id not in seen_loops:
+                    seen_loops.add(loop_id)
+                    to_wake.append(waiter)
+                else:
+                    kept.append(waiter)
+            self._waiters = kept
+        for waiter in to_wake:
+            try:
+                waiter.loop.call_soon_threadsafe(_wake_tool_waiter, self, waiter.future)
+            except RuntimeError:  # pragma: no cover - loop closed between is_closed() and call_soon_threadsafe
                 continue
 
-    def _cancel_waiter(self, loop: asyncio.AbstractEventLoop, waiter: asyncio.Future[None]) -> None:
-        """Remove *waiter* from the queue, or release a permit that was already transferred to it."""
-        give_back = False
+    def _remove_waiter(self, waiter: _ToolWaiter) -> None:
+        """Remove *waiter* from the queue; if it was already popped to wake, nudge remaining waiters."""
         with self._lock:
             try:
-                self._waiters.remove((loop, waiter))
+                self._waiters.remove(waiter)
+                return
             except ValueError:
-                if waiter.done():
-                    give_back = not waiter.cancelled()
-                else:
-                    # release() already scheduled _wake_tool_waiter; cancelling tells it to release the slot.
-                    waiter.cancel()
-        if give_back:
-            self.release()
+                pass
+        self._notify_waiters()
 
     def _reset_after_fork(self) -> None:  # pragma: no cover - runs only in a forked child
         """Reset lock, held count, and waiters in a forked child where no parent thread runs."""
@@ -463,46 +473,21 @@ class ToolPlaces:
         self._waiters = deque()
 
 
-def _wake_tool_waiter(places: ToolPlaces, waiter: asyncio.Future[None]) -> None:
-    """Deliver a transferred place to *waiter*, or give it back if *waiter* was cancelled or timed out."""
-    if waiter.done():
-        places.release()
-        return
-    waiter.set_result(None)
-
-
-def _deliver_tool_result(
-    done: asyncio.Future[tuple[bool, Any]],
-    outcome: tuple[bool, Any],
-    logger: logging.Logger,
-) -> None:
-    """Resolve *done* with a tool thread's outcome, or log and drop it if the caller already left."""
-    if done.done():
-        ok, payload = outcome
-        if ok:
-            logger.debug("tool thread returned after deadline or cancellation; dropping late value")
-        else:
-            logger.debug(
-                "tool thread raised %s after deadline or cancellation; dropping late error",
-                type(payload).__name__,
-            )
-        return
-    done.set_result(outcome)
-
-
 async def run_in_tool_thread(
     places: ToolPlaces,
     work: Callable[[], T],
     deadline: Deadline,
     *,
     logger: logging.Logger = _log,
+    on_drop: Callable[[T], None] | None = None,
 ) -> T:
     """Run *work* on a dedicated daemon thread admitted by *places*, returning by *deadline*.
 
     Raises ``TimeoutError`` if *deadline* passes while waiting for a place or
     while *work* runs. When *deadline* fires while *work* is running, the
     thread continues and gives its place back when it finishes; any late value
-    or exception is dropped and logged at ``DEBUG`` on *logger*.
+    or exception is dropped (passing a late value to *on_drop* if provided) and
+    logged at ``DEBUG`` on *logger*.
     """
     if not await places.acquire(deadline):
         raise TimeoutError
@@ -512,24 +497,28 @@ async def run_in_tool_thread(
         raise TimeoutError
 
     loop = asyncio.get_running_loop()
-    done: asyncio.Future[tuple[bool, Any]] = loop.create_future()
+    done: asyncio.Future[_ThreadOutcome] = loop.create_future()
 
     def _worker() -> None:
-        outcome: tuple[bool, Any]
+        outcome: _ThreadOutcome
         try:
             value = work()
         except BaseException as exc:
-            outcome = (False, exc)
+            outcome = _ThreadOutcome(ok=False, payload=exc)
         else:
-            outcome = (True, value)
+            outcome = _ThreadOutcome(ok=True, payload=value)
         finally:
             places.release()
         if loop.is_closed():
+            if outcome.ok and on_drop is not None:
+                on_drop(outcome.payload)
             logger.debug("tool thread finished after its event loop closed; dropping late result")
             return
         try:
-            loop.call_soon_threadsafe(_deliver_tool_result, done, outcome, logger)
+            loop.call_soon_threadsafe(_deliver_tool_result, done, outcome, logger, on_drop)
         except RuntimeError:  # pragma: no cover - loop closed between is_closed() and call_soon_threadsafe
+            if outcome.ok and on_drop is not None:
+                on_drop(outcome.payload)
             logger.debug("tool thread finished after its event loop closed; dropping late result")
 
     thread = threading.Thread(target=_worker, name="vfs-tool", daemon=True)
@@ -540,17 +529,70 @@ async def run_in_tool_thread(
         raise
 
     if remaining is None:
-        ok, payload = await done
+        outcome = await done
     else:
-        ok, payload = await asyncio.wait_for(done, timeout=remaining)
-    if ok:
-        return payload
-    raise payload
+        outcome = await asyncio.wait_for(done, timeout=remaining)
+    if outcome.ok:
+        return outcome.payload
+    raise outcome.payload
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+class _ToolWaiter(NamedTuple):
+    """One queued waiter awaiting a :class:`ToolPlaces` slot on its own event loop."""
+
+    loop: asyncio.AbstractEventLoop
+    future: asyncio.Future[None]
+
+
+class _ThreadOutcome(NamedTuple):
+    """Tagged result handed from a tool daemon thread back to its caller's loop."""
+
+    ok: bool
+    payload: Any
+
+
+def _wake_tool_waiter(places: ToolPlaces, waiter: asyncio.Future[None]) -> None:
+    """Wake *waiter* to re-check for a free place, or nudge the next waiter if *waiter* already left."""
+    if waiter.done():
+        places._notify_waiters()
+        return
+    waiter.set_result(None)
+
+
+def _deliver_tool_result(
+    done: asyncio.Future[_ThreadOutcome],
+    outcome: _ThreadOutcome,
+    logger: logging.Logger,
+    on_drop: Callable[[Any], None] | None,
+) -> None:
+    """Resolve *done* with a tool thread's outcome, or log and drop it if the caller already left."""
+    if done.done():
+        if outcome.ok:
+            if on_drop is not None:
+                on_drop(outcome.payload)
+            logger.debug("tool thread returned after deadline or cancellation; dropping late value")
+        else:
+            logger.debug(
+                "tool thread raised %s after deadline or cancellation; dropping late error",
+                type(outcome.payload).__name__,
+            )
+        return
+    done.set_result(outcome)
+
+
+def _before_fork() -> None:  # pragma: no cover - fork hook
+    """Quiesce ``_places_lock`` before ``os.fork()`` so the child never sees ``_tool_places`` mid-mutation."""
+    _places_lock.acquire()
+
+
+def _after_fork_in_parent() -> None:  # pragma: no cover - fork hook
+    """Release ``_places_lock`` in the parent after ``os.fork()``."""
+    _places_lock.release()
 
 
 def _forget_pool() -> None:  # pragma: no cover - runs only in a forked child; pinned by a subprocess test
@@ -570,4 +612,4 @@ def _forget_pool() -> None:  # pragma: no cover - runs only in a forked child; p
 
 
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_forget_pool)
+    os.register_at_fork(before=_before_fork, after_in_parent=_after_fork_in_parent, after_in_child=_forget_pool)

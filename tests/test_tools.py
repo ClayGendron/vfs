@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import json
 import logging
@@ -833,7 +834,7 @@ def test_tool_deadline_validation_and_tool_error_export() -> None:
     assert int_deadline.deadline == 2.0 and isinstance(int_deadline.deadline, float)
     assert float_deadline.deadline == 0.25
 
-    bad_deadlines: tuple[Any, ...] = (0, -1, -0.5, float("inf"), float("-inf"), float("nan"), True, False, "5")
+    bad_deadlines: tuple[Any, ...] = (0, -1, -0.5, float("inf"), float("-inf"), float("nan"), True, False, "5", 10**400)
     for bad in bad_deadlines:
         with pytest.raises(ValueError):
 
@@ -852,7 +853,7 @@ async def test_tool_places_and_run_in_tool_thread_edges(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Mutant: leak places across wake/cancel races, ignore expired deadlines, or drop worker errors."""
+    """Mutant: leak places across loop close or wake/cancel races, ignore expired deadlines, or drop worker errors."""
     monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
     places = ToolPlaces()
 
@@ -870,33 +871,52 @@ async def test_tool_places_and_run_in_tool_thread_edges(
     assert await waiter_task is True
     assert places.held_count == 1 and places.waiting_count == 0
 
-    # release() skips waiters whose loop is closed or future is already done, then wakes next live waiter.
+    # release() skips waiters whose loop is closed or future is already done, then wakes next live waiter
+    # while keeping a second waiter on the same loop queued.
     closed_loop = asyncio.new_event_loop()
     dead_fut = closed_loop.create_future()
     closed_loop.close()
     running_loop = asyncio.get_running_loop()
     done_fut: asyncio.Future[None] = running_loop.create_future()
     done_fut.set_result(None)
-    places._waiters.append((closed_loop, dead_fut))
-    places._waiters.append((running_loop, done_fut))
-    live_task = asyncio.create_task(places.acquire(Deadline.after(2.0)))
+    places._waiters.append(offload_module._ToolWaiter(closed_loop, dead_fut))
+    places._waiters.append(offload_module._ToolWaiter(running_loop, done_fut))
+    live_task1 = asyncio.create_task(places.acquire(Deadline.after(2.0)))
+    live_task2 = asyncio.create_task(places.acquire(Deadline.after(2.0)))
     await asyncio.sleep(0)
     places.release()
-    assert await live_task is True
-    assert places.held_count == 1
+    assert await live_task1 is True
+    assert places.held_count == 1 and places.waiting_count == 1
+    places.release()
+    assert await live_task2 is True
+    assert places.held_count == 1 and places.waiting_count == 0
 
-    # _cancel_waiter races: waiter already popped & done(result), vs already popped & still pending wake.
-    raced_done: asyncio.Future[None] = running_loop.create_future()
-    raced_done.set_result(None)
-    places._cancel_waiter(running_loop, raced_done)
+    # _remove_waiter when already popped and _wake_tool_waiter on a done waiter nudge remaining waiters cleanly.
+    ghost = offload_module._ToolWaiter(running_loop, running_loop.create_future())
+    ghost.future.set_result(None)
+    places._remove_waiter(ghost)
+    _wake_tool_waiter(places, ghost.future)
+    places.release()
     assert places.held_count == 0
 
+    # C-H4 regression: waiter's loop closes after release() schedules wake -> zero permit leak, no RuntimeError.
+    def _run_closed_waiter_loop() -> None:
+        loop1 = asyncio.new_event_loop()
+        task1 = loop1.create_task(places.acquire(Deadline.after(5.0)))
+        loop1.run_until_complete(asyncio.sleep(0))
+        assert places.waiting_count == 1
+        places.release()
+        # Close loop1 before _wake_tool_waiter executes on loop1!
+        task1.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            loop1.run_until_complete(task1)
+        loop1.close()
+
     assert await places.acquire(Deadline.never())
-    raced_pending: asyncio.Future[None] = running_loop.create_future()
-    places._cancel_waiter(running_loop, raced_pending)
-    assert raced_pending.cancelled()
-    # _wake_tool_waiter on a cancelled waiter gives the transferred place back.
-    _wake_tool_waiter(places, raced_pending)
+    await asyncio.to_thread(_run_closed_waiter_loop)
+    assert places.held_count == 0
+    assert await places.acquire(Deadline.after(1.0)) is True
+    places.release()
     assert places.held_count == 0
 
     # run_in_tool_thread: unbounded deadline, synchronous exception propagation, post-acquire expiry, late exception.
@@ -938,3 +958,37 @@ async def test_tool_places_and_run_in_tool_thread_edges(
             await asyncio.sleep(0.005)
         assert any("late error" in rec.getMessage() for rec in caplog.records)
         assert all(rec.levelno <= logging.DEBUG for rec in caplog.records)
+
+    # Late value dropped on a closed loop invokes on_drop cleanly.
+    dropped_closed: list[str] = []
+    closed_gate = threading.Event()
+    closed_done = threading.Event()
+
+    def _late_closed_val() -> str:
+        closed_gate.wait(timeout=2.0)
+        return "closed-drop"
+
+    def _record_drop(val: str) -> None:
+        dropped_closed.append(val)
+        closed_done.set()
+
+    def _run_tmp_loop_drop() -> None:
+        tmp_loop = asyncio.new_event_loop()
+        try:
+            with pytest.raises(TimeoutError):
+                tmp_loop.run_until_complete(
+                    run_in_tool_thread(
+                        places,
+                        _late_closed_val,
+                        Deadline.after(0.02),
+                        logger=logging.getLogger("vfs.tools"),
+                        on_drop=_record_drop,
+                    )
+                )
+        finally:
+            tmp_loop.close()
+
+    await asyncio.to_thread(_run_tmp_loop_drop)
+    closed_gate.set()
+    await asyncio.to_thread(closed_done.wait, 2.0)
+    assert dropped_closed == ["closed-drop"]

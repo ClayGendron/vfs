@@ -10,6 +10,7 @@ import logging
 import subprocess
 import sys
 import threading
+import warnings
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -1509,11 +1510,11 @@ async def test_exec_help_spellings_policies_validator_order_and_mutation_isolati
 
 
 async def test_exec_strict_validation_secrets_arguments_walk_budgets_and_words(
+    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Mutant: coerce lax types, leak secrets in errors/logs, allow non-JSON arguments, or parse oversized input."""
     secret = "SUPER_SECRET_TOKEN_987654"
-    parse_called = False
 
     class _Nested(BaseModel):
         region: Literal["us", "eu"]
@@ -1531,8 +1532,6 @@ async def test_exec_strict_validation_secrets_arguments_walk_budgets_and_words(
         secret_field: str = "ok",
         payload: bytes = b"",
     ) -> dict[str, Any]:
-        nonlocal parse_called
-        parse_called = True
         return {"count": count, "ratio": ratio, "payload_len": len(payload), "payload": payload}
 
     strict_tool = _annotated_tool(
@@ -1617,12 +1616,22 @@ async def test_exec_strict_validation_secrets_arguments_walk_budgets_and_words(
         assert expected_place in r_bad.stderr
 
     # One byte past TOOL_INPUT_BYTES answers 137 before parser; other words and connected stdin answer 2.
-    parse_called = False
+    parser_calls = 0
+    model_cls = fs._catalogue.entries["strict_tool"].input_model
+    real_validate = model_cls.model_validate_json
+
+    def _spy_validate(*a: Any, **kw: Any) -> Any:
+        nonlocal parser_calls
+        parser_calls += 1
+        return real_validate(*a, **kw)
+
+    monkeypatch.setattr(model_cls, "model_validate_json", _spy_validate)
     too_big = "{" + " " * (TOOL_INPUT_BYTES - 1) + "}"
     assert len(too_big.encode("utf-8")) == TOOL_INPUT_BYTES + 1
     r_big = await fs.exec("/bin/strict_tool", ["--json", too_big], authority=SYSTEM)
     assert not r_big.success and r_big.exit_code == 137 and r_big.errors[0].kind == ErrorKind.budget_exhausted
-    assert not parse_called
+    assert parser_calls == 0
+    monkeypatch.setattr(model_cls, "model_validate_json", real_validate)
 
     r_word = await fs.exec("/bin/strict_tool", ["--count", "1"], authority=SYSTEM)
     assert not r_word.success and r_word.exit_code == 2 and "--json" in r_word.errors[0].message
@@ -1898,7 +1907,7 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     # arguments= with TOOL_CHECK_OFFLOAD_VALUES values: walked, written, checked & step object built on tool thread.
     big_list = list(range(TOOL_CHECK_OFFLOAD_VALUES))
     real_dumps = json.dumps
-    real_loads = json.loads
+    real_from_json = catalogue_module.pydantic_core.from_json
     dumps_tids: list[int] = []
     loads_tids: list[int] = []
 
@@ -1906,12 +1915,12 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
         dumps_tids.append(threading.get_ident())
         return real_dumps(*a, **kw)
 
-    def _spy_loads(*a: Any, **kw: Any) -> Any:
+    def _spy_from_json(*a: Any, **kw: Any) -> Any:
         loads_tids.append(threading.get_ident())
-        return real_loads(*a, **kw)
+        return real_from_json(*a, **kw)
 
     monkeypatch.setattr(catalogue_module.json, "dumps", _spy_dumps)
-    monkeypatch.setattr(catalogue_module.json, "loads", _spy_loads)
+    monkeypatch.setattr(catalogue_module.pydantic_core, "from_json", _spy_from_json)
     thread_starts.clear()
     dumps_tids.clear()
     loads_tids.clear()
@@ -1920,7 +1929,7 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     assert dumps_tids and all(tid != loop_tid for tid in dumps_tids)
     assert loads_tids and all(tid != loop_tid for tid in loads_tids)
     monkeypatch.setattr(catalogue_module.json, "dumps", real_dumps)
-    monkeypatch.setattr(catalogue_module.json, "loads", real_loads)
+    monkeypatch.setattr(catalogue_module.pydantic_core, "from_json", real_from_json)
 
     # Plain function dict converted on its own thread (1 thread start total for body+conversion).
     thread_starts.clear()
@@ -2184,18 +2193,29 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
     h_rel.set()
     await t_h
 
-    # Subprocess tests: daemon thread does not hold process open, closed-loop thread frees place for 2nd loop,
-    # and os.fork() with a place held gives the child full TOOL_WORKERS places.
+    # Subprocess tests: daemon thread does not hold process open, closed-loop thread frees place for 2nd loop
+    # with zero logs above DEBUG and zero uncaught thread exceptions, and os.fork() resets held places to 0.
     script = (
-        "import asyncio, os, threading\n"
+        "import asyncio, logging, os, threading, time\n"
         "from vfs import AsyncVirtualFileSystem, Authority, tool\n"
-        "from vfs.offload import TOOL_WORKERS\n"
+        "from vfs import offload as offload_module\n"
+        "records = []\n"
+        "class _Capture(logging.Handler):\n"
+        "    def emit(self, record): records.append((record.levelno, record.getMessage()))\n"
+        "log = logging.getLogger('vfs.tools')\n"
+        "log.setLevel(logging.DEBUG)\n"
+        "log.addHandler(_Capture())\n"
+        "thread_errors = []\n"
+        "threading.excepthook = lambda args: thread_errors.append(args.exc_value)\n"
+        "offload_module.TOOL_WORKERS = 1\n"
         "entered = threading.Event()\n"
         "release = threading.Event()\n"
+        "done = threading.Event()\n"
         "@tool(deadline=0.04)\n"
         "def hold():\n"
         "    entered.set()\n"
         "    release.wait(timeout=10.0)\n"
+        "    done.set()\n"
         "    return 'ok'\n"
         "@tool\n"
         "def quick():\n"
@@ -2205,7 +2225,7 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
         "fs.add_tool(quick)\n"
         "loop1 = asyncio.new_event_loop()\n"
         "r1 = loop1.run_until_complete(fs.exec('/bin/hold', authority=Authority.system()))\n"
-        "assert r1.exit_code == 124 and entered.is_set()\n"
+        "assert r1.exit_code == 124 and entered.is_set() and fs._tool_places.held_count == 1\n"
         "loop1.close()\n"
         "if hasattr(os, 'fork'):\n"
         "    pid = os.fork()\n"
@@ -2215,6 +2235,14 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
         "    _, status = os.waitpid(pid, 0)\n"
         "    assert os.waitstatus_to_exitcode(status) == 0\n"
         "release.set()\n"
+        "assert done.wait(timeout=5.0)\n"
+        "for _ in range(200):\n"
+        "    if fs._tool_places.held_count == 0:\n"
+        "        break\n"
+        "    time.sleep(0.005)\n"
+        "assert fs._tool_places.held_count == 0\n"
+        "assert all(lvl <= logging.DEBUG for lvl, _ in records), records\n"
+        "assert not thread_errors, thread_errors\n"
         "loop2 = asyncio.new_event_loop()\n"
         "r2 = loop2.run_until_complete(fs.exec('/bin/quick', authority=Authority.system()))\n"
         "assert r2.success and r2.stdout == 'fast'\n"
@@ -2232,8 +2260,14 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
         "r3 = asyncio.run(fs2.exec('/bin/forever', authority=Authority.system()))\n"
         "assert r3.exit_code == 124 and e2.is_set()\n"
     )
-    proc = subprocess.run([sys.executable, "-c", script], check=False, capture_output=True, text=True, timeout=20)
-    assert proc.returncode == 0, proc.stderr
+    proc = subprocess.run(
+        [sys.executable, "-W", "ignore::DeprecationWarning", "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert proc.returncode == 0 and proc.stderr == "", proc.stderr
 
 
 async def test_exec_call_log_and_session_cut_save(tmp_path: FsPath) -> None:
@@ -2426,4 +2460,385 @@ async def test_exec_edge_cases_help_denial_validator_failures_self_cancel_and_co
     finally:
         fs._tool_places.release()
 
+    await fs.close()
+
+
+async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_budgets(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Mutant: crash on hostile JSON/args, admit --json NaN on Any, stall loop, leak close/logs/ToolError budget."""
+    body_hits = 0
+
+    @tool
+    def any_tool(x: Any = None) -> Any:
+        nonlocal body_hits
+        body_hits += 1
+        return x
+
+    @tool
+    def big_tool_error(kind: str) -> str:
+        if kind == "huge":
+            raise ToolError("E" * (TOOL_OUTPUT_BYTES + 10))
+        raise ToolError("bad\ud800surrogate")
+
+    @tool
+    async def async_bad_tool_error() -> str:
+        raise ToolError("bad\ud800surrogate")
+
+    def _val_surr_tool_err(v: str) -> str:
+        raise ToolError(f"{v}\ud800surr")
+
+    def _val_surr_impl(v: str) -> str:
+        return v
+
+    val_surr_tool = _annotated_tool(
+        _val_surr_impl,
+        {"v": Annotated[str, AfterValidator(_val_surr_tool_err)], "return": str},
+        name="val_surr_tool",
+    )
+
+    @tool
+    def ret_with_info() -> Run:
+        return Run(
+            ops=("read",),
+            stdout="ok\n",
+            exit_code=0,
+            errors=[
+                classified(ErrorKind.not_found, Path("/x")),
+                classified(ErrorKind.unsupported, Path("/y"), severity=Severity.info),
+            ],
+        )
+
+    @tool
+    async def async_bad_ret() -> Any:
+        return object()
+
+    fs = AsyncVirtualFileSystem()
+    for t in (any_tool, big_tool_error, async_bad_tool_error, val_surr_tool, ret_with_info, async_bad_ret):
+        fs.add_tool(t)
+
+    # S-H1 / C-H1: hostile inputs never escape exec() as raw exceptions (lone surrogates, >4300-digit int, deep dict).
+    r_surr_json = await fs.exec("/bin/any_tool", ["--json", '{"x": "\ud800"}'], authority=SYSTEM)
+    assert not r_surr_json.success and r_surr_json.exit_code == 2 and r_surr_json.errors[0].kind == ErrorKind.invalid
+
+    r_surr_arg = await fs.exec("/bin/any_tool", arguments={"x": "\ud800"}, authority=SYSTEM)
+    assert not r_surr_arg.success and r_surr_arg.exit_code == 2 and r_surr_arg.errors[0].kind == ErrorKind.invalid
+
+    r_huge_int = await fs.exec("/bin/any_tool", arguments={"x": 10**5000}, authority=SYSTEM)
+    assert not r_huge_int.success and r_huge_int.exit_code == 2 and r_huge_int.errors[0].kind == ErrorKind.invalid
+
+    deep: dict[str, Any] = {}
+    cur = deep
+    for _ in range(5_000):
+        nxt: dict[str, Any] = {}
+        cur["a"] = nxt
+        cur = nxt
+    r_deep = await fs.exec("/bin/any_tool", arguments={"x": deep}, authority=SYSTEM)
+    assert not r_deep.success and r_deep.exit_code == 2 and r_deep.errors[0].kind == ErrorKind.invalid
+
+    # S-H2: --json NaN/Infinity/-Infinity rejected even for Any/container parameters before policy or body.
+    body_hits = 0
+    for bad_nan in ('{"x": NaN}', '{"x": Infinity}', '{"x": -Infinity}', '{"x": [NaN]}', "[NaN]"):
+        r_nan = await fs.exec("/bin/any_tool", ["--json", bad_nan], authority=SYSTEM)
+        assert not r_nan.success and r_nan.exit_code == 2 and r_nan.errors[0].kind == ErrorKind.invalid
+    assert body_hits == 0
+
+    # S-H3 / C-H2: O(1) offload trigger on huge dict and list in both _walk_arguments and _needs_conversion_offload.
+    assert (
+        catalogue_module._walk_arguments(
+            {"x": [0] * 50_000},
+            value_cap=TOOL_CHECK_OFFLOAD_VALUES,
+            char_cap=TOOL_CHECK_OFFLOAD_BYTES,
+        )
+        == "offload"
+    )
+    assert (
+        catalogue_module._walk_arguments(
+            {"x": [[0] * 2000, [0] * 2000, [0] * 90, 1, 2, 3]},
+            value_cap=TOOL_CHECK_OFFLOAD_VALUES,
+            char_cap=TOOL_CHECK_OFFLOAD_BYTES,
+        )
+        == "offload"
+    )
+    assert (
+        catalogue_module._walk_arguments(
+            {f"k{i}": i for i in range(TOOL_CHECK_OFFLOAD_VALUES)},
+            value_cap=TOOL_CHECK_OFFLOAD_VALUES,
+            char_cap=TOOL_CHECK_OFFLOAD_BYTES,
+        )
+        == "offload"
+    )
+    assert (
+        catalogue_module._walk_arguments(
+            {"x": "a" * TOOL_CHECK_OFFLOAD_BYTES},
+            value_cap=TOOL_CHECK_OFFLOAD_VALUES,
+            char_cap=TOOL_CHECK_OFFLOAD_BYTES,
+        )
+        == "offload"
+    )
+    assert (
+        catalogue_module._walk_arguments(
+            {"k" * TOOL_CHECK_OFFLOAD_BYTES: 1},
+            value_cap=TOOL_CHECK_OFFLOAD_VALUES,
+            char_cap=TOOL_CHECK_OFFLOAD_BYTES,
+        )
+        == "offload"
+    )
+    assert (
+        catalogue_module._walk_arguments(
+            {"x": 1.5},
+            value_cap=TOOL_CHECK_OFFLOAD_VALUES,
+            char_cap=TOOL_CHECK_OFFLOAD_BYTES,
+        )
+        is None
+    )
+    # Non-cyclic shared list and cyclic list inside _walk_arguments.
+    shared_l = [1, 2]
+    assert catalogue_module._walk_arguments({"a": shared_l, "b": shared_l}, value_cap=None, char_cap=None) is None
+    cyc_l: list[Any] = []
+    cyc_l.append(cyc_l)
+    cyc_issue = catalogue_module._walk_arguments({"l": cyc_l}, value_cap=None, char_cap=None)
+    assert isinstance(cyc_issue, catalogue_module._ArgumentIssue) and cyc_issue.err_type == "circular_reference"
+    assert catalogue_module._needs_conversion_offload(
+        {f"k{i}": i for i in range(TOOL_CHECK_OFFLOAD_VALUES)},
+        value_cap=TOOL_CHECK_OFFLOAD_VALUES,
+        char_cap=TOOL_CHECK_OFFLOAD_BYTES,
+    )
+    assert catalogue_module._needs_conversion_offload(
+        [0] * TOOL_CHECK_OFFLOAD_VALUES,
+        value_cap=TOOL_CHECK_OFFLOAD_VALUES,
+        char_cap=TOOL_CHECK_OFFLOAD_BYTES,
+    )
+    assert catalogue_module._needs_conversion_offload(
+        [1, 2, 3, [0] * 90, [0] * 2000, [0] * 2000],
+        value_cap=TOOL_CHECK_OFFLOAD_VALUES,
+        char_cap=TOOL_CHECK_OFFLOAD_BYTES,
+    )
+
+    # S-M2 / C-H5: ToolError exceeding TOOL_OUTPUT_BYTES answers 137 budget_exhausted; lone surrogate -> tool failed.
+    r_te_big = await fs.exec("/bin/big_tool_error", arguments={"kind": "huge"}, authority=SYSTEM)
+    assert not r_te_big.success and r_te_big.exit_code == 137 and r_te_big.stdout == "" and r_te_big.stderr == ""
+    assert r_te_big.errors[0].kind == ErrorKind.budget_exhausted and "ran" in r_te_big.errors[0].message.lower()
+
+    r_te_surr = await fs.exec("/bin/big_tool_error", arguments={"kind": "surr"}, authority=SYSTEM)
+    assert r_te_surr.success and r_te_surr.exit_code == 1 and r_te_surr.stderr == "big_tool_error: tool failed\n"
+
+    r_ate_surr = await fs.exec("/bin/async_bad_tool_error", authority=SYSTEM)
+    assert (
+        r_ate_surr.success and r_ate_surr.exit_code == 1 and r_ate_surr.stderr == "async_bad_tool_error: tool failed\n"
+    )
+
+    r_vte_surr = await fs.exec("/bin/val_surr_tool", arguments={"v": "bad"}, authority=SYSTEM)
+    assert r_vte_surr.success and r_vte_surr.exit_code == 1 and r_vte_surr.stderr == "val_surr_tool: tool failed\n"
+
+    r_abr = await fs.exec("/bin/async_bad_ret", authority=SYSTEM)
+    assert r_abr.success and r_abr.exit_code == 1 and r_abr.stderr == "async_bad_ret: tool failed\n"
+
+    # C-L1: Severity.info preserved on returned Run while fatal error is demoted to Severity.warning.
+    r_info = await fs.exec("/bin/ret_with_info", authority=SYSTEM)
+    assert r_info.success and [e.severity for e in r_info.errors] == [Severity.warning, Severity.info]
+
+    # S-M5 / C-M1: ensure_ascii=False gives identical UTF-8 budget for --json and arguments= on non-ASCII text.
+    monkeypatch.setattr(catalogue_module, "TOOL_INPUT_BYTES", 100)
+    non_ascii = "é" * 20  # 40 UTF-8 bytes; {"x":"..."} = 48 UTF-8 bytes (< 100), would be 128 bytes with ensure_ascii
+    r_na_json = await fs.exec("/bin/any_tool", ["--json", f'{{"x":"{non_ascii}"}}'], authority=SYSTEM)
+    r_na_arg = await fs.exec("/bin/any_tool", arguments={"x": non_ascii}, authority=SYSTEM)
+    assert r_na_json.success and r_na_arg.success and r_na_json.stdout == r_na_arg.stdout
+    monkeypatch.setattr(catalogue_module, "TOOL_INPUT_BYTES", TOOL_INPUT_BYTES)
+
+    # S-M3 / C-M2: late unserializable return after deadline logs ONLY <= DEBUG (never ERROR).
+    late_gate = threading.Event()
+    late_done = threading.Event()
+
+    @tool(deadline=0.03)
+    def late_unserializable() -> Any:
+        late_gate.wait(timeout=5.0)
+        try:
+            return object()
+        finally:
+            late_done.set()
+
+    fs.add_tool(late_unserializable)
+    with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
+        caplog.clear()
+        r_lu = await fs.exec("/bin/late_unserializable", authority=SYSTEM)
+        assert not r_lu.success and r_lu.exit_code == 124
+        late_gate.set()
+        await asyncio.to_thread(late_done.wait, 2.0)
+        for _ in range(50):
+            if any(rec.levelno == logging.DEBUG for rec in caplog.records):
+                break
+            await asyncio.sleep(0.005)
+        assert all(rec.levelno <= logging.DEBUG for rec in caplog.records), caplog.records
+
+    # C-L2: plain tool returning a coroutine after deadline closes it with zero RuntimeWarning.
+    coro_gate = threading.Event()
+    coro_done = threading.Event()
+
+    @tool(deadline=0.03)
+    def late_coro_tool() -> Any:
+        coro_gate.wait(timeout=5.0)
+
+        async def _late_coro() -> str:
+            return "never"
+
+        try:
+            return _late_coro()
+        finally:
+            coro_done.set()
+
+    fs.add_tool(late_coro_tool)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        r_lc = await fs.exec("/bin/late_coro_tool", authority=SYSTEM)
+        assert not r_lc.success and r_lc.exit_code == 124
+        coro_gate.set()
+        await asyncio.to_thread(coro_done.wait, 2.0)
+        await asyncio.sleep(0.02)
+    assert not [w for w in caught if "was never awaited" in str(w.message)]
+
+    # S-M1: adding an exec policy during rungs_at OR during validation is still enforced (no TOCTOU bypass).
+    store_t = InMemoryStorage()
+    fs_t = AsyncVirtualFileSystem(storage=store_t)
+    fs_t.add_tool(any_tool)
+    real_rungs_at = store_t.rungs_at
+    mid_policy_seen: list[Any] = []
+
+    @policy
+    async def added_mid_flight(step: ExecStep) -> Decision:
+        mid_policy_seen.append(step.arguments)
+        return Decision.deny("added mid-flight")
+
+    async def _slow_rungs_at(*a: Any, **kw: Any) -> Rungs:
+        fs_t.add_policy(added_mid_flight)
+        return await real_rungs_at(*a, **kw)
+
+    store_t.rungs_at = _slow_rungs_at  # type: ignore[method-assign]
+    r_mid = await fs_t.exec("/bin/any_tool", arguments={"x": 42}, authority=ANN)
+    assert not r_mid.success and r_mid.exit_code == 126 and r_mid.errors[0].kind == ErrorKind.policy_denied
+    assert mid_policy_seen and dict(mid_policy_seen[0]) == {"x": 42}
+    await fs_t.close()
+
+    fs_v = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    val_policy_seen: list[Any] = []
+
+    @policy
+    async def added_in_validator(step: ExecStep) -> Decision:
+        val_policy_seen.append(step.arguments)
+        return Decision.deny("added during check")
+
+    def _add_pol_in_val(v: str) -> str:
+        fs_v.add_policy(added_in_validator)
+        return v
+
+    def _val_pol_impl(v: str) -> str:
+        return v
+
+    fs_v.add_tool(
+        _annotated_tool(_val_pol_impl, {"v": Annotated[str, AfterValidator(_add_pol_in_val)], "return": str}, name="vp")
+    )
+    r_vp = await fs_v.exec("/bin/vp", arguments={"v": "hi"}, authority=ANN)
+    assert not r_vp.success and r_vp.exit_code == 126 and r_vp.errors[0].kind == ErrorKind.policy_denied
+    assert val_policy_seen and dict(val_policy_seen[0]) == {"v": "hi"}
+    await fs_v.close()
+
+    # Async KeyboardInterrupt on a non-main thread is caught as a tool failure rather than killing the worker loop.
+    def _run_async_kb_on_worker_thread() -> Run:
+        async def _inner() -> Run:
+            fs_kb = AsyncVirtualFileSystem(storage=InMemoryStorage())
+
+            @tool
+            async def kb_async() -> str:
+                raise KeyboardInterrupt
+
+            fs_kb.add_tool(kb_async)
+            try:
+                return await fs_kb.exec("/bin/kb_async", authority=SYSTEM)
+            finally:
+                await fs_kb.close()
+
+        return asyncio.run(_inner())
+
+    r_kb_worker = await asyncio.to_thread(_run_async_kb_on_worker_thread)
+    assert r_kb_worker.success and r_kb_worker.exit_code == 1 and r_kb_worker.stderr == "kb_async: tool failed\n"
+
+    # S-H4 / C-H3 / S-L3: LeftToolTasks.cancel_all handles closed loops, foreign live loops, no running loop,
+    # and _finish logs unhandled task exceptions at DEBUG without raising.
+    left = catalogue_module.LeftToolTasks()
+
+    async def _boom_task() -> None:
+        msg = "unhandled left boom"
+        raise RuntimeError(msg)
+
+    with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
+        caplog.clear()
+        bt = asyncio.create_task(_boom_task())
+        left.track(bt, "boom")
+        await asyncio.wait({bt})
+        await asyncio.sleep(0)
+        assert any("raised RuntimeError" in rec.getMessage() for rec in caplog.records)
+
+    # Cross-loop close(): closed loop, foreign live loop, running loop, and no-loop thread all succeed cleanly.
+    fs_xl = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    started_xl = threading.Event()
+
+    @tool(deadline=0.02)
+    async def swallow_xl() -> str:
+        started_xl.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            await asyncio.sleep(10)
+        return "late"
+
+    fs_xl.add_tool(swallow_xl)
+    r_xl = await fs_xl.exec("/bin/swallow_xl", authority=SYSTEM)
+    assert not r_xl.success and r_xl.exit_code == 124 and started_xl.is_set()
+
+    def _make_closed_loop_task() -> asyncio.Task[Any]:
+        loop1 = asyncio.new_event_loop()
+
+        async def _stuck() -> None:
+            await asyncio.sleep(10)
+
+        t1 = loop1.create_task(_stuck())
+        loop1.run_until_complete(asyncio.sleep(0))
+        loop1.close()
+        return t1
+
+    closed_task = await asyncio.to_thread(_make_closed_loop_task)
+    fs_xl._left_tool_tasks.track(closed_task, "closed_loop")
+
+    loop_live = asyncio.new_event_loop()
+    live_ready = threading.Event()
+    live_task_holder: list[asyncio.Task[Any]] = []
+
+    def _drive_live() -> None:
+        async def _sleeper() -> None:
+            await asyncio.sleep(10)
+
+        async def _boot() -> None:
+            live_task_holder.append(asyncio.create_task(_sleeper()))
+            live_ready.set()
+            with pytest.raises(asyncio.CancelledError):
+                await live_task_holder[0]
+
+        loop_live.run_until_complete(_boot())
+
+    driver = threading.Thread(target=_drive_live, daemon=True)
+    driver.start()
+    assert await asyncio.to_thread(live_ready.wait, 2.0)
+    fs_xl._left_tool_tasks.track(live_task_holder[0], "foreign_live")
+
+    # Also cover cancel_all() with no running loop on the calling thread.
+    left_no_loop = catalogue_module.LeftToolTasks()
+    left_no_loop.track(closed_task, "closed_from_thread")
+    await asyncio.to_thread(left_no_loop.cancel_all)
+
+    await fs_xl.close()
+    await asyncio.to_thread(driver.join, 2.0)
+    assert not driver.is_alive()
+    loop_live.close()
+    assert fs_xl.mounts() == ()
     await fs.close()

@@ -258,7 +258,11 @@ def _validate_deadline(deadline: Any) -> float | None:
     if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
         msg = f"tool deadline must be a positive finite number of seconds, got {deadline!r}"
         raise ValueError(msg)
-    value = float(deadline)
+    try:
+        value = float(deadline)
+    except OverflowError:
+        msg = f"tool deadline must be a positive finite number of seconds, got {deadline!r}"
+        raise ValueError(msg) from None
     if not math.isfinite(value) or value <= 0:
         msg = f"tool deadline must be a positive finite number of seconds, got {deadline!r}"
         raise ValueError(msg)

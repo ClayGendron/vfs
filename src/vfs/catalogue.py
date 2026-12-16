@@ -1,12 +1,12 @@
-"""The tool catalogue, router-served reads of ``/bin``, and multi-view dispatch coordination.
+"""The tool catalogue, router-served reads and execution under ``/bin``, and multi-view dispatch coordination.
 
 A :class:`Catalogue` is one immutable snapshot of the tools registered on a
 file system, swapped under a lock on ``add_tool`` / ``remove_tool`` so in-flight
-readers see a coherent set. Every read verb targeting ``/bin`` or a path beneath
-it passes outer gating and policies in ``vfs.base`` first, then delegates here.
-Rights are proven via ``rungs_at`` on the root storage at the seam addresses
-``/.vfs/bin`` and ``/.vfs/bin/<name>`` before any row is shaped, pattern-matched,
-counted, or paged.
+callers see a coherent set. Every read verb and ``exec`` targeting ``/bin`` or
+a path beneath it passes outer gating and policies in ``vfs.base`` first, then
+delegates here. Rights are proven via ``rungs_at`` on the root storage at the
+seam addresses ``/.vfs/bin`` and ``/.vfs/bin/<name>`` before any row is shaped,
+pattern-matched, counted, paged, checked, or executed.
 
 This module is not public.
 """
@@ -33,7 +33,6 @@ from vfs.deadline import WALL_TIME_BUDGET, Deadline, ReadBudget, current_read_bu
 from vfs.listing import gather_settled
 from vfs.models import EntryRow, GrepHit
 from vfs.models.entry import CALLER_FIELDS
-from vfs.native import extension
 from vfs.offload import (
     MEASURE_OFFLOAD_ITEMS,
     ToolPlaces,
@@ -59,6 +58,7 @@ from vfs.results import (
     refused,
 )
 from vfs.results.execution import run_of
+from vfs.shell.budgets import ShellBudgets
 from vfs.storage import SupportsRungsAt, TransportError
 from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.slicing import cut_row
@@ -74,7 +74,7 @@ from vfs.views import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Coroutine, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Coroutine, Iterable, Iterator, Mapping, Sequence
     from typing import TypeAlias
 
     from vfs.authority import Authority
@@ -96,10 +96,10 @@ CATALOGUE_SLICE: Final = 256
 # Rung required to invoke a registered tool through exec.
 TOOL_CALL_RUNG: Final[Rung] = "contribute"
 
-# Input and output byte ceilings for tool calls, read from the shell machine's own budget table.
-_SHELL_BUDGET_MAP: Final[dict[str, int]] = dict(extension().SHELL_BUDGETS)
-TOOL_INPUT_BYTES: Final[int] = _SHELL_BUDGET_MAP["memory_bytes"]
-TOOL_OUTPUT_BYTES: Final[int] = _SHELL_BUDGET_MAP["output_bytes"]
+# Input and output byte ceilings for tool calls, read from the shell budget owner.
+_DEFAULT_SHELL_BUDGETS: Final[ShellBudgets] = ShellBudgets.from_mapping()
+TOOL_INPUT_BYTES: Final[int] = _DEFAULT_SHELL_BUDGETS.memory_bytes
+TOOL_OUTPUT_BYTES: Final[int] = _DEFAULT_SHELL_BUDGETS.output_bytes
 
 # Offload thresholds for checking tool arguments and converting async tool returns off the event loop.
 TOOL_CHECK_OFFLOAD_BYTES: Final[int] = 262_144
@@ -583,7 +583,225 @@ async def answer_bin_fanout(
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers — rights, listings, glob, grep, and row projection
+# Tool execution through exec /bin/<name>
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ToolExecRuntime:
+    """Kernel-owned execution runtime passed into :func:`answer_bin_exec`."""
+
+    places: ToolPlaces
+    left_tasks: LeftToolTasks
+    default_deadline_ms: int
+    has_exec_policy: Callable[[], bool]
+    admit_exec: ExecAdmit
+
+
+class LeftToolTasks:
+    """Tasks left running past a tool deadline so they are kept alive, logged on finish, and cancelled on close."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tasks: set[asyncio.Task[Any]] = set()
+
+    def track(self, task: asyncio.Task[Any], tool_name: str) -> None:
+        """Hold *task* until it finishes, logging any late result or error at ``DEBUG`` on ``vfs.tools``."""
+        with self._lock:
+            self._tasks.add(task)
+
+        def _finish(done: asyncio.Task[Any]) -> None:
+            with self._lock:
+                self._tasks.discard(done)
+            if done.cancelled():
+                _tools_log.debug("left tool task %s finished cancelled", tool_name)
+                return
+            if (exc := done.exception()) is not None:
+                _tools_log.debug("left tool task %s raised %s after deadline", tool_name, type(exc).__name__)
+                return
+            result = done.result()
+            if isinstance(result, _BodyOutcome) and (result.failed_tb is not None or result.reraise_kb is not None):
+                _tools_log.debug("left tool task %s failed after deadline", tool_name)
+                return
+            _tools_log.debug("left tool task %s returned after deadline", tool_name)
+
+        task.add_done_callback(_finish)
+
+    def cancel_all(self) -> None:
+        """Cancel every tracked left task once more across live loops without awaiting any of them."""
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        with self._lock:
+            tasks = list(self._tasks)
+        for task in tasks:
+            task_loop = task.get_loop()
+            if task_loop.is_closed():
+                with self._lock:
+                    self._tasks.discard(task)
+                continue
+            if task_loop is running:
+                task.cancel()
+            else:
+                try:
+                    task_loop.call_soon_threadsafe(task.cancel)
+                except RuntimeError:  # pragma: no cover - loop closed between is_closed() and call_soon_threadsafe
+                    with self._lock:
+                        self._tasks.discard(task)
+
+
+async def answer_bin_exec(
+    catalogue: Catalogue,
+    mount: Mount,
+    full: Path,
+    *,
+    who: Authority,
+    words: Sequence[str],
+    arguments: dict[str, Any] | None,
+    stdin: bytes | None,
+    call_template: Mapping[str, object],
+    runtime: ToolExecRuntime,
+) -> Run:
+    """Execute a registered host tool at ``/bin/<name>`` (or print its manual on ``--help``)."""
+    parsed = _split_bin_target(full)
+    is_help = len(words) == 1 and words[0] == "--help" and arguments is None
+    required_rung: Rung = "read" if is_help else TOOL_CALL_RUNG
+
+    rungs = await _ask_rungs(mount, (parsed.seam,), who)
+    if isinstance(rungs, list):
+        return run_of(refused("exec", *rungs))
+    rung = rungs[parsed.seam]
+    if who.is_anonymous and LEVEL_RANK[rung] < LEVEL_RANK[required_rung]:
+        return run_of(refused("exec", classified(ErrorKind.unauthenticated, parsed.face)))
+    if LEVEL_RANK[rung] < LEVEL_RANK["list"] or parsed.name not in catalogue.entries:
+        return run_of(refused("exec", classified(ErrorKind.not_found, parsed.face)))
+    if parsed.deeper:
+        return run_of(refused("exec", classified(ErrorKind.wrong_kind, parsed.face, detail="file")))
+    if LEVEL_RANK[rung] < LEVEL_RANK[required_rung]:
+        detail = f"requires {required_rung}"
+        return run_of(refused("exec", classified(ErrorKind.permission_denied, parsed.face, detail=detail)))
+
+    entry = catalogue.entries[parsed.name]
+    if stdin is not None:
+        detail = f"{entry.name}: stdin is unsupported"
+        return run_of(refused("exec", classified(ErrorKind.invalid, parsed.face, detail=detail)))
+
+    if is_help:
+        if runtime.has_exec_policy():
+            help_call = {**call_template, "path": str(parsed.face), "args": ("--help",), "arguments": None}
+            if (denied := await runtime.admit_exec(help_call)) is not None:
+                return run_of(denied)
+        return Run(ops=("exec",), stdout=entry.manual, stderr="", exit_code=0)
+
+    # Parse input spelling: arguments={...}, ("--json", text), or empty.
+    mode: Literal["arguments", "json_text", "empty"]
+    raw_text = ""
+    if arguments is not None:
+        mode = "arguments"
+    elif not words:
+        mode = "empty"
+        raw_text = "{}"
+    elif len(words) == 2 and words[0] == "--json":
+        mode = "json_text"
+        raw_text = words[1]
+    else:
+        detail = f"{entry.name}: pass arguments as --json <object>"
+        return run_of(refused("exec", classified(ErrorKind.invalid, parsed.face, detail=detail)))
+
+    offload_check = False
+    if mode == "json_text":
+        try:
+            text_bytes = len(raw_text.encode("utf-8"))
+        except UnicodeEncodeError:
+            return _invalid_arguments_run(entry.name, parsed.face, (_ArgumentIssue((), "json_invalid"),))
+        if text_bytes > TOOL_INPUT_BYTES:
+            detail = f"{entry.name}: input exceeds {TOOL_INPUT_BYTES} bytes"
+            return run_of(refused("exec", classified(ErrorKind.budget_exhausted, parsed.face, detail=detail)))
+        offload_check = text_bytes >= TOOL_CHECK_OFFLOAD_BYTES
+    elif mode == "arguments":
+        assert arguments is not None
+        walk = _walk_arguments(arguments, value_cap=TOOL_CHECK_OFFLOAD_VALUES, char_cap=TOOL_CHECK_OFFLOAD_BYTES)
+        if walk == "offload":
+            offload_check = True
+        elif walk is not None:
+            return _invalid_arguments_run(entry.name, parsed.face, (walk,))
+
+    tool_deadline = entry.descriptor.deadline
+    timeout_seconds = tool_deadline if tool_deadline is not None else runtime.default_deadline_ms / 1000.0
+    deadline: Deadline | None = None
+    want_step_obj = runtime.has_exec_policy()
+
+    def _check_work() -> _CheckedArgs | _CheckFailed | Run:
+        return _check_and_prepare(
+            entry,
+            parsed.face,
+            mode=mode,
+            arguments=arguments,
+            raw_text=raw_text,
+            walk_full=offload_check and mode == "arguments",
+            build_step_object=want_step_obj,
+        )
+
+    if offload_check:
+        deadline = Deadline.after(timeout_seconds)
+        try:
+            checked = await run_in_tool_thread(runtime.places, _check_work, deadline, logger=_tools_log)
+        except TimeoutError:
+            return _timeout_run(entry.name, parsed.face)
+    else:
+        checked = _check_work()
+    if isinstance(checked, Run):
+        return checked
+    if isinstance(checked, _CheckFailed):
+        _tools_log.error("tool %s validator failed:\n%s", entry.name, checked.failed_tb)
+        return _tool_failed_run(entry.name)
+
+    if runtime.has_exec_policy():
+        step_arguments = checked.step_arguments
+        if step_arguments is None:
+            step_arguments = pydantic_core.from_json(checked.checked_text, allow_inf_nan=False)
+        policy_call = {**call_template, "path": str(parsed.face), "args": (), "arguments": step_arguments}
+        if (denied := await runtime.admit_exec(policy_call)) is not None:
+            return run_of(denied)
+
+    if deadline is None:
+        deadline = Deadline.after(timeout_seconds)
+
+    body_awaitable: Any = None
+    if not entry.descriptor.is_async:
+        try:
+            plain_out = await run_in_tool_thread(
+                runtime.places,
+                partial(_run_plain_body, entry, parsed.face, checked.kwargs),
+                deadline,
+                logger=_tools_log,
+                on_drop=_drop_plain_outcome,
+            )
+        except TimeoutError:
+            return _timeout_run(entry.name, parsed.face)
+        if plain_out.failed_tb is not None:
+            _tools_log.error("tool %s failed:\n%s", entry.name, plain_out.failed_tb)
+            return _tool_failed_run(entry.name)
+        if plain_out.converted is not None:
+            if plain_out.converted.failed_tb is not None:
+                _tools_log.error("tool %s return conversion failed:\n%s", entry.name, plain_out.converted.failed_tb)
+            return plain_out.converted.run
+        body_awaitable = plain_out.awaitable
+
+    return await _run_async_and_convert(
+        entry,
+        parsed.face,
+        checked.kwargs,
+        awaitable=body_awaitable,
+        deadline=deadline,
+        places=runtime.places,
+        left_tasks=runtime.left_tasks,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers — rights, listings, glob, grep, row projection, and exec
 # ---------------------------------------------------------------------------
 
 
@@ -1135,197 +1353,50 @@ def _row_ceiling_warning(op: Op, cap: int) -> ResultError:
     )
 
 
-# ---------------------------------------------------------------------------
-# Tool execution through exec /bin/<name>
-# ---------------------------------------------------------------------------
+class _ArgumentIssue(NamedTuple):
+    """One argument validation failure naming only its path and error type (never any value)."""
+
+    loc: tuple[str | int, ...]
+    err_type: str
 
 
-class LeftToolTasks:
-    """Tasks left running past a tool deadline so they are kept alive, logged on finish, and cancelled on close."""
-
-    def __init__(self) -> None:
-        self._tasks: set[asyncio.Task[Any]] = set()
-
-    def track(self, task: asyncio.Task[Any], tool_name: str) -> None:
-        """Hold *task* until it finishes, logging any late result or error at ``DEBUG`` on ``vfs.tools``."""
-        self._tasks.add(task)
-
-        def _finish(done: asyncio.Task[Any]) -> None:
-            self._tasks.discard(done)
-            if done.cancelled():
-                _tools_log.debug("left tool task %s finished cancelled", tool_name)
-                return
-            result = done.result()
-            if isinstance(result, _BodyOutcome) and (result.failed_tb is not None or result.reraise_kb is not None):
-                _tools_log.debug("left tool task %s failed after deadline", tool_name)
-                return
-            _tools_log.debug("left tool task %s returned after deadline", tool_name)
-
-        task.add_done_callback(_finish)
-
-    def cancel_all(self) -> None:
-        """Cancel every tracked left task once more without awaiting any of them."""
-        for task in list(self._tasks):
-            task.cancel()
-
-
-class _CheckOutcome(NamedTuple):
-    """Result of checking a tool call's object: either validated kwargs + step object or an early refusal ``Run``."""
+class _CheckedArgs(NamedTuple):
+    """Validated keyword arguments, optional isolated step object, and checked JSON text."""
 
     kwargs: dict[str, Any]
     step_arguments: dict[str, Any] | None
-    early_run: Run | None = None
+    checked_text: str
+
+
+class _CheckFailed(NamedTuple):
+    """Unexpected validator exception traceback deferred to the caller's loop for logging."""
+
+    failed_tb: str
+
+
+class _ConvertedRun(NamedTuple):
+    """Normalized ``Run`` plus optional traceback deferred to the caller's loop for logging."""
+
+    run: Run
+    failed_tb: str | None = None
 
 
 class _BodyOutcome(NamedTuple):
     """Result returned by a plain tool thread or async tool wrapper before final conversion."""
 
-    run: Run | None = None
+    converted: _ConvertedRun | None = None
     awaitable: Any = None
     value: Any = None
-    has_value: bool = False
     failed_tb: str | None = None
     reraise_kb: KeyboardInterrupt | None = None
 
 
-async def answer_bin_exec(
-    catalogue: Catalogue,
-    mount: Mount,
-    full: Path,
-    *,
-    who: Authority,
-    words: Sequence[str],
-    arguments: dict[str, Any] | None,
-    stdin: bytes | None,
-    call_template: Mapping[str, object],
-    has_exec_policy: bool,
-    admit_exec: ExecAdmit,
-    places: ToolPlaces,
-    left_tasks: LeftToolTasks,
-    default_deadline_ms: int,
-) -> Run:
-    """Execute a registered host tool at ``/bin/<name>`` (or print its manual on ``--help``)."""
-    parsed = _split_bin_target(full)
-    is_help = len(words) == 1 and words[0] == "--help" and arguments is None
-    required_rung: Rung = "read" if is_help else TOOL_CALL_RUNG
+class _WalkFrame(NamedTuple):
+    """One active container iterator on the iterative walk stack."""
 
-    rungs = await _ask_rungs(mount, (parsed.seam,), who)
-    if isinstance(rungs, list):
-        return run_of(refused("exec", *rungs))
-    rung = rungs[parsed.seam]
-    if who.is_anonymous and LEVEL_RANK[rung] < LEVEL_RANK[required_rung]:
-        return run_of(refused("exec", classified(ErrorKind.unauthenticated, parsed.face)))
-    if LEVEL_RANK[rung] < LEVEL_RANK["list"] or parsed.name not in catalogue.entries:
-        return run_of(refused("exec", classified(ErrorKind.not_found, parsed.face)))
-    if parsed.deeper:
-        return run_of(refused("exec", classified(ErrorKind.wrong_kind, parsed.face, detail="file")))
-    if LEVEL_RANK[rung] < LEVEL_RANK[required_rung]:
-        detail = f"requires {required_rung}"
-        return run_of(refused("exec", classified(ErrorKind.permission_denied, parsed.face, detail=detail)))
-
-    entry = catalogue.entries[parsed.name]
-    if stdin is not None:
-        detail = f"{entry.name}: stdin is unsupported"
-        return run_of(refused("exec", classified(ErrorKind.invalid, parsed.face, detail=detail)))
-
-    if is_help:
-        if has_exec_policy:
-            help_call = {**call_template, "path": str(parsed.face), "args": ("--help",), "arguments": None}
-            if (denied := await admit_exec(help_call)) is not None:
-                return run_of(denied)
-        return Run(ops=("exec",), stdout=entry.manual, stderr="", exit_code=0)
-
-    # Parse input spelling: arguments={...}, ("--json", text), or empty.
-    mode: Literal["arguments", "json_text", "empty"]
-    raw_text = ""
-    if arguments is not None:
-        mode = "arguments"
-    elif not words:
-        mode = "empty"
-        raw_text = "{}"
-    elif len(words) == 2 and words[0] == "--json":
-        mode = "json_text"
-        raw_text = words[1]
-    else:
-        detail = f"{entry.name}: pass arguments as --json <object>"
-        return run_of(refused("exec", classified(ErrorKind.invalid, parsed.face, detail=detail)))
-
-    offload_check = False
-    if mode == "json_text":
-        text_bytes = len(raw_text.encode("utf-8"))
-        if text_bytes > TOOL_INPUT_BYTES:
-            detail = f"{entry.name}: input exceeds {TOOL_INPUT_BYTES} bytes"
-            return run_of(refused("exec", classified(ErrorKind.budget_exhausted, parsed.face, detail=detail)))
-        offload_check = text_bytes >= TOOL_CHECK_OFFLOAD_BYTES
-    elif mode == "arguments":
-        assert arguments is not None
-        walk = _walk_arguments(arguments, value_cap=TOOL_CHECK_OFFLOAD_VALUES, char_cap=TOOL_CHECK_OFFLOAD_BYTES)
-        if walk == "offload":
-            offload_check = True
-        elif walk is not None:
-            return _invalid_arguments_run(entry.name, parsed.face, (walk,))
-
-    tool_deadline = entry.descriptor.deadline
-    timeout_seconds = tool_deadline if tool_deadline is not None else default_deadline_ms / 1000.0
-    deadline: Deadline | None = None
-
-    def _check_work() -> _CheckOutcome:
-        return _check_and_prepare(
-            entry,
-            parsed.face,
-            mode=mode,
-            arguments=arguments,
-            raw_text=raw_text,
-            walk_full=offload_check and mode == "arguments",
-            build_step_object=has_exec_policy,
-        )
-
-    if offload_check:
-        deadline = Deadline.after(timeout_seconds)
-        try:
-            checked = await run_in_tool_thread(places, _check_work, deadline, logger=_tools_log)
-        except TimeoutError:
-            return _timeout_run(entry.name, parsed.face)
-    else:
-        checked = _check_work()
-    if checked.early_run is not None:
-        return checked.early_run
-
-    if has_exec_policy:
-        policy_call = {**call_template, "path": str(parsed.face), "args": (), "arguments": checked.step_arguments}
-        if (denied := await admit_exec(policy_call)) is not None:
-            return run_of(denied)
-
-    if deadline is None:
-        deadline = Deadline.after(timeout_seconds)
-
-    body_awaitable: Any = None
-    if not entry.descriptor.is_async:
-        try:
-            plain_out = await run_in_tool_thread(
-                places,
-                partial(_run_plain_body, entry, parsed.face, checked.kwargs),
-                deadline,
-                logger=_tools_log,
-            )
-        except TimeoutError:
-            return _timeout_run(entry.name, parsed.face)
-        if plain_out.failed_tb is not None:
-            _tools_log.error("tool %s failed:\n%s", entry.name, plain_out.failed_tb)
-            return _tool_failed_run(entry.name)
-        if plain_out.run is not None:
-            return plain_out.run
-        body_awaitable = plain_out.awaitable
-
-    return await _run_async_and_convert(
-        entry,
-        parsed.face,
-        checked.kwargs,
-        awaitable=body_awaitable,
-        deadline=deadline,
-        places=places,
-        left_tasks=left_tasks,
-    )
+    obj_id: int
+    entries: Iterator[tuple[Any, Any]]
+    is_dict: bool
 
 
 def _walk_arguments(
@@ -1333,55 +1404,76 @@ def _walk_arguments(
     *,
     value_cap: int | None,
     char_cap: int | None,
-) -> Literal["offload"] | tuple[tuple[str | int, ...], str] | None:
+) -> Literal["offload"] | _ArgumentIssue | None:
     """Walk *root* iteratively: reject bad keys/values/non-finite floats/cycles, or request offload at caps."""
     active: set[int] = set()
     values = 0
     chars = 0
-    stack: list[tuple[int, Any, tuple[str | int, ...]]] = [(0, root, ())]
-    while stack:
-        phase, obj, loc = stack.pop()
-        if phase == 1:
-            active.discard(id(obj))
-            continue
+    path: list[str | int] = []
+    frames: list[_WalkFrame] = []
+
+    def _enter(obj: Any) -> Literal["offload", "pushed"] | _ArgumentIssue | None:
+        nonlocal values, chars
         values += 1
         if value_cap is not None and values >= value_cap:
             return "offload"
         if obj is None or isinstance(obj, (bool, int)):
-            continue
+            return None
         if isinstance(obj, float):
             if not math.isfinite(obj):
-                return (loc, "finite_number")
-            continue
+                return _ArgumentIssue(tuple(path), "finite_number")
+            return None
         if isinstance(obj, str):
             chars += len(obj)
             if char_cap is not None and chars >= char_cap:
                 return "offload"
-            continue
+            return None
         if isinstance(obj, dict):
+            if value_cap is not None and values + len(obj) >= value_cap:
+                return "offload"
             obj_id = id(obj)
             if obj_id in active:
-                return (loc, "circular_reference")
+                return _ArgumentIssue(tuple(path), "circular_reference")
             active.add(obj_id)
-            stack.append((1, obj, loc))
-            items = list(obj.items())
-            for key, _val in items:
-                if not isinstance(key, str):
-                    return (loc, "key_type")
-                chars += len(key)
-                if char_cap is not None and chars >= char_cap:
-                    return "offload"
-            stack.extend((0, val, (*loc, key)) for key, val in reversed(items))
-            continue
+            frames.append(_WalkFrame(obj_id, iter(obj.items()), is_dict=True))
+            return "pushed"
         if isinstance(obj, list):
+            if value_cap is not None and values + len(obj) >= value_cap:
+                return "offload"
             obj_id = id(obj)
             if obj_id in active:
-                return (loc, "circular_reference")
+                return _ArgumentIssue(tuple(path), "circular_reference")
             active.add(obj_id)
-            stack.append((1, obj, loc))
-            stack.extend((0, obj[idx], (*loc, idx)) for idx in range(len(obj) - 1, -1, -1))
+            frames.append(_WalkFrame(obj_id, iter(enumerate(obj)), is_dict=False))
+            return "pushed"
+        return _ArgumentIssue(tuple(path), "value_type")
+
+    first = _enter(root)
+    if first != "pushed":
+        return first
+    while frames:
+        frame = frames[-1]
+        try:
+            key, val = next(frame.entries)
+        except StopIteration:
+            frames.pop()
+            active.discard(frame.obj_id)
+            if path:
+                path.pop()
             continue
-        return (loc, "value_type")
+        if frame.is_dict:
+            if not isinstance(key, str):
+                return _ArgumentIssue(tuple(path), "key_type")
+            chars += len(key)
+            if char_cap is not None and chars >= char_cap:
+                return "offload"
+        path.append(key)
+        step = _enter(val)
+        if step == "pushed":
+            continue
+        if step is not None:
+            return step
+        path.pop()
     return None
 
 
@@ -1394,44 +1486,67 @@ def _check_and_prepare(
     raw_text: str,
     walk_full: bool,
     build_step_object: bool,
-) -> _CheckOutcome:
+) -> _CheckedArgs | _CheckFailed | Run:
     """Serialize ``arguments=`` if needed, strictly validate JSON against the tool's model, and build step object."""
+    parsed_json_obj: Any = None
     if mode == "arguments":
         assert arguments is not None
         if walk_full:
             bad = _walk_arguments(arguments, value_cap=None, char_cap=None)
-            if isinstance(bad, tuple):
-                return _CheckOutcome({}, None, _invalid_arguments_run(entry.name, face, (bad,)))
-        checked_text = json.dumps(arguments, allow_nan=False, separators=(",", ":"))
-        if len(checked_text.encode("utf-8")) > TOOL_INPUT_BYTES:
+            if isinstance(bad, _ArgumentIssue):
+                return _invalid_arguments_run(entry.name, face, (bad,))
+        try:
+            checked_text = json.dumps(arguments, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
+            text_bytes = len(checked_text.encode("utf-8"))
+        except (ValueError, RecursionError, UnicodeEncodeError):
+            return _invalid_arguments_run(entry.name, face, (_ArgumentIssue((), "json_invalid"),))
+        if text_bytes > TOOL_INPUT_BYTES:
             detail = f"{entry.name}: input exceeds {TOOL_INPUT_BYTES} bytes"
-            err = classified(ErrorKind.budget_exhausted, face, detail=detail)
-            return _CheckOutcome({}, None, run_of(refused("exec", err)))
+            return run_of(refused("exec", classified(ErrorKind.budget_exhausted, face, detail=detail)))
+    elif mode == "json_text":
+        checked_text = raw_text
+        try:
+            parsed_json_obj = pydantic_core.from_json(checked_text, allow_inf_nan=False)
+        except ValueError:
+            try:
+                loose = pydantic_core.from_json(checked_text, allow_inf_nan=True)
+            except ValueError:
+                loose = None
+            if isinstance(loose, dict):
+                issue = _walk_arguments(loose, value_cap=None, char_cap=None)
+                if isinstance(issue, _ArgumentIssue):
+                    return _invalid_arguments_run(entry.name, face, (issue,))
     else:
         checked_text = raw_text
 
     try:
         validated = entry.input_model.model_validate_json(checked_text, strict=True)
     except ValidationError as exc:
-        pairs = tuple(
-            (err["loc"], err["type"])
+        issues = tuple(
+            _ArgumentIssue(err["loc"], err["type"])
             for err in exc.errors(include_url=False, include_context=False, include_input=False)
         )
-        return _CheckOutcome({}, None, _invalid_arguments_run(entry.name, face, pairs))
+        return _invalid_arguments_run(entry.name, face, issues)
     except ToolError as exc:
-        return _CheckOutcome({}, None, _tool_error_run(str(exc)))
+        converted = _tool_error_run(entry.name, face, str(exc))
+        if converted.failed_tb is not None:
+            return _CheckFailed(converted.failed_tb)
+        return converted.run
     except KeyboardInterrupt:
         if threading.current_thread() is threading.main_thread():
             raise
-        _tools_log.error("tool %s validator failed:\n%s", entry.name, traceback.format_exc())
-        return _CheckOutcome({}, None, _tool_failed_run(entry.name))
+        return _CheckFailed(traceback.format_exc())
     except BaseException:
-        _tools_log.error("tool %s validator failed:\n%s", entry.name, traceback.format_exc())
-        return _CheckOutcome({}, None, _tool_failed_run(entry.name))
+        return _CheckFailed(traceback.format_exc())
 
     kwargs = {field_name: getattr(validated, field_name) for field_name in validated.model_fields_set}
-    step_obj = json.loads(checked_text) if build_step_object else None
-    return _CheckOutcome(kwargs, step_obj)
+    if not build_step_object:
+        step_obj = None
+    elif isinstance(parsed_json_obj, dict):
+        step_obj = parsed_json_obj
+    else:
+        step_obj = pydantic_core.from_json(checked_text, allow_inf_nan=False)
+    return _CheckedArgs(kwargs=kwargs, step_arguments=step_obj, checked_text=checked_text)
 
 
 def _run_plain_body(entry: CompiledTool, face: Path, kwargs: Mapping[str, Any]) -> _BodyOutcome:
@@ -1439,12 +1554,18 @@ def _run_plain_body(entry: CompiledTool, face: Path, kwargs: Mapping[str, Any]) 
     try:
         returned = entry.descriptor.function(**kwargs)
     except ToolError as exc:
-        return _BodyOutcome(run=_tool_error_run(str(exc)))
+        return _BodyOutcome(converted=_tool_error_run(entry.name, face, str(exc)))
     except BaseException:
         return _BodyOutcome(failed_tb=traceback.format_exc())
     if inspect.isawaitable(returned):
         return _BodyOutcome(awaitable=returned)
-    return _BodyOutcome(run=_convert_return_to_run(entry.name, face, returned))
+    return _BodyOutcome(converted=_convert_return_to_run(entry.name, face, returned))
+
+
+def _drop_plain_outcome(outcome: _BodyOutcome) -> None:
+    """Close any unawaited coroutine returned by a plain tool after its deadline or loop close."""
+    if inspect.iscoroutine(outcome.awaitable):
+        outcome.awaitable.close()
 
 
 async def _run_async_and_convert(
@@ -1475,10 +1596,10 @@ async def _run_async_and_convert(
                 return _BodyOutcome(reraise_kb=exc)
             return _BodyOutcome(failed_tb=traceback.format_exc())
         except ToolError as exc:
-            return _BodyOutcome(run=_tool_error_run(str(exc)))
+            return _BodyOutcome(converted=_tool_error_run(entry.name, face, str(exc)))
         except BaseException:
             return _BodyOutcome(failed_tb=traceback.format_exc())
-        return _BodyOutcome(value=value, has_value=True)
+        return _BodyOutcome(value=value)
 
     task = asyncio.create_task(_run_coro())
     try:
@@ -1501,15 +1622,17 @@ async def _run_async_and_convert(
     if async_out.failed_tb is not None:
         _tools_log.error("tool %s failed:\n%s", entry.name, async_out.failed_tb)
         return _tool_failed_run(entry.name)
-    if async_out.run is not None:
-        return async_out.run
+    if async_out.converted is not None:
+        if async_out.converted.failed_tb is not None:
+            _tools_log.error("tool %s return conversion failed:\n%s", entry.name, async_out.converted.failed_tb)
+        return async_out.converted.run
 
     value = async_out.value
     if value is None or isinstance(value, (str, bytes, bytearray, memoryview)):
-        return _convert_return_to_run(entry.name, face, value)
-    if _needs_conversion_offload(value, value_cap=TOOL_CHECK_OFFLOAD_VALUES, char_cap=TOOL_CHECK_OFFLOAD_BYTES):
+        converted = _convert_return_to_run(entry.name, face, value)
+    elif _needs_conversion_offload(value, value_cap=TOOL_CHECK_OFFLOAD_VALUES, char_cap=TOOL_CHECK_OFFLOAD_BYTES):
         try:
-            return await run_in_tool_thread(
+            converted = await run_in_tool_thread(
                 places,
                 partial(_convert_return_to_run, entry.name, face, value),
                 deadline,
@@ -1517,7 +1640,11 @@ async def _run_async_and_convert(
             )
         except TimeoutError:
             return _timeout_run(entry.name, face)
-    return _convert_return_to_run(entry.name, face, value)
+    else:
+        converted = _convert_return_to_run(entry.name, face, value)
+    if converted.failed_tb is not None:
+        _tools_log.error("tool %s return conversion failed:\n%s", entry.name, converted.failed_tb)
+    return converted.run
 
 
 def _needs_conversion_offload(value: Any, *, value_cap: int, char_cap: int) -> bool:
@@ -1548,18 +1675,22 @@ def _needs_conversion_offload(value: Any, *, value_cap: int, char_cap: int) -> b
             continue
         seen.add(obj_id)
         if isinstance(obj, dict):
+            if values + len(obj) >= value_cap:
+                return True
             for k, v in obj.items():
                 stack.append(k)
                 stack.append(v)
         elif isinstance(obj, (list, tuple, set, frozenset)):
+            if values + len(obj) >= value_cap:
+                return True
             stack.extend(obj)
         elif isinstance(obj, BaseModel):
             stack.extend(getattr(obj, field_name) for field_name in type(obj).model_fields)
     return False
 
 
-def _convert_return_to_run(tool_name: str, face: Path, value: Any) -> Run:
-    """Convert any tool return value to a normalized ``Run`` within ``TOOL_OUTPUT_BYTES``."""
+def _convert_return_to_run(tool_name: str, face: Path, value: Any) -> _ConvertedRun:
+    """Convert any tool return value to a normalized ``Run`` within ``TOOL_OUTPUT_BYTES`` without logging."""
     warnings: list[ResultError] = []
     exit_code = 0
     stdout_bytes = b""
@@ -1576,10 +1707,14 @@ def _convert_return_to_run(tool_name: str, face: Path, value: Any) -> Run:
             stdout_bytes = value.stdout.encode("utf-8")
             stderr_bytes = value.stderr.encode("utf-8")
             exit_code = value.exit_code
-            warnings = [err.model_copy(update={"severity": Severity.warning}) for err in value.errors]
+            warnings = [
+                err.model_copy(update={"severity": Severity.warning}) if err.is_fatal else err for err in value.errors
+            ]
         elif isinstance(value, Outcome):
             text = value.to_str()
-            warnings = [err.model_copy(update={"severity": Severity.warning}) for err in value.errors]
+            warnings = [
+                err.model_copy(update={"severity": Severity.warning}) if err.is_fatal else err for err in value.errors
+            ]
             if value.success:
                 stdout_bytes = text.encode("utf-8")
             else:
@@ -1590,32 +1725,33 @@ def _convert_return_to_run(tool_name: str, face: Path, value: Any) -> Run:
             text = json.dumps(plain, separators=(",", ":"), allow_nan=False, ensure_ascii=False) + "\n"
             stdout_bytes = text.encode("utf-8")
     except BaseException:
-        _tools_log.error("tool %s return conversion failed:\n%s", tool_name, traceback.format_exc())
-        return _tool_failed_run(tool_name)
+        return _ConvertedRun(_tool_failed_run(tool_name), failed_tb=traceback.format_exc())
 
     if len(stdout_bytes) + len(stderr_bytes) > TOOL_OUTPUT_BYTES:
         detail = f"{tool_name}: tool ran, but its output exceeded {TOOL_OUTPUT_BYTES} bytes and was dropped"
-        return run_of(refused("exec", classified(ErrorKind.budget_exhausted, face, detail=detail)))
+        return _ConvertedRun(run_of(refused("exec", classified(ErrorKind.budget_exhausted, face, detail=detail))))
 
-    return Run(
-        ops=("exec",),
-        stdout=stdout_bytes.decode("utf-8", errors="replace"),
-        stderr=stderr_bytes.decode("utf-8", errors="replace"),
-        exit_code=exit_code,
-        errors=warnings,
+    return _ConvertedRun(
+        Run(
+            ops=("exec",),
+            stdout=stdout_bytes.decode("utf-8", errors="replace"),
+            stderr=stderr_bytes.decode("utf-8", errors="replace"),
+            exit_code=exit_code,
+            errors=warnings,
+        )
     )
 
 
 def _invalid_arguments_run(
     tool_name: str,
     face: Path,
-    issues: Sequence[tuple[tuple[str | int, ...], str]],
+    issues: Sequence[_ArgumentIssue],
 ) -> Run:
     """Build a status-2 ``Run`` naming only the tool, each argument path, and each error type (never any value)."""
     lines: list[str] = []
-    for loc, err_type in issues:
-        loc_str = ".".join(str(part) for part in loc)
-        lines.append(f"{tool_name}: {loc_str}: {err_type}" if loc_str else f"{tool_name}: {err_type}")
+    for issue in issues:
+        loc_str = ".".join(str(part) for part in issue.loc)
+        lines.append(f"{tool_name}: {loc_str}: {issue.err_type}" if loc_str else f"{tool_name}: {issue.err_type}")
     stderr = "\n".join(lines) + "\n"
     detail = "; ".join(lines)
     return Run(
@@ -1633,10 +1769,17 @@ def _timeout_run(tool_name: str, face: Path) -> Run:
     return run_of(refused("exec", classified(ErrorKind.timeout, face, detail=detail)))
 
 
-def _tool_error_run(message: str) -> Run:
-    """Build a status-1 ``Run`` for a tool's domain ``ToolError`` with ``success`` true."""
+def _tool_error_run(tool_name: str, face: Path, message: str) -> _ConvertedRun:
+    """Build a status-1 ``Run`` for a tool's domain ``ToolError`` bounded by ``TOOL_OUTPUT_BYTES``."""
     stderr = message if message.endswith("\n") else f"{message}\n"
-    return Run(ops=("exec",), stdout="", stderr=stderr, exit_code=1)
+    try:
+        stderr_bytes = stderr.encode("utf-8")
+    except UnicodeEncodeError:
+        return _ConvertedRun(_tool_failed_run(tool_name), failed_tb=traceback.format_exc())
+    if len(stderr_bytes) > TOOL_OUTPUT_BYTES:
+        detail = f"{tool_name}: tool ran, but its output exceeded {TOOL_OUTPUT_BYTES} bytes and was dropped"
+        return _ConvertedRun(run_of(refused("exec", classified(ErrorKind.budget_exhausted, face, detail=detail))))
+    return _ConvertedRun(Run(ops=("exec",), stdout="", stderr=stderr, exit_code=1))
 
 
 def _tool_failed_run(tool_name: str) -> Run:

@@ -74,6 +74,7 @@ from vfs.catalogue import (
     Catalogue,
     GrepViewOptions,
     LeftToolTasks,
+    ToolExecRuntime,
     answer_bin_exec,
     answer_bin_read,
     dispatch_view_batch,
@@ -3350,7 +3351,7 @@ class AsyncVirtualFileSystem(Kernel):
         full = self._resolve_face_path(path)
         if isinstance(full, ResultError):
             return run_of(refused("exec", full))
-        if full == BIN_HEAD or view_name(full) == "bin":
+        if view_name(full) == "bin":
             if "exec" in root_mount.deny_ops:
                 detail = "exec is disabled on this mount"
                 return run_of(refused("exec", classified(ErrorKind.unsupported, full, detail=detail)))
@@ -3361,17 +3362,18 @@ class AsyncVirtualFileSystem(Kernel):
             if self in ctx.consulting and not who.is_system:
                 return run_of(refused("exec", classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)))
             note_current_mount(self, str(ROOT))
-            has_exec_policy = (
-                bool(self._policies.for_op("exec"))
-                and not who.is_system
-                and self not in ctx.inner
-                and self not in ctx.consulting
-            )
 
             async def _admit_exec(policy_call: Mapping[str, object]) -> Run | None:
                 admitted = await self._admit("exec", Run, policy_call, plan=())
                 return admitted.answer
 
+            runtime = ToolExecRuntime(
+                places=self._tool_places,
+                left_tasks=self._left_tool_tasks,
+                default_deadline_ms=self.shell_deadline_ms(),
+                has_exec_policy=lambda: bool(self._matching_policies("exec", who)),
+                admit_exec=_admit_exec,
+            )
             answer: Outcome = await answer_bin_exec(
                 self._catalogue,
                 root_mount,
@@ -3381,11 +3383,7 @@ class AsyncVirtualFileSystem(Kernel):
                 arguments=arguments,
                 stdin=stdin,
                 call_template=call,
-                has_exec_policy=has_exec_policy,
-                admit_exec=_admit_exec,
-                places=self._tool_places,
-                left_tasks=self._left_tool_tasks,
-                default_deadline_ms=self.shell_deadline_ms(),
+                runtime=runtime,
             )
         else:
             # A storage may answer exec with a type of its own, which is lifted, so the route asks for any answer.
@@ -3552,6 +3550,13 @@ class AsyncVirtualFileSystem(Kernel):
             return None
         return list(items)
 
+    def _matching_policies(self, op: Op, who: Authority) -> tuple[Policy, ...]:
+        """Policies that apply to *op* for *who* in the current decision context, or ``()`` when skipped."""
+        ctx = decisions.current_context()
+        if who.is_system or self in ctx.consulting or self in ctx.inner:
+            return ()
+        return self._policies.for_op(op)
+
     async def _admit(
         self,
         op: Op,
@@ -3574,19 +3579,12 @@ class AsyncVirtualFileSystem(Kernel):
         ctx = decisions.current_context()
         authority = call.get("authority")
         assert authority is None or isinstance(authority, Authority)
-        if self in ctx.consulting:
-            who = caller_for(authority, self._default_authority, op=op)
-            if not who.is_system:
-                refusal = classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)
-                return _Admitted(answer=refused(op, refusal, answer=answer))
-            return _Admitted(kept=tuple(enumerate(plan)))
-        if self in ctx.inner:
-            return _Admitted(kept=tuple(enumerate(plan)))
-        matched = self._policies.for_op(op)
-        if not matched:
-            return _Admitted(kept=tuple(enumerate(plan)))
         who = caller_for(authority, self._default_authority, op=op)
-        if who.is_system:
+        if self in ctx.consulting and not who.is_system:
+            refusal = classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)
+            return _Admitted(answer=refused(op, refusal, answer=answer))
+        matched = self._matching_policies(op, who)
+        if not matched:
             return _Admitted(kept=tuple(enumerate(plan)))
 
         request_key = call.get("request_key")

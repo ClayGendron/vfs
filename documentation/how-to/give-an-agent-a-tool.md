@@ -1,6 +1,6 @@
 # Give an Agent a Tool
 
-This guide shows how to register a Python function as a [tool](../reference/glossary.md#tool) on a file system, close `/bin` so tools are hidden by default, grant one caller access to a tool, and read its [manual](../reference/glossary.md#manual).
+This guide shows how to register a Python function as a [tool](../reference/glossary.md#tool) on a file system, close `/bin` so tools are hidden by default, grant one caller access to a tool, read its [manual](../reference/glossary.md#manual), and call it with `exec`.
 
 ## Step 1: Decorate a Function with `@tool`
 
