@@ -26,11 +26,12 @@ from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.exceptions import raise_lone_or_group
 from vfs.models import EntryRow
 from vfs.offload import wall_truncation
-from vfs.paths import LISTED_VIEW_NAMES, ROOT, Path, parent_of, view_name, view_root_of
+from vfs.paths import ROOT, Path, parent_of, view_name, view_root_of
 from vfs.pattern_matching import ScopeChannel, compile_gates
 from vfs.permissions import PermissionLayer
 from vfs.results import ErrorKind, Graph, Outcome, ResultError, Rows, classified
 from vfs.results.kinds import TARGET_KEY, Severity, kind_family
+from vfs.views import LISTED_VIEW_ROWS, WALL_NARROW_HINT, bare_directory
 
 if TYPE_CHECKING:
     from collections.abc import Container, Coroutine, Iterable, Mapping, Sequence
@@ -41,14 +42,8 @@ if TYPE_CHECKING:
     from vfs.pattern_matching import GlobGates
     from vfs.results import A
 
-# The fields of a bare row, which says only that a directory is there.
-BARE_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind"})
-
 # The refusals that say what a caller may see. Any other failure says the storage could not answer.
 _DENIALS: Final = frozenset({ErrorKind.not_found, ErrorKind.permission_denied, ErrorKind.unauthenticated})
-
-# What shrinks a ``glob`` that could not judge every mount point in time.
-_POINTS_REFINE_GUIDANCE: Final = "narrow the pattern or its exclusions"
 
 # What shrinks a search over several mounts whose root probe or root admission ran out of time.
 SCOPED_REFINE_GUIDANCE: Final = "narrow the patterns, or scope with fewer paths"
@@ -76,15 +71,6 @@ class PathFilters(NamedTuple):
     ext: tuple[str, ...]
     ext_not: tuple[str, ...]
     fold: bool = False
-
-
-def bare_directory(path: Path) -> EntryRow:
-    """Return a row that says a directory is at ``path`` and nothing more."""
-    return EntryRow.model_validate({"path": path, "kind": "directory", "populated": BARE_FIELDS})
-
-
-# The four listed root views, merged as bare rows into ``ls /`` and ``tree /`` at zero statement cost.
-_VIEW_ROWS: Final[tuple[EntryRow, ...]] = tuple(bare_directory(Path(f"/{name}")) for name in LISTED_VIEW_NAMES)
 
 
 async def gather_settled(coros: Iterable[Coroutine[Any, Any, A]]) -> list[A]:
@@ -418,7 +404,7 @@ class MountListing:
             if (owner := self._owner(node)) not in failed:
                 roads.setdefault(owner, []).append(bare_directory(node))
         if full == ROOT and (max_depth is None or max_depth >= 1):
-            roads.setdefault(ROOT, []).extend(_VIEW_ROWS)
+            roads.setdefault(ROOT, []).extend(LISTED_VIEW_ROWS)
         records = [
             record
             for record in heads.errors
@@ -459,7 +445,7 @@ class MountListing:
         admitted, excluded = (arms, exclusions) if whole else ((), ())
         gates = compile_gates(admitted, excluded, ext=ext, ext_not=ext_not, scope=scope, fold=fold)
         kept, completed = await judge_in_hand(gates, points, Deadline.after(WALL_TIME_BUDGET))
-        return Rows[EntryRow](rows=kept, errors=[] if completed else [wall_truncation(_POINTS_REFINE_GUIDANCE)])
+        return Rows[EntryRow](rows=kept, errors=[] if completed else [wall_truncation(WALL_NARROW_HINT)])
 
     async def shown(
         self,
@@ -692,16 +678,18 @@ class MountListing:
         kept = _recovered(own)
         if kept is None:
             return own
-        extras = [*heads.rows, *self.roads.get(full, ()), *(_VIEW_ROWS if full == ROOT else ())]
+        extras = [*heads.rows, *self.roads.get(full, ()), *(LISTED_VIEW_ROWS if full == ROOT else ())]
         rows = _in_path_order(kept.rows, extras)
         return kept.model_copy(update={"rows": tuple(rows), "errors": [*kept.errors, *heads.errors]})
 
     def _without_hidden(self, result: A, mount: Mount) -> A:
         """Return ``result``, which ``mount`` gave, without rows beneath a deeper mount or under a root view.
 
-        A walk loses its nodes there and the edges whose source is there. An answer that holds no
-        row, node or edge is returned as it is. Each row costs a walk up its own path, so the cost
-        grows with the depth of the path and not with the number of mounts.
+        A walk loses its nodes there, the edges whose source is there,
+        and on the root mount any edge whose target lies under a root
+        view. An answer that holds no row, node or edge is returned as
+        it is. Each row costs a walk up its own path, so the cost grows
+        with the depth of the path and not with the number of mounts.
         """
         if mount.path != ROOT and mount.path not in self.above:
             return result
@@ -711,7 +699,11 @@ class MountListing:
             return result if len(kept) == len(result.rows) else result.model_copy(update={"rows": kept})
         if isinstance(result, Graph):
             nodes = tuple(node for node in result.nodes if self._shown(node.path, mount))
-            edges = tuple(edge for edge in result.edges if self._shown(edge.source, mount))
+            edges = tuple(
+                edge
+                for edge in result.edges
+                if self._shown(edge.source, mount) and not (mount.path == ROOT and view_name(edge.target) is not None)
+            )
             whole = len(nodes) == len(result.nodes) and len(edges) == len(result.edges)
             return result if whole else result.model_copy(update={"nodes": nodes, "edges": edges})
         return result

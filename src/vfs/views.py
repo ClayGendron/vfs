@@ -22,7 +22,7 @@ from vfs.models import EntryRow
 from vfs.offload import wall_truncation
 from vfs.paths import DEV_STREAMS, LISTED_VIEW_NAMES, Path, view_name
 from vfs.pattern_matching import ScopeChannel, compile_gates
-from vfs.results import ErrorKind, Outcome, Rows, Versions, as_answer, classified, refused
+from vfs.results import ErrorKind, Graph, Outcome, Rows, Versions, as_answer, classified, refused
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -33,32 +33,40 @@ if TYPE_CHECKING:
 
 # The fields carried by a bare row: path and kind alone.
 BARE_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind"})
+# What shrinks a ``glob`` that could not judge every candidate in time.
+WALL_NARROW_HINT: Final = "narrow the pattern or its exclusions"
 # The four shell stream names under /dev as a membership set.
 _DEV_STREAM_SET: Final[frozenset[str]] = frozenset(DEV_STREAMS)
 # The four views listed at the root, as a membership set.
 _LISTED_VIEW_SET: Final[frozenset[str]] = frozenset(LISTED_VIEW_NAMES)
 # Refusal text for reading stdin, stdout, or stderr outside a shell line.
 _STREAM_LINE_ONLY: Final = "a stream belongs to a line of the shell"
+
+
+# ---------------------------------------------------------------------------
+# Bare rows and view constants
+# ---------------------------------------------------------------------------
+
+
+def bare_directory(path: Path) -> EntryRow:
+    """Return a bare row that says a directory is at *path* and nothing more."""
+    return EntryRow.model_validate({"path": path, "kind": "directory", "populated": BARE_FIELDS})
+
+
+def bare_file(path: Path) -> EntryRow:
+    """Return a bare row that says a file is at *path* and nothing more."""
+    return EntryRow.model_validate({"path": path, "kind": "file", "populated": BARE_FIELDS})
+
+
+# The four listed root views, merged as bare rows into ``ls /`` and ``tree /`` at zero statement cost.
+LISTED_VIEW_ROWS: Final[tuple[EntryRow, ...]] = tuple(bare_directory(Path(f"/{name}")) for name in LISTED_VIEW_NAMES)
 # The bare rows listed by ``ls /dev`` and ``tree /dev``, in byte order.
-DEV_STREAM_ROWS: Final[tuple[EntryRow, ...]] = tuple(
-    EntryRow.model_validate({"path": Path(f"/dev/{name}"), "kind": "file", "populated": BARE_FIELDS})
-    for name in DEV_STREAMS
-)
+DEV_STREAM_ROWS: Final[tuple[EntryRow, ...]] = tuple(bare_file(Path(f"/dev/{name}")) for name in DEV_STREAMS)
 
 
 # ---------------------------------------------------------------------------
 # Point and listing answers for views
 # ---------------------------------------------------------------------------
-
-
-def bare_directory_row(path: Path) -> EntryRow:
-    """Return a bare row for a directory at *path*."""
-    return EntryRow.model_validate({"path": path, "kind": "directory", "populated": BARE_FIELDS})
-
-
-def bare_file_row(path: Path) -> EntryRow:
-    """Return a bare row for a file at *path*."""
-    return EntryRow.model_validate({"path": path, "kind": "file", "populated": BARE_FIELDS})
 
 
 def answer_view_read(
@@ -69,18 +77,16 @@ def answer_view_read(
     columns: frozenset[str] | None = None,
     byte_range: ByteRange | None = None,
     version: int | None = None,
-    max_depth: int | None = None,
 ) -> A:
-    """Answer ``stat``, ``ls``, ``tree``, ``read``, or ``versions`` for one path in a root view."""
+    """Answer ``stat``, ``ls``, ``tree``, ``read``, ``versions``, or ``traverse`` for one path in a root view."""
     view = view_name(path)
     assert view is not None, "answer_view_read expects a view path"
+    if op == "traverse":
+        return as_answer(Graph(ops=("traverse",)), answer)
     if view == "proc":
         return refused(op, classified(ErrorKind.not_found, path), answer=answer)
     if view == "dev":
-        return as_answer(
-            _answer_dev(op, path, columns=columns, byte_range=byte_range, version=version, max_depth=max_depth),
-            answer,
-        )
+        return as_answer(_answer_dev(op, path, columns=columns, byte_range=byte_range, version=version), answer)
     return as_answer(_answer_empty_view(op, path), answer)
 
 
@@ -94,6 +100,8 @@ def answer_view_batch(
     version: int | None = None,
 ) -> A:
     """Answer a batched read verb over one or more view paths, merging per-path answers in order."""
+    if op == "traverse":
+        return as_answer(Graph(ops=("traverse",)), answer)
     parts = [
         answer_view_read(op, answer, path, columns=columns, byte_range=byte_range, version=version) for path in paths
     ]
@@ -123,8 +131,10 @@ async def answer_view_fanout(
 ) -> A:
     """Answer a scoped ``glob``, ``grep``, or ``search`` whose roots lie inside root views."""
     errors = []
-    candidates: list[EntryRow] = []
-    seen: set[Path] = set()
+    root_rows: list[EntryRow] = []
+    child_rows: list[EntryRow] = []
+    seen_roots: set[Path] = set()
+    seen_children: set[Path] = set()
     valid_roots: list[Path] = []
     for root in roots:
         view = view_name(root)
@@ -136,15 +146,18 @@ async def answer_view_fanout(
             parts = root.split("/")[1:]
             if len(parts) == 1:
                 valid_roots.append(root)
+                if root not in seen_roots:
+                    seen_roots.add(root)
+                    root_rows.append(bare_directory(root))
                 for row in DEV_STREAM_ROWS:
-                    if row.path not in seen:
-                        seen.add(row.path)
-                        candidates.append(row)
+                    if row.path not in seen_children:
+                        seen_children.add(row.path)
+                        child_rows.append(row)
             elif len(parts) == 2 and parts[1] in _DEV_STREAM_SET:
                 valid_roots.append(root)
-                if root not in seen:
-                    seen.add(root)
-                    candidates.append(bare_file_row(root))
+                if root not in seen_roots:
+                    seen_roots.add(root)
+                    root_rows.append(bare_file(root))
             elif len(parts) > 2 and parts[1] in _DEV_STREAM_SET:
                 errors.append(classified(ErrorKind.wrong_kind, Path(f"/dev/{parts[1]}"), detail="file"))
             else:
@@ -152,20 +165,38 @@ async def answer_view_fanout(
             continue
         if root.depth == 1 and view in _LISTED_VIEW_SET:
             valid_roots.append(root)
+            if root not in seen_roots:
+                seen_roots.add(root)
+                root_rows.append(bare_directory(root))
         else:
             errors.append(classified(ErrorKind.not_found, root))
 
-    if op != "glob" or not candidates or not valid_roots:
+    if op != "glob" or not valid_roots:
         return answer(ops=(op,), errors=errors)
 
-    scope = ScopeChannel(roots=tuple(valid_roots), arms=admissions, arms_not=exclusions)
-    gates = compile_gates((), (), ext=ext, ext_not=ext_not, scope=scope, fold=fold)
-    kept, completed = await judge_in_hand(gates, candidates, Deadline.after(WALL_TIME_BUDGET))
-    rows = [row for row in kept if kind is None or row.kind == kind]
+    deadline = Deadline.after(WALL_TIME_BUDGET)
+    matched: dict[Path, EntryRow] = {}
+    completed = True
+    name_arms = tuple(arm for arm in admissions if "/" not in arm)
+    if name_arms and root_rows:
+        root_gates = compile_gates(name_arms, exclusions, ext=ext, ext_not=ext_not, fold=fold)
+        kept_roots, ok = await judge_in_hand(root_gates, root_rows, deadline)
+        completed = completed and ok
+        for row in kept_roots:
+            matched[row.path] = row
+    if child_rows:
+        scope = ScopeChannel(roots=tuple(valid_roots), arms=admissions, arms_not=exclusions)
+        child_gates = compile_gates((), (), ext=ext, ext_not=ext_not, scope=scope, fold=fold)
+        kept_children, ok = await judge_in_hand(child_gates, child_rows, deadline)
+        completed = completed and ok
+        for row in kept_children:
+            matched.setdefault(row.path, row)
+
+    rows = [row for row in sorted(matched.values(), key=lambda r: r.path) if kind is None or row.kind == kind]
     if max_count is not None:
         rows = rows[:max_count]
     if not completed:
-        errors.append(wall_truncation("narrow the pattern or its exclusions"))
+        errors.append(wall_truncation(WALL_NARROW_HINT))
     return as_answer(Rows[EntryRow](ops=("glob",), rows=tuple(rows), errors=errors), answer)
 
 
@@ -181,16 +212,14 @@ def _answer_dev(
     columns: frozenset[str] | None,
     byte_range: ByteRange | None,
     version: int | None,
-    max_depth: int | None,
 ) -> Outcome:
     """Answer a point or listing read at ``/dev`` or beneath it."""
     parts = path.split("/")[1:]
     if len(parts) == 1:
         if op == "stat":
-            return Rows[EntryRow](ops=("stat",), rows=(bare_directory_row(path),))
+            return Rows[EntryRow](ops=("stat",), rows=(bare_directory(path),))
         if op in ("ls", "tree"):
-            rows = () if op == "tree" and max_depth == 0 else DEV_STREAM_ROWS
-            return Rows[EntryRow](ops=(op,), rows=rows)
+            return Rows[EntryRow](ops=(op,), rows=DEV_STREAM_ROWS)
         if op == "versions":
             return refused("versions", classified(ErrorKind.wrong_kind, path, detail="directory"), answer=Versions)
         return refused(op, classified(ErrorKind.wrong_kind, path, detail="directory"))
@@ -203,7 +232,7 @@ def _answer_dev(
         err = classified(ErrorKind.wrong_kind, Path(f"/dev/{stream}"), detail="file")
         return refused("versions", err, answer=Versions) if op == "versions" else refused(op, err)
     if op in ("stat", "ls", "tree"):
-        return Rows[EntryRow](ops=(op,), rows=(bare_file_row(path),))
+        return Rows[EntryRow](ops=(op,), rows=(bare_file(path),))
     if op == "versions":
         return refused("versions", classified(ErrorKind.not_found, path), answer=Versions)
     if stream != "null":
@@ -217,7 +246,7 @@ def _answer_empty_view(op: Op, path: Path) -> Outcome:
     """Answer a point or listing read at an empty listed view (``/bin``, ``/mcp``, ``/trash``)."""
     if path.depth == 1:
         if op == "stat":
-            return Rows[EntryRow](ops=("stat",), rows=(bare_directory_row(path),))
+            return Rows[EntryRow](ops=("stat",), rows=(bare_directory(path),))
         if op in ("ls", "tree"):
             return Rows[EntryRow](ops=(op,))
         if op == "versions":
@@ -244,7 +273,7 @@ def _dev_null_row(*, columns: frozenset[str] | None, byte_range: ByteRange | Non
             filtered["data"] = b""
         fields = filtered
     if byte_range is not None:
-        fields["range_start"] = 0
+        fields["range_start"] = byte_range.offset
         fields["range_length"] = 0
         fields["range_verified"] = False
     return EntryRow.model_validate(fields)

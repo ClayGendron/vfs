@@ -299,10 +299,12 @@ class Path(str):
     def is_mutable_target(self) -> bool:
         """Namespace-grammar half of writability — NOT a permission check.
 
-        ``/``, the ``/.vfs`` root and every path beneath it, and paths
-        longer than ``MAX_STORED_PATH_LENGTH`` (which leave no room for
-        ``TRASH_ROOT``) are never mutable targets; every other path is.
-        Use :func:`check_mutable_path` when the rejection *reason* is needed.
+        ``/``, the ``/.vfs`` root and every path beneath it, the five
+        root views (``/bin``, ``/dev``, ``/mcp``, ``/proc``, ``/trash``)
+        and paths beneath them, and paths longer than
+        ``MAX_STORED_PATH_LENGTH`` (which leave no room for ``TRASH_ROOT``)
+        are never mutable targets; every other path is. Use
+        :func:`check_mutable_path` when the rejection *reason* is needed.
         """
         ok, _ = check_mutable_path(self)
         return ok
@@ -427,7 +429,8 @@ def resolve_path(path: str, *, mutation: bool = False, verb: str | None = None) 
     routing or storage. Normalizes once, then validates the canonical form;
     ``mutation=True`` additionally authorizes the write (rejecting the root,
     the ``/.vfs`` meta root and every path beneath it outside the trash
-    view) for *verb*, the mutation the path serves:
+    view, and the five root views except ``restore`` and ``destroy`` beneath
+    ``/trash``) for *verb*, the mutation the path serves:
     only a verb of :data:`TRASH_TARGET_VERBS` may name a path beneath the
     trash view's head, and with no verb none may. Returns the canonical path, or an error
     reason with ``path=None``. Never raises — non-``str`` input is reported as
@@ -685,32 +688,35 @@ def validate_relative_path(path: str) -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 
 
-def reserved_root_name(path: str) -> str | None:
+def _first_segment(canonical: str) -> str | None:
+    """Return the first path segment of a canonical leading-slash path, or ``None``."""
+    if len(canonical) <= 1 or canonical[0] != "/":
+        return None
+    return canonical.split("/", 2)[1]
+
+
+def reserved_root_name(path: Path) -> str | None:
     """Return the reserved root name *path* lies at or beneath, or ``None``.
 
     Only the first segment from the root of the file system counts, so
     ``/bin/publish`` returns ``"bin"`` while ``/data/bin/publish`` and
     ``/binx`` return ``None``.
     """
-    if path == "/":
-        return None
-    first = path.split("/", 2)[1]
+    first = _first_segment(path)
     return first if first in RESERVED_ROOT_NAMES else None
 
 
-def view_name(path: str) -> str | None:
+def view_name(path: Path) -> str | None:
     """Return the root view name *path* lies at or beneath, or ``None``.
 
     True only for the five views the router answers (``bin``, ``dev``, ``mcp``,
     ``proc``, ``trash``) at the root of the file system.
     """
-    if path == "/":
-        return None
-    first = path.split("/", 2)[1]
+    first = _first_segment(path)
     return first if first in VIEW_ROOT_NAMES else None
 
 
-def view_root_of(path: str) -> Path | None:
+def view_root_of(path: Path) -> Path | None:
     """Return the branded root path of the view *path* lies at or beneath, or ``None``."""
     name = view_name(path)
     return None if name is None else Path._brand(f"/{name}")
@@ -740,7 +746,7 @@ def face_address(path: str) -> Path:
     if not canonical.startswith(METADATA_ROOT + "/"):
         return canonical
     rest = canonical[len(METADATA_ROOT) :]
-    if view_name(rest) in _SEAM_VIEW_NAMES:
+    if _first_segment(rest) in _SEAM_VIEW_NAMES:
         return Path._brand(rest)
     return canonical
 
@@ -949,12 +955,14 @@ def check_mutable_path(path: Path, *, verb: str | None = None) -> tuple[bool, st
 
     A namespace-grammar check, not a permission check: the root is
     refused, then the reserved-space rules of :func:`check_reserved_path`
-    apply, so nothing beneath ``/.vfs`` is a target outside the trash
-    view. Creating verbs (``write``, ``mkdir``, and untagged write targets)
-    also require ``byte_length(path) <= MAX_STORED_PATH_LENGTH`` so that
-    deleting the entry always produces a valid trash path within
-    ``MAX_PATH_LENGTH``. Whether the caller *may* mutate is the
-    principal-permission layer's concern, not this check's.
+    apply, so nothing beneath ``/.vfs`` outside the trash view and nothing
+    at or beneath the five root views (except ``restore`` and ``destroy``
+    beneath ``/trash``) is a target. Creating verbs (``write``, ``mkdir``,
+    and untagged write targets) also require
+    ``byte_length(path) <= MAX_STORED_PATH_LENGTH`` so that deleting the
+    entry always produces a valid trash path within ``MAX_PATH_LENGTH``.
+    Whether the caller *may* mutate is the principal-permission layer's
+    concern, not this check's.
     """
     if path == "/":
         return False, "Cannot mutate root path"
@@ -981,10 +989,10 @@ def check_reserved_path(
     lands, is refused unless *verb* is one of :data:`TRASH_TARGET_VERBS`,
     which name a deleted row by its trash path. A ``restore`` writes a
     live row at the path its trash path names, so one that names a row
-    at or beneath ``/.vfs`` is refused as a write there is; a
-    ``destroy`` of the same row writes nothing live and passes. The
-    head itself passes only while *head_ok* holds — ``destroy``
-    addresses it, nothing else may.
+    at or beneath ``/.vfs`` (or at or beneath a root view when *at_root*
+    holds) is refused as a write there is; a ``destroy`` of the same row
+    writes nothing live and passes. The head itself passes only while
+    *head_ok* holds — ``destroy`` addresses it, nothing else may.
 
     When *at_root* is true (a path from the root of the file system),
     each of the five root views (``/bin``, ``/dev``, ``/mcp``, ``/proc``,
@@ -1003,6 +1011,8 @@ def check_reserved_path(
     restores_beneath = verb == "restore" and stored is not None and _under_meta_root(stored)
     if restores_beneath or (path.startswith(METADATA_ROOT + "/") and stored is None):
         return False, f"Cannot mutate beneath the reserved tree '{METADATA_ROOT}'"
+    if at_root and verb == "restore" and stored is not None and (inner := _first_segment(stored)) in VIEW_ROOT_NAMES:
+        return False, f"Cannot write beneath '/{inner}': vfs serves what is there"
     if at_root and (view := view_name(path)) is not None:
         if view == "trash":
             if path == "/trash":
@@ -1013,7 +1023,7 @@ def check_reserved_path(
                 rest = path[len("/trash") :]
                 if verb == "restore" and _under_meta_root(rest):
                     return False, f"Cannot mutate beneath the reserved tree '{METADATA_ROOT}'"
-                if verb == "restore" and (inner := view_name(rest)) is not None:
+                if verb == "restore" and (inner := _first_segment(rest)) in VIEW_ROOT_NAMES:
                     return False, f"Cannot write beneath '/{inner}': vfs serves what is there"
                 return True, ""
         return False, f"Cannot write beneath '/{view}': vfs serves what is there"

@@ -1070,12 +1070,17 @@ class TestRootLayoutAndAddresses:
         assert ok_meta is False and "/.vfs" in reason_meta
         ok_view, reason_view = check_reserved_path(Path("/trash/bin/a"), verb="restore")
         assert ok_view is False and "'/bin'" in reason_view
+        ok_seam_view, reason_seam_view = check_reserved_path(Path("/.vfs/trash/bin/a"), verb="restore", at_root=True)
+        assert ok_seam_view is False and "'/bin'" in reason_seam_view
+        assert check_reserved_path(Path("/.vfs/trash/bin/a"), verb="restore", at_root=False) == (True, "")
         assert check_reserved_path(Path("/trash/bin/a"), verb="destroy") == (True, "")
 
     def test_reserved_root_name_handles_root_and_ordinary_paths(self):
-        assert paths_module.reserved_root_name("/") is None
-        assert paths_module.reserved_root_name("/bin/x") == "bin"
-        assert paths_module.reserved_root_name("/data/bin/x") is None
+        assert paths_module.reserved_root_name(Path("/")) is None
+        assert paths_module.reserved_root_name(Path("/bin/x")) == "bin"
+        assert paths_module.reserved_root_name(Path("/data/bin/x")) is None
+        assert paths_module._first_segment("") is None
+        assert paths_module._first_segment("bin") is None
 
     @pytest.mark.parametrize("path", ["/data/bin/x", "/docs/trash", "/binx"])
     def test_check_reserved_path_admits_non_root_or_lookalike_names(self, path):

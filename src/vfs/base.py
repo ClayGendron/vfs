@@ -138,6 +138,7 @@ from vfs.ops import (
     MUTATING_OPS,
     TRAVERSE_DEPTH_DEFAULT,
     TRAVERSE_LIMIT_DEFAULT,
+    VERB_RUNGS,
     AuthoredProvenance,
     ByteRange,
     CaseMode,
@@ -273,7 +274,7 @@ _hop_budget: ContextVar[int | None] = ContextVar("vfs_hop_budget", default=None)
 _BUSY_GUARDED_OPS: frozenset[Op] = frozenset({"delete", "restore", "destroy"})
 
 # Read verbs that the router answers directly for root views (/bin, /dev, /mcp, /proc, /trash).
-_VIEW_READ_OPS: Final[frozenset[Op]] = frozenset({"read", "stat", "ls", "tree", "versions"})
+_VIEW_READ_OPS: Final[frozenset[Op]] = frozenset({"read", "stat", "ls", "tree", "versions", "traverse"})
 
 # The five view roots probed once per root storage for shadowed live rows.
 _SHADOWED_VIEW_PATHS: Final[tuple[Path, ...]] = tuple(Path(f"/{name}") for name in sorted(VIEW_ROOT_NAMES))
@@ -546,7 +547,6 @@ class AsyncVirtualFileSystem(Kernel):
         self._close_timeout = close_timeout
         self._default_authority = default_authority
         self._mount_lock = asyncio.Lock()
-        self._shadowed_checked = not isinstance(storage, SupportsRecordPlace)
         self._shadowed_lock = asyncio.Lock()
         self._posture_writes: set[int] = set()
         self._removals = Removals()
@@ -560,6 +560,8 @@ class AsyncVirtualFileSystem(Kernel):
             owned=True,
             declared_caps=frozenset(storage.capabilities()),
         )
+        # Only a root database storage can carry rows written under an earlier layout.
+        self._shadowed_checked = not (isinstance(storage, SupportsRecordPlace) and "glob" in root.caps)
         self._mounts: dict[Path, Mount] = {ROOT: root}
         self._rebuild_sorted_mounts()
         # The kernel's own records, in the place the root storage names; built with no I/O.
@@ -2249,7 +2251,7 @@ class AsyncVirtualFileSystem(Kernel):
             return refused("restore", busy)
         if (busy := self._busy_guard(dest_full, subtree=True)) is not None:
             return refused("restore", busy)
-        ok, reason = check_target_path(dest_terminal.rel, verb="write")
+        ok, reason = check_target_path(dest_terminal.rel, verb="write", at_root=dest_terminal.mount.path == ROOT)
         if not ok:
             return refused("restore", classified(ErrorKind.invalid, dest_full, detail=reason))
         extra_caps: tuple[Op, ...] = ("mkdir",) if parents else ()
@@ -2281,6 +2283,8 @@ class AsyncVirtualFileSystem(Kernel):
         admitted = await self._admit("restore", Rows[Change], call, plan=(slot,))
         if admitted.answer is not None:
             return admitted.answer
+        if view_name(src_full) == "trash":
+            return await self._dispatch_empty_trash_restore(src_terminal.mount, (src_full,), Rows[Change], authority)
         return await self._dispatch_read(
             src_terminal.mount,
             "restore",
@@ -3630,9 +3634,10 @@ class AsyncVirtualFileSystem(Kernel):
                 columns=kwargs.get("columns"),
                 byte_range=kwargs.get("range"),
                 version=kwargs.get("version"),
-                max_depth=kwargs.get("max_depth"),
                 authority=authority,
             )
+        if op == "restore" and view_name(full) == "trash":
+            return await self._dispatch_empty_trash_restore(terminal.mount, (full,), answer, authority)
         return await self._dispatch_read(
             terminal.mount, op, answer, listing, ask, path=terminal.rel, authority=authority, **kwargs
         )
@@ -3740,6 +3745,19 @@ class AsyncVirtualFileSystem(Kernel):
                     slot.mount, op, answer, self._listing, authority=authority, **stored_args
                 )
                 return answer.merge(await gather_settled([stored_coro, view_coro]), op=op)
+        if op == "restore" and slot.mount.path == ROOT:
+            batch = slot.arguments["paths"]
+            trash_paths = [p for p in batch if view_name(p) == "trash"]
+            if trash_paths:
+                stored_paths = [p for p in batch if view_name(p) != "trash"]
+                trash_coro = self._dispatch_empty_trash_restore(slot.mount, trash_paths, answer, authority)
+                if not stored_paths:
+                    return await trash_coro
+                stored_args = {**slot.arguments, "paths": stored_paths}
+                stored_coro = self._dispatch_read(
+                    slot.mount, op, answer, self._listing, authority=authority, **stored_args
+                )
+                return answer.merge(await gather_settled([stored_coro, trash_coro]), op=op)
         return await self._dispatch_read(slot.mount, op, answer, self._listing, authority=authority, **slot.arguments)
 
     async def _route_grant(
@@ -4598,6 +4616,20 @@ class AsyncVirtualFileSystem(Kernel):
 
     async def _probe_location(self, terminal: ResolvedTerminal, row: Location, authority: Authority) -> Location:
         """Return ``row`` with what :meth:`MountListing.located <vfs.listing.MountListing.located>` finds."""
+        if terminal.mount.path == ROOT and view_name(terminal.full) is not None:
+            await self._check_shadowed_views(terminal.mount)
+            barred = await self._anonymous_view_refusal(terminal.mount, "stat", authority, (terminal.full,))
+            if barred is not None:
+                return row._replace(note=barred[0].message or f"could not stat {row.path}")
+            stat = answer_view_read("stat", Rows[EntryRow], terminal.full)
+            refusal = next(
+                (err for err in stat.errors if err.is_fatal and kind_family(err.kind) is not ErrorKind.not_found),
+                None,
+            )
+            if refusal is not None:
+                return row._replace(note=refusal.message or f"could not stat {row.path}")
+            found = next((o for o in stat.rows if o.path == terminal.full), None)
+            return row._replace(exists=False) if found is None else row._replace(exists=True, kind=found.kind)
         return await self._listing.located(self._call_storage, terminal.mount, terminal.rel, row, authority)
 
     def _locate_terminal(self, path: str) -> ResolvedTerminal:
@@ -4664,9 +4696,9 @@ class AsyncVirtualFileSystem(Kernel):
         on directory creation, or ``chmod`` on an executable write) among its capabilities, the
         refusal is ``unsupported`` and names the mount's path. The paths are then taken in turn,
         the read paths first. Under an ``op`` that changes something, each path must stay out of
-        the reserved space, which is the ``.vfs`` paths the kernel keeps for itself, or the refusal
-        is ``invalid`` at the path the caller sent. A written path must then pass every permission
-        map from ``/`` down. The first check that fails is the refusal.
+        the reserved space — ``.vfs`` on every mount and the five root views on the root mount —
+        or the refusal is ``invalid`` at the path the caller sent. A written path must then pass
+        every permission map from ``/`` down. The first check that fails is the refusal.
 
         ``write_rels`` holds the paths that the operation writes, each as the mount's storage sees
         it. It is empty when the path is worked out later. ``read_rels`` holds the paths that a
@@ -4788,7 +4820,6 @@ class AsyncVirtualFileSystem(Kernel):
         columns: frozenset[str] | None,
         byte_range: ByteRange | None,
         version: int | None,
-        max_depth: int | None,
         authority: Authority | None,
     ) -> A:
         """Answer a single-path read verb on a root view, enforcing hop budget, shadowed check, and root posture."""
@@ -4797,11 +4828,9 @@ class AsyncVirtualFileSystem(Kernel):
             return refused(op, grant.refusal, answer=answer)
         try:
             await self._check_shadowed_views(mount)
-            if (barred := await self._anonymous_view_refusal(mount, op, authority)) is not None:
+            if (barred := await self._anonymous_view_refusal(mount, op, authority, (full,))) is not None:
                 return refused(op, *barred, answer=answer)
-            return answer_view_read(
-                op, answer, full, columns=columns, byte_range=byte_range, version=version, max_depth=max_depth
-            )
+            return answer_view_read(op, answer, full, columns=columns, byte_range=byte_range, version=version)
         finally:
             if grant is not None:
                 self._exit_hop(grant.token)
@@ -4819,10 +4848,17 @@ class AsyncVirtualFileSystem(Kernel):
         authority: Authority | None,
     ) -> A:
         """Answer a batched read verb on one or more root-view paths."""
-        await self._check_shadowed_views(mount)
-        if (barred := await self._anonymous_view_refusal(mount, op, authority)) is not None:
-            return refused(op, *barred, answer=answer)
-        return answer_view_batch(op, answer, paths, columns=columns, byte_range=byte_range, version=version)
+        grant = self._enter_hop(op=op) if op in ("ls", "stat", "tree") else None
+        if grant is not None and grant.refusal is not None:
+            return refused(op, grant.refusal, answer=answer)
+        try:
+            await self._check_shadowed_views(mount)
+            if (barred := await self._anonymous_view_refusal(mount, op, authority, paths)) is not None:
+                return refused(op, *barred, answer=answer)
+            return answer_view_batch(op, answer, paths, columns=columns, byte_range=byte_range, version=version)
+        finally:
+            if grant is not None:
+                self._exit_hop(grant.token)
 
     async def _dispatch_view_fanout(
         self,
@@ -4838,7 +4874,7 @@ class AsyncVirtualFileSystem(Kernel):
     ) -> A:
         """Answer a scoped ``glob``, ``grep``, or ``search`` aimed at root views."""
         await self._check_shadowed_views(mount)
-        if (barred := await self._anonymous_view_refusal(mount, op, authority)) is not None:
+        if (barred := await self._anonymous_view_refusal(mount, op, authority, roots)) is not None:
             return refused(op, *barred, answer=answer)
         admissions, exclusions, ext, ext_not, fold = filters
         return await answer_view_fanout(
@@ -4854,18 +4890,35 @@ class AsyncVirtualFileSystem(Kernel):
             max_count=max_count,
         )
 
+    async def _dispatch_empty_trash_restore(
+        self, mount: Mount, paths: Sequence[Path], answer: type[A], authority: Authority | None
+    ) -> A:
+        """Answer ``restore`` aimed at the empty ``/trash`` view without mutating shadowed rows in root storage."""
+        await self._check_shadowed_views(mount)
+        if (barred := await self._anonymous_view_refusal(mount, "restore", authority, paths)) is not None:
+            return refused("restore", *barred, answer=answer)
+        return refused("restore", *(classified(ErrorKind.not_found, path) for path in paths), answer=answer)
+
     async def _anonymous_view_refusal(
-        self, mount: Mount, op: Op, authority: Authority | None
+        self, mount: Mount, op: Op, authority: Authority | None, targets: Sequence[Path]
     ) -> list[ResultError] | None:
         """Return root-posture refusal errors when an anonymous caller is barred at ``/``, or ``None``."""
         who = caller_for(authority, self._default_authority, op=op)
         if not who.is_anonymous or not isinstance(mount.storage, SupportsHolds):
             return None
+        needs = VERB_RUNGS[op]
+        rung = needs.passing or needs.primary
         try:
-            held = await mount.storage.holds(path=ROOT, level="list", authority=who)
+            held = await mount.storage.holds(path=ROOT, level=rung, authority=who)
         except TransportError as exc:
             return [classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")]
-        return list(held.errors) if not held.success else None
+        if held.success:
+            return None
+        return [
+            err.model_copy(update={"path": target})
+            for err in held.errors
+            for target in (dict.fromkeys(targets) if err.kind is ErrorKind.unauthenticated else (err.path,))
+        ]
 
     async def _check_shadowed_views(self, mount: Mount) -> None:
         """Warn once per database root storage for each live row stored at a root view's name."""
@@ -4876,19 +4929,20 @@ class AsyncVirtualFileSystem(Kernel):
                 return
             found = await dispatch_storage(
                 mount.storage,
-                "stat",
+                "glob",
                 _ADMIN_AUTHORITY,
-                {"paths": _SHADOWED_VIEW_PATHS, "columns": frozenset({"kind"})},
+                {"patterns": _SHADOWED_VIEW_PATHS, "columns": frozenset({"kind"})},
             )
+            if not (isinstance(found, Rows) and found.success):
+                return
             self._shadowed_checked = True
-            if isinstance(found, Rows):
-                for row in found.rows:
-                    name = view_name(row.path)
-                    assert name is not None, "shadowed probe only queries root view paths"
-                    _log.warning(
-                        "root storage holds a shadowed entry at /%s; mount this storage beneath the root to read it",
-                        name,
-                    )
+            for row in found.rows:
+                name = view_name(row.path)
+                assert name is not None, "shadowed probe only queries root view paths"
+                _log.warning(
+                    "root storage holds a shadowed entry at /%s; mount this storage beneath the root to read it",
+                    name,
+                )
 
     async def _call_storage(
         self,
