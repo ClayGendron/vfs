@@ -12,7 +12,6 @@ from functools import partial
 from typing import TYPE_CHECKING, Final, cast
 
 from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
 
 from vfs.authority import EVERYONE_NAME
 from vfs.deadline import Deadline
@@ -20,7 +19,6 @@ from vfs.offload import MEASURE_OFFLOAD_ITEMS, call_offloaded, offload_pool
 from vfs.ops import VERB_RUNGS, Needs
 from vfs.paths import Path
 from vfs.results import Outcome, ResultError, Rungs, refused
-from vfs.storage.backends.database.dialects import StaleSnapshot
 from vfs.storage.backends.database.labels import posture_rows_for_chunks
 from vfs.storage.backends.database.rights import grant_refusal, list_grants, posture_chain, rung_at
 from vfs.storage.protocol import HOLDS, RUNGS_AT
@@ -85,8 +83,9 @@ async def rungs_at_paths(
     inputs and the system actor answer without opening a session or
     hopping off the loop. Calls of ``MEASURE_OFFLOAD_ITEMS`` paths or
     more (counted before deduplication) run key planning before the read
-    session opens and per-path judgement after it closes, in two hops on
-    the offload pool so the connection is held for the reads alone.
+    session opens and per-path judgement plus answer construction after
+    it closes, in two hops on the offload pool so the connection is held
+    for the reads alone.
     """
     if (refusal := await host.ensure_ready()) is not None:
         return refused(RUNGS_AT, refusal, answer=Rungs)
@@ -110,18 +109,13 @@ async def rungs_at_paths(
         assert postures is not None
         return resolution, postures
 
-    try:
-        loaded = await run_read(read)
-    except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
-        return refused(RUNGS_AT, host.classify_failure(exc, context=RUNGS_AT), answer=Rungs)
+    loaded = await run_read(read)
     if isinstance(loaded, ResultError):
         return refused(RUNGS_AT, loaded, answer=Rungs)
     resolution, postures = loaded
     if offload:
-        mapped = await call_offloaded(offload_pool(), partial(_judge_paths, who, resolution, postures, unique))
-    else:
-        mapped = _judge_paths(who, resolution, postures, unique)
-    return Rungs(ops=(RUNGS_AT,), rungs=mapped)
+        return await call_offloaded(offload_pool(), partial(_judge_paths, who, resolution, postures, unique))
+    return _judge_paths(who, resolution, postures, unique)
 
 
 async def open_posture_rows(session: AsyncSession, host: EngineHost) -> list[tuple[Path, Rung]]:
@@ -137,7 +131,7 @@ async def open_posture_rows(session: AsyncSession, host: EngineHost) -> list[tup
 
 
 # ---------------------------------------------------------------------------
-# Pure helpers — run inline below the offload threshold, on the pool at it
+# Internal helpers
 # ---------------------------------------------------------------------------
 
 
@@ -149,8 +143,6 @@ def _plan_keys(paths: Sequence[Path], membership_budget: int) -> tuple[list[Path
     return unique, chunks
 
 
-def _judge_paths(
-    who: Authority, resolution: Resolution, postures: PostureRows, paths: Sequence[Path]
-) -> dict[Path, Rung]:
-    """Judge every distinct path of *paths* against *resolution* and *postures*, preserving input order."""
-    return {path: rung_at(who, resolution, postures, path) for path in paths}
+def _judge_paths(who: Authority, resolution: Resolution, postures: PostureRows, paths: Sequence[Path]) -> Rungs:
+    """Judge every distinct path of *paths* against *resolution* and *postures* and build the answer."""
+    return Rungs(ops=(RUNGS_AT,), rungs={path: rung_at(who, resolution, postures, path) for path in paths})

@@ -2042,6 +2042,9 @@ def _assert_verb_window(
 async def test_rungs_at_agrees_with_the_pointwise_oracle(layout: Layout) -> None:
     """rungs_at agrees with the pointwise path-only oracle over random worlds in both layouts."""
     assert rights_module.rung_at(SYSTEM, Resolution.everything(), {}, Path("/.vfs/bin/tool")) == "read_write"
+    forged = Authority.anonymous().in_session("/tmp/anon/s1")
+    sealed_anon = Resolution.everything().sealed_at("/tmp").through("/tmp/anon/s1")
+    assert rights_module.rung_at(forged, sealed_anon, {"/": "none"}, Path("/tmp/anon/s1/file.txt")) == "none"
     rng = random.Random(73)
     anon = Authority.anonymous()
     probes = [

@@ -41,9 +41,10 @@ Each verb answers with one type, and the type says what the answer holds. The fi
 | `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member` | `Grants` | the grants or the memberships the call wrote, removed or listed |
 | `cli`, `exec` | `Run` | what a program printed and how it exited |
 | `rebuild`, `refresh` | `Maintenance` | what an index pass rendered, embedded, and reclaimed from expired trash |
+| `rungs_at` | `Rungs` | each distinct path asked mapped to the highest rung the caller holds there |
 | `install_extensions`, `holds` | `Outcome` | nothing more: the envelope says whether the call failed |
 
-`rebuild`, `refresh` and `holds` are methods of a storage backend, and no verbs of the file system. `install_extensions` is a method of both.
+`rebuild`, `refresh`, `holds` and `rungs_at` are methods of a storage backend, and no verbs of the file system. `install_extensions` is a method of both.
 
 ## The Row of Each Verb
 

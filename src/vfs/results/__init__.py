@@ -6,8 +6,8 @@ vocabulary; ``render`` and ``projection`` shape answers for output;
 ``execution`` defines ``Run``, what ``cli`` and ``exec`` return,
 ``ranking`` defines ``Ranking``, what ``search`` returns, ``graph``
 defines ``Graph``, what ``traverse`` returns, ``grants`` defines
-``Grants``, what the rights verbs return, and ``maintenance`` defines
-``Maintenance``, what an index pass returns.
+``Grants`` and ``Rungs``, what the rights verbs and ``rungs_at`` return,
+and ``maintenance`` defines ``Maintenance``, what an index pass returns.
 
 :data:`ANSWERS` names the type each verb answers with, and :func:`refused`
 builds a verb's refusal as an empty answer of that type:

@@ -531,6 +531,8 @@ def rung_at(authority: Authority, resolution: Resolution, postures: PostureRows,
     key = str(path)
     everyone = label_of(postures, key)
     for level in reversed(GRANTABLE_LEVELS):
+        if authority.is_anonymous and everyone < LEVEL_RANK[level]:
+            continue
         if resolution.at(level).reaches(key, everyone):
             return level
     return "none"

@@ -202,3 +202,7 @@ def test_rungs_round_trips_and_refuses_merge_and_truth() -> None:
         bool(answered)
     with pytest.raises(TypeError):
         bool(failed)
+
+    malformed = Rungs.from_payload({"ops": [RUNGS_AT], "rungs": {"/.vfs/bin/a": "superadmin"}})
+    assert type(malformed) is Rungs and malformed.success is False and malformed.rungs is None
+    assert [e.kind for e in malformed.failures] == [ErrorKind.internal]

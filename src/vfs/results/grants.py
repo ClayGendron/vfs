@@ -1,8 +1,8 @@
-"""What the rights verbs answer with: the grants or memberships a call wrote, removed or listed.
+"""What the rights verbs and ``rungs_at`` answer with: grants, memberships, and per-path rungs.
 
 ``grant``, ``revoke``, ``grants``, ``set_posture``, ``add_member`` and
-``remove_member`` answer a :class:`Grants`. A grant is not a row of the
-namespace, so the answer holds no rows:
+``remove_member`` answer a :class:`Grants`; ``rungs_at`` answers a
+:class:`Rungs`. Neither holds namespace rows:
 
     listed = fs.grants("/docs")
     [(g.principal_id, g.level) for g in listed.grants or ()]
@@ -11,7 +11,7 @@ namespace, so the answer holds no rows:
 from __future__ import annotations
 
 from datetime import datetime  # noqa: TC003 — Pydantic needs this at runtime for field resolution
-from typing import TYPE_CHECKING, Any, Final, NoReturn, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Final, NoReturn, Self
 
 from pydantic import BaseModel, ConfigDict
 
@@ -26,6 +26,7 @@ from vfs.paths import (
     unrebase_face_path,
 )
 from vfs.results.envelope import Outcome, _validated_each
+from vfs.results.kinds import Severity
 from vfs.results.projection import validate_projection
 from vfs.results.render import render_grants
 
@@ -217,10 +218,12 @@ class Rungs(Outcome):
     question was answered, and it authorizes nothing: every path asked is
     present as a key, including ``"none"`` (a non-empty string), so
     neither ``path in answer.rungs`` nor ``bool(answer.rungs[path])``
-    says the caller holds anything. Compare ``LEVEL_RANK[rungs[path]]``
-    against the rank required instead. The answer has no rows, no length,
-    and no merge.
+    says the caller holds anything. Compare
+    ``vfs.storage.grants.LEVEL_RANK[rungs[path]]`` against the rank
+    required instead. The answer has no rows, no length, and no merge.
     """
+
+    _envelope_quarantine_severity: ClassVar[Severity] = Severity.error
 
     rungs: dict[Path, Rung] | None = None
 

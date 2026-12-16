@@ -39,7 +39,7 @@ from vfs import FolderLeft, RecordPlace, VidMint
 from vfs import ChangeCursor, ChangePage, Filing
 from vfs import ChangeWhat, SessionChange
 from vfs import Beneath, EntryNow, PathNow
-from vfs import VersionReadTarget
+from vfs import Rungs, VersionReadTarget
 ```
 
 ::: vfs.StorageBackend

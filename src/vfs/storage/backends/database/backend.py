@@ -1432,7 +1432,7 @@ class DatabaseStorage:
         who = self._named(authority)
         return await rungs_at_paths(
             self._host,
-            lambda fn: self._rows(RUNGS_AT, fn),
+            lambda fn: self._record_read(RUNGS_AT, fn),
             self._resolution,
             who,
             paths,

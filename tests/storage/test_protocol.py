@@ -571,6 +571,7 @@ async def test_rungs_at_is_a_protocol_of_its_own(tmp_path: FilePath) -> None:
 
     assert {"RUNGS_AT", "SupportsRungsAt"} <= set(vfs.storage.__all__)
     assert "RUNGS_AT" not in vfs.__all__ and "SupportsRungsAt" not in vfs.__all__
+    assert "Rungs" in vfs.results.__all__ and "Rungs" in vfs.__all__
 
     sqlite = SQLiteStorage(path=str(tmp_path / "rungs_at.sqlite"))
     postgres = PostgresStorage(url="postgresql+asyncpg://user:pass@localhost/vfs")
