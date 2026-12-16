@@ -1031,19 +1031,24 @@ async def test_tool_places_and_run_in_tool_thread_edges(
 
 async def test_a_lent_place_goes_back_once_and_a_hop_lends_only_while_live(monkeypatch: pytest.MonkeyPatch) -> None:
     """Mutant: give a lent place back while it is borrowed, give it back twice, or let a revoked hop lend it."""
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 2)
     places = ToolPlaces()
 
     # An owner that finishes while its slot is lent keeps the place held until the borrower releases it.
+    # An unrelated held place makes a second give-back visible, since the count never drops below zero.
+    assert await places.acquire(Deadline.after(1.0))
     lease = PlaceBorrow(places)
     assert lease.try_acquire()
     assert await run_in_tool_thread(places, lambda: "owner", Deadline.after(2.0), lends=lease) == "owner"
-    assert places.held_count == 1
+    assert places.held_count == 2
     assert not lease.try_acquire()
     lease.release()
-    assert places.held_count == 0
+    assert places.held_count == 1
     lease.release()
+    assert places.held_count == 1
+    places.release()
     assert places.held_count == 0
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
 
     # An owner whose slot is not lent gives the place back as it finishes.
     idle = PlaceBorrow(places)
