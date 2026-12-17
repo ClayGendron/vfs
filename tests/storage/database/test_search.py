@@ -47,6 +47,7 @@ from vfs.storage.backends.database import grep as grep_module
 from vfs.storage.backends.database import indexing as indexing_module
 from vfs.storage.backends.database import lexical as lexical_module
 from vfs.storage.backends.database import maintenance as maintenance_module
+from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database import scope as scope_module
 from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database.dialects import SQLITE, membership_budget
@@ -2147,6 +2148,36 @@ async def test_a_partial_callers_candidate_list_travels_in_slices_of_the_budget(
         assert lists and max(lists) <= budget, lists
 
 
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+@pytest.mark.parametrize("hybrid", [False, True], ids=["lexical", "hybrid"])
+async def test_a_partial_search_builds_the_clause_fan_only_where_a_leg_reads_it(
+    env_var: str | None, hybrid: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: the visibility clauses built on every partial search and thrown away where the visible set serves
+    the read, or built again by a second leg; built once at most, and only by the vector leg of an unfenced engine."""
+    embedder = HashEmbeddingProvider(16) if hybrid else None
+    async with _engine_leg(env_var, embedder=embedder) as storage:
+        files = [Entry(path=Path(f"/f{n}/doc.md"), content=f"lantern {n}\n") for n in range(4)]
+        assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        for folder in ("/f0", "/f2"):
+            assert (await storage.grant(path=Path(folder), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.rebuild()).success is True
+        real = rights_module.visibility_clauses
+        builds: list[int] = []
+
+        def counting(*args: Any, **kwargs: Any) -> Any:
+            builds.append(1)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(rights_module, "visibility_clauses", counting)
+        result = await storage.search(query="lantern", authority=BOB)
+        assert result.success is True, result.errors
+        assert sorted(_paths(result)) == ["/f0/doc.md", "/f2/doc.md"]
+        read_by_a_leg = hybrid and storage._host.profile.range_fence is None
+        assert len(builds) == (1 if read_by_a_leg else 0)
+
+
 def _unpacked(value: Any) -> list[Any] | None:
     """*value* as the list it binds, a list or a JSON array; ``None`` for a scalar."""
     if isinstance(value, list | tuple):
@@ -2161,13 +2192,13 @@ def _unpacked(value: Any) -> list[Any] | None:
 
 
 @asynccontextmanager
-async def _engine_leg(env_var: str | None) -> AsyncGenerator[DatabaseStorage]:
-    """A fresh storage on SQLite in memory, or on the server *env_var* names."""
+async def _engine_leg(env_var: str | None, **options: Any) -> AsyncGenerator[DatabaseStorage]:
+    """A fresh storage on SQLite in memory, or on the server *env_var* names, built with *options*."""
     if env_var is not None:
-        async with server_storage(env_var) as storage:
+        async with server_storage(env_var, **options) as storage:
             yield storage
         return
-    storage = InMemoryStorage()
+    storage = InMemoryStorage(**options)
     try:
         yield storage
     finally:

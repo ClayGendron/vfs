@@ -581,7 +581,7 @@ async def _visible_corpus(
     aggregate = (func.count(), func.coalesce(func.sum(docs.c.dl), 0))
     visible = view.entries()
     joined = docs.join(entry, entry.c.entry_id == docs.c.entry_id)
-    clauses = view.clauses() or []
+    clauses = [] if visible is not None else view.clauses() or []
     fields = (docs.c.chunk_id, docs.c.dl, entry.c.path, *(entry.c[field] for field in sorted(RIGHTS_FIELDS)))
     count, total, lengths = 0, 0, {}
     for epochs in chunked(list(live), membership_budget):
