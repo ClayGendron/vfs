@@ -905,6 +905,26 @@ class SupportsHomes(Protocol):
         ...
 
 
+TOOL_HEADS: Final[tuple[str, str]] = ("/bin", "/mcp")
+"""The two directories of a root storage beneath which a tool's entry stands."""
+
+
+@runtime_checkable
+class SupportsToolEntries(Protocol):
+    """Optional: a root storage that keeps the entries of tools beneath ``/bin`` and ``/mcp``.
+
+    The kernel calls ``keep_tools`` once, on its root storage, and no caller's verb reaches it.
+    From then on no authority but the system holds a rung above ``read`` at or beneath either
+    of :data:`TOOL_HEADS`, whatever the posture or a grant there or above gives; below ``read``
+    the posture and the grants decide as they do everywhere. A storage mounted anywhere else is
+    never told, and a ``bin`` directory in it is an ordinary directory.
+    """
+
+    def keep_tools(self) -> None:
+        """Hold every caller but the system at ``read`` or below beneath the heads from now on; no I/O."""
+        ...
+
+
 @runtime_checkable
 class SupportsSessionFolders(Protocol):
     """Optional: a root storage that keeps each session's folder under ``/tmp``.

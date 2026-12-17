@@ -65,6 +65,7 @@ from vfs.results import ErrorKind, ResultError, classified, wrong_kind
 from vfs.results.kinds import DELETED_AT_KEY, TRASH_PATH_KEY, TRASHED_KEY
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership
+from vfs.storage.protocol import TOOL_HEADS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -97,6 +98,13 @@ class KeptApart(NamedTuple):
     """Whether the storage keeps session folders, beneath ``/tmp``."""
     homes: bool = False
     """Whether the storage keeps homes, beneath ``/home``."""
+    tools: bool = False
+    """Whether the storage keeps tools, beneath ``/bin`` and ``/mcp``."""
+
+    def roots(self) -> tuple[str, ...]:
+        """The directories kept, each of whose rows a named caller's retention pass leaves alone."""
+        held = ((TMP_ROOT, self.folders), (HOME_ROOT, self.homes), *((head, self.tools) for head in TOOL_HEADS))
+        return tuple(root for root, kept in held if kept)
 
 
 NOTHING_KEPT: Final = KeptApart()
@@ -376,14 +384,13 @@ def outside_tmp(entry: FromClause, profile: DialectProfile, *, keeps_folders: bo
 
 
 def outside_kept(entry: FromClause, profile: DialectProfile, kept: KeptApart) -> list[ColumnElement[bool]]:
-    """The terms that leave out every row beneath ``/tmp`` and ``/home``, one for each the storage keeps.
+    """The terms that leave out every row beneath ``/tmp``, ``/home`` and the tool heads, one for each kept.
 
     A named caller's retention pass judges no right per row, so it carries them and destroys
     nothing a session or a home holds; the system's pass carries none. Each term compares a path
     the statement already reads.
     """
-    roots = [root for root, held in ((TMP_ROOT, kept.folders), (HOME_ROOT, kept.homes)) if held]
-    return [not_(descendants(entry.c.path, root, profile)) for root in roots]
+    return [not_(descendants(entry.c.path, root, profile)) for root in kept.roots()]
 
 
 def descendant_filter(entry: Table, root: str, profile: DialectProfile) -> ColumnElement[bool]:

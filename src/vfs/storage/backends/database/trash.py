@@ -79,7 +79,6 @@ from vfs.models.rows import vid_at
 from vfs.ops import VERB_RUNGS
 from vfs.paths import (
     DESTROY_ADDRESS,
-    HOME_ROOT,
     MAX_STORED_PATH_LENGTH,
     ROOT,
     TMP_ROOT,
@@ -149,7 +148,8 @@ from vfs.storage.backends.database.session_changes import ChangeNote, notes_of
 from vfs.storage.backends.database.session_folders import folder_life, stamp_crossed
 from vfs.storage.backends.database.staging import occupant_exists, required_refusal
 from vfs.storage.backends.database.trash_history import record_change
-from vfs.storage.grants import LEVEL_RANK, ancestors_and_self
+from vfs.storage.grants import LEVEL_RANK, ancestors_and_self, covers
+from vfs.storage.protocol import TOOL_HEADS
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -642,7 +642,10 @@ async def destroy_plan(
             return DestroyPlan(refusals=(miss,))
         scope = entry.c.trash_root_id == row["entry_id"]
         members = (await session.execute(select(*columns).where(scope).order_by(entry.c.path))).mappings().all()
-        if open_only and await _any_below_open(session, tables, profile, membership_budget, members):
+        if open_only and (
+            _beneath_tool_heads(kept, members)
+            or await _any_below_open(session, tables, profile, membership_budget, members)
+        ):
             return DestroyPlan(refusals=(classified(ErrorKind.permission_denied, path),))
         return DestroyPlan(root_id=row["entry_id"], members=tuple(members))
     stored_days = (
@@ -899,17 +902,17 @@ async def posture_below_open(session: AsyncSession, tables: VFSTables, *, kept: 
     entries, which lag a posture change by the length of its relabel.
     Where *kept* says the storage keeps session folders, the posture row
     at ``/tmp`` is left out; where it keeps homes, every posture row at
-    and beneath ``/home`` is: the storage wrote the first itself, a host
-    sets the rest as the system, and a named caller's pass reaches
-    nothing beneath either whatever those rows say.
+    and beneath ``/home`` is, and where it keeps tools, every one at and
+    beneath ``/bin`` and ``/mcp``: a host sets these as the system, and a
+    named caller's pass reaches nothing beneath them whatever they say.
     """
     grants = tables.grants
     below = (grants.c.principal_id == EVERYONE_NAME) & (grants.c.level != "read_write")
     if kept.folders:
         below &= grants.c.path_prefix != TMP_ROOT
-    if kept.homes:
-        beneath = func.substr(grants.c.path_prefix, 1, len(HOME_ROOT) + 1) == HOME_ROOT + "/"
-        below &= (grants.c.path_prefix != HOME_ROOT) & not_(beneath)
+    for root in (root for root in kept.roots() if root != TMP_ROOT):
+        beneath = func.substr(grants.c.path_prefix, 1, len(root) + 1) == root + "/"
+        below &= (grants.c.path_prefix != root) & not_(beneath)
     return (await session.execute(select(grants.c.path_prefix).where(below).limit(1))).first() is not None
 
 
@@ -1590,6 +1593,11 @@ def _observe_destroyed(row: Mapping[Any, Any], mint: VidMint) -> Change:
         status="destroyed",
         deleted_at=row["deleted_at"],
     )
+
+
+def _beneath_tool_heads(kept: KeptApart, rows: Sequence[Mapping[Any, Any]]) -> bool:
+    """Whether the storage keeps tools and one of *rows* stands at or beneath a tool head, where no caller destroys."""
+    return kept.tools and any(covers(head, row["path"]) for row in rows for head in TOOL_HEADS)
 
 
 async def _any_below_open(

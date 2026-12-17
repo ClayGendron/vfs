@@ -52,6 +52,7 @@ from tests.support.replay_contract import ReplayContract
 from tests.support.server_schemas import server_storage
 from tests.support.statements import is_statistics_statement
 from tests.support.storage_contract import StorageContract
+from tests.support.tool_entries_contract import ToolEntriesContract
 from tests.support.vid_contract import VidContract
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Entry
@@ -89,6 +90,7 @@ class TestMemoryConformance(
     ModeContract,
     ReplayContract,
     HistoryContract,
+    ToolEntriesContract,
 ):
     """The contract on the in-memory backend, in the slow tier.
 
@@ -137,6 +139,7 @@ class TestSqliteConformance(
     ModeContract,
     ReplayContract,
     HistoryContract,
+    ToolEntriesContract,
 ):
     plan_backend = PlanBackend("sqlite")
     stores_nul_and_overwide_text = True
@@ -228,6 +231,7 @@ POSTGRES_CONTRACTS = (
     ModeContract,
     ReplayContract,
     HistoryContract,
+    ToolEntriesContract,
 )
 
 

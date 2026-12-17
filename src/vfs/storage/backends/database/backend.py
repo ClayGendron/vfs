@@ -1620,6 +1620,18 @@ class DatabaseStorage:
         self._host.keeps_homes = True
         self._rights = RightsCache()
 
+    # -------------------------------------------------------------------
+    # Tool entries
+    # -------------------------------------------------------------------
+
+    def keep_tools(self) -> None:
+        """Hold every caller but the system at ``read`` or below at and beneath ``/bin`` and ``/mcp``; no I/O.
+
+        Rights resolved before the call are dropped, so no compile made before it outlives it.
+        """
+        self._host.keeps_tools = True
+        self._rights = RightsCache()
+
     async def session_folder_life(self, folder: str) -> str | ResultError | None:
         """The life of the live folder at *folder*, in one read; ``None`` when no live row stands there."""
         entry = self._host.tables.entry
@@ -1953,6 +1965,7 @@ class DatabaseStorage:
             self._rights if cached else None,
             keeps_folders=self._host.keeps_folders,
             keeps_homes=self._host.keeps_homes,
+            keeps_tools=self._host.keeps_tools,
         )
         if isinstance(resolved, ResultError) or not held or who.is_system or who.is_anonymous:
             return resolved

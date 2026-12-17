@@ -134,6 +134,7 @@ from vfs.storage.grants import (
     resolve,
     subtract,
 )
+from vfs.storage.protocol import TOOL_HEADS
 from vfs.storage.request_keys import plain
 
 if TYPE_CHECKING:
@@ -248,6 +249,24 @@ class Resolution:
     def sealed_at(self, prefix: str) -> Resolution:
         """These rights with *prefix* and everything beneath it sealed at every rung (:meth:`Rights.sealed_at`)."""
         return self._restated(lambda rights: rights.sealed_at(prefix), lambda _level: None)
+
+    def sealed_above(self, rung: GrantLevel, prefixes: Iterable[str]) -> Resolution:
+        """These rights with each of *prefixes* and everything beneath it sealed at every rung above *rung*.
+
+        A rung at or below *rung* is left as it is, so a posture or a grant
+        there still decides it; above it no label, span or owner floor
+        admits inside the prefixes (:meth:`Rights.sealed_at`).
+        """
+        cap = LEVEL_RANK[rung]
+
+        def change(rights: Rights) -> Rights:
+            if rights.need <= cap:
+                return rights
+            for prefix in prefixes:
+                rights = rights.sealed_at(prefix)
+            return rights
+
+        return self._restated(change, lambda level: LEVEL_RANK[level] <= cap)
 
     def through(self, folder: str) -> Resolution:
         """These rights joined with *folder*, the folder of the session a call is made through.
@@ -440,6 +459,7 @@ async def resolve_authority(
     *,
     keeps_folders: bool = False,
     keeps_homes: bool = False,
+    keeps_tools: bool = False,
 ) -> Resolution | ResultError:
     """*authority*'s rights, from the cache or from the rows; a refusal when the walk breaks its bound.
 
@@ -455,6 +475,10 @@ async def resolve_authority(
     still says what the compile holds. A set of subjects holds each
     member's home in that member's rights, and the meet across members
     then holds beneath a home only what every member holds there.
+
+    With *keeps_tools*, the storage keeps tools: every authority but the
+    system's holds nothing above ``read`` at or beneath ``/bin`` and
+    ``/mcp``, sealed before its compile is cached, whatever its rows give.
 
     A held entry is revalidated by its own ids' stamps, read before the
     relabel marks so a write that lands between the two is one the next
@@ -477,7 +501,15 @@ async def resolve_authority(
     if authority.is_system:
         return Resolution.everything()
     found = await _sealed_resolution(
-        session, tables, profile, membership_budget, authority, cache, keeps_folders=keeps_folders, homes=keeps_homes
+        session,
+        tables,
+        profile,
+        membership_budget,
+        authority,
+        cache,
+        keeps_folders=keeps_folders,
+        homes=keeps_homes,
+        tools=keeps_tools,
     )
     folder = authority.session_folder
     if isinstance(found, ResultError) or not keeps_folders or folder is None:
@@ -499,8 +531,12 @@ async def _sealed_resolution(
     *,
     keeps_folders: bool,
     homes: bool,
+    tools: bool,
 ) -> Resolution | ResultError:
-    """A named or anonymous *authority*'s rights, with each subject's home where *homes*, sealed out of ``/tmp``."""
+    """A named or anonymous *authority*'s rights, with each subject's home where *homes*, sealed out of ``/tmp``.
+
+    Where *tools*, every rung above ``read`` is sealed out of the two heads a tool's entry stands beneath.
+    """
     subjects = authority.subject_names
     known = cache.ids(subjects) if cache is not None else None
     if cache is not None and known is not None:
@@ -529,6 +565,8 @@ async def _sealed_resolution(
     resolution = Resolution.compile(closures, rows, owner_floor=not authority.is_anonymous, pending=pending)
     if keeps_folders:
         resolution = resolution.sealed_at(TMP_ROOT)
+    if tools:
+        resolution = resolution.sealed_above("read", TOOL_HEADS)
     if cache is not None and await read_revision(session, tables) == opened:
         cache.put(RightsKey(subjects, stamp, marks), stamped, resolution)
     return resolution
