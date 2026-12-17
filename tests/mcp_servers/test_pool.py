@@ -11,10 +11,12 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from tests.support.mcp_http import RESOURCE_URI, RecordingServer, SeenRequest, status
-from tests.support.per_caller import CountingStore, HeldServer, token_for
+from tests.support.per_caller import CountingStore, HeldServer, list_by_caller, token_for
 from vfs import AsyncVirtualFileSystem, Authority, Credential, Principal
 from vfs.credentials import inbound_credential, inbound_token
 from vfs.deadline import Deadline
+from vfs.mcp_servers import owner as owner_module
+from vfs.mcp_servers import pool as pool_module
 from vfs.mcp_servers import transport as transport_module
 from vfs.mcp_servers.carrier import MCP_LIVE_CREDENTIALS, Carrier
 from vfs.mcp_servers.pool import (
@@ -22,14 +24,16 @@ from vfs.mcp_servers.pool import (
     LOST_DETAIL,
     MCP_CALLER_IDLE_MS,
     STORE_FAILED_DETAIL,
+    TOO_LARGE_DETAIL,
     UNREACHABLE_DETAIL,
     CallerKey,
     CallerPool,
     PoolRefusal,
+    SnapshotShelf,
     caller_key,
 )
 from vfs.mcp_servers.registry import McpRegistry
-from vfs.mcp_servers.snapshot import resource_id_of
+from vfs.mcp_servers.snapshot import ServerSnapshot, build_snapshot, resource_id_of
 from vfs.results import ErrorKind
 
 if TYPE_CHECKING:
@@ -267,6 +271,7 @@ class _FakeOwner:
     fail_stop: bool = False
     stop_gate: asyncio.Event | None = None
     credential_refused: bool = False
+    lists_too_large: bool = False
     is_connected: bool = False
     has_snapshot: bool = False
 
@@ -845,3 +850,121 @@ async def test_a_walk_joined_by_a_second_operation_carries_the_first_ones_creden
     finally:
         server.lists = None
         await fs.close()
+
+
+async def _lists_bytes(monkeypatch: pytest.MonkeyPatch, server: RecordingServer) -> int:
+    """The bytes one caller's lists take on *server*, read from a pool that holds that caller's snapshot alone."""
+    fs, _ = await _mail(monkeypatch, CountingStore(), server)
+    try:
+        assert (await fs.stat("/mcp/mail/tools", authority=_who("ann"))).success
+        return fs._mcp.pools["mail"].shelf.held_bytes
+    finally:
+        await fs.close()
+
+
+async def test_equal_snapshots_are_one_object_and_the_bytes_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, server = await _mail(monkeypatch, CountingStore())
+    try:
+        callers = [_who(f"c{n:03d}") for n in range(100)]
+        assert all(s.success for s in await asyncio.gather(*(fs.stat(TOOL, authority=w) for w in callers)))
+        pool = fs._mcp.pools["mail"]
+        owners = [pool.live_owner(w) for w in callers]
+        assert len({id(owner.snapshot) for owner in owners if owner is not None}) == 1, "one object for all"
+        assert pool.shelf.held_bytes == await _lists_bytes(monkeypatch, RecordingServer())
+    finally:
+        await fs.close()
+
+    # Distinct lists past the bound close the idle last holder first, and with none to close are refused.
+    probe = RecordingServer()
+    list_by_caller(probe)
+    size = await _lists_bytes(monkeypatch, probe)
+    monkeypatch.setattr(pool_module, "MCP_POOL_SNAPSHOTS", 2)
+    server = RecordingServer()
+    list_by_caller(server)
+    fs, _ = await _mail(monkeypatch, CountingStore(), server, catalogue_bytes=size + size // 4)
+    try:
+        pool = fs._mcp.pools["mail"]
+        ann, ben, cat, dan = (_who(n) for n in ("ann", "ben", "cat", "dan"))
+        assert (await fs.stat("/mcp/mail/tools/t-ann", authority=ann)).success
+        assert (await fs.stat("/mcp/mail/tools/t-ben", authority=ben)).success
+        assert pool.shelf.held_bytes == 2 * size
+        assert (await fs.stat("/mcp/mail/tools/t-cat", authority=cat)).success
+        assert pool.live_owner(ann) is None, "the idle last holder, idle longest, was closed for the bytes"
+        assert pool.live_owner(ben) is not None and pool.shelf.held_bytes == 2 * size
+        with pool.using(ben), pool.using(cat):
+            refused = await fs.stat("/mcp/mail/tools/t-dan", authority=dan)
+        assert refused.errors[0].kind == ErrorKind.backend_unavailable
+        assert refused.errors[0].message.endswith(TOO_LARGE_DETAIL)
+        assert pool.live_owner(dan) is None and pool.shelf.held_bytes == 2 * size
+    finally:
+        await fs.close()
+
+
+async def test_only_a_last_holder_is_closed_for_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    size = await _lists_bytes(monkeypatch, RecordingServer())
+    built: list[object] = []
+    real_build = owner_module.build_snapshot
+
+    def _spied(*args: Any, **kwargs: Any) -> Any:
+        built.append(kwargs.get("tools"))
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(owner_module, "build_snapshot", _spied)
+    monkeypatch.setattr(pool_module, "MCP_POOL_SNAPSHOTS", 1)
+    server = RecordingServer()
+    fs, _ = await _mail(monkeypatch, CountingStore(), server, catalogue_bytes=size + size // 2)
+    try:
+        pool = fs._mcp.pools["mail"]
+        sharers = [_who(n) for n in ("ann", "ben", "cat")]
+        for who in sharers:
+            assert (await fs.stat(TOOL, authority=who)).success
+        assert len(built) == 1, "a walk whose lists match a held snapshot builds no manual"
+
+        # Every caller shares the one snapshot, so none is a last holder: a distinct walk closes none.
+        list_by_caller(server)
+        refused = await fs.stat("/mcp/mail/tools/t-dan", authority=_who("dan"))
+        assert refused.errors[0].message.endswith(TOO_LARGE_DETAIL)
+        assert all(pool.live_owner(who) is not None for who in sharers)
+
+        # Two walks that end together publish at most the room there is.
+        for who in sharers:
+            pool._end_without_closing(_key(who))
+        await _settled(lambda: pool.shelf.held_bytes == 0)
+        both = await asyncio.gather(
+            fs.stat("/mcp/mail/tools/t-eve", authority=_who("eve")),
+            fs.stat("/mcp/mail/tools/t-fay", authority=_who("fay")),
+        )
+        assert any(run.success for run in both)
+        assert pool.shelf.held_bytes <= size + size // 2, "the bytes held never pass the bound"
+    finally:
+        await fs.close()
+
+    # A call whose due walk reads lists that do not fit is answered so, and keeps the snapshot it held.
+    server = RecordingServer()
+    fs, _ = await _mail(monkeypatch, CountingStore(), server, catalogue_bytes=size + size // 2, list_floor_ms=0)
+    try:
+        ann, ben = _who("ann"), _who("ben")
+        assert (await fs.stat(TOOL, authority=ann)).success and (await fs.stat(TOOL, authority=ben)).success
+        list_by_caller(server)
+        called = await fs.exec(TOOL, authority=ann)
+        assert (called.exit_code, called.errors[0].kind) == (126, ErrorKind.backend_unavailable)
+        assert called.errors[0].message.endswith(TOO_LARGE_DETAIL)
+        assert server.rpc_seen("tools/call") == []
+        assert fs._mcp.pools["mail"].shelf.held_bytes == size
+    finally:
+        await fs.close()
+
+    # The check of the bytes and the taking of the snapshot are one step: the second walk finds no room left.
+    shelf = SnapshotShelf(10)
+    first, second, equal = (_empty_snapshot() for _ in range(3))
+    assert shelf.publish("a", "lists-x", first, 6) is first
+    assert shelf.publish("b", "lists-y", second, 6) is None
+    assert shelf.publish("b", "lists-x", equal, 6) is first, "equal lists publish the object held"
+    assert shelf.publish("b", "lists-x", equal, 6) is first, "a holder walking the same lists again holds them once"
+    shelf.release("a")
+    assert shelf.holds_alone("b") and shelf.held_bytes == 6
+    assert shelf.held_bytes == 6
+
+
+def _empty_snapshot() -> ServerSnapshot:
+    return build_snapshot(server="mail", tools=[], resources=[], templates=[], prompts=[], taken_at=0.0, min_ttl_ms=0)

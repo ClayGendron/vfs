@@ -252,6 +252,7 @@ class McpRegistry:
                 resource_bytes=validated.resource_bytes,
                 in_flight=validated.in_flight,
                 acts_as_caller=True,
+                shelf=pool.shelf,
             )
 
         pool = CallerPool(
@@ -261,6 +262,7 @@ class McpRegistry:
             size=validated.caller_connections or MCP_CALLER_CONNECTIONS,
             make_owner=make_owner,
             close_timeout=close_timeout,
+            catalogue_bytes=validated.catalogue_bytes,
         )
         async with lock:
             if not is_open():

@@ -35,7 +35,7 @@ from vfs.mcp_servers.directory import (
     parse_mcp_path,
 )
 from vfs.mcp_servers.owner import CallOutcome
-from vfs.mcp_servers.pool import CALLER_REFUSED_DETAIL, PoolRefusal
+from vfs.mcp_servers.pool import CALLER_REFUSED_DETAIL, TOO_LARGE_DETAIL, PoolRefusal
 from vfs.mcp_servers.registry import CallerOwner, CallerServers
 from vfs.mcp_servers.reply import (
     PlannedBlockSave,
@@ -318,6 +318,10 @@ async def answer_mcp_exec(
             )
         if freshness == "timeout":
             return _streams_of(unsent_timeout_run(leaf.face))
+        if freshness == "too_large":
+            return _streams_of(
+                _fixed_refusal(ErrorKind.backend_unavailable, leaf.face, exit_code=126, detail=TOO_LARGE_DETAIL)
+            )
         if freshness == "refused":
             return _streams_of(
                 _fixed_refusal(ErrorKind.permission_denied, leaf.face, exit_code=126, detail=CALLER_REFUSED_DETAIL)

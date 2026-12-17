@@ -17,7 +17,7 @@ import logging
 from collections import deque
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol, TypeVar, runtime_checkable
 
 from vfs.deadline import Deadline
 from vfs.mcp_servers.carrier import (
@@ -33,6 +33,7 @@ from vfs.mcp_servers.carrier import (
 from vfs.mcp_servers.pool import (
     CALLER_REFUSED_DETAIL,
     INBOUND_TOKEN_DETAIL,
+    SnapshotShelf,
     forwards_inbound_token,
     is_inbound_token,
 )
@@ -79,6 +80,7 @@ from vfs.mcp_servers.transport import (
 )
 from vfs.offload import call_offloaded, offload_pool
 from vfs.results import ErrorKind
+from vfs.storage.request_keys import digest
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -88,6 +90,7 @@ if TYPE_CHECKING:
     from vfs.mcp_servers.reply import RawToolReply
 
 _log: Final = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 # Initial and maximum exponential reconnect backoff in milliseconds.
 _BACKOFF_INITIAL_MS: Final = 250
@@ -95,7 +98,7 @@ _BACKOFF_MAX_MS: Final = 30_000
 # Most milliseconds spent leaving a client, such as a session DELETE a server holds open.
 _LEAVE_MS: Final = 5_000
 
-SnapshotFreshness = Literal["ok", "walk_failed", "walk_blocked", "timeout", "disconnected", "refused"]
+SnapshotFreshness = Literal["ok", "walk_failed", "walk_blocked", "timeout", "disconnected", "refused", "too_large"]
 
 
 # ---------------------------------------------------------------------------
@@ -172,9 +175,12 @@ class ServerOwner:
         in_flight: int = MCP_IN_FLIGHT,
         uri_namer: Callable[[str], str] = resource_id_of,
         acts_as_caller: bool = False,
+        shelf: SnapshotShelf | None = None,
     ) -> None:
         self._name = name
         self._acts_as_caller = acts_as_caller
+        self._shelf = shelf
+        self._lists_too_large = False
         self._target = target
         self._list_floor_ms = list_floor_ms
         self._catalogue_bytes = catalogue_bytes
@@ -186,6 +192,9 @@ class ServerOwner:
         self._credential_refused = False
 
         self._snapshot: ServerSnapshot | None = None
+        # The walk's own time and time to live, since a shared snapshot is no one walk's.
+        self._taken_at = 0.0
+        self._min_ttl_ms = 0
         self._connected = False
         self._last_walk_failed = False
         self._walk_failed_logged = False
@@ -233,6 +242,11 @@ class ServerOwner:
     def credential_refused(self) -> bool:
         """Whether the server answered 401 to the first connection, which carried the open's credential."""
         return self._credential_refused
+
+    @property
+    def lists_too_large(self) -> bool:
+        """Whether the first walk's lists did not fit beside the snapshots the server's other connections hold."""
+        return self._lists_too_large
 
     @property
     def has_snapshot(self) -> bool:
@@ -368,6 +382,8 @@ class ServerOwner:
         freshness = await self._wait_for_walk_future(waiter, deadline)
         if freshness == "walk_failed" and cmd.refused:
             return "refused" if credential is not None else "disconnected"
+        if freshness == "walk_failed" and cmd.too_large:
+            return "too_large"
         return freshness
 
     async def read_resource(
@@ -562,8 +578,8 @@ class ServerOwner:
         assert self._snapshot is not None
         if self._forced_walk_due(now) or self._last_walk_failed:
             return True
-        effective_ms = max(self._list_floor_ms, self._snapshot.min_ttl_ms)
-        return (now - self._snapshot.taken_at) >= (effective_ms / 1000.0)
+        effective_ms = max(self._list_floor_ms, self._min_ttl_ms)
+        return (now - self._taken_at) >= (effective_ms / 1000.0)
 
     def _forced_walk_due(self, now: float) -> bool:
         if not self._forced_due:
@@ -582,8 +598,8 @@ class ServerOwner:
             return True
         if not self._walk_allowed_now(now):
             return False
-        effective_ms = max(self._list_floor_ms, self._snapshot.min_ttl_ms)
-        return (now - self._snapshot.taken_at) >= (effective_ms / 1000.0)
+        effective_ms = max(self._list_floor_ms, self._min_ttl_ms)
+        return (now - self._taken_at) >= (effective_ms / 1000.0)
 
     async def _await_current_walk(self, deadline: Deadline) -> SnapshotFreshness:
         if deadline.expired():
@@ -704,7 +720,8 @@ class ServerOwner:
                     leave.around(open_mcp_client(self._target, frame_bytes=self._frame_bytes))
                 )
                 phase = "walk"
-                snap = await self._walk_client(client, deadline)
+                walked = await self._walk_client(client, deadline)
+                snap = self._shelve(walked)
         except BaseException as exc:
             self._active_connect_scope = None
             if self._stopped or isinstance(exc, asyncio.CancelledError):
@@ -737,7 +754,7 @@ class ServerOwner:
             ACTIVE_HTTP_OBS.reset(token)
 
         leave.connect_deadline = None
-        self._publish_snapshot(snap)
+        self._publish_snapshot(snap, walked)
         self._connected = True
         self._backoff_ms = _BACKOFF_INITIAL_MS
         self._next_reconnect_at = 0.0
@@ -831,8 +848,13 @@ class ServerOwner:
         try:
             if carried is None:
                 raise TimeoutError
-            snap = await self._walk_client(client, deadline)
-            self._publish_snapshot(snap)
+            walked = await self._walk_client(client, deadline)
+            try:
+                snap = self._shelve(walked)
+            except _ListsTooLargeError:
+                cmd.too_large = True
+                raise
+            self._publish_snapshot(snap, walked)
             succeeded = True
         except asyncio.CancelledError:
             raise
@@ -998,7 +1020,7 @@ class ServerOwner:
             if outcome is not None and not cmd.reply.done():
                 cmd.reply.set_result(outcome)
 
-    async def _walk_client(self, client: Any, deadline: Deadline) -> ServerSnapshot:
+    async def _walk_client(self, client: Any, deadline: Deadline) -> _Walked:
         caps = client.server_capabilities
         total_bytes = 0
         min_ttl: int | None = None
@@ -1035,6 +1057,14 @@ class ServerOwner:
 
         taken_at = _now()
         effective_ttl = 0 if min_ttl is None else min_ttl
+        large = total_bytes >= MCP_SNAPSHOT_OFFLOAD_BYTES
+        lists_digest = ""
+        if self._shelf is not None:
+            hashing = partial(digest, [tools_raw, resources_raw, templates_raw, prompts_raw])
+            lists_digest = await self._offloaded(hashing, deadline) if large else hashing()
+            held = self._shelf.find(lists_digest)
+            if held is not None:
+                return _Walked(held, lists_digest, total_bytes, taken_at, effective_ttl)
         builder = partial(
             build_snapshot,
             server=self._name,
@@ -1050,12 +1080,25 @@ class ServerOwner:
                 tools=tools_json, resources=resources_json, templates=templates_json, prompts=prompts_json
             ),
         )
-        if total_bytes >= MCP_SNAPSHOT_OFFLOAD_BYTES:
-            if deadline.expired():
-                raise TimeoutError
-            async with asyncio.timeout(deadline.remaining()):
-                return await call_offloaded(offload_pool(), builder)
-        return builder()
+        snap = await self._offloaded(builder, deadline) if large else builder()
+        return _Walked(snap, lists_digest, total_bytes, taken_at, effective_ttl)
+
+    async def _offloaded(self, work: Callable[[], _T], deadline: Deadline) -> _T:
+        """Run *work* off the event loop under *deadline*."""
+        if deadline.expired():
+            raise TimeoutError
+        async with asyncio.timeout(deadline.remaining()):
+            return await call_offloaded(offload_pool(), work)
+
+    def _shelve(self, walked: _Walked) -> ServerSnapshot:
+        """The snapshot a walk publishes: its own, or the equal one the server's shelf holds; raises where none fits."""
+        if self._shelf is None:
+            return walked.snapshot
+        shelved = self._shelf.publish(self, walked.digest, walked.snapshot, walked.size)
+        if shelved is None:
+            self._lists_too_large = True
+            raise _ListsTooLargeError
+        return shelved
 
     async def _walk_one_list(
         self,
@@ -1177,8 +1220,10 @@ class ServerOwner:
         warn_withheld(self._name)
         return True
 
-    def _publish_snapshot(self, snap: ServerSnapshot) -> None:
+    def _publish_snapshot(self, snap: ServerSnapshot, walked: _Walked) -> None:
         self._snapshot = snap
+        self._taken_at = walked.taken_at
+        self._min_ttl_ms = walked.min_ttl_ms
         self._last_walk_failed = False
         self._walk_failed_logged = False
         self._last_walk_attempt_at = None
@@ -1203,6 +1248,7 @@ def create_owner(
     resource_bytes: int = MCP_RESOURCE_BYTES,
     in_flight: int = MCP_IN_FLIGHT,
     acts_as_caller: bool = False,
+    shelf: SnapshotShelf | None = None,
 ) -> ServerOwner:
     """Create a fresh :class:`ServerOwner` (no I/O until :meth:`ServerOwner.start`)."""
     return ServerOwner(
@@ -1213,6 +1259,7 @@ def create_owner(
         resource_bytes=resource_bytes,
         in_flight=in_flight,
         acts_as_caller=acts_as_caller,
+        shelf=shelf,
     )
 
 
@@ -1329,12 +1376,27 @@ class _WalkRejectedError(Exception):
     """Raised internally when a server's list violates walk integrity or size bounds."""
 
 
+class _ListsTooLargeError(Exception):
+    """Raised internally when a walk's snapshot does not fit beside the server's other connections' snapshots."""
+
+
+class _Walked(NamedTuple):
+    """What one walk read: its snapshot, the digest of its lists, their bytes, and its time and time to live."""
+
+    snapshot: ServerSnapshot
+    digest: str
+    size: int
+    taken_at: float
+    min_ttl_ms: int
+
+
 @dataclass(slots=True, eq=False)
 class _WalkCmd:
     """Queued snapshot walk request, with the credential of the operation that started it, if any."""
 
     credential: Credential | None = None
     refused: bool = False
+    too_large: bool = False
 
 
 @dataclass(slots=True, eq=False)

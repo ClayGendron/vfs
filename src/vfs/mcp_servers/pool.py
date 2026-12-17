@@ -3,11 +3,11 @@
 A server connected with a credential store holds one connection for each
 caller, at most ``MCP_CALLER_CONNECTIONS`` of them; one no operation has used
 for ``MCP_CALLER_IDLE_MS`` is closed by the next operation that looks. One
-connection's carrier keeps at most ``MCP_LIVE_CREDENTIALS`` credentials. Each
-connection holds a snapshot of its own, of at most the server's
-``catalogue_bytes``, so a server's snapshots together grow with its
-connections; ``MCP_POOL_SNAPSHOTS`` is declared for a bound on them that is not
-yet enforced. The figures rest on no measurement.
+connection's carrier keeps at most ``MCP_LIVE_CREDENTIALS`` credentials. A
+server's connections share their snapshots on a :class:`SnapshotShelf`: equal
+lists are one object, and the distinct ones together hold at most
+``MCP_POOL_SNAPSHOTS`` times the server's ``catalogue_bytes``. The figures rest
+on no measurement.
 
 A caller is its actor and the subjects it acts for, each by name and kind, and
 a caller with no name is refused before the host's store is asked. The store is
@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, Final, Generic, NamedTuple, Protocol, Typ
 from vfs.credentials import Credential, CredentialRequest, inbound_credential, resource_of
 from vfs.deadline import Deadline
 from vfs.mcp_servers.carrier import MCP_LIVE_CREDENTIALS, Carrier
+from vfs.mcp_servers.snapshot import MCP_CATALOGUE_BYTES
 from vfs.result_errors import ErrorKind
 
 if TYPE_CHECKING:
@@ -63,6 +64,7 @@ CALLER_REFUSED_DETAIL: Final = "the server refused this caller's credential"
 UNREACHABLE_DETAIL: Final = "the server could not be reached"
 LOST_DETAIL: Final = "the server is disconnected"
 OPEN_TIMEOUT_DETAIL: Final = "the connection to the server was not ready in time"
+TOO_LARGE_DETAIL: Final = "this server's lists are too large to hold for another caller"
 
 # The owner's own backoff, which a server's failed opens and a caller's refused credential follow.
 _BACKOFF_INITIAL_MS: Final = 250
@@ -92,6 +94,9 @@ class PooledOwner(Protocol):
 
     @property
     def credential_refused(self) -> bool: ...
+
+    @property
+    def lists_too_large(self) -> bool: ...
 
     @property
     def has_snapshot(self) -> bool: ...
@@ -148,6 +153,87 @@ def forwards_inbound_token(server: str, credential: Credential) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# The shared snapshots
+# ---------------------------------------------------------------------------
+
+
+@dataclass(eq=False, slots=True)
+class _Shelved:
+    """One distinct snapshot on a shelf: its bytes and how many connections hold it."""
+
+    snapshot: ServerSnapshot
+    size: int
+    holders: int = 0
+
+
+class SnapshotShelf:
+    """The distinct snapshots of one server's connections: equal lists are one object, and the bytes are bounded.
+
+    A snapshot is keyed by the digest of the lists it was built from. :meth:`publish`
+    checks the bytes and takes the snapshot in one step with no await, so two walks
+    that end together cannot each take the last room. Where a snapshot does not fit,
+    *make_room* is handed a test of whether it now fits and the publishing holder,
+    and closes what it may.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._held: dict[str, _Shelved] = {}
+        self._by_holder: dict[object, str] = {}
+        self._bytes = 0
+        self.make_room: Callable[[Callable[[], bool], object], None] | None = None
+
+    @property
+    def held_bytes(self) -> int:
+        """The bytes of every distinct snapshot held now."""
+        return self._bytes
+
+    def find(self, digest: str) -> ServerSnapshot | None:
+        """The snapshot held for lists of *digest*, or ``None``."""
+        shelved = self._held.get(digest)
+        return shelved.snapshot if shelved is not None else None
+
+    def holds_alone(self, holder: object) -> bool:
+        """Whether *holder* is the last holder of the snapshot it holds."""
+        digest = self._by_holder.get(holder)
+        return digest is not None and self._held[digest].holders == 1
+
+    def publish(self, holder: object, digest: str, snapshot: ServerSnapshot, size: int) -> ServerSnapshot | None:
+        """Hold *snapshot* for *holder*, or the equal one held already; ``None`` where its bytes do not fit."""
+        shelved = self._held.get(digest)
+        if shelved is not None and self._by_holder.get(holder) == digest:
+            return shelved.snapshot
+        if shelved is None:
+            freed = self._held[self._by_holder[holder]].size if self.holds_alone(holder) else 0
+
+            def fits() -> bool:
+                return self._bytes - freed + size <= self._limit
+
+            if not fits() and self.make_room is not None:
+                self.make_room(fits, holder)
+            if not fits():
+                return None
+        self.release(holder)
+        if shelved is None:
+            shelved = self._held[digest] = _Shelved(snapshot, size)
+            self._bytes += size
+        shelved.holders += 1
+        self._by_holder[holder] = digest
+        return shelved.snapshot
+
+    def release(self, holder: object) -> None:
+        """*holder* holds no snapshot any more; a snapshot no one holds is dropped."""
+        digest = self._by_holder.pop(holder, None)
+        if digest is None:
+            return
+        shelved = self._held[digest]
+        shelved.holders -= 1
+        if shelved.holders == 0:
+            del self._held[digest]
+            self._bytes -= shelved.size
+
+
+# ---------------------------------------------------------------------------
 # The pool
 # ---------------------------------------------------------------------------
 
@@ -196,6 +282,7 @@ class CallerPool(Generic[_O]):
         size: int = MCP_CALLER_CONNECTIONS,
         make_owner: Callable[[Carrier], _O],
         close_timeout: float,
+        catalogue_bytes: int = MCP_CATALOGUE_BYTES,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self._name = name
@@ -214,6 +301,8 @@ class CallerPool(Generic[_O]):
         self._server_failed = False
         self._stopped = False
         self._stop_task: asyncio.Task[None] | None = None
+        self.shelf = SnapshotShelf(MCP_POOL_SNAPSHOTS * catalogue_bytes)
+        self.shelf.make_room = self._close_for_bytes
 
     @property
     def name(self) -> str:
@@ -400,6 +489,21 @@ class CallerPool(Generic[_O]):
                 return False
         return True
 
+    def _close_for_bytes(self, fits: Callable[[], bool], publisher: object) -> None:
+        """Close connections not in use that are each the last holder of their snapshot, idle longest first."""
+        for entry in sorted(self._entries.values(), key=lambda e: e.last_used):
+            if fits():
+                return
+            owner = entry.owner
+            if (
+                entry.uses == 0
+                and entry.opening is None
+                and owner is not None
+                and owner is not publisher
+                and self.shelf.holds_alone(owner)
+            ):
+                self._drop(entry.key, entry, closing_request=True)
+
     def _close_idle(self) -> None:
         idle_before = self._clock() - MCP_CALLER_IDLE_MS / 1000.0
         for key, entry in list(self._entries.items()):
@@ -434,6 +538,10 @@ class CallerPool(Generic[_O]):
         except Exception:
             entry.opening = None
             entry.owner = None
+            self.shelf.release(owner)
+            if owner.lists_too_large:
+                self._forget(entry)
+                return "too_large"
             if owner.credential_refused:
                 if entry.starter_waiting:
                     self._hold_off(entry)
@@ -487,6 +595,8 @@ class CallerPool(Generic[_O]):
             return PoolRefusal(ErrorKind.permission_denied, 126, CALLER_REFUSED_DETAIL)
         if outcome == "failed":
             return PoolRefusal(ErrorKind.backend_unavailable, 126, UNREACHABLE_DETAIL)
+        if outcome == "too_large":
+            return PoolRefusal(ErrorKind.backend_unavailable, 126, TOO_LARGE_DETAIL)
         return PoolRefusal(ErrorKind.backend_unavailable, 126, LOST_DETAIL)
 
     def _hold_off(self, entry: _Entry[_O]) -> None:
@@ -534,6 +644,7 @@ class CallerPool(Generic[_O]):
         self, key: CallerKey, owner: _O, opening: asyncio.Task[str] | None, *, closing_request: bool
     ) -> None:
         """End *owner*'s connection in a close task that holds the caller's place until it has left."""
+        self.shelf.release(owner)
         if not closing_request and owner.carrier is not None:
             owner.carrier.stop()
         # An open in progress is cancelled; its waiters are then answered a lost connection.
@@ -602,11 +713,13 @@ __all__ = [
     "OPEN_TIMEOUT_DETAIL",
     "STORE_FAILED_DETAIL",
     "STORE_TIMEOUT_DETAIL",
+    "TOO_LARGE_DETAIL",
     "UNREACHABLE_DETAIL",
     "CallerKey",
     "CallerPool",
     "PoolRefusal",
     "PooledOwner",
+    "SnapshotShelf",
     "caller_key",
     "forwards_inbound_token",
     "is_inbound_token",
