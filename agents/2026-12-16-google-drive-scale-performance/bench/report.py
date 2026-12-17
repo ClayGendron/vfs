@@ -400,7 +400,8 @@ def _header(results: list[dict[str, Any]]) -> list[str]:
     vectors = sorted({f"{r['meta']['engine']} vector {r['meta']['vector_version']}" for r in results})
     heads = ", ".join(dict.fromkeys(f"`{_head(r)}` (schema {r['meta']['schema_version']})" for r in ordered))
     lines = [
-        "# Scale benchmark results: the wire and the work, on four heads and two engines",
+        f"# Scale benchmark results: the wire and the work, on {len({_head(r) for r in results})} heads "
+        f"and {len({r['meta']['engine'] for r in results})} engines",
         "",
         _GENERATED,
         "",
