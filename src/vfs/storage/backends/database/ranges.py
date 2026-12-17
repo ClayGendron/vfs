@@ -34,12 +34,29 @@ measured to plan badly, so it is not offered.
 
     visible = visible_entries(entry, rights.ranges(), rights.need, profile)
     stmt = select(func.count()).select_from(docs.join(visible, visible.c.entry_id == docs.c.entry_id))
+
+A caller of many grants is not sent its pieces. Its statement is told
+who the caller is (:class:`GrantsRead`) and reads the caller's rows of
+the grants table itself, through the principal closure, once per
+statement and never once per candidate row. The law is the same and so
+are the branches; only the source of the caller's own pieces changes,
+and with it nothing in the statement grows with the caller's grants.
+The two engines hold what they read differently, and this module is
+the one place that difference lives. Postgres aggregates the rows into
+one multirange, sorted and disjoint, tests a candidate path against it
+in memory, and drives one keyed read of the entries per range. SQLite
+reads the prefixes once into a transient index, probes it with a
+candidate's own path and each of its ancestors, and drives a point seek
+and a subtree seek of the entries per prefix.
+
+    read = GrantsRead(tables.grants, tables.principal_closure, "ann", ("read", "add", "contribute", "read_write"))
+    visible = visible_entries_through(entry, read, rights.hole_pieces(), rights.need, profile)
 """
 
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from sqlalchemy import (
     ARRAY,
@@ -47,7 +64,10 @@ from sqlalchemy import (
     and_,
     any_,
     bindparam,
+    case,
+    cast,
     collate,
+    false,
     func,
     literal,
     literal_column,
@@ -58,26 +78,67 @@ from sqlalchemy import (
     union_all,
 )
 from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.sql import Join
+from sqlalchemy.sql import ColumnElement, Join
+from sqlalchemy.sql.sqltypes import NullType
 from sqlalchemy.sql.visitors import InternalTraversal
 
+from vfs.models.rows import OWNER_PATH_INDEX, PATH_RANGE_TYPE
 from vfs.storage.backends.database.descent import descendant_bounds
+from vfs.storage.grants import GRANTABLE_LEVELS, Pieces, ancestors_and_self
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from sqlalchemy import CTE, BindParameter, Column, ColumnElement, FromClause, Select, Subquery, Table
+    from sqlalchemy import CTE, BindParameter, Column, FromClause, ScalarSelect, Select, Subquery, Table
     from sqlalchemy.sql.compiler import SQLCompiler
 
     from vfs.storage.backends.database.dialects import DialectProfile, RangeSource
-    from vfs.storage.grants import Open, Pieces, Ranges, Rank
+    from vfs.storage.grants import GrantLevel, Open, Ranges, Rank
 
 VISIBLE_ALIAS = "visible"
 """The derived table's name in rendered SQL; its one column is ``entry_id``."""
 
+INLINE_OPENS: Final = 8
+"""The open ranges one piece set spells as terms of its own; past it they ride as one unpacked value."""
+
 # The unpacked pieces' aliases: fixed, so the statement text never changes with the grants.
 _POINTS_ALIAS = "pts"
 _OPENS_ALIAS = "rng"
+
+# Bounds and grant levels spelled in the statement text: a closed vocabulary, never a caller's value.
+_SLASH: Final = literal_column("'/'", Text)
+_ZERO: Final = literal_column("'0'", Text)
+_LEVELS: Final = {level: literal_column(f"'{level}'") for level in GRANTABLE_LEVELS}
+
+# ``OFFSET 0`` keeps a subquery whole on Postgres: the planner plans it alone and cannot flatten or turn it.
+_FENCE: Final = literal_column("0")
+
+NO_PIECES: Final = Pieces((), ())
+"""No path at all."""
+
+
+class GrantsRead(NamedTuple):
+    """What a statement is told so that it reads one caller's grants itself, in place of being sent them.
+
+    The caller's principals are *subject* and the ancestors its rows of
+    *closure* name; its grants are those principals' rows of *grants*
+    at one of *levels*. The statement's own pieces are the covers of
+    those rows and *widened*, less *sealed*, and then *joined*: the
+    three differences the resolver states between the final rights and
+    the rows (:class:`~vfs.storage.grants.Rights`), each a few pieces
+    sent as values. *nested* says a row's prefix may equal or lie
+    beneath another's, so two covers may overlap; ``True`` is always
+    safe, and ``False`` spares SQLite the pass that removes the overlap.
+    """
+
+    grants: Table
+    closure: Table
+    subject: str
+    levels: tuple[GrantLevel, ...]
+    widened: Pieces = NO_PIECES
+    sealed: Pieces = NO_PIECES
+    joined: Pieces = NO_PIECES
+    nested: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -121,6 +182,48 @@ def visible_entries(
     return visible.cte(VISIBLE_ALIAS).prefix_with(profile.range_fence, dialect=profile.name)
 
 
+def visible_entries_through(
+    entry: Table, read: GrantsRead, holes: Pieces, need: Rank, profile: DialectProfile, scope: str | None = None
+) -> Subquery | CTE:
+    """:func:`visible_entries` for a caller whose grants the statement reads itself: the same rows, nothing sent.
+
+    The everyone leg is unchanged. The caller owns its rows wherever
+    they lie outside the sealed region, so the owner leg is one keyed
+    read. The grant leg is driven by what *read* names
+    (:class:`GrantsRead`), narrowed to the rows at, above and beneath
+    *scope*. The regions a relabel in flight widens and a session's
+    folder ride as the few pieces they are. Each later leg leaves out
+    what an earlier one returns, so the legs merge by ``UNION ALL``.
+    """
+    assert profile.range_source is not None, "a statement reads grants only where the dialect unpacks ranges"
+    within = _scoped(entry, scope)
+    path = entry.c.path
+    labelled = and_(entry.c.everyone_level >= need, hole_free(path, holes, profile))
+    # Only the everyone leg is led by the label: elsewhere the test is spelled so that no index answers it.
+    unlabelled = entry.c.everyone_level + _FENCE < need
+    if holes.points or holes.opens:
+        unlabelled = or_(unlabelled, not_(hole_free(path, holes, profile)))
+    rest = [unlabelled, *_free_of(path, read.sealed, profile), *within]
+    others = [entry.c.owner_id.is_distinct_from(read.subject), *rest]
+    owned = select(entry.c.entry_id).where(entry.c.owner_id == read.subject, *rest)
+    if profile.live_index_hint is not None:
+        # Statistics that count the ownerless rows as one owner's would have this leg scan the table.
+        owned = owned.with_hint(entry, profile.live_index_hint.format(index=OWNER_PATH_INDEX), profile.name)
+    branches = [
+        select(entry.c.entry_id).where(labelled, *within),
+        owned,
+        *_granted(entry, read, profile, scope, others),
+    ]
+    if read.widened.points or read.widened.opens:
+        ungranted = not_(_in_grants(path, read, profile, scope))
+        branches += _branches(entry, path, read.widened, profile, [ungranted, *others])
+    branches += _branches(entry, path, read.joined, profile, within)
+    visible = union_all(*branches)
+    if profile.range_fence is None:
+        return visible.subquery(VISIBLE_ALIAS)
+    return visible.cte(VISIBLE_ALIAS).prefix_with(profile.range_fence, dialect=profile.name)
+
+
 def hole_free(path: ColumnElement[Any], holes: Pieces, profile: DialectProfile) -> ColumnElement[bool]:
     """``path`` lies in none of *holes* — true outright when there are none.
 
@@ -146,7 +249,6 @@ def hole_free(path: ColumnElement[Any], holes: Pieces, profile: DialectProfile) 
 
 
 _FULL_PIECES_TUPLE: tuple[tuple[str, ...], tuple[tuple[str, str], ...]] = (("/",), (("/", "0"),))
-_INLINE_OPEN_LIMIT = 8
 
 
 def in_pieces(path: ColumnElement[Any], found: Pieces, profile: DialectProfile) -> ColumnElement[bool]:
@@ -174,7 +276,7 @@ def in_pieces_counted(
             terms.append(path.in_(select(rows.c.value).select_from(rows)))
         binds += 1
     opens = found.opens
-    if len(opens) > _INLINE_OPEN_LIMIT:
+    if len(opens) > INLINE_OPENS:
         prefix_roots, opens = _split_pieces(found)
         if prefix_roots:
             same_as_points = prefix_roots == found.points
@@ -184,7 +286,7 @@ def in_pieces_counted(
             if shared_pg is None:
                 binds += 1
     if opens:
-        if len(opens) <= _INLINE_OPEN_LIMIT:
+        if len(opens) <= INLINE_OPENS:
             terms.extend(and_(path > lo, path < hi) for lo, hi in opens)
             binds += 2 * len(opens)
         else:
@@ -215,13 +317,16 @@ def row_visible(
     profile: DialectProfile,
     *,
     include_directories: bool = False,
+    read: GrantsRead | None = None,
 ) -> tuple[ColumnElement[bool], int]:
     """Row-level visibility predicate on *entry* and its exact bind count, without materializing ``visible_entries``.
 
     Evaluates the exact same law as :meth:`~vfs.storage.grants.Rights.admits`
     directly on already-selected rows, ordering scalar short-circuits before
     table-function membership tests. When *include_directories* is true,
-    hidden directories are also admitted for the caller's road check.
+    hidden directories are also admitted for the caller's road check. With
+    *read*, the caller's own pieces are what the statement reads of its
+    grants (:class:`GrantsRead`) and *span_pieces* is not sent.
     """
     has_holes = bool(holes.points or holes.opens)
     full_owners: list[str] = []
@@ -237,7 +342,7 @@ def row_visible(
         terms.append(entry.c.everyone_level >= need)
         binds += 1
     if full_owners:
-        terms.append(_owner_in(entry.c.owner_id, full_owners, profile))
+        terms.append(_one_of(entry.c.owner_id, full_owners, profile))
         binds += 1
     if include_directories:
         terms.append(entry.c.kind == "directory")
@@ -247,9 +352,13 @@ def row_visible(
         binds += 1 + _hole_free_binds(holes, profile)
     for found, owners in partial_groups.items():
         pred, pred_binds = in_pieces_counted(entry.c.path, found, profile)
-        terms.append(and_(_owner_in(entry.c.owner_id, owners, profile), pred))
+        terms.append(and_(_one_of(entry.c.owner_id, owners, profile), pred))
         binds += 1 + pred_binds
-    if span_pieces.points or span_pieces.opens:
+    if read is not None:
+        pred, pred_binds = _in_restated_grants(entry.c.path, read, profile)
+        terms.append(pred)
+        binds += pred_binds
+    elif span_pieces.points or span_pieces.opens:
         pred, pred_binds = in_pieces_counted(entry.c.path, span_pieces, profile)
         terms.append(pred)
         binds += pred_binds
@@ -292,6 +401,32 @@ def _render_range_join(element: _RangeJoin, compiler: SQLCompiler, **kw: Any) ->
     left, right = compiler.process(element.left, **froms), compiler.process(element.right, **froms)
     assert element.onclause is not None
     return f"{left} {element.keyword} {right} ON {compiler.process(element.onclause, **rest)}"
+
+
+class _PathRange(ColumnElement[Any]):
+    """One range of paths, of the range type the grants table's schema holds: ``vfs_path_range(lo, hi, '[)')``."""
+
+    type = NullType()
+    # The schema and the bounds join the cache key: two mounts on one engine never share a compiled statement.
+    _traverse_internals = [  # noqa: RUF012
+        ("lower", InternalTraversal.dp_clauseelement),
+        ("upper", InternalTraversal.dp_clauseelement),
+        ("bounds", InternalTraversal.dp_string),
+        ("schema", InternalTraversal.dp_string),
+    ]
+
+    def __init__(self, lower: ColumnElement[Any], upper: ColumnElement[Any], bounds: str, schema: str | None) -> None:
+        self.lower = lower
+        self.upper = upper
+        self.bounds = bounds
+        self.schema = schema
+
+
+@compiles(_PathRange)
+def _render_path_range(element: _PathRange, compiler: SQLCompiler, **kw: Any) -> str:
+    owner = "" if element.schema is None else f"{compiler.preparer.quote_schema(element.schema)}."
+    lower, upper = compiler.process(element.lower, **kw), compiler.process(element.upper, **kw)
+    return f"{owner}{PATH_RANGE_TYPE}({lower}, {upper}, '{element.bounds}')"
 
 
 # ---------------------------------------------------------------------------
@@ -424,16 +559,16 @@ def _range_select(
     return select(*columns).select_from(pinned_join(rows, entry, on, profile))
 
 
-def _owner_in(owner_col: ColumnElement[Any], owners: Sequence[str], profile: DialectProfile) -> ColumnElement[bool]:
-    """``owner_col`` matches one of *owners*, using a single bound parameter for multi-group callers."""
-    if len(owners) == 1:
-        return owner_col == owners[0]
+def _one_of(column: ColumnElement[Any], values: Sequence[str], profile: DialectProfile) -> ColumnElement[bool]:
+    """*column* matches one of *values*: one bound value however many there are."""
+    if len(values) == 1:
+        return column == values[0]
     source = profile.range_source
     assert source is not None
     if source == "unnest":
-        return owner_col == any_(bindparam(None, list(owners), type_=ARRAY(Text)))
-    rows, value = point_rows(owners, source, alias="own")
-    return owner_col.in_(select(value).select_from(rows))
+        return column == any_(bindparam(None, list(values), type_=ARRAY(Text)))
+    rows, value = point_rows(values, source, alias="own")
+    return column.in_(select(value).select_from(rows))
 
 
 def _scoped(entry: Table, scope: str | None) -> list[ColumnElement[bool]]:
@@ -442,3 +577,143 @@ def _scoped(entry: Table, scope: str | None) -> list[ColumnElement[bool]]:
         return []
     lo, hi = descendant_bounds(scope)
     return [entry.c.path > lo, entry.c.path < hi]
+
+
+def _free_of(path: ColumnElement[Any], found: Pieces, profile: DialectProfile) -> list[ColumnElement[bool]]:
+    """The term that keeps *path* out of *found*, or no term where *found* is empty."""
+    return [hole_free(path, found, profile)] if found.points or found.opens else []
+
+
+# The values one read of a caller's grants binds: the caller, once as itself and once as the closure's member.
+_HELD_BINDS: Final = 2
+
+
+def _in_restated_grants(
+    path: ColumnElement[Any], read: GrantsRead, profile: DialectProfile
+) -> tuple[ColumnElement[bool], int]:
+    """*path* lies in the caller's own pieces as *read* restates them, and the values the term binds.
+
+    The rows' covers and the widened pieces, less the sealed ones, and
+    then the joined ones: in that order, as the resolver builds them.
+    """
+    inside, binds = _in_grants(path, read, profile, None), _HELD_BINDS
+    if read.widened.points or read.widened.opens:
+        widened, more = in_pieces_counted(path, read.widened, profile)
+        inside, binds = or_(inside, widened), binds + more
+    if read.sealed.points or read.sealed.opens:
+        inside = and_(inside, hole_free(path, read.sealed, profile))
+        binds += _hole_free_binds(read.sealed, profile)
+    if read.joined.points or read.joined.opens:
+        joined, more = in_pieces_counted(path, read.joined, profile)
+        inside, binds = or_(inside, joined), binds + more
+    return inside, binds
+
+
+def _held(read: GrantsRead, profile: DialectProfile, scope: str | None) -> Select[Any]:
+    """The prefixes the caller's principals hold at the read's levels, one column ``prefix``, read once.
+
+    The caller and its ancestors in the closure each drive one read of
+    the grants key. Under *scope* only the prefixes that can cover a
+    strict descendant of it are read: the scope itself, its ancestors
+    and the prefixes beneath it, each kind one range of the key.
+    """
+    grants, closure = read.grants, read.closure
+    own = select(literal(read.subject, closure.c.ancestor_id.type).label("id"))
+    who = union_all(own, select(closure.c.ancestor_id).where(closure.c.member_id == read.subject)).subquery("who")
+    theirs = grants.c.principal_id == who.c.id
+    levelled = grants.c.level.in_([_LEVELS[level] for level in read.levels])
+    narrowed: list[list[ColumnElement[bool]]] = [[]]
+    if scope is not None:
+        lo, hi = descendant_bounds(scope)
+        above = _one_of(grants.c.path_prefix, ancestors_and_self(scope), profile)
+        narrowed = [[above], [grants.c.path_prefix > lo, grants.c.path_prefix < hi]]
+    prefix = grants.c.path_prefix.label("prefix")
+    if profile.range_source == "unnest":
+        # The fence keeps each principal's read a seek of the grants key that the planner cannot turn.
+        arms = [select(prefix).where(theirs, levelled, *narrow) for narrow in narrowed]
+        rows = (arms[0] if len(arms) == 1 else union_all(*arms)).offset(_FENCE).lateral("held")
+        return select(rows.c.prefix).select_from(who.join(rows, true()))
+    arms = [
+        select(prefix).select_from(pinned_join(who, grants, and_(theirs, *narrow), profile)).where(levelled)
+        for narrow in narrowed
+    ]
+    return arms[0] if len(arms) == 1 else select(union_all(*arms).subquery("held").c.prefix)
+
+
+def _in_grants(
+    path: ColumnElement[Any], read: GrantsRead, profile: DialectProfile, scope: str | None
+) -> ColumnElement[bool]:
+    """*path* is a prefix the caller holds or lies beneath one: two-valued, the grants read once per statement.
+
+    On Postgres the read is one multirange and the test a search of it
+    in memory. Elsewhere the prefixes are read once into the engine's
+    transient index, and the path itself, each of its ancestors and the
+    root are probed in it from one place.
+    """
+    if profile.range_source == "unnest":
+        return func.coalesce(_multirange(read, profile, scope).bool_op("@>")(cast(path, Text)), false())
+    zero, one, two = literal_column("0"), literal_column("1"), literal_column("2")
+    # The walk starts at the root, steps to each ancestor in turn, and ends on the path itself.
+    start = select(zero.label("pos")).cte("anc", recursive=True, nesting=True)
+    step, whole = func.instr(func.substr(path, start.c.pos + two), _SLASH), func.length(path)
+    walk = start.union_all(
+        select(case((step > zero, start.c.pos + step), else_=whole).label("pos"))
+        .select_from(start)
+        .correlate_except(start)
+        .where(start.c.pos < whole)
+    )
+    probe = case((walk.c.pos == zero, _SLASH), else_=func.substr(path, one, walk.c.pos))
+    held = _held(read, profile, scope)
+    return select(one).select_from(walk).correlate_except(walk).where(probe.in_(held)).exists()
+
+
+def _multirange(read: GrantsRead, profile: DialectProfile, scope: str | None) -> ScalarSelect[Any]:
+    """The caller's grants as one multirange of paths, sorted and disjoint: a subquery the executor runs once.
+
+    Each prefix is the point it names and the subtree beneath it; the
+    root's subtree starts at the root. Ranges that overlap or touch
+    merge, so a range's bounds say nothing of which prefix it came from.
+    """
+    held = _held(read, profile, scope).subquery("mine")
+    prefix, schema = held.c.prefix, read.grants.schema
+    stem = func.rtrim(prefix, _SLASH, type_=Text)
+    points = func.range_agg(_PathRange(prefix, prefix, "[]", schema))
+    beneath = func.range_agg(_PathRange(stem.concat(_SLASH), stem.concat(_ZERO), "[)", schema))
+    return select(points.op("+")(beneath)).select_from(held).scalar_subquery()
+
+
+def _granted(
+    entry: Table, read: GrantsRead, profile: DialectProfile, scope: str | None, extra: Sequence[ColumnElement[bool]]
+) -> list[Select[Any]]:
+    """The entries the caller's grants cover and *extra* admits, each once, the grants driving keyed reads.
+
+    On Postgres every range of the multirange drives one read between
+    its bounds, fenced so the planner cannot turn it; an open upper
+    bound is tested outside the fence, where it costs one row. One leg
+    reads every range, whatever its bounds. Elsewhere every prefix
+    drives a point seek and a subtree seek, after one ordered pass has
+    removed the prefixes another covers where any can be.
+    """
+    path = entry.c.path
+    if profile.range_source == "unnest":
+        found = func.unnest(_multirange(read, profile, scope)).table_valued("r").render_derived(name="granted")
+        lo, hi = collate(func.lower(found.c.r), "C"), collate(func.upper(found.c.r), "C")
+        inside = select(entry.c.entry_id, path).where(path >= lo, path <= hi, *extra).offset(_FENCE).lateral("covered")
+        closed = or_(func.upper_inc(found.c.r), inside.c.path < hi)
+        return [select(inside.c.entry_id).select_from(found.join(inside, true())).where(closed)]
+    held = _held(read, profile, scope).subquery("mine")
+    stem = func.rtrim(held.c.prefix, _SLASH, type_=Text)
+    tops = select(held.c.prefix, stem.label("stem")).select_from(held)
+    if read.nested:
+        # With "/" mapped below every path byte a subtree follows its prefix at once in key order.
+        key = func.replace(stem, _SLASH, literal_column("char(1)"), type_=Text)
+        reach = func.max(key.concat(literal_column("char(2)"))).over(order_by=key, rows=(None, -1))
+        keyed = select(held.c.prefix, stem.label("stem"), key.label("k"), reach.label("reach")).subquery("keyed")
+        tops = select(keyed.c.prefix, keyed.c.stem).where(or_(keyed.c.reach.is_(None), keyed.c.k >= keyed.c.reach))
+    top = tops.cte("granted")
+    if profile.range_fence is not None:
+        top = top.prefix_with(profile.range_fence, dialect=profile.name)
+    beneath = and_(path > top.c.stem.concat(_SLASH), path < top.c.stem.concat(_ZERO))
+    return [
+        _range_select(entry, top, and_(on, *extra), profile, entry.c.entry_id) for on in (path == top.c.prefix, beneath)
+    ]

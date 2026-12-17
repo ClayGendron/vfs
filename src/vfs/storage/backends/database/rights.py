@@ -142,11 +142,14 @@ from vfs.storage.backends.database.labels import (
 )
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.ranges import (
+    INLINE_OPENS,
+    GrantsRead,
     hole_free,
     in_pieces_counted,
     point_rows,
     row_visible,
     visible_entries,
+    visible_entries_through,
 )
 from vfs.storage.backends.database.revision import (
     bump_revision,
@@ -163,6 +166,7 @@ from vfs.storage.grants import (
     MAX_GROUP_DEPTH,
     GrantRow,
     GroupClosures,
+    OwnerArm,
     Pieces,
     Rights,
     ancestors_and_self,
@@ -185,6 +189,14 @@ if TYPE_CHECKING:
     from vfs.ops import Rung
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.grants import GrantLevel, Posture, PostureRows
+
+SENT_RANGES: Final = INLINE_OPENS
+"""The open ranges of its own a caller's statements are sent as values.
+
+A caller that holds more has its grants read by the statement itself
+(:attr:`Visibility.grants_read`). At or under it a statement spells the
+ranges as terms of its own, which cost no read and a few hundred bytes.
+"""
 
 JOINED_FOLDERS: Final = 8
 """The joins with a session's folder one cached resolution remembers, oldest dropped."""
@@ -254,20 +266,33 @@ class Resolution:
     (:meth:`Rights.at_level`): the object differs, because a ``Rights``
     admits by its own level, and the pieces are shared, so the cache
     weighs them once.
+
+    :attr:`subject` names the one caller these rights were compiled
+    for, where a statement may read that caller's grants itself: its
+    groups are exactly its rows of the principal closure. It is ``None``
+    for several subjects, for anonymous, and where the groups were
+    walked from the memberships because the closure did not hold them.
     """
 
-    __slots__ = ("_by_rung", "_joined")
+    __slots__ = ("_by_rung", "_joined", "subject")
 
-    def __init__(self, by_rung: Mapping[GrantLevel, Rights]) -> None:
+    def __init__(self, by_rung: Mapping[GrantLevel, Rights], *, subject: str | None = None) -> None:
         self._by_rung: dict[GrantLevel, Rights] = dict(by_rung)
         self._joined: OrderedDict[str, Resolution] = OrderedDict()
+        self.subject = subject
 
     @classmethod
     def compile(
-        cls, closures: GroupClosures, rows: Sequence[GrantRow], *, owner_floor: bool, pending: Sequence[str]
+        cls,
+        closures: GroupClosures,
+        rows: Sequence[GrantRow],
+        *,
+        owner_floor: bool,
+        pending: Sequence[str],
+        subject: str | None = None,
     ) -> Resolution:
         """The rungs compiled from ``read_write`` down, each lower rung aliased unless a row sits at it."""
-        return cls(resolve_rungs(closures, rows, owner_floor=owner_floor, pending=pending))
+        return cls(resolve_rungs(closures, rows, owner_floor=owner_floor, pending=pending), subject=subject)
 
     @classmethod
     def everything(cls) -> Resolution:
@@ -338,7 +363,7 @@ class Resolution:
             changed = changed.at_level(level) if alias and changed is not None else change(rights)
             by_rung[level] = changed
             above = rights
-        return Resolution(by_rung)
+        return Resolution(by_rung, subject=self.subject)
 
 
 class RightsKey(NamedTuple):
@@ -455,6 +480,7 @@ def weight(resolution: Resolution) -> int:
             held += holes_size
             sealed_size = _spans_weight(rights.sealed, seen)
             held += sealed_size
+            held += _spans_weight(rights.widened, seen) + _spans_weight(rights.joined, seen)
             arms_id = id(rights.owner_arms)
             if arms_id not in seen:
                 seen.add(arms_id)
@@ -539,11 +565,12 @@ async def _sealed_resolution(
         cached = cache.get(RightsKey(subjects, stamp, marks))
         if cached is not None:
             return cached
+    stored = False
     if authority.is_anonymous:
         opened = await read_revision(session, tables)
         walked: dict[str, frozenset[str]] | ResultError = {sub: frozenset() for sub in subjects}
     elif len(subjects) * 3 + 4 <= membership_budget:
-        opened, walked = await _opened_and_closures(session, tables, profile, membership_budget, subjects)
+        opened, walked, stored = await _opened_and_closures(session, tables, profile, membership_budget, subjects)
     else:
         opened = await read_revision(session, tables)
         walked = await _closures(session, tables, profile, membership_budget, subjects)
@@ -564,7 +591,11 @@ async def _sealed_resolution(
     postures = await inflight_postures(session, tables, profile, membership_budget, marks)
     rows += [GrantRow(EVERYONE_NAME, prefix, level) for prefix, level in postures.items()]
     pending = [mark.path for mark in marks]
-    resolution = Resolution.compile(closures, rows, owner_floor=not authority.is_anonymous, pending=pending)
+    # One caller whose groups are its closure rows: the only kind a statement can read the grants of itself.
+    subject = subjects[0] if stored and len(subjects) == 1 else None
+    resolution = Resolution.compile(
+        closures, rows, owner_floor=not authority.is_anonymous, pending=pending, subject=subject
+    )
     if keeps_folders:
         resolution = resolution.sealed_at(TMP_ROOT)
     if cache is not None and closed == opened:
@@ -740,11 +771,30 @@ class Visibility:
         self._root_exists: dict[bool, dict[str, bool]] = {}
         self._row_predicates: dict[bool, tuple[ColumnElement[bool], int]] = {}
         self._clauses: dict[Table, list[Clause] | None] = {}
+        self._grants_read: list[GrantsRead | None] = []
 
     @property
     def derives_road(self) -> bool:
         """Whether this view names hidden directories on the road to a nameable row — never for anonymous."""
         return self._road
+
+    @property
+    def grants_read(self) -> GrantsRead | None:
+        """What this view's statements read the caller's grants with, or ``None`` where they are sent its pieces.
+
+        A statement reads the grants itself for one named caller whose
+        groups are its closure rows (:attr:`Resolution.subject`) and
+        whose own open ranges number more than :data:`SENT_RANGES`. The
+        final rights must be the rows' covers but for a few pieces: what
+        a relabel in flight widens, the sealed region and a session's
+        folder inside it, each within what one statement spells inline.
+        Every other caller is sent its pieces, as a caller of few grants
+        always is. The verb's statements share one snapshot with the
+        resolution that chose, so the choice opens no window.
+        """
+        if not self._grants_read:
+            self._grants_read.append(self._reading())
+        return self._grants_read[0]
 
     def admits(self, mapping: Mapping[Any, Any]) -> Rung:
         """The highest rung the caller holds on the row — ``none`` when it may not even name it."""
@@ -793,7 +843,10 @@ class Visibility:
         """
         if self.rights.whole or self._profile.range_source is None or self.rights.empty:
             return None
-        return visible_entries(self._tables.entry, self.rights.ranges(), self.rights.need, self._profile, scope)
+        entry, rights, read = self._tables.entry, self.rights, self.grants_read
+        if read is not None:
+            return visible_entries_through(entry, read, rights.hole_pieces(), rights.need, self._profile, scope)
+        return visible_entries(entry, rights.ranges(), rights.need, self._profile, scope)
 
     def narrow(self, stmt: Select[Any], scope: str | None = None) -> list[Select[Any]]:
         """*stmt*, which reads the entries table, as the statements that fetch only admitted rows.
@@ -820,9 +873,28 @@ class Visibility:
                 self.rights.need,
                 self._profile,
                 include_directories=fold_road,
+                read=self.grants_read,
             )
             self._row_predicates[fold_road] = cached
         return cached
+
+    def _reading(self) -> GrantsRead | None:
+        """:attr:`grants_read`, computed: the caller, the levels at or above the rung, and the restated pieces."""
+        rights, subject = self.rights, self.resolution.subject
+        if subject is None or self._profile.range_source is None or rights.whole:
+            return None
+        if rights.owner_arms != (OwnerArm(subject, (ROOT,)),) or len(rights.span_pieces().opens) <= SENT_RANGES:
+            return None
+        if subtract(rights.joined, rights.sealed):
+            return None
+        widened, sealed, joined = pieces(rights.widened), pieces(rights.sealed), pieces(rights.joined)
+        if max(len(widened.opens), len(sealed.opens), len(joined.opens)) > INLINE_OPENS:
+            return None
+        levels = tuple(level for level in GRANTABLE_LEVELS if LEVEL_RANK[level] >= rights.need)
+        tables = self._tables
+        return GrantsRead(
+            tables.grants, tables.principal_closure, subject, levels, widened, sealed, joined, rights.nested
+        )
 
     def row_predicate(self, *, include_directories: bool = False) -> tuple[ColumnElement[bool], int] | None:
         """Single-statement ``(predicate, binds)`` for row filtering, or ``None`` for whole views/generic floor."""
@@ -1742,8 +1814,13 @@ async def _opened_and_closures(
     profile: DialectProfile,
     budget: int,
     subjects: Sequence[str],
-) -> tuple[int, dict[str, frozenset[str]] | ResultError]:
-    """Read ``grant_revision`` and transitive closures in one statement, falling back to BFS on closure drift."""
+) -> tuple[int, dict[str, frozenset[str]] | ResultError, bool]:
+    """The grant revision and each subject's groups in one statement, and whether the closure table held them.
+
+    A membership the closure does not hold sends the read to the walk
+    over the memberships, and the answer then says the groups are not
+    the closure's rows.
+    """
     unique = sorted(set(subjects))
     closure = tables.principal_closure
     stmt = closure.info.get(_COLD_CLOSURE_STMT_KEY)
@@ -1804,8 +1881,8 @@ async def _opened_and_closures(
         else:
             opened = int(row.rev or 0)
     if drifted:
-        return opened, await _closures(session, tables, profile, budget, subjects)
-    return opened, {sub: frozenset(closed_map[sub]) for sub in subjects}
+        return opened, await _closures(session, tables, profile, budget, subjects), False
+    return opened, {sub: frozenset(closed_map[sub]) for sub in subjects}, True
 
 
 async def _fetch_cold_rights(
