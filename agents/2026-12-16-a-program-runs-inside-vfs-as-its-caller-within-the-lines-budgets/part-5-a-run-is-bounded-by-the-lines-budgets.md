@@ -95,7 +95,7 @@ A program is code a caller wrote, and nothing in it stops itself. wasiverse's de
     | `file_calls` | `FILE_CALLS_PER_VERB_CALL` × `verb_calls` | 160,000 | `max_file_calls` |
     | `open_files` | `OPEN_FILES` | 1,024 | `max_open_files` |
     | `hold_bytes` | `memory_bytes` | 64 MiB | part 4's `CallerFiles(hold_bytes=)` |
-    | `tool_calls` | `verb_calls` | 10,000 | `max_tool_calls`, where part 13 passes `tools=` |
+    | `tool_calls` | `verb_calls` + 2 | 10,002 | `max_tool_calls`, where part 13 passes `tools=`; the two more are the `list` frame Python's import sends and the call past the count, which must reach the meter to end the run 137 (amended on 2026-12-17 after the review of part 13, by its measurement) |
     | `tool_request_bytes` | `DEFAULT_STDIN_BYTES` | 16 MiB | `max_tool_request_bytes`, the same |
 
     `RunBudget.keywords(meter) -> dict[str, object]` returns the wasiverse keywords of the table, `on_output=meter.on_output` among them; part 6 hands them to its one call and its count of the call's keywords counts them. Inside a running line, each figure drawn from a budget is the lower of the file system's and `active_line_budget().limits` (or `.fuel`), and `deadline` the sooner, as `host.py:535-547` does for a script. Reason: the plan's row, "each wasiverse limit as a figure drawn from the line's budgets"; precedent: spec 5 part 8 decision 20.
@@ -198,7 +198,7 @@ Each is seen failing before its code, counts or states, and reads no clock: a de
 - `test_inside_a_line_a_run_takes_the_lower_of_each_and_the_sooner_deadline`: a bound `ActiveLineBudget` with `verb_calls` 40, `fuel` 1e9 and an earlier deadline gives each; one with higher figures gives the file system's.
 - `test_memory_is_handed_at_most_at_wasiverses_ceiling`: `module_memory_bytes` of 8 GiB gives 4 GiB.
 - `test_run_places_is_never_above_wasiverses_instances`: with `os.cpu_count` patched to 64, `RUN_PLACES` is 16; to 4, it is 4; to `None`, 1.
-- `test_keywords_name_every_limit_and_the_meters_on_output`: the keys of `keywords(meter)` are `fuel`, `deadline_s`, `memory_bytes`, `output_bytes`, `max_file_calls`, `max_open_files`, `on_output`; with tools, `max_tool_calls` and `max_tool_request_bytes` too.
+- `test_keywords_name_every_limit_and_the_meters_on_output`: the keys of `keywords(meter)` are `fuel`, `deadline_s`, `memory_bytes`, `output_bytes`, `max_file_calls`, `max_open_files`, `on_output`, and never `max_tool_calls` or `max_tool_request_bytes`, which part 13's `door_keywords` hands from `budget.tool_calls` and `budget.tool_request_bytes` (amended on 2026-12-17 after the review of part 13, so that the two mappings one call spreads share no key).
 - `test_charge_counts_to_the_budget_and_the_call_past_it_is_edquot_and_stops_the_run`: `verb_calls` 3; three `None`, then `Errno.EDQUOT` with `stopped` already done with `Stop.verb_calls`; a fifth call `EDQUOT` again, and the stop unchanged.
 - `test_output_past_the_budget_across_both_streams_stops_the_run_and_keeps_the_head`: `output_bytes` 100; `on_output` called from a second thread with chunks of 60 to stdout and 60 to stderr; `stopped`, awaited on the test's loop, is `Stop.output_bytes`, the meter holds 60 and 60, and a further chunk adds nothing; a chunk with `cut=True` stops it too.
 - `test_a_stop_set_on_the_runs_thread_wakes_within_before_its_deadline`: a run on a thread's own loop whose `on_output` passes the bound, a deadline whose fake clock is never advanced; `within` returns `Stop.output_bytes`, and the count of `on_output` calls after the stop that kept bytes is 0.

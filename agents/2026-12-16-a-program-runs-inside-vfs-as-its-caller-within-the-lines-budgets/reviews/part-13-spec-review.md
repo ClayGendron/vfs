@@ -113,35 +113,35 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-H1:
+H1: Applied as written: decision 19 gains the sentence; "Earlier decisions this reverses" gains the part 5 test entry; `test_the_one_call_with_the_door_counts_its_keywords` gains the one-owner assertion. Part 5's own text was amended outside this part; Scope therefore changes no part 5 module.
 
-H2:
+H2: Applied, and widened. Decision 4: `edit` takes one path, with the fix's reason. Decision 8(c): the verb's task runs inside `row_ceiling(DOOR_ROWS)` and `verb_ceilings(read_bytes=, edit_bytes=8 MiB, glob_max_count=10,000, search_limit=1,000)`. The fix's `grep` sentence was wrong in its figure: under `read_bytes` 8 MiB a `grep` naming `content` answered 33.7 MB and held 465 MB, and `lines` alone held 843.9 MB for 50 MiB scanned (EXECUTED, `part_13_what_each_door_verb_holds_under_the_doors_ceilings` and `part_13_whether_grep_search_and_edit_holdings_level_as_the_scan_grows`), so decision 10 instead limits the door's `grep` to `files` and `count`, which levelled at about 70 MB from 100 to 200 MiB scanned; choice 7. The Cost now has one row a verb naming what bounds its holding and answer, each measured; `delete` with `cascade` holds 0.2 MB for 20,000 files; `edit` is bounded by its one file, about five times it, as on every surface; `search` levels at about 101 MB on SQLite. `ls`, `copy` and `move` are not offered (decision 5 gives their measured holding). The `grep` test of the fix was replaced by the `lines` refusal in `test_a_refusal_before_the_verb_draws_no_charge`. The review's holding probe was re-run and matches its output within `tracemalloc` noise.
 
-H3:
+H3: Applied, and made stricter. The finding understates the reach: at the old default one path of over 1 MiB was cut too (the review's own probe, n=2, 1,048,581 bytes). Decision 9 now always sends a range of at most `DOOR_BODY_BYTES` under `read_bytes`, so small files come whole; a part with no `length` named is a `truncated` error at its path, as the fix says; and a part the program named keeps its body but loses its `vid`, which the fix left open: with a named `length` the fix still handed a part with the true `vid`. EXECUTED, `part_13_whether_the_amended_door_read_ever_hands_a_cut_body_with_its_vid`: the outcome's write back of a named part raises `KeyError` and writes nothing. Tests `test_a_cut_body_is_an_error_not_a_row`, `test_a_named_range_hands_a_part_without_its_vid`, `test_reads_bodies_stop_at_the_body_budget`; the docs bullet gains the fix's words; Security gains a bullet; choice 7.
 
-M1:
+M1: Applied with a different figure. Measured, `part_13_which_max_tool_calls_lets_call_n_plus_1_reach_the_tool`: with N verb calls, Python's call N+1 reaches the tool under `max_tool_calls` N+2 and is `budget_exceeded` under N+1, since its import's `list` frame is frame 1; Perl sending only `call` frames reaches it under N+1. So decision 15 and "Earlier decisions this reverses" read `tool_calls = verb_calls + 2`; `test_a_door_only_run_stops_at_its_verb_calls` runs Python and Perl with `verb_calls` 3 and `tool_calls` 5.
 
-M2:
+M2: Applied: decision 8(c) states that the door's ceilings are set inside the `exec` call's context, so MCP's tighter ones bind; decision 10 takes `DOOR_SEARCH_LIMIT`, 1,000, as the door's own constant since `vfs.mcp` needs its extra; `test_an_exec_through_mcp_carries_its_ceilings_into_the_door` added.
 
-M3:
+M3: Applied: "Earlier decisions this reverses" lists part 5 decision 2's `tool_calls` row and its test, part 6 decisions 10, 11 and 20, and part 6's `test_the_one_call_is_closed`. The plan's row was amended outside this part.
 
-M4:
+M4: Applied as written in decision 12; `test_a_verb_that_raises_is_one_fault_and_one_warning` gains the 1,001st-call fault.
 
-M5:
+M5: Applied in decisions 1 and 7, adapted: `SessionGuard` has the eight verbs (`session_guard.py:287-567`, READ) but its `write`, `edit` and `delete` take no `if_vids` and its `edit` no `if_vid`, so `DoorRouter` names only the keywords both take, and `Door` holds the kernel apart to send `if_vids` and `edit`'s `if_vid`, which through a session are refused (decision 13). The session test asserts the router is the guard.
 
-L1:
+L1: Applied: decision 13's refusal words and the Security bullet as written; an `edit` naming `if_vid` gets words of its own, since the fix's words tell it to send `if_vid`.
 
-L2:
+L2: Applied as written in decision 14's reason.
 
-L3:
+L3: Applied as a Cost bullet; the holding probe adds that the call holds 0.2 MB for 20,000 files.
 
-L4:
+L4: Applied in decision 18, shortened.
 
-L5:
+L5: Applied in decision 21; the stored `host.py` check joins `test_python_searches_globs_and_writes_through_the_door`.
 
-L6:
+L6: Applied with another shape: `paths` now hold at most 10,000 items, so a 34,000-path `stat` is refused before the verb; `test_wasiverse_cuts_an_answer_at_its_own_cap` reads one file of 8 MiB of `"`, which JSON escapes to over 16 MiB, against one of 7 MiB.
 
-L7:
+L7: Applied: decision 20 states `_DOOR` has no default, with `test_a_tool_outside_a_run_acts_for_no_one`; decision 17 pins `DOOR_PROGRAMS` to the catalogue, with `test_door_programs_are_the_catalogues_door_programs`.
 
 ## Verdict
 

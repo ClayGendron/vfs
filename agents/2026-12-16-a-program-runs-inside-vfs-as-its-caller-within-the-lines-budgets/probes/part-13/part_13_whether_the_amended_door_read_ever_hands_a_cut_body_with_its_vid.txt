@@ -1,0 +1,16 @@
+== A. 6 MB file, no length
+rows=1 errors=[] size=6000000 range=(0,6000000) has vid=True
+   guarded write success=True; size after=6000005
+== B. 20 MB file, no length
+rows=0 errors=[('vfs.budget_exhausted.truncated', 'read: /w/twenty.txt is 20000000 bytes; read it with start and length')]
+   no row to write back
+== C. 20 MB file, length 1 MiB
+rows=1 errors=[] size=20000000 range=(0,1048576) has vid=False keys=['content', 'content_hash', 'created_at', 'executable', 'kind', 'path', 'populated', 'range_length', 'range_start', 'range_verified', 'size_bytes', 'source', 'updated_at', 'version']
+   row['vid'] raised KeyError; nothing written
+   a length over DOOR_BODY_BYTES: read: ask for at most 8388608 bytes a call
+== D. ten files of 1,049,000 bytes, no length
+rows=7 every row whole with vid=True
+   paths without a row=['/w/m7.txt', '/w/m8.txt', '/w/m9.txt']
+   errors=[('vfs.budget_exhausted.truncated', 'Truncated: batch read reached the 8388608-byte wire ceiling; read remaining paths in smaller batches or with r', {'read_bytes': 8388608})]
+== E. the unamended call: range=(0, 838860) of ten paths, the 20 MB file among them
+guarded write of the cut body success=True; size after=838865 (was 20000000)
