@@ -28,7 +28,8 @@ seed fetch, at most *d* hops of one statement per frontier chunk (a walk
 that follows both directions sends them as the two arms of one
 ``UNION ALL``; the generic floor keeps one per direction, one per clause
 plus a road probe), and one induced-edge fetch over the returned nodes
-the walk never expanded. The recursive statement that would fold the hops
+the walk never expanded: one statement where the nodes shown bind in one
+membership budget, one per direction per chunk past it. The recursive statement that would fold the hops
 into one is exponential on the engines that refuse ``UNION`` in a
 recursive member and cannot stop early; it is the recorded acceleration
 for the others, not the shape.
@@ -562,26 +563,49 @@ async def induced_edges(
     *,
     deadline: Deadline | None = None,
 ) -> tuple[list[WalkEdge], bool]:
-    """The selected edges of the kept nodes the walk never expanded, their far endpoint judged against *kept*.
+    """The selected edges between the kept nodes the walk never expanded and the kept nodes.
 
-    One membership list per statement, no join: both endpoints are kept
-    nodes, already live and already admitted, so nothing else is needed.
-    Stops early and signals ``True`` when *deadline* expires between chunks.
+    No join: both endpoints are kept nodes, already live and already
+    admitted. Where the unexpanded and the kept bind in every direction's
+    arm within one membership budget, the fetch is one statement that
+    filters the far endpoint in SQL, so the rows are the edges returned.
+    Past that, as a walk with no limit can keep, it is one statement per
+    direction per chunk of the unexpanded, the far endpoint judged against
+    *kept* here, which sends the kept set no more than once. Stops early
+    and signals ``True`` when *deadline* expires between statements.
     """
+    if not unexpanded:
+        return [], False
     edges = site.tables.edges
+    columns = (edges.c.source_id, edges.c.target_id, edges.c.edge_type, edges.c.weight, edges.c.distance)
+    near_ids, profile = sorted(unexpanded), site.profile
+    types = len(request.edge_types) + len(request.edge_types_not)
+    statements: list[Executable]
+    if len(request.directions) * (types + len(near_ids) + len(kept)) <= site.membership_budget:
+        far_ids = sorted(kept)
+        arms = [
+            select(*columns).where(
+                membership(near, near_ids, profile), membership(far, far_ids, profile), *type_filter(site, request)
+            )
+            for near, far in (_endpoints(site, direction) for direction in request.directions)
+        ]
+        statements = [union_all(*arms) if len(arms) > 1 else arms[0]]
+    else:
+        statements = [
+            select(*columns).where(
+                membership(_endpoints(site, direction)[0], chunk, profile), *type_filter(site, request)
+            )
+            for direction in request.directions
+            for chunk in chunked(near_ids, frontier_budget(site, request))
+        ]
     found: list[WalkEdge] = []
-    for direction in request.directions:
-        near, _far = _endpoints(site, direction)
-        for chunk in chunked(sorted(unexpanded), frontier_budget(site, request)):
-            if deadline is not None and deadline.expired():
-                return found, True
-            stmt = select(
-                edges.c.source_id, edges.c.target_id, edges.c.edge_type, edges.c.weight, edges.c.distance
-            ).where(membership(near, chunk, site.profile), *type_filter(site, request))
-            for mapping in (await session.execute(stmt)).mappings():
-                edge = _edge_of(mapping)
-                if edge.source_id in kept and edge.target_id in kept:
-                    found.append(edge)
+    for statement in statements:
+        if deadline is not None and deadline.expired():
+            return found, True
+        for mapping in (await session.execute(statement)).mappings():
+            edge = _edge_of(mapping)
+            if edge.source_id in kept and edge.target_id in kept:
+                found.append(edge)
     return found, False
 
 

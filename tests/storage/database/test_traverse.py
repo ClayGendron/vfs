@@ -347,8 +347,8 @@ class TestStatements:
             result = await storage.traverse(method="meet", paths=batch, depth=None, limit=None)
         assert result.success is True and result.errors == []
         assert len(_nodes(result)) == 2 * count + 1 and len(_edges(result)) == 2 * count
-        # two hops of one statement each (both directions), plus the induced fetch of the one unexpanded node
-        assert len(recorded.hops()) == 2 and len(recorded.edges()) == 4
+        # two hops and the induced fetch of the one unexpanded node, each one statement for both directions
+        assert len(recorded.hops()) == 2 and len(recorded.edges()) == 3
 
 
 # ---------------------------------------------------------------------------

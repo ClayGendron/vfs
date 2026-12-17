@@ -1286,3 +1286,53 @@ class TestTraverseStatements:
             walked.clear()
             single = await storage.traverse(method="outbound", path=Path(_CHAIN[0]), depth=3, limit=None)
             assert len(single.nodes) == 4 and len(_hops(walked)) == 3
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_the_default_call_beside_a_much_linked_node_fetches_only_the_edges_it_shows(self, leg: str) -> None:
+        """Guards: the induced fetch selecting every edge of an unexpanded node and judging the far end in Python."""
+        async with _traverse_storage(leg) as storage:
+            leaf, linked = "/m/leaf.md", "/m/linked.md"
+            fan = [f"/m/f{i:03d}.md" for i in range(200)]
+            entries = [Entry(path=Path(p), content="x") for p in (leaf, linked, *fan)]
+            assert (await storage.write(entries=entries, parents=True)).success is True
+            edges = [Edge(source=Path(linked), target=Path(p), edge_type="refs") for p in (leaf, *fan)]
+            assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+            shipped = _Fetched(storage)
+            try:
+                answer = await storage.traverse(method="neighborhood", path=Path(leaf))
+            finally:
+                shipped.close()
+            assert [str(node.path) for node in answer.nodes] == [leaf, linked]
+            assert [(str(edge.source), str(edge.target)) for edge in answer.edges] == [(linked, leaf)]
+            induced = [rows for sql, rows in shipped.statements if "vfs_edges" in sql and "vfs_entries" not in sql]
+            assert induced == [1]
+            assert len(_selects([sql for sql, _rows in shipped.statements])) == 3
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_a_neighborhood_walk_of_depth_three_is_five_statements(self, leg: str) -> None:
+        """Guards: a level or the induced fetch sent as one statement per direction."""
+        async with _traverse_storage(leg) as storage:
+            await _traverse_chain(storage)
+            walked = recorded(storage)
+            answer = await storage.traverse(method="neighborhood", path=Path(_CHAIN[0]), depth=3, limit=None)
+            assert len(answer.nodes) == 5 and len(answer.edges) == 4
+            assert len(_selects(walked)) == 5
+            walked.clear()
+            single = await storage.traverse(method="outbound", path=Path(_CHAIN[0]), depth=3, limit=None)
+            assert len(single.nodes) == 4 and len(_selects(walked)) == 5
+
+
+class _Fetched:
+    """The statements one storage issues and the rows each returned, recorded while open."""
+
+    def __init__(self, storage: DatabaseStorage) -> None:
+        self.statements: list[tuple[str, int]] = []
+        self._engine = storage._host.engine.sync_engine
+        event.listen(self._engine, "after_cursor_execute", self._after)
+
+    def _after(self, conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+        if not is_statistics_statement(statement):
+            self.statements.append((statement, len(getattr(cursor, "_rows", None) or ())))
+
+    def close(self) -> None:
+        event.remove(self._engine, "after_cursor_execute", self._after)
