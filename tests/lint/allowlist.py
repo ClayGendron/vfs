@@ -35,6 +35,7 @@ PATH_STATEMENT_SIDES: dict[str, dict[str, tuple[str, ...]]] = {
     "pathterms.py": {"_path_ids": ("both",)},
     "reads.py": {"pattern_arm": ("live",)},
     "rights_materialization.py": {
+        "road_hint_column": ("live", "live"),
         "visible_children_select": ("live", "live"),
     },
     "serialized.py": {"point_row": ("live",)},
