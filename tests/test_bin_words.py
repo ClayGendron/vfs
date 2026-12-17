@@ -239,8 +239,13 @@ async def test_a_hidden_tool_leaves_no_trace_among_the_words() -> None:
                     after = str(page.next_after)
                 tree = await kernel.tree("/bin", authority=who)
                 seen.append((_names(tree.rows), [e.kind for e in tree.errors]))
-                glob = await kernel.glob("/bin/gr*", authority=who)
-                seen.append((_names(glob.rows), [e.kind for e in glob.errors]))
+                after = None
+                while True:
+                    glob = await kernel.glob("gr*", paths=["/bin"], after=after, limit=limit, authority=who)
+                    seen.append((_names(glob.rows), glob.next_after, [e.kind for e in glob.errors]))
+                    if glob.next_after is None:
+                        break
+                    after = str(glob.next_after)
                 grep = await kernel.grep("hidden tool", paths=["/bin"], authority=who)
                 seen.append(([str(hit.path) for hit in grep.rows], [e.kind for e in grep.errors]))
                 point = await kernel.stat("/bin/grepx", authority=who)
@@ -250,7 +255,7 @@ async def test_a_hidden_tool_leaves_no_trace_among_the_words() -> None:
             await kernel.close()
 
     index = WORDS.index("grep")
-    for limit in (1, index, index + 1, 3):
+    for limit in (1, 2, 3, index, index + 1):
         assert await answers(True, limit) == await answers(False, limit)
 
 
@@ -291,6 +296,8 @@ async def test_exec_of_a_word_runs_it_as_the_caller(fs: AsyncVirtualFileSystem) 
     assert counted.stdout.strip() == "3"
     spelled = await fs.exec("/bin/trav", ["--help"], authority=ANN)
     assert spelled.exit_code == 0 and spelled.stdout == (await fs.read("/bin/traverse", authority=ANN)).rows[0].content
+    ignored = await fs.exec("/bin/wc", ["--help", "-l"], stdin=b"1\n", authority=ANN)
+    assert ignored.exit_code == 0 and ignored.stdout == (await fs.read("/bin/wc", authority=ANN)).rows[0].content
     schema = await fs.exec("/bin/grep", arguments={"pattern": "x"}, authority=ANN)
     assert schema.exit_code == 2
     assert [error.kind for error in schema.errors] == [ErrorKind.invalid]

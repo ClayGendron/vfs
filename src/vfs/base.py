@@ -380,12 +380,13 @@ _NO_RIGHT_AT_TMP: Final = "no right is stored at or beneath /tmp: a session's fo
 # A write that states the executable bit, to a mount whose storage keeps none, is refused with these words.
 _KEEPS_NO_BIT: Final = "the storage mounted here keeps no executable bit"
 
-# Refusal detail when a running policy re-enters its own kernel as a non-system authority.
+# Refusal detail when a grant or revoke names a path of a program vfs ships.
 _SHIPPED_GRANT_DETAIL: Final = "a program vfs ships is held by every named caller"
 
+# The text a word vfs ships is run on by exec: its name and words arrive as positional words, never parsed.
 _WORD_LINE: Final = '"$@"'
-"""The text a word vfs ships is run on by ``exec``: its name and words arrive as positional words, never parsed."""
 
+# Refusal detail when a running policy re-enters its own kernel as a non-system authority.
 _CONSULTING_DETAIL: Final = "a policy calls its file system as the system authority; this call named another"
 _SHELL_STATE_DETAIL: Final = (
     "the shell's stored directory and variables could not be read; vfs wrote them, so report this"
@@ -3537,10 +3538,11 @@ class AsyncVirtualFileSystem(Kernel):
         never parsed, expanded or split, with ``stdin``, ``cwd`` and ``env`` as for a stored file. Every
         named caller may run it; a caller with no name needs ``contribute`` at its path and is answered
         ``unauthenticated`` (126) below it. ``--help`` as the first word prints its manual at ``read``
-        with no shell started. ``arguments`` is refused ``invalid`` (2), since a word has no schema;
-        matching policies judge the ``ExecStep``; the system actor is refused ``invalid`` (2); and the
-        input budget and the ``exec`` depth are held as for a stored file. The run counts one in the
-        depth of ``exec``, and through a session its verbs pass the session's guard.
+        with no shell started, and the words after it and ``stdin`` are ignored. ``arguments`` is
+        refused ``invalid`` (2), since a word has no schema; matching policies judge the
+        ``ExecStep``; the system actor is refused ``invalid`` (2); and the input budget and the
+        ``exec`` depth are held as for a stored file. The run counts one in the depth of ``exec``,
+        and through a session its verbs pass the session's guard.
 
         On any other mount that serves ``read`` and does not mask ``exec``, the kernel runs a stored
         file in a new shell as the caller. Proofs run in order: the system actor is refused
