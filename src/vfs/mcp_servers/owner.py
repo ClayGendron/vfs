@@ -30,7 +30,12 @@ from vfs.mcp_servers.carrier import (
     value_holds_credential,
     warn_withheld,
 )
-from vfs.mcp_servers.pool import INBOUND_TOKEN_DETAIL, forwards_inbound_token, is_inbound_token
+from vfs.mcp_servers.pool import (
+    CALLER_REFUSED_DETAIL,
+    INBOUND_TOKEN_DETAIL,
+    forwards_inbound_token,
+    is_inbound_token,
+)
 from vfs.mcp_servers.reply import BytesReplyBlock, TextReplyBlock
 from vfs.mcp_servers.snapshot import (
     MCP_CATALOGUE_BYTES,
@@ -90,7 +95,7 @@ _BACKOFF_MAX_MS: Final = 30_000
 # Most milliseconds spent leaving a client, such as a session DELETE a server holds open.
 _LEAVE_MS: Final = 5_000
 
-SnapshotFreshness = Literal["ok", "walk_failed", "walk_blocked", "timeout", "disconnected"]
+SnapshotFreshness = Literal["ok", "walk_failed", "walk_blocked", "timeout", "disconnected", "refused"]
 
 
 # ---------------------------------------------------------------------------
@@ -108,6 +113,8 @@ class CallOutcome:
     detail: str | None = None
     settled: bool = True
     claim_committed: bool = True
+    # Set where the server answered 401 to this call's own credential on a connection that acts as its caller.
+    credential_refused: bool = False
 
     @classmethod
     def unsent(cls, kind: ErrorKind, exit_code: int, detail: str) -> CallOutcome:
@@ -164,8 +171,10 @@ class ServerOwner:
         resource_bytes: int = MCP_RESOURCE_BYTES,
         in_flight: int = MCP_IN_FLIGHT,
         uri_namer: Callable[[str], str] = resource_id_of,
+        acts_as_caller: bool = False,
     ) -> None:
         self._name = name
+        self._acts_as_caller = acts_as_caller
         self._target = target
         self._list_floor_ms = list_floor_ms
         self._catalogue_bytes = catalogue_bytes
@@ -198,6 +207,7 @@ class ServerOwner:
         self._reconnect_event = asyncio.Event()
         self._pending_cmds: deque[_WalkCmd | _ReadCmd | _CallCmd] = deque()
         self._walk_waiters: list[asyncio.Future[bool]] = []
+        self._current_walk: _WalkCmd | None = None
         self._active_connect_scope: asyncio.Timeout | None = None
         self._initial_ready: asyncio.Future[None] | None = None
         self._reconnect_waiter: asyncio.Future[bool] | None = None
@@ -313,9 +323,7 @@ class ServerOwner:
             return
         if not self._snapshot_is_due(now):
             return
-        self._walking = True
-        self._pending_cmds.append(_WalkCmd())
-        self._wake_event.set()
+        self._queue_walk(_WalkCmd())
 
     async def walk_now(self) -> bool:
         """Run or join one awaited walk on the current connection and return whether it published a new snapshot."""
@@ -325,17 +333,24 @@ class ServerOwner:
         waiter: asyncio.Future[bool] = loop.create_future()
         self._walk_waiters.append(waiter)
         if not self._walking:
-            self._walking = True
-            self._pending_cmds.append(_WalkCmd())
-            self._wake_event.set()
+            self._queue_walk(_WalkCmd())
         return await waiter
 
-    async def ensure_fresh_snapshot(self, deadline: Deadline) -> SnapshotFreshness:
-        """Await a due snapshot walk under *deadline*, sharing concurrent walks or refusing when floor-blocked."""
+    async def ensure_fresh_snapshot(
+        self, deadline: Deadline, *, credential: Credential | None = None
+    ) -> SnapshotFreshness:
+        """Await a due snapshot walk under *deadline*, sharing concurrent walks or refusing when floor-blocked.
+
+        A walk this call starts carries *credential*, its own operation's, and answers ``refused`` where the
+        server answered it 401 on a connection that acts as its caller; a walk it joins carries none of it.
+        """
         if self._stopped:
             return "disconnected"
         if not self._connected or self._carries_inbound():
             return "ok"
+        # The room the operation's own request needs anyway, so a walk it starts can carry its credential.
+        if not await self._room_for(credential, deadline):
+            return "timeout"
         if self._walking:
             return await self._await_current_walk(deadline)
         now = _now()
@@ -348,10 +363,12 @@ class ServerOwner:
         loop = asyncio.get_running_loop()
         waiter: asyncio.Future[bool] = loop.create_future()
         self._walk_waiters.append(waiter)
-        self._walking = True
-        self._pending_cmds.append(_WalkCmd())
-        self._wake_event.set()
-        return await self._wait_for_walk_future(waiter, deadline)
+        cmd = _WalkCmd(credential=credential)
+        self._queue_walk(cmd)
+        freshness = await self._wait_for_walk_future(waiter, deadline)
+        if freshness == "walk_failed" and cmd.refused:
+            return "refused" if credential is not None else "disconnected"
+        return freshness
 
     async def read_resource(
         self, uri: str, deadline: Deadline, *, credential: Credential | None = None
@@ -571,10 +588,21 @@ class ServerOwner:
     async def _await_current_walk(self, deadline: Deadline) -> SnapshotFreshness:
         if deadline.expired():
             return "timeout"
+        joined = self._current_walk
         loop = asyncio.get_running_loop()
         waiter: asyncio.Future[bool] = loop.create_future()
         self._walk_waiters.append(waiter)
-        return await self._wait_for_walk_future(waiter, deadline)
+        freshness = await self._wait_for_walk_future(waiter, deadline)
+        # A joiner of a walk the server refused sent nothing of its own: it is answered a lost connection.
+        if freshness == "walk_failed" and joined is not None and joined.refused:
+            return "disconnected"
+        return freshness
+
+    def _queue_walk(self, cmd: _WalkCmd) -> None:
+        self._walking = True
+        self._current_walk = cmd
+        self._pending_cmds.append(cmd)
+        self._wake_event.set()
 
     async def _wait_for_walk_future(self, waiter: asyncio.Future[bool], deadline: Deadline) -> SnapshotFreshness:
         try:
@@ -728,7 +756,7 @@ class ServerOwner:
                 while self._pending_cmds:
                     cmd = self._pending_cmds.popleft()
                     if isinstance(cmd, _WalkCmd):
-                        task = asyncio.create_task(self._run_walk_cmd(client, generation))
+                        task = asyncio.create_task(self._run_walk_cmd(client, generation, cmd))
                         subtasks.add(task)
                         task.add_done_callback(subtasks.discard)
                     elif isinstance(cmd, _ReadCmd):
@@ -772,6 +800,17 @@ class ServerOwner:
             if not waiter.done():
                 waiter.set_result(succeeded)
 
+    def _refused_as_caller(self, obs: HttpObservation) -> bool:
+        """Whether the server answered 401 to a request of a connection that acts as its caller."""
+        return self._acts_as_caller and obs.status_code == 401
+
+    def _end_refused(self, generation: int) -> None:
+        """End a connection whose caller's credential was refused, with no closing request and no reconnect."""
+        if self._carrier is not None:
+            self._carrier.stop()
+        self._request_break(generation)
+        self.signal_stop()
+
     def _request_break(self, generation: int) -> None:
         if generation == self._generation and not self._break_requested:
             self._break_requested = True
@@ -779,16 +818,19 @@ class ServerOwner:
             self._next_reconnect_at = 0.0
             self._wake_event.set()
 
-    async def _run_walk_cmd(self, client: Any, generation: int) -> None:
+    async def _run_walk_cmd(self, client: Any, generation: int, cmd: _WalkCmd) -> None:
         deadline = Deadline.after(MCP_CONNECT_MS / 1000.0)
         obs = HttpObservation()
         token = ACTIVE_HTTP_OBS.set(obs)
         succeeded = False
+        carried = self._carry(cmd.credential)
         # Consume the forced-due flag before starting; a forced walk then waits a floor for the next.
         if self._forced_due:
             self._forced_due = False
             self._last_forced_walk_at = _now()
         try:
+            if carried is None:
+                raise TimeoutError
             snap = await self._walk_client(client, deadline)
             self._publish_snapshot(snap)
             succeeded = True
@@ -801,12 +843,17 @@ class ServerOwner:
                 self._walk_failed_logged = True
                 _log.warning("mcp server %s: snapshot walk failed", self._name)
             refused = classify_credentialed_refusal(obs) if self._carrier is not None else None
-            if breaks_connection(exc, obs) or (refused is not None and refused.breaks_connection):
+            if self._refused_as_caller(obs):
+                cmd.refused = True
+                self._end_refused(generation)
+            elif breaks_connection(exc, obs) or (refused is not None and refused.breaks_connection):
                 self._request_break(generation)
         finally:
+            self._uncarry(carried)
             obs.clear_body()
             ACTIVE_HTTP_OBS.reset(token)
             self._walking = False
+            self._current_walk = None
             self._resolve_walk_waiters(succeeded)
 
     async def _run_read_cmd(self, client: Any, generation: int, cmd: _ReadCmd) -> None:
@@ -834,7 +881,12 @@ class ServerOwner:
             result = ResourceReadResult(error_kind=ErrorKind.timeout, detail="the resource read timed out")
         except Exception as exc:
             refused = classify_credentialed_refusal(obs) if self._carrier is not None else None
-            if refused is not None:
+            if self._refused_as_caller(obs) and cmd.credential is not None:
+                result = ResourceReadResult(
+                    error_kind=ErrorKind.permission_denied, detail=CALLER_REFUSED_DETAIL, credential_refused=True
+                )
+                self._end_refused(generation)
+            elif refused is not None:
                 result = ResourceReadResult(error_kind=refused.error_kind, detail=refused.detail)
                 if refused.breaks_connection:
                     self._request_break(generation)
@@ -917,6 +969,15 @@ class ServerOwner:
                 )
             return
         except Exception as exc:
+            if self._refused_as_caller(obs) and cmd.credential is not None:
+                self._end_refused(generation)
+                outcome = CallOutcome(
+                    error_kind=ErrorKind.permission_denied,
+                    exit_code=126,
+                    detail=CALLER_REFUSED_DETAIL,
+                    credential_refused=True,
+                )
+                return
             classified_err = classify_call_error(sdk, exc, obs, credentialed=self._carrier is not None)
             if classified_err.breaks_connection:
                 self._request_break(generation)
@@ -1141,6 +1202,7 @@ def create_owner(
     catalogue_bytes: int = MCP_CATALOGUE_BYTES,
     resource_bytes: int = MCP_RESOURCE_BYTES,
     in_flight: int = MCP_IN_FLIGHT,
+    acts_as_caller: bool = False,
 ) -> ServerOwner:
     """Create a fresh :class:`ServerOwner` (no I/O until :meth:`ServerOwner.start`)."""
     return ServerOwner(
@@ -1150,6 +1212,7 @@ def create_owner(
         catalogue_bytes=catalogue_bytes,
         resource_bytes=resource_bytes,
         in_flight=in_flight,
+        acts_as_caller=acts_as_caller,
     )
 
 
@@ -1266,9 +1329,12 @@ class _WalkRejectedError(Exception):
     """Raised internally when a server's list violates walk integrity or size bounds."""
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False)
 class _WalkCmd:
-    """Queued snapshot walk request."""
+    """Queued snapshot walk request, with the credential of the operation that started it, if any."""
+
+    credential: Credential | None = None
+    refused: bool = False
 
 
 @dataclass(slots=True, eq=False)

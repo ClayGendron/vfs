@@ -450,3 +450,30 @@ async def test_a_caller_granted_one_tool_reaches_it_by_its_path_and_then_sees_th
         assert (await fs.ls("/mcp", authority=ANN)).rows == (), "the road is not shown once the connection closed"
     finally:
         await fs.close()
+
+
+async def test_a_walk_answered_401_drops_that_callers_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, server, store = await _mail(monkeypatch)
+    try:
+        assert (await fs.stat("/mcp/mail/tools/t-ann", authority=ANN)).success
+        assert (await fs.stat("/mcp/mail/tools/t-ben", authority=BEN)).success
+        pool = fs._mcp.pools["mail"]
+        owner = pool.live_owner(ANN)
+        assert owner is not None
+        server.override["tools/list"] = status(401)
+        assert await owner.walk_now() is False
+        assert pool.live_owner(ANN) is None, "no last list is shown while the connection is ended"
+        assert pool.live_owner(BEN) is not None, "another caller's connection stands"
+        for _ in range(200):
+            if owner.is_done:
+                break
+            await asyncio.sleep(0.01)
+        assert owner.is_done and [s for s in server.seen if s.method == "DELETE"] == [], "no closing request"
+        assert store.rejected_with == [], "a walk nobody waits on tells the store nothing"
+        list_by_caller(server)
+        asked, opens = len(store.asked), len(server.rpc_seen("initialize"))
+        again = await fs.stat("/mcp/mail/tools/t-ann", authority=ANN)
+        assert again.success, "no instant was set: the next operation asks the store and opens"
+        assert (len(store.asked), len(server.rpc_seen("initialize"))) == (asked + 1, opens + 1)
+    finally:
+        await fs.close()

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests.support.mcp_http import RESOURCE_URI, RecordingServer, status
+from tests.support.mcp_http import RESOURCE_URI, RecordingServer, SeenRequest, status
 from tests.support.per_caller import CountingStore, HeldServer, token_for
 from vfs import AsyncVirtualFileSystem, Authority, Credential, Principal
 from vfs.credentials import inbound_credential, inbound_token
@@ -469,6 +469,30 @@ async def test_a_request_whose_credential_finds_no_room_at_its_send_is_not_sent(
     finally:
         await fs.close()
 
+    # A walk the call starts finds no room for the call's credential at its send: it fails, and nothing is called.
+    monkeypatch.undo()
+    fs, server = await _mail(monkeypatch, CountingStore(), list_floor_ms=0)
+    try:
+        ann = _who("ann")
+        assert (await fs.stat(TOOL, authority=ann)).success
+        owner = fs._mcp.pools["mail"].live_owner(ann)
+        assert owner is not None
+        await _settled(lambda: not owner.is_walking)
+        walks = len(server.rpc_seen("tools/list"))
+        monkeypatch.setattr(Carrier, "begin", lambda _self, _credential: None)
+        freshness = await owner.ensure_fresh_snapshot(_soon(), credential=Credential.bearer("tok-ann-2"))
+        assert freshness == "walk_failed" and len(server.rpc_seen("tools/list")) == walks
+
+        async def _no_room(_self: Carrier, _credential: Credential, _deadline: Deadline) -> bool:
+            return False
+
+        monkeypatch.setattr(Carrier, "wait_for_room", _no_room)
+        monkeypatch.setattr(Carrier, "has_room_for", lambda _self, _credential: False)
+        late = await owner.ensure_fresh_snapshot(_soon(), credential=Credential.bearer("tok-ann-3"))
+        assert late == "timeout" and len(server.rpc_seen("tools/list")) == walks
+    finally:
+        await fs.close()
+
 
 async def test_a_server_registered_as_its_file_system_closes_is_not_published() -> None:
     registry = McpRegistry()
@@ -685,3 +709,139 @@ async def test_an_open_ended_by_the_store_holds_its_place_until_it_has_left() ->
     left.set()
     assert _refused(await opening).detail == LOST_DETAIL
     await _settled(lambda: pool.held() == 0)
+
+
+@dataclass(eq=False)
+class _TurnStore(CountingStore):
+    """A store that answers each request a bearer of its own, ``turn-1``, ``turn-2``, and so on."""
+
+    def __post_init__(self) -> None:
+        self.turn = 0
+
+    async def get(self, request: Any) -> Credential:
+        self.asked.append(request)
+        self.turn += 1
+        made = Credential.bearer(f"turn-{self.turn}")
+        self.answered.append(made)
+        return made
+
+
+class _HeldLists:
+    """A ``tools/list`` override that holds until released, then answers 401 to the bearers it is told."""
+
+    def __init__(self, server: RecordingServer) -> None:
+        self.release = asyncio.Event()
+        self.refuse: set[str] = set()
+        self.held = False
+        self.inner = server
+
+    async def wait_and_answer(self, request: Any) -> Any:
+        self.held = True
+        await self.release.wait()
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        return status(401)(request, None) if token in self.refuse else None
+
+
+class _HoldingServer(RecordingServer):
+    """A recording server whose ``tools/list`` requests can be held and refused by a :class:`_HeldLists`."""
+
+    lists: _HeldLists | None = None
+
+    async def handle_async_request(self, request: Any) -> Any:
+        lists = self.lists
+        if lists is not None and request.method == "POST" and b'"tools/list"' in await request.aread():
+            refused = await lists.wait_and_answer(request)
+            if refused is not None:
+                self.seen.append(SeenRequest("POST", str(request.url), dict(request.headers), "tools/list"))
+                return refused
+        return await super().handle_async_request(request)
+
+
+def _list_bearers(server: RecordingServer) -> list[str]:
+    return [s.headers.get("authorization", "").removeprefix("Bearer ") for s in server.rpc_seen("tools/list")]
+
+
+async def test_a_walk_joined_by_a_second_operation_carries_the_first_ones_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _HoldingServer()
+    store = _TurnStore()
+    fs, _ = await _mail(monkeypatch, store, server, list_floor_ms=0)
+    ann = _who("ann")
+    try:
+        assert (await fs.exec(TOOL, authority=ann)).success
+        pool = fs._mcp.pools["mail"]
+        lists = server.lists = _HeldLists(server)
+        lists.refuse = {"turn-2"}
+        first = asyncio.create_task(fs.exec(TOOL, authority=ann))
+        await _settled(lambda: lists.held)
+        second = asyncio.create_task(fs.exec(TOOL, authority=ann))
+        await _settled(lambda: len(store.asked) == 3)
+        await asyncio.sleep(0.05)
+        calls = len(server.rpc_seen("tools/call"))
+        lists.release.set()
+        started, joined = await first, await second
+        assert (started.exit_code, started.errors[0].kind) == (126, ErrorKind.permission_denied)
+        assert started.errors[0].message.endswith(CALLER_REFUSED_DETAIL)
+        assert (joined.exit_code, joined.errors[0].kind) == (126, ErrorKind.backend_unavailable)
+        assert joined.errors[0].message.endswith(LOST_DETAIL), "the joiner is answered a lost connection"
+        assert len(server.rpc_seen("tools/call")) == calls, "the joiner sent nothing"
+        assert _list_bearers(server)[-1] == "turn-2", "the walk carried its starter's credential, not the joiner's"
+        assert "turn-3" not in _list_bearers(server)
+        assert [(r.authority, c) for r, c in store.rejected_with] == [(ann, store.answered[1])]
+        assert pool.live_owner(ann) is None
+        again = await fs.exec(TOOL, authority=ann)
+        assert again.errors[0].message.endswith(CALLER_REFUSED_DETAIL) and len(store.asked) == 3
+    finally:
+        server.lists = None
+        await fs.close()
+
+    # A walk nobody started, joined by an exec: no notice, the exec answered a lost connection, no instant.
+    server = _HoldingServer()
+    store = _TurnStore()
+    fs, _ = await _mail(monkeypatch, store, server, list_floor_ms=0)
+    try:
+        assert (await fs.exec(TOOL, authority=ann)).success
+        pool = fs._mcp.pools["mail"]
+        owner = pool.live_owner(ann)
+        assert owner is not None
+        lists = server.lists = _HeldLists(server)
+        lists.refuse = {"turn-1"}
+        owner.maybe_refresh()
+        await _settled(lambda: lists.held)
+        joiner = asyncio.create_task(fs.exec(TOOL, authority=ann))
+        await _settled(lambda: len(store.asked) == 2)
+        await asyncio.sleep(0.05)
+        lists.release.set()
+        joined = await joiner
+        assert joined.errors[0].message.endswith(LOST_DETAIL)
+        assert _list_bearers(server)[-1] == "turn-1", "carried the credential last handed the connection"
+        assert store.rejected_with == []
+        server.lists = None
+        assert (await fs.exec(TOOL, authority=ann)).success, "no instant: the next operation asks and opens"
+        assert len(server.rpc_seen("initialize")) == 2
+    finally:
+        server.lists = None
+        await fs.close()
+
+    # A starter whose deadline passed before its walk's 401: no notice, no instant, no entry kept.
+    server = _HoldingServer()
+    store = _TurnStore()
+    fs, _ = await _mail(monkeypatch, store, server, list_floor_ms=0)
+    try:
+        assert (await fs.exec(TOOL, authority=ann)).success
+        lists = server.lists = _HeldLists(server)
+        lists.refuse = {"turn-2"}
+        monkeypatch.setattr(fs, "shell_deadline_ms", lambda: 150)
+        timed_out = await fs.exec(TOOL, authority=ann)
+        assert (timed_out.exit_code, timed_out.errors[0].kind) == (124, ErrorKind.timeout)
+        lists.release.set()
+        pool = fs._mcp.pools["mail"]
+        await _settled(lambda: pool.live_owner(ann) is None)
+        server.lists = None
+        monkeypatch.setattr(fs, "shell_deadline_ms", lambda: 30_000)
+        assert (await fs.exec(TOOL, authority=ann)).success, "the next operation asks the store at once and opens"
+        assert store.rejected_with == []
+    finally:
+        server.lists = None
+        await fs.close()

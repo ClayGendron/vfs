@@ -7,6 +7,7 @@ vfs answered, stored and logged for it.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextvars
 import importlib
@@ -21,13 +22,15 @@ import pytest
 from sqlalchemy import select
 
 from tests.support.mcp_http import RESOURCE_URI, RecordingServer, error, json_reply, ok, status
-from vfs import AsyncVirtualFileSystem, Authority, Credential
+from tests.support.per_caller import CountingStore
+from vfs import AsyncVirtualFileSystem, Authority, Credential, Principal
 from vfs.mcp_servers import owner as owner_module
 from vfs.mcp_servers import transport as transport_module
 from vfs.mcp_servers.carrier import (
     ECHO_CALL_DETAIL,
     ECHO_READ_DETAIL,
     FILTERED_LOGGER_MODULES,
+    MCP_LIVE_CREDENTIALS,
     UNFILTERED_LOGGER_MODULES,
     install_record_filters,
     mark_credentialed_task,
@@ -424,3 +427,113 @@ async def test_no_record_row_or_result_holds_the_secret(
     _shows_nothing(claims)
     for result in results:
         assert SECRET not in result.model_dump_json()
+
+
+class _TurnStore:
+    """A host's store that answers each request a bearer of its own, ``turn-1``, ``turn-2``, and so on."""
+
+    def __init__(self) -> None:
+        self.turn = 0
+
+    async def get(self, request: Any) -> Credential:
+        self.turn += 1
+        return Credential.bearer(f"{SECRET}-turn-{self.turn}")
+
+
+class _HeldCalls(RecordingServer):
+    """A server that holds each ``tools/call`` until its bearer's event is set, then answers its planned text."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.held: dict[str, asyncio.Event] = {}
+        self.reply: dict[str, str] = {}
+        self.arrived: list[str] = []
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        body = await request.aread()
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        if request.method == "POST" and b'"tools/call"' in body:
+            self.arrived.append(token)
+            if token in self.held:
+                await self.held[token].wait()
+            text = self.reply.get(token, "ok")
+            payload = json.loads(body)
+            return json_reply(request, ok(payload["id"], {"content": [{"type": "text", "text": text}]}))
+        return await super().handle_async_request(request)
+
+
+async def test_an_echo_of_an_earlier_credential_of_the_same_connection_is_withheld(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _HeldCalls()
+    _serve(monkeypatch, server)
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mcp("mail", URL, credentials=_TurnStore())
+    ann = Authority.of(Principal("ann"))
+    tool = "/mcp/mail/tools/act"
+    try:
+        assert (await fs.exec(tool, authority=ann)).success
+        # The second call echoes the first one's credential while the first call is open.
+        first_token, second_token = f"{SECRET}-turn-2", f"{SECRET}-turn-3"
+        server.held[first_token] = asyncio.Event()
+        server.reply[second_token] = f"the other token was {first_token}"
+        first = asyncio.create_task(fs.exec(tool, authority=ann))
+        await _arrived(server, first_token)
+        second = await fs.exec(tool, authority=ann)
+        assert second.errors[0].message.endswith(ECHO_CALL_DETAIL)
+        assert first_token not in second.stdout and first_token not in str(second.errors)
+        server.held[first_token].set()
+        assert (await first).success
+
+        # The same once the first call has closed, since the second was open beside it.
+        first_token, second_token = f"{SECRET}-turn-4", f"{SECRET}-turn-5"
+        server.held[first_token] = asyncio.Event()
+        server.held[second_token] = asyncio.Event()
+        server.reply[second_token] = f"the other token was {first_token}"
+        first = asyncio.create_task(fs.exec(tool, authority=ann))
+        await _arrived(server, first_token)
+        second_task = asyncio.create_task(fs.exec(tool, authority=ann))
+        await _arrived(server, second_token)
+        server.held[first_token].set()
+        assert (await first).success
+        server.held[second_token].set()
+        second = await second_task
+        assert second.errors[0].message.endswith(ECHO_CALL_DETAIL)
+    finally:
+        for event in server.held.values():
+            event.set()
+        await fs.close()
+
+
+async def test_sixty_five_credentials_one_after_another_are_each_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = RecordingServer()
+    _serve(monkeypatch, server)
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mcp("mail", URL, credentials=_TurnStore())
+    ann = Authority.of(Principal("ann"))
+    try:
+        answered = [await fs.exec("/mcp/mail/tools/act", authority=ann) for _ in range(MCP_LIVE_CREDENTIALS + 1)]
+        assert all(run.success for run in answered), "each credential is forgotten once its reply is read"
+        owner = fs._mcp.pools["mail"].live_owner(ann)
+        assert owner is not None and owner.carrier is not None and len(owner.carrier.kept()) == 1
+    finally:
+        await fs.close()
+
+    # A store that wraps one token anew at each of a hundred calls holds one credential.
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mcp("mail", URL, credentials=CountingStore())
+    try:
+        for _ in range(100):
+            assert (await fs.exec("/mcp/mail/tools/act", authority=ann)).success
+        owner = fs._mcp.pools["mail"].live_owner(ann)
+        assert owner is not None and owner.carrier is not None and len(owner.carrier.kept()) == 1
+    finally:
+        await fs.close()
+
+
+async def _arrived(server: _HeldCalls, token: str) -> None:
+    for _ in range(300):
+        if token in server.arrived:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the call did not reach the server")

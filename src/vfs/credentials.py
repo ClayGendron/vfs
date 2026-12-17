@@ -221,11 +221,14 @@ class CredentialStore(Protocol):
     many calls at once, and it is the place to cache.
 
     A store may also have the coroutine ``rejected(request, credential)``,
-    called once when the server refuses, with status 401, the open of a
-    caller's connection made with a credential ``get`` returned for that
-    operation; it is handed the same request and the same object, and what it
-    returns is not read. A 401 on a connection already open is not yet told to
-    it. A store with no ``rejected`` is told nothing.
+    called once when the server refuses, with status 401, a request that
+    carried a credential ``get`` returned for the operation that sent it and
+    that still waits: a call, a read of a body, a walk of the lists the
+    operation started, or the open it started. It is handed a request equal to
+    the one ``get`` was asked with and the same credential object, and what it
+    returns is not read. An operation that joined another's walk or open, a
+    walk nobody waits on, and the standing stream tell it nothing. A store with
+    no ``rejected`` is told nothing.
     """
 
     async def get(self, request: CredentialRequest) -> Credential | None: ...

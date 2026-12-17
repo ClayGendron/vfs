@@ -186,6 +186,8 @@ class ResourceReadResult:
     size_bytes: int | None = None
     error_kind: ErrorKind | None = None
     detail: str | None = None
+    # Set where the server answered 401 to this read's own credential on a connection that acts as its caller.
+    credential_refused: bool = False
 
 
 @dataclass(frozen=True, slots=True)

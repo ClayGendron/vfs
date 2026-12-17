@@ -309,6 +309,22 @@ class CallerPool(Generic[_O]):
             starter = False
         return await self._await_open(entry, credential, deadline, starter=starter)
 
+    async def refused(self, who: Authority, owner: _O, credential: Credential, deadline: Deadline) -> None:
+        """The server answered 401 to *credential*, sent by an operation of *who* that still waits, over *owner*.
+
+        The caller's connection is ended with no closing request and its snapshot dropped; its entry is
+        kept with an instant of its own, before which its operations are refused with nothing asked or
+        sent; and the store is told once, on the operation's task, under *deadline*.
+        """
+        key = caller_key(who)
+        entry = self._entries.get(key) if key is not None else None
+        if entry is not None and entry.owner is owner and entry.opening is None:
+            entry.owner = None
+            self._hold_off(entry)
+            self._end_owner(entry.key, owner, None, closing_request=False)
+        request = CredentialRequest(server=self._name, resource=self._resource, authority=who)
+        await self._tell_rejected(request, credential, deadline)
+
     def signal_stop(self) -> None:
         """Signal every connection of the server to end at once."""
         self._stopped = True
@@ -420,8 +436,7 @@ class CallerPool(Generic[_O]):
             entry.owner = None
             if owner.credential_refused:
                 if entry.starter_waiting:
-                    entry.instant = self._clock() + entry.backoff_ms / 1000.0
-                    entry.backoff_ms = min(entry.backoff_ms * 2, _BACKOFF_MAX_MS)
+                    self._hold_off(entry)
                     return "refused"
                 self._forget(entry)
                 return "refused_unseen"
@@ -465,19 +480,24 @@ class CallerPool(Generic[_O]):
             assert entry.owner is not None
             return entry.owner, credential
         if outcome == "refused" and starter:
-            await self._tell_rejected(entry, deadline)
+            request, refused_credential = entry.request, entry.credential
+            entry.credential = None
+            assert request is not None and refused_credential is not None
+            await self._tell_rejected(request, refused_credential, deadline)
             return PoolRefusal(ErrorKind.permission_denied, 126, CALLER_REFUSED_DETAIL)
         if outcome == "failed":
             return PoolRefusal(ErrorKind.backend_unavailable, 126, UNREACHABLE_DETAIL)
         return PoolRefusal(ErrorKind.backend_unavailable, 126, LOST_DETAIL)
 
-    async def _tell_rejected(self, entry: _Entry[_O], deadline: Deadline) -> None:
-        request, credential = entry.request, entry.credential
-        entry.credential = None
+    def _hold_off(self, entry: _Entry[_O]) -> None:
+        """Set the caller's instant after a refused credential, and double its backoff to the owner's bound."""
+        entry.instant = self._clock() + entry.backoff_ms / 1000.0
+        entry.backoff_ms = min(entry.backoff_ms * 2, _BACKOFF_MAX_MS)
+
+    async def _tell_rejected(self, request: CredentialRequest, credential: Credential, deadline: Deadline) -> None:
         rejected = getattr(self._store, "rejected", None)
         if rejected is None or not inspect.iscoroutinefunction(rejected):
             return
-        assert request is not None and credential is not None
         try:
             async with asyncio.timeout(deadline.remaining()):
                 await rejected(request, credential)
@@ -508,6 +528,12 @@ class CallerPool(Generic[_O]):
         if owner is None:
             self._room.set()
             return
+        self._end_owner(key, owner, opening, closing_request=closing_request)
+
+    def _end_owner(
+        self, key: CallerKey, owner: _O, opening: asyncio.Task[str] | None, *, closing_request: bool
+    ) -> None:
+        """End *owner*'s connection in a close task that holds the caller's place until it has left."""
         if not closing_request and owner.carrier is not None:
             owner.carrier.stop()
         # An open in progress is cancelled; its waiters are then answered a lost connection.

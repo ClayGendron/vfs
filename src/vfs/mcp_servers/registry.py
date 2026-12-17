@@ -251,6 +251,7 @@ class McpRegistry:
                 catalogue_bytes=validated.catalogue_bytes,
                 resource_bytes=validated.resource_bytes,
                 in_flight=validated.in_flight,
+                acts_as_caller=True,
             )
 
         pool = CallerPool(
@@ -339,8 +340,13 @@ class CallerOwner:
         return None
 
     async def ensure_fresh_snapshot(self, deadline: Deadline) -> SnapshotFreshness:
-        """Await a due walk of the caller's connection, as the owner does."""
-        return await self._owner.ensure_fresh_snapshot(deadline)
+        """Await a due walk of the caller's connection; a walk this starts carries the answer :meth:`ask` got."""
+        credential = self._credential
+        freshness = await self._owner.ensure_fresh_snapshot(deadline, credential=credential)
+        if freshness == "refused" and credential is not None:
+            self._credential = None
+            await self._pool.refused(self._who, self._owner, credential, deadline)
+        return freshness
 
     async def read_resource(self, uri: str, deadline: Deadline) -> ResourceReadResult:
         """Ask the store, then fetch *uri* over the caller's connection carrying the answer."""
@@ -348,7 +354,11 @@ class CallerOwner:
         if refusal is not None:
             return ResourceReadResult(error_kind=refusal.kind, detail=refusal.detail)
         credential, self._credential = self._credential, None
-        return await self._owner.read_resource(uri, deadline, credential=credential)
+        assert credential is not None
+        result = await self._owner.read_resource(uri, deadline, credential=credential)
+        if result.credential_refused:
+            await self._pool.refused(self._who, self._owner, credential, deadline)
+        return result
 
     async def call_tool(
         self,
@@ -364,7 +374,8 @@ class CallerOwner:
         if refusal is not None:
             return CallOutcome.unsent(refusal.kind, refusal.exit_code, refusal.detail)
         credential, self._credential = self._credential, None
-        return await self._owner.call_tool(
+        assert credential is not None
+        outcome = await self._owner.call_tool(
             tool_name=tool_name,
             expected_digest=expected_digest,
             arguments=arguments,
@@ -372,6 +383,9 @@ class CallerOwner:
             commit_claim=commit_claim,
             credential=credential,
         )
+        if outcome.credential_refused:
+            await self._pool.refused(self._who, self._owner, credential, deadline)
+        return outcome
 
 
 class CallerServers(Mapping[str, "ServerOwner | CallerOwner"]):

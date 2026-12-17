@@ -95,7 +95,7 @@ A credential shows nothing of itself. Its `repr`, its `str` and every format hid
 
 A credential store is an object of the host's own with one coroutine, `get`, that answers the [credential](#credential) for one caller on one [connected server](#connected-server), or `None` for a caller the host holds nothing for. It is asked with a `CredentialRequest`: the server's name, its resource and the caller's authority. How it keeps a credential, in a vault, a table or a token service, is the host's.
 
-A store may also have the coroutine `rejected`, which is told once when the server refuses, with status 401, the open of a caller's connection made with a credential `get` returned for that operation; a 401 on a connection already open is not yet told to it. vfs keeps no credential of its own, so the store is the one place a credential is cached. See [Credentials](python-api/credentials.md).
+A store may also have the coroutine `rejected`, which is told once when the server refuses, with status 401, a call, a read, a walk or an open that carried a credential `get` returned for the operation that sent it. vfs keeps no credential of its own, so the store is the one place a credential is cached. See [Credentials](python-api/credentials.md).
 
 ## Deleted row
 
