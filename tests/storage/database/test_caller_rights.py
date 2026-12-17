@@ -101,7 +101,8 @@ def _rights(result: Rows[EntryRow]) -> dict[str, tuple[bool | None, bool | None]
 async def _planner_settings(storage: DatabaseStorage, *, prepared: bool = False) -> str | tuple[str, ...]:
     """``reset`` where jit and plan_cache_mode hold the server's own values; else their values.
 
-    With *prepared*, read inside a transaction after the profile's range settings, as a partial read sends them.
+    With *prepared*, read inside a transaction after the profile's range settings, as a partial read sends them;
+    that transaction commits, since a rollback would undo a session-scoped setting too and hide the leak.
     """
     host = storage._host
     async with host.session_factory() as session:
@@ -109,7 +110,7 @@ async def _planner_settings(storage: DatabaseStorage, *, prepared: bool = False)
             for statement in host.profile.range_settings:
                 await session.execute(text(statement))
         rows = (await session.execute(_PLANNER_SETTINGS)).all()
-        await session.rollback()
+        await (session.commit() if prepared else session.rollback())
     if all(setting == reset for _name, setting, reset in rows):
         return "reset"
     return tuple(setting for _name, setting, _reset in rows)
