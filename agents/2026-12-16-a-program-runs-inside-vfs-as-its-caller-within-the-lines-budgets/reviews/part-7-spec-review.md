@@ -128,6 +128,38 @@ L9: Fixed: `test_a_deeper_path_of_a_word_is_wrong_kind` gains the `traverse` cas
 
 L10: Fixed: decision 14's table starts on its own lines below the bold sentence, as decision 12's does.
 
+## Round 2
+
+Re-read: the amended spec in full at `0114e908`, SHA-256 beginning `bc51ea74c081`, each Disposition line against its text and against the code; the new spec [`man` and `help` print the manual of a word in `/bin`](../../2026-12-17-man-and-help-print-the-manual-of-a-word-in-bin/spec.md), for part 7's link and account of it alone. Run: the spec's two probes were not changed by the amendment, and the review's two probes, which the Disposition says were re-run, gave the outputs saved beside them (READ). One new probe, [`review_what_a_line_answers_the_system_actor`](../probes/part-7/review_what_a_line_answers_the_system_actor.py): `cli` of `hello --help` and of `which hello` as the system actor each answer `vfs.invalid`, status 2, while `exec` of `/bin/hello` with `--help` answers the manual, status 0 (EXECUTED).
+
+What moved and holds, one line a finding:
+
+- M1: holds. The leak test now compares rows, errors and next keys, the count of `ask_rungs` calls and of statements, and asks that no word's seam appear; that is what the code can do (EXECUTED in round 1: one call on each side) and what `tests/base/test_tools.py:395-402` asserts (READ).
+- M2: holds. `test_no_face_of_a_word_touches_storage_or_a_program` counts statements, `wasiverse.catalog`, `run_word`, the store and `wasiverse.manual` across every read face; its system-actor clause names typed lines the system actor cannot run (R2-2).
+- L1: holds. Choice 4 links the new spec, which exists, and describes it rightly: the new spec has `man` and `help` read `/bin/<name>` as the caller where the shell's table holds no text (its decision 1), and keeps today's words for a refused read (its decision 3), so a denied caller learns nothing by it. Choice 4 names `man` alone, though the new spec changes `help` too (R2-4).
+- L2: holds. The outcome says the manual describes the sandbox; 224 decisions 10 and 12 are quoted; the docs line names `/examples`.
+- L3: holds in decision 2; `word_entry` is missing from the Scope and the Cost row still makes entries once a file system (R2-3), and the tests clear one cache of two (R2-1).
+- L4: holds; the text is the printed one (EXECUTED, the faces probe, part F).
+- L5: holds; `vfs.invalid` and `EINVAL`, and the test asserts `EINVAL`.
+- L6: holds; no decode is written.
+- L7: holds; where the counts live is part 15's.
+- L8: holds; decision 5 now tests `catalogue.words`.
+- L9: holds.
+- L10: holds; the table renders on its own lines.
+
+Looked at again with the amended text: no face tells a caller a policy denies anything a listing does not show (decisions 10, 11, 14 and 15 unchanged in substance; a change beneath `/bin` answers `vfs.invalid` installed or not); no face reaches storage or a program, and M2's test now counts it; nothing of part 6 is re-decided: decisions 10 and 11 amend part 6 decisions 13 and 8, which left them to this part, and the new field `manuals` is filled where part 6 fills `words` (READ).
+
+Findings:
+
+1. **R2-1, Low. A second cache is not cleared between tests** (Tests, the fixture sentence): `word_entry` is now cached once a process beside `manual_of` (decision 2), and the tests clear `manual_of` alone. A test that runs after another in the same worker then builds its entries from the earlier test's double, and `test_the_manuals_are_read_once_a_process` counts zero calls of `manual` or a stale text by the order the worker runs them in (INFERRED from `functools.cache`). Fix text, the fixture sentence: "and `manual_of.cache_clear()` and `word_entry.cache_clear()` run before each test".
+2. **R2-2, Low. The system actor cannot type a line** (`test_no_face_of_a_word_touches_storage_or_a_program`): it names "the system actor" beside "`jq --help` typed and called, and `which jq`"; a line as the system actor answers `vfs.invalid`, 2, before any face is reached (EXECUTED, `review_what_a_line_answers_the_system_actor`). Fix text: "… `jq --help` typed and called, and `which jq`, the typed lines as the named caller and the caller with no name alone, since a line never runs as the system actor, issue zero storage statements …".
+3. **R2-3, Low. `word_entry` is in no Scope and the Cost still makes entries once a file system** (Scope; Cost, "Building `WordManuals`"). Fix text, Scope "In": "`src/vfs/programs/manuals.py`, new (`manual_of`, `word_entry`, `WordEntry`, `WordManuals`, `word_manuals`, `NO_MANUALS`)"; the Cost row: "| Building `WordManuals` | per file system made | 30 cached `word_entry` lookups and one `WordManuals`; no entry, text or bytes made again; no storage question | the suite makes 1,499 file systems (part 2's Cost); about 45,000 lookups in all |".
+4. **R2-4, Low. Choice 4 names `man` alone, and the new spec changes `help` too** (Choices to confirm, 4; the new spec's choice 1 takes "both"). Fix text, Choice 4: "**Whether `man <word>` and `help <word>` print a wasiverse word's manual.** The side taken: not in this part; both keep today's answer for every name the shell does not hold, and the work is written as [a spec of its own](../2026-12-17-man-and-help-print-the-manual-of-a-word-in-bin/spec.md). The other side has both read `/bin/<name>` as the caller, which serves a host's tool and a wasiverse word alike and changes a shell word's answer nowhere."
+
 ## Verdict
 
 Not yet: M1, the leak test asserts rights questions equal in paths, which they cannot be; M2, no test counts that a read face issues no storage statement and loads no program. Each closes with the test text given. The Lows need no round. On `0a1801bf`, SHA-256 beginning `c128450dbacd`.
+
+2026-12-17, re-read on `bc51ea74c081`: Fit to build. M1 and M2 are closed in the text as their fix text gave them; R2-1 to R2-4 are Lows, each with its fix text.
+
+2026-12-17, after the re-read: R2-1 to R2-4 are written into the spec as their fix text gives them. No further review of this part is made.
