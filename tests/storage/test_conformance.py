@@ -1212,7 +1212,7 @@ class TestPostgresGrantMaterialization:
             mat_glob = await storage.glob(patterns=("/users/*",), authority=alice)
             assert [str(r.path) for r in mat_glob.rows] == [str(r.path) for r in warm.rows]
             mat_grep = await storage.grep(pattern="needle", authority=alice)
-            assert mat_grep.success is True and len(mat_grep.rows) >= 40
+            assert mat_grep.success is True and len(mat_grep.rows) == 42
 
             # Hold an open rights-mutation transaction while materialized readers run concurrently.
             async with host.session_factory() as writer_session, writer_session.begin():

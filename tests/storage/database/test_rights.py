@@ -2428,7 +2428,7 @@ class TestGrantMaterialization:
     async def test_warm_ls_and_glob_stay_constant_sql_and_sub_1kb_binds_across_share_ladder(
         self, share_count: int
     ) -> None:
-        """Warm ls /users and glob /users/* issue <= 3 SQL and < 1 KB binds regardless of share count."""
+        """Warm ls /users and glob /users/* issue 3 and 2 SQL and < 1 KB binds regardless of share count."""
         storage = InMemoryStorage()
         try:
             user_dirs = max(share_count + 50, 300)
@@ -2449,7 +2449,7 @@ class TestGrantMaterialization:
 
             await storage._host.settle_rights_materialization()
 
-            # Warm materialized ls /users: <= 3 SQL and < 1 KB binds.
+            # Warm materialized ls /users: 3 SQL and < 1 KB binds.
             ls_records, detach_ls = _capture_sql_and_binds(storage)
             try:
                 second_ls = await storage.ls(path=Path("/users"), authority=caller)
@@ -2457,10 +2457,10 @@ class TestGrantMaterialization:
                 detach_ls()
             assert second_ls.success is True
             assert [str(r.path) for r in second_ls.rows] == [str(r.path) for r in first_ls.rows]
-            assert len(ls_records) <= 3, ls_records
+            assert len(ls_records) == 3, ls_records
             assert sum(b for _, b in ls_records) < 1_024, ls_records
 
-            # Warm materialized glob /users/*: <= 2 SQL and < 1 KB binds.
+            # Warm materialized glob /users/*: 2 SQL and < 1 KB binds.
             glob_records, detach_glob = _capture_sql_and_binds(storage)
             try:
                 globbed = await storage.glob(patterns=("/users/*",), authority=caller)
@@ -2468,7 +2468,7 @@ class TestGrantMaterialization:
                 detach_glob()
             assert globbed.success is True
             assert [str(r.path) for r in globbed.rows] == [str(r.path) for r in first_ls.rows]
-            assert len(glob_records) <= 2, glob_records
+            assert len(glob_records) == 2, glob_records
             assert sum(b for _, b in glob_records) < 1_024, glob_records
 
             # Warm materialized grep and recursive glob reuse vfs_rights_spans (< 1 KB visibility binds).
@@ -2490,7 +2490,7 @@ class TestGrantMaterialization:
             assert rec_glob.success is True and len(rec_glob.rows) == share_count + 1
             assert sum(b for _, b in rec_records) < 1_024, rec_records
 
-            # Cold worker resolve after cache clear hits vfs_rights_span_state in 2 SQL (+ 1 read = <= 3 SQL).
+            # Cold worker resolve after cache clear hits vfs_rights_span_state in 2 SQL (+ 1 read = 3 SQL).
             storage._rights._cached.clear()
             storage._rights._held = 0
             cold_records, detach_cold = _capture_sql_and_binds(storage)
@@ -2499,12 +2499,12 @@ class TestGrantMaterialization:
             finally:
                 detach_cold()
             assert cold_read.success is True
-            assert len(cold_records) <= 3, cold_records
+            assert len(cold_records) == 3, cold_records
         finally:
             await storage.close()
 
     async def test_cold_nested_group_resolution_and_diamond_closure_maintenance(self) -> None:
-        """3-level nested groups resolve in <= 2 rights SQL, and diamond DAG removals preserve alternate paths."""
+        """3-level nested groups resolve in 2 rights SQL and a read in 3; diamond removals keep alternate paths."""
         storage = InMemoryStorage()
         try:
             assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
@@ -2534,7 +2534,7 @@ class TestGrantMaterialization:
             finally:
                 detach()
             assert res.success is True and res.rows[0].content == "top"
-            assert len(records) <= 3, records
+            assert len(records) == 3, records
 
             # Remove one side of the diamond: carol still reaches group:top via group:right.
             assert (
@@ -2628,7 +2628,7 @@ class TestGrantMaterialization:
                 before_states = (
                     await session.execute(select(func.count()).select_from(tables.caller_span_state))
                 ).scalar_one()
-            assert before_states >= 2
+            assert before_states == 3
             assert (await storage.rebuild()).success is True
             async with storage._host.session_factory() as session:
                 after_states = (
