@@ -1716,10 +1716,12 @@ class DatabaseStorage:
     async def remove_member(self, *, group: str, member: str, authority: Authority | None = None) -> Grants:
         """Remove *member*'s direct membership of *group* — the system actor only."""
         group, member = plain(group), plain(member)
-        who = self._named(authority)
+        who, host = self._named(authority), self._host
         return await self._execute_write(
             "remove_member",
-            lambda session: remove_member_rows(session, self._host.tables, group=group, member=member, authority=who),
+            lambda session: remove_member_rows(
+                session, host.tables, host.profile, host.membership_budget, group=group, member=member, authority=who
+            ),
         )
 
     # -------------------------------------------------------------------

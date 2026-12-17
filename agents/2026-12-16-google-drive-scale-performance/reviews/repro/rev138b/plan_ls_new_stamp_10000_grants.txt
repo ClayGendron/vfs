@@ -1,0 +1,197 @@
+### blocks=20978
+WITH RECURSIVE vfs_own_skip(p, depth) AS 
+(SELECT (SELECT vfs_own_seed.path 
+FROM b9.vfs_entries AS vfs_own_seed 
+WHERE vfs_own_seed.owner_id = $1::VARCHAR AND vfs_own_seed.path > $2::VARCHAR AND vfs_own_seed.path < $3::VARCHAR AND vfs_own_seed.deleted_at IS NULL AND vfs_own_seed.path != $4::VARCHAR AND NOT (vfs_own_seed.path > $5::VARCHAR AND vfs_own_
+ LIMIT $7::INTEGER) AS p, $8::INTEGER AS depth UNION ALL SELECT (SELECT vfs_own_step.path 
+FROM b9.vfs_entries AS vfs_own_step 
+WHERE vfs_own_step.owner_id = $9::VARCHAR AND vfs_own_step.path >= (CASE WHEN (strpos(substr(vfs_own_skip.p, $10::INTEGER), $11::VARCHAR) > $12::INTEGER) THEN substr(vfs_own_skip.p, $13::INTEGER, ($14::INTEGER + strpos(substr(vfs_own_skip.p
+ LIMIT $21::INTEGER) AS p, vfs_own_skip.depth + $22::INTEGER AS depth 
+FROM vfs_own_skip 
+WHERE vfs_own_skip.p IS NOT NULL AND vfs_own_skip.depth < $23::INTEGER), 
+vfs_open_skip(lvl, p, depth) AS 
+(SELECT vfs_ev_lvls.lvl AS lvl, (SELECT vfs_ev_seed.path 
+FROM b9.vfs_entries AS vfs_ev_seed 
+WHERE vfs_ev_seed.everyone_level = vfs_ev_lvls.lvl AND vfs_ev_seed.path > $25::VARCHAR AND vfs_ev_seed.path < $26::VARCHAR AND vfs_ev_seed.deleted_at IS NULL AND vfs_ev_seed.path != $27::VARCHAR AND NOT (vfs_ev_seed.path > $28::VARCHAR AND 
+ LIMIT $30::INTEGER) AS p, $31::INTEGER AS depth 
+FROM (SELECT $32::INTEGER AS lvl UNION ALL SELECT $33::INTEGER AS lvl UNION ALL SELECT $34::INTEGER AS lvl UNION ALL SELECT $35::INTEGER AS lvl UNION ALL SELECT $36::INTEGER AS lvl) AS vfs_ev_lvls UNION ALL SELECT vfs_open_skip.lvl AS lvl, 
+FROM b9.vfs_entries AS vfs_ev_step 
+WHERE vfs_ev_step.everyone_level = vfs_open_skip.lvl AND vfs_ev_step.path >= (CASE WHEN (strpos(substr(vfs_open_skip.p, $37::INTEGER), $38::VARCHAR) > $39::INTEGER) THEN substr(vfs_open_skip.p, $40::INTEGER, ($41::INTEGER + strpos(substr(vf
+ LIMIT $48::INTEGER) AS p, vfs_open_skip.depth + $49::INTEGER AS depth 
+FROM vfs_open_skip 
+WHERE vfs_open_skip.p IS NOT NULL AND vfs_open_skip.depth < $50::INTEGER)
+ SELECT b9.vfs_entries.parent_id, b9.vfs_entries.content_hash, b9.vfs_entries.created_at, b9.vfs_entries.deleted_at, b9.vfs_entries.everyone_level, b9.vfs_entries.executable, b9.vfs_entries.kind, b9.vfs_entries.mime_type, b9.vfs_entries.own
+FROM vfs_own_skip 
+WHERE vfs_own_skip.p IS NOT NULL AND vfs_own_skip.depth >= $24::INTEGER)) OR (EXISTS (SELECT 1 
+FROM vfs_open_skip 
+WHERE vfs_open_skip.p IS NOT NULL AND vfs_open_skip.depth >= $51::INTEGER))) THEN 1 ELSE 0 END AS _vfs_skip_overflow 
+FROM (SELECT vfs_vc_raw.child_path AS child_path, max(vfs_vc_raw.confirmed) AS confirmed 
+FROM (SELECT b9.vfs_rights_roads.child_path COLLATE "C" AS child_path, CASE WHEN (EXISTS (SELECT 1 
+FROM b9.vfs_entries AS vfs_vc_probe 
+WHERE vfs_vc_probe.path = b9.vfs_rights_roads.sample_root AND vfs_vc_probe.deleted_at IS NULL)) THEN 1 ELSE 0 END AS confirmed 
+FROM b9.vfs_rights_roads 
+WHERE b9.vfs_rights_roads.principal_id = $52::VARCHAR AND b9.vfs_rights_roads.stamp = $53::BIGINT AND b9.vfs_rights_roads.keeps_folders = $54::SMALLINT AND b9.vfs_rights_roads.parent_path = $55::VARCHAR UNION ALL SELECT CASE WHEN (strpos(su
+FROM vfs_own_skip 
+WHERE vfs_own_skip.p IS NOT NULL UNION ALL SELECT CASE WHEN (strpos(substr(vfs_open_skip.p, $65::INTEGER), $66::VARCHAR) > $67::INTEGER) THEN substr(vfs_open_skip.p, $68::INTEGER, ($69::INTEGER + strpos(substr(vfs_open_skip.p, $65::INTEGER)
+FROM vfs_open_skip 
+WHERE vfs_open_skip.p IS NOT NULL) AS vfs_vc_raw GROUP BY vfs_vc_raw.child_path) AS vfs_vc JOIN b9.vfs_entries ON b9.vfs_entries.path = vfs_vc.child_path AND b9.vfs_entries.deleted_at IS NULL AND b9.vfs_entries.path != $74::VARCHAR AND NOT 
+Sort  (cost=760.53..760.54 rows=1 width=1267) (actual time=8.396..8.405 rows=10 loops=1)
+  Sort Key: vfs_entries.name COLLATE "C"
+  Sort Method: quicksort  Memory: 27kB
+  Buffers: shared hit=20978
+  CTE vfs_own_skip
+    ->  Recursive Union  (cost=8.44..265.19 rows=31 width=520) (actual time=0.024..0.034 rows=1 loops=1)
+          Buffers: shared hit=4
+          ->  Result  (cost=8.44..8.45 rows=1 width=520) (actual time=0.020..0.021 rows=1 loops=1)
+                Buffers: shared hit=4
+                InitPlan 1 (returns $1)
+                  ->  Limit  (cost=0.41..8.44 rows=1 width=23) (actual time=0.018..0.018 rows=0 loops=1)
+                        Buffers: shared hit=4
+                        ->  Index Scan using ix_vfs_entries_live_path on vfs_entries vfs_own_seed  (cost=0.41..8.44 rows=1 width=23) (actual time=0.017..0.017 rows=0 loops=1)
+                              Index Cond: (((path)::text > '/common/'::text) AND ((path)::text < '/common0'::text))
+                              Filter: ((owner_id)::text = 'g10k'::text)
+                              Rows Removed by Filter: 10
+                              Buffers: shared hit=4
+          ->  WorkTable Scan on vfs_own_skip vfs_own_skip_1  (cost=0.00..25.64 rows=3 width=520) (actual time=0.009..0.010 rows=0 loops=1)
+                Filter: ((p IS NOT NULL) AND (depth < 256))
+                Rows Removed by Filter: 1
+                SubPlan 2
+                  ->  Limit  (cost=0.44..8.47 rows=1 width=23) (never executed)
+                        ->  Index Scan using ix_vfs_entries_owner_id on vfs_entries vfs_own_step  (cost=0.44..8.47 rows=1 width=23) (never executed)
+                              Index Cond: (((owner_id)::text = 'g10k'::text) AND ((path)::text >= (CASE WHEN (strpos(substr((vfs_own_skip_1.p)::text, 9), '/'::text) > 0) THEN ((substr((vfs_own_skip_1.p)::text, 1, ((9 + strpos(substr((vfs_ow
+                              Filter: ((deleted_at IS NULL) AND ((path)::text <> '/.vfs'::text) AND (((path)::text <= '/.vfs/'::text) OR ((path)::text >= '/.vfs0'::text)))
+  CTE vfs_open_skip
+    ->  Recursive Union  (cost=0.00..457.29 rows=175 width=524) (actual time=0.012..0.033 rows=5 loops=1)
+          Buffers: shared hit=20
+          ->  Result  (cost=0.00..42.35 rows=5 width=524) (actual time=0.011..0.029 rows=5 loops=1)
+                Buffers: shared hit=20
+                ->  Append  (cost=0.00..0.08 rows=5 width=4) (actual time=0.001..0.005 rows=5 loops=1)
+                      ->  Result  (cost=0.00..0.01 rows=1 width=4) (actual time=0.000..0.001 rows=1 loops=1)
+                      ->  Result  (cost=0.00..0.01 rows=1 width=4) (actual time=0.000..0.001 rows=1 loops=1)
+                      ->  Result  (cost=0.00..0.01 rows=1 width=4) (actual time=0.000..0.000 rows=1 loops=1)
+                      ->  Result  (cost=0.00..0.01 rows=1 width=4) (actual time=0.000..0.000 rows=1 loops=1)
+                      ->  Result  (cost=0.00..0.01 rows=1 width=4) (actual time=0.001..0.001 rows=1 loops=1)
+                SubPlan 4
+                  ->  Limit  (cost=0.41..8.44 rows=1 width=23) (actual time=0.004..0.004 rows=0 loops=5)
+                        Buffers: shared hit=20
+                        ->  Index Scan using ix_vfs_entries_live_path on vfs_entries vfs_ev_seed  (cost=0.41..8.44 rows=1 width=23) (actual time=0.003..0.003 rows=0 loops=5)
+                              Index Cond: (((path)::text > '/common/'::text) AND ((path)::text < '/common0'::text))
+                              Filter: (everyone_level = (1))
+                              Rows Removed by Filter: 10
+                              Buffers: shared hit=20
+          ->  WorkTable Scan on vfs_open_skip vfs_open_skip_1  (cost=0.00..41.32 rows=17 width=524) (actual time=0.002..0.003 rows=0 loops=1)
+                Filter: ((p IS NOT NULL) AND (depth < 256))
+                Rows Removed by Filter: 5
+                SubPlan 5
+                  ->  Limit  (cost=0.44..2.36 rows=1 width=23) (never executed)
+                        ->  Index Scan using ix_vfs_entries_everyone_path on vfs_entries vfs_ev_step  (cost=0.44..535.41 rows=278 width=23) (never executed)
+                              Index Cond: ((everyone_level = vfs_open_skip_1.lvl) AND ((path)::text >= (CASE WHEN (strpos(substr((vfs_open_skip_1.p)::text, 9), '/'::text) > 0) THEN ((substr((vfs_open_skip_1.p)::text, 1, ((9 + strpos(substr(
+                              Filter: ((deleted_at IS NULL) AND ((path)::text <> '/.vfs'::text) AND (((path)::text <= '/.vfs/'::text) OR ((path)::text >= '/.vfs0'::text)))
+  InitPlan 7 (returns $9)
+    ->  CTE Scan on vfs_own_skip vfs_own_skip_2  (cost=0.00..0.70 rows=10 width=0) (actual time=0.001..0.001 rows=0 loops=1)
+          Filter: ((p IS NOT NULL) AND (depth >= 256))
+          Rows Removed by Filter: 1
+  InitPlan 8 (returns $10)
+    ->  CTE Scan on vfs_open_skip vfs_open_skip_2  (cost=0.00..3.94 rows=58 width=0) (actual time=0.001..0.001 rows=0 loops=1)
+          Filter: ((p IS NOT NULL) AND (depth >= 256))
+          Rows Removed by Filter: 5
+  ->  Hash Join  (cost=33.14..37.90 rows=1 width=1267) (actual time=8.318..8.328 rows=10 loops=1)
+        Hash Cond: ((vfs_rights_roads.child_path)::text = (vfs_entries.path)::text)
+        Buffers: shared hit=20978
+        ->  HashAggregate  (cost=24.69..26.69 rows=200 width=36) (actual time=8.269..8.273 rows=10 loops=1)
+              Group Key: vfs_rights_roads.child_path
+              Batches: 1  Memory Usage: 40kB
+              Buffers: shared hit=20974
+              ->  Append  (cost=0.41..23.66 rows=206 width=36) (actual time=0.019..8.261 rows=10 loops=1)
+                    Buffers: shared hit=20974
+                    ->  Index Scan using ix_vfs_rights_roads_child on vfs_rights_roads  (cost=0.41..12.87 rows=1 width=27) (actual time=0.019..8.185 rows=10 loops=1)
+                          Index Cond: (((principal_id)::text = 'g10k'::text) AND (stamp = '6'::bigint) AND (keeps_folders = '0'::smallint))
+                          Filter: ((parent_path)::text = '/common'::text)
+                          Rows Removed by Filter: 40115
+                          Buffers: shared hit=20950
+                          SubPlan 9
+                            ->  Index Only Scan using ix_vfs_entries_live_path on vfs_entries vfs_vc_probe  (cost=0.41..4.43 rows=1 width=0) (actual time=0.001..0.001 rows=1 loops=10)
+                                  Index Cond: (path = (vfs_rights_roads.sample_root)::text)
+                                  Heap Fetches: 0
+                                  Buffers: shared hit=31
+                    ->  CTE Scan on vfs_own_skip  (cost=0.00..1.47 rows=31 width=36) (actual time=0.036..0.036 rows=0 loops=1)
+                          Filter: (p IS NOT NULL)
+                          Rows Removed by Filter: 1
+                          Buffers: shared hit=4
+                    ->  CTE Scan on vfs_open_skip  (cost=0.00..8.29 rows=174 width=36) (actual time=0.034..0.034 rows=0 loops=1)
+                          Filter: (p IS NOT NULL)
+                          Rows Removed by Filter: 5
+                          Buffers: shared hit=20
+        ->  Hash  (cost=8.44..8.44 rows=1 width=1259) (actual time=0.039..0.039 rows=10 loops=1)
+              Buckets: 1024  Batches: 1  Memory Usage: 11kB
+              Buffers: shared hit=4
+              ->  Index Scan using ix_vfs_entries_live_children on vfs_entries  (cost=0.41..8.44 rows=1 width=1259) (actual time=0.027..0.033 rows=10 loops=1)
+                    Index Cond: (parent_id = '01a28336-5aa4-ba07-b6d9-28e353c31eba'::uuid)
+                    Filter: (((path)::text <> '/.vfs'::text) AND (((path)::text <= '/.vfs/'::text) OR ((path)::text >= '/.vfs0'::text)))
+                    Buffers: shared hit=4
+Planning:
+  Buffers: shared hit=92
+Planning Time: 1.195 ms
+Execution Time: 8.506 ms
+
+### blocks=19
+SELECT b9.vfs_entries.entry_id, b9.vfs_entries.content_hash, b9.vfs_entries.created_at, b9.vfs_entries.deleted_at, b9.vfs_entries.executable, b9.vfs_entries.kind, b9.vfs_entries.mime_type, b9.vfs_entries.path, b9.vfs_entries.render_status, 
+FROM b9.vfs_rights_roads JOIN b9.vfs_entries AS vfs_road_probe ON vfs_road_probe.path = b9.vfs_rights_roads.sample_root AND vfs_road_probe.deleted_at IS NULL 
+WHERE b9.vfs_rights_roads.principal_id = $1::VARCHAR AND b9.vfs_rights_roads.stamp = $2::BIGINT AND b9.vfs_rights_roads.keeps_folders = $3::SMALLINT AND b9.vfs_rights_roads.child_path = b9.vfs_entries.path 
+ LIMIT $4::INTEGER) AS _vfs_road_hint 
+FROM b9.vfs_entries 
+WHERE b9.vfs_entries.path IN ($5::VARCHAR, $6::VARCHAR) AND b9.vfs_entries.deleted_at IS NULL
+Index Scan using ix_vfs_entries_live_path on vfs_entries  (cost=0.41..42.62 rows=2 width=1258) (actual time=0.025..0.038 rows=2 loops=1)
+  Index Cond: ((path)::text = ANY ('{/,/common}'::text[]))
+  Buffers: shared hit=19
+  SubPlan 1
+    ->  Limit  (cost=0.83..12.88 rows=1 width=4) (actual time=0.010..0.010 rows=0 loops=2)
+          Buffers: shared hit=11
+          ->  Nested Loop  (cost=0.83..12.88 rows=1 width=4) (actual time=0.009..0.010 rows=0 loops=2)
+                Buffers: shared hit=11
+                ->  Index Scan using ix_vfs_rights_roads_child on vfs_rights_roads  (cost=0.41..8.44 rows=1 width=33) (actual time=0.007..0.007 rows=0 loops=2)
+                      Index Cond: (((principal_id)::text = 'g10k'::text) AND (stamp = '6'::bigint) AND (keeps_folders = '0'::smallint) AND ((child_path)::text = (vfs_entries.path)::text))
+                      Buffers: shared hit=7
+                ->  Index Only Scan using ix_vfs_entries_live_path on vfs_entries vfs_road_probe  (cost=0.41..4.43 rows=1 width=23) (actual time=0.002..0.002 rows=1 loops=1)
+                      Index Cond: (path = (vfs_rights_roads.sample_root)::text)
+                      Heap Fetches: 0
+                      Buffers: shared hit=4
+Planning:
+  Buffers: shared hit=16
+Planning Time: 0.344 ms
+Execution Time: 0.055 ms
+
+### blocks=3
+SELECT CAST(NULL AS VARCHAR) AS path_prefix, CASE WHEN (EXISTS (SELECT 1 
+FROM b9.vfs_rights_span_state 
+WHERE b9.vfs_rights_span_state.principal_id = $1::VARCHAR AND b9.vfs_rights_span_state.stamp = vfs_reval_rev.rev AND b9.vfs_rights_span_state.keeps_folders = $2::SMALLINT)) THEN -(vfs_reval_rev.rev + $3::BIGINT) ELSE vfs_reval_rev.rev END A
+FROM (SELECT coalesce(max(b9.vfs_principal_revisions.revision), $4::INTEGER) AS rev 
+FROM b9.vfs_principal_revisions 
+WHERE b9.vfs_principal_revisions.principal_id IN ($5::VARCHAR)) AS vfs_reval_rev UNION ALL SELECT b9.vfs_relabels.path_prefix, b9.vfs_relabels.revision 
+FROM b9.vfs_relabels
+Append  (cost=1.04..3.11 rows=2 width=282) (actual time=0.022..0.024 rows=1 loops=1)
+  Buffers: shared hit=3
+  ->  Subquery Scan on vfs_reval_rev  (cost=1.04..2.10 rows=1 width=40) (actual time=0.021..0.022 rows=1 loops=1)
+        Buffers: shared hit=2
+        ->  Aggregate  (cost=1.04..1.05 rows=1 width=8) (actual time=0.011..0.011 rows=1 loops=1)
+              Buffers: shared hit=1
+              ->  Seq Scan on vfs_principal_revisions  (cost=0.00..1.04 rows=1 width=8) (actual time=0.008..0.008 rows=1 loops=1)
+                    Filter: ((principal_id)::text = 'g10k'::text)
+                    Rows Removed by Filter: 2
+                    Buffers: shared hit=1
+        SubPlan 2
+          ->  Seq Scan on vfs_rights_span_state  (cost=0.00..1.03 rows=1 width=8) (actual time=0.003..0.003 rows=2 loops=1)
+                Filter: (((principal_id)::text = 'g10k'::text) AND (keeps_folders = '0'::smallint))
+                Rows Removed by Filter: 2
+                Buffers: shared hit=1
+  ->  Seq Scan on vfs_relabels  (cost=0.00..1.00 rows=1 width=524) (actual time=0.001..0.001 rows=0 loops=1)
+        Buffers: shared hit=1
+Planning Time: 0.199 ms
+Execution Time: 0.050 ms
+
+### blocks=0
+SELECT set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)
+Result  (cost=0.00..0.01 rows=1 width=64) (actual time=0.010..0.011 rows=1 loops=1)
+Planning Time: 0.010 ms
+Execution Time: 0.015 ms
+

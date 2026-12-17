@@ -79,6 +79,8 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 from sqlalchemy import (
+    BigInteger,
+    String,
     and_,
     bindparam,
     collate,
@@ -86,6 +88,7 @@ from sqlalchemy import (
     delete,
     func,
     insert,
+    literal,
     null,
     or_,
     select,
@@ -94,6 +97,7 @@ from sqlalchemy import (
     update,
     values,
 )
+from sqlalchemy import cast as sa_cast
 
 from vfs.authority import (
     ANONYMOUS_NAME,
@@ -118,7 +122,13 @@ from vfs.storage.backends.database.descent import (
     targets_with_ancestors,
     tombstone_side,
 )
-from vfs.storage.backends.database.dialects import arm_budget, chunked, membership_budget
+from vfs.storage.backends.database.dialects import (
+    arm_budget,
+    chunked,
+    membership_budget,
+    rows_per_statement,
+    upsert_constructor,
+)
 from vfs.storage.backends.database.labels import (
     Mark,
     inflight_marks,
@@ -132,11 +142,14 @@ from vfs.storage.backends.database.labels import (
 )
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.ranges import (
+    INLINE_OPENS,
+    GrantsRead,
     hole_free,
     in_pieces_counted,
     point_rows,
     row_visible,
     visible_entries,
+    visible_entries_through,
 )
 from vfs.storage.backends.database.revision import (
     bump_revision,
@@ -145,6 +158,7 @@ from vfs.storage.backends.database.revision import (
     stamp_principals,
 )
 from vfs.storage.backends.database.rights_history import RightsChange, prior_grant, record_change
+from vfs.storage.backends.database.seams import seam
 from vfs.storage.grants import (
     FULL,
     GRANTABLE_LEVELS,
@@ -152,6 +166,7 @@ from vfs.storage.grants import (
     MAX_GROUP_DEPTH,
     GrantRow,
     GroupClosures,
+    OwnerArm,
     Pieces,
     Rights,
     ancestors_and_self,
@@ -174,6 +189,14 @@ if TYPE_CHECKING:
     from vfs.ops import Rung
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.grants import GrantLevel, Posture, PostureRows
+
+SENT_RANGES: Final = INLINE_OPENS
+"""The open ranges of its own a caller's statements are sent as values.
+
+A caller that holds more has its grants read by the statement itself
+(:attr:`Visibility.grants_read`). At or under it a statement spells the
+ranges as terms of its own, which cost no read and a few hundred bytes.
+"""
 
 JOINED_FOLDERS: Final = 8
 """The joins with a session's folder one cached resolution remembers, oldest dropped."""
@@ -243,20 +266,33 @@ class Resolution:
     (:meth:`Rights.at_level`): the object differs, because a ``Rights``
     admits by its own level, and the pieces are shared, so the cache
     weighs them once.
+
+    :attr:`subject` names the one caller these rights were compiled
+    for, where a statement may read that caller's grants itself: its
+    groups are exactly its rows of the principal closure. It is ``None``
+    for several subjects, for anonymous, and where the groups were
+    walked from the memberships because the closure did not hold them.
     """
 
-    __slots__ = ("_by_rung", "_joined")
+    __slots__ = ("_by_rung", "_joined", "subject")
 
-    def __init__(self, by_rung: Mapping[GrantLevel, Rights]) -> None:
+    def __init__(self, by_rung: Mapping[GrantLevel, Rights], *, subject: str | None = None) -> None:
         self._by_rung: dict[GrantLevel, Rights] = dict(by_rung)
         self._joined: OrderedDict[str, Resolution] = OrderedDict()
+        self.subject = subject
 
     @classmethod
     def compile(
-        cls, closures: GroupClosures, rows: Sequence[GrantRow], *, owner_floor: bool, pending: Sequence[str]
+        cls,
+        closures: GroupClosures,
+        rows: Sequence[GrantRow],
+        *,
+        owner_floor: bool,
+        pending: Sequence[str],
+        subject: str | None = None,
     ) -> Resolution:
         """The rungs compiled from ``read_write`` down, each lower rung aliased unless a row sits at it."""
-        return cls(resolve_rungs(closures, rows, owner_floor=owner_floor, pending=pending))
+        return cls(resolve_rungs(closures, rows, owner_floor=owner_floor, pending=pending), subject=subject)
 
     @classmethod
     def everything(cls) -> Resolution:
@@ -327,7 +363,7 @@ class Resolution:
             changed = changed.at_level(level) if alias and changed is not None else change(rights)
             by_rung[level] = changed
             above = rights
-        return Resolution(by_rung)
+        return Resolution(by_rung, subject=self.subject)
 
 
 class RightsKey(NamedTuple):
@@ -444,6 +480,7 @@ def weight(resolution: Resolution) -> int:
             held += holes_size
             sealed_size = _spans_weight(rights.sealed, seen)
             held += sealed_size
+            held += _spans_weight(rights.widened, seen) + _spans_weight(rights.joined, seen)
             arms_id = id(rights.owner_arms)
             if arms_id not in seen:
                 seen.add(arms_id)
@@ -528,25 +565,40 @@ async def _sealed_resolution(
         cached = cache.get(RightsKey(subjects, stamp, marks))
         if cached is not None:
             return cached
-    opened = await read_revision(session, tables)
+    stored = False
     if authority.is_anonymous:
-        closures: dict[str, frozenset[str]] = {sub: frozenset() for sub in subjects}
+        opened = await read_revision(session, tables)
+        walked: dict[str, frozenset[str]] | ResultError = {sub: frozenset() for sub in subjects}
+    elif len(subjects) * 3 + 4 <= membership_budget:
+        opened, walked, stored = await _opened_and_closures(session, tables, profile, membership_budget, subjects)
     else:
+        opened = await read_revision(session, tables)
         walked = await _closures(session, tables, profile, membership_budget, subjects)
-        if isinstance(walked, ResultError):
-            return walked
-        closures = walked
+    if isinstance(walked, ResultError):
+        return walked
+    await seam("rights:after-open")
+    closures = walked
     ids = sorted({*subjects, *(group for groups in closures.values() for group in groups)})
     stamped = [*ids, EVERYONE_NAME] if authority.is_anonymous else ids
-    stamp, marks = await _revalidate(session, tables, profile, membership_budget, stamped)
-    rows = await _grant_rows(session, tables, profile, membership_budget, ids)
+    if len(stamped) + len(ids) + 6 <= membership_budget:
+        stamp, marks, rows, closed = await _fetch_cold_rights(
+            session, tables, stamped, grant_ids=ids, include_closed=cache is not None
+        )
+    else:
+        stamp, marks = await _revalidate(session, tables, profile, membership_budget, stamped)
+        rows = await _grant_rows(session, tables, profile, membership_budget, ids)
+        closed = await read_revision(session, tables) if cache is not None else opened
     postures = await inflight_postures(session, tables, profile, membership_budget, marks)
     rows += [GrantRow(EVERYONE_NAME, prefix, level) for prefix, level in postures.items()]
     pending = [mark.path for mark in marks]
-    resolution = Resolution.compile(closures, rows, owner_floor=not authority.is_anonymous, pending=pending)
+    # One caller whose groups are its closure rows: the only kind a statement can read the grants of itself.
+    subject = subjects[0] if stored and len(subjects) == 1 else None
+    resolution = Resolution.compile(
+        closures, rows, owner_floor=not authority.is_anonymous, pending=pending, subject=subject
+    )
     if keeps_folders:
         resolution = resolution.sealed_at(TMP_ROOT)
-    if cache is not None and await read_revision(session, tables) == opened:
+    if cache is not None and closed == opened:
         cache.put(RightsKey(subjects, stamp, marks), stamped, resolution)
     return resolution
 
@@ -719,11 +771,67 @@ class Visibility:
         self._root_exists: dict[bool, dict[str, bool]] = {}
         self._row_predicates: dict[bool, tuple[ColumnElement[bool], int]] = {}
         self._clauses: dict[Table, list[Clause] | None] = {}
+        self._grants_read: list[GrantsRead | None] = []
 
     @property
     def derives_road(self) -> bool:
         """Whether this view names hidden directories on the road to a nameable row — never for anonymous."""
         return self._road
+
+    @property
+    def grants_read(self) -> GrantsRead | None:
+        """What this view's statements read the caller's grants with, or ``None`` where they are sent its pieces.
+
+        A statement reads the grants itself where the engine holds
+        them as a range of paths, the one whose range source is
+        ``unnest``: there the pieces a statement is sent cross a network
+        and a read of the grants does not. Elsewhere nothing crosses a
+        network, and a statement sent its pieces does less work on every
+        candidate than one that reads them. It reads for one named
+        caller whose groups are its closure rows
+        (:attr:`Resolution.subject`) and whose own open ranges number
+        more than :data:`SENT_RANGES`. The
+        final rights must be the rows' covers but for a few pieces: what
+        a relabel in flight widens, the sealed region and a session's
+        folder inside it, each within what one statement spells inline.
+        Every other caller is sent its pieces, as a caller of few grants
+        always is. The verb's statements share one snapshot with the
+        resolution that chose, so the choice opens no window.
+        """
+        if not self._grants_read:
+            self._grants_read.append(self._reading())
+        return self._grants_read[0]
+
+    def listing_read(self, directory: str) -> GrantsRead | None:
+        """What a listing of *directory* settles its roads with in the statement that reads the children, or ``None``.
+
+        One named caller who owns by the plain rule, on an engine whose
+        statements read the grants, however few it holds: a road check
+        sent the caller's grant roots is two to four more statements.
+        ``None`` where the caller derives no road, where its grants
+        cover the directory and everything beneath it, and for every
+        other caller: the listing then asks :meth:`road`.
+        """
+        listing, subject = self._listing, self.resolution.subject
+        if subject is None or not self._road or self._profile.range_source != "unnest":
+            return None
+        if listing.whole or listing.owner_arms != (OwnerArm(subject, (ROOT,)),) or listing.covers_subtree(directory):
+            return None
+        tables = self._tables
+        return GrantsRead(tables.grants, tables.principal_closure, subject, GRANTABLE_LEVELS)
+
+    async def road_among(self, session: AsyncSession, verdicts: Mapping[str, bool | None]) -> set[str]:
+        """The hidden directories of *verdicts* that are on the road, each with the verdict its statement gave it.
+
+        A verdict stands where the rows alone decide the road
+        (:meth:`~vfs.storage.grants.Rights.judged_by_rows`). A directory
+        the statement did not judge, or one the rows do not decide,
+        is asked of :meth:`road`.
+        """
+        decided = self._listing.judged_by_rows(path for path, verdict in verdicts.items() if verdict is not None)
+        found = {path for path in decided if verdicts[path]}
+        rest = [path for path in verdicts if path not in decided]
+        return found | await self.road(session, rest) if rest else found
 
     def admits(self, mapping: Mapping[Any, Any]) -> Rung:
         """The highest rung the caller holds on the row — ``none`` when it may not even name it."""
@@ -772,7 +880,10 @@ class Visibility:
         """
         if self.rights.whole or self._profile.range_source is None or self.rights.empty:
             return None
-        return visible_entries(self._tables.entry, self.rights.ranges(), self.rights.need, self._profile, scope)
+        entry, rights, read = self._tables.entry, self.rights, self.grants_read
+        if read is not None:
+            return visible_entries_through(entry, read, rights.hole_pieces(), rights.need, self._profile, scope)
+        return visible_entries(entry, rights.ranges(), rights.need, self._profile, scope)
 
     def narrow(self, stmt: Select[Any], scope: str | None = None) -> list[Select[Any]]:
         """*stmt*, which reads the entries table, as the statements that fetch only admitted rows.
@@ -799,9 +910,26 @@ class Visibility:
                 self.rights.need,
                 self._profile,
                 include_directories=fold_road,
+                read=self.grants_read,
             )
             self._row_predicates[fold_road] = cached
         return cached
+
+    def _reading(self) -> GrantsRead | None:
+        """:attr:`grants_read`, computed: the caller, the levels at or above the rung, and the restated pieces."""
+        rights, subject = self.rights, self.resolution.subject
+        if subject is None or self._profile.range_source != "unnest" or rights.whole:
+            return None
+        if rights.owner_arms != (OwnerArm(subject, (ROOT,)),) or len(rights.span_pieces().opens) <= SENT_RANGES:
+            return None
+        if subtract(rights.joined, rights.sealed):
+            return None
+        widened, sealed, joined = pieces(rights.widened), pieces(rights.sealed), pieces(rights.joined)
+        if max(len(widened.opens), len(sealed.opens), len(joined.opens)) > INLINE_OPENS:
+            return None
+        levels = tuple(level for level in GRANTABLE_LEVELS if LEVEL_RANK[level] >= rights.need)
+        tables = self._tables
+        return GrantsRead(tables.grants, tables.principal_closure, subject, levels, widened, sealed, joined)
 
     def row_predicate(self, *, include_directories: bool = False) -> tuple[ColumnElement[bool], int] | None:
         """Single-statement ``(predicate, binds)`` for row filtering, or ``None`` for whole views/generic floor."""
@@ -1574,6 +1702,12 @@ async def add_member_rows(
     if exists.first() is None:
         await stamp_principals(session, tables, [member], revision)
         await session.execute(insert(memberships).values(**row))
+        closure_rows = [
+            {"member_id": descendant, "ancestor_id": ancestor}
+            for descendant in (below.reached | {member})
+            for ancestor in (above.reached | {group})
+        ]
+        await _insert_closure_rows(session, tables, profile, membership_budget, closure_rows)
         change = RightsChange(
             verb="add_member",
             path_prefix=None,
@@ -1588,11 +1722,22 @@ async def add_member_rows(
 
 
 async def remove_member_rows(
-    session: AsyncSession, tables: VFSTables, *, group: str, member: str, authority: Authority
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    *,
+    group: str,
+    member: str,
+    authority: Authority,
 ) -> Grants:
     """Remove *member*'s direct membership of *group* — the system actor only; a missing row is a warning.
 
-    A removed row stamps *member*, as ``add_member`` does.
+    A removed row stamps *member*, as ``add_member`` does, and rebuilds
+    ``vfs_principal_closure`` for *member* and its descendants inside the same
+    transaction so diamond paths stay intact. A closure that cannot be
+    recomputed, past the depth bound, refuses the removal, so the
+    transaction rolls back with the rows it deleted.
     """
     if (refusal := membership_refusal("remove_member", group, member, authority)) is not None:
         return refused("remove_member", refusal)
@@ -1612,6 +1757,8 @@ async def remove_member_rows(
             data={"group_id": group, "principal_id": member},
         )
         return Grants(ops=("remove_member",), errors=[fact])
+    if (refusal := await _rebuild_member_closures(session, tables, profile, membership_budget, member)) is not None:
+        return refused("remove_member", refusal)
     await stamp_principals(session, tables, [member], revision)
     change = RightsChange(
         verb="remove_member",
@@ -1641,6 +1788,202 @@ def posture_row(posture: Posture, now: datetime) -> dict[str, object]:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+_COLD_CLOSURE_STMT_KEY: Final = "vfs_cold_closure_stmt"
+_COLD_RIGHTS_STMT_KEY: Final = "vfs_cold_rights_stmt"
+
+
+async def _insert_closure_rows(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    budget: int,
+    rows: Sequence[Mapping[str, object]],
+) -> None:
+    """Idempotently insert transitive closure pairs into ``vfs_principal_closure`` within *budget*."""
+    if not rows:
+        return
+    closure = tables.principal_closure
+    per_stmt = rows_per_statement(budget, rows)
+    if profile.arbitration == "upsert":
+        stmt = (
+            upsert_constructor(profile)(closure)
+            .on_conflict_do_nothing()
+            .execution_options(insertmanyvalues_page_size=per_stmt)
+        )
+        for chunk in chunked(rows, per_stmt):
+            await session.execute(stmt, list(chunk))
+        return
+    members = sorted({str(r["member_id"]) for r in rows})
+    existing: set[tuple[str, str]] = set()
+    for chunk in chunked(members, budget):
+        found = await session.execute(
+            select(closure.c.member_id, closure.c.ancestor_id).where(membership(closure.c.member_id, chunk, profile))
+        )
+        existing.update((str(row.member_id), str(row.ancestor_id)) for row in found)
+    missing = [r for r in rows if (str(r["member_id"]), str(r["ancestor_id"])) not in existing]
+    for chunk in chunked(missing, per_stmt):
+        await session.execute(insert(closure), list(chunk))
+
+
+async def _rebuild_member_closures(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    budget: int,
+    member: str,
+) -> ResultError | None:
+    """Recompute ``vfs_principal_closure`` for *member* and every descendant currently reaching it.
+
+    The refusal of the recomputation is returned, and the caller refuses the write with it.
+    """
+    closure = tables.principal_closure
+    reaching = select(closure.c.member_id).where(closure.c.ancestor_id == member)
+    cleared = delete(closure).where(or_(closure.c.member_id == member, closure.c.member_id.in_(reaching)))
+    gone = await session.execute(cleared.returning(closure.c.member_id))
+    affected = sorted({member, *map(str, gone.scalars())})
+    recomputed = await _closures(session, tables, profile, budget, affected)
+    if isinstance(recomputed, ResultError):
+        return recomputed
+    fresh_rows = [{"member_id": mid, "ancestor_id": anc} for mid, ancestors in recomputed.items() for anc in ancestors]
+    await _insert_closure_rows(session, tables, profile, budget, fresh_rows)
+    return None
+
+
+async def _opened_and_closures(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    budget: int,
+    subjects: Sequence[str],
+) -> tuple[int, dict[str, frozenset[str]] | ResultError, bool]:
+    """The grant revision and each subject's groups in one statement, and whether the closure table held them.
+
+    A membership the closure does not hold sends the read to the walk
+    over the memberships, and the answer then says the groups are not
+    the closure's rows.
+    """
+    unique = sorted(set(subjects))
+    closure = tables.principal_closure
+    stmt = closure.info.get(_COLD_CLOSURE_STMT_KEY)
+    if stmt is None:
+        meta = tables.meta
+        memberships = tables.memberships
+        chk = closure.alias("vfs_cl_chk")
+        c_anc = closure.alias("vfs_cl_anc")
+        m_anc = memberships.alias("vfs_mb_anc")
+        chk2 = closure.alias("vfs_cl_chk2")
+        null_str = sa_cast(null(), String)
+        null_rev = sa_cast(null(), BigInteger)
+        drift_rev = sa_cast(literal(-1), BigInteger)
+        rev_leg = select(
+            null_str.label("member_id"),
+            null_str.label("ancestor_id"),
+            meta.c.grant_revision.label("rev"),
+        ).where(meta.c.id == 1)
+        closure_leg = select(
+            closure.c.member_id.label("member_id"),
+            closure.c.ancestor_id.label("ancestor_id"),
+            null_rev.label("rev"),
+        ).where(closure.c.member_id.in_(bindparam("subs", expanding=True)))
+        missing_direct = (
+            ~select(literal(1))
+            .where(
+                chk.c.member_id == memberships.c.principal_id,
+                chk.c.ancestor_id == memberships.c.group_id,
+            )
+            .exists()
+        )
+        drift_leg = select(null_str, null_str, drift_rev).where(
+            memberships.c.principal_id.in_(bindparam("subs", expanding=True)), missing_direct
+        )
+        missing_trans = (
+            ~select(literal(1))
+            .where(
+                chk2.c.member_id == c_anc.c.member_id,
+                chk2.c.ancestor_id == m_anc.c.group_id,
+            )
+            .exists()
+        )
+        trans_drift_leg = (
+            select(null_str, null_str, drift_rev)
+            .select_from(c_anc.join(m_anc, m_anc.c.principal_id == c_anc.c.ancestor_id))
+            .where(c_anc.c.member_id.in_(bindparam("subs", expanding=True)), missing_trans)
+        )
+        stmt = union_all(rev_leg, closure_leg, drift_leg, trans_drift_leg)
+        closure.info[_COLD_CLOSURE_STMT_KEY] = stmt
+    opened = 0
+    drifted = False
+    closed_map: dict[str, set[str]] = {sub: set() for sub in unique}
+    for row in await session.execute(stmt, {"subs": unique}):
+        if row.member_id is not None:
+            closed_map[str(row.member_id)].add(str(row.ancestor_id))
+        elif row.rev == -1:
+            drifted = True
+        else:
+            opened = int(row.rev or 0)
+    if drifted:
+        return opened, await _closures(session, tables, profile, budget, subjects), False
+    return opened, {sub: frozenset(closed_map[sub]) for sub in subjects}, True
+
+
+async def _fetch_cold_rights(
+    session: AsyncSession,
+    tables: VFSTables,
+    stamped: Sequence[str],
+    *,
+    grant_ids: Sequence[str],
+    include_closed: bool,
+) -> tuple[int, tuple[Mark, ...], list[GrantRow], int]:
+    """The principals' greatest stamp, every relabel mark, their grant rows and the closing revision: one statement.
+
+    Three columns serve the four legs: the third is a grant's level, and the
+    revision as text on the three small legs, so a grant row computes no
+    value for a column another leg owns. A row is told by which of the first
+    two is NULL.
+    """
+    grants = tables.grants
+    cache_key = (_COLD_RIGHTS_STMT_KEY, include_closed)
+    stmt = grants.info.get(cache_key)
+    if stmt is None:
+        revisions = tables.principal_revisions
+        relabels = tables.relabels
+        null_str = sa_cast(null(), String)
+        stamp_leg = select(
+            null_str.label("principal_id"),
+            null_str.label("path_prefix"),
+            sa_cast(func.max(revisions.c.revision), String).label("value"),
+        ).where(revisions.c.principal_id.in_(bindparam("stamps", expanding=True)))
+        legs = [
+            stamp_leg,
+            select(null_str, relabels.c.path_prefix, sa_cast(relabels.c.revision, String)),
+            select(grants.c.principal_id, grants.c.path_prefix, grants.c.level).where(
+                grants.c.principal_id.in_(bindparam("grants", expanding=True))
+            ),
+        ]
+        if include_closed:
+            meta = tables.meta
+            closed_leg = select(sa_cast(literal(""), String), null_str, sa_cast(meta.c.grant_revision, String))
+            legs.append(closed_leg.where(meta.c.id == 1))
+        stmt = union_all(*legs)
+        grants.info[cache_key] = stmt
+
+    params: dict[str, object] = {"stamps": sorted(set(stamped)), "grants": sorted(set(grant_ids))}
+    stamp = 0
+    closed = 0
+    marks: list[Mark] = []
+    rows: list[GrantRow] = []
+    for principal, prefix, value in await session.execute(stmt, params):
+        if principal is None and prefix is None:
+            stamp = int(value or 0)
+        elif principal is None:
+            marks.append(Mark(str(prefix), int(value)))
+        elif prefix is None:
+            closed = int(value or 0)
+        else:
+            rows.append(GrantRow(str(principal), str(prefix), value))
+    marks.sort(key=lambda mark: mark.path)
+    return stamp, tuple(marks), rows, closed
 
 
 async def _closures(
