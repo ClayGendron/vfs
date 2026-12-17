@@ -52,7 +52,7 @@ Out: `src/vfs/models/rows.py` and `src/vfs/storage/backends/database/reads.py`, 
 
 ## Choices to confirm
 
-1. **Whether the name index is keyed so that it gives no `name` order.** The options are to leave it on `(name, path)`, or to key it on an expression such as `lower(name)` beside `path` and add the same expression to the one-name glob's statement. The side taken is to leave it, because no run showed a page costing more than a page, and the change touches an index on every storage. A ruling for the expression key restores the pin of the page to the children index alone.
+1. **Ruled on 2026-12-17: whether the name index is keyed so that it gives no `name` order.** It is left on `(name, path)`. The plan that reads more than a page needs three things at once: a page whose bound sorts near the top of every name of the storage, statistics gathered before many rows that sort after the bound were written, and a tie broken toward the name index. Where it happens the answer is still right, one page reads at most the rows written since the last statistics pass, and the next pass ends it; and the repair, were it wanted after a release, is one index built again without stopping the application. The options were to leave it on `(name, path)`, or to key it on an expression such as `lower(name)` beside `path` and add the same expression to the one-name glob's statement. The side taken is to leave it, because no run showed a page costing more than a page, and the change touches an index on every storage. A ruling for the expression key restores the pin of the page to the children index alone.
 
 ## One line
 
