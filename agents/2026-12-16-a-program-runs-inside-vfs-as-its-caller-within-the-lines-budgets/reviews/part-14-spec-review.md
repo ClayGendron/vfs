@@ -140,41 +140,41 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-H1:
+H1: Applied, the finding checked against the job spec (its `spec.md:259`, `:253`, `:530`, `:839`, `:901`, READ). Decision 4 is the fix text, `RunningRun` gaining `seen` and `starts`; the Builds on sentence became a section, "What this part asks of the job spec", with five amendments, one sentence each: decision 8 twice, decisions 37 and 40 together, decision 20, and decision 22 for H2's dispatch; the refusal after a change is made inside `interrupt` (decision 2); `_admit` holds the comparison (decisions 10, 22).
 
-H2:
+H2: Applied. Decision 20 and choice 6 are the fix text; the report is filed as its own spec, `../2026-12-17-an-approved-exec-judges-each-call-its-script-makes/spec.md`, cited in Builds on and decision 20, and listed as the job spec's fifth amendment.
 
-H3:
+H3: Applied, and widened. Decision 11 states what an answer binds: the caller and the run's document through the job, the place, the canonical digest (verb, every checked argument, bodies by SHA-256, `if_vid`, `append`, `parents`, `exist_ok`, `cascade`, a destination, `replace`, an edit's strings), and part 4's `seen` record; a changed step is judged afresh (decisions 11, 12, 14). Decision 13 caps a run job at eight starts, the eighth refusing its ask with `EINVAL` and finishing the job. A new probe, `part_14_what_an_answer_binds_when_a_run_asks_twice`, confirmed both cases against wasiverse with a simulated ask: the replaced stored step never finished in eight starts, and a path-only binding carried out a body never approved. The mkdir probe shows a step holds more than its path. Both of the finding's tests, and a cap test, are in Tests.
 
-M1:
+M1: Applied in decisions 17 and 21; Builds on names the ruling of 2026-12-05 over the job spec's decision 17.
 
-M2:
+M2: Applied in decision 5: the door answers a `vfs.cancelled` payload, "the run is ending", as part 13 decision 8(c); the test's assertion is the payload's text and data.
 
-M3:
+M3: Applied in decision 11: the run's document keeps the `seen` record, and a read that moved leaves the answer unused; test `test_a_file_read_before_the_ask_that_changed_stops_the_job_again`.
 
-M4:
+M4: Applied in decisions 9 and 19, and as the line spec's amendment under "What this part asks of the job spec"; the refusal uses decision 24's words.
 
-M5:
+M5: Applied in decisions 10, 19 and 24: `carry_out` calls the kernel's `exec`, a session through `GuardedRouter.for_job`, and a run through a session waits on the job spec's fourth landing.
 
-M6:
+M6: Applied with the other side taken: a `mkdir` is not a change (decision 2, Terms, choice 7). The new mkdir probe shows a second `mkdir` with `parents` and `exist_ok` succeeds with the folder's vid unchanged, and as the provider sends it answers `vfs.exists` with the vid unchanged; `os.makedirs(exist_ok=True)` sends no `mkdir` for a folder that is there (part 4). The cost, an empty folder after a denial, is in the docs; the test is `test_a_mkdir_before_the_ask_still_stops_the_run`.
 
-M7:
+M7: Applied as decision 14 and choice 8: no seed, because a stored seed makes every drawn token, `secrets` included, readable from the job's row; a changed step is asked about again, up to decision 13's cap; the docs tell a script's writer to name and fill the asked call from what it read. The "Not checked" line is removed.
 
-M8:
+M8: Applied as the fix text under "Earlier decisions this reverses", with three changes: the row's third column adds "`_admit`'s branch for an approved place" and names the job spec's decisions 8, 20, 22, 37 and 40; part 4's sentence drops `mkdir` from the changes and adds "a `mkdir` does not set it" (M6).
 
-L1:
+L1: Applied in decisions 7 and 18 (`claims_at_stop`).
 
-L2:
+L2: Applied in decision 8; the join test counts two runs.
 
-L3:
+L3: Applied in decision 16.
 
-L4:
+L4: Applied in decision 9 and Cost, "Per call".
 
-L5:
+L5: Applied in decision 8; test `test_a_stop_that_loses_to_the_deadline_cancels_its_job`.
 
-L6:
+L6: Applied: `limits.within` and `decisions.within` are named in full wherever either appears.
 
-L7:
+L7: Applied: parts 3, 4 and 5 "reviewed, standing 'Not yet'"; `RUN_PLACES` cited to part 5; "the job spec's decision N" throughout; the environment's retention under decision 21 and the docs, not Left as it is, to keep one statement; the line on `JOB_CLAIM_SECONDS` in decision 18, beside the rule it meets, not under Cost.
 
 ## Verdict
 

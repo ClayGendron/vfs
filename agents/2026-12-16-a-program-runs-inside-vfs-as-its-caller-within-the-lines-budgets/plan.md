@@ -202,7 +202,7 @@ Parts 2 to 7, 9 and 11 are the core: the 0.1.0 promise is false without any of t
 
 ## What each part owns
 
-A name is made by one part and read by the others. The package `src/vfs/programs/` is new. Each module is made by one part; a later part adds to it only where this table says so (parts 4, 9, 11, 12 and 13), and never changes what the making part decided.
+A name is made by one part and read by the others. The package `src/vfs/programs/` is new. Each module is made by one part; a later part adds to it only where this table says so (parts 4, 9, 11, 12, 13 and 14), and never changes what the making part decided.
 
 | Part | Names it makes | What it changes that exists |
 |---|---|---|
@@ -218,7 +218,7 @@ A name is made by one part and read by the others. The package `src/vfs/programs
 | 11 | the row of part 6's table for `js`, which may be empty, and what `node`, `bun` and `qjs` each run | part 6's table alone |
 | 12 | the kernel's arm for a stored module: the one call site of `run_wasm_async`, the bound on a module's size, and the order of the checks | spec 5 part 8's decisions 8, 11 and 12, last row, and 1 and 20 for a module; `SCRIPT_TEXT_COLUMNS`, `read_stored_script`, `_check_bit_and_size` and `_check_bytes_row` (`src/vfs/shell/scripts.py`); `ShellBudgets` and `HOST_BUDGETS` (`src/vfs/shell/budgets.py`); `run_stored_script_streams`' answer; part 5 decisions 18 and 23 at its call site; part 6's conversion of an end, as `streams_of` in `words.py`; the kernel's `_module_salt` (`src/vfs/base.py`) |
 | 13 | `src/vfs/programs/door.py`: the set of verbs a program may call through the door, each as a wasiverse tool called as the caller, and what each answers | part 6's `run_word` (decision 10: `Door` made beside `CallerFiles`, and `_DOOR` set in the run's coroutine), its one call (decision 11: `**door_keywords(...)`), its decision 20 (the door's faults counted in the one warning) and its test `test_the_one_call_is_closed` (for a run without the ask); part 5's `RunBudget.keywords` and its `tool_calls` row |
-| 14 | how a door call or a file call that a policy asks about stops a run, and how the run continues | part 13's door, and spec 3's job once built |
+| 14 | `src/vfs/programs/stops.py`: the run job's kind, `RunningRun`, the place and the approved places; what a door call or a file call that a policy asks about does to a run, and how the run continues | part 3's provider (the branch that reads an interrupted answer and sets `Stop.asked`, three rows of `ERRNO_OF`); part 4's write half (it sets the running run's `changed`); part 5's `Stop.asked`, its row of `ENDS`, and `charge`'s `ECANCELED` after a stop; part 6's `run_word` (the running run set around a run, the interrupted `Run`); part 13's `Door._call` (the same branch, and the answer after a stop); `_admit`'s branch for an approved place; `decisions.outside` and its call in `_exec_core` where the job spec's third landing does not carry them; the job spec's decisions 8, 20, 22, 37 and 40 once built, by the amendments part 14 names |
 
 ### Where two parts meet
 

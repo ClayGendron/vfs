@@ -120,7 +120,7 @@ A program's reads must be the caller's reads, or a program is a way round a gran
 
 ### The errno a program sees
 
-19. **One table, `ERRNO_OF: Mapping[ErrorKind, Errno]`, gives the errno of a refused verb, and its key is `kind_family` of the first failure's kind.** Its 25 read rows:
+19. **One table, `ERRNO_OF: Mapping[ErrorKind, Errno]`, gives the errno of a refused verb, and its key is `kind_family` of the first failure's kind.** Its 25 read rows: Part 14 adds three rows, `interrupt.denied` to `EACCES` and `interrupted` and `interrupt.cancelled` to `ECANCELED`, and one branch: a verb whose answer is interrupted sets the meter's `Stop.asked` (added on 2026-12-17 after the review of part 14).
 
     | vfs kinds | errno |
     |---|---|
