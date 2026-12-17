@@ -43,7 +43,7 @@ from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Entry
 from vfs.paths import Path
-from vfs.pattern_matching import composed_pattern
+from vfs.pattern_matching import ScopeChannel, composed_pattern
 from vfs.results import ErrorKind, Severity
 from vfs.results.kinds import ENGINE_ERROR_KEY
 from vfs.storage.backends.database import DatabaseStorage
@@ -348,7 +348,7 @@ class TestPlannerStatistics:
         storage = DatabaseStorage(url=_copied(large_store, tmp_path))
         rows = await _stat_rows(storage, "vfs_entries")
         indexes = await _index_list(storage, "vfs_entries")
-        assert len(rows) == len(indexes) == 18
+        assert len(rows) == len(indexes) == 19
         assert await _rows_analyzed(storage) == "11201 11201"
         await storage.close()
 
@@ -886,7 +886,7 @@ class TestPlannerStatistics:
         assert (await storage.write(entries=plan_shaped_entries(LARGE_ROOTS), parents=True)).success is True
         await storage._host.settle_statistics()
         rows = await _stat_rows(storage, "vfs_entries")
-        assert len(rows) == len(await _index_list(storage, "vfs_entries")) == 18
+        assert len(rows) == len(await _index_list(storage, "vfs_entries")) == 19
         assert invalidations == []
         await storage.close()
         assert (await storage.first_touch()).success is True
@@ -933,6 +933,37 @@ class TestPlannerStatistics:
             assert all(detail.startswith("SEARCH vfs_entries") for detail in entry_details), details
             assert all("ix_vfs_entries_encoded_kind" in detail for detail in entry_details), details
         await storage.close()
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize("others", [2_000, 20_000])
+    async def test_a_page_of_a_name_glob_is_one_seek_of_the_name_index(self, tmp_path, others: int) -> None:
+        """Guards: a glob for one name read off the kind index, every file row and a sort, the cost of the
+        corpus; the mutants are the name's LIKE kept and the live name index left out of the schema."""
+        url = _fresh_url(tmp_path)
+        storage = DatabaseStorage(url=url)
+        files = [Entry(path=Path(f"/r{index % 100:03d}/f{index:05d}.md"), content="x") for index in range(others)]
+        files += [Entry(path=Path(f"/r{index:03d}/s{index}/SKILL.md"), content="x") for index in range(10)]
+        assert (await storage.write(entries=files, parents=True)).success is True
+        await storage._host.settle_statistics()
+        await storage.close()
+        for emptied in (False, True):
+            if emptied:
+                _empty_statistics(url)
+            storage = DatabaseStorage(url=url)
+            selects = _recorded_selects(storage._host.engine)
+            first = await storage.glob(patterns=("SKILL.md",), kind="file", limit=5)
+            assert [str(row.path) for row in first.rows] == [f"/r{index:03d}/s{index}/SKILL.md" for index in range(5)]
+            keyed = await storage.glob(patterns=("SKILL.md",), kind="file", limit=5, after=first.rows[-1].path)
+            assert len(keyed.rows) == 5
+            scope = ScopeChannel(roots=(Path("/r003"),), arms=("SKILL.md",))
+            rooted = await storage.glob(patterns=(), kind="file", limit=5, scope=scope)
+            assert [str(row.path) for row in rooted.rows] == ["/r003/s3/SKILL.md"]
+            assert len(selects) == 3, [statement for statement, _ in selects]
+            for statement, parameters in selects:
+                details = await _plan(storage, statement, parameters)
+                assert any("ix_vfs_entries_live_name" in detail for detail in details), (emptied, details)
+                assert not any("TEMP B-TREE" in detail for detail in details), (emptied, details)
+            await storage.close()
 
     @pytest.mark.slow
     async def test_a_partial_callers_overlay_fetch_keeps_its_seek_under_statistics(self, tmp_path, large_store) -> None:

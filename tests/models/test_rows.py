@@ -47,6 +47,7 @@ from vfs.models.rows import (
     ENTRY_CONTENT_FIELDS,
     ENTRY_ROW_ONLY_COLUMNS,
     ENTRY_UNSTATED_FIELDS,
+    LIVE_NAME_INDEX,
     MAX_PRINCIPAL_ID_LENGTH,
     MODEL_COLUMN_RENAMES,
     MODEL_FIELD_ONLY,
@@ -258,9 +259,9 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
 
-    def test_the_schema_format_is_41(self) -> None:
-        # Adds the column undoes to vfs_session_changes: the row a rewind's step closed.
-        assert SCHEMA_FORMAT_VERSION == 41
+    def test_the_schema_format_is_42(self) -> None:
+        # Adds the live name index: a glob for one whole name seeks it, not every file row.
+        assert SCHEMA_FORMAT_VERSION == 42
 
     def test_the_family_holds_the_session_changes_table_its_key_and_its_one_index(self, tables: VFSTables) -> None:
         changes = tables.session_changes
@@ -672,6 +673,7 @@ class TestBuildVFSTables:
         sides = {
             "ix_vfs_entries_live_children": (["parent_id", "name"], "deleted_at IS NULL"),
             "ix_vfs_entries_live_path": (["path"], "deleted_at IS NULL"),
+            LIVE_NAME_INDEX: (["name", "path"], "deleted_at IS NULL"),
             "ix_vfs_entries_deleted_at": (["deleted_at"], "deleted_at IS NOT NULL"),
         }
         for name, (columns, predicate) in sides.items():

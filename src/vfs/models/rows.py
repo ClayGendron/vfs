@@ -147,11 +147,13 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 41
+SCHEMA_FORMAT_VERSION: Final = 42
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
 LIVE_PATH_INDEX: Final = "ix_vfs_entries_live_path"
+# The live rows by name, in path order: a glob for one whole name seeks it and reads no other row.
+LIVE_NAME_INDEX: Final = "ix_vfs_entries_live_name"
 
 # ULIDs render as 26 Crockford-base32 characters.
 ULID_LENGTH: Final = 26
@@ -524,6 +526,7 @@ def build_vfs_tables(
         # A listing page seeks the live rows alone, so a tombstone in its range costs no read.
         Index(LIVE_CHILDREN_INDEX, "parent_id", "name", **_on_side(trashed=False)),
         Index(LIVE_PATH_INDEX, "path", **_on_side(trashed=False)),
+        Index(LIVE_NAME_INDEX, "name", "path", **_on_side(trashed=False)),
         # The newest deleted row at a path is the last entry for it here, the generation breaking a tie,
         # and the second index leads to the newest one caller owns there.
         Index("ix_vfs_entries_trashed_path", "path", "deleted_at", "name_generation", **_on_side(trashed=True)),
