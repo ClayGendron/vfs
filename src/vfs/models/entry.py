@@ -93,9 +93,10 @@ def relative_spelling(raw: object) -> str | None:
 
     A plain ``str`` with no leading slash, the empty string included. A
     :class:`~vfs.paths.Path` is absolute wherever it is used, so it is never
-    a relative spelling, whatever text it was built from.
+    a relative spelling, whatever text it was built from: every ``Path`` starts
+    with ``/``, so the ``startswith`` check already answers it.
     """
-    if isinstance(raw, str) and not isinstance(raw, Path) and not raw.startswith("/"):
+    if isinstance(raw, str) and not raw.startswith("/"):
         return raw
     return None
 

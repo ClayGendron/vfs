@@ -606,15 +606,17 @@ class ToolContextLifecycle:
         request_key: str | None,
     ) -> Coroutine[Any, Any, Rows[Change]]:
         cwd = str(self._cwd)
+        # Joined here, on the caller's thread: the batch's hop may run the verb's lambda on the loop.
+        joined_path, joined_vids = _join_opt_path(cwd, path), _join_vid_map(cwd, if_vids)
         return _joined_then(
             _join_entries(cwd, entries),
             lambda joined: self._fs.write(
                 joined,
-                path=_join_opt_path(cwd, path),
+                path=joined_path,
                 content=content,
                 data=data,
                 if_vid=if_vid,
-                if_vids=_join_vid_map(cwd, if_vids),
+                if_vids=joined_vids,
                 if_absent=if_absent,
                 append=append,
                 parents=parents,
@@ -723,12 +725,13 @@ class ToolContextLifecycle:
         request_key: str | None,
     ) -> Coroutine[Any, Any, Rows[EdgeChange]]:
         cwd = str(self._cwd)
+        joined_source, joined_target = _join_opt_path(cwd, source), _join_opt_path(cwd, target)
         return _joined_then(
             _join_edges(cwd, edges),
             lambda joined: self._fs.mkedge(
                 joined,
-                source=_join_opt_path(cwd, source),
-                target=_join_opt_path(cwd, target),
+                source=joined_source,
+                target=joined_target,
                 edge_type=edge_type,
                 provenance=provenance,
                 request_key=request_key,
@@ -745,12 +748,13 @@ class ToolContextLifecycle:
         request_key: str | None,
     ) -> Coroutine[Any, Any, Rows[EdgeChange]]:
         cwd = str(self._cwd)
+        joined_source, joined_target = _join_opt_path(cwd, source), _join_opt_path(cwd, target)
         return _joined_then(
             _join_edges(cwd, edges),
             lambda joined: self._fs.rmedge(
                 joined,
-                source=_join_opt_path(cwd, source),
-                target=_join_opt_path(cwd, target),
+                source=joined_source,
+                target=joined_target,
                 edge_type=edge_type,
                 request_key=request_key,
                 authority=self._authority,

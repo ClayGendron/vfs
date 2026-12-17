@@ -19,6 +19,7 @@ import sys
 import threading
 import uuid
 import warnings
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
@@ -4658,6 +4659,7 @@ async def test_a_relative_batch_of_256_models_is_joined_in_one_hop(monkeypatch: 
             hops.append(1)
             return real_pool().submit(work)
 
+    # Only the join's hop is counted: the write kernel's own measurement hops go through vfs.offload's name.
     monkeypatch.setattr(tool_context_module, "offload_pool", CountingPool)
 
     @tool
@@ -4678,6 +4680,38 @@ async def test_a_relative_batch_of_256_models_is_joined_in_one_hop(monkeypatch: 
         r = await fs.exec("/bin/batch", arguments={"size": size, "edges": edges}, cwd="/work", authority=SYSTEM)
         assert r.success and r.stdout == f"{size}\n", r.stderr
         assert len(hops) == hopped
+    await fs.close()
+
+
+async def test_a_sync_tools_relative_batch_reads_its_mappings_on_the_tools_thread() -> None:
+    """Mutant: join a sync tool's ``if_vids`` after the batch's hop, on the kernel loop thread."""
+    seen: list[threading.Thread] = []
+    tool_threads: list[threading.Thread] = []
+
+    class ThreadRecordingVids(Mapping[str, Literal["absent"]]):
+        def __getitem__(self, key: str) -> Literal["absent"]:
+            return {"f0.md": "absent"}[key]
+
+        def __iter__(self) -> Iterator[str]:
+            seen.append(threading.current_thread())
+            return iter(("f0.md",))
+
+        def __len__(self) -> int:
+            return 1
+
+    @tool
+    def plain_batch(ctx: ToolContext) -> int:
+        tool_threads.append(threading.current_thread())
+        entries = [Entry(path=f"f{i}.md", content="x") for i in range(MEASURE_OFFLOAD_ITEMS)]
+        return len(ctx.write(entries, if_vids=ThreadRecordingVids()).rows)
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(plain_batch)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+    r = await fs.exec("/bin/plain_batch", cwd="/work", authority=SYSTEM)
+    assert r.success and r.stdout == f"{MEASURE_OFFLOAD_ITEMS}\n", r.stderr
+    assert seen and set(seen) == set(tool_threads)
+    assert threading.current_thread() not in seen
     await fs.close()
 
 

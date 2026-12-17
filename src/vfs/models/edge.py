@@ -64,8 +64,10 @@ class Edge(BaseModel):
         """Keep the caller's relative spelling of each end beside the ``/``-rooted end it built."""
         edge = handler(data)
         if isinstance(data, dict):
-            edge._relative_source = relative_spelling(data.get("source"))
-            edge._relative_target = relative_spelling(data.get("target"))
+            if (source := relative_spelling(data.get("source"))) is not None:
+                edge._relative_source = source
+            if (target := relative_spelling(data.get("target"))) is not None:
+                edge._relative_target = target
         return edge
 
     @field_validator("weight", "distance")
