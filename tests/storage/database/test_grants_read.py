@@ -14,11 +14,9 @@ The verbs are judged against the same verbs sent the caller's pieces.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import random
-import sqlite3
-from contextlib import asynccontextmanager, closing, contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -30,7 +28,7 @@ from tests.support.database_helpers import _url, begin_as_writer
 from tests.support.grant_worlds import BASE, SIBLINGS, USERS, Layout, random_world
 from tests.support.oracles.grants import GrantWorld, set_rank
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
-from tests.support.statements import is_statistics_statement, sqlite_steps
+from tests.support.statements import is_statistics_statement
 from vfs.authority import EVERYONE_NAME, Authority, Principal
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Edge, Entry
@@ -155,6 +153,8 @@ async def test_a_statement_reads_exactly_what_the_callers_rows_cover(env_var: st
     Every case's rows are stored for a caller of its own. No entry is owned and no label admits, so each
     statement returns the granted paths alone: a filter over every entry, and the visible set under each scope,
     which must also name no path twice. A stranger holds the root and a group nobody is in holds every name.
+    A server's statements read the rows themselves; the statements a view builds are judged on both engines,
+    where these few rows are sent as pieces.
     """
     async with _engine_leg(env_var) as storage:
         await _write(storage, TOUCHING)
@@ -172,28 +172,39 @@ async def test_a_statement_reads_exactly_what_the_callers_rows_cover(env_var: st
         entry, tables = host.tables.entry, host.tables
         async with host.session_factory() as session:
             found = (await session.execute(select(entry.c.path, entry.c.everyone_level, entry.c.owner_id))).all()
-            assert {row.everyone_level for row in found} == {0} and {row.owner_id for row in found} == {None}
-            paths = sorted(row.path for row in found)
-            checked = 0
-            for number, (name, rows) in enumerate(cases):
-                for rung in READ_RUNGS:
-                    need = LEVEL_RANK[rung]
-                    held = [prefix for _, prefix, level in rows if LEVEL_RANK[level] >= need]
-                    granted = [path for path in paths if any(covers(prefix, path) for prefix in held)]
-                    levels = tuple(level for level in GRANTABLE_LEVELS if LEVEL_RANK[level] >= need)
-                    twice = any(covers(a, b) for i, a in enumerate(held) for j, b in enumerate(held) if i != j)
-                    for nested in {True, twice}:
-                        read = GrantsRead(tables.grants, tables.principal_closure, f"u{number}", levels, nested=nested)
+        assert {row.everyone_level for row in found} == {0} and {row.owner_id for row in found} == {None}
+        paths = sorted(row.path for row in found)
+        checked = read_through = 0
+        for number, (name, rows) in enumerate(cases):
+            for rung in READ_RUNGS:
+                need = LEVEL_RANK[rung]
+                held = [prefix for _, prefix, level in rows if LEVEL_RANK[level] >= need]
+                granted = [path for path in paths if any(covers(prefix, path) for prefix in held)]
+                levels = tuple(level for level in GRANTABLE_LEVELS if LEVEL_RANK[level] >= need)
+                async with _viewed(storage, Authority.of(Principal(f"u{number}")), rung) as (session, view):
+                    statements: list[tuple[Any, list[str]]] = []
+                    row_filter = view.row_predicate()
+                    if row_filter is not None:
+                        statements.append((select(entry.c.path).where(row_filter[0]), granted))
+                    read = GrantsRead(tables.grants, tables.principal_closure, f"u{number}", levels)
+                    if env_var is not None:
                         predicate, _ = row_visible(entry, NO_PIECES, (), NO_PIECES, need, host.profile, read=read)
-                        passed = await _paths(session, select(entry.c.path).where(predicate))
-                        assert passed == granted, (name, rung, nested)
-                        for scope in SCOPES:
-                            visible = visible_entries_through(entry, read, NO_PIECES, need, host.profile, scope)
-                            stmt = select(entry.c.path).join(visible, visible.c.entry_id == entry.c.entry_id)
-                            beneath = [p for p in granted if scope is None or (p != scope and covers(scope, p))]
-                            assert await _paths(session, stmt) == beneath, (name, rung, nested, scope)
-                            checked += 1
-        assert checked >= len(cases) * len(READ_RUNGS) * len(SCOPES)
+                        statements.append((select(entry.c.path).where(predicate), granted))
+                    for scope in SCOPES:
+                        beneath = [p for p in granted if scope is None or (p != scope and covers(scope, p))]
+                        sets = [view.entries(scope)]
+                        if env_var is not None:
+                            sets.append(visible_entries_through(entry, read, NO_PIECES, need, host.profile, scope))
+                            read_through += 1
+                        for visible in sets:
+                            if visible is not None:
+                                joined = select(entry.c.path).join(visible, visible.c.entry_id == entry.c.entry_id)
+                                statements.append((joined, beneath))
+                                checked += 1
+                    for stmt, expected in statements:
+                        assert await _paths(session, stmt) == expected, (name, rung, str(stmt)[:200])
+        assert checked >= len(cases) * len(READ_RUNGS) * len(SCOPES) // 2
+        assert read_through == (0 if env_var is None else len(cases) * len(READ_RUNGS) * len(SCOPES))
 
 
 # ---------------------------------------------------------------------------
@@ -209,8 +220,9 @@ async def test_a_view_that_reads_grants_admits_what_the_pointwise_oracle_admits(
     """Guards the statements that read the grants admitting a row the rows, the labels and the owners do not.
 
     Random worlds share one mount, each beneath its own directory with its own principals, so every caller is
-    judged beside the rows of the others. Every caller of one subject is made to read its grants, whatever it
-    holds. Its filter and its visible set, under each scope, must name exactly the paths the oracle admits.
+    judged beside the rows of the others. On a server every caller of one subject is made to read its grants,
+    whatever it holds; on SQLite every caller is sent its pieces. Its filter and its visible set, under each
+    scope, must name exactly the paths the oracle admits.
     """
     monkeypatch.setattr(rights_module, "SENT_RANGES", -1)
     rng = random.Random(4242)
@@ -243,8 +255,9 @@ async def test_a_view_that_reads_grants_admits_what_the_pointwise_oracle_admits(
                             stmt = stmt.join(visible, visible.c.entry_id == entry.c.entry_id)
                             beneath = [p for p in admitted if scope is None or (p != scope and covers(scope, p))]
                             assert await _paths(session, stmt) == beneath, (world.grants, subjects, rung, scope)
-        # No world's root row is the mount's, so no caller holds the whole mount and every one reads.
-        assert (reading, sent) == (PLACED * len(USERS) * len(GRANTABLE_LEVELS), 0)
+        # No world's root row is the mount's, so no caller holds the whole mount: a server reads for every one.
+        views = PLACED * len(USERS) * len(GRANTABLE_LEVELS)
+        assert (reading, sent) == ((0, views) if env_var is None else (views, 0))
 
 
 # ---------------------------------------------------------------------------
@@ -289,15 +302,15 @@ async def test_a_reading_statement_restates_a_sealed_tmp_a_session_folder_and_a_
         callers = (ann, ann.in_session(folder))
 
         at_rest = await _restated(storage, callers)
-        assert at_rest == {("list", True), ("read", True), ("read_write", False)}
+        assert at_rest == _taken(env_var, {("list", True), ("read", True), ("read_write", False)})
 
         await _hold_posture(storage, "/open", "read")
         widened = await _restated(storage, callers)
-        assert widened == {("list", True), ("read", True), ("read_write", False)}
+        assert widened == _taken(env_var, {("list", True), ("read", True), ("read_write", False)})
 
         await _hold_posture(storage, "/big", "list")
         past_the_limit = await _restated(storage, callers)
-        assert past_the_limit == {("list", False), ("read", True), ("read_write", False)}
+        assert past_the_limit == _taken(env_var, {("list", False), ("read", True), ("read_write", False)})
 
         await _finish_relabels(storage)
         assert await _restated(storage, callers) == at_rest
@@ -324,7 +337,8 @@ async def test_a_folder_joined_outside_every_seal_is_sent_with_the_callers_piece
                 session, host.tables, host.profile, host.membership_budget, ann, None, keeps_folders=False
             )
             assert isinstance(plain, rights_module.Resolution)
-            assert view_for(plain, "read", host, ann, stamps=False).grants_read is not None
+            reads = view_for(plain, "read", host, ann, stamps=False).grants_read is not None
+            assert reads == (env_var is not None)
             view = view_for(plain.through("/docs/d03"), "read", host, ann, stamps=False)
             assert view.grants_read is None
             await view.prepare(session)
@@ -363,7 +377,7 @@ async def test_every_read_verb_answers_the_same_reading_grants_as_sent_them(
             reads.clear()
             with _sent(storage) as read_through:
                 reading = await _answers(storage, ann)
-            assert len(reads) >= 8, (step, len(reads))
+            assert len(reads) >= 8 if env_var is not None else reads == [], (step, len(reads))
             with monkeypatch.context() as patched, _sent(storage) as bound:
                 patched.setattr(rights_module, "SENT_RANGES", 1_000_000)
                 reads.clear()
@@ -408,10 +422,8 @@ async def test_every_read_verb_answers_the_same_reading_grants_as_sent_them(
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("env_var", EITHER_ENGINE)
-async def test_a_reading_call_sends_the_same_statements_and_values_whatever_the_caller_holds(
-    env_var: str | None,
-) -> None:
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+async def test_a_reading_call_sends_the_same_statements_and_values_whatever_the_caller_holds(env_var: str) -> None:
     """Guards a statement whose text or bound values grow with the rows a caller holds.
 
     Three callers hold 9, 250 and 10,000 rows, the first nine of each on the same live directories, so each
@@ -420,15 +432,7 @@ async def test_a_reading_call_sends_the_same_statements_and_values_whatever_the_
     listing is left out: its road check is sent the prefixes a caller holds.
     """
     async with _engine_leg(env_var, embedder=HashEmbeddingProvider(16)) as storage:
-        files = {f"/shares/s{n:05d}/doc.txt": f"needle shared words {n}" for n in range(HOLDINGS[0])}
-        files |= {"/hidden/h.txt": "needle hidden words", "/pub/p.txt": "needle public words"}
-        await _write(storage, files)
-        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
-        assert (await storage.set_posture(path=Path("/pub"), posture="read", authority=SYSTEM)).success is True
-        assert (await storage.rebuild()).success is True
-        callers = [f"c{held:05d}" for held in HOLDINGS]
-        held = dict(zip(callers, HOLDINGS, strict=True))
-        await _hold(storage, [(c, f"/shares/s{n:05d}", "read") for c in callers for n in range(held[c])])
+        callers = await _seed_holdings(storage)
         told: dict[str, tuple[object, list[tuple[str, str]]]] = {}
         for caller in callers:
             who = Authority.of(Principal(caller))
@@ -499,63 +503,30 @@ async def test_postgres_reads_the_grants_once_and_seeks_each_range_whatever_its_
 
 
 @pytest.mark.slow
-async def test_sqlite_reads_the_grants_once_and_seeks_each_prefix_with_statistics_or_without(
-    tmp_path: pathlib.Path,
-) -> None:
-    """Guards a SQLite plan that changes with the statistics, or a statement whose steps follow the corpus.
+async def test_sqlite_is_sent_a_callers_pieces_and_reads_no_grant_outside_the_resolver() -> None:
+    """Guards a SQLite statement that reads a caller's grants itself, where being sent them costs it fewer steps.
 
-    The plans of a filter and of the visible set, unscoped and scoped, are read with no statistics, with fresh
-    ones, and again with none once the tree has doubled beneath directories the callers do not hold: the three
-    are the same plan, the grants are sought by their key, and every read of the entries is a seek. The steps
-    are counted for callers of 10, 140 and 280 rows: a candidate costs the same whatever its caller holds, the
-    grants are read once, the visible set costs in proportion to what it returns, and neither follows the tree.
+    Nothing crosses a network on SQLite, so the pieces a statement is sent cost it nothing and a read of the
+    grants costs it steps on every candidate. Callers of 9, 250 and 10,000 rows take the statements that are
+    sent their pieces: once the rights are resolved, no statement of a read verb names the closure and none
+    reads the grants beside the entries, the pieces ride as bound values, and the three send the same text.
     """
-    storage = DatabaseStorage(url=_url(tmp_path))
-    try:
-        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
-        await _write_org(storage, range(10))
-        await _hold(storage, _project_rows("ann", (0, 1)) + _project_rows("group:g1", (2,)))
-        await _hold(storage, _project_rows("group:g2", (3,), range(20)) + _project_rows("bob", (4,), range(10)))
-        await _hold(storage, _project_rows("cat", range(7)))
-        await _hold(storage, [(f"u{n:04d}", f"/org/t{n % 6:02d}/p{n % PROJECTS:03d}", "read") for n in range(1_000)])
-        await _add(storage, "group:g1", "ann")
-        await _add(storage, "group:g2", "group:g1")
-        database = storage._host.engine.url.database
-        assert database is not None
-        measured: dict[str, dict[tuple[str, str], tuple[list[str], int, int]]] = {}
-        for state in ("none", "analysed", "none, the tree doubled"):
-            if state.endswith("doubled"):
-                await _write_org(storage, range(10, 20))
-            await storage._host.settle_statistics()
-            script = "ANALYZE" if state == "analysed" else "DROP TABLE IF EXISTS sqlite_stat1"
-            await asyncio.to_thread(_on_file, database, script)
-            measured[state] = found = {}
-            for name in ("ann", "bob", "cat"):
-                for label, (sql, values, rows) in (await _sqlite_statements(storage, name)).items():
-                    plan = await asyncio.to_thread(_on_file, database, "EXPLAIN QUERY PLAN " + sql, values)
-                    steps = await asyncio.to_thread(sqlite_steps, database, sql, values)
-                    found[name, label] = ([str(row[-1]) for row in plan], steps, rows)
-        none, analysed, doubled = measured.values()
-        for key, (plan, steps, rows) in none.items():
-            assert analysed[key][0] == plan and doubled[key][0] == plan, key
-            assert analysed[key][2] == rows and doubled[key][2] == rows, key
-            # The tree's size moves no count; the statistics table's own reads move one by a few hundred steps.
-            assert doubled[key][1] == steps and abs(analysed[key][1] - steps) <= 3, key
-            on_grants = [line for line in plan if " vfs_grants " in line]
-            assert on_grants and all("USING INDEX uq_vfs_grants_key (principal_id=?" in line for line in on_grants), key
-            assert [line for line in plan if " vfs_principal_closure " in line and "(member_id=?)" not in line] == []
-            assert [line for line in plan if line.startswith("SCAN vfs_")] == [], key
-        # A candidate: two teams against one, for the caller of 280 rows and of 140, each holding every candidate.
-        per_candidate = {name: none[name, "filter two"][1] - none[name, "filter one"][1] for name in ("ann", "cat")}
-        assert per_candidate["cat"] == per_candidate["ann"]
-        # The grants, read once: under 20 steps a row for the 140 rows more, however many candidates there are.
-        assert 0 < none["cat", "filter one"][1] - none["ann", "filter one"][1] <= 140 * 20 // 100
-        # The visible set: twice the rows held, and returned, is at most a little over twice the steps.
-        assert none["cat", "visible"][2] == 2 * none["ann", "visible"][2]
-        assert none["cat", "visible"][1] <= 2.2 * none["ann", "visible"][1]
-        assert none["bob", "visible"][1] * 5 < none["ann", "visible"][1]
-    finally:
-        await storage.close()
+    async with _engine_leg(None, embedder=HashEmbeddingProvider(16)) as storage:
+        callers = await _seed_holdings(storage)
+        texts: dict[str, list[str]] = {}
+        for caller in callers:
+            who = Authority.of(Principal(caller))
+            await _read_verbs(storage, who)
+            with _sent(storage) as seen:
+                await _read_verbs(storage, who)
+            texts[caller] = [sql for sql, _ in seen]
+            assert [sql for sql in texts[caller] if "vfs_principal_closure" in sql] == [], caller
+            assert [sql for sql in texts[caller] if "vfs_grants" in sql and "vfs_entries" in sql] == [], caller
+            assert sum("json_each" in sql for sql in texts[caller]) >= 2, caller
+            for rung in READ_RUNGS:
+                async with _viewed(storage, who, rung) as (_, view):
+                    assert view.grants_read is None, (caller, rung)
+        assert texts[callers[1]] == texts[callers[0]] and texts[callers[2]] == texts[callers[0]]
 
 
 @pytest.mark.parametrize("verb", ["grep", "search"])
@@ -588,7 +559,7 @@ async def test_a_revoke_committed_after_the_rights_resolved_leaves_the_call_on_i
 
         reads = _reading_statements(storage)
         before = await call()
-        assert before == sorted(files) and reads
+        assert before == sorted(files) and bool(reads) == (env_var is not None)
 
         async def revoke() -> None:
             revoked = await storage.revoke(path=Path("/shares/s05"), principal="ann", authority=SYSTEM)
@@ -868,6 +839,28 @@ def _sent(storage: DatabaseStorage) -> Generator[list[tuple[str, Any]]]:
         event.remove(engine, "before_cursor_execute", record)
 
 
+def _taken(env_var: str | None, on_a_server: set[tuple[str, bool]]) -> set[tuple[str, bool]]:
+    """Which rungs read the grants: *on_a_server* as written, and none of them on SQLite."""
+    return on_a_server if env_var is not None else {(rung, False) for rung, _ in on_a_server}
+
+
+async def _seed_holdings(storage: DatabaseStorage) -> list[str]:
+    """Shared, hidden and public files, indexed, and one caller per size of :data:`HOLDINGS`; the callers' names.
+
+    Each caller holds the first rows of the largest, so the first nine of each lie on the same live directories.
+    """
+    files = {f"/shares/s{n:05d}/doc.txt": f"needle shared words {n}" for n in range(HOLDINGS[0])}
+    files |= {"/hidden/h.txt": "needle hidden words", "/pub/p.txt": "needle public words"}
+    await _write(storage, files)
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    assert (await storage.set_posture(path=Path("/pub"), posture="read", authority=SYSTEM)).success is True
+    assert (await storage.rebuild()).success is True
+    callers = [f"c{held:05d}" for held in HOLDINGS]
+    held = dict(zip(callers, HOLDINGS, strict=True))
+    await _hold(storage, [(c, f"/shares/s{n:05d}", "read") for c in callers for n in range(held[c])])
+    return callers
+
+
 def _shown(values: Any) -> str:
     """The values bound to one statement as text, a buffer by its bytes."""
     return repr([bytes(value) if isinstance(value, memoryview) else value for value in values])
@@ -1067,35 +1060,6 @@ def _seeks_each_range(plan: dict[str, Any], *, ranges: int) -> None:
     assert "everyone_level" not in seeks[0]["Index Cond"], seeks[0]["Index Cond"]
     whole = [inner for inner in leg if inner["Node Type"] == "Seq Scan" and inner["Relation Name"] == "vfs_entries"]
     assert whole == []
-
-
-# -- SQLite: plans and steps --
-
-
-def _on_file(database: str, sql: str, values: Any = ()) -> list[Any]:
-    """Run *sql* on a connection of its own to the file *database*; its rows."""
-    with closing(sqlite3.connect(database, timeout=30)) as connection, connection:
-        return connection.execute(sql, values).fetchall()
-
-
-async def _sqlite_statements(storage: DatabaseStorage, name: str) -> dict[str, tuple[str, tuple[Any, ...], int]]:
-    """The statements a call of *name* would send, as the driver was sent them, with the rows each counted."""
-    out: dict[str, tuple[str, tuple[Any, ...], int]] = {}
-    async with _viewed(storage, Authority.of(Principal(name)), "read") as (session, view):
-        assert view.grants_read is not None
-        entry = storage._host.tables.entry
-        statements = {
-            "filter one": _team(view, entry, 0, 0),
-            "filter two": _team(view, entry, 0, 1),
-            "visible": _visible(view),
-            "visible beneath a team": _visible(view, "/org/t00"),
-        }
-        for label, stmt in statements.items():
-            with _sent(storage) as seen:
-                rows = (await session.execute(stmt)).scalar_one()
-            sql, values = seen[-1]
-            out[label] = (sql, tuple(values), int(rows))
-    return out
 
 
 def _reading_statements(storage: DatabaseStorage) -> list[str]:

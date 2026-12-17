@@ -2161,9 +2161,7 @@ async def test_grep_partial_view_uses_row_predicate_and_matches_model_validate(
         assert _paths(result) == expected_paths
         assert made == []
         entry_selects = [sql for sql, _, _ in statements if sql.startswith("SELECT vfs_entries.")]
-        # Thirty grants are more than a statement is sent, so each reads them through the closure, once.
-        assert len(entry_selects) == 2 and all(sql.count("FROM vfs_principal_closure") == 1 for sql in entry_selects)
-        assert not any("json_each" in sql for sql in entry_selects)
+        assert len(entry_selects) == 2 and all("json_each" in sql for sql in entry_selects)
 
         # Constructed GrepHit and GrepLine instances must match full Pydantic validation identically.
         for hit in result.rows:

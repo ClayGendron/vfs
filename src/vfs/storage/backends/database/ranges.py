@@ -35,19 +35,19 @@ measured to plan badly, so it is not offered.
     visible = visible_entries(entry, rights.ranges(), rights.need, profile)
     stmt = select(func.count()).select_from(docs.join(visible, visible.c.entry_id == docs.c.entry_id))
 
-A caller of many grants is not sent its pieces. Its statement is told
-who the caller is (:class:`GrantsRead`) and reads the caller's rows of
-the grants table itself, through the principal closure, once per
-statement and never once per candidate row. The law is the same and so
-are the branches; only the source of the caller's own pieces changes,
-and with it nothing in the statement grows with the caller's grants.
-The two engines hold what they read differently, and this module is
-the one place that difference lives. Postgres aggregates the rows into
-one multirange, sorted and disjoint, tests a candidate path against it
-in memory, and drives one keyed read of the entries per range. SQLite
-reads the prefixes once into a transient index, probes it with a
-candidate's own path and each of its ancestors, and drives a point seek
-and a subtree seek of the entries per prefix.
+On Postgres a caller of many grants is not sent its pieces. Its
+statement is told who the caller is (:class:`GrantsRead`) and reads the
+caller's rows of the grants table itself, through the principal
+closure, once per statement and never once per candidate row. The law
+is the same and so are the branches; only the source of the caller's
+own pieces changes, and with it nothing the statement is sent grows
+with the caller's grants. The rows are aggregated into one multirange,
+sorted and disjoint; a candidate path is tested against it in memory,
+and each of its ranges drives one keyed read of the entries. SQLite
+keeps the sent pieces for every caller: nothing crosses a network
+there, and a statement that reads the grants does more work on every
+candidate than one sent them. This module is the one place that
+difference lives.
 
     read = GrantsRead(tables.grants, tables.principal_closure, "ann", ("read", "add", "contribute", "read_write"))
     visible = visible_entries_through(entry, read, rights.hole_pieces(), rights.need, profile)
@@ -64,7 +64,6 @@ from sqlalchemy import (
     and_,
     any_,
     bindparam,
-    case,
     cast,
     collate,
     false,
@@ -82,7 +81,7 @@ from sqlalchemy.sql import ColumnElement, Join
 from sqlalchemy.sql.sqltypes import NullType
 from sqlalchemy.sql.visitors import InternalTraversal
 
-from vfs.models.rows import OWNER_PATH_INDEX, PATH_RANGE_TYPE
+from vfs.models.rows import PATH_RANGE_TYPE
 from vfs.storage.backends.database.descent import descendant_bounds
 from vfs.storage.grants import GRANTABLE_LEVELS, Pieces, ancestors_and_self
 
@@ -126,9 +125,8 @@ class GrantsRead(NamedTuple):
     those rows and *widened*, less *sealed*, and then *joined*: the
     three differences the resolver states between the final rights and
     the rows (:class:`~vfs.storage.grants.Rights`), each a few pieces
-    sent as values. *nested* says a row's prefix may equal or lie
-    beneath another's, so two covers may overlap; ``True`` is always
-    safe, and ``False`` spares SQLite the pass that removes the overlap.
+    sent as values. Only a dialect whose range source is ``unnest``
+    builds a statement from one.
     """
 
     grants: Table
@@ -138,7 +136,6 @@ class GrantsRead(NamedTuple):
     widened: Pieces = NO_PIECES
     sealed: Pieces = NO_PIECES
     joined: Pieces = NO_PIECES
-    nested: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -195,7 +192,7 @@ def visible_entries_through(
     folder ride as the few pieces they are. Each later leg leaves out
     what an earlier one returns, so the legs merge by ``UNION ALL``.
     """
-    assert profile.range_source is not None, "a statement reads grants only where the dialect unpacks ranges"
+    assert profile.range_source == "unnest", "a statement reads grants only where paths have a range type"
     within = _scoped(entry, scope)
     path = entry.c.path
     labelled = and_(entry.c.everyone_level >= need, hole_free(path, holes, profile))
@@ -205,13 +202,9 @@ def visible_entries_through(
         unlabelled = or_(unlabelled, not_(hole_free(path, holes, profile)))
     rest = [unlabelled, *_free_of(path, read.sealed, profile), *within]
     others = [entry.c.owner_id.is_distinct_from(read.subject), *rest]
-    owned = select(entry.c.entry_id).where(entry.c.owner_id == read.subject, *rest)
-    if profile.live_index_hint is not None:
-        # Statistics that count the ownerless rows as one owner's would have this leg scan the table.
-        owned = owned.with_hint(entry, profile.live_index_hint.format(index=OWNER_PATH_INDEX), profile.name)
     branches = [
         select(entry.c.entry_id).where(labelled, *within),
-        owned,
+        select(entry.c.entry_id).where(entry.c.owner_id == read.subject, *rest),
         *_granted(entry, read, profile, scope, others),
     ]
     if read.widened.points or read.widened.opens:
@@ -613,9 +606,10 @@ def _held(read: GrantsRead, profile: DialectProfile, scope: str | None) -> Selec
     """The prefixes the caller's principals hold at the read's levels, one column ``prefix``, read once.
 
     The caller and its ancestors in the closure each drive one read of
-    the grants key. Under *scope* only the prefixes that can cover a
-    strict descendant of it are read: the scope itself, its ancestors
-    and the prefixes beneath it, each kind one range of the key.
+    the grants key, fenced so the planner cannot turn it. Under *scope*
+    only the prefixes that can cover a strict descendant of it are
+    read: the scope itself, its ancestors and the prefixes beneath it,
+    each kind one range of the key.
     """
     grants, closure = read.grants, read.closure
     own = select(literal(read.subject, closure.c.ancestor_id.type).label("id"))
@@ -628,16 +622,9 @@ def _held(read: GrantsRead, profile: DialectProfile, scope: str | None) -> Selec
         above = _one_of(grants.c.path_prefix, ancestors_and_self(scope), profile)
         narrowed = [[above], [grants.c.path_prefix > lo, grants.c.path_prefix < hi]]
     prefix = grants.c.path_prefix.label("prefix")
-    if profile.range_source == "unnest":
-        # The fence keeps each principal's read a seek of the grants key that the planner cannot turn.
-        arms = [select(prefix).where(theirs, levelled, *narrow) for narrow in narrowed]
-        rows = (arms[0] if len(arms) == 1 else union_all(*arms)).offset(_FENCE).lateral("held")
-        return select(rows.c.prefix).select_from(who.join(rows, true()))
-    arms = [
-        select(prefix).select_from(pinned_join(who, grants, and_(theirs, *narrow), profile)).where(levelled)
-        for narrow in narrowed
-    ]
-    return arms[0] if len(arms) == 1 else select(union_all(*arms).subquery("held").c.prefix)
+    arms = [select(prefix).where(theirs, levelled, *narrow) for narrow in narrowed]
+    rows = (arms[0] if len(arms) == 1 else union_all(*arms)).offset(_FENCE).lateral("held")
+    return select(rows.c.prefix).select_from(who.join(rows, true()))
 
 
 def _in_grants(
@@ -645,26 +632,9 @@ def _in_grants(
 ) -> ColumnElement[bool]:
     """*path* is a prefix the caller holds or lies beneath one: two-valued, the grants read once per statement.
 
-    On Postgres the read is one multirange and the test a search of it
-    in memory. Elsewhere the prefixes are read once into the engine's
-    transient index, and the path itself, each of its ancestors and the
-    root are probed in it from one place.
+    The read is one multirange and the test a search of it in memory.
     """
-    if profile.range_source == "unnest":
-        return func.coalesce(_multirange(read, profile, scope).bool_op("@>")(cast(path, Text)), false())
-    zero, one, two = literal_column("0"), literal_column("1"), literal_column("2")
-    # The walk starts at the root, steps to each ancestor in turn, and ends on the path itself.
-    start = select(zero.label("pos")).cte("anc", recursive=True, nesting=True)
-    step, whole = func.instr(func.substr(path, start.c.pos + two), _SLASH), func.length(path)
-    walk = start.union_all(
-        select(case((step > zero, start.c.pos + step), else_=whole).label("pos"))
-        .select_from(start)
-        .correlate_except(start)
-        .where(start.c.pos < whole)
-    )
-    probe = case((walk.c.pos == zero, _SLASH), else_=func.substr(path, one, walk.c.pos))
-    held = _held(read, profile, scope)
-    return select(one).select_from(walk).correlate_except(walk).where(probe.in_(held)).exists()
+    return func.coalesce(_multirange(read, profile, scope).bool_op("@>")(cast(path, Text)), false())
 
 
 def _multirange(read: GrantsRead, profile: DialectProfile, scope: str | None) -> ScalarSelect[Any]:
@@ -687,33 +657,14 @@ def _granted(
 ) -> list[Select[Any]]:
     """The entries the caller's grants cover and *extra* admits, each once, the grants driving keyed reads.
 
-    On Postgres every range of the multirange drives one read between
-    its bounds, fenced so the planner cannot turn it; an open upper
-    bound is tested outside the fence, where it costs one row. One leg
-    reads every range, whatever its bounds. Elsewhere every prefix
-    drives a point seek and a subtree seek, after one ordered pass has
-    removed the prefixes another covers where any can be.
+    Every range of the multirange drives one read between its bounds,
+    fenced so the planner cannot turn it; an open upper bound is tested
+    outside the fence, where it costs one row. One leg reads every
+    range, whatever its bounds.
     """
     path = entry.c.path
-    if profile.range_source == "unnest":
-        found = func.unnest(_multirange(read, profile, scope)).table_valued("r").render_derived(name="granted")
-        lo, hi = collate(func.lower(found.c.r), "C"), collate(func.upper(found.c.r), "C")
-        inside = select(entry.c.entry_id, path).where(path >= lo, path <= hi, *extra).offset(_FENCE).lateral("covered")
-        closed = or_(func.upper_inc(found.c.r), inside.c.path < hi)
-        return [select(inside.c.entry_id).select_from(found.join(inside, true())).where(closed)]
-    held = _held(read, profile, scope).subquery("mine")
-    stem = func.rtrim(held.c.prefix, _SLASH, type_=Text)
-    tops = select(held.c.prefix, stem.label("stem")).select_from(held)
-    if read.nested:
-        # With "/" mapped below every path byte a subtree follows its prefix at once in key order.
-        key = func.replace(stem, _SLASH, literal_column("char(1)"), type_=Text)
-        reach = func.max(key.concat(literal_column("char(2)"))).over(order_by=key, rows=(None, -1))
-        keyed = select(held.c.prefix, stem.label("stem"), key.label("k"), reach.label("reach")).subquery("keyed")
-        tops = select(keyed.c.prefix, keyed.c.stem).where(or_(keyed.c.reach.is_(None), keyed.c.k >= keyed.c.reach))
-    top = tops.cte("granted")
-    if profile.range_fence is not None:
-        top = top.prefix_with(profile.range_fence, dialect=profile.name)
-    beneath = and_(path > top.c.stem.concat(_SLASH), path < top.c.stem.concat(_ZERO))
-    return [
-        _range_select(entry, top, and_(on, *extra), profile, entry.c.entry_id) for on in (path == top.c.prefix, beneath)
-    ]
+    found = func.unnest(_multirange(read, profile, scope)).table_valued("r").render_derived(name="granted")
+    lo, hi = collate(func.lower(found.c.r), "C"), collate(func.upper(found.c.r), "C")
+    inside = select(entry.c.entry_id, path).where(path >= lo, path <= hi, *extra).offset(_FENCE).lateral("covered")
+    closed = or_(func.upper_inc(found.c.r), inside.c.path < hi)
+    return [select(inside.c.entry_id).select_from(found.join(inside, true())).where(closed)]

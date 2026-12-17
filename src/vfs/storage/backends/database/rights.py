@@ -782,9 +782,15 @@ class Visibility:
     def grants_read(self) -> GrantsRead | None:
         """What this view's statements read the caller's grants with, or ``None`` where they are sent its pieces.
 
-        A statement reads the grants itself for one named caller whose
-        groups are its closure rows (:attr:`Resolution.subject`) and
-        whose own open ranges number more than :data:`SENT_RANGES`. The
+        A statement reads the grants itself where the engine holds
+        them as a range of paths, the one whose range source is
+        ``unnest``: there the pieces a statement is sent cross a network
+        and a read of the grants does not. Elsewhere nothing crosses a
+        network, and a statement sent its pieces does less work on every
+        candidate than one that reads them. It reads for one named
+        caller whose groups are its closure rows
+        (:attr:`Resolution.subject`) and whose own open ranges number
+        more than :data:`SENT_RANGES`. The
         final rights must be the rows' covers but for a few pieces: what
         a relabel in flight widens, the sealed region and a session's
         folder inside it, each within what one statement spells inline.
@@ -881,7 +887,7 @@ class Visibility:
     def _reading(self) -> GrantsRead | None:
         """:attr:`grants_read`, computed: the caller, the levels at or above the rung, and the restated pieces."""
         rights, subject = self.rights, self.resolution.subject
-        if subject is None or self._profile.range_source is None or rights.whole:
+        if subject is None or self._profile.range_source != "unnest" or rights.whole:
             return None
         if rights.owner_arms != (OwnerArm(subject, (ROOT,)),) or len(rights.span_pieces().opens) <= SENT_RANGES:
             return None
@@ -892,9 +898,7 @@ class Visibility:
             return None
         levels = tuple(level for level in GRANTABLE_LEVELS if LEVEL_RANK[level] >= rights.need)
         tables = self._tables
-        return GrantsRead(
-            tables.grants, tables.principal_closure, subject, levels, widened, sealed, joined, rights.nested
-        )
+        return GrantsRead(tables.grants, tables.principal_closure, subject, levels, widened, sealed, joined)
 
     def row_predicate(self, *, include_directories: bool = False) -> tuple[ColumnElement[bool], int] | None:
         """Single-statement ``(predicate, binds)`` for row filtering, or ``None`` for whole views/generic floor."""
@@ -1893,7 +1897,13 @@ async def _fetch_cold_rights(
     grant_ids: Sequence[str],
     include_closed: bool,
 ) -> tuple[int, tuple[Mark, ...], list[GrantRow], int]:
-    """The principals' greatest stamp, every relabel mark, their grant rows and the closing revision: one statement."""
+    """The principals' greatest stamp, every relabel mark, their grant rows and the closing revision: one statement.
+
+    Three columns serve the four legs: the third is a grant's level, and the
+    revision as text on the three small legs, so a grant row computes no
+    value for a column another leg owns. A row is told by which of the first
+    two is NULL.
+    """
     grants = tables.grants
     cache_key = (_COLD_RIGHTS_STMT_KEY, include_closed)
     stmt = grants.info.get(cache_key)
@@ -1901,25 +1911,22 @@ async def _fetch_cold_rights(
         revisions = tables.principal_revisions
         relabels = tables.relabels
         null_str = sa_cast(null(), String)
-        null_rev = sa_cast(null(), BigInteger)
         stamp_leg = select(
             null_str.label("principal_id"),
             null_str.label("path_prefix"),
-            null_str.label("level"),
-            func.max(revisions.c.revision).label("rev"),
+            sa_cast(func.max(revisions.c.revision), String).label("value"),
         ).where(revisions.c.principal_id.in_(bindparam("stamps", expanding=True)))
         legs = [
             stamp_leg,
-            select(null_str, relabels.c.path_prefix, null_str, relabels.c.revision),
-            select(grants.c.principal_id, grants.c.path_prefix, grants.c.level, null_rev).where(
+            select(null_str, relabels.c.path_prefix, sa_cast(relabels.c.revision, String)),
+            select(grants.c.principal_id, grants.c.path_prefix, grants.c.level).where(
                 grants.c.principal_id.in_(bindparam("grants", expanding=True))
             ),
         ]
         if include_closed:
             meta = tables.meta
-            legs.append(
-                select(sa_cast(literal(""), String), null_str, null_str, meta.c.grant_revision).where(meta.c.id == 1)
-            )
+            closed_leg = select(sa_cast(literal(""), String), null_str, sa_cast(meta.c.grant_revision, String))
+            legs.append(closed_leg.where(meta.c.id == 1))
         stmt = union_all(*legs)
         grants.info[cache_key] = stmt
 
@@ -1928,15 +1935,15 @@ async def _fetch_cold_rights(
     closed = 0
     marks: list[Mark] = []
     rows: list[GrantRow] = []
-    for row in await session.execute(stmt, params):
-        if row.level is not None:
-            rows.append(GrantRow(str(row.principal_id), str(row.path_prefix), row.level))
-        elif row.path_prefix is not None:
-            marks.append(Mark(str(row.path_prefix), int(row.rev)))
-        elif row.principal_id is not None:
-            closed = int(row.rev or 0)
+    for principal, prefix, value in await session.execute(stmt, params):
+        if principal is None and prefix is None:
+            stamp = int(value or 0)
+        elif principal is None:
+            marks.append(Mark(str(prefix), int(value)))
+        elif prefix is None:
+            closed = int(value or 0)
         else:
-            stamp = int(row.rev or 0)
+            rows.append(GrantRow(str(principal), str(prefix), value))
     marks.sort(key=lambda mark: mark.path)
     return stamp, tuple(marks), rows, closed
 

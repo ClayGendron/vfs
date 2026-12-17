@@ -50,7 +50,6 @@ from vfs.storage.grants import (
     posture_regions,
     postures_of,
     resolve,
-    resolve_rungs,
     subtract,
     through,
     tree_key,
@@ -712,8 +711,6 @@ def test_the_spans_are_the_rows_covers_widened_sealed_and_joined_in_that_order(l
                     assert rights.owner_arms == () and rights.widened == NO_SPANS
                     continue
                 assert rights.owner_arms == (OwnerArm(sub, (ROOT,)),)
-                twice = any(covers(a, b) for i, a in enumerate(rows) for j, b in enumerate(rows) if i != j)
-                assert rights.nested is twice, (rows, level)
                 for folder in (None, OWN):
                     held = rights.sealed_at(TMP) if folder else rights
                     held = held.with_folder(folder, itself=need <= LEVEL_RANK["read"]) if folder else held
@@ -734,15 +731,3 @@ def test_sealing_after_a_join_takes_the_sealed_region_out_of_what_was_joined() -
 
     assert resealed.joined == NO_SPANS and not resealed.covers(OWN + "/x")
     assert resealed.spans == union(subtract(cover("/docs"), resealed.sealed), resealed.joined)
-
-
-def test_rows_at_every_rung_say_whether_one_lies_at_or_beneath_another() -> None:
-    """Guards the rungs compiled in one pass reporting the nesting of the rows at the top rung for every rung."""
-    rows = [GrantRow("ann", "/a", "read"), GrantRow("group:g", "/a/b", "read_write"), GrantRow("ann", "/c", "list")]
-    by_rung = resolve_rungs({"ann": frozenset({"group:g"})}, rows)
-
-    assert [by_rung[level].nested for level in GRANTABLE_LEVELS] == [True, True, False, False, False]
-    again = [GrantRow("ann", "/a", "read"), GrantRow("group:g", "/a", "read")]
-    assert resolve_rungs({"ann": frozenset({"group:g"})}, again)["read"].nested is True
-    both = resolve_rungs({"ann": frozenset(), "bob": frozenset()}, rows)
-    assert [rights.nested for rights in both.values()] == [False] * len(GRANTABLE_LEVELS)

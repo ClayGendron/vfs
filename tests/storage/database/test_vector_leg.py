@@ -442,7 +442,7 @@ class TestReferee:
                 wide = await storage.search(query="alpha lantern", limit=5, authority=bob)
                 assert wide.success is True and all(p.startswith("/f") for p in _paths(wide))
                 vec_sql = [s for s in executed if "vec_distance_cosine" in s]
-                assert len(vec_sql) == 1 and vec_sql[0].count("visible AS MATERIALIZED") == 1
+                assert len(vec_sql) == 1 and vec_sql[0].startswith("WITH visible AS MATERIALIZED")
 
                 # 3. A wide native_ann read: the visible set keeps it off the index's order, with a bounded sort.
                 real_leg = storage._vector_leg_for
@@ -457,7 +457,7 @@ class TestReferee:
                 ann = await storage.search(query="alpha lantern", limit=5, authority=bob)
                 assert ann.success is True and _paths(ann) == _paths(wide)
                 vec_sql = [s for s in executed if "vec_distance_cosine" in s]
-                assert len(vec_sql) == 1 and vec_sql[0].count("visible AS") == 1 and "LIMIT" in vec_sql[0]
+                assert len(vec_sql) == 1 and vec_sql[0].startswith("WITH visible") and "LIMIT" in vec_sql[0]
 
                 # 4. model_construct SearchHit and SearchRegion match full model_validate parity.
                 for hit in wide.rows:
@@ -501,8 +501,7 @@ async def test_a_partial_callers_wide_vector_read_takes_its_engines_shape_withou
         vectors = [statement for statement in executed if distance in statement]
         assert vectors and not any("WITH RECURSIVE" in statement for statement in vectors), vectors
         if host.profile.range_fence is not None:
-            fenced = f"visible AS {host.profile.range_fence}"
-            assert len(vectors) == 1 and vectors[0].count(fenced) == 1, vectors
+            assert len(vectors) == 1 and vectors[0].startswith(f"WITH visible AS {host.profile.range_fence}"), vectors
         else:
             async with host.session_factory() as session:
                 resolved = await resolve_authority(

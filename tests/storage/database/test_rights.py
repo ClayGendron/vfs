@@ -2419,6 +2419,47 @@ async def _seed_shared_mount(storage: DatabaseStorage, *, user_dirs: int, shares
 # ---------------------------------------------------------------------------
 
 
+async def test_the_cold_read_of_a_callers_grants_spends_no_step_a_row_beyond_reading_them(
+    tmp_path: pathlib.Path,
+) -> None:
+    """On SQLite the one cold statement costs a grant row what a plain read of the grants table costs it.
+
+    Guards the folded statement's columns: a value computed in the grants leg
+    for a column another leg owns is two steps a grant on a caller of thousands.
+    """
+    assert await _cold_steps_beyond_the_read(tmp_path / "few", 200) == await _cold_steps_beyond_the_read(
+        tmp_path / "many", 600
+    )
+
+
+async def _cold_steps_beyond_the_read(directory: pathlib.Path, shares: int) -> int:
+    """The SQLite steps a cold resolution's one statement takes over a plain read of the caller's *shares* grants."""
+    directory.mkdir()
+    storage = DatabaseStorage(url=_url(directory))
+    try:
+        caller, shared = await _seed_shared_mount(storage, user_dirs=1, shares=shares)
+        storage._rights._cached.clear()
+        sent: list[tuple[str, tuple[Any, ...]]] = []
+        engine = storage._host.engine.sync_engine
+
+        def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+            sent.append((statement, tuple(parameters)))
+
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            assert (await storage.stat(path=Path(shared[1]), authority=caller)).success is False
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        cold = [(sql, values) for sql, values in sent if "vfs_grants" in sql and "vfs_relabels" in sql]
+        assert len(cold) == 1
+        plain = "SELECT principal_id, path_prefix, level FROM vfs_grants WHERE principal_id IN (?)"
+        folded, read = _steps(storage, [cold[0], (plain, ("alice",))])
+        assert read > 5 * shares
+        return folded - read
+    finally:
+        await storage.close()
+
+
 async def test_cold_nested_group_resolution_and_diamond_closure_maintenance() -> None:
     """3-level nested groups resolve in 2 rights SQL and a read in 3; diamond removals keep alternate paths."""
     storage = InMemoryStorage()
