@@ -164,6 +164,9 @@ LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
 LIVE_PATH_INDEX: Final = "ix_vfs_entries_live_path"
 LEX_DOCS_ENTRY_INDEX: Final = "ix_vfs_lex_docs_entry"
 
+PATH_RANGE_TYPE: Final = "vfs_path_range"
+"""The PostgreSQL range type over paths in bytewise order; its constructor function carries the same name."""
+
 # ULIDs render as 26 Crockford-base32 characters.
 ULID_LENGTH: Final = 26
 
@@ -989,10 +992,12 @@ def build_vfs_tables(
         Column("granted_by", String(MAX_PRINCIPAL_ID_LENGTH), nullable=False),
         Column("granted_at", _timestamp(), nullable=False),
         Column("revision", BigInteger, nullable=False),
-        UniqueConstraint("principal_id", "path_prefix", name="uq_vfs_grants_key"),
+        # Every statement reads a principal's rows by this key, so the level rides in it where an index carries one.
+        Index("uq_vfs_grants_key", "principal_id", "path_prefix", unique=True, postgresql_include=["level"]),
         schema=schema,
         sqlite_autoincrement=True,
     )
+    _attach_path_range_ddl(grants)
 
     # Group memberships: *principal_id* is a direct member of *group_id*,
     # itself possibly a member of another group. The reverse index serves
@@ -1235,6 +1240,25 @@ def _attach_blob_storage_ddl(blobs: Table) -> None:
     """
     external = DDL("ALTER TABLE %(fullname)s ALTER COLUMN data SET STORAGE EXTERNAL").execute_if(dialect="postgresql")
     event.listen(blobs, "after_create", external)
+
+
+def _attach_path_range_ddl(grants: Table) -> None:
+    """A range of paths in bytewise order, made with the grants table: PostgreSQL only.
+
+    A statement that reads a caller's grants itself holds them as one
+    multirange of this type and tests each candidate path against it.
+    The type lives in the mount's own schema, beside its tables, and
+    PostgreSQL makes the multirange type with it. Making it twice is no
+    failure, because first touch may run again over a schema that holds it.
+    """
+    owner = "" if grants.schema is None else "%(schema)s."
+    create = DDL(
+        f'DO $$ BEGIN CREATE TYPE {owner}{PATH_RANGE_TYPE} AS RANGE (subtype = text, collation = "C"); '
+        "EXCEPTION WHEN duplicate_object THEN NULL; END $$"
+    ).execute_if(dialect="postgresql")
+    event.listen(grants, "after_create", create)
+    drop = DDL(f"DROP TYPE IF EXISTS {owner}{PATH_RANGE_TYPE}").execute_if(dialect="postgresql")
+    event.listen(grants, "after_drop", drop)
 
 
 def _attach_pgvector_ddl(metadata: MetaData, chunks: Table, config: NativeEmbeddingConfig) -> None:

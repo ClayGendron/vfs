@@ -50,6 +50,7 @@ from vfs.storage.grants import (
     posture_regions,
     postures_of,
     resolve,
+    resolve_rungs,
     subtract,
     through,
     tree_key,
@@ -57,6 +58,9 @@ from vfs.storage.grants import (
 )
 
 WORLDS = 400
+
+# The worlds the restated spans are checked on: each is resolved at every rung for three subjects.
+RESTATED = 120
 
 # The labels the pointwise checks plant on a row.
 NONE, READ, READ_WRITE = LEVEL_RANK["none"], LEVEL_RANK["read"], LEVEL_RANK["read_write"]
@@ -676,3 +680,69 @@ def test_a_join_shares_the_owned_sets_and_computes_its_own_pieces() -> None:
     assert joined.ranges() is not before
     assert sealed.ranges() is before
     assert joined.ranges().owners == before.owners
+
+
+# ---------------------------------------------------------------------------
+# What a statement that reads the rows itself must be told
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("layout", LAYOUTS, ids=["base", "siblings"])
+def test_the_spans_are_the_rows_covers_widened_sealed_and_joined_in_that_order(layout: Layout) -> None:
+    """Guards a statement that reads the rows itself restating the spans from fewer facts than made them.
+
+    For one subject whose rights are not whole, the spans equal the union of its rows' covers and the widened
+    regions, less the sealed region, and then the joined folder. Posture rows are held pending, so both occur.
+    """
+    rng = random.Random(1217)
+    checked = 0
+    for _ in range(RESTATED):
+        world = random_world(rng, layout)
+        postures = [row.path_prefix for row in world.grants if row.principal_id == "*"]
+        pending = rng.sample(postures, rng.randint(0, min(2, len(postures))))
+        for sub in ("u1", "u2", "u3"):
+            ids = {sub, *world.closure(sub)}
+            for level in GRANTABLE_LEVELS:
+                need = LEVEL_RANK[level]
+                rights = resolve({sub: world.closure(sub)}, world.grants, level, pending=pending)
+                rows = [r.path_prefix for r in world.grants if r.principal_id in ids and LEVEL_RANK[r.level] >= need]
+                granted = cover_all(rows)
+                if rights.whole:
+                    # Whole rights are judged by no statement, and carry no owner arm to say they were compiled so.
+                    assert rights.owner_arms == () and rights.widened == NO_SPANS
+                    continue
+                assert rights.owner_arms == (OwnerArm(sub, (ROOT,)),)
+                twice = any(covers(a, b) for i, a in enumerate(rows) for j, b in enumerate(rows) if i != j)
+                assert rights.nested is twice, (rows, level)
+                for folder in (None, OWN):
+                    held = rights.sealed_at(TMP) if folder else rights
+                    held = held.with_folder(folder, itself=need <= LEVEL_RANK["read"]) if folder else held
+                    restated = union(subtract(union(granted, held.widened), held.sealed), held.joined)
+                    assert held.spans == restated, (world.grants, sub, level, pending, folder)
+                    assert not subtract(held.joined, held.sealed)
+                    assert held.at_level(level).widened is held.widened and held.at_level(level).joined is held.joined
+                    checked += 1
+    assert checked > RESTATED * len(GRANTABLE_LEVELS)
+
+
+def test_sealing_after_a_join_takes_the_sealed_region_out_of_what_was_joined() -> None:
+    """Guards a seal applied after a join leaving the joined folder admitted inside the new seal."""
+    joined = _held({"/docs": "read"}, "read").sealed_at(TMP).with_folder(OWN, itself=True)
+    assert joined.joined == cover(OWN)
+
+    resealed = joined.sealed_at(OWN)
+
+    assert resealed.joined == NO_SPANS and not resealed.covers(OWN + "/x")
+    assert resealed.spans == union(subtract(cover("/docs"), resealed.sealed), resealed.joined)
+
+
+def test_rows_at_every_rung_say_whether_one_lies_at_or_beneath_another() -> None:
+    """Guards the rungs compiled in one pass reporting the nesting of the rows at the top rung for every rung."""
+    rows = [GrantRow("ann", "/a", "read"), GrantRow("group:g", "/a/b", "read_write"), GrantRow("ann", "/c", "list")]
+    by_rung = resolve_rungs({"ann": frozenset({"group:g"})}, rows)
+
+    assert [by_rung[level].nested for level in GRANTABLE_LEVELS] == [True, True, False, False, False]
+    again = [GrantRow("ann", "/a", "read"), GrantRow("group:g", "/a", "read")]
+    assert resolve_rungs({"ann": frozenset({"group:g"})}, again)["read"].nested is True
+    both = resolve_rungs({"ann": frozenset(), "bob": frozenset()}, rows)
+    assert [rights.nested for rights in both.values()] == [False] * len(GRANTABLE_LEVELS)

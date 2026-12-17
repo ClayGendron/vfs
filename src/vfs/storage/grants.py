@@ -452,6 +452,14 @@ class Rights:
     call made through a session holds its own folder
     (:meth:`with_folder`). It is empty unless the storage keeps session
     folders.
+
+    ``widened`` and ``joined`` say how ``spans`` differs from the plain
+    union of the rows' covers, so a statement that reads the rows itself
+    can restate it: ``spans`` is that union and ``widened`` (the regions
+    a relabel in flight opens at this level), less ``sealed``, and then
+    ``joined`` (a session's folder, added after the seal). ``nested``
+    is whether a row's prefix equals or lies beneath another's, known
+    for one subject alone; the rows' covers overlap exactly then.
     """
 
     level: GrantLevel
@@ -460,6 +468,9 @@ class Rights:
     roots: tuple[str, ...] = ()
     holes: RangeSet = NO_SPANS
     sealed: RangeSet = NO_SPANS
+    widened: RangeSet = NO_SPANS
+    joined: RangeSet = NO_SPANS
+    nested: bool = False
     _owned: dict[str, RangeSet] = field(init=False, repr=False, compare=False, hash=False)
     _ranges_box: list[Ranges | None] = field(init=False, repr=False, compare=False, hash=False)
     _sorted_roots: tuple[str, ...] | None = field(init=False, default=None, repr=False, compare=False, hash=False)
@@ -503,6 +514,9 @@ class Rights:
         object.__setattr__(twin, "roots", self.roots)
         object.__setattr__(twin, "holes", self.holes)
         object.__setattr__(twin, "sealed", self.sealed)
+        object.__setattr__(twin, "widened", self.widened)
+        object.__setattr__(twin, "joined", self.joined)
+        object.__setattr__(twin, "nested", self.nested)
         object.__setattr__(twin, "_owned", self._owned)
         object.__setattr__(twin, "_ranges_box", self._ranges_box)
         object.__setattr__(twin, "_sorted_roots", self._sorted_roots)
@@ -530,7 +544,15 @@ class Rights:
         region = cover(prefix)
         roots = tuple(root for root in self.roots if not covers(prefix, root))
         return Rights(
-            self.level, subtract(self.spans, region), self.owner_arms, roots, self.holes, union(self.sealed, region)
+            self.level,
+            subtract(self.spans, region),
+            self.owner_arms,
+            roots,
+            self.holes,
+            union(self.sealed, region),
+            self.widened,
+            subtract(self.joined, region),
+            self.nested,
         )
 
     def with_folder(self, folder: str, *, itself: bool) -> Rights:
@@ -558,6 +580,9 @@ class Rights:
         object.__setattr__(joined, "roots", roots)
         object.__setattr__(joined, "holes", self.holes)
         object.__setattr__(joined, "sealed", self.sealed)
+        object.__setattr__(joined, "widened", self.widened)
+        object.__setattr__(joined, "joined", union(self.joined, RangeSet(own)))
+        object.__setattr__(joined, "nested", self.nested)
         object.__setattr__(joined, "_owned", self._owned)
         object.__setattr__(joined, "_ranges_box", [None])
         object.__setattr__(joined, "_sorted_roots", None)
@@ -782,7 +807,9 @@ def resolve(
         if row.principal_id != EVERYONE_NAME and LEVEL_RANK[row.level] >= need:
             by_principal.setdefault(row.principal_id, []).append(row.path_prefix)
     members = list(closures)
-    covering = [minimise(p for pid in (sub, *closures[sub]) for p in by_principal.get(pid, ())) for sub in members]
+    held = [[p for pid in (sub, *closures[sub]) for p in by_principal.get(pid, ())] for sub in members]
+    covering = [minimise(prefixes) for prefixes in held]
+    nested = len(members) == 1 and len(held[0]) != len(covering[0])
     shared = meet_all(covering)
     unsettled = sorted(pending)
     if unsettled:
@@ -809,7 +836,7 @@ def resolve(
         roots = _roots(spans, (*shared, *widening))
     else:
         roots = tuple(shared)
-    return Rights(level, spans, tuple(owner_arms), roots, inflight.narrowed)
+    return Rights(level, spans, tuple(owner_arms), roots, inflight.narrowed, widened=inflight.widened, nested=nested)
 
 
 def resolve_rungs(
@@ -842,6 +869,7 @@ def resolve_rungs(
     members = list(closures)
     member_ids = [(sub, (sub, *closures[sub])) for sub in members]
     acc_covering: list[Covering] = [NO_PREFIXES for _ in members]
+    held = [0 for _ in members]
     by_rung = {}
     above = None
     for level in reversed(GRANTABLE_LEVELS):
@@ -854,6 +882,7 @@ def resolve_rungs(
             for idx, (_sub, pids) in enumerate(member_ids):
                 new_prefixes = [p for pid in pids for p in added.get(pid, ())]
                 if new_prefixes:
+                    held[idx] += len(new_prefixes)
                     acc_covering[idx] = minimise((*acc_covering[idx], *new_prefixes))
         shared = meet_all(acc_covering)
         spans = cover_all(shared)
@@ -871,7 +900,8 @@ def resolve_rungs(
                         trimmed = _uncovered(rest, shared)
                         if trimmed:
                             owner_arms.append(OwnerArm(sub, trimmed))
-            above = Rights(level, spans, tuple(owner_arms), tuple(shared), NO_SPANS)
+            nested = len(members) == 1 and held[0] != len(acc_covering[0])
+            above = Rights(level, spans, tuple(owner_arms), tuple(shared), NO_SPANS, nested=nested)
         by_rung[level] = above
     return by_rung
 

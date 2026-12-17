@@ -52,6 +52,7 @@ from vfs.models.rows import (
     MODEL_COLUMN_RENAMES,
     MODEL_FIELD_ONLY,
     MODEL_OWNER_FIELDS,
+    PATH_RANGE_TYPE,
     SCHEMA_FORMAT_VERSION,
     TABLE_FAMILY_CACHE,
     ULID_LENGTH,
@@ -267,6 +268,40 @@ class TestBuildVFSTables:
     def test_the_schema_format_is_42(self) -> None:
         # Adds vfs_principal_closure, vfs_rights_span_state, vfs_rights_spans, and vfs_rights_roads.
         assert SCHEMA_FORMAT_VERSION == 42
+
+    def test_the_grants_key_carries_the_level_on_postgres_alone(self, tables: VFSTables) -> None:
+        """Guards: a statement reading a caller's grants at a level visiting the table for each row's level."""
+        [key] = [index for index in tables.grants.indexes if index.name == "uq_vfs_grants_key"]
+        assert key.unique and [column.name for column in key.columns] == ["principal_id", "path_prefix"]
+        on_postgres = str(CreateIndex(key).compile(dialect=postgresql.dialect()))
+        assert on_postgres.endswith("ON vfs_grants (principal_id, path_prefix) INCLUDE (level)"), on_postgres
+        on_sqlite = str(CreateIndex(key).compile(dialect=sqlite.dialect()))
+        assert on_sqlite == "CREATE UNIQUE INDEX uq_vfs_grants_key ON vfs_grants (principal_id, path_prefix)"
+
+    @pytest.mark.parametrize(
+        ("schema", "named"), [(None, PATH_RANGE_TYPE), ("Mount One", f'"Mount One".{PATH_RANGE_TYPE}')]
+    )
+    def test_postgres_alone_makes_the_path_range_type_with_the_grants(self, schema: str | None, named: str) -> None:
+        """Guards: a statement holding a caller's grants as ranges of paths with no type that orders by bytes."""
+
+        def created(url: str) -> list[str]:
+            statements: list[str] = []
+
+            def record(sql: object, *args: object, **kwargs: object) -> None:
+                statements.append(str(sql.compile(dialect=engine.dialect)))  # ty: ignore[missing-attribute]
+
+            engine = create_mock_engine(url, record)
+            build_vfs_tables(schema=schema).metadata.create_all(engine, checkfirst=False)
+            return statements
+
+        made = {url: created(url) for url in ("sqlite://", "postgresql://")}
+        assert [sql for sql in made["sqlite://"] if PATH_RANGE_TYPE in sql] == []
+        [created] = [sql for sql in made["postgresql://"] if PATH_RANGE_TYPE in sql]
+        assert f'CREATE TYPE {named} AS RANGE (subtype = text, collation = "C")' in created
+        # First touch may meet the type a rolled-back or repeated provision left: making it again is no failure.
+        assert created.startswith("DO $$") and "WHEN duplicate_object THEN NULL" in created
+        grants = [n for n, sql in enumerate(made["postgresql://"]) if "CREATE TABLE" in sql and "vfs_grants" in sql]
+        assert grants and grants[0] < made["postgresql://"].index(created)
 
     def test_the_family_holds_the_session_changes_table_its_key_and_its_one_index(self, tables: VFSTables) -> None:
         changes = tables.session_changes
