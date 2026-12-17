@@ -349,8 +349,11 @@ _TEXT_COLUMNS: Final = frozenset({"path", "content"})
 # A read refused for these is a manifest the caller may list and not read, or one deleted since its listing.
 _UNSEEN: Final = (ErrorKind.permission_denied, ErrorKind.not_found)
 
-# A description is one line: each control character is a space before the runs of white space are joined.
-_CONTROLS: Final = dict.fromkeys((*range(32), *range(127, 160)), " ")
+# The embeddings, overrides and isolates that reorder text: a person and a model must be shown the same order.
+_DIRECTION_FORMATTING: Final = (*range(0x202A, 0x202F), *range(0x2066, 0x206A))
+
+# A description is one line: each control or direction character is a space before white space is joined.
+_CONTROLS: Final = dict.fromkeys((*range(32), *range(127, 160), *_DIRECTION_FORMATTING), " ")
 
 
 async def skills(caller: Caller, asked: Invocation) -> Ran | Reads:
