@@ -108,20 +108,20 @@ Every `path:line` the spec cites in vfs was opened and says what is claimed: `bu
 
 ## Disposition
 
-Awaits the answers.
+Answered on 2026-12-17 by the amended spec.
 
-1. H1:
-2. H2:
-3. M1:
-4. M2:
-5. M3:
-6. M4:
-7. L1:
-8. L2:
-9. L3:
-10. L4:
-11. L5:
-12. L6:
+1. H1: fixed: decision 13 makes `RUN_PLACES` `min(os.cpu_count() or 1, WASIVERSE_POOL_INSTANCES)` with `WASIVERSE_POOL_INSTANCES = 16` (`_process.py:140`), every wasiverse run vfs starts (part 6's and part 12's) taking a place, and the eight-thread stepping pool stated; decision 18 returns `RunEnd(failure=...)` for any exception but `CancelledError`; decision 23 gains `failed`, `vfs.unavailable`, 126 (`execution.py:495-512`, since `unavailable` is no named kind there), "the run could not be completed: the exception's text"; tests `test_run_places_is_never_above_wasiverses_instances`, `test_a_run_that_raises_is_answered_unavailable_with_its_text` and `test_runs_past_wasiverses_instances_are_one_failed_end_and_through_places_none`; the stop probe ran 17 runs with no places (one `failed` end) and 20 through 16 places (all exited, 16 alive at most).
+2. H2: fixed: decision 9 names `RunMeter(budget, loop)`, `stopped` an `asyncio.Future[Stop]` of the file system's loop settled only on that loop by a first-wins method, `charge` calling it directly and `on_output` sending it by `loop.call_soon_threadsafe`; no lock is needed for the stop since one loop alone settles it, the lock guards only the kept bytes; the stop probe, run and saved, ended output written forever at 0.07 s by this mechanism and at the 10 s deadline with an `asyncio.Event` set across threads; pinned by the extended output test and `test_a_stop_set_on_the_runs_thread_wakes_within_before_its_deadline`, which counts kept chunks after the stop.
+3. M1: fixed: decision 4, Security ("What one line can spend through its runs") and a Cost row state that a run is handed the line's ceilings afresh, as a nested script is, about V/3 runs of V verb calls, V²/3 in all, 30 at V = 10 as measured, bounded by the line's deadline at one run place; choice 1 sets out the other side in full: what `host.py` would publish, spec 5 part 8 decision 20 and choice 6 reversed, and its costs.
+4. M2: fixed: decision 15 gives the place back in a `finally` of the coroutine sent to the run's thread, never in a done callback; the stop probe showed it held 1 when `within` answered and 0 after the `finally`; the test runs over a coroutine submitted with `run_coroutine_threadsafe` and asserts 1 then 0.
+5. M3: fixed: decision 18 makes the stop win whenever it is set, the run ended or not, so a run the meter stopped never answers 0; `charge` sets the stop before returning `EDQUOT` (the stop probe: the run had not ended when `within` woke); test `test_a_run_that_ends_behind_a_stop_answers_the_stop`.
+6. M4: fixed: decision 13 cites the plan's Cost bullet as amended after this review, a run's place of its own with the line's place of `lines` held beside it.
+7. L1: fixed: decision 7 says it amends part 3's decision 7, by the fix text.
+8. L2: fixed: decision 23's reason says 134 is new to vfs, by the fix text.
+9. L3: fixed: decision 5's reason replaced by the fix text; the facts state the two pandas readings.
+10. L4: fixed: decision 9 says that after the stop `on_output` keeps nothing more and returns, and never raises.
+11. L5: fixed: decision 20 gives 0.32 s and 4.11 s, the length the load's and not a bound.
+12. L6: fixed: Cost gains "The product is per process", by the fix text.
 
 ## Verdict
 

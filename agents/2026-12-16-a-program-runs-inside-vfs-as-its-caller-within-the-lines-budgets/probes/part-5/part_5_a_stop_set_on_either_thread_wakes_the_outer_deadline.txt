@@ -1,0 +1,8 @@
+A: end output_bytes; answered at 0.07 s of a 10 s deadline; meter kept 1114112 bytes against a bound of 1048576; run already ended when woken: False
+B: end output_bytes (event); answered at 10.01 s of a 10 s deadline; meter kept 1114112 bytes against a bound of 1048576; run already ended when woken: False
+C: end verb_calls; answered at 0.04 s of a 10 s deadline; 50 charges answered, 51 asked; run already ended when woken: False
+D: end verb_calls; answered at 0.04 s of a 10 s deadline; 50 charges answered, 51 asked; run already ended when woken: False
+E1: 17 runs, no places: 16 x exited exit 0 trapped None
+E1: 17 runs, no places: 1 x failed RuntimeError: pooling allocator exhausted: no free instance slot available
+E2: 20 runs through 16 places: most alive at once 16; 20 x exited exit 0 trapped None
+F: end deadline; place held when `within` answered: 1; held after the run's finally: 0
