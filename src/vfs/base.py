@@ -3362,7 +3362,10 @@ class AsyncVirtualFileSystem(Kernel):
         for named in (path,) if path is not None else tuple(paths or ()):
             full = self._resolve_face_path(named, verb="traverse")
             if isinstance(full, ResultError):
-                break
+                # The face's own refusal names the path sent, so nothing of it is put at a face address.
+                return await self._route_single(
+                    "traverse", Graph, path, paths, call=call, authority=authority, **kwargs
+                )
             starts.append(full)
             if (seam := tool_seam(full)) is not None:
                 seeds.append(ToolEnd(full, seam, "source"))

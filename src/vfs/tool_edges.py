@@ -183,7 +183,8 @@ async def shown_walk(
     walk that holds no such node asks nothing and is answered as it is.
     """
     anchors = [node for node in graph.nodes if _beneath_meta(node.path)]
-    lone = [seam for seam in proven if seam not in {node.path for node in graph.nodes}]
+    reached = {node.path for node in graph.nodes}
+    lone = [seam for seam in proven if seam not in reached]
     if not anchors and not lone:
         return _errors_at_face(graph)
     rungs = dict(proven)

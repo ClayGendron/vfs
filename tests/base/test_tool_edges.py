@@ -24,11 +24,12 @@ from vfs import (
     policy,
     tool,
 )
+from vfs.models import EdgeRow, Node
 from vfs.ops import GRANT_OPS
 from vfs.paths import Path
 from vfs.results import ErrorKind, Graph, Outcome, Rows, classified
 from vfs.steps import MkedgeStep
-from vfs.tool_edges import TOOL_END_DETAIL, ToolEnd, at_face
+from vfs.tool_edges import TOOL_END_DETAIL, ToolEnd, at_face, shown_walk
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -632,6 +633,21 @@ async def test_a_tools_node_is_its_row_by_rung() -> None:
     assert [(edge.type, edge.weight, edge.distance) for edge in listed.edges] == [("uses", None, None)]
 
 
+async def test_an_edge_to_a_bare_tool_loses_a_measure_the_storage_answered() -> None:
+    # A posture changed between the storage's judgement and the kernel's can leave a measure the rung withholds.
+    fs, _storage = await _closed()
+    assert (await fs.grant("/bin/publish", "ben", "list", authority=SYSTEM)).success
+    answered = Graph(
+        ops=("traverse",),
+        nodes=(Node(path=Path("/docs/a.md"), kind="file", depth=0), Node(path=Path(ANCHOR), kind="file", depth=1)),
+        edges=(EdgeRow(source=Path("/docs/a.md"), type="uses", target=Path(ANCHOR), weight=0.5, distance=2.0),),
+    )
+    shown = await shown_walk(
+        fs._tools(), fs._mounts[Path("/")], answered, seeds=(), proven={}, method="outbound", columns=None, who=BEN
+    )
+    assert [(str(edge.target), edge.weight, edge.distance) for edge in shown.edges] == [("/bin/publish", None, None)]
+
+
 async def test_a_seed_at_a_tool() -> None:
     fs, _storage = await _closed()
     assert (await fs.grant("/bin/publish", "ann", "list", authority=SYSTEM)).success
@@ -650,6 +666,17 @@ async def test_a_seed_at_a_tool() -> None:
     assert _failure(malformed)[0] == ErrorKind.invalid
     word = await fs.traverse("inbound", paths=("/bin/grep", "/docs/a.md"), authority=ANN)
     assert _walked(word)[0] == {"/bin/grep": 0, "/docs/a.md": 0}
+
+
+async def test_a_seed_beneath_the_meta_root_is_refused_at_the_path_sent() -> None:
+    fs, _storage = await _closed()
+    assert (await fs.grant("/bin/publish", "ann", "list", authority=SYSTEM)).success
+    for seed in ("/.vfs/bin/publish", "/.vfs/mcp/s/tools/t", "/.vfs/bin"):
+        for who in (SYSTEM, ANN):
+            walked = await fs.traverse("outbound", seed, authority=who)
+            assert _failure(walked) == (ErrorKind.invalid, seed), (seed, who)
+    beside = await fs.traverse("outbound", paths=("/bin/publish", "/.vfs/bin/publish"), authority=ANN)
+    assert _failure(beside) == (ErrorKind.invalid, "/.vfs/bin/publish")
 
 
 async def test_a_seed_at_a_tool_on_a_root_whose_grants_cannot_be_read_is_refused() -> None:
