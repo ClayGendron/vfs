@@ -1,0 +1,208 @@
+# A stored script whose `#!` line names a wasiverse word runs as one run of that word, with the script's path and the caller's words, as its caller
+
+A draft, written on 2026-12-17. It is not reviewed, and nothing is built. It was checked against the branch `claude/dreamy-clarke-8bngqn` at `26b90f33`, whose `src/` and `tests/` are those of spec 5's branch at `e47f0f02`, and against wasiverse on the branch `wasiverse-build` of `/home/user/wasi-python` at `b79f2eb`. It is part 10 of [the plan](plan.md) for spec 6 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md). It is written from [spec 5's part 8](../2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/part-8-exec-runs-a-stored-script-in-a-new-shell-as-its-caller.md), decisions 12 and 13, which it amends, and from wasiverse's specification 222 through [part 6](part-6-exec-of-a-wasiverse-word-runs-it-as-the-caller-and-a-line-can-type-the-word.md). A line marked READ was read in the named file. EXECUTED names a probe under [probes/part-10/](probes/part-10/), each beside its output: [what vfs answers today for a first line naming a wasiverse word](probes/part-10/part_10_what_vfs_answers_today_for_a_first_line_naming_a_wasiverse_word.py) (the vfs probe), run in the vfs environment, and [how Perl and Python take a script started by its first line](probes/part-10/part_10_how_perl_and_python_take_a_script_started_by_its_first_line.py) (the start probe), run against the built wheel with a path provider at `/`.
+
+## The outcome wanted
+
+A caller keeps a script for a program in vfs, marks it executable, and runs it by its path, as on Linux.
+
+```
+$ cat /work/report.py
+#!/usr/bin/env python3
+import sys; print(sys.argv)
+$ /work/report.py a b                 # one exec of /work/report.py; python3 runs it as the caller
+['/work/report.py', 'a', 'b']
+$ ./count.awk data.csv                # first line: #!/usr/bin/awk -f
+3
+$ ./check.pl                          # first line: #!/usr/bin/perl -w
+```
+
+The same from Python: `await fs.exec("/work/report.py", ["a", "b"], cwd="/work", authority=alice)`.
+
+- **The first line picks the word, and the word runs the file**: `#!/usr/bin/env python3` runs `python3 /work/report.py a b`, part 6's run.
+- **Every check a stored script passes today is kept, in its order**: the system actor, the policies, the read, the bit, the size.
+- **A policy denying a caller `/bin/python3` denies that caller every script naming it.**
+- **The program reads the script itself, as the caller**; the kernel hands it a path, never text.
+
+## Builds on
+
+- **Spec 5's part 8**, built on this branch: the arm `_exec_script_streams` (`src/vfs/base.py:3845-3886`), its order (decision 1), its read (8, 9, 12), the bit (10), the size (11), the kind and the `#!` line (12, 13), in `read_stored_script` and `_check_shebang` (`src/vfs/shell/scripts.py:55-89`, `:209-241`).
+- **Spec 5's part 9**, built: a line starts a stored path by one `exec_streams` and gathers its connected input up to 16 MiB (`exec_takes_input`, `src/vfs/base.py:3583-3622`); `bash FILE` reads with `check_shebang=False` (`src/vfs/shell/host.py:993-1000`).
+- **[Part 6](part-6-exec-of-a-wasiverse-word-runs-it-as-the-caller-and-a-line-can-type-the-word.md)**, fit to build: `Catalogue.words` (decisions 1, 2), the router (7), `run_word`, its refusals and start (9, 10), the one call (11, 12), the words (13), `cwd` (14), the environment (15), the `Run` (16, 19, 20), the row (22).
+- **[Part 5](part-5-a-run-is-bounded-by-the-lines-budgets.md)**: `budget_for` (decision 2), a run inside a line (4), `stdin_refusal` (12), `PLACES` (13, 14), the deadline at the ask (17), `ENDS` (23).
+- **[Part 9](part-9-python3-runs-a-script-with-numpy-and-pandas-and-one-stored-file-imports-another.md)**, fit to build: the `python` row (1), a script path (5, 7), the folder (10 to 13), `-Xhost` (6), the start's count (17).
+- **[Part 2](part-2-vfs-depends-on-wasiverse-and-a-programs-files-are-found-in-a-local-store.md)** (decisions 6, 16, 22) and **[part 3](part-3-a-program-reads-the-callers-files-and-each-file-call-is-a-verb-judged-as-the-caller.md)** (decisions 9, 12, 20).
+- **Part 11**, not written: what `node`, `bun` and `qjs` do with a file (the plan's row for it). This part decides only that such a script reaches `run_word`.
+- **wasiverse's specification 222**, through part 6: one `cwd` a call (decision 1). Nothing else of 222 to 226 is relied on.
+- **The order**: after part 6, which reaches `dev` with part 7 (decision 17).
+
+## What this part asks of wasiverse
+
+Nothing. Every behaviour relied on is wasiverse's today (EXECUTED, the start probe) or part 6's item, 222 built and released. wasiverse's repository is changed by its own work; this part edits nothing there.
+
+## Terms
+
+The plan's terms hold, and those of parts 2 to 9. This part adds three.
+
+- **A word script**: a stored file with the bit whose `#!` line names a served word, by decisions 2 and 3.
+- **The `#!` argument**: what Linux passes between the interpreter and the script: the rest of the `#!` line after the interpreter's path, blanks trimmed at both ends, as one word, or nothing.
+- **The kernel's read**: spec 5 part 8's `read` of the script (decisions 8, 12), as against the program's reads of it.
+
+## What the code does today
+
+EXECUTED, the vfs probe, `alice` holding `read_write` at `/work`, the posture `none` at `/`:
+
+- **Every first line naming a program answers `vfs.wrong_kind`, 126, "bad interpreter".** `#!/usr/bin/env python3` names `python3`; `#!/bin/python3`, `#!/usr/bin/python3 -u`, `#!/usr/bin/perl -w`, `#!/usr/bin/awk -f`, `#!/usr/bin/jq -f`, `#!/bin/sed -f` and `#!/usr/bin/python3.15` name the path; `#!/usr/bin/env node` names `node`; `#!/usr/bin/env -S python3 -u` names `python3`, since `env`'s options are passed over (`scripts.py:227-240`); a carriage return shows as `\x0d`.
+- **Each way in answers the same**: a direct `exec`, and a line typing `./s a`, `/work/s a` or `s a` found on `PATH`; a line prints "bash: line 1: ./s: python3: bad interpreter: No such file or directory". `#!/bin/bash` runs all four ways.
+- **The checks before the kind hold.** Without the bit: `vfs.permission_denied`, 126. A caller holding `list` and not `read`: `vfs.permission_denied`, 126. Over 1 MiB: `vfs.budget_exhausted`, 137. A body written with `data=` answers row 3.
+
+READ: the arm takes one level of the depth of `exec` around its read and its machine (`base.py:3875-3886`). A tool's run already asks the policies a second `ExecStep` inside one `exec`, made from the call's template with its own `args` (`src/vfs/catalogue.py:841-850`).
+
+EXECUTED, the start probe, the argv Linux hands an interpreter, through `run_async`:
+
+- `perl` with `["-w", "/work/s.pl", "x y", "z"]` printed `$0` `/work/s.pl`, the words and `-w`'s warning; with `["/work/s.pl"]` it warned too, reading its own `#!` line's switches; `#!/usr/bin/env perl` ran. One `stat` and one `read` of the script.
+- `python3` with `["-u", "/work/s.py", "a"]` printed `sys.argv` `['/work/s.py', 'a']` and `__file__` `/work/s.py`, after 2 `stat` and 4 `read` of the script; `["-u -B", "/work/s.py"]` answered "unknown option -u -B", 2.
+- A traceback reads the script again (3 `stat`, 5 `read`) and prints the failing line; with reads after the fourth refused `EACCES`, it printed the file and line and no source.
+- A script refused `EACCES`: Python "can't open file '/work/hidden.py': [Errno 2] Permission denied", 2; Perl "Can't open perl script "/work/hidden.pl": Permission denied", 13. Neither printed a byte of the file.
+
+## The problem
+
+Part 6 runs a word typed or called, and part 9 `python3 report.py`; a script that names its program on its first line, as Python, Perl and awk scripts are written on Linux, still answers 126. The first line is text a caller wrote: it must reach nothing a typed word cannot, skip no policy a typed word meets, and hand the program no text its caller may not read. At the reference deployment a word script adds one `read` and one policy step to a run, and nothing that grows.
+
+## Decisions
+
+### Which first lines name a word
+
+1. **The words a `#!` line may name are the served words, `Catalogue.words`, and no others.** All of them, not only the four: `#!/usr/bin/jq -f`, `#!/bin/sed -f` once part 8 serves `sed`, and `#!/usr/bin/env bun` name a word. The arm hands `self._catalogue.words` to the reading. A word not installed, `sed` while the shell holds it, a host's tool and a shell word other than `bash` and `sh` are not served, and answer spec 5 part 8's row 3. Reason: one predicate decides what `/bin` runs (part 6 decision 1), and a second list would drift; `jq -f` and `sed -f` scripts are written this way on Linux; a small word named as an interpreter reads the script as input, as the caller, as on Linux. Choice 1 gives the other side.
+2. **A path names a word as Linux's kernel reads it.** The line is spec 5 part 8 decision 13's: the bytes after `#!`, behind at most one dropped byte-order mark, to the first newline or the end. A blank is a space or a tab. Leading blanks are skipped; the interpreter is the run of bytes up to the next blank; the rest of the line, blanks trimmed at both ends, is the `#!` argument, one word with any inner blanks kept, or none where nothing is left. The interpreter names a word where it begins with `/` and its last name, the bytes after its last `/`, is a served word. The directories before that name are not read: `#!/usr/bin/python3`, `#!/bin/python3`, `#!/usr/local/bin/python3` and `#!/work/bin/python3` all name `python3`, and no stored file at any such path is run. So `#!/usr/bin/awk -f` hands `-f`, and `#!/usr/bin/python3 -u -B` the one word `-u -B`, which Python answers "unknown option -u -B", 2 (EXECUTED). Reason: Linux's `binfmt_script` passes the rest of the line as one argument, so a script does here what it does on Linux, failing in the program's own words where it fails there; decision 13 already reads any directory for `bash`, and vfs has no `/usr/bin`. Choice 5 gives the other side.
+3. **`env` names a word only as `/…/env WORD`, one word and nothing else.** Where the interpreter's last name is `env`, the line is split into words on blanks as decision 13 splits it. Where exactly one word follows `env` and it is a served word, that word runs with no `#!` argument: `#!/usr/bin/env python3`, `#!/usr/bin/env node`, `#!/usr/bin/env perl`. Where the first word that does not begin `-` is a served word and either a word beginning `-` came before it or any word follows it, as in `#!/usr/bin/env -S python3 -u`, `#!/usr/bin/env python3 -u` and `#!/usr/bin/env -i perl`, the call answers `vfs.wrong_kind`, 126, "bad interpreter: env is taken here with the program's name alone; for an option write #!/bin/<word> <option>", with `<word>` that word, and runs nothing. Every other `env` line answers as decision 13 answers it today. Reason: `env -S` splits and expands by a language of its own, a second parser in vfs; on Linux `env python3 -u` fails, since `env` receives one word; the path form carries one option, and the words name that fix, as decision 13's do for `bash -e`. Choice 3 gives the other side.
+4. **What names no word keeps spec 5 part 8's answer.** `#!/usr/bin/python3.15` names `python3.15`, which wasiverse's catalogue does not hold (READ, `artifacts.toml:7-8`), and answers "/usr/bin/python3.15: bad interpreter: No such file or directory", 126. So does a word whose program is not installed (part 2 decision 6: a default install holds none), a line ending in a carriage return, whose interpreter is shown with `\x0d`, and a path not beginning `/`. Reason: an alias of vfs's own would run a name `stat /bin/python3.15` does not find; Linux answers a missing interpreter so, 126; part 6 answers a word not installed plainly (its choice 2).
+5. **The reading lives in `src/vfs/shell/scripts.py`.** `read_stored_script` gains the keyword `served: Mapping[str, str] = EMPTY_WORDS`, an empty `MappingProxyType`, and answers `str | WordScript | list[ResultError]`. `WordScript` is a frozen dataclass with `slots=True` of that module: `word: str`, `argument: str | None`. `_check_shebang(text, path, served)` answers `ResultError | WordScript | None`, and `_finish_script_text` passes a `WordScript` through and drops the text. The refusal of decision 3 is the constant `_ENV_WORD_DETAIL`, formatted with the word. `bash FILE` calls with `check_shebang=False` and no `served`, so `bash s.py` still runs any text as the shell (spec 5 part 9). Reason: the plan's row names `_check_shebang`; the kernel needs only the word and the argument, and a caller passing no `served` sees what it sees today.
+6. **Every check before the kind is kept, in spec 5 part 8's order, and the size bound holds.** The system actor (decision 4), `arguments=` (5), the depth of `exec` (7), the script's `ExecStep` (6), the kernel's read (8, 9, 12), the bit (10) and `source_bytes`, 1 MiB by default (11), each answer as built before the first line is read. A word script longer than `source_bytes` answers `vfs.budget_exhausted`, 137, and runs nothing, though its program would read it whole. A body stored as bytes is read twice and must be UTF-8 text with no NUL to have a first line read (decision 12). Reason: the plan's seam keeps "the system's refusal, the policies, the read, the bit and the size"; the kernel learns the kind from the same bounded read, and reading the kind before the size would need a second read for every script; a script over 1 MiB runs by naming its word, `python3 big.py`, where no size is refused (part 3 decision 27). Choice 2 gives the other side.
+
+### How a word script runs
+
+7. **The arm runs a word script by `words.run_word`, the coroutine part 6's `/bin` branch runs, through one method of the kernel.** `_run_word_streams(face, word, program, argv, *, stdin, cwd, env, call, who, guard)` is a private method of `AsyncVirtualFileSystem` that binds `run_word` to `self._lines`, `self._hop_budget_default` and the router of part 6 decision 7, `self` or `SessionRouter(guard)`; part 6's closure in `_exec_core` is written as a call of it, and the arm is its second caller. For a word script the arm passes `face` `/bin/<word>`, the word, `program` `self._catalogue.words[word]`, `argv` the `#!` argument where there is one, then `str(full)`, then the call's words, and the call's `stdin`, `cwd`, `env` and guard. The kernel's own read stays as built, through `self` or the guard itself. Reason: one function runs every word, so each refusal, budget and end of part 6 binds a word script with no second copy, and part 6's call site is unchanged.
+8. **The program's words are the `#!` argument, the script's full path, then the caller's words, unchanged; `argv[0]` is the word.** `program` is the word of the line, so `#!/usr/bin/env node` runs `js` as `node` and `#!/usr/bin/python` runs `python` as `python` (part 6 decision 13). The path is the resolved path `exec` was given, whatever a line typed: `./s.py` typed in `/work` hands `/work/s.py`. No word is split or expanded. Reason: this is the argv Linux builds; spec 5 part 8 decision 15 gives a shell script its full path as `$0`; an absolute path names the script's folder whatever the directory, which part 9's folder needs (part 9 decision 5).
+9. **The policies see two `ExecStep`s in one row: the script's, then the word's.** The script's step is asked before the kernel's read, as built. The word's is asked by `run_word`'s own row of part 6 decision 9, with `call` `{**call, "path": "/bin/<word>", "args": argv}`: the same caller, input, directory and environment, the word's path and the program's words. So a policy denying a caller `/bin/python3` refuses that caller's `./report.py` with its answer, after the kernel's read and before any run, as it refuses `python3 report.py` typed. The call is one row, the script's `exec`; the word's step is judged inside it, and each file call is a row beneath it. Reason: a typed word and a direct `exec` already meet the word's step (part 6 decisions 9 and 21), and a first line must not be a way round it; the precedent is a tool's second step in one `exec`, made from the call's template (`catalogue.py:841-850`).
+10. **A word script counts one level of the depth of `exec`, as a typed word does.** The arm's `with exec_depth():` covers the kernel's read and, for the shell, the machine. `run_stored_script_streams` gains `served` and answers `ExecStreams | WordScript`; for a `WordScript` the arm leaves its `with exec_depth():` before calling `_run_word_streams`, and `run_word` checks the depth and takes its own level (part 6 decisions 9 and 10). The arm has already refused a depth at the budget before its read, so `run_word`'s check never refuses where the arm admitted. Reason: on Linux the script and its interpreter are one `execve`, one process; two levels would halve how deep scripts may run each other.
+11. **Everything else of the run is part 6's, part 5's and part 9's, and this part re-decides none.** Before a place, part 6 decision 9's refusals, with part 9's `-Xhost` scan reading a `#!` argument as any leading word. One place of `PLACES` (part 5 decision 13) and no place of `lines`, since no machine starts; spec 5 part 8 decision 20 binds a machine. Budgets by `budget_for(lines)`: the file system's at the top, a line's ceilings and sooner deadline inside it (part 5 decision 4), the deadline made at the ask (17). The directory is the call's `cwd`, never the script's folder (part 6 decision 14), as Linux runs an interpreter in its caller's directory. The environment is `run_environment` (part 6 decision 15). Input is the call's, whole: a line gathers a stored path's up to 16 MiB, as built; a direct call's meets `stdin_refusal`. The answer is part 6's `Run` (decisions 16, 19, 20), cut and saved through a session by `_exec_call`. A `#!` argument of `--help` reaches the program, since part 7's manual answers only in `answer_bin_exec`. Reason: the plan's row for this part ends at how the script is run; each item has its owner.
+12. **What a program does with the path is its own.** `python3` runs it in part 9's script mode: the `python` row, `local_imports` with the script's folder last, `sys.argv` the path and the words (EXECUTED). `perl` runs it with the `#!` argument as a switch, and reads the switches of the script's own `#!` line as well (EXECUTED). `awk -f` and `jq -f` read the file as their program, and the caller's words as their operands (READ, the programs' manuals; `awk` is not built here and was not run). What `node`, `bun` and `qjs` do with a file is part 11's. Reason: part 6 hands the words unchanged, and each program parses its own.
+
+### The script is read twice
+
+13. **The program reads the script itself, through the provider, as the caller; nothing of the kernel's read reaches it.** The arm keeps the word and the `#!` argument and drops the text before a place is asked for. Python reads it with 2 `stat` and 4 `read` calls, and again for a traceback; Perl with one of each (EXECUTED; part 9 decision 17 counts Python's through parts 3 and 4's provider). Each is a verb as the caller, a row beneath the `exec`, through a session the guard's read. Reason: handing over the kernel's text would need the provider to answer one path from memory, a second rule for one file; the program's own read proves the caller may read what runs, when it runs.
+14. **A file changed between the kernel's read and the program's runs as the program reads it.** The word is the kernel's read's; the bit is not checked again; the text is what the program read, one version an open (part 3 decision 12). A file deleted or made unreadable between them gives the program's own error at its open, `ENOENT` or `EACCES` (part 3 decision 20): "can't open file …", 2, for Python, "Can't open perl script …", 13, for Perl, with no byte of the file (EXECUTED), and the refusal a warning of the `Run` (part 6 decision 20). Reason: the same caller makes both reads, so a change lends nothing; Linux opens a script by path twice in the same way; a pin would need part 3's provider to take a path and a version before the run. Choice 4 gives the other side.
+15. **A script its caller may run but not read cannot be read through its program.** Running needs the kernel's read as the caller, so a caller holding `list` and not `read` is refused 126 before any run (EXECUTED). The state arises only where a policy tells the two reads apart by their columns and ranges (spec 5 part 8 decision 8; part 3 decision 9), or a right changes between them. The program's open is then refused and it prints the path and the errno alone; a traceback's source comes from the program's own reads, so a read refused after the start prints none (EXECUTED). Reason: decision 13 hands the program no text; every byte it shows it read as the caller.
+
+### A word not installed, or whose files have gone
+
+16. **A word not installed answers row 3, and a word whose files have gone answers part 2's refusal.** Not installed: "bad interpreter", 126, by decision 4, after the kernel's read alone. Read as installed with its files since gone: `run_word` answers `vfs.unavailable.program`, 126, at `/bin/<word>`, before any file call (part 2 decisions 16, 19). Reason: part 6 serves only installed words; part 2 gives the one answer for files gone.
+
+### The build
+
+17. **The pull request follows part 6, and holds each program's end-to-end test as its program is runnable.** It is built after part 6 is on `dev`. Its Python test asserts a sibling import where part 9 is on `dev`. `test_a_node_script_runs_by_its_first_line` is written by whichever of this part's pull request and part 11's lands second; until then the route to `node` is pinned with part 6's double. Reason: the plan's order, "Part 10 follows 6, and runs a script by each of the four words once parts 9 and 11 hold `python3` and `node`"; the JavaScript program has never been built here.
+
+## Cost
+
+The multiplier is the verb call, about 150,000 a day and 20 a second at peak, with the plan's assumptions: 1,500 runs a day, 0.2 a second at peak. This part takes the *assumption* that every run is a word script, the costliest case, since no figure gives the share.
+
+| What | Multiplier | Arithmetic | Bound |
+|---|---|---|---|
+| The kernel's read | per word script | one `read`, three statements for a named caller (spec 5 part 8's Cost), a second for a body of bytes | 1,500 to 3,000 reads a day; 4,500 to 9,000 statements |
+| The bytes it fetches | per word script | the body up to `source_bytes` plus four, 1,048,580; 4 KB at the median file | held until the first line is read, never during the wait for a place or the run |
+| The program's reads of the script | per run | part 9 decision 17: 6 verb calls at `/` for Python, 7 elsewhere; Perl 2 (EXECUTED, path provider) | inside part 9's count; nothing added to a typed run |
+| The word's `ExecStep` | per word script | one policy step, no row | 1,500 a day, 1% of the day's verb calls |
+
+- **A read never waits on a run, and no lock or transaction is held across one**: the kernel's read returns before a place is asked for, and each of the program's reads is part 3's verb. Nothing is added to a write, an index pass or a rebuild.
+- **No designed cap**: `source_bytes` is spec 5's existing bound on a text run by its name, the host's to raise (decision 6).
+
+## Security
+
+A word script is code a caller stored, run by a program as the caller who runs it.
+
+- **What it reaches, as whom**: what part 6's run reaches, the caller's files, each call judged by the caller's rights, every policy and a session's guard. The first line chooses which served word runs and nothing else: no host directory, host function, keyword or authority (part 6 decision 12; spec 5 part 8 decision 22).
+- **What a first line cannot name**: a stored file, since the path's directories are never read, so whoever writes `/usr/bin/python3` in vfs takes over no script (decision 2); a host's tool; a word a policy denies the caller (decision 9); a runner's flag (part 9 decision 6).
+- **What vfs prevents**: a run without the bit or `read` (decision 6); text the caller may not read reaching the program (decisions 13, 15); a first line skipping the word's step (decision 9).
+- **What vfs cannot prevent**: a script another caller wrote, and every file a Python script imports beside it, run with the runner's rights (spec 5 part 8 decision 22; part 9 decision 13). A change between the two reads lends nothing, since the same caller makes both (decision 14).
+
+## Left as it is
+
+- **The shell's shapes of decision 13**, and `bash s.py`, which runs any text as the shell (spec 5 part 9); `python3 s.py` needs no bit (part 9 decision 7).
+- **A body with a NUL byte or not UTF-8**: "cannot execute binary file", 126, whatever its first bytes (spec 5 part 8 decision 12); a stored module is part 12's.
+- **A byte-order mark**: dropped before the first line is read (decision 12); the program reads the file with it.
+
+## Tests
+
+Each is written and seen failing before its code, counts or states, and reads no clock.
+
+In `tests/shell/test_first_line.py`, calling `read_stored_script` over a recording router double, with no program's files:
+
+- `test_each_spelling_of_a_first_line_that_names_a_word`: with `served` holding `python3`, `python`, `perl`, `awk`, `jq` and `node`, each line answers its `WordScript`: `#!/usr/bin/env python3`, `#!/bin/python3`, `#! /usr/local/bin/python3` and `#!/work/bin/python3` (`python3`, none); `#!/usr/bin/python3 -u`, with a tab and trailing blanks (`python3`, `-u`); `#!/usr/bin/python3 -u -B` (`-u -B`); `#!/usr/bin/perl -w`, `#!/usr/bin/awk -f`, `#!/usr/bin/jq -f`, `#!/usr/bin/env node`, `#!/usr/bin/python`; behind a byte-order mark; a body of bytes. No text is returned.
+- `test_a_first_line_naming_no_served_word_is_a_bad_interpreter`: `#!/usr/bin/python3.15`, `#!python3`, `#!/usr/bin/python3` followed by a carriage return (shown `\x0d`), `#!/usr/bin/ruby`, `#!/bin/sed -f` with `sed` not in `served`, and `#!/usr/bin/python3` with `served` empty, each `vfs.wrong_kind` with spec 5 part 8's row 3 words.
+- `test_env_with_an_option_or_a_second_word_is_refused_naming_the_fix`: `#!/usr/bin/env -S python3 -u`, `#!/usr/bin/env python3 -u` and `#!/usr/bin/env -i perl` each answer decision 3's words with the word in them.
+- `test_the_shells_shapes_are_unchanged_beside_every_served_word`: spec 5 part 8's cases of decision 13 answer as built with all 31 words in `served`, and `bash FILE`'s reading with no `served` returns the text of a `#!/usr/bin/python3` file.
+
+In `tests/programs/test_word_scripts.py`, through `exec` and `cli`, with part 6's doubles of `wasiverse.catalog` (every program installed) and `wasiverse.run_async`:
+
+- `test_a_word_script_is_run_by_its_word_with_its_path_and_the_callers_words`: `#!/usr/bin/python3 -u` at `/work/s.py`, by `exec("/work/s.py", ["a b", "c"], cwd="/work", stdin=b"x")` and by the lines `./s.py 'a b' c`, `/work/s.py 'a b' c` and `s.py 'a b' c` on `PATH`: one call each, `program="python3"`, argv `["-u", "/work/s.py", "a b", "c"]`, part 9's row, `cwd="/work"`; `#!/usr/bin/env node` gives `program="node"`, argv `["/work/s.py", "a b", "c"]`. No byte of the body is in the argv, the environment or `stdin`.
+- `test_the_checks_before_the_kind_are_kept_in_their_order`: the system actor, `arguments=`, a depth at the budget, a policy denying the script's step, no `read` (127, 126), no bit and a body over `source_bytes`, each answered as built with the double called zero times, and the storage read zero times for the first four.
+- `test_a_policy_denying_the_word_denies_a_script_that_names_it`: a recording policy is shown the script's `ExecStep`, the kernel's `ReadStep` and the word's `ExecStep` at `/bin/python3` with decision 8's argv, in that order, under one `exec` row. A policy denying `/bin/python3` to `alice` answers her `./s.py`, typed and called, with the double called zero times; `bob`'s runs.
+- `test_a_word_script_counts_one_level_of_exec_depth`: inside the double, `current_exec_depth()` is 1; a call entered at `hop_budget - 1` runs.
+- `test_a_word_script_takes_a_run_place_and_no_place_of_lines`: on a file system with `lines` of 1 held by a waiting line, a direct `exec` of a word script runs, and `PLACES.acquire` was called once.
+- `test_a_word_scripts_refusals_are_part_6s`: `#!/usr/bin/python3 -Xhost-results` answers `vfs.invalid`, 2; `stdin` of 16 MiB and one byte answers 137; each with the double called zero times. The double raising `ArtifactsMissing` answers `vfs.unavailable.program`, 126, at `/bin/python3`.
+- `test_a_word_script_through_a_session_passes_the_guard`: the kernel's read is the guard's read and leaves its stamp; the router `CallerFiles` holds is a `SessionRouter`; a run printing 140,000 characters is cut and saved.
+
+In `tests/programs/test_word_script_runs.py`, through `exec` and `cli`, `alice` holding `read_write` at `/work` and the posture `none` at `/`:
+
+- `test_a_perl_script_runs_by_its_first_line`, marked `programs("perl")`: `#!/usr/bin/perl -w` typed as `./s.pl x` prints `$0` `/work/s.pl`, `x` and the warning on standard error; `#!/usr/bin/env perl` runs; `exit 3` answers 3, `success` true.
+- `test_a_python_script_runs_by_its_first_line`, marked `programs("python")` and `slow`: `#!/usr/bin/env python3` prints `sys.argv` `['/work/s.py', 'a']`; with part 9 on `dev`, `from helpers import clean` reads `/work/helpers.py`; beneath the `exec` row, one `read` before the program's and part 9 decision 17's 7 at `/work`.
+- `test_a_script_its_program_may_not_read_shows_no_text`, marked `programs("python")` and `slow`: a policy admits the kernel's read and denies a `ReadStep` with `READ_COLUMNS`; the run exits 2, standard error names the path and no line of the file, and the `Run` holds the kept refusal.
+- `test_an_awk_script_runs_by_its_first_line`, marked `programs("awk")`: `#!/usr/bin/awk -f` with `{ n++ } END { print n }` over a three-line file prints 3.
+- `test_a_jq_script_runs_by_its_first_line`, marked `programs("jq")`: `#!/usr/bin/jq -f` holding `.a + 1`, input `{"a": 41}` piped, prints 42.
+- `test_a_node_script_runs_by_its_first_line`, marked `programs("js")`: `#!/usr/bin/env node` printing `process.argv.slice(2)`; landed by decision 17.
+
+Rewritten, since the gate holds every program (part 2 decision 24): the cases `py`, `env_py` and `bom_py` of `tests/base/test_exec_scripts.py:416-422` name `ruby`; `tests/shell/test_lookup.py:613-622` stores `#!/usr/bin/ruby`.
+
+## Scope
+
+In: `src/vfs/shell/scripts.py` (`WordScript`, `EMPTY_WORDS`, `served` on `read_stored_script`, `_check_shebang` and `_finish_script_text`, `_ENV_WORD_DETAIL`, the module docstring); `src/vfs/base.py` (`_exec_script_streams` reads with `served` and leaves its depth before `run_word`; `_run_word_streams`, and part 6's closure written as its call; the docstring of `exec`); `src/vfs/shell/host.py` (`run_stored_script_streams` passes `served` and answers a `WordScript` to the arm); the three test files named and the two rewritten; `documentation/reference/shell.md` and `documentation/reference/programs.md`. The pull request runs the test files it touches with `ruff check`, `ruff format --check` and `ty check`, and `scripts/docs.sh check`; its CI is the gate.
+
+Out:
+
+- What `node`, `bun` and `qjs` do with a file: part 11. What `python3` does with a script: part 9.
+- A stored module named by `#!` or run by its bit: part 12.
+- A host's tool or a shell word other than `bash` and `sh` as an interpreter: not served, row 3.
+- `env -S`, and a second word on a path's `#!` line split into words: choices 3 and 5.
+
+## What the docs must say
+
+- `documentation/reference/shell.md`, on a stored script: the first line may name an installed wasiverse word by any directory, or by `env` and the word alone, with one option passed as one word; a policy on `/bin/<word>` binds it; `env -S` and a second word are refused with the fix.
+- `documentation/reference/programs.md`, "A script run by its first line": the argv, the directory, the budgets and place, the program's own read, and that a script over `source_bytes` runs by naming its word.
+- The docstring of `exec` and the module docstring of `scripts.py`: a first line names the shell, a word, or nothing that runs.
+
+## Earlier decisions this reverses
+
+- **Spec 5 part 8 decision 12, row 3**: a line naming a served word now runs it (decisions 2, 3); every other line answers as row 3 says.
+- **Spec 5 part 8 decision 13**: the shell's shapes stand; a served word is read by Linux's one-argument rule, and `env` with an option before it or a word after it answers decision 3's words.
+- **Spec 5 part 8 decisions 1, 20 and 26, for a word script alone**: after the kind come part 6's refusals, the word's step, a run's place and the run, not a place of `lines` and a machine; the text run is the program's read (decisions 7, 11, 14).
+
+## Not checked
+
+- Parts 6, 9 and 11 and wasiverse 222 are not built: no word script ran through `exec`. The start probe used a path provider, not parts 3 and 4's handle provider; Perl's count through the latter was not measured.
+- `awk` is not built here, `jq` is not at its digest, and the JavaScript program was never built: decision 12's lines for them are READ.
+- Whether wasiverse bounds one word of `argv`, which a `#!` argument up to `source_bytes` could reach, and what `awk`, `jq` and `node` do with a byte-order mark, were not run.
+- The Postgres leg was not run; the arm issues no statement but spec 5 part 8's read.
+
+## Choices to confirm
+
+1. **Which words a first line may name.** Taken: every served word (decision 1). The other side names only `python3`, `python`, `node`, `perl` and `awk`, a second list that leaves `jq -f` and `sed -f` scripts at 126.
+2. **Whether `source_bytes` bounds a word script.** Taken: it does (decision 6), as the plan's seam keeps it. The other side reads a short first range and lets the program read any size, at a second read for every shell script and a change to spec 5 part 8 decision 11's order.
+3. **`env -S`.** Taken: refused, naming the path form (decision 3). The other side parses `-S` as coreutils does, quoting and `${VAR}` included.
+4. **A file changed between the two reads.** Taken: the program runs what it reads (decision 14), as on Linux. The other side pins the program's open to the kernel's version, `ESTALE` otherwise, which part 3's provider would have to support.
+5. **A `#!` argument with blanks inside.** Taken: one word, as Linux passes it (decision 2). The other side splits it, as macOS and FreeBSD do.
+6. **The directories of the path.** Taken: ignored (decision 2), as spec 5 reads `bash`. The other side honours only `/bin/<word>` and `/usr/bin/env`, refusing every script written for `/usr/bin/python3`.
+
+## One line
+
+A stored script with the bit whose `#!` line names an installed wasiverse word, by any directory, by `env` and the word alone, or with one option as Linux passes it, passes every check spec 5 gives a stored script and then runs as part 6's run of that word, with its full path and the caller's words, under a second policy step at `/bin/<word>`, one level of `exec` depth and one run place, the program reading the script itself as the caller.
