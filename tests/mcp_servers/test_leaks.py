@@ -269,6 +269,34 @@ async def test_a_large_body_is_searched_off_the_loop(monkeypatch: pytest.MonkeyP
         await fs.close()
 
 
+async def test_a_refused_body_is_not_searched(monkeypatch: pytest.MonkeyPatch) -> None:
+    searched: list[object] = []
+
+    def _spy(credentials: Any, raw: Any, body: Any) -> bool:
+        searched.append(raw)
+        return resource_reply_holds_credential(credentials, raw, body)
+
+    monkeypatch.setattr(owner_module, "MCP_SNAPSHOT_OFFLOAD_BYTES", 16)
+    monkeypatch.setattr(owner_module, "resource_reply_holds_credential", _spy)
+    server = RecordingServer()
+    _serve(monkeypatch, server)
+    fs = AsyncVirtualFileSystem()
+
+    def _read(request: httpx2.Request, payload: Any) -> httpx2.Response:
+        contents = [{"uri": RESOURCE_URI, "mimeType": "text/plain", "text": "x" * 4_000 + SECRET}]
+        return json_reply(request, ok(payload["id"], {"contents": contents}))
+
+    server.override["resources/read"] = _read
+    try:
+        await fs.add_mcp("maps", URL, credentials=Credential.bearer(SECRET), resource_bytes=1_024)
+        read = await fs.read(BODY_PATH, authority=SYSTEM)
+        assert read.errors[0].kind == ErrorKind.budget_exhausted
+        assert SECRET not in read.errors[0].message
+        assert searched == [], "a body refused over its bound answers fixed words and is searched nowhere"
+    finally:
+        await fs.close()
+
+
 def _modules_with_a_logger(package: str) -> set[str]:
     root = pathlib.Path(importlib.import_module(package).__file__ or "").parent
     found: set[str] = set()

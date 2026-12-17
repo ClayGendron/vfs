@@ -68,9 +68,7 @@ async def answer_mcp_batch(
     version: int | None = None,
     default_deadline_ms: int = 30_000,
 ) -> A:
-    """Answer a batched read verb over one or more ``/mcp`` paths in at most two ``rungs_at`` questions.
-
-    Each server acting as its caller that the paths name and that is not yet open asks one question more.
+    """Answer a batched read verb over ``/mcp`` paths: two ``rungs_at`` questions, one more per unopened caller server.
 
     One deadline, made at the call's entry, bounds every resource body the batch fetches; a resource
     not reached before it passes is answered ``vfs.timeout`` and is not fetched. Before any path is

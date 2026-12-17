@@ -193,6 +193,7 @@ class ServerOwner:
 
         self._in_flight_sem = asyncio.Semaphore(in_flight)
         self._call_sem = asyncio.Semaphore(in_flight)
+        self._calls_held = 0
         self._wake_event = asyncio.Event()
         self._reconnect_event = asyncio.Event()
         self._pending_cmds: deque[_WalkCmd | _ReadCmd | _CallCmd] = deque()
@@ -237,6 +238,11 @@ class ServerOwner:
     def last_walk_failed(self) -> bool:
         """Whether the most recent snapshot walk failed."""
         return self._last_walk_failed
+
+    @property
+    def free_call_places(self) -> int:
+        """How many of the connection's ``in_flight`` call places no call holds now."""
+        return self._in_flight - self._calls_held
 
     @property
     def is_walking(self) -> bool:
@@ -425,6 +431,7 @@ class ServerOwner:
         except TimeoutError:
             return CallOutcome.unsent(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
 
+        self._calls_held += 1
         try:
             if self._stopped:
                 return CallOutcome.unsent(ErrorKind.backend_unavailable, 126, "the server is disconnected")
@@ -493,6 +500,7 @@ class ServerOwner:
                 cmd.cancel()
                 raise
         finally:
+            self._calls_held -= 1
             self._call_sem.release()
 
     # -------------------------------------------------------------------
@@ -813,7 +821,8 @@ class ServerOwner:
             async with asyncio.timeout(cmd.deadline.remaining()):
                 raw = await client.read_resource(cmd.uri, cache_mode="bypass")
             result = decode_resource_reply(sdk, raw, self._resource_bytes)
-            if await self._echoes_in_read(raw, result):
+            # A refused body answers fixed words and nothing of the reply, so it is searched nowhere.
+            if result.error_kind is None and await self._echoes_in_read(raw, result):
                 result = ResourceReadResult(error_kind=ErrorKind.backend_unavailable, detail=ECHO_READ_DETAIL)
         except asyncio.CancelledError:
             if not cmd.reply.done():

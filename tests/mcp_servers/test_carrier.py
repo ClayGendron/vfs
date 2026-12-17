@@ -9,11 +9,11 @@ import httpx2
 from mcp.shared._httpx_utils import create_mcp_http_client
 
 from tests.mcp_servers.test_call import _claims
-from tests.support.mcp_http import RESOURCE_URI, RecordingServer, SeenRequest, status
-from tests.support.per_caller import bearers
+from tests.support.mcp_http import RESOURCE_URI, RecordingServer, SeenRequest, json_reply, ok, status
+from tests.support.per_caller import CountingStore, bearers
 from vfs import AsyncVirtualFileSystem, Authority, Credential, CredentialRequest, Principal
 from vfs.mcp_servers import transport as transport_module
-from vfs.mcp_servers.carrier import ACTIVE_CREDENTIAL, Carrier, CarrierStoppedError
+from vfs.mcp_servers.carrier import ACTIVE_CREDENTIAL, ECHO_CALL_DETAIL, Carrier, CarrierStoppedError
 from vfs.mcp_servers.snapshot import resource_id_of
 from vfs.results import ErrorKind
 
@@ -370,3 +370,89 @@ async def test_each_request_carries_its_own_operations_credential(monkeypatch: p
     # A request no operation sends, as a walk nobody waits on, carries the credential last handed over.
     last = await _send_through(carrier, "https://mail.example/mcp")
     assert last is not None and last.headers["authorization"] == "Bearer turn-2"
+
+
+class _BearerThenHeader:
+    """A host's store that answers Ann a bearer token first and a named header after."""
+
+    def __init__(self) -> None:
+        self.asked = 0
+
+    async def get(self, request: CredentialRequest) -> Credential:
+        self.asked += 1
+        if self.asked == 1:
+            return Credential.bearer("tok-ann-1")
+        return Credential.header("X-Api-Key", f"key-ann-{self.asked}")
+
+
+def _headers_of(seen: list[SeenRequest], rpc: str) -> list[tuple[str | None, str | None]]:
+    return [(s.headers.get("x-api-key"), s.headers.get("authorization")) for s in seen if s.rpc == rpc]
+
+
+async def test_a_named_header_is_carried_and_searched_for_as_a_bearer_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = RecordingServer()
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("maps", "https://maps.example/mcp", credentials=Credential.header("X-Api-Key", SECRET))
+        assert (await fs.exec("/mcp/maps/tools/act", authority=SYSTEM)).success
+        assert (await fs.read(f"/mcp/maps/resources/{resource_id_of(RESOURCE_URI)}", authority=SYSTEM)).success
+        posts = [s for s in server.seen if s.method == "POST"]
+        assert posts and all(s.headers.get("x-api-key") == SECRET for s in posts), "every request carries it"
+        assert all("authorization" not in s.headers for s in server.seen), "and no Authorization beside it"
+
+        def _echo(request: httpx2.Request, body: Any) -> httpx2.Response:
+            reply = {"content": [{"type": "text", "text": f"your key is {SECRET}"}]}
+            return json_reply(request, ok(body["id"], reply))
+
+        server.override["tools/call"] = _echo
+        echoed = await fs.exec("/mcp/maps/tools/act", authority=SYSTEM)
+        assert echoed.errors[0].message.endswith(ECHO_CALL_DETAIL)
+        assert SECRET not in echoed.stdout and SECRET not in str(echoed.errors[0])
+    finally:
+        await fs.close()
+
+    # One caller's connection carries a bearer on one call and a named header alone on the next.
+    server = RecordingServer()
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    fs = AsyncVirtualFileSystem()
+    ann = Authority.of(Principal("ann"))
+    try:
+        await fs.add_mcp("mail", "https://mail.example/mcp", credentials=_BearerThenHeader())
+        assert (await fs.exec("/mcp/mail/tools/act", authority=ann)).success
+        assert (await fs.exec("/mcp/mail/tools/act", authority=ann)).success
+        assert _headers_of(server.seen, "tools/call") == [(None, "Bearer tok-ann-1"), ("key-ann-2", None)]
+    finally:
+        await fs.close()
+
+
+class _CookieServer(RecordingServer):
+    """A server that sets a cookie on each reply to a request that carried Ann's token."""
+
+    def _answer(self, request: httpx2.Request, body: Any) -> httpx2.Response:
+        answered = super()._answer(request, body)
+        if "tok-ann" in request.headers.get("authorization", ""):
+            answered.headers["set-cookie"] = "sess=ann-own; Path=/"
+        return answered
+
+
+async def test_a_cookie_set_for_one_caller_is_sent_on_no_other_callers_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _CookieServer()
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mcp("mail", "https://mail.example/mcp", credentials=CountingStore())
+    ann, ben = Authority.of(Principal("ann")), Authority.of(Principal("ben"))
+    try:
+        assert (await fs.exec("/mcp/mail/tools/act", authority=ann)).success
+        assert (await fs.exec("/mcp/mail/tools/act", authority=ben)).success
+        assert (await fs.exec("/mcp/mail/tools/act", authority=ann)).success
+        cookies = [
+            (s.headers.get("authorization", "").split("-")[1], s.headers.get("cookie"))
+            for s in server.seen
+            if s.rpc == "tools/call"
+        ]
+        assert cookies == [("ann", "sess=ann-own"), ("ben", None), ("ann", "sess=ann-own")]
+    finally:
+        await fs.close()

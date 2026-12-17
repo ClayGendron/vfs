@@ -526,9 +526,11 @@ class CallerPool(Generic[_O]):
 
     async def _close(self, owner: _O, opening: asyncio.Task[str] | None) -> None:
         try:
-            if opening is not None:
-                await asyncio.gather(opening, return_exceptions=True)
-            await owner.stop(timeout=self._close_timeout)
+            # One bound over the whole close, so an open that ignored its stop holds the place no longer.
+            async with asyncio.timeout(self._close_timeout):
+                if opening is not None:
+                    await asyncio.gather(opening, return_exceptions=True)
+                await owner.stop(timeout=self._close_timeout)
         except (TimeoutError, Exception):
             _log.warning("mcp server %s: a connection did not close in time", self._name)
 

@@ -30,7 +30,7 @@ class _OrderStore(CountingStore):
         owner = None
         if self.fs is not None:
             owner = self.fs._mcp.pools["mail"].live_owner(request.authority)
-        free = owner._call_sem._value if owner is not None else None
+        free = owner.free_call_places if owner is not None else None
         walks, calls = len(self.server.rpc_seen("tools/list")), len(self.server.rpc_seen("tools/call"))
         self.seen_at_ask.append((walks, calls, free))
         return await super().get(request)
