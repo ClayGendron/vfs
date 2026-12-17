@@ -11,7 +11,7 @@ D. what one `delete(cascade=True)` of a folder changes, counted in rows and stat
 
 Run from the repository root:
 
-    timeout 600 uv run --no-sync python agents/2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/probes/part-13/review_what_one_door_call_holds_and_which_ambient_ceilings_reach_it.py
+    timeout 600 uv run --no-sync python agents/2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/probes/part-13-review/review_what_one_door_call_holds_and_which_ambient_ceilings_reach_it.py
 
 It counts bytes, rows and statements; it times nothing.
 """

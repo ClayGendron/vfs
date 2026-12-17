@@ -5,7 +5,7 @@ Two file systems, identical for `ann` (read at /work/a.md and /work/b.md), one a
 
 Run from the repository root:
 
-    timeout 120 uv run --no-sync python agents/2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/probes/part-13/review_whether_a_searchs_legs_tell_a_caller_of_files_it_cannot_see.py
+    timeout 120 uv run --no-sync python agents/2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/probes/part-13-review/review_whether_a_searchs_legs_tell_a_caller_of_files_it_cannot_see.py
 
 It compares payloads; it times nothing.
 """

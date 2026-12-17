@@ -6,7 +6,7 @@ back with a line added, guarded by the vid it read, as the outcome's example doe
 
 Run from the repository root:
 
-    timeout 120 uv run --no-sync python agents/2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/probes/part-13/review_whether_a_door_reads_default_range_lets_a_guarded_write_cut_a_file.py
+    timeout 120 uv run --no-sync python agents/2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/probes/part-13-review/review_whether_a_door_reads_default_range_lets_a_guarded_write_cut_a_file.py
 
 It counts bytes; it times nothing.
 """
