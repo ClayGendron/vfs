@@ -86,6 +86,13 @@ class PoolRefusal(NamedTuple):
     detail: str
 
 
+class Answered(NamedTuple):
+    """The store's answer for one operation, beside the request it was asked with, the same objects."""
+
+    request: CredentialRequest
+    credential: Credential
+
+
 class PooledOwner(Protocol):
     """What the pool needs of one caller's connection; :class:`~vfs.mcp_servers.owner.ServerOwner` is one."""
 
@@ -172,8 +179,8 @@ class SnapshotShelf:
     A snapshot is keyed by the digest of the lists it was built from. :meth:`publish`
     checks the bytes and takes the snapshot in one step with no await, so two walks
     that end together cannot each take the last room. Where a snapshot does not fit,
-    *make_room* is handed a test of whether it now fits and the publishing holder,
-    and closes what it may.
+    *make_room* is handed a count of the bytes still missing and the publishing
+    holder, and closes what it may.
     """
 
     def __init__(self, limit: int) -> None:
@@ -181,7 +188,7 @@ class SnapshotShelf:
         self._held: dict[str, _Shelved] = {}
         self._by_holder: dict[object, str] = {}
         self._bytes = 0
-        self.make_room: Callable[[Callable[[], bool], object], None] | None = None
+        self.make_room: Callable[[Callable[[], int], object], None] | None = None
 
     @property
     def held_bytes(self) -> int:
@@ -198,20 +205,24 @@ class SnapshotShelf:
         digest = self._by_holder.get(holder)
         return digest is not None and self._held[digest].holders == 1
 
+    def alone_bytes(self, holder: object) -> int:
+        """The bytes letting *holder* go would free: its snapshot's where it is the last holder, else none."""
+        return self._held[self._by_holder[holder]].size if self.holds_alone(holder) else 0
+
     def publish(self, holder: object, digest: str, snapshot: ServerSnapshot, size: int) -> ServerSnapshot | None:
         """Hold *snapshot* for *holder*, or the equal one held already; ``None`` where its bytes do not fit."""
         shelved = self._held.get(digest)
         if shelved is not None and self._by_holder.get(holder) == digest:
             return shelved.snapshot
         if shelved is None:
-            freed = self._held[self._by_holder[holder]].size if self.holds_alone(holder) else 0
+            freed = self.alone_bytes(holder)
 
-            def fits() -> bool:
-                return self._bytes - freed + size <= self._limit
+            def short() -> int:
+                return self._bytes - freed + size - self._limit
 
-            if not fits() and self.make_room is not None:
-                self.make_room(fits, holder)
-            if not fits():
+            if short() > 0 and self.make_room is not None:
+                self.make_room(short, holder)
+            if short() > 0:
                 return None
         self.release(holder)
         if shelved is None:
@@ -338,7 +349,7 @@ class CallerPool(Generic[_O]):
         finally:
             self._release(entry)
 
-    async def credential(self, who: Authority, deadline: Deadline) -> Credential | PoolRefusal:
+    async def credential(self, who: Authority, deadline: Deadline) -> Answered | PoolRefusal:
         """Ask the host's store for *who*'s credential and compare it with the caller's own token.
 
         Before the caller's instant after a refused credential, it is refused with nothing asked.
@@ -353,15 +364,15 @@ class CallerPool(Generic[_O]):
             if answer.kind is ErrorKind.permission_denied:
                 self._end_without_closing(key)
             return answer
-        if forwards_inbound_token(self._name, answer):
+        if forwards_inbound_token(self._name, answer.credential):
             entry = self._entries.get(key)
             carrier = entry.owner.carrier if entry is not None and entry.owner is not None else None
-            if carrier is not None and carrier.last.same_as(answer):
+            if carrier is not None and carrier.last.same_as(answer.credential):
                 self._end_without_closing(key)
             return PoolRefusal(ErrorKind.unavailable, 126, STORE_FAILED_DETAIL)
         return answer
 
-    async def open(self, who: Authority, deadline: Deadline) -> tuple[_O, Credential] | PoolRefusal:
+    async def open(self, who: Authority, deadline: Deadline) -> tuple[_O, Answered] | PoolRefusal:
         """Open, or join the open of, *who*'s connection under *deadline*, and answer its live owner.
 
         The order is: the caller's shape; the caller's instant after a refused credential and the
@@ -386,24 +397,24 @@ class CallerPool(Generic[_O]):
             return PoolRefusal(ErrorKind.permission_denied, 126, CALLER_REFUSED_DETAIL)
         if now < self._server_at or (self._server_failed and self._any_opening(other_than=key)):
             return PoolRefusal(ErrorKind.backend_unavailable, 126, UNREACHABLE_DETAIL)
-        credential = await self.credential(who, deadline)
-        if isinstance(credential, PoolRefusal):
-            return credential
+        answered = await self.credential(who, deadline)
+        if isinstance(answered, PoolRefusal):
+            return answered
         entry = self._entries.get(key)
         if entry is not None and entry.is_live():
             assert entry.owner is not None
-            return entry.owner, credential
+            return entry.owner, answered
         if entry is None or entry.opening is None:
             if not await self._make_room(deadline):
                 return PoolRefusal(ErrorKind.timeout, 124, OPEN_TIMEOUT_DETAIL)
-            entry = self._start_open(key, who, credential)
+            entry = self._start_open(key, answered)
             starter = True
         else:
             starter = False
-        return await self._await_open(entry, credential, deadline, starter=starter)
+        return await self._await_open(entry, answered, deadline, starter=starter)
 
-    async def refused(self, who: Authority, owner: _O, credential: Credential, deadline: Deadline) -> None:
-        """The server answered 401 to *credential*, sent by an operation of *who* that still waits, over *owner*.
+    async def refused(self, who: Authority, owner: _O, answered: Answered, deadline: Deadline) -> None:
+        """The server answered 401 to *answered*'s credential, sent by an operation of *who* that waits, over *owner*.
 
         The caller's connection is ended with no closing request and its snapshot dropped; its entry is
         kept with an instant of its own, before which its operations are refused with nothing asked or
@@ -415,8 +426,7 @@ class CallerPool(Generic[_O]):
             entry.owner = None
             self._hold_off(entry)
             self._end_owner(entry.key, owner, None, closing_request=False)
-        request = CredentialRequest(server=self._name, resource=self._resource, authority=who)
-        await self._tell_rejected(request, credential, deadline)
+        await self._tell_rejected(answered.request, answered.credential, deadline)
 
     def signal_stop(self) -> None:
         """Signal every connection of the server to end at once."""
@@ -451,7 +461,7 @@ class CallerPool(Generic[_O]):
     # Internal: the store, room, the open and the close
     # -------------------------------------------------------------------
 
-    async def _ask(self, who: Authority, deadline: Deadline) -> Credential | PoolRefusal:
+    async def _ask(self, who: Authority, deadline: Deadline) -> Answered | PoolRefusal:
         request = CredentialRequest(server=self._name, resource=self._resource, authority=who)
         try:
             async with asyncio.timeout(deadline.remaining()) as scope:
@@ -466,7 +476,7 @@ class CallerPool(Generic[_O]):
             return PoolRefusal(ErrorKind.permission_denied, 126, NO_CREDENTIAL_DETAIL)
         if not isinstance(answer, Credential):
             return self._store_failed(type(answer))
-        return answer
+        return Answered(request, answer)
 
     def _store_failed(self, kind: type) -> PoolRefusal:
         _log.warning("mcp server %s: the host's credential store failed with %s", self._name, kind.__name__)
@@ -493,20 +503,26 @@ class CallerPool(Generic[_O]):
                 return False
         return True
 
-    def _close_for_bytes(self, fits: Callable[[], bool], publisher: object) -> None:
-        """Close connections not in use that are each the last holder of their snapshot, idle longest first."""
-        for entry in sorted(self._entries.values(), key=lambda e: e.last_used):
-            if fits():
+    def _close_for_bytes(self, short: Callable[[], int], publisher: object) -> None:
+        """Close connections not in use that are each the last holder of their snapshot, idle longest first.
+
+        None is closed where closing all of them would still leave *short* bytes missing.
+        """
+        closable = [
+            entry
+            for entry in sorted(self._entries.values(), key=lambda e: e.last_used)
+            if entry.uses == 0
+            and entry.opening is None
+            and entry.owner is not None
+            and entry.owner is not publisher
+            and self.shelf.holds_alone(entry.owner)
+        ]
+        if sum(self.shelf.alone_bytes(entry.owner) for entry in closable) < short():
+            return
+        for entry in closable:
+            if short() <= 0:
                 return
-            owner = entry.owner
-            if (
-                entry.uses == 0
-                and entry.opening is None
-                and owner is not None
-                and owner is not publisher
-                and self.shelf.holds_alone(owner)
-            ):
-                self._drop(entry.key, entry, closing_request=True)
+            self._drop(entry.key, entry, closing_request=True)
 
     def _close_idle(self) -> None:
         idle_before = self._clock() - MCP_CALLER_IDLE_MS / 1000.0
@@ -517,15 +533,15 @@ class CallerPool(Generic[_O]):
     def _any_opening(self, *, other_than: CallerKey) -> bool:
         return any(e.opening is not None for k, e in self._entries.items() if k != other_than)
 
-    def _start_open(self, key: CallerKey, who: Authority, credential: Credential) -> _Entry[_O]:
+    def _start_open(self, key: CallerKey, answered: Answered) -> _Entry[_O]:
         entry = self._entries.get(key)
         if entry is None:
             entry = _Entry[_O](key, last_used=self._clock())
             self._entries[key] = entry
-        owner = self._make_owner(Carrier(self._url, credential))
+        owner = self._make_owner(Carrier(self._url, answered.credential))
         entry.owner = owner
-        entry.request = CredentialRequest(server=self._name, resource=self._resource, authority=who)
-        entry.credential = credential
+        entry.request = answered.request
+        entry.credential = answered.credential
         entry.starter_waiting = True
         # An empty context, so the owner inherits no call id, no deadline and no token of this call.
         entry.opening = asyncio.get_running_loop().create_task(
@@ -567,8 +583,8 @@ class CallerPool(Generic[_O]):
         return "ok"
 
     async def _await_open(
-        self, entry: _Entry[_O], credential: Credential, deadline: Deadline, *, starter: bool
-    ) -> tuple[_O, Credential] | PoolRefusal:
+        self, entry: _Entry[_O], answered: Answered, deadline: Deadline, *, starter: bool
+    ) -> tuple[_O, Answered] | PoolRefusal:
         opening = entry.opening
         assert opening is not None
         entry.uses += 1
@@ -590,7 +606,7 @@ class CallerPool(Generic[_O]):
             self._release(entry)
         if outcome == "ok" and entry.is_live():
             assert entry.owner is not None
-            return entry.owner, credential
+            return entry.owner, answered
         if outcome == "refused" and starter:
             request, refused_credential = entry.request, entry.credential
             entry.credential = None
@@ -728,6 +744,7 @@ __all__ = [
     "STORE_TIMEOUT_DETAIL",
     "TOO_LARGE_DETAIL",
     "UNREACHABLE_DETAIL",
+    "Answered",
     "CallerKey",
     "CallerPool",
     "PoolRefusal",

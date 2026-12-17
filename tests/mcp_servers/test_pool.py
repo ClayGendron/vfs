@@ -12,7 +12,7 @@ import pytest
 
 from tests.support.mcp_http import RESOURCE_URI, RecordingServer, SeenRequest, status
 from tests.support.per_caller import CountingStore, HeldServer, list_by_caller, token_for
-from vfs import AsyncVirtualFileSystem, Authority, Credential, Principal
+from vfs import AsyncVirtualFileSystem, Authority, Credential, CredentialRequest, Principal
 from vfs.credentials import inbound_credential, inbound_token
 from vfs.deadline import Deadline
 from vfs.mcp_servers import owner as owner_module
@@ -26,6 +26,7 @@ from vfs.mcp_servers.pool import (
     STORE_FAILED_DETAIL,
     TOO_LARGE_DETAIL,
     UNREACHABLE_DETAIL,
+    Answered,
     CallerKey,
     CallerPool,
     PoolRefusal,
@@ -675,7 +676,8 @@ async def test_a_caller_dropped_twice_holds_a_place_for_each_close() -> None:
     ann = _who("ann")
     gates = [asyncio.Event(), asyncio.Event()]
     for gate in gates:
-        entry = pool._start_open(_key(ann), ann, Credential.bearer("tok-ann"))
+        request = CredentialRequest(server="mail", resource=URL, authority=ann)
+        entry = pool._start_open(_key(ann), Answered(request, Credential.bearer("tok-ann")))
         assert entry.opening is not None
         await entry.opening
         made[-1].stop_gate = gate
@@ -897,6 +899,19 @@ async def test_equal_snapshots_are_one_object_and_the_bytes_are_bounded(monkeypa
         assert refused.errors[0].kind == ErrorKind.backend_unavailable
         assert refused.errors[0].message.endswith(TOO_LARGE_DETAIL)
         assert pool.live_owner(dan) is None and pool.shelf.held_bytes == 2 * size
+    finally:
+        await fs.close()
+
+    # A snapshot that closing every idle last holder could not make room for closes none of them.
+    fs, _ = await _mail(monkeypatch, CountingStore(), server, catalogue_bytes=size + size // 4)
+    try:
+        pool = fs._mcp.pools["mail"]
+        ann, ben = _who("ann"), _who("ben")
+        assert (await fs.stat("/mcp/mail/tools/t-ann", authority=ann)).success
+        assert (await fs.stat("/mcp/mail/tools/t-ben", authority=ben)).success
+        assert pool.shelf.publish(object(), "lists-too-large", _empty_snapshot(), 3 * size) is None
+        assert pool.live_owner(ann) is not None and pool.live_owner(ben) is not None
+        assert pool.shelf.held_bytes == 2 * size
     finally:
         await fs.close()
 

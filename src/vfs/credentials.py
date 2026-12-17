@@ -224,8 +224,8 @@ class CredentialStore(Protocol):
     called once when the server refuses, with status 401, a request that
     carried a credential ``get`` returned for the operation that sent it and
     that still waits: a call, a read of a body, a walk of the lists the
-    operation started, or the open it started. It is handed a request equal to
-    the one ``get`` was asked with and the same credential object, and what it
+    operation started, or the open it started. It is handed the request object
+    ``get`` was asked with and the credential object it returned, and what it
     returns is not read. An operation that joined another's walk or open, a
     walk nobody waits on, and the standing stream tell it nothing. A store with
     no ``rejected`` is told nothing.

@@ -184,7 +184,9 @@ async def test_a_refused_credential_is_reported_to_the_store_once(
         assert refused.errors[0].message.endswith(CALLER_REFUSED_DETAIL)
         assert len(store.rejected_with) == 1
         request, credential = store.rejected_with[0]
-        assert request == store.asked[-1] and credential is store.answered[-1]
+        assert request is store.asked[-1] and credential is store.answered[-1], (
+            "the objects get was asked with and answered"
+        )
         assert [row["answered_at"] is not None for row in await _claims(fs)] == [True, True], "settled"
         assert owner is not None and pool.live_owner(ANN) is None and pool.held() >= 1
         await _until(lambda: owner.is_done)
@@ -208,6 +210,7 @@ async def test_a_refused_credential_is_reported_to_the_store_once(
         assert read.errors[0].kind == ErrorKind.permission_denied
         assert read.errors[0].message.endswith(CALLER_REFUSED_DETAIL)
         assert len(store.rejected_with) == 1 and store.rejected_with[0][1] is store.answered[-1]
+        assert store.rejected_with[0][0] is store.asked[-1]
     finally:
         await fs.close()
 

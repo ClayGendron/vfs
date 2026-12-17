@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from vfs.mcp_servers import owner as owner_module
 from vfs.mcp_servers.carrier import Carrier
 from vfs.mcp_servers.owner import CallOutcome
-from vfs.mcp_servers.pool import MCP_CALLER_CONNECTIONS, CallerPool, PoolRefusal
+from vfs.mcp_servers.pool import MCP_CALLER_CONNECTIONS, Answered, CallerPool, PoolRefusal
 from vfs.mcp_servers.snapshot import ResourceReadResult
 from vfs.mcp_servers.transport import (
     HttpTarget,
@@ -33,7 +33,6 @@ if TYPE_CHECKING:
     from types import TracebackType
 
     from vfs.authority import Authority
-    from vfs.credentials import Credential
     from vfs.deadline import Deadline
     from vfs.mcp_servers.owner import ServerOwner, SnapshotFreshness
     from vfs.mcp_servers.snapshot import ServerSnapshot
@@ -287,12 +286,12 @@ class CallerOwner:
     """
 
     def __init__(
-        self, owner: ServerOwner, pool: CallerPool[ServerOwner], who: Authority, *, credential: Credential | None = None
+        self, owner: ServerOwner, pool: CallerPool[ServerOwner], who: Authority, *, answered: Answered | None = None
     ) -> None:
         self._owner = owner
         self._pool = pool
         self._who = who
-        self._credential = credential
+        self._answered = answered
 
     @property
     def name(self) -> str:
@@ -333,21 +332,22 @@ class CallerOwner:
 
     async def ask(self, deadline: Deadline) -> PoolRefusal | None:
         """Ask the store for the credential of the call about to be sent, unless the open just asked."""
-        if self._credential is not None:
+        if self._answered is not None:
             return None
         answer = await self._pool.credential(self._who, deadline)
         if isinstance(answer, PoolRefusal):
             return answer
-        self._credential = answer
+        self._answered = answer
         return None
 
     async def ensure_fresh_snapshot(self, deadline: Deadline) -> SnapshotFreshness:
         """Await a due walk of the caller's connection; a walk this starts carries the answer :meth:`ask` got."""
-        credential = self._credential
+        answered = self._answered
+        credential = answered.credential if answered is not None else None
         freshness = await self._owner.ensure_fresh_snapshot(deadline, credential=credential)
-        if freshness == "refused" and credential is not None:
-            self._credential = None
-            await self._pool.refused(self._who, self._owner, credential, deadline)
+        if freshness == "refused" and answered is not None:
+            self._answered = None
+            await self._pool.refused(self._who, self._owner, answered, deadline)
         return freshness
 
     async def read_resource(self, uri: str, deadline: Deadline) -> ResourceReadResult:
@@ -355,11 +355,11 @@ class CallerOwner:
         refusal = await self.ask(deadline)
         if refusal is not None:
             return ResourceReadResult(error_kind=refusal.kind, detail=refusal.detail)
-        credential, self._credential = self._credential, None
-        assert credential is not None
-        result = await self._owner.read_resource(uri, deadline, credential=credential)
+        answered, self._answered = self._answered, None
+        assert answered is not None
+        result = await self._owner.read_resource(uri, deadline, credential=answered.credential)
         if result.credential_refused:
-            await self._pool.refused(self._who, self._owner, credential, deadline)
+            await self._pool.refused(self._who, self._owner, answered, deadline)
         return result
 
     async def call_tool(
@@ -375,18 +375,18 @@ class CallerOwner:
         refusal = await self.ask(deadline)
         if refusal is not None:
             return CallOutcome.unsent(refusal.kind, refusal.exit_code, refusal.detail)
-        credential, self._credential = self._credential, None
-        assert credential is not None
+        answered, self._answered = self._answered, None
+        assert answered is not None
         outcome = await self._owner.call_tool(
             tool_name=tool_name,
             expected_digest=expected_digest,
             arguments=arguments,
             deadline=deadline,
             commit_claim=commit_claim,
-            credential=credential,
+            credential=answered.credential,
         )
         if outcome.credential_refused:
-            await self._pool.refused(self._who, self._owner, credential, deadline)
+            await self._pool.refused(self._who, self._owner, answered, deadline)
         return outcome
 
 
@@ -454,8 +454,8 @@ class CallerServers(Mapping[str, "ServerOwner | CallerOwner"]):
         if isinstance(opened, PoolRefusal):
             return opened
         self._use(pool)
-        owner, credential = opened
-        return CallerOwner(owner, pool, self._who, credential=credential)
+        owner, answered = opened
+        return CallerOwner(owner, pool, self._who, answered=answered)
 
     def _use(self, pool: CallerPool[ServerOwner]) -> None:
         if pool.name not in self._used:
