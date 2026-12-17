@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar, assert_never, cast
 
 from sqlalchemy import update
@@ -169,7 +170,7 @@ from vfs.storage.calls import (
     RmedgeCall,
     WriteCall,
 )
-from vfs.storage.protocol import HOLDS, RUNGS_AT, storage_ops, targets_of
+from vfs.storage.protocol import HOLDS, RUNGS_AT, Held, storage_ops, targets_of
 from vfs.storage.ranking import Ranker
 from vfs.storage.request_keys import plain
 from vfs.storage.session_changes import CHANGES_PAGE, CHANGES_PAGE_MAX, VersionReadTarget
@@ -601,11 +602,14 @@ class DatabaseStorage:
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        held: Held = frozenset(),
     ) -> Graph:
         """The frontier walk from the seeds under the caller's view; see ``traverse.py``.
 
         The type lists are bound beside the frontier in every hop statement,
-        so together they may not exceed half the membership budget.
+        so together they may not exceed half the membership budget. A
+        named caller holds ``contribute`` at each path of *held*, as
+        :class:`~vfs.storage.SupportsHeldEnds` says.
         """
         for name, value in (("depth", depth), ("limit", limit)):
             if value is not None and value < 1:
@@ -635,6 +639,7 @@ class DatabaseStorage:
                 session, Site(host.tables, host.profile, host.membership_budget, host.mint), request, seeds, view
             ),
             Graph,
+            held=held,
         )
 
     # -------------------------------------------------------------------
@@ -1281,8 +1286,10 @@ class DatabaseStorage:
         request_key: str | None = None,
         authority: Authority | None = None,
         filing: Filing | None = None,
+        held: Held = frozenset(),
     ) -> Rows[EdgeChange]:
         host = self._host
+        gate_for = partial(self._gate, held=held)
         who = self._named(authority)
         keyed = await self._prepare_keyed(
             MkedgeCall(edges=edges, provenance=provenance), request_key, authority, Rows[EdgeChange]
@@ -1291,7 +1298,7 @@ class DatabaseStorage:
             return keyed
 
         async def run(session: AsyncSession) -> Rows[EdgeChange]:
-            judged = await judge_mkedge(session, host, self._gate, who, edges=edges, provenance=provenance)
+            judged = await judge_mkedge(session, host, gate_for, who, edges=edges, provenance=provenance)
             if judged.refusals:
                 return refused("mkedge", *judged.refusals)
             return await mkedge_rows(
@@ -1314,15 +1321,17 @@ class DatabaseStorage:
         request_key: str | None = None,
         authority: Authority | None = None,
         filing: Filing | None = None,
+        held: Held = frozenset(),
     ) -> Rows[EdgeChange]:
         host = self._host
+        gate_for = partial(self._gate, held=held)
         who = self._named(authority)
         keyed = await self._prepare_keyed(RmedgeCall(edges=edges), request_key, authority, Rows[EdgeChange])
         if isinstance(keyed, Rows):
             return keyed
 
         async def run(session: AsyncSession) -> Rows[EdgeChange]:
-            judged = await judge_rmedge(session, host, self._gate, who, edges=edges)
+            judged = await judge_rmedge(session, host, gate_for, who, edges=edges)
             if judged.refusals:
                 return refused("rmedge", *judged.refusals)
             assert judged.gate is not None
@@ -1929,20 +1938,28 @@ class DatabaseStorage:
         return _SYSTEM if authority is None else authority
 
     async def _resolution(
-        self, session: AsyncSession, authority: Authority | None, *, cached: bool = True
+        self, session: AsyncSession, authority: Authority | None, *, cached: bool = True, held: Held = frozenset()
     ) -> Resolution | ResultError:
-        """The call's rights, resolved in its own transaction."""
+        """The call's rights, resolved in its own transaction, each path of *held* held at ``contribute``.
+
+        *held* counts for a named caller alone: the system holds every
+        row already, and a caller with no name is never handed one.
+        """
         host = self._host
-        return await resolve_authority(
+        who = self._named(authority)
+        resolved = await resolve_authority(
             session,
             host.tables,
             host.profile,
             host.membership_budget,
-            self._named(authority),
+            who,
             self._rights if cached else None,
             keeps_folders=self._host.keeps_folders,
             keeps_homes=self._host.keeps_homes,
         )
+        if isinstance(resolved, ResultError) or not held or who.is_system or who.is_anonymous:
+            return resolved
+        return resolved.holding(held)
 
     async def _viewed(
         self,
@@ -1954,6 +1971,7 @@ class DatabaseStorage:
         *,
         scoped: ScopedGate | None = None,
         stamps: bool = False,
+        held: Held = frozenset(),
     ) -> A:
         """A read verb's *answer*: its body run under the call's view — ``None`` when the view is the whole mount.
 
@@ -1975,7 +1993,7 @@ class DatabaseStorage:
         judged = [address_of(path).stored for path in addressed]
 
         async def run(session: AsyncSession) -> A:
-            resolution = await self._resolution(session, who)
+            resolution = await self._resolution(session, who, held=held)
             if isinstance(resolution, ResultError):
                 return refused(op, resolution, answer=answer)
             if scoped is not None:
@@ -1995,12 +2013,18 @@ class DatabaseStorage:
         return (await self._execute_as(op, run, answer))._drop_overlong()
 
     async def _gate(
-        self, session: AsyncSession, authority: Authority | None, needs: Needs, *, cached: bool = True
+        self,
+        session: AsyncSession,
+        authority: Authority | None,
+        needs: Needs,
+        *,
+        cached: bool = True,
+        held: Held = frozenset(),
     ) -> WriteGate | ResultError:
         """The write gate for *needs*, kept on the attempt's session; an uncached one, an admin write's, is unfenced."""
         host = self._host
         opened = await opening(session, host.tables, self._named(authority), self._rights if cached else None)
-        resolution = await self._resolution(session, authority, cached=cached)
+        resolution = await self._resolution(session, authority, cached=cached, held=held)
         if isinstance(resolution, ResultError):
             return resolution
         gate = WriteGate(

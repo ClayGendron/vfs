@@ -78,6 +78,8 @@ A rewind that puts files back plans from that record, and reads the mount throug
 
 A backend that keeps grants can also implement `SupportsRungsAt`, in `vfs.storage`, whose `rungs_at` method answers the highest rung a caller holds at each of many paths in one read, as a `Rungs`. It is asked in process by the kernel and is not a routed verb.
 
+Such a backend, when it is the root storage, also takes one more keyword on its `mkedge`, `rmedge` and `traverse`, as `SupportsHeldEnds` in `vfs.storage` says: `held`, a set of seam addresses beneath `/.vfs` at which the kernel has judged a named caller to hold `contribute` itself, since a word vfs ships is held by every named caller and by no row of a storage. At each such path the storage judges the caller as holding `contribute` there, that path alone, and every other path as before.
+
 ::: vfs.Rungs
 
 ## Typed Storage Calls

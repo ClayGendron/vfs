@@ -6,8 +6,13 @@ An edge is entry-scoped metadata, not a namespace entry: its identity is
 and is never placed in the namespace; traversal is a verb over rows, never a
 directory listing.
 
-Construction is the validation door: endpoints must be user-space paths
-(never the root or the reserved ``/.vfs`` scope), ``edge_type`` must be a
+Construction is the validation door: an endpoint is never the root, the
+meta root ``/.vfs`` itself, or a path of the trash view beneath it. Any
+other path beneath ``/.vfs`` is admitted, because the kernel alone builds
+one: it hands a storage a tool's seam address, ``/.vfs/bin/<name>`` or
+``/.vfs/mcp/<server>/tools/<name>``, where the root storage keeps the
+empty anchor row an edge at a tool names, and no face reaches the model
+with such a path. ``edge_type`` must be a
 lawful single segment, and ``weight`` and ``distance``, when given, must be
 finite floats. Edges are caller-authored *except* the filesystem
 hierarchy family: the reserved ``"fs"`` type is refused here because storage
@@ -22,7 +27,7 @@ from typing import Final
 
 from pydantic import BaseModel, ValidationInfo, field_validator, model_validator
 
-from vfs.paths import Path, is_meta_path, validate_segment
+from vfs.paths import METADATA_ROOT, Path, is_trash_path, validate_segment
 
 # The storage-minted hierarchy-mirror edge type. Refused at the model and at
 # the verb gate; row-layer minting is the only writer.
@@ -34,7 +39,7 @@ EXTRACTED_PROVENANCE: Final = "extracted"
 
 
 class Edge(BaseModel):
-    """One directed, typed edge between two user-space entries."""
+    """One directed, typed edge between two stored entries; see the module docstring for the ends admitted."""
 
     source: Path
     target: Path
@@ -56,7 +61,7 @@ class Edge(BaseModel):
             if endpoint == "/":
                 msg = f"{label} must not be the root"
                 raise ValueError(msg)
-            if is_meta_path(endpoint):
+            if endpoint == METADATA_ROOT or is_trash_path(endpoint):
                 msg = f"{label} must not be a reserved metadata path: {endpoint}"
                 raise ValueError(msg)
         validate_segment(self.edge_type, "edge_type")

@@ -300,6 +300,14 @@ async def _graph_world(storage: ConformanceBackend) -> None:
     assert (await storage.mkedge(edges=edges)).success is True
 
 
+async def _anchor_world(storage: ConformanceBackend) -> None:
+    """A file, a row stored through the seam beneath the meta root, and an authored edge from one to the other."""
+    entries = [Entry(path=Path("/docs/a.md"), content="a"), Entry(path=Path("/.vfs/bin/x"), content="")]
+    assert (await storage.write(entries=entries, parents=True)).success is True
+    edge = Edge(source=Path("/docs/a.md"), target=Path("/.vfs/bin/x"), edge_type="uses")
+    assert (await storage.mkedge(edges=[edge])).success is True
+
+
 def _nodes(result: Graph) -> dict[str, int]:
     """``path → depth`` over the nodes of a walk."""
     return {str(node.path): node.depth for node in result.nodes}
@@ -2951,6 +2959,40 @@ class StorageContract:
         assert tombstoned.nodes == () and tombstoned.edges == ()
         meta = await storage.traverse(method="outbound", path=Path("/.vfs/trash/g/a.md"))
         assert meta.success is False and meta.errors[0].kind == ErrorKind.invalid
+
+    @needs("write", "mkedge", "traverse")
+    async def test_a_walk_reaches_a_stored_meta_row_by_an_authored_edge(self, storage: ConformanceBackend) -> None:
+        # Mutant: keep the hop's meta exclusion for every edge type.
+        await _anchor_world(storage)
+        outbound = await storage.traverse(method="outbound", path=Path("/docs/a.md"), limit=None)
+        assert outbound.success is True, outbound.errors
+        assert _nodes(outbound) == {"/docs/a.md": 0, "/.vfs/bin/x": 1}
+        assert _edges(outbound) == {("/docs/a.md", "/.vfs/bin/x", "uses")}
+        inbound = await storage.traverse(method="inbound", path=Path("/.vfs/bin/x"), limit=None)
+        assert inbound.success is True, inbound.errors
+        assert _nodes(inbound) == {"/.vfs/bin/x": 0, "/docs/a.md": 1}
+
+    @needs("write", "mkedge", "traverse")
+    async def test_an_fs_edge_reaches_nothing_beneath_the_meta_root(self, storage: ConformanceBackend) -> None:
+        # Mutant: drop the fs half of the hop's meta term.
+        await _anchor_world(storage)
+        tree = await storage.traverse(method="outbound", path=Path("/"), edge_types=("fs",), depth=5, limit=None)
+        assert tree.success is True, tree.errors
+        assert "/docs/a.md" in _nodes(tree)
+        assert not any(path == "/.vfs" or path.startswith("/.vfs/") for path in _nodes(tree))
+        seeded = await storage.traverse(
+            method="neighborhood", path=Path("/.vfs/bin/x"), edge_types=("fs",), depth=3, limit=None
+        )
+        assert seeded.success is True, seeded.errors
+        assert _nodes(seeded) == {"/.vfs/bin/x": 0}
+
+    @needs("write", "mkedge", "traverse")
+    async def test_a_seed_in_the_trash_view_is_still_refused(self, storage: ConformanceBackend) -> None:
+        await _anchor_world(storage)
+        for seed in ("/.vfs", "/.vfs/trash", "/.vfs/trash/docs/a.md"):
+            result = await storage.traverse(method="outbound", path=Path(seed))
+            assert result.success is False and result.errors[0].kind == ErrorKind.invalid, seed
+            assert result.errors[0].path == seed
 
     @needs("write", "mkedge", "traverse", "delete", "restore")
     async def test_a_tombstoned_node_cuts_the_walk_until_it_is_restored(self, storage: ConformanceBackend) -> None:

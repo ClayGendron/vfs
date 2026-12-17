@@ -45,6 +45,7 @@ from vfs.authority import (
     authority_from_attestation,
     authority_from_token,
 )
+from vfs.catalogue import shipped_seams
 from vfs.models import Edge, Entry, EntryRow
 from vfs.paths import TRASH_ROOT, Path
 from vfs.pattern_matching import ScopeChannel
@@ -177,6 +178,24 @@ async def _world(storage: GrantsBackend) -> None:
     ]
     for step in steps:
         assert step.success is True, step.errors
+
+
+ANCHOR = Path("/.vfs/bin/x")
+"""A row stored through the seam where the root storage keeps a tool's anchor."""
+
+
+async def _held_world(storage: GrantsBackend) -> DatabaseStorage:
+    """A closed root, a file ann holds at ``contribute`` and dave at nothing, and an anchor nobody holds."""
+    assert isinstance(storage, DatabaseStorage)
+    entries = [Entry(path=Path("/docs/a.md"), content="a"), Entry(path=ANCHOR, content="")]
+    steps = [
+        await storage.write(entries=entries, parents=True, authority=SYSTEM),
+        await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM),
+        await storage.grant(path=Path("/docs"), principal="ann", level="contribute", authority=SYSTEM),
+    ]
+    for step in steps:
+        assert step.success is True, step.errors
+    return storage
 
 
 def _paths(result: Rows[E]) -> set[str]:
@@ -639,6 +658,53 @@ class GrantsContract:
         assert _kind(await storage.mkedge(edges=[read_only], authority=BOB)) == ErrorKind.permission_denied
         assert _kind(await storage.rmedge(edges=[read_only], authority=BOB)) == ErrorKind.permission_denied
         assert (await storage.rmedge(edges=[visible], authority=ANN)).success is True
+
+    @needs("grant", "write", "mkedge", "rmedge", "traverse")
+    async def test_a_held_end_is_judged_as_contribute_and_the_other_end_as_today(self, storage: GrantsBackend) -> None:
+        # Mutant: judge a held path by the gate's own rows, or drop held from the walk's view.
+        world = await _held_world(storage)
+        held = frozenset({ANCHOR})
+        to_tool = Edge(source=Path("/docs/a.md"), target=ANCHOR, edge_type="uses")
+        from_tool = Edge(source=ANCHOR, target=Path("/docs/a.md"), edge_type="uses")
+        for edge in (to_tool, from_tool):
+            assert _kind(await world.mkedge(edges=[edge], authority=ANN)) == ErrorKind.not_found
+            assert (await world.mkedge(edges=[edge], authority=ANN, held=held)).success is True
+        walked = await world.traverse(method="outbound", path=Path("/docs/a.md"), authority=ANN, held=held)
+        assert {str(node.path): node.depth for node in walked.nodes} == {"/docs/a.md": 0, str(ANCHOR): 1}
+        unheld = await world.traverse(method="outbound", path=Path("/docs/a.md"), authority=ANN)
+        assert [str(node.path) for node in unheld.nodes] == ["/docs/a.md"]
+        assert _kind(await world.rmedge(edges=[from_tool], authority=ANN)) == ErrorKind.not_found
+        removed = await world.rmedge(edges=[from_tool, to_tool], authority=ANN, held=held)
+        assert [row.status for row in removed.rows] == ["deleted", "deleted"], removed.errors
+        # The file end is judged as today, whatever held names, and held is never a caller with no name's.
+        refused = await world.mkedge(edges=[to_tool], authority=DAVE, held=held)
+        assert _kind(refused) == ErrorKind.not_found and str(refused.errors[0].path) == "/docs"
+        assert (await world.set_posture(path=Path("/docs"), posture="contribute", authority=SYSTEM)).success
+        anonymous = await world.mkedge(edges=[to_tool], authority=ANON, held=held)
+        assert _kind(anonymous) == ErrorKind.unauthenticated and anonymous.errors[0].path == ANCHOR
+        assert (await world.mkedge(edges=[to_tool], authority=SYSTEM, held=held)).success is True
+
+    @needs("grant", "write", "mkedge", "traverse")
+    async def test_the_hop_statement_counts_are_unchanged(self, storage: GrantsBackend) -> None:
+        # Fifty held seams are pieces of the rights bound as one value: no statement is added or changed.
+        world = await _held_world(storage)
+        assert (await world.write(entries=[Entry(path=Path("/docs/b.md"), content="b")], authority=SYSTEM)).success
+        assert (await world.write(entries=[Entry(path=Path("/docs/c.md"), content="c")], authority=SYSTEM)).success
+        edges = [
+            Edge(source=Path("/docs/a.md"), target=Path("/docs/b.md"), edge_type="uses"),
+            Edge(source=Path("/docs/b.md"), target=Path("/docs/c.md"), edge_type="uses"),
+        ]
+        assert (await world.mkedge(edges=edges, authority=SYSTEM)).success is True
+        seams = shipped_seams()
+        assert len(seams) >= 50
+        for who in (ANN, ANON):
+            await world.traverse(method="outbound", path=Path("/docs/a.md"), depth=2, authority=who)
+            plain = recorded_statements(world)
+            bare = await world.traverse(method="outbound", path=Path("/docs/a.md"), depth=2, authority=who)
+            carried = recorded_statements(world)
+            held = await world.traverse(method="outbound", path=Path("/docs/a.md"), depth=2, authority=who, held=seams)
+            assert bare.nodes == held.nodes and bare.edges == held.edges
+            assert len(plain) == 2 * len(carried) and list(plain)[: len(carried)] == list(carried)
 
     @needs("grant", "write")
     async def test_a_write_under_a_hidden_directory_is_not_found(self, storage: GrantsBackend) -> None:
