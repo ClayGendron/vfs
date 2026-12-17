@@ -26,12 +26,8 @@ SELECT count(*), sum(d.dl) FROM vfs_lex_docs d JOIN (
     SELECT e.entry_id FROM vfs_entries e WHERE e.owner_id = $1 AND e.everyone_level < 2
     UNION ALL
     SELECT e.entry_id FROM mine CROSS JOIN LATERAL unnest(mine.r) u(r) CROSS JOIN LATERAL (
-        SELECT e.entry_id, e.everyone_level, e.owner_id FROM vfs_entries e WHERE e.path >= lower(u.r) AND e.path < upper(u.r) OFFSET 0) e
-        WHERE NOT upper_inc(u.r) AND e.everyone_level < 2 AND e.owner_id IS DISTINCT FROM $1
-    UNION ALL
-    SELECT e.entry_id FROM mine CROSS JOIN LATERAL unnest(mine.r) u(r) CROSS JOIN LATERAL (
-        SELECT e.entry_id, e.everyone_level, e.owner_id FROM vfs_entries e WHERE e.path = lower(u.r) OFFSET 0) e
-        WHERE upper_inc(u.r) AND e.everyone_level < 2 AND e.owner_id IS DISTINCT FROM $1
+        SELECT e.entry_id, e.path, e.everyone_level, e.owner_id FROM vfs_entries e WHERE e.path >= lower(u.r) AND e.path <= upper(u.r) OFFSET 0) e
+        WHERE (upper_inc(u.r) OR e.path < upper(u.r)) AND e.everyone_level < 2 AND e.owner_id IS DISTINCT FROM $1
 ) visible ON visible.entry_id = d.entry_id WHERE d.epoch = 1"""
 
 

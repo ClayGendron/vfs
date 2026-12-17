@@ -39,11 +39,8 @@ DDL = [
 PG_LEGS = """SELECT e.path FROM vfs_entries e WHERE e.everyone_level >= $3
     UNION ALL SELECT e.path FROM vfs_entries e WHERE e.owner_id = $1 AND e.everyone_level < $3
     UNION ALL SELECT e.path FROM mine CROSS JOIN LATERAL unnest(mine.r) u(r) CROSS JOIN LATERAL (
-        SELECT e.path, e.everyone_level, e.owner_id FROM vfs_entries e WHERE e.path >= lower(u.r) AND e.path < upper(u.r) OFFSET 0) e
-        WHERE NOT upper_inc(u.r) AND e.everyone_level < $3 AND e.owner_id IS DISTINCT FROM $1
-    UNION ALL SELECT e.path FROM mine CROSS JOIN LATERAL unnest(mine.r) u(r) CROSS JOIN LATERAL (
-        SELECT e.path, e.everyone_level, e.owner_id FROM vfs_entries e WHERE e.path = lower(u.r) OFFSET 0) e
-        WHERE upper_inc(u.r) AND e.everyone_level < $3 AND e.owner_id IS DISTINCT FROM $1"""
+        SELECT e.path, e.everyone_level, e.owner_id FROM vfs_entries e WHERE e.path >= lower(u.r) AND e.path <= upper(u.r) OFFSET 0) e
+        WHERE (upper_inc(u.r) OR e.path < upper(u.r)) AND e.everyone_level < $3 AND e.owner_id IS DISTINCT FROM $1"""
 
 
 def world(rng: random.Random) -> tuple[list[tuple[str, str | None, int]], list[tuple[str, str, str]], list[str]]:

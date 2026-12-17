@@ -20,12 +20,8 @@ SELECT c.id, c.embedding <=> $3::vector AS distance, visible.entry_id FROM (
     SELECT e.entry_id FROM vfs_entries e WHERE e.owner_id = $1 AND e.everyone_level < 2 AND e.chunked AND e.deleted_at IS NULL
     UNION ALL
     SELECT e.entry_id FROM mine CROSS JOIN LATERAL unnest(mine.r) u(r) CROSS JOIN LATERAL (
-        SELECT e.entry_id, e.everyone_level, e.owner_id, e.chunked, e.deleted_at FROM vfs_entries e WHERE e.path >= lower(u.r) AND e.path < upper(u.r) OFFSET 0) e
-        WHERE NOT upper_inc(u.r) AND e.everyone_level < 2 AND e.owner_id IS DISTINCT FROM $1 AND e.chunked AND e.deleted_at IS NULL
-    UNION ALL
-    SELECT e.entry_id FROM mine CROSS JOIN LATERAL unnest(mine.r) u(r) CROSS JOIN LATERAL (
-        SELECT e.entry_id, e.everyone_level, e.owner_id, e.chunked, e.deleted_at FROM vfs_entries e WHERE e.path = lower(u.r) OFFSET 0) e
-        WHERE upper_inc(u.r) AND e.everyone_level < 2 AND e.owner_id IS DISTINCT FROM $1 AND e.chunked AND e.deleted_at IS NULL
+        SELECT e.entry_id, e.path, e.everyone_level, e.owner_id, e.chunked, e.deleted_at FROM vfs_entries e WHERE e.path >= lower(u.r) AND e.path <= upper(u.r) OFFSET 0) e
+        WHERE (upper_inc(u.r) OR e.path < upper(u.r)) AND e.everyone_level < 2 AND e.owner_id IS DISTINCT FROM $1 AND e.chunked AND e.deleted_at IS NULL
 ) visible CROSS JOIN LATERAL (SELECT c.id, c.embedding FROM vfs_chunks c WHERE c.entry_id = visible.entry_id AND c.embedding IS NOT NULL OFFSET 0) c
 ORDER BY distance NULLS LAST, c.id LIMIT 50"""
 # What one clause of today's fan costs for the same caller: the common directory's range alone.

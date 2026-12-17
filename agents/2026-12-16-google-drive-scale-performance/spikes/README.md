@@ -1,6 +1,6 @@
 # Spikes for reading a caller's grants through the principal closure
 
-The scripts and SQL here are the ones run on 2026-12-17 to decide [`../specs/grants-read-through-the-closure.md`](../specs/grants-read-through-the-closure.md). They are kept as run, so a count in the spec can be reproduced or challenged. They are not tests and no gate runs them.
+The scripts and SQL here are the ones run on 2026-12-17 to decide [`../specs/grants-read-through-the-closure.md`](../specs/grants-read-through-the-closure.md). They are kept as run, so a count in the spec can be reproduced or challenged. One statement was corrected after the counts were taken: the enumerate legs of `postgres/q2_enumerate.py`, `postgres/q7_vector.py` and `fuzz_against_resolver.py` read each unnested range by its kind, in two legs, and lost rows where a multirange had merged two ranges that touch; each now reads every range in one leg, as the built statement does, and the counts quoted from them were measured on the two legs. They are not tests and no gate runs them.
 
 ## What they measure
 
