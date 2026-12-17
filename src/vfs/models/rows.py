@@ -162,6 +162,7 @@ SCHEMA_FORMAT_VERSION: Final = 42
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
 LIVE_PATH_INDEX: Final = "ix_vfs_entries_live_path"
+LEX_DOCS_ENTRY_INDEX: Final = "ix_vfs_lex_docs_entry"
 
 # ULIDs render as 26 Crockford-base32 characters.
 ULID_LENGTH: Final = 26
@@ -907,7 +908,7 @@ def build_vfs_tables(
         Column("chunk_id", BigInteger, primary_key=True, autoincrement=False),
         Column("entry_id", ULIDKey(), nullable=False),
         Column("dl", Integer, nullable=False),
-        Index("ix_vfs_lex_docs_entry", "epoch", "entry_id"),
+        Index(LEX_DOCS_ENTRY_INDEX, "epoch", "entry_id"),
         schema=schema,
         sqlite_with_rowid=False,
     )

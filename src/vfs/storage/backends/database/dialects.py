@@ -377,7 +377,10 @@ class DialectProfile:
     the page's range. Postgres takes no hint and keeps its own statistics,
     through autovacuum, which counts a tombstone as a change. SQLAlchemy's
     SQLite compiler drops every table hint, so :func:`_indexed_by` renders
-    this one, and only an ``INDEXED BY`` hint.
+    this one, and only an ``INDEXED BY`` hint. A ranked search's
+    visible-corpus aggregate carries the same hint for the docs' entry
+    index: on a connection that has not loaded the statistics, SQLite
+    otherwise reads a whole epoch of docs for each visible entry.
 
     ``attempts_out_of_reach`` declares that a try of a call's transaction
     runs out of its caller's reach, because SQLAlchemy throws away a
