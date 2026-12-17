@@ -79,6 +79,7 @@ from vfs.session_records import (
     SessionParent,
     SessionRef,
 )
+from vfs.skills import ManifestFault, ManifestHead, manifest_faults, manifest_head
 from vfs.steps import (
     AcceptBodyStep,
     AddMemberStep,
@@ -229,6 +230,8 @@ __all__ = [
     "Location",
     "LsStep",
     "Maintenance",
+    "ManifestFault",
+    "ManifestHead",
     "Membership",
     "MkdirCall",
     "MkdirStep",
@@ -327,6 +330,8 @@ __all__ = [
     "authority_from_attestation",
     "authority_from_token",
     "embedding",
+    "manifest_faults",
+    "manifest_head",
     "permissions",
     "policy",
     "ranking",

@@ -233,8 +233,12 @@ vfs runs these builtins itself. Each is one call of its verb, as the caller. Eac
 | `grant PATH PRINCIPAL LEVEL`, `revoke PATH PRINCIPAL` | Nothing, when the grant is given or removed. |
 | `edit [-a] PATH OLD NEW` | Nothing, when the edit applies. `-a` replaces every `OLD`. |
 | `mkedge -t TYPE SOURCE TARGET`, `rmedge -t TYPE SOURCE TARGET` | Nothing, when the edge is made or removed. |
+| `skills [-n MAX] [--files-from=FILE] [PATH...]` | Each [skill](skill-format.md) the caller may read beneath each `PATH`, or every mount: the skill's directory, a tab, and its description on one line, in path order beneath each `PATH`. |
+| `skills --check [--files-from=FILE] PATH...` | For each `PATH`, a `SKILL.md` or a directory that holds one, in the order given: `MANIFEST: ok`, or one line `MANIFEST: FIELD: WORDS` for each rule the manifest breaks. |
 
 `glob`, `search` and `traverse` print absolute paths, and exit 0 when they print something, 1 when they find nothing and 2 on trouble, as `grep` does.
+
+`skills` is the one of these that is more than one call: it asks `glob` for the files named `SKILL.md` a hundred at a time, beneath one `PATH` a call, and reads the first 8,192 bytes of each with one `read`, both as the caller. A file the caller may see and not read is left out, as is one that is no skill, one stored as bytes, and anything beneath `/tmp` or a view of the root, and none of them is mentioned. It exits 0 when it prints a skill, 1 when it prints none and 2 on trouble. `skills --check` exits 0 when every `PATH` is `ok`, 1 when any has a fault, and 2 on trouble, which outranks a fault. [The format of a skill](skill-format.md) lists every line the check prints.
 
 A warning the verb returned is printed on standard error once, as `name: warning: reason`, and kept on the result: that binaries in scope are still pending a rendering, for one. It does not change the exit status, since the rows printed are the verb's answer.
 

@@ -144,6 +144,8 @@ Files and directories live in one namespace. The root keeps seven Unix names for
 
 Five of the seven (`bin`, `dev`, `mcp`, `proc`, `trash`) are views answered by the router and stored in no storage; `home` and `tmp` are held by the root storage. A deleted file stays addressable through the trash view, and `restore` brings it back. Chunks, versions and edges belong to their file and are reached through it, never by a path of their own.
 
+A skill has no special place either: any directory that holds a well-formed `SKILL.md` is one, wherever it is stored, and `fs.cli("skills /team", authority=agent)` lists each skill beneath `/team` the agent may read, its directory and its description, one a line.
+
 ## Storage is composed, not inherited
 
 A node *holds* its storage rather than *being* it. Backends implement small protocol families — reads, pattern search, ranked search, mutation, traversal, exec — and a backend claims only the families it genuinely supports. A node's `capabilities()` are derived from what its backend actually declares, so a partial backend (an MCP tool catalog that only does `ls`/`read`/`exec`, a store without ranked search) is a first-class citizen, not a liar.

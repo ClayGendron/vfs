@@ -80,6 +80,11 @@
     "types": ["AsyncVirtualFileSystem"]
   },
   {
+    "term": "Manifest",
+    "summary": "A file named SKILL.md whose YAML frontmatter holds a skill's name and description, and then its instructions.",
+    "types": ["skills.manifest_head", "skills.manifest_faults"]
+  },
+  {
     "term": "Manual",
     "summary": "The UTF-8 text a tool's path under /bin reads as: its docstring, its argument rows, and its JSON schemas, built once on registration.",
     "types": []
@@ -138,6 +143,11 @@
     "term": "Session folder",
     "summary": "The directory under /tmp a session keeps its working files in, reached only through that session and removed with it.",
     "types": []
+  },
+  {
+    "term": "Skill",
+    "summary": "A directory that holds a well-formed SKILL.md whose name is the directory's own name, stored anywhere.",
+    "types": ["skills.Skill"]
   },
   {
     "term": "Stamp",
