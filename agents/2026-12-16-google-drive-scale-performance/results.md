@@ -235,7 +235,7 @@ Each cell is regressions / improvements.
 
 | Front | blocks | bytes_received | bytes_sent | largest_flight_received | largest_flight_sent | ramp_round_trips | round_trips | statements | wal_bytes |
 |---|---|---|---|---|---|---|---|---|---|
-| `fresh` | 1 / 0 | 1 / 0 | 3 / 5 |  | 0 / 5 | 1 / 2 | 1 / 7 | 1 / 7 | 1 / 0 |
+| `fresh` | 1 / 0 | 1 / 0 | 2 / 5 |  | 0 / 5 | 1 / 2 | 1 / 7 | 1 / 7 | 1 / 0 |
 | `glob` | 3 / 3 | 0 / 3 | 0 / 6 | 0 / 3 | 0 / 6 | 0 / 6 | 0 / 3 | 0 / 3 |  |
 | `graph` | 11 / 0 | 11 / 0 | 0 / 2 | 7 / 0 | 0 / 2 | 7 / 0 | 6 / 6 | 6 / 6 |  |
 | `grep` |  |  | 1 / 4 |  | 0 / 5 |  |  |  |  |
@@ -345,8 +345,7 @@ Each cell is regressions / improvements.
 
 | Front | blocks | bytes_sent | largest_flight_sent | ramp_round_trips | round_trips | statements |
 |---|---|---|---|---|---|---|
-| `fresh` |  | 4 / 4 | 0 / 4 | 0 / 2 | 0 / 8 | 0 / 8 |
-| `glob` | 2 / 0 |  |  |  |  |  |
+| `fresh` |  | 0 / 4 | 0 / 4 | 0 / 2 | 0 / 8 | 0 / 8 |
 | `graph` | 0 / 4 |  |  |  |  |  |
 | `grep` |  | 0 / 5 | 0 / 5 |  |  |  |
 | `group` |  | 0 / 1 |  |  | 0 / 1 | 0 / 1 |
@@ -354,15 +353,6 @@ Each cell is regressions / improvements.
 | `rights` | 0 / 3 | 0 / 3 | 0 / 3 |  | 0 / 6 | 0 / 6 |
 | `search` | 0 / 1 | 0 / 6 | 0 / 4 | 0 / 2 |  |  |
 | `traverse` |  | 0 / 5 | 0 / 5 | 0 / 3 |  |  |
-
-```
-glob_team_scoped_gdrive_1000                     blocks                   883 -> 4129 4.68x
-glob_all_headers_paged_gdrive_1000               blocks                   1777 -> 5085 2.86x
-fresh_stat                                       bytes_sent               4738 -> 5901 1.25x
-fresh_read                                       bytes_sent               4834 -> 5997 1.24x
-fresh_glob                                       bytes_sent               5106 -> 6269 1.23x
-fresh_ls                                         bytes_sent               5504 -> 6667 1.21x
-```
 
 ### sqlite: `1bc11eba` against `29591618`
 
