@@ -1,0 +1,14 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+ 1 MiB s/TODO/FIXME/          exit 0 trapped None fuel    358,244,354 (358,244,354 a MiB) out 1,064,960
+ 1 MiB -n /id=1234/p          exit 0 trapped None fuel    220,901,623 (220,901,623 a MiB) out 1,015,808
+ 1 MiB s/[0-9]/N/g            exit 0 trapped None fuel    742,567,906 (742,567,906 a MiB) out 1,048,576
+ 1 MiB -E s/(a|b)+/X/g        exit 0 trapped None fuel    809,157,224 (809,157,224 a MiB) out 1,048,576
+ 4 MiB s/TODO/FIXME/          exit 0 trapped None fuel  1,432,802,306 (358,200,576 a MiB) out 4,259,840
+ 4 MiB -n /id=1234/p          exit 0 trapped None fuel    883,465,543 (220,866,386 a MiB) out 4,063,232
+ 4 MiB s/[0-9]/N/g            exit 0 trapped None fuel  2,970,159,346 (742,539,836 a MiB) out 4,194,304
+ 4 MiB -E s/(a|b)+/X/g        exit 0 trapped None fuel  3,236,404,088 (809,101,022 a MiB) out 4,194,304
+16 MiB s/TODO/FIXME/          exit 0 trapped None fuel  5,731,034,114 (358,189,632 a MiB) out 17,039,360
+16 MiB -n /id=1234/p          exit 0 trapped None fuel  3,533,721,139 (220,857,571 a MiB) out 16,252,928
+16 MiB s/[0-9]/N/g            exit 0 trapped None fuel 11,880,525,366 (742,532,835 a MiB) out 16,777,216
+16 MiB -E s/(a|b)+/X/g        exit 0 trapped None fuel 12,945,391,804 (809,086,988 a MiB) out 16,777,216
+warm `sed -n 2p` over 14 bytes: fuel 15,862, about 2.6 ms of wall time a run, stats {'compiled': 0, 'loaded': 1, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}
