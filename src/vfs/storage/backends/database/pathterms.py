@@ -159,6 +159,11 @@ def compile_terms(pattern: str) -> tuple[ArmTerms, ...]:
     return tuple(_arm_terms(arm) for arm in expand_pattern(pattern))
 
 
+def leaf_name_fact(pattern: str) -> NameFact | None:
+    """The name fact of one canonical, brace-free pattern's leaf: a whole literal, a literal head, or nothing."""
+    return _name_fact(pattern.rsplit("/", 1)[-1])
+
+
 def compile_channel(patterns: Sequence[str]) -> ChannelTerms:
     """Compile the whole admissions channel, patterns and arms deduped in order."""
     arms: dict[ArmTerms, None] = {}

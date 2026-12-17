@@ -97,8 +97,8 @@ class Router(Protocol):
 
     async def read(
         self,
-        path: str,
-        /,
+        path: str | None = ...,
+        paths: Sequence[str] | None = ...,
         *,
         columns: frozenset[str],
         authority: Authority | None,
@@ -143,7 +143,9 @@ class Router(Protocol):
         paths: Sequence[str] | None,
         kind: ObjectKind | None,
         max_count: int | None = ...,
+        after: str | None = ...,
         limit: int | None = ...,
+        columns: frozenset[str] | None = ...,
         authority: Authority | None,
     ) -> Rows[EntryRow]: ...
 

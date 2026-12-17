@@ -35,6 +35,13 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`ToolContext`](tools.md#vfs.ToolContext): per-call synchronous context handed to a plain `def` tool, carrying the file system's verbs as its caller.
 - [`AsyncToolContext`](tools.md#vfs.AsyncToolContext): per-call asynchronous context handed to an `async def` tool, carrying the file system's verbs as its caller.
 
+## Skills
+
+- [`manifest_head`](skills.md#vfs.manifest_head): the `name` and `description` of a skill's manifest, where its text is well-formed.
+- [`ManifestHead`](skills.md#vfs.ManifestHead): the `name` and `description` a manifest holds.
+- [`manifest_faults`](skills.md#vfs.manifest_faults): every rule a manifest's text breaks.
+- [`ManifestFault`](skills.md#vfs.ManifestFault): one rule a manifest breaks, the field it is in, and the words that say it.
+
 ## Entries and Paths
 
 - [`Entry`](entry.md#vfs.Entry): the full record of one file or directory.

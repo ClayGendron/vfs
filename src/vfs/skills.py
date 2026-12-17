@@ -18,11 +18,18 @@ it; its ``SKILL.md`` is a plain indexable file, and any bundled
 ``scripts``/``references``/``assets`` ride along as further files.
 Intermediate directories are materialized by the write chokepoint, so only
 the unit directory and the leaf files are emitted here.
+
+A manifest is read back by :func:`manifest_head`, which answers its
+``name`` and ``description`` where the text is well-formed, and by
+:func:`manifest_faults`, which names each rule a text breaks; both are
+one reading of the text, so a listing and a check never disagree.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+from typing import Any, Final
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
@@ -42,6 +49,14 @@ COMPATIBILITY_MAX = 512
 # Angle brackets in frontmatter can inject instructions into the system prompt;
 # the spec calls them out, so every rendered metadata string rejects them.
 _ANGLE_BRACKETS = ("<", ">")
+
+# A frontmatter closes within this many bytes of the text as UTF-8, or the text is no manifest:
+# a budget on one untrusted text, far past what a name and a description need.
+SKILL_FRONTMATTER_BYTES: Final = 65_536
+
+# The C loader where PyYAML was built with it, else the pure one; both are safe loaders.
+_LOADER: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+_FENCE: Final = "---"
 
 
 # ---------------------------------------------------------------------------
@@ -215,6 +230,80 @@ class Skill(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Reading a manifest
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ManifestHead:
+    """What a listing reads of a well-formed manifest: its ``name`` and its ``description``."""
+
+    name: str
+    description: str
+
+
+@dataclass(frozen=True)
+class ManifestFault:
+    """One rule a manifest breaks: the ``field`` it is of, a stable ``code``, and fixed words.
+
+    ``message`` holds no text of the manifest: its fixed words, a count,
+    a line number, and the name of the directory the caller gave.
+    """
+
+    field: str
+    code: str
+    message: str
+
+
+_TOO_LONG: Final = ManifestFault("frontmatter", "too_long", f"does not close within {SKILL_FRONTMATTER_BYTES:,} bytes")
+
+
+def manifest_head(text: str) -> ManifestHead | None:
+    """The ``name`` and ``description`` of *text* where it is a well-formed manifest, else ``None``.
+
+    Well-formed means: the first line is ``---``; a later whole line ``---``
+    closes the frontmatter within :data:`SKILL_FRONTMATTER_BYTES` of the
+    text as UTF-8; the frontmatter is a YAML mapping; ``name`` is text of
+    lower-case letters, digits and single hyphens, at most 64 characters;
+    ``description`` is text, not blank, at most 1,024 characters; and
+    neither holds an angle bracket. A carriage return before a line feed
+    is not part of a line, a byte-order mark is refused, of a repeated key
+    the last is read, and no other key is read. It raises nothing.
+    """
+    head, faults = _read_manifest(text, directory=None, size_bytes=None)
+    return head if not faults else None
+
+
+def manifest_faults(
+    text: str, *, directory: str | None = None, size_bytes: int | None = None
+) -> tuple[ManifestFault, ...]:
+    """Every rule *text* breaks as a manifest, in a fixed order; empty exactly where :func:`manifest_head` answers.
+
+    *directory* is the name of the directory that holds the manifest, and
+    the manifest's ``name`` must equal it; ``""`` is the root, which has
+    no name, and ``None`` judges no directory. A fault of the file or of
+    the frontmatter ends the reading and is the one answered, but for the
+    root's, which stands beside the faults of the fields; the faults of
+    ``name`` and of ``description`` are answered together. *size_bytes*
+    is the size of the whole body where *text* is its first bytes: a
+    frontmatter that does not close in a text cut from a body longer
+    than :data:`SKILL_FRONTMATTER_BYTES` is too long, not unclosed.
+    """
+    _head, faults = _read_manifest(text, directory=directory, size_bytes=size_bytes)
+    return faults
+
+
+def frontmatter_unclosed(text: str) -> bool:
+    """Whether *text* opens a frontmatter and holds no line that closes it.
+
+    It reads the fences alone and parses no YAML, so a program can tell from
+    the first bytes of a long body whether more of the body must be read.
+    """
+    located = _frontmatter(text, 0)
+    return isinstance(located, ManifestFault) and located.code in ("not_closed", "too_long")
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
@@ -224,3 +313,90 @@ def _reject_angle_brackets(value: str, label: str) -> None:
     if any(ch in value for ch in _ANGLE_BRACKETS):
         msg = f"{label} must not contain angle brackets (prompt-injection risk)"
         raise ValueError(msg)
+
+
+def _read_manifest(
+    text: str, *, directory: str | None, size_bytes: int | None
+) -> tuple[ManifestHead | None, tuple[ManifestFault, ...]]:
+    """One reading of *text*: the head where no field is at fault, and every fault found."""
+    if text.startswith("\ufeff"):
+        return None, (ManifestFault("file", "byte_order_mark", "begins with a byte-order mark; remove it"),)
+    located = _frontmatter(text, max(len(text.encode()), size_bytes or 0))
+    if isinstance(located, ManifestFault):
+        return None, (located,)
+    try:
+        front = yaml.load(located, Loader=_LOADER)
+    except Exception as exc:  # a loader raises far past YAMLError on hostile text: recursion, value errors
+        return None, (_not_yaml(exc, located),)
+    if not isinstance(front, dict):
+        return None, (ManifestFault("frontmatter", "not_a_mapping", "must be lines of `key: value`"),)
+    rooted = [ManifestFault("file", "no_directory", "is at `/`, which has no name a skill can take")]
+    faults = [*(rooted if directory == "" else ()), *_name_faults(front, directory), *_description_faults(front)]
+    if any(fault.field in ("name", "description") for fault in faults):
+        return None, tuple(faults)
+    return ManifestHead(name=front["name"], description=front["description"]), tuple(faults)
+
+
+def _frontmatter(text: str, size: int) -> str | ManifestFault:
+    """The frontmatter's lines with their carriage returns cut, or the fault that it is not there."""
+    lines = text.split("\n")
+    if lines[0].removesuffix("\r") != _FENCE:
+        return ManifestFault("frontmatter", "not_opened", "the first line must be `---`")
+    spent = len(lines[0].encode()) + 1
+    # The last piece of a split ends with no line feed, so it is no whole line and closes nothing.
+    for index, line in enumerate(lines[1:-1], start=1):
+        spent += len(line.encode()) + 1
+        if spent > SKILL_FRONTMATTER_BYTES:
+            return _TOO_LONG
+        if line.removesuffix("\r") == _FENCE:
+            return "\n".join(part.removesuffix("\r") for part in lines[1:index])
+    if size > SKILL_FRONTMATTER_BYTES:
+        return _TOO_LONG
+    return ManifestFault("frontmatter", "not_closed", "no line `---` closes it")
+
+
+def _not_yaml(exc: Exception, front: str) -> ManifestFault:
+    """The loader's fault as a line number alone: its words differ between loaders and can quote the text.
+
+    The line is counted in line feeds up to the loader's place, since the loader also breaks lines at
+    U+0085, U+2028 and U+2029, which no manifest line ends at.
+    """
+    mark = getattr(exc, "problem_mark", None) or getattr(exc, "context_mark", None)
+    if mark is None:
+        return ManifestFault("frontmatter", "not_yaml", "is not valid YAML")
+    # Counted from 0 within the frontmatter, which begins on the manifest's second line.
+    line = front[: mark.index].count("\n") + 2
+    return ManifestFault("frontmatter", "not_yaml", f"is not valid YAML, near line {line}")
+
+
+def _name_faults(front: dict[Any, Any], directory: str | None) -> list[ManifestFault]:
+    if "name" not in front:
+        return [ManifestFault("name", "missing", "is missing")]
+    name = front["name"]
+    if not isinstance(name, str):
+        return [ManifestFault("name", "not_text", "must be text; put the value in quotes")]
+    faults = []
+    if len(name) > NAME_MAX:
+        faults.append(ManifestFault("name", "too_long", f"is {len(name)} characters; at most {NAME_MAX}"))
+    if NAME_PATTERN.fullmatch(name) is None:
+        faults.append(ManifestFault("name", "bad_characters", "must be lower-case letters, digits and single hyphens"))
+    if directory and name != directory:
+        faults.append(ManifestFault("name", "not_the_directory", f"must be the name of its directory, `{directory}`"))
+    return faults
+
+
+def _description_faults(front: dict[Any, Any]) -> list[ManifestFault]:
+    if "description" not in front:
+        return [ManifestFault("description", "missing", "is missing")]
+    description = front["description"]
+    if not isinstance(description, str):
+        return [ManifestFault("description", "not_text", "must be text; put the value in quotes")]
+    faults = []
+    if not description.strip():
+        faults.append(ManifestFault("description", "blank", "is blank"))
+    if len(description) > DESCRIPTION_MAX:
+        words = f"is {len(description)} characters; at most {DESCRIPTION_MAX:,}"
+        faults.append(ManifestFault("description", "too_long", words))
+    if any(char in description for char in _ANGLE_BRACKETS):
+        faults.append(ManifestFault("description", "angle_bracket", "holds `<` or `>`; remove them"))
+    return faults

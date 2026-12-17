@@ -55,6 +55,7 @@ from tests.support.storage_contract import StorageContract
 from tests.support.vid_contract import VidContract
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Entry
+from vfs.models.rows import LIVE_NAME_INDEX
 from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
@@ -1025,6 +1026,50 @@ class TestPostgresVectorTies:
                 rows = (await conn.exec_driver_sql(statement, parameters)).mappings().all()
         assert len(tied) == DUPLICATES and len(rows) == PLANNED_WINDOW
         assert [row["chunk_id"] for row in rows] == tied[:PLANNED_WINDOW]
+
+
+async def _name_page_plan(others: int) -> list[dict[str, Any]]:
+    """The plan nodes of a page of 5 of ``glob SKILL.md`` among 10 manifests and *others* files, run on Postgres."""
+    files = [Entry(path=Path(f"/r{n % 100:03d}/f{n:05d}.md"), content="x") for n in range(others)]
+    files += [Entry(path=Path(f"/r{n:03d}/s{n}/SKILL.md"), content="x") for n in range(10)]
+    async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+        assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+        async with storage._host.engine.begin() as conn:
+            await conn.exec_driver_sql("ANALYZE")
+        captured: list[Captured] = []
+
+        def capture(conn, cursor, statement, parameters, context, executemany) -> None:
+            if statement.startswith("SELECT") and "vfs_entries.name = " in statement and "LIMIT" in statement:
+                captured.append((statement, parameters, ()))
+
+        engine = storage._host.engine
+        event.listen(engine.sync_engine, "before_cursor_execute", capture)
+        try:
+            page = await storage.glob(patterns=("SKILL.md",), kind="file", limit=5)
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", capture)
+        assert len(page.rows) == 5 and len(captured) == 1, [statement for statement, _, _ in captured]
+        return _nodes(await _explain(storage, captured[0]))
+
+
+def _rows_read(nodes: list[dict[str, Any]]) -> float:
+    """The entry rows a plan's scans read: those each answered, and those each read and filtered out."""
+    scans = [node for node in nodes if node.get("Relation Name") == "vfs_entries"]
+    return sum(node["Actual Loops"] * (node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) for node in scans)
+
+
+@pytest.mark.slow
+@pytest.mark.postgres
+class TestPostgresNameGlobPlan:
+    async def test_a_page_of_a_name_glob_reads_rows_by_the_page(self) -> None:
+        """Guards: a glob for one name off the live name index, a walk of another index's every entry and a
+        sort, so a listing costs by the corpus; the mutant is the index left out of the schema."""
+        small, large = await _name_page_plan(2_000), await _name_page_plan(20_000)
+        assert _rows_read(small) == _rows_read(large)
+        for nodes in (small, large):
+            scans = [node for node in nodes if node.get("Relation Name") == "vfs_entries"]
+            assert [node.get("Index Name") for node in scans] == [LIVE_NAME_INDEX], nodes
+            assert not any(node["Node Type"] == "Sort" for node in nodes), nodes
 
 
 async def _lexical_build_beyond_a_page(env_var: str) -> None:

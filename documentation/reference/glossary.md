@@ -208,6 +208,12 @@ In code the kernel is `AsyncVirtualFileSystem`, with calls you `await`. `Virtual
 
 The name follows the kernel of an operating system, which every call on a file passes through.
 
+## Manifest
+
+A manifest is a file named exactly `SKILL.md`. It begins with a block of YAML between two lines `---`, its frontmatter, which holds the `name` and the `description` of a [skill](#skill), and then the skill's instructions in Markdown. **A manifest is well-formed when its frontmatter closes within 65,536 bytes and its `name` and `description` keep the rules of [the format of a skill](skill-format.md).** Only a well-formed manifest makes its directory a skill.
+
+`skills --check` in a line says whether a manifest is well-formed, and prints one line for each rule it breaks.
+
 ## Manual
 
 A manual is the UTF-8 text that a [tool](#tool)'s path under the `/bin` [view](#view) reads as. It is built once when the tool is registered on a file system and ends with a single newline.
@@ -353,6 +359,12 @@ A session folder is reached only through its session. A call made through the se
 A file in a session folder is an ordinary [entry](#entry) with versions, and it goes to the [trash](#trash) when the session deletes it. It is in no index, so no search returns it. The folder ends with its session: when the session is removed or expires, the folder and everything in it, the deleted rows too, are removed for good.
 
 A session has a folder where the root [storage](#storage) keeps session folders. The SQLite, Postgres and in-memory storages do.
+
+## Skill
+
+A skill is a directory that holds a well-formed [manifest](#manifest), a file named `SKILL.md` whose `name` is the directory's own name. **Nothing else marks a skill: it is stored, granted, moved and searched as any other directory, wherever it is.** A skill may hold scripts and other files beside its manifest, and they are ordinary files too.
+
+`skills` in a line of the shell lists each skill its caller may read, as the skill's directory and its description. [Give an agent skills](../how-to/give-an-agent-skills.md) shows how to install one, and [the format of a skill](skill-format.md) states the manifest in full.
 
 ## Stamp
 

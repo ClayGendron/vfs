@@ -9,9 +9,18 @@ import yaml
 from pydantic import ValidationError
 
 from vfs import AsyncVirtualFileSystem, Authority
+from vfs import skills as skills_module
 from vfs.paths import Path, RelativePath
 from vfs.results import ErrorKind
-from vfs.skills import Skill, SkillResource
+from vfs.skills import (
+    SKILL_FRONTMATTER_BYTES,
+    ManifestHead,
+    Skill,
+    SkillResource,
+    frontmatter_unclosed,
+    manifest_faults,
+    manifest_head,
+)
 
 
 def _frontmatter(manifest: str | None) -> dict:
@@ -254,3 +263,171 @@ class TestSkillResource:
         resource = SkillResource(path=RelativePath("scripts/x.py"), content="x")
         with pytest.raises(ValidationError):
             resource.path = "other"  # ty: ignore[invalid-assignment]
+
+
+# ---------------------------------------------------------------------------
+# Reading a manifest
+# ---------------------------------------------------------------------------
+
+
+def _manifest(front: str, body: str = "") -> str:
+    return f"---\n{front}\n---\n{body}"
+
+
+_RENDERED = (
+    Skill(name="pdf-tools", description="Read PDFs. Use for PDF work."),
+    Skill(
+        name="a1",
+        description="Line one: with a colon\nand a second line",
+        license="MIT",
+        compatibility="Needs python3",
+        metadata={"author": "team", "version": "1"},
+        instructions="# Steps\n\n1. Run it.",
+    ),
+    Skill(name="x" * 64, description="d" * 1024),
+)
+
+# Each answers no head: (the text, the fault it answers, by field and code).
+_MALFORMED: tuple[tuple[str, str, str], ...] = (
+    ("name: a\ndescription: b\n", "frontmatter", "not_opened"),
+    ("---\nname: a\ndescription: b\n", "frontmatter", "not_closed"),
+    (_manifest("name: [a\ndescription: b"), "frontmatter", "not_yaml"),
+    (_manifest("- name\n- description"), "frontmatter", "not_a_mapping"),
+    (_manifest(""), "frontmatter", "not_a_mapping"),
+    (_manifest("description: b"), "name", "missing"),
+    (_manifest("name: [a]\ndescription: b"), "name", "not_text"),
+    (_manifest("name: Tidy_Notes\ndescription: b"), "name", "bad_characters"),
+    (_manifest(f"name: {'a' * 65}\ndescription: b"), "name", "too_long"),
+    (_manifest("name: a"), "description", "missing"),
+    (_manifest("name: a\ndescription: '   '"), "description", "blank"),
+    (_manifest("name: a\ndescription: [b]"), "description", "not_text"),
+    (_manifest(f"name: a\ndescription: {'d' * 1025}"), "description", "too_long"),
+    (_manifest("name: a\ndescription: b <c>"), "description", "angle_bracket"),
+    (_manifest("name: a<b\ndescription: b"), "name", "bad_characters"),
+    (_manifest("name: a\ndescription: " + "[" * 4_000), "frontmatter", "not_yaml"),
+    (_manifest("name: a\ndescription: " + "[" * 900 + "]" * 900), "description", "not_text"),
+    (_manifest("name: a\ndescription: 2001-99-99"), "frontmatter", "not_yaml"),
+    (_manifest("name: a\ndescription: " + "9" * 5_000), "frontmatter", "not_yaml"),
+    ("\ufeff" + _manifest("name: a\ndescription: b"), "file", "byte_order_mark"),
+    (_manifest("name: 123\ndescription: b"), "name", "not_text"),
+    (_manifest("name: yes\ndescription: b"), "name", "not_text"),
+    (_manifest("name: null\ndescription: b"), "name", "not_text"),
+    (_manifest("name: 2024-01-01\ndescription: b"), "name", "not_text"),
+    ("---\nname: a\ndescription: b\n---", "frontmatter", "not_closed"),
+    (
+        "---\nname: a\ndescription: " + "d" * (SKILL_FRONTMATTER_BYTES - 26) + "\n---\nbody",
+        "frontmatter",
+        "too_long",
+    ),
+    ("---\nname: a\ndescription: b\n" + "#" * SKILL_FRONTMATTER_BYTES, "frontmatter", "too_long"),
+)
+
+
+def _closing_at(limit: int) -> str:
+    """A well-formed manifest whose closing line ends exactly at byte *limit*."""
+    head, close = "---\nname: a\ndescription: b\nx: ", "\n---\n"
+    return head + "p" * (limit - len(head) - len(close)) + close + "body"
+
+
+class TestManifestHead:
+    def test_manifest_head_reads_what_render_manifest_writes(self) -> None:
+        for skill in _RENDERED:
+            head = ManifestHead(name=skill.name, description=skill.description)
+            assert manifest_head(skill.render_manifest()) == head
+
+    def test_manifest_head_answers_none_for_each_malformed_text(self) -> None:
+        for text, _field, _code in _MALFORMED:
+            assert manifest_head(text) is None, text[:80]
+
+    def test_manifest_head_reads_crlf_a_quoted_name_and_the_last_of_a_repeated_key(self) -> None:
+        lf = _manifest("name: a\ndescription: one line", "body\n")
+        assert manifest_head(lf.replace("\n", "\r\n")) == manifest_head(lf) == ManifestHead("a", "one line")
+        quoted = _manifest("name: '123'\ndescription: b")
+        assert manifest_head(quoted) == ManifestHead("123", "b")
+        assert manifest_faults(quoted, directory="123") == ()
+        repeated = _manifest("name: a\ndescription: first\ndescription: second")
+        assert manifest_head(repeated) == ManifestHead("a", "second")
+        at_limit = _closing_at(SKILL_FRONTMATTER_BYTES)
+        assert len(at_limit.encode()) > SKILL_FRONTMATTER_BYTES
+        assert manifest_head(at_limit) == ManifestHead("a", "b")
+        assert manifest_head(_closing_at(SKILL_FRONTMATTER_BYTES + 1)) is None
+
+    def test_frontmatter_unclosed_reads_the_fences_alone(self) -> None:
+        unclosed = (
+            "---\nname: a\n",
+            "---\nname: a\n---",
+            "---",
+            "---\r\nname: a\r\n",
+            _closing_at(SKILL_FRONTMATTER_BYTES + 1),
+        )
+        closed = ("---\nname: a\n---\n", "---\r\nname: a\r\n---\r\n", "---\n: : [\n---\nbody")
+        unopened = ("----\nname: a\n", "--- \n", "# no frontmatter\n", "\ufeff---\n")
+        assert [frontmatter_unclosed(text) for text in unclosed] == [True] * len(unclosed)
+        assert not any(frontmatter_unclosed(text) for text in (*closed, *unopened))
+
+
+class TestManifestFaults:
+    def test_manifest_faults_names_each_broken_rule(self) -> None:
+        for text, field, code in _MALFORMED:
+            assert [(fault.field, fault.code) for fault in manifest_faults(text)] == [(field, code)], text[:80]
+        three = _manifest("name: Tidy Notes")
+        assert [(f.field, f.code) for f in manifest_faults(three, directory="tidy-notes")] == [
+            ("name", "bad_characters"),
+            ("name", "not_the_directory"),
+            ("description", "missing"),
+        ]
+        assert [f.message for f in manifest_faults(three, directory="tidy-notes")] == [
+            "must be lower-case letters, digits and single hyphens",
+            "must be the name of its directory, `tidy-notes`",
+            "is missing",
+        ]
+        alone = "---\nname: Bad Name\n"
+        assert [(f.field, f.code) for f in manifest_faults(alone, directory="x")] == [("frontmatter", "not_closed")]
+        good = _manifest("name: a\ndescription: b")
+        assert manifest_faults(good) == () and manifest_faults(good, directory="a") == ()
+        assert [(f.field, f.code) for f in manifest_faults(good, directory="b")] == [("name", "not_the_directory")]
+        assert [(f.field, f.code) for f in manifest_faults(good, directory="")] == [("file", "no_directory")]
+        beside = manifest_faults(_manifest("name: A"), directory="")
+        assert [(f.field, f.code) for f in beside] == [
+            ("file", "no_directory"),
+            ("name", "bad_characters"),
+            ("description", "missing"),
+        ]
+        renamed = manifest_faults(_manifest("name: a\ndescription: b"), directory="Pdf_Tools")
+        assert [(f.field, f.code) for f in renamed] == [("name", "not_the_directory")]
+        long = manifest_faults(_manifest(f"name: {'a' * 65}\ndescription: b"))
+        assert [f.message for f in long] == ["is 65 characters; at most 64"]
+        yaml_fault = manifest_faults(_manifest("name: a\ndescription: b\nkey: [x"))
+        assert yaml_fault[0].message == "is not valid YAML, near line 4"
+        separated = manifest_faults(_manifest("name: a\u2028\u2029\u0085b\nkey: [x"))
+        assert separated[0].message == "is not valid YAML, near line 3"
+
+    def test_manifest_head_answers_a_head_exactly_where_no_fault_is_found(self) -> None:
+        texts = [text for text, _field, _code in _MALFORMED] + [skill.render_manifest() for skill in _RENDERED]
+        texts += [_closing_at(SKILL_FRONTMATTER_BYTES), _closing_at(SKILL_FRONTMATTER_BYTES + 1)]
+        for text in texts:
+            assert (manifest_head(text) is None) == bool(manifest_faults(text)), text[:80]
+
+    @pytest.mark.parametrize("loader", [yaml.SafeLoader, getattr(yaml, "CSafeLoader", yaml.SafeLoader)])
+    def test_no_fault_holds_text_of_the_manifest(self, loader: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(skills_module, "_LOADER", loader)
+        texts = (
+            _manifest("name: MARKER-word\ndescription: b"),
+            _manifest("name: a\ndescription: MARKER <x>"),
+            _manifest("name: a\ndescription: b\nMARKER: [unclosed"),
+            _manifest("name: a\ndescription: b\n  MARKER: : :\n bad"),
+            _manifest(f"name: a\ndescription: MARKER{'d' * 1024}"),
+        )
+        for text in texts:
+            faults = manifest_faults(text, directory="MARKER-dir-not")
+            assert faults, text
+            assert not any("MARKER-word" in f.message or "MARKER:" in f.message for f in faults), faults
+            assert not any("MARKER" in f.message and "MARKER-dir-not" not in f.message for f in faults), faults
+
+    def test_a_loader_that_raises_any_exception_is_a_yaml_fault(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def broken(*_args: Any, **_kwargs: Any) -> Any:
+            raise RecursionError
+
+        monkeypatch.setattr(skills_module.yaml, "load", broken)
+        faults = manifest_faults(_manifest("name: a\ndescription: b"))
+        assert [(f.field, f.code, f.message) for f in faults] == [("frontmatter", "not_yaml", "is not valid YAML")]

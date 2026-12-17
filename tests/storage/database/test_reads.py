@@ -525,7 +525,7 @@ class TestPatternFan:
         budget = 1_000  # tight enough that the chunk stays under the arm ceiling
         monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda self: budget))
         storage = DatabaseStorage(url=_url(tmp_path), glob_wall_seconds=math.inf)
-        await _seed(storage, [("/part00042/a.parquet", "file", "x")])
+        await _seed(storage, [("/part00042/a.parquet", "file", "x"), ("/part00042/b/SKILL.md", "file", "x")])
         statements = _recorded(storage)
         patterns = tuple(f"/part{i:05}/**/*.parquet" for i in range(2_000))
         result = await storage.glob(patterns=patterns, kind="file")
@@ -535,7 +535,15 @@ class TestPatternFan:
         chunk = arm_budget(host.profile, budget, ARM_FIXED_BINDS + ride.binds)
         fan = [(s, p) for s, p in statements if s.startswith("SELECT") and "vfs_entries.path LIKE" in s]
         assert len(fan) == math.ceil(len(patterns) / chunk)
-        assert max(len(parameters) for _statement, parameters in fan) == chunk * (ARM_FIXED_BINDS + ride.binds)
+        assert max(len(parameters) for _statement, parameters in fan) == chunk * (8 + ride.binds)
+        # A whole literal leaf rides a ninth bind, its name's equality, beside the path's LIKE.
+        statements.clear()
+        named = tuple(f"/part{i:05}/**/SKILL.md" for i in range(2_000))
+        result = await storage.glob(patterns=named, kind="file")
+        assert [str(o.path) for o in result.rows] == ["/part00042/b/SKILL.md"]
+        fan = [(s, p) for s, p in statements if s.startswith("SELECT") and "vfs_entries.path LIKE" in s]
+        assert len(fan) == math.ceil(len(named) / chunk)
+        assert max(len(parameters) for _statement, parameters in fan) == chunk * (9 + ride.binds)
         await storage.close()
 
     async def test_a_contradicted_arm_is_dead_before_sql(self, tmp_path) -> None:
@@ -571,6 +579,46 @@ class TestPatternFan:
             [(fan, params)] = [(s, p) for s, p in recorded if s.startswith("SELECT") and "vfs_entries.path" in s]
             assert fan.count("vfs_entries.path = ?") == 3 and fan.count("vfs_entries.path LIKE ?") == 1, fan
             assert {"/bin", "/BIN", "/docs/a.md"} <= set(params)
+        finally:
+            await storage.close()
+
+    async def test_a_whole_literal_leaf_is_compared_by_equality(self, tmp_path) -> None:
+        """Guards: a name arm kept as a LIKE, which no engine seeks an index by, so a glob for one
+        name reads every file row; or the equality laid on a leaf that is no whole literal."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            seeded: list[tuple[str, str, str | None]] = [("/a/SKILL.md", "file", "x"), ("/a/skill.md", "file", "x")]
+            seeded += [("/b/c/SKILL.md", "file", "x"), ("/b/SKILL.txt", "file", "x")]
+            await _seed(storage, seeded)
+            recorded = _recorded(storage)
+
+            async def fan(pattern: str, case_mode: Any = "sensitive") -> tuple[list[str], str, list[Any]]:
+                recorded.clear()
+                result = await storage.glob(patterns=(pattern,), kind="file", case_mode=case_mode)
+                [(statement, params)] = [(s, p) for s, p in recorded if s.startswith("SELECT") and "vfs_entries" in s]
+                return [str(o.path) for o in result.rows], statement, list(params)
+
+            rows, statement, params = await fan("SKILL.md")
+            assert rows == ["/a/SKILL.md", "/b/c/SKILL.md"]
+            assert "vfs_entries.name LIKE" not in statement and "SKILL.md" in params, statement
+            rows, statement, params = await fan("/b/**/SKILL.md")
+            assert rows == ["/b/c/SKILL.md"]
+            assert "vfs_entries.path LIKE" in statement and "SKILL.md" in params, statement
+            for pattern, case_mode in (("SKILL.*", "sensitive"), ("*.md", "sensitive"), ("skill.md", "insensitive")):
+                rows, statement, params = await fan(pattern, case_mode)
+                assert not {"SKILL.md", "skill.md"} & set(params), (pattern, params)
+            assert rows == ["/a/SKILL.md", "/a/skill.md", "/b/c/SKILL.md"]
+        finally:
+            await storage.close()
+
+    async def test_a_literal_name_with_like_characters_answers_as_before(self, tmp_path) -> None:
+        """Guards: the equality bound with the LIKE's escapes, or a LIKE metacharacter read as one."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            await _seed(storage, [("/d/a_b.md", "file", "x"), ("/d/axb.md", "file", "x"), ("/d/a%b.md", "file", "x")])
+            assert [str(o.path) for o in (await storage.glob(patterns=("a_b.md",))).rows] == ["/d/a_b.md"]
+            assert [str(o.path) for o in (await storage.glob(patterns=("a%b.md",))).rows] == ["/d/a%b.md"]
+            assert [str(o.path) for o in (await storage.glob(patterns=("/d/**/a_b.md",))).rows] == ["/d/a_b.md"]
         finally:
             await storage.close()
 
