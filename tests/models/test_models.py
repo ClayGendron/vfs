@@ -281,6 +281,48 @@ def test_a_row_of_a_directory_carries_no_bit() -> None:
 
 
 # ---------------------------------------------------------------------------
+# A relative spelling kept for a tool's context
+# ---------------------------------------------------------------------------
+
+
+def test_an_entry_keeps_a_relative_spelling_and_equals_no_absolute_one() -> None:
+    """Mutant: keep no spelling, keep it as a field, or leave it out of ``==``."""
+    at = datetime(2026, 12, 17, tzinfo=UTC)
+    relative = Entry(path="x.md", created_at=at, updated_at=at)
+    absolute = Entry(path="/x.md", created_at=at, updated_at=at)
+    assert relative.path == "/x.md"
+    assert relative != absolute
+    assert relative == Entry(path="x.md", created_at=at, updated_at=at)
+    exclude = {"created_at", "updated_at"}
+    assert relative.model_dump(exclude=exclude) == absolute.model_dump(exclude=exclude)
+    assert relative.model_dump_json() == absolute.model_dump_json()
+    assert Edge(source="a.md", target="/b.md", edge_type="t") != Edge(source="/a.md", target="/b.md", edge_type="t")
+    assert Edge(source="a.md", target="/b.md", edge_type="t") == Edge(source="a.md", target="/b.md", edge_type="t")
+    assert Edge(source="/a.md", target="b.md", edge_type="t") != Edge(source="/a.md", target="/b.md", edge_type="t")
+
+
+def test_a_path_value_keeps_no_spelling() -> None:
+    """Mutant: keep the spelling of a ``Path`` value or of an absolute string."""
+    at = datetime(2026, 12, 17, tzinfo=UTC)
+    assert Entry(path=Path("x.md"), created_at=at, updated_at=at) == Entry(path="/x.md", created_at=at, updated_at=at)
+    assert Edge(source=Path("a.md"), target=Path("b.md"), edge_type="t") == Edge(
+        source="/a.md", target="/b.md", edge_type="t"
+    )
+
+
+def test_a_relative_spelling_refused_at_construction_stays_refused() -> None:
+    """Mutant: admit a relative spelling whose place from ``/`` is refused, deferring to a tool's directory."""
+    with pytest.raises(ValueError, match="root path"):
+        Entry(path="..", content="x")
+    with pytest.raises(ValueError, match="reserved path"):
+        Entry(path=".vfs", content="x")
+    with pytest.raises(ValueError, match="source must not be the root"):
+        Edge(source="..", target="/b.md", edge_type="t")
+    with pytest.raises(ValueError, match="reserved metadata path"):
+        Edge(source=".vfs/trash/a.md", target="/b.md", edge_type="t")
+
+
+# ---------------------------------------------------------------------------
 # Row mirror drift — each mirror pinned to its owning model
 # ---------------------------------------------------------------------------
 
