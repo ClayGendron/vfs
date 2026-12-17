@@ -42,6 +42,9 @@ if TYPE_CHECKING:
 # The rights verbs that answer memberships, which name no path; the other four answer grants.
 _MEMBER_OPS = frozenset({"add_member", "remove_member"})
 
+# The globs a search passes to rank a storage's own rows alone, leaving the tools' manuals out.
+NO_TOOLS = ("/bin/**", "/mcp/**")
+
 
 def _failed(op: str, kind: ErrorKind, message: str, path: Path | None = None) -> Any:
     """A backend-composed failure — doubles have no router ``_error`` helper."""

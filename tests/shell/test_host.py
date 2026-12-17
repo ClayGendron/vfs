@@ -308,7 +308,7 @@ async def test_a_name_vfs_resolves_runs_refuses_or_is_not_found() -> None:
 
 
 async def test_search_is_the_search_verb_called_as_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
-    fs = AsyncVirtualFileSystem()
+    fs = AsyncVirtualFileSystem(tool_vectors=False)
     calls: list[tuple[str, Authority | None]] = []
     real_search = fs.search
 
@@ -317,8 +317,8 @@ async def test_search_is_the_search_verb_called_as_the_caller(monkeypatch: pytes
         return await real_search(query, **kwargs)
 
     monkeypatch.setattr(fs, "search", spy)
-    result = await fs.cli("search nothing-here; echo $?; search", authority=ADA)
-    assert calls == [("nothing-here", ADA)]
+    result = await fs.cli("search xyzzyplugh; echo $?; search", authority=ADA)
+    assert calls == [("xyzzyplugh", ADA)]
     assert result.stdout == "1\n"
     assert "Usage: search" in result.stderr
     assert result.exit_code == 2

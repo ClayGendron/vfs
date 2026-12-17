@@ -119,7 +119,7 @@ await kernel.traverse("inbound", "/enterprise/policies/mfa.md")   # how it conne
 - **`search`** answers by *meaning*: text in, one ranked list out. The caller never picks a retrieval strategy — the backend fuses whatever signals it has (lexical, vector, graph) and owns the ranking. With no embedding provider configured, the lexical leg answers alone and the result says so.
 - **`traverse`** answers by *connection*: typed edges between files are first-class, and four methods walk them like any other query — `inbound` (what points at this), `outbound` (what this points to), `neighborhood` (both), and `meet` (the subgraph that joins a set of files). A walk is one chunked SQL statement per hop, bounded by the nodes it reaches on every engine; the caller's rights are judged on every hop, so nothing is ever reached through a file the caller may not name. The answer is a `Graph`: its `nodes` are the files the walk reached, each with its `depth` from the nearest start, and its `edges` are every edge among them. It prints as a tree with the edge types on the lines.
 
-Searches scope naturally: pass `paths=` to search a region, or nothing to search the whole namespace — the query fans out to every mount that can answer it, and mounts that can't are skipped rather than failing the sweep.
+Searches scope naturally: pass `paths=` to search a region, or nothing to search the whole namespace — the query fans out to every mount that can answer it, and mounts that can't are skipped rather than failing the sweep. A search with no path also ranks the manuals of the tools the caller may read, under `/bin` and `/mcp`, beside the files; `globs_not=("/bin/**", "/mcp/**")` leaves them out.
 
 ## One envelope, classified errors
 

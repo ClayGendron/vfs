@@ -99,7 +99,7 @@ On SQLite the pass shares the file's one writer with your writes, so run a long 
 
 ## Step 7: Close `/bin` Before Giving Agents Tools
 
-Because a new file system gives everyone `read_write` at `/`, and a registered [tool](../reference/glossary.md#tool)'s rights follow the tree, any caller who can write everywhere can call every tool unless `/bin` has its own posture. Before registering tools for agents, close `/bin` with `set_posture("/bin", "none", authority=Authority.system())` and grant `contribute` (to run) or `read` (to inspect the manual) per tool and principal.
+Because a new file system gives everyone `read_write` at `/`, and a registered [tool](../reference/glossary.md#tool)'s rights follow the tree, any caller who can write everywhere can call every tool unless `/bin` has its own posture. Before registering tools for agents, close `/bin` with `set_posture("/bin", "none", authority=Authority.system())` and grant `contribute` (to run) or `read` (to inspect the manual) per tool and principal. A posture of `list` at `/bin` lets a caller list the tools and not find them by `search`, which ranks only the manuals a caller may read.
 
 ## Step 8: Treat Connected MCP Servers as Untrusted Peer Text
 

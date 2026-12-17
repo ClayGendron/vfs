@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from vfs.authority import Authority
     from vfs.credentials import Credential, CredentialStore
     from vfs.decisions import Policy
+    from vfs.embedding.provider import EmbeddingProvider
     from vfs.models import Edge, Entry
     from vfs.mounts import EdgeLocation, Location, Mount, OpenMount
     from vfs.ops import AuthoredProvenance, ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
@@ -130,6 +131,9 @@ class VirtualFileSystem(Kernel):
 
     ``homes`` gives each named caller a home beneath ``/home``, as on :class:`~vfs.base.AsyncVirtualFileSystem`: on
     by default, and off with ``homes=False``.
+
+    ``tool_embedder`` and ``tool_vectors`` say how ``search`` ranks a tool's manual by its vector, as on
+    :class:`~vfs.base.AsyncVirtualFileSystem`.
     """
 
     __slots__ = ("_calls", "_closed", "_fs", "_loop", "_thread", "_warned")
@@ -155,6 +159,8 @@ class VirtualFileSystem(Kernel):
         log_lifetime: timedelta | None = LOG_LIFETIME,
         session_lifetime: timedelta | None = SESSION_LIFETIME,
         homes: bool = True,
+        tool_embedder: EmbeddingProvider | None = None,
+        tool_vectors: bool = True,
     ) -> None:
         # Construction binds nothing to a loop, so it runs here and a refused
         # argument raises the router's own error with no thread left behind.
@@ -177,6 +183,8 @@ class VirtualFileSystem(Kernel):
             log_lifetime=log_lifetime,
             session_lifetime=session_lifetime,
             homes=homes,
+            tool_embedder=tool_embedder,
+            tool_vectors=tool_vectors,
         )
         self._attach(router)
 

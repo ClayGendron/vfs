@@ -22,6 +22,7 @@ import threading
 import traceback
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, is_dataclass
+from dataclasses import field as dataclass_field
 from dataclasses import fields as dataclass_fields
 from datetime import date, time, timedelta
 from enum import Enum
@@ -44,6 +45,7 @@ from vfs.deadline import (
     exec_depth,
 )
 from vfs.listing import gather_settled
+from vfs.manual_search import HeadSearch, IndexCell, ManualFacts, ManualVectors, manual_facts, rank_manuals, term_index
 from vfs.models import EntryRow, GrepHit
 from vfs.models.entry import CALLER_FIELDS
 from vfs.offload import (
@@ -63,6 +65,7 @@ from vfs.results import (
     ErrorKind,
     Graph,
     Outcome,
+    Ranking,
     ResultError,
     Rows,
     Run,
@@ -154,6 +157,9 @@ _MANUAL_META_FIELDS: Final[frozenset[str]] = frozenset({"source", "mime_type", "
 # Guidance on grep wall-time truncation over manuals.
 _GREP_WALL_HINT: Final = "narrow the pattern or add globs to match fewer tool manuals"
 
+# Guidance on a search whose filters the wall cut short over the paths of /bin.
+_SEARCH_WALL_HINT: Final = "narrow the globs to judge fewer tool paths"
+
 # Return kinds an async tool's conversion writes in a bounded number of characters, counted as one value each.
 _FIXED_SIZE_RETURNS: Final = (date, time, timedelta, UUID)
 
@@ -186,6 +192,7 @@ class ShippedWord:
     seam: Path
     manual: str
     manual_bytes: bytes
+    facts: ManualFacts
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +203,7 @@ class Catalogue:
     names: tuple[str, ...]
     paths: tuple[Path, ...]
     tool_names: tuple[str, ...] = ()
+    search_index: IndexCell = dataclass_field(default_factory=IndexCell, compare=False, repr=False)
 
     def with_added(self, descriptor: Tool) -> Catalogue:
         """Return a new snapshot with *descriptor* validated, compiled, and added."""
@@ -250,7 +258,7 @@ def shipped_catalogue() -> Catalogue:
     for name in shipped_words():
         face = Path(f"/bin/{name}")
         text = shell_word_manual(name) or ""
-        entries[name] = ShippedWord(name, face, seam_address(face), text, text.encode("utf-8"))
+        entries[name] = ShippedWord(name, face, seam_address(face), text, text.encode("utf-8"), manual_facts(text))
     names = tuple(entries)
     paths = tuple(entries[name].face for name in names)
     return Catalogue(entries=MappingProxyType(entries), names=names, paths=paths)
@@ -267,6 +275,11 @@ def is_shipped_path(catalogue: Catalogue, path: Path) -> bool:
 def shipped_seams() -> frozenset[Path]:
     """The seam addresses of every word vfs ships, the paths a named caller is never asked a rights question at."""
     return frozenset(entry.seam for entry in shipped_catalogue().entries.values())
+
+
+def catalogue_pending(catalogue: Catalogue) -> dict[str, str]:
+    """Every region text, the texts a manual's vector is made from, of *catalogue*'s manuals, by its key."""
+    return {entry.facts.key: entry.facts.region for entry in catalogue.entries.values()}
 
 
 # ---------------------------------------------------------------------------
@@ -604,7 +617,7 @@ async def answer_bin_fanout(
     columns: frozenset[str] | None = None,
     grep_options: GrepViewOptions | None = None,
 ) -> A:
-    """Answer a scoped ``glob``, ``grep``, or ``search`` aimed at ``/bin`` or beneath it."""
+    """Answer a scoped ``glob`` or ``grep`` aimed at ``/bin`` or beneath it; :func:`answer_bin_search` ranks."""
     if op == "glob":
         return as_answer(
             await _answer_glob(
@@ -624,43 +637,89 @@ async def answer_bin_fanout(
             ),
             answer,
         )
-    if op == "grep":
-        assert grep_options is not None
-        return as_answer(
-            await _answer_grep(
-                catalogue,
-                mount,
-                roots,
-                who=who,
-                options=grep_options,
-                admissions=admissions,
-                exclusions=exclusions,
-                ext=ext,
-                ext_not=ext_not,
-                columns=columns,
-            ),
-            answer,
-        )
-    # Scoped search over /bin: validate head/point rights and return empty Ranking until ranked tool search lands.
-    seams = dedup_seams(
-        BIN_SEAM_HEAD if root == BIN_HEAD else _split_bin_target(root).seam
-        for root in roots
-        if root != BIN_HEAD or who.is_anonymous
+    assert op == "grep" and grep_options is not None
+    return as_answer(
+        await _answer_grep(
+            catalogue,
+            mount,
+            roots,
+            who=who,
+            options=grep_options,
+            admissions=admissions,
+            exclusions=exclusions,
+            ext=ext,
+            ext_not=ext_not,
+            columns=columns,
+        ),
+        answer,
     )
-    rungs = await _ask_rungs(mount, seams, who)
-    if isinstance(rungs, list):
-        return refused(op, *rungs, answer=answer)
+
+
+async def answer_bin_search(
+    catalogue: Catalogue,
+    mount: Mount,
+    roots: Sequence[Path],
+    *,
+    above: bool,
+    who: Authority,
+    filters: PathFilters,
+    search: HeadSearch,
+    vectors: ManualVectors | None,
+) -> Ranking:
+    """Rank the manuals of ``/bin`` the caller may read, for a search rooted at *roots* or, where *above*, above.
+
+    The search's filters are judged at each entry's whole path first, and an entry they leave out is asked
+    nothing. Then one ``rungs_at`` asks the caller's rung at every entry left and at each named root; a
+    named caller holds every shipped word and is asked nothing for one. An entry below ``read`` is no
+    document of the ranking. A question that fails or raises answers its errors.
+    """
+    admissions, exclusions, ext, ext_not, _fold = filters
+    head_named = BIN_HEAD in roots
+    point_targets = [_split_bin_target(root) for root in roots if root != BIN_HEAD]
+    chosen = list(catalogue.names) if above or head_named else []
+    chosen.extend(target.name for target in point_targets if target.name in catalogue.entries and not target.deeper)
+    chosen = list(dict.fromkeys(chosen))
     errors: list[ResultError] = []
-    for root in roots:
-        if root == BIN_HEAD:
-            if who.is_anonymous and LEVEL_RANK[rungs[BIN_SEAM_HEAD]] < LEVEL_RANK["read"]:
-                errors.append(classified(ErrorKind.unauthenticated, BIN_HEAD))
-            continue
-        parsed = _split_bin_target(root)
-        err = _point_root_error(catalogue, "search", parsed, rungs[parsed.seam], who)
-        if err is not None:
+    if chosen and (admissions or exclusions or ext or ext_not):
+        gates = compile_gates(admissions or ("**",), exclusions, ext=ext, ext_not=ext_not)
+        bare = [bare_file(catalogue.entries[name].face) for name in chosen]
+        kept, completed = await judge_in_hand(gates, bare, Deadline.after(WALL_TIME_BUDGET))
+        if not completed:
+            errors.append(wall_truncation(_SEARCH_WALL_HINT))
+        names_kept = {row.path.name for row in kept}
+        chosen = [name for name in chosen if name in names_kept]
+    seams = [
+        *([BIN_SEAM_HEAD] if head_named and who.is_anonymous else []),
+        *(target.seam for target in point_targets),
+        *(catalogue.entries[name].seam for name in chosen),
+    ]
+    try:
+        rungs = await _ask_rungs(mount, dedup_seams(seams), who)
+    except Exception as exc:
+        rungs = [
+            classified(ErrorKind.unavailable, BIN_HEAD, detail=f"the rights question failed: {type(exc).__name__}")
+        ]
+    if isinstance(rungs, list):
+        return refused("search", *rungs, answer=Ranking)
+    if head_named and who.is_anonymous and LEVEL_RANK[rungs[BIN_SEAM_HEAD]] < LEVEL_RANK["read"]:
+        errors.append(classified(ErrorKind.unauthenticated, BIN_HEAD))
+        if not above:
+            chosen = [target.name for target in point_targets if target.name in chosen]
+    for target in point_targets:
+        if (err := _point_root_error(catalogue, "search", target, rungs[target.seam], who)) is not None:
             errors.append(err)
-    return answer(ops=(op,), errors=errors)
+            chosen = [name for name in chosen if name != target.name or above or head_named]
+    index = await term_index(catalogue.search_index, partial(_catalogue_manuals, catalogue))
+    readable = {
+        index.positions[entry.face]: LEVEL_RANK[rung] >= LEVEL_RANK["contribute"]
+        for name in chosen
+        if LEVEL_RANK[rung := rungs[(entry := catalogue.entries[name]).seam]] >= LEVEL_RANK["read"]
+    }
+    if vectors is not None:
+        vectors.keep_for(index)
+    return await rank_manuals(
+        index, readable, search, vectors=vectors, pending=partial(catalogue_pending, catalogue), errors=errors
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1588,6 +1647,11 @@ def _grep_hit(
         populated.add("count")
     fields["populated"] = frozenset(populated)
     return GrepHit.model_validate(fields)
+
+
+def _catalogue_manuals(catalogue: Catalogue) -> tuple[tuple[Path, ...], tuple[ManualFacts, ...]]:
+    """The paths of every entry of *catalogue* and their manuals' facts, in path order."""
+    return catalogue.paths, tuple(catalogue.entries[name].facts for name in catalogue.names)
 
 
 def _split_bin_target(path: Path) -> _BinTarget:

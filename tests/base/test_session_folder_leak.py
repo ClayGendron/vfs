@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 import pytest
 from sqlalchemy import select
 
+from tests.support.base_doubles import NO_TOOLS
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
@@ -68,7 +69,12 @@ CASES: Final = (
     Case("glob", "glob", lambda fs, who, at: fs.glob(f"{at}/**", authority=who), NO_ROW),
     Case("glob", "glob from above", lambda fs, who, at: fs.glob("/**/*name*", authority=who), NO_ROW),
     Case("grep", "grep from above", lambda fs, who, at: fs.grep("word", allow_scan=True, authority=who), NO_ROW),
-    Case("search", "search from above", lambda fs, who, at: fs.search("xyzzyword", authority=who), NO_ROW),
+    Case(
+        "search",
+        "search from above",
+        lambda fs, who, at: fs.search("xyzzyword", globs_not=NO_TOOLS, authority=who),
+        NO_ROW,
+    ),
     Case("tree", "tree from above", lambda fs, who, at: fs.tree("/", authority=who), NO_ROW),
     Case(
         "traverse",

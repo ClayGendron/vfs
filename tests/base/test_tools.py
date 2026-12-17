@@ -871,7 +871,8 @@ async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_error
     mixed_grep = await fs.grep("needle", paths=["/bin", "/dev"], authority=ANN)
     assert mixed_grep.success and mixed_grep.paths == ("/bin/alpha", "/bin/beta")
 
-    # Traverse & search on /bin: empty for named caller; anonymous checked against posture.
+    # Traverse on /bin is empty for a named caller and search ranks the manual it may read;
+    # anonymous is checked against posture.
     tr_named = await fs.traverse("outbound", "/bin", authority=ANN)
     assert tr_named.success and tr_named.edges == ()
     tr_batch = await fs.traverse("outbound", paths=["/bin", "/bin/alpha", "/bin/alpha"], authority=ANN)
@@ -882,7 +883,7 @@ async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_error
         (ErrorKind.unauthenticated, "/bin/alpha"),
     ]
     sr_named = await fs.search("Alpha", paths=["/bin", "/bin/alpha", "/bin/alpha"], authority=ANN)
-    assert sr_named.success and sr_named.rows == ()
+    assert sr_named.success and sr_named.paths == ("/bin/alpha",)
     sr_anon = await fs.search("Alpha", paths=["/bin", "/bin/alpha"], authority=ANON)
     assert [e.kind for e in sr_anon.errors] == [ErrorKind.unauthenticated, ErrorKind.unauthenticated]
 

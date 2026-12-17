@@ -28,6 +28,7 @@ from sqlalchemy import select
 
 from mcp import Client
 from tests.mcp.conftest import SYSTEM, CallbackVerifier, free_port, mcp_http_client
+from tests.support.base_doubles import NO_TOOLS
 from tests.support.mcp_http import RecordingServer
 from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import AsyncVirtualFileSystem, Credential, Decision, InMemoryStorage, policy
@@ -1001,7 +1002,7 @@ async def test_wire_rights_do_not_leak_across_tenants() -> None:
             async with _mcp_session(app, "/mcp/verbs", token=tok_a) as sess:
                 ls_r = await sess.call_tool("ls", {"path": "/"})
                 grep_r = await sess.call_tool("grep", {"pattern": "alpha"})
-                search_r = await sess.call_tool("search", {"query": "alpha"})
+                search_r = await sess.call_tool("search", {"query": "alpha", "globs_not": list(NO_TOOLS)})
                 trav_r = await sess.call_tool("traverse", {"path": "/a/doc.md", "method": "outbound"})
                 read_secret = await sess.call_tool("read", {"path": "/b/secret.md"})
                 read_missing = await sess.call_tool("read", {"path": "/missing/nope.md"})

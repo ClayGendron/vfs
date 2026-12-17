@@ -36,6 +36,7 @@ from pydantic.fields import FieldInfo
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 
 from vfs.binding import INPUT_HINT_LINE, BindingTable
+from vfs.manual_search import ManualFacts, manual_facts
 from vfs.native import extension
 from vfs.paths import MAX_SEGMENT_LENGTH, Path, seam_address
 from vfs.shell.manuals import SPELLINGS
@@ -212,6 +213,7 @@ class CompiledTool:
     binding: BindingTable
     manual: str
     manual_bytes: bytes
+    facts: ManualFacts
     context_param: str | None = None
 
 
@@ -280,6 +282,7 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
         binding=binding,
         manual=manual,
         manual_bytes=manual.encode("utf-8"),
+        facts=manual_facts(manual),
         context_param=context_param,
     )
 

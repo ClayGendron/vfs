@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from tests.support.base_doubles import NO_TOOLS
 from vfs import AsyncSession, AsyncVirtualFileSystem, InMemoryStorage, Session, VirtualFileSystem
 from vfs.models import GrepHit
 from vfs.ops import ALL_OPS, Op
@@ -214,11 +215,11 @@ async def test_no_paths_given_reaches_every_mount() -> None:
     """Breaks if a finding verb with ``paths`` left out, or given as ``None``, stops reaching every mount."""
     fs = await _two_mounts()
     everything = ["/d/a.txt", "/d/b.txt", "/m/e/c.txt", "/m/e/f.txt"]
-    left_out = [await fs.glob("*.txt"), await fs.grep("body of"), await fs.search("body")]
+    left_out = [await fs.glob("*.txt"), await fs.grep("body of"), await fs.search("body", globs_not=NO_TOOLS)]
     as_none = [
         await fs.glob("*.txt", paths=None),
         await fs.grep("body of", paths=None),
-        await fs.search("body", paths=None),
+        await fs.search("body", paths=None, globs_not=NO_TOOLS),
     ]
     for answer in (*left_out, *as_none):
         assert sorted(map(str, answer.paths)) == everything, answer.op

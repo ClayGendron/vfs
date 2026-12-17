@@ -78,6 +78,7 @@ LAYERS: Ladder = (
         "vfs.params",
         "vfs.judging",
         "vfs.rerank",
+        "vfs.manual_search",
         "vfs.permissions",
         "vfs.exceptions",
         "vfs.fanout",
