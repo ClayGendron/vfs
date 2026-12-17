@@ -993,10 +993,12 @@ async def test_wire_ceilings_glob_point_roots_locate_posture_and_columns(tmp_pat
         assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in mem_mix.errors)
     await mem_fs.close()
 
-    # Merged /bin (3 rows) + /dev (5 rows) crosses row_ceiling(6) only after merging.
-    with row_ceiling(6):
+    # /bin (its own count of rows) and /dev (5 rows) cross a ceiling of /bin's count only after merging.
+    in_bin = len((await fs.glob("*", paths=["/bin"], authority=SYSTEM)).rows)
+    with row_ceiling(in_bin):
         merged_cap = await fs.glob("*", paths=["/bin", "/dev"], authority=SYSTEM)
-        assert len(merged_cap.rows) == 6
+        assert len(merged_cap.rows) == in_bin
+        assert sum(1 for e in merged_cap.errors if e.kind == ErrorKind.truncated) == 1
         assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in merged_cap.errors)
 
     # 2. Unpaged ls, batched ls, unpaged glob, and mixed /bin+/dev glob obey row_ceiling.

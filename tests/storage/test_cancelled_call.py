@@ -101,7 +101,7 @@ async def fs(host: Host, round_trip: HeldRoundTrip) -> AsyncIterator[AsyncVirtua
 
 async def kernel_holding_a_file(storage: DatabaseStorage) -> AsyncVirtualFileSystem:
     """A kernel that holds ``/a.txt``, with the statistics pass of that write over, so a call runs alone."""
-    kernel = AsyncVirtualFileSystem(storage=storage, default_authority=SYSTEM, log=False)
+    kernel = AsyncVirtualFileSystem(storage=storage, default_authority=SYSTEM, log=False, homes=False)
     assert (await kernel.write(path="/a.txt", content="old")).success
     await storage._host.settle_statistics()
     return kernel
@@ -413,7 +413,7 @@ class TestACallCancelledAtOneRoundTripAfterAnother:
         self, host: Host, round_trip: HeldRoundTrip, sent: str
     ) -> None:
         """The first call of all makes the connection. Its round trips come once, so each cut has its own storage."""
-        kernel = AsyncVirtualFileSystem(storage=host.storage, default_authority=SYSTEM, log=False)
+        kernel = AsyncVirtualFileSystem(storage=host.storage, default_authority=SYSTEM, log=False, homes=False)
         connections = Connections(host.engine)
         round_trip.again()
         round_trip.hold(starts_with(sent))
@@ -439,7 +439,7 @@ class TestACallCancelledAtOneRoundTripAfterAnother:
         # The first commit is the first touch's, and the second is the write's.
         assert names.count("commit") == 2
         assert not [name for name in names if name.startswith(CONNECTING)], "the traced call made its connection"
-        kernel = AsyncVirtualFileSystem(storage=host.storage, default_authority=SYSTEM, log=False)
+        kernel = AsyncVirtualFileSystem(storage=host.storage, default_authority=SYSTEM, log=False, homes=False)
         connections = Connections(host.engine)
         for wanted in ["execute BEGIN IMMEDIATE", *kinds(names[: names.index("commit") + 1])]:
             assert host.storage._host._ready is False
@@ -483,7 +483,7 @@ async def first_call_after_one_was_cancelled(host: Host, round_trip: HeldRoundTr
     open with its extension loaded, so the next first call is the one a
     sweep on one storage repeats.
     """
-    kernel = AsyncVirtualFileSystem(storage=host.storage, default_authority=SYSTEM, log=False)
+    kernel = AsyncVirtualFileSystem(storage=host.storage, default_authority=SYSTEM, log=False, homes=False)
     round_trip.again()
     round_trip.hold(first_of_kind("execute BEGIN IMMEDIATE"))
     await cancel_while_held(kernel.write(path="/a.txt", content="one"), round_trip)

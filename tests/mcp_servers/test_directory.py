@@ -1317,16 +1317,22 @@ async def test_mixed_mcp_and_bin_views_enforce_row_ceiling_and_sequential_read_b
             mixed_glob = await fs.glob("**", paths=("/mcp/maps/tools", "/bin"), authority=SYSTEM)
             assert len(mixed_glob.rows) == 2
             assert sum(1 for e in mixed_glob.errors if e.kind is ErrorKind.truncated) == 1
-        with vfs_deadline.row_ceiling(4):
+        # /bin also lists the words vfs ships, so the ceiling that only the merge crosses is /bin's own count.
+        in_bin = len((await fs.glob("**", paths=("/bin",), authority=SYSTEM)).rows)
+        with vfs_deadline.row_ceiling(in_bin):
             merged_glob = await fs.glob("**", paths=("/mcp/maps/tools", "/bin"), authority=SYSTEM)
-            assert len(merged_glob.rows) == 4
+            assert len(merged_glob.rows) == in_bin
             assert sum(1 for e in merged_glob.errors if e.kind is ErrorKind.truncated) == 1
 
-        # 2. Mixed /mcp + /bin batch ls obeys row_ceiling(2).
+        # 2. Mixed /mcp + /bin batch ls obeys row_ceiling, where each half caps (2) and where only the merge does.
         with vfs_deadline.row_ceiling(2):
             mixed_ls = await fs.ls(paths=("/mcp/maps/tools", "/bin"), authority=SYSTEM)
             assert len(mixed_ls.rows) == 2
             assert sum(1 for e in mixed_ls.errors if e.kind is ErrorKind.truncated) == 1
+        with vfs_deadline.row_ceiling(in_bin):
+            merged_ls = await fs.ls(paths=("/mcp/maps/tools", "/bin"), authority=SYSTEM)
+            assert len(merged_ls.rows) == in_bin
+            assert sum(1 for e in merged_ls.errors if e.kind is ErrorKind.truncated) == 1
 
         # 3. Mixed /mcp + /bin batch read obeys read_budget sequentially and skips the second view once truncated.
         with vfs_deadline.read_budget(1):
