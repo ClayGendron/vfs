@@ -97,6 +97,46 @@ async def test_the_sweep_keeps_every_current_callers_rows_and_removes_a_stale_st
         assert await _stored(storage) == {key: rows for key, rows in moved.items() if key not in stale}
 
 
+@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+async def test_the_sweep_removes_an_interrupted_writes_rows_once_the_stamp_has_moved(env_var: str | None) -> None:
+    """Guards a writer stopped before its state row leaving spans and roads no sweep ever removes.
+
+    alice's writer stops after its spans and roads. Her stamp moves, and a second writer stops at the new stamp,
+    as one still filling it would stand. carol is stored and current. A rebuild's sweep removes the first stamp's rows
+    alone: carol's rows and the rows at alice's live stamp stay.
+    """
+    async with _engine_leg(env_var) as storage:
+        await _seed(storage)
+        for name in ("alice", "carol"):
+            for n in range(SHARED):
+                path = Path(f"/s/f{n:03d}.txt")
+                assert (await storage.grant(path=path, principal=name, level="read", authority=SYSTEM)).success
+        await _materialize(storage, "carol")
+        host = storage._host
+        real = host._commit_rights_slice
+        slices = [0]
+
+        async def stopped(work: Any) -> None:
+            slices[0] += 1
+            if slices[0] % 3 == 0:
+                raise SQLAlchemyError("the writer stopped before its state row")
+            await real(work)
+
+        host._commit_rights_slice = stopped  # type: ignore[method-assign]
+        await _materialize(storage, "alice")
+        interrupted = {key: rows for key, rows in (await _stored(storage)).items() if key[0] == "alice"}
+        assert [rows[0] for rows in interrupted.values()] == [0] and min(next(iter(interrupted.values()))) == 0
+        extra = Path("/s/extra.txt")
+        assert (await storage.grant(path=extra, principal="alice", level="read", authority=SYSTEM)).success is True
+        await _materialize(storage, "alice")
+        host._commit_rights_slice = real  # type: ignore[method-assign]
+        kept = {key: rows for key, rows in (await _stored(storage)).items() if key not in interrupted}
+        assert len(kept) == 2 and len(interrupted) == 1, (kept, interrupted)
+
+        assert (await storage.rebuild()).success is True
+        assert await _stored(storage) == kept
+
+
 # ---------------------------------------------------------------------------
 # The background writer
 # ---------------------------------------------------------------------------

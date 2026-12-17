@@ -33,6 +33,7 @@ from sqlalchemy import (
     or_,
     select,
     tuple_,
+    union,
     union_all,
 )
 
@@ -279,19 +280,23 @@ async def sweep_stale_slice(session: AsyncSession, tables: VFSTables, parameter_
     newer stamp of the caller is stored; no reader joins it again. Its
     spans, then its roads, go in slices of the rows one insert of the
     table carries, and its state row last, so a pass cut short leaves the
-    stamp stale and the next pass finds it. The caller runs each slice
-    in a transaction of its own.
+    stamp stale and the next pass finds it. Once no state row is stale,
+    rows below their caller's live stamp have none: a writer stopped
+    before its state row left them, and they go the same way. Rows at the
+    live stamp stay, since a writer may be filling them. The caller runs
+    each slice in a transaction of its own.
     """
     state = tables.caller_span_state
     stale = (await session.execute(select(*_key_columns(state)).where(_is_stale(tables, state)).limit(1))).first()
     if stale is None:
+        for child in (tables.caller_spans, tables.caller_roads):
+            if (orphan := (await session.execute(_orphaned(tables, child))).first()) is not None:
+                key = (child.c.principal_id == orphan.principal_id, child.c.stamp == orphan.stamp)
+                return await _delete_slice(session, child, key, parameter_budget)
         return 0
     principal_id, stamp, kf = stale
     for child in (tables.caller_spans, tables.caller_roads):
-        key = _state_key(child, principal_id, stamp, kf)
-        doomed = select(*child.primary_key.columns).where(*key).limit(max(1, parameter_budget // len(child.columns)))
-        result = await session.execute(delete(child).where(tuple_(*child.primary_key.columns).in_(doomed)))
-        if removed := int(cast("CursorResult[Any]", result).rowcount or 0):
+        if removed := await _delete_slice(session, child, _state_key(child, principal_id, stamp, kf), parameter_budget):
             return removed
     await session.execute(delete(state).where(*_state_key(state, principal_id, stamp, kf)))
     return 1
@@ -553,15 +558,7 @@ def _state_key(table: FromClause, principal_id: str, stamp: int, keeps_folders: 
 
 def _is_stale(tables: VFSTables, st: FromClause) -> ColumnElement[bool]:
     """Whether the state row *st* names a stamp its caller has left: its own stamp moved on, or a newer one stored."""
-    revs, closure = tables.principal_revisions, tables.principal_closure
     newer = tables.caller_span_state.alias("vfs_st_newer")
-    groups = select(closure.c.ancestor_id).where(closure.c.member_id == st.c.principal_id).correlate(st)
-    live_rev = (
-        select(func.coalesce(func.max(revs.c.revision), 0))
-        .where(or_(revs.c.principal_id == st.c.principal_id, revs.c.principal_id.in_(groups)))
-        .correlate(st)
-        .scalar_subquery()
-    )
     superseded = (
         select(literal_column("1"))
         .where(
@@ -572,4 +569,45 @@ def _is_stale(tables: VFSTables, st: FromClause) -> ColumnElement[bool]:
         .correlate(st)
         .exists()
     )
-    return or_(st.c.stamp < live_rev, superseded)
+    return or_(st.c.stamp < _live_stamp(tables, st, st.c.principal_id), superseded)
+
+
+def _live_stamp(tables: VFSTables, source: FromClause, principal: ColumnElement[Any]) -> ColumnElement[Any]:
+    """The live stamp of the caller *principal* names, a column of *source*: the newest revision of it or its groups."""
+    revs, closure = tables.principal_revisions, tables.principal_closure
+    groups = select(closure.c.ancestor_id).where(closure.c.member_id == principal).correlate(source)
+    return (
+        select(func.coalesce(func.max(revs.c.revision), 0))
+        .where(or_(revs.c.principal_id == principal, revs.c.principal_id.in_(groups)))
+        .correlate(source)
+        .scalar_subquery()
+    )
+
+
+def _orphaned(tables: VFSTables, child: Table) -> Select[Any]:
+    """One caller and its oldest stamp in *child*, where that stamp is below the caller's live stamp.
+
+    Driven from the callers, one seek of *child*'s key each, so the read
+    grows with the callers and not with the rows stored.
+    """
+    revs, closure = tables.principal_revisions, tables.principal_closure
+    who = union(select(revs.c.principal_id), select(closure.c.member_id)).subquery("vfs_who")
+    oldest = (
+        select(child.c.stamp)
+        .where(child.c.principal_id == who.c.principal_id)
+        .order_by(child.c.stamp)
+        .limit(1)
+        .correlate(who)
+        .scalar_subquery()
+    )
+    live = _live_stamp(tables, who, who.c.principal_id)
+    return select(who.c.principal_id, oldest.label("stamp")).where(oldest < live).limit(1)
+
+
+async def _delete_slice(
+    session: AsyncSession, child: Table, key: Sequence[ColumnElement[bool]], parameter_budget: int
+) -> int:
+    """Delete one slice of *child*'s rows under *key*, the rows one insert of the table carries; how many went."""
+    doomed = select(*child.primary_key.columns).where(*key).limit(max(1, parameter_budget // len(child.columns)))
+    result = await session.execute(delete(child).where(tuple_(*child.primary_key.columns).in_(doomed)))
+    return int(cast("CursorResult[Any]", result).rowcount or 0)
