@@ -372,7 +372,7 @@ async def hop(
                 if deadline is not None and deadline.expired():
                     return rows
                 for mapping in (await session.execute(statement)).mappings():
-                    direction = mapping["direction"]
+                    direction = directions[mapping["arm"]] if len(directions) > 1 else directions[0]
                     if view is None or view.holds(mapping, "list"):
                         rows.append(_hop_row(mapping, direction, _node_of(mapping, view, 0)))
                     elif road_folded and view.derives_road and mapping["kind"] == "directory":
@@ -683,15 +683,17 @@ def _hop_statements(
     columns: Sequence[ColumnElement[object]],
     view: Visibility | None,
 ) -> tuple[list[Select[Any] | CompoundSelect], bool]:
-    """One chunk's hop over *directions*, each arm filtered by *view* and naming its direction; two arms as one.
+    """One chunk's hop over *directions*, each arm filtered by *view*; two arms as one, each naming its ``arm``.
 
-    Returns the view's ``road_folded`` flag beside the statements; two
-    arms are only ever asked of a view that folds into one predicate.
+    The ``arm`` column is the index of the arm's direction in *directions*,
+    sent only where there are two. Returns the view's ``road_folded`` flag
+    beside the statements; two arms are only ever asked of a view that
+    folds into one predicate.
     """
     arms: list[Select[Any]] = []
     road_folded = True
-    for direction in directions:
-        named = [*columns, literal_column(f"'{direction}'").label("direction")]
+    for index, direction in enumerate(directions):
+        named = [*columns, literal_column(str(index)).label("arm")] if len(directions) > 1 else columns
         stmt = hop_statement(site, request, direction, chunk, named)
         statements, road_folded = (
             view.filter_rows(stmt, include_directories=True) if view is not None else ([stmt], True)
