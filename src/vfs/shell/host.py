@@ -1098,8 +1098,8 @@ def _body(data: bytes) -> dict[str, Any]:
 def _value(name: str, user: str = "") -> tuple[str, object]:
     """A value that is not a function of the line: the clock, a random number, or ``user``, the
     principal the line runs as, or ``hostname`` and ``system``, which name vfs. ``clock`` is the
-    monotonic clock in milliseconds that the line's deadline reads, with which ``timeout`` measures
-    each call it starts. Nothing of the server itself (its user, its name, its kernel) is a value."""
+    clock the line's deadline reads, in milliseconds, with which ``timeout`` measures each call it
+    starts. Nothing of the server itself (its user, its name, its kernel) is a value."""
     if name == "user":
         return "text", user
     if name in ("hostname", "system"):
