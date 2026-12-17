@@ -220,8 +220,13 @@ assert linked.success
 uses = await fs.traverse(
     "outbound", "/skills/count/SKILL.md", authority=ada
 )
-assert uses.paths == ("/skills/count/SKILL.md", "/bin/word_count")
-users = await fs.traverse("inbound", "/bin/word_count", authority=ada)
+assert uses.paths == (
+    "/skills/count/SKILL.md",
+    "/bin/word_count",
+)
+users = await fs.traverse(
+    "inbound", "/bin/word_count", authority=ada
+)
 assert "/skills/count/SKILL.md" in users.paths
 
 # Bob may not list the tool, so his walk does not reach it.

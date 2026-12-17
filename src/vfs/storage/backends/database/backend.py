@@ -601,7 +601,7 @@ class DatabaseStorage:
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
-        held: Held = frozenset(),
+        held: frozenset[Path] = frozenset(),
     ) -> Graph:
         """The frontier walk from the seeds under the caller's view; see ``traverse.py``.
 
@@ -1285,7 +1285,7 @@ class DatabaseStorage:
         request_key: str | None = None,
         authority: Authority | None = None,
         filing: Filing | None = None,
-        held: Held = frozenset(),
+        held: frozenset[Path] = frozenset(),
     ) -> Rows[EdgeChange]:
         host = self._host
         who = self._named(authority)
@@ -1319,7 +1319,7 @@ class DatabaseStorage:
         request_key: str | None = None,
         authority: Authority | None = None,
         filing: Filing | None = None,
-        held: Held = frozenset(),
+        held: frozenset[Path] = frozenset(),
     ) -> Rows[EdgeChange]:
         host = self._host
         who = self._named(authority)
