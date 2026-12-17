@@ -83,6 +83,7 @@ ROAD: Final = "road"
 
 # Spelled in the statement text: a closed vocabulary, never a caller's value.
 _SLASH: Final = literal_column("'/'", Text)
+_DIRECTORY: Final = literal_column("'directory'", Text)
 _ZERO: Final = literal_column("'0'", Text)
 _ONE: Final = literal_column("1", Integer)
 _NO_KEYS: Final = literal_column("'{}'::jsonb", JSONB)
@@ -110,17 +111,16 @@ class Inside(NamedTuple):
     last: ColumnElement[Any]
 
     @classmethod
-    def of(cls, directory: str, kind: TypeEngine[Any], after: str | None = None) -> Inside:
+    def of(cls, directory: str, kind: TypeEngine[Any], after: ColumnElement[Any] | None = None) -> Inside:
         """The directory at the stored path *directory*, its bounds bound as values of the path column's *kind*.
 
         With *after*, a child's name, what is read starts at that
-        child's path: its later siblings sort after it, and so does
-        everything beneath them.
+        child's path, spelled from *lo* and the name: its later
+        siblings sort after it, and so does everything beneath them.
         """
         stem = "" if directory == ROOT else directory
         lo, hi = literal(stem + "/", kind), literal(stem + "0", kind)
-        first = lo if after is None else literal(f"{stem}/{after}", kind)
-        return cls(lo, hi, literal(len(stem) + 2), first, hi)
+        return cls(lo, hi, literal(len(stem) + 2), lo if after is None else lo.concat(after), hi)
 
 
 # ---------------------------------------------------------------------------
@@ -139,7 +139,7 @@ def children_with_roads(
     after: str | None = None,
     limit: int | None = None,
 ) -> Select[Any]:
-    """The live children of *directory* in name order: ``parent_id``, *columns*, and each one's :data:`ROAD` verdict.
+    """The live children of *directory* in name order: *columns*, and each one's :data:`ROAD` verdict.
 
     *parent_id* is the directory's own row and *sided* the liveness
     terms of its side. With *after* the children are those whose name
@@ -154,11 +154,12 @@ def children_with_roads(
     it is a trashed row and which nothing else puts on the road,
     carries NULL as well: it is left to the caller.
     """
-    inside = Inside.of(directory, entry.c.path.type, after)
+    follows = None if after is None else literal(after, entry.c.name.type)
+    inside = Inside.of(directory, entry.c.path.type, follows)
     subject = literal(read.subject, entry.c.owner_id.type)
     ranks = sorted(LEVEL_RANK[level] for level in read.levels)
-    shown = list(dict.fromkeys([entry.c.parent_id, *columns]))
-    unshown = (entry.c.kind == "directory") & (entry.c.everyone_level < ranks[0])
+    shown = list(dict.fromkeys(columns))
+    unshown = (entry.c.kind == _DIRECTORY) & (entry.c.everyone_level < literal_column(str(ranks[0]), SmallInteger))
     page = (
         select(
             *shown,
@@ -170,8 +171,8 @@ def children_with_roads(
         # Ordered as the plain read of the children is, so the planner is left the same index for it.
         .order_by(entry.c.parent_id, entry.c.name)
     )
-    if after is not None:
-        page = page.where(entry.c.name > after)
+    if follows is not None:
+        page = page.where(entry.c.name > follows)
     kids = (page if limit is None else page.limit(limit)).cte("kids").prefix_with("MATERIALIZED")
     child = kids.c[_PATH]
     if limit is not None:

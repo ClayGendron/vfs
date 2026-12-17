@@ -667,10 +667,10 @@ async def _children_by_parent(
                     walled = True
                     break
                 if read is not None:
-                    columns, last = entry_columns(entry, wanted), None if cursor_key is None else cursor_key[1]
-                    directory = stored[chunk[0]]
+                    columns = [entry.c.parent_id, *entry_columns(entry, wanted)]
+                    last = None if cursor_key is None else cursor_key[1]
                     stmt = children_with_roads(
-                        entry, read, chunk[0], directory, columns, sided, after=last, limit=batch
+                        entry, read, chunk[0], stored[chunk[0]], columns, sided, after=last, limit=batch
                     )
                 else:
                     stmt = _children_chunk_statement(

@@ -55,6 +55,23 @@ def test_the_statement_reads_the_children_once_and_the_callers_grants_once() -> 
     assert text.rstrip().endswith("ORDER BY kids.road_name") and f"AS {ROAD}" in text
 
 
+def test_the_statement_returns_the_columns_asked_and_the_verdict_and_binds_no_closed_vocabulary() -> None:
+    """Guards bytes a listing pays on every row and every read: a column nobody asked for, a value that never varies.
+
+    A row carries the columns asked and its verdict. The parent is the same on every row, so it comes
+    back only when it is asked. A whole listing is sent the directory's two bounds and where a name
+    starts in it, the parent's id, and the caller once where the rows it owns are walked and twice
+    where its grants are read. The kind and the lowest level are spelled in the text.
+    """
+    parent = str(ULID())
+    stmt = children_with_roads(ENTRY, READ, parent, "/users", [ENTRY.c.path, ENTRY.c.kind], [])
+    assert list(stmt.selected_columns.keys()) == ["path", "kind", ROAD]
+    compiled = stmt.compile(dialect=postgresql.dialect())
+    sent = sorted(map(str, compiled.params.values()))
+    assert sent == sorted(["/users/", "/users0", "8", parent, "ann", "ann", "ann"])
+    assert "vfs_entries.kind = 'directory' AND vfs_entries.everyone_level < 1" in str(compiled)
+
+
 @pytest.mark.parametrize("page", [{}, {"after": "u0100", "limit": 101}], ids=["whole", "page"])
 def test_every_other_read_of_the_entries_is_a_first_key_or_the_live_row_at_one_path(page: dict[str, Any]) -> None:
     """Guards a read the planner can turn: a liveness term beside a path, or a range with a filter.
@@ -87,8 +104,7 @@ def test_the_levels_walked_are_the_ranks_of_the_levels_read(levels: tuple[GrantL
     text, values = _statement(levels=levels)
     ranks = sorted(LEVEL_RANK[level] for level in levels)
     assert f"(VALUES {', '.join(f'({rank})' for rank in ranks)}) AS levels (lead)" in text
-    (hidden_below,) = re.findall(r"vfs_entries\.everyone_level < %\((\w+)\)s", text)
-    assert values[hidden_below] == ranks[0]
+    assert f"vfs_entries.everyone_level < {ranks[0]} " in text and ranks[0] not in values.values()
 
 
 @pytest.mark.parametrize(
@@ -110,11 +126,17 @@ def test_a_page_reads_the_children_after_a_name_and_nothing_past_the_last_child_
     statement takes them from. The grants and the walks start at the path of the child the page follows
     and stop at the greatest bound among the children read. That is not the last child's: everything
     beneath ``a`` sorts after ``a!`` and all beneath it. A whole listing keeps the directory's bounds.
+    The page is sent the name once: the path it starts at is spelled from the directory and that name.
     """
     text, values = _statement(after="u0100", limit=101)
     kids = text[: text.index("granted AS MATERIALIZED")]
-    assert re.search(r"vfs_entries\.name > %\(\w+\)s ORDER BY vfs_entries\.parent_id, vfs_entries\.name \n LIMIT", kids)
-    assert {"/users/u0100", 101} <= set(values.values()) and "/users0" not in values.values()
+    ordered = r"ORDER BY vfs_entries\.parent_id, vfs_entries\.name \n LIMIT"
+    (name,) = re.findall(rf"vfs_entries\.name > %\((\w+)\)s {ordered}", kids)
+    assert values[name] == "u0100" and list(values.values()).count("u0100") == 1
+    assert {"/users/", 101} <= set(values.values()) and not {"/users0", "/users/u0100"} & set(values.values())
+    (lo,) = (key for key, value in values.items() if value == "/users/")
+    start = f"%({lo})s || %({name})s"
+    assert text.count(f"vfs_grants.path_prefix > ({start})") == 1 and text.count(f", {start})") == 2
     last = "(SELECT max(kids.road_path || '0') AS max_1 \nFROM kids)"
     assert text.count(f"vfs_grants.path_prefix < {last}") == 1 and text.count(f"f.path < {last}") == 4
     whole, bounds = _statement()
@@ -262,8 +284,7 @@ def _stand_in(
         assert read is READ
         asked.append((directory, after, limit))
         verdict = case(*((entry.c.name == name, literal(said)) for name, said in verdicts.items()), else_=null())
-        shown = dict.fromkeys([entry.c.parent_id, *columns])
-        children = select(*shown, verdict.label(ROAD)).where(entry.c.parent_id == parent_id, *sided)
+        children = select(*columns, verdict.label(ROAD)).where(entry.c.parent_id == parent_id, *sided)
         children = children if after is None else children.where(entry.c.name > after)
         return children.order_by(entry.c.name).limit(limit)
 
