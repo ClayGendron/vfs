@@ -181,3 +181,9 @@ Image, audio, and binary embedded resource blocks are handled according to wheth
 
 - **With a session folder:** each binary block is saved in one atomic write to `<folder>/output/<stem>.<index>.<ext>` (at any call depth, even when the reply was not truncated), recorded in `Run.saved` as a `SavedBlock`, and named on `stdout` by one line: `[image/png, 1234 bytes, saved in /tmp/.../output/<stem>.0.png]`.
 - **With no session folder** (including calls made without a session or over MCP): nothing is written, and `stdout` carries one line instead: `[image/png, 1234 bytes, not kept: this call has no session folder]`.
+
+## Step 6: Link a File to a Server's Tool
+
+An edge may name a server's tool at `/mcp/<server>/tools/<name>` as either end, as it may name a tool at `/bin/<name>`: `fs.mkedge(source="/skills/route/SKILL.md", target="/mcp/maps/tools/geocode", edge_type="uses", authority=ada)` links a skill to the tool it uses, and `traverse` finds each from the other. A tool end needs what a file end needs in its place: `list` at the tool's path to link to it, and `contribute` to link from it. Every other path of `/mcp` (the head, a server's directory or one of its three, a prompt, a resource, the resources' index) is refused as an end with `vfs.invalid`.
+
+The tool is found in the list the server last gave: a name the list does not hold is `vfs.not_found`, as a tool the caller may not list is. A walk shows a server's tool as `stat` of its path answers it, by the caller's level there, and a tool the caller may not list, or one the server no longer lists, is in no walk, nor is anything reached only through it. The edge itself is kept: it returns to a walk when the server lists the tool again, and `rmedge` removes it for a caller who holds `contribute` at the file it starts from. Linking and walking send nothing to the server and start no new walk of its lists.

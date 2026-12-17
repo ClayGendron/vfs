@@ -8,8 +8,11 @@ holds at the tool's path, and comes first: a refusal here writes no
 anchor and calls no storage. A walk reaches an anchor as any row; the
 kernel then shows the tool's own row in its place, by the caller's rung,
 and removes a tool the caller may not list with all it alone reached.
+A tool is a host's registered tool or a word vfs ships, at ``/bin/<name>``,
+or a connected server's tool, at ``/mcp/<server>/tools/<name>``.
 
     end_in_view(Path("/bin/publish"))      # Path("/.vfs/bin/publish"), a tool end
+    end_in_view(Path("/mcp/gh/tools/x"))   # Path("/.vfs/mcp/gh/tools/x"), a server's tool end
     end_in_view(Path("/bin"))              # invalid: an edge inside /bin or /mcp names a tool
     end_in_view(Path("/docs/a.md"))        # None, a file end
 """
@@ -20,6 +23,7 @@ from collections import deque
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
 from vfs.catalogue import ShippedWord, tool_node, tool_rungs
+from vfs.mcp_servers.directory import server_tool, tool_leaf_node
 from vfs.models import EdgeRow, Entry, Node
 from vfs.paths import METADATA_ROOT, Path, face_address, seam_address, view_name
 from vfs.result_errors import TARGET_KEY
@@ -32,6 +36,7 @@ if TYPE_CHECKING:
 
     from vfs.authority import Authority
     from vfs.catalogue import Catalogue
+    from vfs.mcp_servers import ServerSource
     from vfs.models import EdgeChange
     from vfs.mounts import Mount
     from vfs.ops import Rung
@@ -44,9 +49,16 @@ TOOL_END_DETAIL: Final = "an edge inside /bin or /mcp names a tool"
 """Why an end inside a view that is no tool's path is refused."""
 
 # The views whose paths are no end but a tool's; the trash view is refused in its own words first.
-_TOOLLESS_VIEWS: Final[frozenset[str]] = frozenset({"bin", "dev", "proc"})
+_TOOLLESS_VIEWS: Final[frozenset[str]] = frozenset({"bin", "dev", "mcp", "proc"})
 
 Position = Literal["source", "target"]
+
+
+class Tools(NamedTuple):
+    """Where the kernel finds a tool: its catalogue of ``/bin`` and its connected servers by name."""
+
+    catalogue: Catalogue
+    servers: Mapping[str, ServerSource]
 
 
 class ToolEnd(NamedTuple):
@@ -65,10 +77,10 @@ class ToolEnd(NamedTuple):
 def end_in_view(full: Path) -> Path | ResultError | None:
     """The seam address of a tool end, the refusal of any other end inside a view, or ``None`` for a file's end.
 
-    A tool's path is ``/bin/<name>``, one segment beneath the head. The
-    head, a path beneath a tool, and every path of ``/dev`` and ``/proc``
-    are refused. A path of ``/mcp`` is left to the grammar, which refuses
-    a change there.
+    A tool's path is ``/bin/<name>``, one segment beneath the head, or
+    ``/mcp/<server>/tools/<name>``. A head, a server's directory or one of
+    its three, a prompt, a resource, the resources' index, a path beneath
+    a tool, and every path of ``/dev`` and ``/proc`` are refused.
     """
     if view_name(full) not in _TOOLLESS_VIEWS:
         return None
@@ -77,8 +89,11 @@ def end_in_view(full: Path) -> Path | ResultError | None:
 
 
 def tool_seam(full: Path) -> Path | None:
-    """The seam address of *full* when it is a tool's path, ``/bin/<name>``, else ``None``."""
-    return seam_address(full) if view_name(full) == "bin" and full.count("/") == 2 else None
+    """The seam address of *full* when it is a tool's path, ``/bin/<name>`` or ``/mcp/<server>/tools/<name>``."""
+    view = view_name(full)
+    if (view == "bin" and full.count("/") == 2) or (view == "mcp" and _server_tool_shape(full)):
+        return seam_address(full)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -87,12 +102,12 @@ def tool_seam(full: Path) -> Path | None:
 
 
 async def prove_tool_ends(
-    catalogue: Catalogue, mount: Mount, op: Literal["mkedge", "rmedge"], ends: Sequence[ToolEnd], who: Authority
+    tools: Tools, mount: Mount, op: Literal["mkedge", "rmedge"], ends: Sequence[ToolEnd], who: Authority
 ) -> list[ResultError]:
     """The refusals of *ends* by the rung *who* holds at each, from one rights question of them all.
 
     A source needs ``contribute`` and a target of ``mkedge`` needs
-    ``list``, as at a file. A name the caller's catalogue does not hold,
+    ``list``, as at a file. A name no tool of the catalogue or of a server has,
     or one it may not list, answers ``not_found`` as one no tool has; a
     caller with no name below the rung answers ``unauthenticated``. The
     source of ``rmedge`` needs ``contribute`` alone, so an edge at a name
@@ -103,7 +118,7 @@ async def prove_tool_ends(
         return rungs
     refusals: list[ResultError] = []
     for end in ends:
-        refusal = _judged(catalogue, op, end, rungs[end.seam], who)
+        refusal = _judged(tools, op, end, rungs[end.seam], who)
         if refusal is not None:
             refusals.append(refusal)
     return refusals
@@ -127,11 +142,11 @@ def held_seams(catalogue: Catalogue, mount: Mount, seams: Iterable[Path], who: A
 
 
 async def prove_seeds(
-    catalogue: Catalogue, mount: Mount, seeds: Sequence[ToolEnd], who: Authority
+    tools: Tools, mount: Mount, seeds: Sequence[ToolEnd], who: Authority
 ) -> dict[Path, Rung] | list[ResultError]:
     """The rung *who* holds at each seed at a tool, or the refusals of the seeds it may not name.
 
-    A seed that is no tool of the caller's catalogue, or one below
+    A seed that names no tool, of the catalogue or of a server's list, or one below
     ``list``, is ``not_found`` as one no tool has; a caller with no name
     below ``list`` is ``unauthenticated``.
     """
@@ -143,13 +158,13 @@ async def prove_seeds(
         hidden = LEVEL_RANK[rungs[seed.seam]] < LEVEL_RANK["list"]
         if who.is_anonymous and hidden:
             refusals.append(classified(ErrorKind.unauthenticated, seed.face))
-        elif hidden or not _registered(catalogue, seed.seam):
+        elif hidden or not _registered(tools, seed.seam):
             refusals.append(classified(ErrorKind.not_found, seed.face))
     return refusals or rungs
 
 
 async def shown_walk(
-    catalogue: Catalogue,
+    tools: Tools,
     mount: Mount,
     graph: Graph,
     *,
@@ -178,11 +193,11 @@ async def shown_walk(
         rungs.update(answered)
     shown: dict[Path, Node] = {}
     for node in anchors:
-        dressed = tool_node(catalogue, node.path, rungs.get(node.path, "none"), columns, node.depth)
+        dressed = _tool_node(tools, node.path, rungs.get(node.path, "none"), columns, node.depth)
         if dressed is not None:
             shown[node.path] = dressed
     nodes = [shown.get(node.path, node) for node in graph.nodes if node.path in shown or not _beneath_meta(node.path)]
-    nodes += [dressed for seam in lone if (dressed := tool_node(catalogue, seam, rungs[seam], columns, 0)) is not None]
+    nodes += [dressed for seam in lone if (dressed := _tool_node(tools, seam, rungs[seam], columns, 0)) is not None]
     bare = {face_address(seam) for seam in shown if LEVEL_RANK[rungs[seam]] < LEVEL_RANK["read"]}
     edges = [
         _edge_at_face(edge, bare)
@@ -248,24 +263,40 @@ def _shipped(catalogue: Catalogue, seam: Path) -> bool:
 
 
 def _judged(
-    catalogue: Catalogue, op: Literal["mkedge", "rmedge"], end: ToolEnd, rung: Rung, who: Authority
+    tools: Tools, op: Literal["mkedge", "rmedge"], end: ToolEnd, rung: Rung, who: Authority
 ) -> ResultError | None:
     """One tool end's refusal by the table of what its position needs, or ``None`` when the call goes on."""
     need: Rung = "contribute" if end.position == "source" else "list"
     held = LEVEL_RANK[rung]
-    if held >= LEVEL_RANK[need] and (op == "rmedge" or _registered(catalogue, end.seam)):
+    if held >= LEVEL_RANK[need] and (op == "rmedge" or _registered(tools, end.seam)):
         return None
     if who.is_anonymous and held < LEVEL_RANK[need]:
         return classified(ErrorKind.unauthenticated, end.face)
-    if held < LEVEL_RANK["list"] or not _registered(catalogue, end.seam):
+    if held < LEVEL_RANK["list"] or not _registered(tools, end.seam):
         return classified(ErrorKind.not_found, end.face)
     return classified(ErrorKind.permission_denied, end.face)
 
 
-def _registered(catalogue: Catalogue, seam: Path) -> bool:
-    """Whether a tool of *catalogue* stands at *seam*."""
-    entry = catalogue.entries.get(seam.rsplit("/", 1)[-1])
+def _server_tool_shape(full: Path) -> bool:
+    """Whether *full*, a path of ``/mcp``, has the shape of a server's tool, ``/mcp/<server>/tools/<name>``."""
+    parts = full.split("/")
+    return len(parts) == 5 and parts[3] == "tools"
+
+
+def _registered(tools: Tools, seam: Path) -> bool:
+    """Whether a tool of the catalogue, or one a connected server lists now, stands at *seam*."""
+    if view_name(face := face_address(seam)) == "mcp":
+        return server_tool(tools.servers, face) is not None
+    entry = tools.catalogue.entries.get(seam.rsplit("/", 1)[-1])
     return entry is not None and entry.seam == seam
+
+
+def _tool_node(tools: Tools, seam: Path, rung: Rung, columns: Collection[str] | None, depth: int) -> Node | None:
+    """The walk's node for the tool at *seam* by *rung*, or ``None`` where no tool stands there or it is hidden."""
+    if view_name(face := face_address(seam)) != "mcp":
+        return tool_node(tools.catalogue, seam, rung, columns, depth)
+    leaf = server_tool(tools.servers, face)
+    return None if leaf is None else tool_leaf_node(leaf, rung, columns, depth)
 
 
 def _beneath_meta(path: Path) -> bool:

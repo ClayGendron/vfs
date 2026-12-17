@@ -314,6 +314,7 @@ from vfs.storage.replace import EditOperation
 from vfs.storage.session_changes import CONFIRM_DEADLINE, REWIND_UNDOES, Filing, records_changes
 from vfs.tool_edges import (
     ToolEnd,
+    Tools,
     anchor_entries,
     at_face,
     end_in_view,
@@ -2710,12 +2711,13 @@ class AsyncVirtualFileSystem(Kernel):
         ``cross_mount``. The same edge given twice in one call is refused with ``invalid``. The gate
         must allow a write at the path of each end.
 
-        Either end may be a tool's path, ``/bin/<name>``: a host's tool or a word vfs ships. A tool is
-        the root mount's, so it is linked to a file of the root mount or to another tool. A tool end
-        needs what a file end needs in its place: ``contribute`` at the tool's path as the source, and
-        ``list`` as the target. A name the caller may not list, or one no tool has, is refused with
-        ``not_found`` as a file that is not there is, and no other path inside ``/bin``, ``/dev`` or
-        ``/proc`` is an end. An edge to a tool outlives the tool, and returns with a tool of its name.
+        Either end may be a tool's path: ``/bin/<name>``, a host's tool or a word vfs ships, or
+        ``/mcp/<server>/tools/<name>``, a tool a connected server lists. A tool is the root mount's,
+        so it is linked to a file of the root mount or to another tool. A tool end needs what a file
+        end needs in its place: ``contribute`` at the tool's path as the source, and ``list`` as the
+        target. A name the caller may not list, or one no tool has, is refused with ``not_found`` as a
+        file that is not there is, and no other path inside ``/bin``, ``/dev``, ``/mcp`` or ``/proc``
+        is an end. An edge to a tool outlives the tool, and returns with a tool of its name.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
@@ -3298,11 +3300,12 @@ class AsyncVirtualFileSystem(Kernel):
         names types to leave out. ``limit`` is the most nodes from each storage, nearest first. If
         ``minimal`` is true, a ``meet`` keeps only the nodes that hold the starts together.
 
-        A start may be a tool's path, ``/bin/<name>``, and a walk passes through a tool as through a
-        file. A tool's node is the tool's own row by the caller's rung: its manual's facts at ``read``,
-        a bare row at ``list``. A tool the caller may not list is in no walk, and neither is anything
-        reached only through it, so such a walk can hold fewer nodes than ``limit``. A start the
-        caller may not list, or one no tool has, is refused with ``not_found``.
+        A start may be a tool's path, ``/bin/<name>`` or ``/mcp/<server>/tools/<name>``, and a walk
+        passes through a tool as through a file. A tool's node is the tool's own row by the caller's
+        rung: its manual's facts at ``read``, a bare row at ``list``. A tool the caller may not list,
+        or one a server no longer lists, is in no walk, and neither is anything reached only through
+        it, so such a walk can hold fewer nodes than ``limit``. A start the caller may not list, or
+        one no tool has, is refused with ``not_found``.
 
         The call returns a :class:`Graph`. Its ``nodes`` are the entries reached, each with its
         ``depth``, and its ``edges`` are the chosen edges among them, each named by its ``source``,
@@ -3365,13 +3368,13 @@ class AsyncVirtualFileSystem(Kernel):
                 seeds.append(ToolEnd(full, seam, "source"))
         proven: dict[Path, Rung] = {}
         if seeds:
-            rungs = await prove_seeds(self._catalogue, root, seeds, who)
+            rungs = await prove_seeds(self._tools(), root, seeds, who)
             if isinstance(rungs, list):
                 return await self._refused_seeds(rungs, starts, call=call, authority=authority, **kwargs)
             proven = rungs
         graph = await self._route_single("traverse", Graph, path, paths, call=call, authority=authority, **kwargs)
         return await shown_walk(
-            self._catalogue,
+            self._tools(),
             root,
             graph,
             seeds=starts,
@@ -5559,7 +5562,7 @@ class AsyncVirtualFileSystem(Kernel):
         who = caller_for(authority, self._default_authority, op=op)
         if proven:
             root = self._mounts[ROOT]
-            refusals = await prove_tool_ends(self._catalogue, root, op, proven, who)
+            refusals = await prove_tool_ends(self._tools(), root, op, proven, who)
             if refusals:
                 return refused(op, *refusals)
         extra: dict[str, Any] = {"provenance": provenance} if provenance is not None else {}
@@ -5594,6 +5597,10 @@ class AsyncVirtualFileSystem(Kernel):
         """Send one mount's edges to its storage; a tool's seam address in the answer is put back at the face."""
         result = await self._dispatch_entry(slot.mount, op, Rows[EdgeChange], authority=authority, **slot.arguments)
         return at_face(result, tool_ends) if tool_ends and slot.mount.path == ROOT else result
+
+    def _tools(self) -> Tools:
+        """Where an edge's tool end or a walk's tool node is found: the catalogue and the connected servers."""
+        return Tools(self._catalogue, self._mcp.servers)
 
     def _held_ends(self, mount: Mount, group: Sequence[Edge], seams: set[Path], who: Authority) -> dict[str, object]:
         """The ``held`` keyword for one mount's edges: the words vfs ships among their tool ends, or nothing."""

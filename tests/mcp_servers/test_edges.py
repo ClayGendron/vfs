@@ -1,0 +1,148 @@
+"""Edges at a connected server's tool: the end proven against the server's list, its anchor, and the walk."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, cast
+
+from sqlalchemy import select
+
+from tests.mcp_servers.test_directory import FakeOwner
+from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal
+from vfs.mcp_servers.snapshot import build_snapshot
+from vfs.results import ErrorKind, Graph, Outcome
+from vfs.tool_edges import TOOL_END_DETAIL
+
+if TYPE_CHECKING:
+    from vfs.mcp_servers.snapshot import ServerSnapshot
+
+SYSTEM = Authority.system()
+ANON = Authority.anonymous()
+ANN = Authority.of(Principal("ann"))
+BEN = Authority.of(Principal("ben"))
+TOOL = "/mcp/maps/tools/geocode"
+
+
+def _snapshot(*tools: str) -> ServerSnapshot:
+    """A server ``maps`` that lists *tools*, one prompt and one resource."""
+    return build_snapshot(
+        server="maps",
+        tools=tuple(
+            {"name": name, "description": f"{name} a place.", "inputSchema": {"type": "object"}} for name in tools
+        ),
+        resources=({"uri": "maps://legend", "name": "legend", "mimeType": "text/plain"},),
+        templates=(),
+        prompts=({"name": "route", "description": "Plan a route."},),
+        taken_at=100.0,
+        min_ttl_ms=0,
+    )
+
+
+async def _closed() -> tuple[AsyncVirtualFileSystem, InMemoryStorage, FakeOwner]:
+    """A closed root with a static server ``maps``, two files, and ann granted ``contribute`` at ``/docs``."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    owner = FakeOwner(_snapshot("geocode", "distance"))
+    cast("Any", fs._mcp.servers)[owner.name] = owner
+    for path in ("/docs/a.md", "/docs/b.md"):
+        assert (await fs.write(path=path, content=path, parents=True, authority=SYSTEM)).success
+    assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+    assert (await fs.grant("/docs", "ann", "contribute", authority=SYSTEM)).success
+    return fs, storage, owner
+
+
+async def _anchors(storage: InMemoryStorage) -> list[str]:
+    """Every stored file beneath ``/.vfs/mcp``, read straight from the table."""
+    entry = storage._host.tables.entry
+    async with storage._host.engine.connect() as conn:
+        found = await conn.execute(select(entry.c.path).where(entry.c.path.like("/.vfs/mcp/%"), entry.c.kind == "file"))
+        return [str(row.path) for row in found]
+
+
+def _failure(result: Outcome) -> tuple[ErrorKind | str, str | None]:
+    assert result.success is False, result
+    return result.errors[0].kind, None if result.errors[0].path is None else str(result.errors[0].path)
+
+
+def _walked(graph: Graph) -> tuple[dict[str, int], list[tuple[str, str, str]]]:
+    assert graph.success, graph.errors
+    nodes = {str(node.path): node.depth for node in graph.nodes}
+    return nodes, sorted((str(edge.source), edge.type, str(edge.target)) for edge in graph.edges)
+
+
+async def test_a_servers_tool_is_an_end() -> None:
+    fs, storage, owner = await _closed()
+    edge: dict[str, Any] = {"source": "/docs/a.md", "target": TOOL, "edge_type": "uses"}
+    # A tool the caller may not list is one no tool has; nothing is stored.
+    assert _failure(await fs.mkedge(**edge, authority=ANN)) == (ErrorKind.not_found, TOOL)
+    assert await _anchors(storage) == []
+    assert (await fs.grant("/mcp/maps", "ann", "list", authority=SYSTEM)).success
+    made = await fs.mkedge(**edge, authority=ANN)
+    assert made.success, made.errors
+    assert [(str(row.source), str(row.target)) for row in made.rows] == [("/docs/a.md", TOOL)]
+    assert await _anchors(storage) == ["/.vfs/mcp/maps/tools/geocode"]
+    # list is a target and never a source.
+    from_tool: dict[str, Any] = {"source": TOOL, "target": "/docs/b.md", "edge_type": "uses"}
+    assert _failure(await fs.mkedge(**from_tool, authority=ANN)) == (ErrorKind.permission_denied, TOOL)
+    # Every other path of /mcp is no end, and a name the server does not list is absent.
+    for other in (
+        "/mcp",
+        "/mcp/maps",
+        "/mcp/maps/tools",
+        "/mcp/maps/prompts/route",
+        "/mcp/maps/resources/index",
+        f"{TOOL}/deeper",
+    ):
+        refused = await fs.mkedge(source="/docs/a.md", target=other, edge_type="uses", authority=ANN)
+        assert _failure(refused) == (ErrorKind.invalid, other)
+        assert refused.errors[0].message.endswith(TOOL_END_DETAIL)
+    for absent in ("/mcp/maps/tools/nope", "/mcp/ghost/tools/geocode"):
+        refused = await fs.mkedge(source="/docs/a.md", target=absent, edge_type="uses", authority=SYSTEM)
+        assert _failure(refused) == (ErrorKind.not_found, absent)
+    assert _failure(await fs.mkedge(**edge, authority=ANON)) == (ErrorKind.unauthenticated, TOOL)
+    # The walk each way, the tool shown as a bare row at list and as its manual's row at read.
+    uses = [("/docs/a.md", "uses", TOOL)]
+    outbound = await fs.traverse("outbound", "/docs/a.md", authority=ANN)
+    assert _walked(outbound) == ({"/docs/a.md": 0, TOOL: 1}, uses)
+    bare = next(node for node in outbound.nodes if node.path == TOOL)
+    assert bare.populated == frozenset({"path", "kind", "depth"})
+    assert _walked(await fs.traverse("inbound", TOOL, authority=ANN)) == ({TOOL: 0, "/docs/a.md": 1}, uses)
+    assert (await fs.grant(TOOL, "ann", "read", authority=SYSTEM)).success
+    columns = frozenset({"size_bytes", "mime_type", "executable"})
+    dressed = await fs.traverse("outbound", "/docs/a.md", columns=columns, authority=ANN)
+    node = next(node for node in dressed.nodes if node.path == TOOL)
+    stat = (await fs.stat(TOOL, columns=columns, authority=ANN)).rows[0]
+    assert node.populated == stat.populated | {"depth"}
+    assert {name: getattr(node, name) for name in stat.populated} == {
+        name: getattr(stat, name) for name in stat.populated
+    }
+    # A caller who may not list the tool is shown nothing of it, as a seed or as a node.
+    assert (await fs.grant("/docs", "ben", "read", authority=SYSTEM)).success
+    assert _walked(await fs.traverse("outbound", "/docs/a.md", authority=BEN)) == ({"/docs/a.md": 0}, [])
+    assert _failure(await fs.traverse("outbound", TOOL, authority=BEN)) == (ErrorKind.not_found, TOOL)
+    # A tool the snapshot no longer lists is in no walk, and the edge returns with the name.
+    owner._snapshot = _snapshot("distance")
+    assert _walked(await fs.traverse("outbound", "/docs/a.md", authority=ANN)) == ({"/docs/a.md": 0}, [])
+    assert _failure(await fs.traverse("outbound", TOOL, authority=ANN)) == (ErrorKind.not_found, TOOL)
+    assert _failure(await fs.mkedge(**edge, authority=ANN)) == (ErrorKind.not_found, TOOL)
+    owner._snapshot = _snapshot("geocode", "distance")
+    assert _walked(await fs.traverse("outbound", "/docs/a.md", authority=ANN)) == ({"/docs/a.md": 0, TOOL: 1}, uses)
+    assert [row.status for row in (await fs.rmedge(**edge, authority=ANN)).rows] == ["deleted"]
+    await fs.close()
+
+
+async def test_a_servers_tool_whose_right_is_revoked_during_a_walk_is_not_shown() -> None:
+    fs, storage, _owner = await _closed()
+    assert (await fs.grant("/mcp/maps", "ann", "list", authority=SYSTEM)).success
+    assert (await fs.mkedge(source="/docs/a.md", target=TOOL, edge_type="uses", authority=ANN)).success
+    walk = storage.traverse
+
+    async def revoked_after(**kwargs: Any) -> Graph:
+        answered = await walk(**kwargs)
+        assert TOOL in {str(node.path).replace("/.vfs", "", 1) for node in answered.nodes}
+        assert (await fs.revoke("/mcp/maps", "ann", authority=SYSTEM)).success
+        return answered
+
+    cast("Any", storage).traverse = revoked_after
+    # The storage reached the anchor; the kernel's question, asked after the revoke, shows the lower rung.
+    assert _walked(await fs.traverse("outbound", "/docs/a.md", authority=ANN)) == ({"/docs/a.md": 0}, [])
+    await fs.close()

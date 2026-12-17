@@ -199,7 +199,7 @@ Set `deadline=` (in seconds) on `@tool` when a tool needs a shorter or longer ce
 
 ## Step 8: Link a Skill to the Tool It Uses
 
-An edge may name a tool at `/bin/<name>` as either end. Link a skill's `SKILL.md` to the tool it uses with `mkedge`, and a walk from either finds the other: outbound from the skill reaches the tool, and inbound from the tool reaches every file that links to it. A tool end needs what a file end needs in its place: `contribute` at the tool's path to link from it, and `list` to link to it. Ada holds `contribute` at the skill and `contribute` at the tool:
+An edge may name a tool at `/bin/<name>` as either end, and a connected server's tool at `/mcp/<server>/tools/<name>` too ([Connect an MCP Server](connect-an-mcp-server.md) says how). Link a skill's `SKILL.md` to the tool it uses with `mkedge`, and a walk from either finds the other: outbound from the skill reaches the tool, and inbound from the tool reaches every file that links to it. A tool end needs what a file end needs in its place: `contribute` at the tool's path to link from it, and `list` to link to it. Ada holds `contribute` at the skill and `contribute` at the tool:
 
 ```python
 await fs.write(
