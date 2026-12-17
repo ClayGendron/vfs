@@ -28,8 +28,9 @@ seed fetch, at most *d* hops of one statement per frontier chunk (a walk
 that follows both directions sends them as the two arms of one
 ``UNION ALL``; the generic floor keeps one per direction, one per clause
 plus a road probe), and one induced-edge fetch over the returned nodes
-the walk never expanded: one statement where the nodes shown bind in one
-membership budget, one per direction per chunk past it. The recursive statement that would fold the hops
+the walk never expanded: one statement for the edges its hops did not
+see where the nodes shown bind in one membership budget, one per
+direction per chunk past it. The recursive statement that would fold the hops
 into one is exponential on the engines that refuse ``UNION`` in a
 recursive member and cannot stop early; it is the recorded acceleration
 for the others, not the shape.
@@ -563,33 +564,30 @@ async def induced_edges(
     *,
     deadline: Deadline | None = None,
 ) -> tuple[list[WalkEdge], bool]:
-    """The selected edges between the kept nodes the walk never expanded and the kept nodes.
+    """The selected edges among the kept nodes that the walk's hops did not see: those leaving an unexpanded node.
 
     No join: both endpoints are kept nodes, already live and already
-    admitted. Where the unexpanded and the kept bind in every direction's
-    arm within one membership budget, the fetch is one statement that
-    filters the far endpoint in SQL, so the rows are the edges returned.
-    Past that, as a walk with no limit can keep, it is one statement per
-    direction per chunk of the unexpanded, the far endpoint judged against
-    *kept* here, which sends the kept set no more than once. Stops early
-    and signals ``True`` when *deadline* expires between statements.
+    admitted. A walk that follows both directions saw every edge of the
+    nodes it expanded, so only the edges among the unexpanded are left;
+    one direction leaves the edges from the unexpanded to any kept node.
+    Where both lists bind within one membership budget, the fetch is one
+    statement that filters both endpoints in SQL, so its rows are edges
+    the answer returns. Past that, as a walk with no limit can keep, it is
+    one statement per direction per chunk of the unexpanded, the far
+    endpoint judged against *kept* here. Stops early and signals ``True``
+    when *deadline* expires between statements.
     """
     if not unexpanded:
         return [], False
     edges = site.tables.edges
     columns = (edges.c.source_id, edges.c.target_id, edges.c.edge_type, edges.c.weight, edges.c.distance)
     near_ids, profile = sorted(unexpanded), site.profile
+    far_ids = near_ids if len(request.directions) > 1 else sorted(kept)
     types = len(request.edge_types) + len(request.edge_types_not)
-    statements: list[Select[Any] | CompoundSelect]
-    if len(request.directions) * (types + len(near_ids) + len(kept)) <= site.membership_budget:
-        far_ids = sorted(kept)
-        arms = [
-            select(*columns).where(
-                membership(near, near_ids, profile), membership(far, far_ids, profile), *type_filter(site, request)
-            )
-            for near, far in (_endpoints(site, direction) for direction in request.directions)
-        ]
-        statements = [union_all(*arms) if len(arms) > 1 else arms[0]]
+    if types + len(near_ids) + len(far_ids) <= site.membership_budget:
+        near, far = _endpoints(site, request.directions[0])
+        terms = [membership(near, near_ids, profile), membership(far, far_ids, profile)]
+        statements = [select(*columns).where(*terms, *type_filter(site, request))]
     else:
         statements = [
             select(*columns).where(

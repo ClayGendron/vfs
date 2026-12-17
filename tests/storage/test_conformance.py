@@ -1288,25 +1288,35 @@ class TestTraverseStatements:
             assert len(single.nodes) == 4 and len(_hops(walked)) == 3
 
     @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
-    async def test_the_default_call_beside_a_much_linked_node_fetches_only_the_edges_it_shows(self, leg: str) -> None:
-        """Guards: the induced fetch selecting every edge of an unexpanded node and judging the far end in Python."""
+    async def test_the_default_call_beside_a_much_linked_node_fetches_only_the_edges_it_has_not_seen(
+        self, leg: str
+    ) -> None:
+        """Guards: the induced fetch selecting every edge of an unexpanded node and judging the far end in Python.
+
+        The leaf's two neighbours are unexpanded; the one edge between them is the only edge the hop
+        did not see, whichever way the walk goes, and the much-linked neighbour's 200 others are not shown.
+        """
         async with _traverse_storage(leg) as storage:
-            leaf, linked = "/m/leaf.md", "/m/linked.md"
+            leaf, linked, other = "/m/leaf.md", "/m/linked.md", "/m/other.md"
             fan = [f"/m/f{i:03d}.md" for i in range(200)]
-            entries = [Entry(path=Path(p), content="x") for p in (leaf, linked, *fan)]
+            entries = [Entry(path=Path(p), content="x") for p in (leaf, linked, other, *fan)]
             assert (await storage.write(entries=entries, parents=True)).success is True
-            edges = [Edge(source=Path(linked), target=Path(p), edge_type="refs") for p in (leaf, *fan)]
+            pairs = [(linked, leaf), (other, leaf), (linked, other), *((linked, p) for p in fan)]
+            edges = [Edge(source=Path(a), target=Path(b), edge_type="refs") for a, b in pairs]
             assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
-            shipped = _Fetched(storage)
-            try:
-                answer = await storage.traverse(method="neighborhood", path=Path(leaf))
-            finally:
-                shipped.close()
-            assert [str(node.path) for node in answer.nodes] == [leaf, linked]
-            assert [(str(edge.source), str(edge.target)) for edge in answer.edges] == [(linked, leaf)]
-            induced = [rows for sql, rows in shipped.statements if "vfs_edges" in sql and "vfs_entries" not in sql]
-            assert induced == [1]
-            assert len(_selects([sql for sql, _rows in shipped.statements])) == 3
+            for method in ("neighborhood", "inbound"):
+                shipped = _Fetched(storage)
+                try:
+                    answer = await storage.traverse(method=method, path=Path(leaf))
+                finally:
+                    shipped.close()
+                assert [str(node.path) for node in answer.nodes] == [leaf, linked, other]
+                shown = {(str(edge.source), str(edge.target)) for edge in answer.edges}
+                assert shown == {(linked, leaf), (other, leaf), (linked, other)}
+                induced = [rows for sql, rows in shipped.statements if "vfs_edges" in sql and "vfs_entries" not in sql]
+                # Either way the hop from the leaf saw its own edges; linked → other is the one left.
+                assert induced == [1], method
+                assert len(_selects([sql for sql, _rows in shipped.statements])) == 3
 
     @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
     async def test_a_neighborhood_walk_of_depth_three_is_five_statements(self, leg: str) -> None:
