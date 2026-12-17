@@ -800,6 +800,14 @@ class Visibility:
             self._row_predicates[fold_road] = cached
         return cached
 
+    def row_predicate(self, *, include_directories: bool = False) -> tuple[ColumnElement[bool], int] | None:
+        """Single-statement ``(predicate, binds)`` for row filtering, or ``None`` for whole views/generic floor."""
+        if self.rights.whole:
+            return None
+        if self._profile.range_source is not None or self.rights.empty:
+            return self._row_filter(fold_road=include_directories and self._road)
+        return None
+
     def filter_binds(self, *, include_directories: bool = False) -> int:
         """Maximum bind parameters :meth:`filter_rows` adds to any single statement."""
         if self.rights.whole:

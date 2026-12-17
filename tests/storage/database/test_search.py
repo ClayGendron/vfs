@@ -738,8 +738,9 @@ class TestOverlay:
 
     async def test_a_widened_clause_never_serves_a_hidden_dirty_row(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Guards: the view's check dropped from the scan tier's rows, so a pushdown that admits too much is
-        trusted; the clause is widened to admit every row, and the authority must still hold."""
+        trusted; both row_predicate and clauses are widened to admit every row, and the authority must still hold."""
         storage = await partial_store(5)
+        monkeypatch.setattr(Visibility, "row_predicate", lambda _self, *, include_directories=False: (true(), 0))
         monkeypatch.setattr(Visibility, "clauses", lambda _self, entry=None: [Clause(true(), 0)])
         try:
             result = await storage.search(query="lantern", authority=BOB)
@@ -751,22 +752,35 @@ class TestOverlay:
     async def test_a_fanned_view_keeps_every_readable_dirty_row(
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Guards: hidden dirty rows ahead of a caller whose rights fan into several packed groups; the mutants are
-        the packed group left out of the statement, and the group loop stopping after its first group."""
+        """Guards: hidden dirty rows ahead of a caller whose rights fan out; on SQLite the single row_predicate
+        handles the whole view in one statement, while on the generic floor (range_source=None) every packed
+        group runs and merges without stopping early."""
         readable = [f"/f{n:02}/r.md" for n in range(3)]
         storage = await _twenty_folders(tmp_path, readable, [f"/a{n}/h.md" for n in range(5)])
-        monkeypatch.setattr(search_module, "SCAN_TIER_BUDGET", 3)
-        monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: 56))
-        with _recorded(storage) as statements:
-            result = await storage.search(query="lantern", authority=BOB)
-        assert result.success is True, result.errors
-        assert sorted(_paths(result)) == readable
-        assert [e.data for e in result.errors if e.kind == ErrorKind.truncated] == []
-        # At 56 binds the depth half of the packing cap (936) is wider than the bind half.
-        groups = scope_module._packed(await _read_clauses(storage, BOB, 56), 56 // 2)
-        assert len(groups) > 1
-        assert sum("unlikely(" in statement for statement in statements) == len(groups)
-        await storage.close()
+        try:
+            monkeypatch.setattr(search_module, "SCAN_TIER_BUDGET", 3)
+            monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: 56))
+            with _recorded(storage) as statements:
+                result = await storage.search(query="lantern", authority=BOB)
+            assert result.success is True, result.errors
+            assert sorted(_paths(result)) == readable
+            assert [e.data for e in result.errors if e.kind == ErrorKind.truncated] == []
+            assert sum("unlikely(" in statement for statement in statements) == 1
+
+            # Generic floor (no range source) falls back to packed clause groups.
+            no_range = replace(SQLITE, range_source=None)
+            monkeypatch.setattr(EngineHost, "profile", property(lambda _self: no_range))
+            with _recorded(storage) as floor_statements:
+                floor_result = await storage.search(query="lantern", authority=BOB)
+            assert floor_result.success is True, floor_result.errors
+            assert sorted(_paths(floor_result)) == readable
+            assert [e.data for e in floor_result.errors if e.kind == ErrorKind.truncated] == []
+            # At 56 binds the depth half of the packing cap (936) is wider than the bind half.
+            groups = scope_module._packed(await _read_clauses(storage, BOB, 56), 56 // 2)
+            assert len(groups) > 1
+            assert sum("unlikely(" in statement for statement in floor_statements) == len(groups)
+        finally:
+            await storage.close()
 
     async def test_a_fanned_views_merge_keeps_the_window_that_reports_its_overflow(
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch

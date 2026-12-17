@@ -302,27 +302,21 @@ async def entries_for_scan(
     planner whose statistics average the column keeps the seek on the
     (encoded, kind) index rather than walking the path index for the
     few content rows awaiting the index; a directory never awaits it,
-    and is created ``encoded``. Under a partial *view* every statement
-    carries one packed group of the caller's compiled visibility
-    clauses, merged within half the parameter budget and the depth
-    budget, one statement per arm chunk per group, merged by path; the
-    clauses are exact, so the cut counts only rows the caller may read,
-    and every merged row still passes the view before the cut as a
-    backstop. The statement's shape lets an engine start from the rows
-    awaiting the index; on SQLite the rarity hint holds that seek, and
-    another engine's planner may serve a group from the caller's own
-    ranges or owner rows when its statistics say those are fewer. Each
-    row the seek visits evaluates its statement's whole group, so a
-    statement's engine work is the rows awaiting the index times the
-    group's terms, and the deadline, read before each statement, does
-    not interrupt one in flight; a predicate over a bound list of the
-    caller's spans is the direction that stops that work growing with
-    the caller's grants. *index_bounds* are a search's own terms, which
-    every statement carries beside the base and which spend their binds
-    with the rights. With *kept_out*, the fetch reads in place of the
-    rows awaiting the index the ``encoded`` rows beneath those
-    directories: bodies no index takes, which await nothing, each
-    directory one range of the path's key.
+    and is created ``encoded``. Under a partial *view*, dialects with a
+    range source evaluate the caller's rights directly in one statement
+    through :meth:`~vfs.storage.backends.database.rights.Visibility.row_predicate`
+    when its binds fit half the parameter budget, stopping query count
+    and AST size from growing with the caller's grants; otherwise every
+    statement carries one packed group of compiled visibility clauses,
+    merged within half the parameter budget and the depth budget. Either
+    form is exact, so the cut counts only rows the caller may read, and
+    every merged row still passes the view before the cut as a backstop.
+    *index_bounds* are a search's own terms, which every statement
+    carries beside the base and which spend their binds with the rights.
+    With *kept_out*, the fetch reads in place of the rows awaiting the
+    index the ``encoded`` rows beneath those directories: bodies no
+    index takes, which await nothing, each directory one range of the
+    path's key.
     """
     entry = tables.entry
     kinds = kind_membership(entry)
@@ -333,11 +327,17 @@ async def entries_for_scan(
     elif not everything:
         base.append(rare(profile, ~entry.c.encoded))
     columns = [entry.c.entry_id, *(entry.c[field] for field in sorted((fetched | FETCH_RIDE) - {"content", "vid"}))]
-    clauses = None if view is None else view.clauses()
     cap = min(parameter_budget // 2, profile.expression_depth_budget - EXPRESSION_DEPTH_RESERVE)
-    groups = [] if clauses is None else _packed(clauses, cap)
-    spend = max((group.binds for group in groups), default=0) + static_binds([*index_bounds, *beneath])
-    rights: list[tuple[ColumnElement[bool], ...]] = [()] if clauses is None else [(g.predicate,) for g in groups]
+    row_filter = None if view is None else view.row_predicate(include_directories=False)
+    if row_filter is not None and row_filter[1] <= cap:
+        pred, vis_binds = row_filter
+        spend = vis_binds + static_binds([*index_bounds, *beneath])
+        rights: list[tuple[ColumnElement[bool], ...]] = [(pred,)]
+    else:
+        clauses = None if view is None else view.clauses()
+        groups = [] if clauses is None else _packed(clauses, cap)
+        spend = max((group.binds for group in groups), default=0) + static_binds([*index_bounds, *beneath])
+        rights = [()] if clauses is None else [(g.predicate,) for g in groups]
     # The ext ride fits what the widest group leaves; wider, it drops to the gate.
     room = min(membership_budget, dialects.membership_budget(profile, parameter_budget - spend))
     ride = ext_membership(entry, wanted, room)

@@ -345,7 +345,9 @@ async def grep_rows(
             hide_meta=not (gates.admissions or gates.scoped),
             trashed=trashed,
         )
-        indexed = await _entries_for_docs(session, tables, profile, membership_budget, doc_ids, fetched, pushdown)
+        indexed = await _entries_for_docs(
+            session, tables, profile, membership_budget, doc_ids, fetched, pushdown, view=view
+        )
         admitted, completed = await _gated(executor, gates, indexed, gated=gated, trashed=trashed, deadline=deadline)
         if not completed and WALL_TIME_CAUSE not in truncations:
             truncations.append(WALL_TIME_CAUSE)
@@ -692,6 +694,8 @@ async def _entries_for_docs(
     doc_ids: DocIds,
     fetched: frozenset[str],
     pushdown: Pushdown,
+    *,
+    view: Visibility | None = None,
 ) -> list[RowMapping]:
     """Candidate doc ids resolved to their live, encoded entry rows.
 
@@ -701,17 +705,26 @@ async def _entries_for_docs(
     ``name`` ride for the string gate. *pushdown* carries its true bind
     spend, which shrinks the id chunk beside the statement's own base
     facts so the executed parameter count stays inside the budgets.
+    Under a partial *view* with a range source, the view's single-statement
+    row predicate rides beside the id chunk so hidden candidates never
+    cross the wire.
     """
     entry = tables.entry
     columns = [entry.c.entry_id, *(entry.c[field] for field in sorted((fetched | FETCH_RIDE) - {"content", "vid"}))]
     # The kind membership charges its element width; the encoded flag
     # renders as an inline literal on every dialect and binds nothing.
     kinds = kind_membership(entry)
-    per_chunk = max(1, membership_budget - pushdown.binds - kinds.binds)
+    available = membership_budget - pushdown.binds - kinds.binds
+    vis_filter = None if view is None else view.row_predicate(include_directories=False)
+    if vis_filter is not None and vis_filter[1] > (available - 1) // 2:
+        vis_filter = None
+    vis_terms = (vis_filter[0],) if vis_filter is not None else ()
+    vis_binds = vis_filter[1] if vis_filter is not None else 0
+    per_chunk = max(1, available - vis_binds)
     rows: list[RowMapping] = []
     for chunk in chunked(doc_ids, per_chunk):
         stmt = select(*columns).where(
-            membership(entry.c.id, chunk, profile), entry.c.encoded, kinds.predicate, *pushdown.terms
+            membership(entry.c.id, chunk, profile), entry.c.encoded, kinds.predicate, *pushdown.terms, *vis_terms
         )
         rows.extend((await session.execute(stmt)).mappings())
     return rows
