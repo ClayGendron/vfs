@@ -112,3 +112,55 @@ L7: Fixed: choice 1 gains the 1,000,000-row figures from the defaults probe, the
 ## Verdict
 
 Not yet: M1, a folder or zip script puts stored code first and runs bytecode against decisions 10 and 11; M2, another caller's code runs by names beyond the 13 and with no script named; M3, matplotlib writes the caller's files unasked and shares them under `HOME=/`; M4, the start's counts omit 222's `stat` of the directory; M5, decisions 8 and 9 have no test. Each closes with the text given; the Lows need no round. On `6799b81c`, SHA-256 beginning `116f13863865`.
+
+2026-12-17, re-read on `7ed0b643f072`: Not yet: R2-1, decision 15, its Cost row and its test say matplotlib, failing `$HOME`, tries four fixed places and else exits 1, while it makes and deletes a cache folder in `$TMPDIR` or the working directory on every run, about nine changing verb calls and four trashed rows a run; it closes with the text given in Round 2.
+
+## Round 2
+
+Re-read: [the amended spec](../part-9-python3-runs-a-script-with-numpy-and-pandas-and-one-stored-file-imports-another.md) at `8a16efb1`, SHA-256 beginning `7ed0b643f072`, 5,979 words, in full; the Disposition above; the plan's row for part 9 (`plan.md:216`); part 6 decision 15 and its "Left as it is" on `HOME`; 222 decision 7. No probe of the spec's changed in this amendment, so none was re-run; the attack probe's saved output was read against the new decisions 10 to 15. One probe of the review's own: [`review_r2_what_matplotlib_leaves_when_mkdir_and_delete_are_verbs`](../probes/part-9/review_r2_what_matplotlib_leaves_when_mkdir_and_delete_are_verbs.py), beside its output, which runs `import matplotlib.pyplot` and a `savefig` through the prototype with its `mkdir`, `unlink` and `rmdir` made vfs verbs as the caller (EXECUTED). The probe folder now holds 16 children.
+
+What moved and holds:
+
+- M1: READ, confirmed. Decisions 11 and 12 state the folder and zip script and the zip's bytecode, choice 3 gives the other side, Security and the docs say both, and `test_a_folder_or_zip_script_comes_first` and the four places of `test_a_planted_bytecode_file_never_runs` pin them. Decision 5's new row leaves out one call (R2-3).
+- M2: READ, confirmed. Decision 10 states the rule with examples and no list, decision 13 covers `-c`, `-m` and standard input and names 223 decision 12's departure, decision 2 names it too, and the tests gain the `fsspec` and `/shared` cases.
+- M3: moved, and not closed. Decisions 14 and 15, choice 4, Security and the docs now say a library's files are the caller's writes and what `HOME=/` shares. What decision 15 says happens when `$HOME` cannot be used is contradicted by the probe (R2-1).
+- M4: READ, confirmed. Decisions 5 and 17, the Cost and the renamed test give 6 and 7, 0 and 1, from 222 decision 7, which says no call at `/`.
+- M5: READ, confirmed. Both tests are in, as given.
+- L1: the plan's row holds the fix text (READ, `plan.md:216`). The Disposition line says "Not taken in this part", which the commit `8a16efb1` overtook; the line is stale and the text stands.
+- L2 to L7: READ, confirmed, with a stray comma in choice 1 (R2-4).
+
+Looked at again, each route by which a run loads or writes what its caller did not mean:
+
+- A folder or zip script: said in decisions 11 and 12, Security and the docs. Holds.
+- An import at use time, and a shared folder: said in decisions 10 and 13, Security and the docs, with no fixed list and the host's answer. Holds.
+- A host flag in the caller's words: decision 6 unchanged, tested in three orders. Holds.
+- A library's cache, `HOME` and `TMPDIR`: `HOME` and `TMPDIR` are stated as part 6's (decision 15, "Left as it is"). What matplotlib does without a usable `HOME` is stated wrongly (R2-1).
+- Security's "What vfs prevents" does not say that a planted bytecode file in a folder still runs until the pin holds 223 (R2-2).
+
+Findings of Round 2:
+
+1. **R2-1. Medium. Decision 15, its Cost row and `test_a_library_writes_its_cache_as_the_caller` misstate what matplotlib does without a usable `$HOME`.** Evidence, EXECUTED by the round's probe, with `HOME=/` refused:
+   - T1 and T2, `TMPDIR=/work/tmp`: each run made one test `write` and `delete` there, two `mkdir` of `/work/tmp/matplotlib-<random>`, a `write` of a lock and of `fontlist-v3.11.0.json`, and three `delete` at the run's end. Both runs exited 0 and left no path, so the cache is made again on every run, and each `delete` leaves a row in the trash (`base.py:2300-2306`, READ).
+   - W, with no `TMPDIR` folder and the working directory writable: after test writes in `/tmp`, `/var/tmp` and `/usr/tmp`, the cache folder was made in the working directory, `/matplotlib-<random>`.
+
+   So the fifth place is the working directory, not a fixed path. Through a session, `TMPDIR` is the session's folder. In a line such as `cd /work; python3 plot.py`, the working directory is usually writable. Exit 1 comes only where none of these can be written. The spec says otherwise in three places:
+   - decision 15 names "four fixed places", else exit 1;
+   - the Cost row says "the first time";
+   - the test's second arm names no `cwd`, so at `cwd="/work"` it runs and exits 0.
+
+   Fix text, decision 15's second and third sentences: "`import matplotlib.pyplot` needs a writable folder. It asks to make `$HOME/.matplotlib` and keeps its font cache there across runs. Failing that, it tries `$TMPDIR`, `/tmp`, `/var/tmp`, `/usr/tmp` and the working directory, in order, by one test `write` and `delete` each. In the first it can write, it makes a folder `matplotlib-<random>`, writes its cache and a lock there, and deletes them all at the run's end: about nine changing verb calls on every run, four of them `delete`s that each leave a row in the trash (EXECUTED, the review's round 2 probe, T1, T2 and W). Through a session that folder is the session's `TMPDIR`; in a line it is often the working directory. Only a caller who may write none of these gets exit 1. Each is a verb as the caller, refused where the caller may not write."
+
+   Fix text, the Cost row: "A library's cache | per run that imports matplotlib | with a usable `$HOME`, a `mkdir`, two `write` and a `delete` at the first run; without one, a refused `mkdir`, two `mkdir`, three `write` and four `delete` on every run (EXECUTED) | in proportion to the runs that plot; four trashed rows a run without a usable `$HOME`".
+
+   Fix text, the test: "`test_a_library_writes_its_cache_as_the_caller`: with `env` `HOME=/work`, `import matplotlib.pyplot` makes `/work/.matplotlib` and leaves `fontlist-v3.11.0.json` in it, each change a row beneath the `exec` row; with `HOME=/` and `TMPDIR=/work/tmp`, at `cwd="/work"`, it exits 0, its rows hold two `mkdir` and four `delete` under `/work/tmp/matplotlib-`, and no path remains under `/work/tmp`; with `env=None` at `cwd="/"`, no session and the posture `none` at `/`, it exits 1."
+
+   Fix text, the docs bullet: "That a library writes its own files as the caller: matplotlib keeps its cache in `$HOME/.matplotlib`. Where it cannot, it makes and removes a cache folder on every run in `$TMPDIR` or the working directory, which leaves rows in the trash. `HOME` is `/` unless the call names one, and a caller hands `HOME` or `MPLCONFIGDIR` naming its own folder to keep one cache of its own."
+
+   Fix text, the end of Security's matplotlib sentence: "and without a usable `HOME` it makes and deletes a cache folder in `$TMPDIR` or the working directory on every run (decision 15)."
+2. **R2-2. Low. Security's "What vfs prevents" claims more than decision 18 allows before the pin holds 223.** Fix text, that bullet's second item: "a planted bytecode file in a folder running, once the pin holds 223 (decisions 12 and 18)".
+3. **R2-3. Low. Decision 5's folder-script row leaves out the listing.** `python3 /work/proj` made one `ls` of `/work/proj` (EXECUTED, the attack probe, A, saved output). Fix text, that row's last cell: "the reads of `__main__.py`, and one `ls` of a folder (EXECUTED, the attack probe, A)".
+4. **R2-4. Low. A stray comma in choice 1.** Fix text: "`make_package_snapshot(("numpy", "pandas"), root=False)` at the first run of `python`. Measured:".
+
+Not reached in this round: matplotlib through parts 4's and 6's real provider and with 222's `cwd`. Each is read from the probe's stand-ins, the prototype's verbs and the guest's directory `/`.
+
+2026-12-17, after the re-read: R2-1 to R2-4 are written into the spec as their fix text gives them. L1's fix text is in the plan's row for part 9, so its Disposition line is out of date on that point alone. No further review of this part is made.
