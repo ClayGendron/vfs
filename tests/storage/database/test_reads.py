@@ -14,6 +14,7 @@ import random
 import re
 import sqlite3
 import threading
+from contextlib import asynccontextmanager, closing
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -27,6 +28,7 @@ from tests.support.database_helpers import _SqliteError, _url, begin_as_writer, 
 from tests.support.loop_ticks import LoopTicker
 from tests.support.oracles import glob as glob_oracle
 from tests.support.plan_store import PATH_INDEXES, reads_a_root
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import is_statistics_statement
 from vfs import AsyncVirtualFileSystem
 from vfs import deadline as deadline_module
@@ -67,9 +69,11 @@ from vfs.storage.grants import LEVEL_RANK
 from vfs.vid import VidMint
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import AsyncGenerator, Sequence
 
     from vfs.results import Rows
+
+SYSTEM = Authority.system()
 
 # ---------------------------------------------------------------------------
 # Read family + glob — seeded directly through Core (writes land later)
@@ -1886,8 +1890,8 @@ async def test_trashed_scan_arms_are_charged_the_newest_row_binds(tmp_path, monk
         await storage.close()
 
 
-async def test_glob_direct_child_parent_and_visibility_pushdown(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Direct-child globs seek parent_id and partial views push row_predicate with tight-budget fallback."""
+async def test_glob_direct_child_parent_and_no_visibility_pushdown(tmp_path) -> None:
+    """Direct-child globs seek parent_id, and a partial view's candidates pass the view in app code."""
     system = Authority.system()
     bob = Authority.of(Principal("bob"))
     storage = DatabaseStorage(url=_url(tmp_path))
@@ -1915,22 +1919,13 @@ async def test_glob_direct_child_parent_and_visibility_pushdown(tmp_path, monkey
         selects = [sql for sql, _ in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
         assert any("parent_id =" in sql for sql in selects)
 
-        # Partial view pushes row_predicate (json_each) into SQL and preserves road directories + visible files.
+        # A partial view judges each candidate in app code: no visibility predicate rides the statements.
         recorded = _recorded(storage)
         partial = await storage.glob(patterns=("/users/**",), kind="file", authority=bob)
         assert partial.success is True
         assert [str(r.path) for r in partial.rows] == ["/users/bob/b.txt"]
         selects = [sql for sql, _ in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
-        assert selects and all("json_each" in sql for sql in selects)
-
-        # Tight parameter budget where vis_binds exceeds vis_cap drops SQL visibility pushdown cleanly.
-        monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: 14))
-        recorded = _recorded(storage)
-        tight = await storage.glob(patterns=("/users/**",), kind="file", authority=bob)
-        assert tight.success is True
-        assert [str(r.path) for r in tight.rows] == ["/users/bob/b.txt"]
-        tight_selects = [sql for sql, _ in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
-        assert tight_selects and all("json_each" not in sql for sql in tight_selects)
+        assert selects and all("json_each" not in sql for sql in selects)
     finally:
         await storage.close()
 
@@ -1959,5 +1954,104 @@ async def test_glob_character_class_tail_matching_separator_skips_parent_id_shor
         searched = await storage.search(query="lantern", globs=(pattern,))
         assert searched.success is True
         assert [str(r.path) for r in searched.rows] == ["/users/a/b.txt"]
+    finally:
+        await storage.close()
+
+
+async def test_a_glob_with_a_literal_prefix_reads_the_matches_not_the_directory(tmp_path: Any) -> None:
+    """Guards: a literal-prefix glob read through the parent's children, every child of a wide directory walked.
+
+    The same five matches sit in a directory of 200 children and one of 2,000: the virtual-machine steps of the
+    glob's statement must not grow with the directory.
+    """
+    url = _url(tmp_path)
+    storage = DatabaseStorage(url=url)
+    entries = [Entry(path=Path(f"/w{size}/f{n:05d}.txt"), content="x") for size in (200, 2_000) for n in range(size)]
+    entries += [Entry(path=Path(f"/w{size}/target_{k}.txt"), content="x") for size in (200, 2_000) for k in range(5)]
+    assert (await storage.write(entries=entries, parents=True)).success is True
+    captured: list[tuple[str, Any]] = []
+
+    def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+        if "LIKE" in statement:
+            captured.append((statement, parameters))
+
+    event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
+    steps = []
+    try:
+        for size in (200, 2_000):
+            captured.clear()
+            result = await storage.glob(patterns=(f"/w{size}/target_*",))
+            assert len(result.rows) == 5, result.errors
+            [(statement, parameters)] = captured
+            steps.append(_sqlite_steps(url, statement, parameters))
+    finally:
+        event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
+        await storage.close()
+    assert steps[1] <= 2 * steps[0], steps
+
+
+def _sqlite_steps(url: str, sql: str, parameters: Any) -> int:
+    """Virtual-machine steps *sql* takes on the file *url* names, under the session's own LIKE setting."""
+    ticks = [0]
+
+    def tick() -> int:
+        ticks[0] += 1
+        return 0
+
+    with closing(sqlite3.connect(url.split("///", 1)[1])) as connection:
+        connection.execute("PRAGMA case_sensitive_like = ON")
+        connection.set_progress_handler(tick, 1)
+        connection.execute(sql, parameters).fetchall()
+    return ticks[0]
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+async def test_a_partial_callers_glob_sends_the_same_statements_whatever_the_grants_held_elsewhere(
+    env_var: str | None,
+) -> None:
+    """Guards: the caller's grant list bound into every glob statement, bytes that grow with grants never read.
+
+    Two callers read the same directory through the same grant; one also holds 200 grants elsewhere. Each
+    candidate passes the view in app code, so the glob's statements bind the same values for both.
+    """
+    async with _engine_leg(env_var) as storage:
+        files = [Entry(path=Path(f"/d/f{n:02d}.txt"), content="x") for n in range(10)]
+        files += [Entry(path=Path(f"/o/g{n:03d}.txt"), content="x") for n in range(200)]
+        assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        for who, extra in (("few", 0), ("many", 200)):
+            for path in ["/d", *(f"/o/g{n:03d}.txt" for n in range(extra))]:
+                granted = await storage.grant(path=Path(path), principal=who, level="read", authority=SYSTEM)
+                assert granted.success is True, granted.errors
+        sent: dict[str, list[Any]] = {"few": [], "many": []}
+        bound: list[list[Any]] = []
+
+        def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+            if bound and ("LIKE" in statement or "parent_id" in statement):
+                bound[-1].append(parameters)
+
+        for who in ("few", "many"):
+            authority = Authority.of(Principal(who))
+            assert len((await storage.glob(patterns=("/d/*.txt",), authority=authority)).rows) == 10
+            bound.append(sent[who])
+            event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
+            try:
+                assert len((await storage.glob(patterns=("/d/*.txt",), authority=authority)).rows) == 10
+            finally:
+                event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
+                bound.clear()
+        assert sent["few"] and len(repr(sent["many"])) == len(repr(sent["few"]))
+
+
+@asynccontextmanager
+async def _engine_leg(env_var: str | None) -> AsyncGenerator[DatabaseStorage]:
+    """A fresh storage on SQLite in memory, or on the server *env_var* names."""
+    if env_var is not None:
+        async with server_storage(env_var) as storage:
+            yield storage
+        return
+    storage = InMemoryStorage()
+    try:
+        yield storage
     finally:
         await storage.close()

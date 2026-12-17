@@ -200,12 +200,15 @@ class TestDialectPolicy:
     def test_the_range_join_keyword_and_hints_are_the_measured_ones(self) -> None:
         # Each planner misreads the everyone-level term its own way; the profile carries the keyword it needs.
         assert SQLITE.range_join == "CROSS JOIN"
-        assert POSTGRESQL.range_join == "JOIN" and POSTGRESQL.range_settings == ()
-        assert POSTGRESQL.session_settings == ("SET jit = off", "SET plan_cache_mode = force_custom_plan")
+        assert POSTGRESQL.range_join == "JOIN" and POSTGRESQL.range_settings == (
+            "SELECT set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)",
+        )
+        # Nothing a partial read needs outlives its transaction on a connection a pooler hands on.
+        assert POSTGRESQL.session_settings == ()
         assert GENERIC.range_source is None and GENERIC.range_join == "JOIN"
-        assert all(p.range_settings == () for p in (SQLITE, POSTGRESQL, GENERIC))
-        assert SQLITE.range_fence == "MATERIALIZED" and POSTGRESQL.range_fence == "MATERIALIZED"
-        assert GENERIC.range_fence is None
+        assert all(p.range_settings == () for p in (SQLITE, GENERIC))
+        assert SQLITE.range_fence == "MATERIALIZED"
+        assert all(p.range_fence is None for p in (POSTGRESQL, GENERIC))
 
     def test_the_relabel_row_cap_is_the_measured_fifty_thousand_on_every_profile(self) -> None:
         # The chunk size one relabel transaction writes: SQLAlchemy models

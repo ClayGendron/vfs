@@ -1,0 +1,76 @@
+=== M1
+diff -ru -x __pycache__ -x '*.so' -x '*.pyc' vfs/storage/backends/database/dialects.py vfs/storage/backends/database/dialects.py
+--- vfs/storage/backends/database/dialects.py	2026-12-17 03:22:40.974683010 +0000
++++ vfs/storage/backends/database/dialects.py	2026-12-17 05:28:33.173140326 +0000
+@@ -569,7 +569,7 @@
+     ),
+     range_source="unnest",
+     body_slice="convert_to",
+-    range_settings=("SELECT set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)",),
++    range_settings=("SELECT set_config('jit', 'off', false), set_config('plan_cache_mode', 'force_custom_plan', false)",),
+     ann_honours_scope=True,
+     # Plan-pinned: a BitmapOr of path-index scans with the facts beside the OR, as without them.
+     scope_facts_beside_fan=True,
+=== M3
+diff -ru -x __pycache__ -x '*.so' -x '*.pyc' vfs/storage/backends/database/reads.py vfs/storage/backends/database/reads.py
+--- vfs/storage/backends/database/reads.py	2026-12-17 03:50:17.612712084 +0000
++++ vfs/storage/backends/database/reads.py	2026-12-17 05:28:33.173640536 +0000
+@@ -1079,7 +1079,7 @@
+     sep = glob.pattern.rfind("/")
+     tail = glob.pattern[sep + 1 :]
+     # Character classes ([!x], [.-0], [z-a!]) can match "/", so only class-free single segments stay beneath head.
+-    if sep < 0 or not tail or tail[0] not in _GLOB_META or "**" in tail or "[" in tail:
++    if sep < 0 or not tail or "**" in tail or "[" in tail:
+         return None
+     head = glob.pattern[:sep] or "/"
+     if not head.startswith("/") or any(ch in _GLOB_META for ch in head):
+=== M4
+diff -ru -x __pycache__ -x '*.so' -x '*.pyc' vfs/models/rows.py vfs/models/rows.py
+--- vfs/models/rows.py	2026-12-17 04:01:15.774166236 +0000
++++ vfs/models/rows.py	2026-12-17 05:28:33.173915181 +0000
+@@ -295,7 +295,7 @@
+             return None
+         if _uuid_native(dialect):
+             return _int_to_ulid(value.int)
+-        if len(value) != 16:
++        if False:
+             raise ValueError(f"a stored ULID is 16 bytes, not {len(value)}")
+         return _int_to_ulid(int.from_bytes(value, "big"))
+ 
+=== M5
+diff -ru -x __pycache__ -x '*.so' -x '*.pyc' vfs/storage/backends/database/search.py vfs/storage/backends/database/search.py
+--- vfs/storage/backends/database/search.py	2026-12-17 04:52:35.915799011 +0000
++++ vfs/storage/backends/database/search.py	2026-12-17 05:28:33.174103216 +0000
+@@ -635,7 +635,7 @@
+     narrow = allow is not None and len(allow) <= SCOPE_ID_BUDGET
+     # Where the engine fences the visible set, a wide partial read joins it once; elsewhere a
+     # planner may sort every chunk before the join, so each clause keeps its own bounded sort.
+-    visible = None if view is None or narrow or profile.range_fence is None else view.entries()
++    visible = None
+     source = chunks.join(entry, entry.c.entry_id == chunks.c.entry_id)
+     if visible is not None:
+         on_visible = pinned_join(visible, entry, entry.c.entry_id == visible.c.entry_id, profile)
+=== M6
+diff -ru -x __pycache__ -x '*.so' -x '*.pyc' vfs/storage/backends/database/search.py vfs/storage/backends/database/search.py
+--- vfs/storage/backends/database/search.py	2026-12-17 04:52:35.915799011 +0000
++++ vfs/storage/backends/database/search.py	2026-12-17 05:28:33.174319556 +0000
+@@ -635,7 +635,7 @@
+     narrow = allow is not None and len(allow) <= SCOPE_ID_BUDGET
+     # Where the engine fences the visible set, a wide partial read joins it once; elsewhere a
+     # planner may sort every chunk before the join, so each clause keeps its own bounded sort.
+-    visible = None if view is None or narrow or profile.range_fence is None else view.entries()
++    visible = None if view is None or narrow else view.entries()
+     source = chunks.join(entry, entry.c.entry_id == chunks.c.entry_id)
+     if visible is not None:
+         on_visible = pinned_join(visible, entry, entry.c.entry_id == visible.c.entry_id, profile)
+=== M7
+diff -ru -x __pycache__ -x '*.so' -x '*.pyc' vfs/storage/backends/database/lexical.py vfs/storage/backends/database/lexical.py
+--- vfs/storage/backends/database/lexical.py	2026-12-17 03:26:53.867768202 +0000
++++ vfs/storage/backends/database/lexical.py	2026-12-17 05:28:33.174493591 +0000
+@@ -641,5 +641,5 @@
+             .select_from(docs.join(entry, entry.c.entry_id == docs.c.entry_id))
+             .where(membership(docs.c.epoch, epochs, profile), membership(docs.c.chunk_id, chunk, profile))
+         )
+-        visible.update(m["chunk_id"] for m in (await session.execute(stmt)).mappings() if view.holds(m, view.need))
++        visible.update(m["chunk_id"] for m in (await session.execute(stmt)).mappings())
+     return visible

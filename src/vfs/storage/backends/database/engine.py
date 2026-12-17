@@ -77,7 +77,6 @@ from vfs.storage.backends.database.dialects import (
     driver_origin,
     is_insufficient_privilege,
     is_retryable,
-    op_execution_options,
     topology_execution_options,
 )
 from vfs.storage.backends.database.durability import probe_durability
@@ -85,10 +84,6 @@ from vfs.storage.backends.database.failures import engine_error_data
 from vfs.storage.backends.database.retention import DEFAULT_TRASH_DAYS, checked_trash_days
 from vfs.storage.backends.database.rights import posture_row
 from vfs.storage.backends.database.rights_history import first_touch_row
-from vfs.storage.backends.database.rights_materialization import (
-    RIGHTS_MATERIALIZATION_NAME,
-    materialize_caller,
-)
 from vfs.storage.backends.database.schemas import (
     SchemaStep,
     ensure_schema,
@@ -113,7 +108,6 @@ if TYPE_CHECKING:
     from vfs.models.rows import VFSTables
     from vfs.results import A
     from vfs.storage.backends.database.durability import Durability
-    from vfs.storage.backends.database.rights import Resolution
     from vfs.storage.grants import Posture
 
 _log: Final = logging.getLogger(__name__)
@@ -241,8 +235,6 @@ class EngineHost(EngineCore):
         # ``_again`` asks a running task for one more pass once it finishes.
         self._analysis: asyncio.Task[None] | None = None
         self._again = False
-        self._rights_mat_task: asyncio.Task[None] | None = None
-        self._rights_mat_queue: dict[tuple[str, int, int], Resolution] = {}
         # Facts about the store's health found by work that outlived the call
         # that started it, each carried once by the next public mutating verb.
         self._advisories: list[ResultError] = []
@@ -435,69 +427,6 @@ class EngineHost(EngineCore):
             if current is not None and current.cancelling():
                 raise
 
-    def request_rights_materialization(
-        self,
-        principal_id: str,
-        stamp: int,
-        keeps_folders: bool,
-        resolution: Resolution,
-    ) -> None:
-        """Enqueue out-of-band materialization of *resolution* without blocking read transactions."""
-        key = (principal_id, stamp, 1 if keeps_folders else 0)
-        if key in self._rights_mat_queue:
-            return
-        if len(self._rights_mat_queue) >= 256:
-            self._rights_mat_queue.pop(next(iter(self._rights_mat_queue)))
-        self._rights_mat_queue[key] = resolution
-        if self._rights_mat_task is None or self._rights_mat_task.done():
-            self._rights_mat_task = asyncio.create_task(
-                self._materialize_rights_loop(), name=RIGHTS_MATERIALIZATION_NAME
-            )
-
-    async def settle_rights_materialization(self) -> None:
-        """Wait for any queued background rights materialization pass to finish."""
-        while (task := self._rights_mat_task) is not None and not task.done():
-            await asyncio.wait({task})
-
-    async def stop_rights_materialization(self) -> None:
-        """Clear pending materializations and cancel any active background task before engine dispose."""
-        self._rights_mat_queue.clear()
-        task = self._rights_mat_task
-        if task is None or task.done():
-            return
-        if not task.cancelling():
-            task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
-
-    async def _materialize_rights_loop(self) -> None:
-        """Drain queued high-share callers into ``vfs_rights_spans`` and ``vfs_rights_roads``."""
-        while self._rights_mat_queue:
-            key = next(iter(self._rights_mat_queue))
-            resolution = self._rights_mat_queue.pop(key)
-            principal_id, stamp, kf = key
-            try:
-                async with self.session_factory() as session:
-                    options = op_execution_options(self.profile, writer=True)
-                    if self.profile.name == "sqlite":
-                        options = {**options, BEGIN_TAG: RIGHTS_MATERIALIZATION_NAME}
-                    await session.connection(execution_options=options)
-                    await materialize_caller(
-                        session,
-                        self.tables,
-                        self.profile,
-                        self.parameter_budget,
-                        principal_id=principal_id,
-                        stamp=stamp,
-                        keeps_folders=bool(kf),
-                        resolution=resolution,
-                        tag=RIGHTS_MATERIALIZATION_NAME,
-                    )
-                    await session.commit()
-            except (SQLAlchemyError, OSError):
-                # Best-effort projection: readers continue using inline spans transparently.
-                continue
-
     def take_advisories(self, result: A) -> A:
         """*result* with every held advisory appended, once, for a public mutating verb at its return.
 
@@ -550,10 +479,7 @@ class EngineHost(EngineCore):
         pass a close cut short leaves running closes its own connection.
         """
         try:
-            try:
-                await self.stop_analysis()
-            finally:
-                await self.stop_rights_materialization()
+            await self.stop_analysis()
         finally:
             # The ready latch falls with its connectivity: the next op re-runs
             # the idempotent first touch instead of serving off a stale latch.

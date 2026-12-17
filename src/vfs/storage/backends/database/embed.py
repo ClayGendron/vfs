@@ -48,10 +48,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from sqlalchemy import (
-    ARRAY,
-    BigInteger,
-    LargeBinary,
-    Text,
     and_,
     bindparam,
     cast,
@@ -76,7 +72,7 @@ if TYPE_CHECKING:
     from collections import OrderedDict
     from collections.abc import Awaitable, Callable, Iterator, Sequence
 
-    from sqlalchemy import Select, Table, Update
+    from sqlalchemy import Select, Table
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.embedding import EmbeddingProvider
@@ -381,22 +377,19 @@ async def write_vectors(
     each, so a text refused again under a new key takes the new key and
     the insert never meets the primary key.
 
-    On engines declaring ``range_source == "unnest"`` (Postgres), vectors land
-    in one 2-parameter ``unnest`` UPDATE per chunk; elsewhere one executemany.
+    One executemany, a vector to a row, so no message grows with the
+    page: the driver sends a row at a time on an engine without a
+    multi-row UPDATE, which at 10⁵ chunks is seconds against the minutes
+    the provider took — a recorded suboptimality, never a cap.
     """
     chunks = tables.chunks
     if pairs:
-        if profile.range_source == "unnest":
-            dialect = session.get_bind().dialect
-            for chunk in chunked(pairs, membership_budget):
-                await session.execute(_write_vectors_unnest_stmt(chunks, chunk, dialect))
-        else:
-            stmt = (
-                update(chunks)
-                .where(chunks.c.id == bindparam("b_id"), chunks.c.embedding.is_(None))
-                .values(embedding=bindparam("b_vec"))
-            )
-            await session.execute(stmt, [{"b_id": chunk_id, "b_vec": vector} for chunk_id, vector in pairs])
+        stmt = (
+            update(chunks)
+            .where(chunks.c.id == bindparam("b_id"), chunks.c.embedding.is_(None))
+            .values(embedding=bindparam("b_vec"))
+        )
+        await session.execute(stmt, [{"b_id": chunk_id, "b_vec": vector} for chunk_id, vector in pairs])
     if stamp is not None:
         meta = tables.meta
         model_id, dimension = stamp
@@ -417,30 +410,6 @@ async def write_vectors(
         ]
         await session.execute(insert(table), rows)
     return Maintenance(ops=("rebuild",))
-
-
-def _write_vectors_unnest_stmt(chunks: Table, rows: Sequence[tuple[ChunkId, list[float]]], dialect: Any) -> Update:
-    """Two-bind ``unnest`` UPDATE landing *rows* of ``(chunk_id, vector)`` on Postgres."""
-    bp = chunks.c.embedding.type.dialect_impl(dialect).bind_processor(dialect)
-    encoded = [vector if bp is None else bp(vector) for _chunk_id, vector in rows]
-    vec_bind = (
-        bindparam("u_vecs", encoded, type_=ARRAY(LargeBinary))
-        if isinstance(encoded[0], (bytes, bytearray, memoryview))
-        else bindparam("u_vecs", encoded, type_=ARRAY(Text))
-    )
-    incoming = (
-        func.unnest(
-            bindparam("u_ids", [chunk_id for chunk_id, _vector in rows], type_=ARRAY(BigInteger)),
-            vec_bind,
-        )
-        .table_valued("v_id", "v_vec")
-        .render_derived(name="incoming")
-    )
-    return (
-        update(chunks)
-        .where(chunks.c.id == incoming.c.v_id, chunks.c.embedding.is_(None))
-        .values(embedding=cast(incoming.c.v_vec, chunks.c.embedding.type))
-    )
 
 
 async def count_unembedded(session: AsyncSession, tables: VFSTables, key: RefusalKey) -> int:

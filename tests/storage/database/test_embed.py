@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from vfs.results import EmbeddingReport
+    from vfs.storage.backends.database.dialects import DialectProfile
 
 CORPUS = {
     "/a.txt": "alpha bravo charlie\n",
@@ -882,16 +883,17 @@ class TestEmbedDialectPaths:
         assert " IN (" in pg_sql and "CAST(" not in pg_sql
         assert "CAST(" in gen_sql
 
-    @pytest.mark.parametrize(
-        ("native_cfg", "expected_fragment"),
-        [(NativeEmbeddingConfig(dimension=4), "VECTOR(4)"), (None, "BYTEA")],
-        ids=["native-pgvector", "blob-bytea"],
-    )
-    async def test_write_vectors_uses_unnest_on_postgres(
-        self, native_cfg: NativeEmbeddingConfig | None, expected_fragment: str
+    @pytest.mark.parametrize("native_cfg", [NativeEmbeddingConfig(dimension=4), None], ids=["pgvector", "bytea"])
+    @pytest.mark.parametrize("profile", [POSTGRESQL, SQLITE], ids=["postgres", "sqlite"])
+    async def test_a_page_of_vectors_binds_one_vector_to_a_row(
+        self, native_cfg: NativeEmbeddingConfig | None, profile: DialectProfile
     ) -> None:
+        """Guards: a page of vectors packed into one statement, a message and a memory peak that grow with the page.
+
+        At 4,096 rows of 1,536 dimensions that was one 133.8 MB message, refused whole under a statement timeout.
+        """
         pg_dialect = postgresql.dialect()
-        executed: list[Any] = []
+        executed: list[tuple[Any, Any]] = []
 
         class _Bind:
             dialect = pg_dialect
@@ -900,11 +902,11 @@ class TestEmbedDialectPaths:
             def get_bind(self) -> _Bind:
                 return _Bind()
 
-            async def execute(self, stmt: Any, *_args: Any, **_kwargs: Any) -> None:
-                executed.append(stmt)
+            async def execute(self, stmt: Any, params: Any = None, **_kwargs: Any) -> None:
+                executed.append((stmt, params))
 
         tables = build_vfs_tables(native_embedding=native_cfg)
-        pairs = [(1, [0.5, 0.5, 0.5, 0.5]), (2, [1.0, 0.0, 0.0, 0.0])]
+        pairs = [(n, [float(n), 0.0, 0.0, 0.0]) for n in range(1, 6)]
         await embed_module.write_vectors(
             cast("Any", _Session()),
             tables,
@@ -912,9 +914,10 @@ class TestEmbedDialectPaths:
             None,
             refused=(),
             key=("m", -1, -1),
-            profile=POSTGRESQL,
+            profile=profile,
             membership_budget=100,
         )
-        assert len(executed) == 1
-        sql = str(executed[0].compile(dialect=pg_dialect))
-        assert "unnest(" in sql and expected_fragment in sql, sql
+        [(stmt, params)] = executed
+        packed = [value for value in stmt.compile(dialect=pg_dialect).params.values() if isinstance(value, list)]
+        assert packed == []
+        assert [(row["b_id"], row["b_vec"]) for row in params] == pairs

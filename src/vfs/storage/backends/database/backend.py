@@ -124,7 +124,6 @@ from vfs.storage.backends.database.rights import (
     set_posture,
     unauthenticated_refusals,
 )
-from vfs.storage.backends.database.rights_materialization import should_materialize
 from vfs.storage.backends.database.rights_reads import held, listed_grants, open_posture_rows
 from vfs.storage.backends.database.scoped_gate import ScopedGate, scoped_gate, scoped_refusals
 from vfs.storage.backends.database.seams import seam
@@ -1933,22 +1932,10 @@ class DatabaseStorage:
         rung = needs.passing or needs.primary
         judged = [address_of(path).stored for path in addressed]
 
-        pending_mat: list[tuple[str, int, Resolution]] = []
-
         async def run(session: AsyncSession) -> A:
             resolution = await self._resolution(session, who)
             if isinstance(resolution, ResultError):
                 return refused(op, resolution, answer=answer)
-            if (
-                resolution.materialized is None
-                and resolution.stamp is not None
-                and who.session_folder is None
-                and host.profile.range_source is not None
-                and len(who.subject_names) == 1
-                and not who.is_anonymous
-                and should_materialize(resolution)
-            ):
-                pending_mat.append((who.subject_names[0], resolution.stamp, resolution))
             if scoped is not None:
                 refusals = await scoped_refusals(session, host, who, scoped, rung)
             else:
@@ -1963,11 +1950,7 @@ class DatabaseStorage:
             await view.prepare(session)
             return stamped(await build(session, view), view)
 
-        outcome = (await self._execute_as(op, run, answer))._drop_overlong()
-        if pending_mat:
-            pid, stamp, res = pending_mat[-1]
-            host.request_rights_materialization(pid, stamp, host.keeps_folders, res)
-        return outcome
+        return (await self._execute_as(op, run, answer))._drop_overlong()
 
     async def _gate(
         self, session: AsyncSession, authority: Authority | None, needs: Needs, *, cached: bool = True

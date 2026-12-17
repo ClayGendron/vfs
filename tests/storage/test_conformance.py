@@ -63,7 +63,6 @@ from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
-from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database.bulk import bulk_insert, bulk_insert_mode
 from vfs.storage.backends.database.dialects import PGVECTOR_ITERATIVE_SCAN
 from vfs.storage.backends.database.embed import unit_vector
@@ -888,6 +887,8 @@ DUPLICATES: Final = 300
 
 DUPLICATED_BODY: Final = "w001 w002 w003 w004 w005"
 
+CAROL: Final = Authority.of(Principal("carol"))
+
 Captured = tuple[str, Any, tuple[str, ...]]
 """A vector statement as the driver received it, its parameters, and the ``SET LOCAL`` settings run before it."""
 
@@ -945,6 +946,27 @@ async def _explain(storage: DatabaseStorage, captured: Captured, *, extra: tuple
     return (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
 
 
+async def _bulk_grants(storage: DatabaseStorage, principal: str, paths: list[str]) -> None:
+    """``read`` on each of *paths* for *principal*: rows for all but the last, the verb for the last."""
+    now = datetime.now(UTC)
+    rows = [
+        {
+            "principal_id": principal,
+            "path_prefix": p,
+            "level": "read",
+            "granted_by": "system",
+            "granted_at": now,
+            "revision": 1,
+        }
+        for p in paths[:-1]
+    ]
+    if rows:
+        async with storage._host.session_factory() as session, session.begin():
+            await session.execute(storage._host.tables.grants.insert(), rows)
+    granted = await storage.grant(path=Path(paths[-1]), principal=principal, level="read", authority=SYSTEM)
+    assert granted.success is True, granted.errors
+
+
 def _nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
     return [node, *(found for child in node.get("Plans", ()) for found in _nodes(child))]
 
@@ -996,6 +1018,27 @@ class TestPostgresVectorPlan:
             faults += [_unbounded_sorts(await _explain(wide, one, extra=INDEX_SCANS_OFF)) for one in found]
         assert len(faults) == 5
         assert faults == [[]] * 5, faults
+
+    @pytest.mark.parametrize("files", [10, 100, 1_000])
+    async def test_a_caller_of_many_single_file_grants_keeps_a_bounded_sort(self, files: int) -> None:
+        """Guards: a grant predicate the planner cannot estimate, which drove the read from every chunk in full.
+
+        Single-file grants never merge into fewer ranges, so each rung adds ranges as it adds grants. A recursive
+        walk of the row's ancestors is opaque to the planner's estimate; each clause's points and ranges are not.
+        """
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            entries = _planned_entries()
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            paths = [str(entry.path) for entry in entries[:: max(1, PLANNED_FILES // files)][:files]]
+            await _bulk_grants(storage, "carol", paths)
+            assert (await storage.rebuild()).success is True
+            async with storage._host.engine.begin() as conn:
+                await conn.exec_driver_sql("ANALYZE")
+            found = await _vector_statements(storage, [{"authority": CAROL}])
+            faults = [_unbounded_sorts(await _explain(storage, one)) for one in found]
+        assert found and faults == [[]] * len(found), faults
+        assert [statement for statement, _parameters, _settings in found if "WITH RECURSIVE" in statement] == []
 
 
 @pytest.mark.slow
@@ -1121,9 +1164,9 @@ class TestPostgresBlobColumn:
 
 
 @pytest.mark.postgres
-class TestPostgresGrantMaterialization:
-    async def test_revocation_posture_narrowing_membership_removal_and_lock_free_reads(self) -> None:
-        """On Postgres, materialized spans invalidate immediately on revoke/posture/membership and never block reads."""
+class TestPostgresCallerOfManyGrants:
+    async def test_a_revoke_a_narrowed_posture_and_a_removal_show_at_once_and_no_read_waits(self) -> None:
+        """Guards a caller of many grants shown a share a committed change took away, or a read queued behind one."""
         async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
             assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
             entries = [Entry(path=Path(f"/users/u{i:03d}/doc.txt"), content=f"needle {i}") for i in range(45)]
@@ -1160,20 +1203,14 @@ class TestPostgresGrantMaterialization:
             ).success is True
 
             alice = Authority.of(Principal("alice"))
-            # Warm + settle out-of-band materialization on Postgres.
-            warm = await storage.ls(path=Path("/users"), authority=alice)
-            assert warm.success is True
-            await host.settle_rights_materialization()
+            listed = await storage.ls(path=Path("/users"), authority=alice)
+            assert listed.success is True and len(listed.rows) == 42
+            globbed = await storage.glob(patterns=("/users/*",), authority=alice)
+            assert [str(r.path) for r in globbed.rows] == [str(r.path) for r in listed.rows]
+            grepped = await storage.grep(pattern="needle", authority=alice)
+            assert grepped.success is True and len(grepped.rows) == 42
 
-            # Verify materialized ls, glob, grep, and cold worker resolve all succeed on Postgres.
-            mat_ls = await storage.ls(path=Path("/users"), authority=alice)
-            assert [str(r.path) for r in mat_ls.rows] == [str(r.path) for r in warm.rows]
-            mat_glob = await storage.glob(patterns=("/users/*",), authority=alice)
-            assert [str(r.path) for r in mat_glob.rows] == [str(r.path) for r in warm.rows]
-            mat_grep = await storage.grep(pattern="needle", authority=alice)
-            assert mat_grep.success is True and len(mat_grep.rows) >= 40
-
-            # Hold an open rights-mutation transaction while materialized readers run concurrently.
+            # A rights change left open in another transaction: every read returns while it is held.
             async with host.session_factory() as writer_session, writer_session.begin():
                 await bump_revision(writer_session, host.tables)
                 ls_res, glob_res, read_res = await asyncio.gather(
@@ -1183,7 +1220,6 @@ class TestPostgresGrantMaterialization:
                 )
                 assert ls_res.success is True and glob_res.success is True and read_res.success is True
 
-            # Revoke direct share, remove group membership, and narrow posture -> zero leaked rows or roads.
             assert (await storage.revoke(path=Path("/users/u001/doc.txt"), principal="alice", authority=SYSTEM)).success
             assert (await storage.remove_member(group="group:g1", member="alice", authority=SYSTEM)).success is True
             assert (
@@ -1192,98 +1228,10 @@ class TestPostgresGrantMaterialization:
             after_ls = await storage.ls(path=Path("/users"), authority=alice)
             after_glob = await storage.glob(patterns=("/users/*",), authority=alice)
             for shown in ({str(r.path) for r in after_ls.rows}, {str(r.path) for r in after_glob.rows}):
-                assert "/users/u001" not in shown
-                assert "/users/u042" not in shown
-                assert "/users/u043" not in shown
-
-            # Settle latest stamp and verify rebuild() sweeps stale stamps cleanly on Postgres.
-            await host.settle_rights_materialization()
-            assert (await storage.rebuild()).success is True
-            async with host.session_factory() as session:
-                remaining = (
-                    await session.execute(select(func.count()).select_from(host.tables.caller_span_state))
-                ).scalar_one()
-            assert remaining == 1
-
-    async def test_repeatable_read_snapshot_race_never_loses_shared_rows(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A concurrent materialization commit after a REPEATABLE READ snapshot opens never drops shared rows."""
-        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
-            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
-            entries = [Entry(path=Path(f"/users/u{i:03d}/doc.txt"), content=f"needle {i}") for i in range(42)]
-            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
-            host = storage._host
-            async with host.session_factory() as session, session.begin():
-                now = datetime.now(UTC)
-                rev = await bump_revision(session, host.tables)
-                await session.execute(
-                    insert(host.tables.grants),
-                    [
-                        {
-                            "principal_id": "alice",
-                            "path_prefix": f"/users/u{i:03d}/doc.txt" if i % 2 else f"/users/u{i:03d}",
-                            "level": "read",
-                            "granted_by": "system",
-                            "granted_at": now,
-                            "revision": rev,
-                        }
-                        for i in range(40)
-                    ],
-                )
-                await session.execute(
-                    insert(host.tables.principal_revisions).values(principal_id="alice", revision=rev)
-                )
-
-            alice = Authority.of(Principal("alice"))
-            # Warm RightsCache WITHOUT allowing background materialization to commit yet.
-            queued: list[tuple[Any, ...]] = []
-            real_req = host.request_rights_materialization
-            monkeypatch.setattr(host, "request_rights_materialization", lambda *a, **kw: queued.append((a, kw)))
-            first_ls = await storage.ls(path=Path("/users"), authority=alice)
-            assert first_ls.success is True and len(first_ls.rows) == 40
-            assert queued
-            monkeypatch.undo()
-
-            # Interleave: pin read snapshot S1 inside _revalidate, commit materialization at S2 > S1 on another conn!
-            real_reval = rights_module._revalidate
-            fired = [False]
-
-            async def racing_revalidate(*args: Any, **kwargs: Any) -> Any:
-                res = await real_reval(*args, **kwargs)
-                if not fired[0]:
-                    fired[0] = True
-                    a, kw = queued[-1]
-                    real_req(*a, **kw)
-                    await host.settle_rights_materialization()
-                return res
-
-            monkeypatch.setattr(rights_module, "_revalidate", racing_revalidate)
-            raced_ls = await storage.ls(path=Path("/users"), authority=alice)
-            assert raced_ls.success is True and len(raced_ls.rows) == 40
-            monkeypatch.undo()
-
-            # Also test cold-resolve + grep race on a fresh stamp: commit materialization during _fetch_cold_rights.
-            assert (
-                await storage.grant(path=Path("/users/u040/doc.txt"), principal="alice", level="read", authority=SYSTEM)
-            ).success
-            storage._rights._cached.clear()
-            storage._rights._held = 0
-            real_cold = rights_module._fetch_cold_rights
-            fired_grep = [False]
-
-            async def racing_cold(*args: Any, **kwargs: Any) -> Any:
-                res = await real_cold(*args, **kwargs)
-                if not fired_grep[0]:
-                    fired_grep[0] = True
-                    # Commit materialization on a separate connection AFTER S1 already probed vfs_rights_span_state.
-                    a, _kw = queued[-1]
-                    real_req(a[0], res[0], a[2], a[3])
-                    await host.settle_rights_materialization()
-                return res
-
-            monkeypatch.setattr(rights_module, "_fetch_cold_rights", racing_cold)
-            raced_grep = await storage.grep(pattern="needle", authority=alice)
-            assert raced_grep.success is True and len(raced_grep.rows) == 41
-            monkeypatch.undo()
+                assert len(shown) == 39
+                assert shown.isdisjoint({"/users/u001", "/users/u042", "/users/u043"})
+            after_grep = await storage.grep(pattern="needle", authority=alice)
+            assert after_grep.success is True and len(after_grep.rows) == 39
 
 
 class _PgExplainAnalyze(Executable, ClauseElement):
@@ -1340,10 +1288,6 @@ class TestPostgresRecursiveCteTraverse:
                 Edge(source=Path("/g/b.md"), target=Path("/g/target.md"), edge_type="refs"),
             ]
             assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
-            # Settle materialized spans & roads for bob.
-            assert (await storage.stat(path=Path("/g/seed.md"), authority=BOB)).success is True
-            await storage._host.settle_rights_materialization()
-            assert (await storage.stat(path=Path("/g/seed.md"), authority=BOB)).success is True
 
             # Opacity across outbound, neighborhood, and meet.
             out = await storage.traverse(method="outbound", path=Path("/g/seed.md"), depth=3, authority=BOB)
@@ -1452,10 +1396,10 @@ class TestPostgresRecursiveCteTraverse:
                         assert f"Index Only Scan using {idx_name}" in plan_text, (method, idx_name, plan_text)
                     assert "Heap Fetches: 0" in plan_text, (method, plan_text)
 
-    async def test_postgres_max_width_road_index_and_large_edge_type_meet_stay_within_limits(self) -> None:
-        """Max-width UTF-8 principal + 1024-byte path fits Postgres B-tree cap; 6450-type meet stays within binds."""
+    async def test_postgres_large_edge_type_meet_stays_within_limits(self) -> None:
+        """A 6,450-type meet stays within the binds."""
         async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
-            # 1. Meet with 6,450 edge_types falls back to chunked iterative walk instead of overflowing binds.
+            # A meet with 6,450 edge_types falls back to chunked iterative walk instead of overflowing binds.
             assert (
                 await storage.write(
                     entries=[Entry(path=Path("/m/a.md"), content="a"), Entry(path=Path("/m/b.md"), content="b")],
@@ -1481,18 +1425,3 @@ class TestPostgresRecursiveCteTraverse:
             assert {str(n.path): n.depth for n in met.nodes} == {"/m/a.md": 0, "/m/b.md": 0}
             assert len(met.edges) == 1
 
-            # 2. Insert a 255-char 4-byte UTF-8 principal and 1024-byte path directly into vfs_rights_roads.
-            long_principal = "😀" * 255
-            long_path = "/" + "a" * 1023
-            async with storage._host.session_factory() as session, session.begin():
-                await session.execute(
-                    insert(storage._host.tables.caller_roads).values(
-                        principal_id=long_principal,
-                        stamp=1,
-                        keeps_folders=0,
-                        parent_path="/",
-                        child_name="a" * 255,
-                        child_path=long_path,
-                        sample_root=long_path,
-                    )
-                )

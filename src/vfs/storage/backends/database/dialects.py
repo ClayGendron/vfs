@@ -239,16 +239,21 @@ class DialectProfile:
     1 ms at 1,000 users), so it takes ``CROSS JOIN`` with the ranges
     driving; Postgres plans the plain ``JOIN`` correctly.
     ``range_settings`` are statements issued in the transaction before a
-    partial caller's read where a dialect cannot pin them at connect time
-    via ``session_settings`` (Postgres pins ``jit = off`` and
-    ``plan_cache_mode = force_custom_plan`` once per connection so range
-    joins avoid JIT overhead and generic-plan switches after five
-    executions). ``range_fence`` names the common-table-expression prefix
+    partial caller's read, scoped to that transaction so that nothing
+    outlives it on a connection a pooler hands to another client: Postgres
+    turns JIT off, because the range branch is misestimated by orders of
+    magnitude and JIT compilation then costs a hundred milliseconds a
+    statement, and forces a custom plan, so a range join bound to the
+    caller's grants is never served a generic plan after five executions.
+    Both ride in one statement, one round trip. ``range_fence`` names the common-table-expression prefix
     that keeps the visible set from being pushed down into the statement
-    that joins it: both SQLite and Postgres use ``MATERIALIZED`` so the
-    union is computed once and probed rather than pushing an outer scan
-    into every branch; ``None`` joins the visible set as a plain derived
-    table on the generic floor.
+    that joins it: SQLite otherwise pushes the outer table into every
+    branch of the union and drives each from it, scanning the unpacked
+    ranges once per outer row (3.9 s against 35 ms for a 52,000-row
+    tree at 10,000 users); ``MATERIALIZED`` computes the union once,
+    every piece a seek, and the outer statement probes it. ``None``
+    joins the visible set as a plain derived table, the measured shape
+    on Postgres.
 
     ``share_lock`` declares the shared lock a mint proves its label under
     (:class:`ShareLock`).
@@ -372,7 +377,10 @@ class DialectProfile:
     the page's range. Postgres takes no hint and keeps its own statistics,
     through autovacuum, which counts a tombstone as a change. SQLAlchemy's
     SQLite compiler drops every table hint, so :func:`_indexed_by` renders
-    this one, and only an ``INDEXED BY`` hint.
+    this one, and only an ``INDEXED BY`` hint. A ranked search's
+    visible-corpus aggregate carries the same hint for the docs' entry
+    index: on a connection that has not loaded the statistics, SQLite
+    otherwise reads a whole epoch of docs for each visible entry.
 
     ``attempts_out_of_reach`` declares that a try of a call's transaction
     runs out of its caller's reach, because SQLAlchemy throws away a
@@ -562,10 +570,9 @@ POSTGRESQL: Final = DialectProfile(
             DurabilityColumn(full=frozenset({"on"}), relaxed=frozenset({"off"})),
         ),
     ),
-    session_settings=("SET jit = off", "SET plan_cache_mode = force_custom_plan"),
     range_source="unnest",
     body_slice="convert_to",
-    range_fence="MATERIALIZED",
+    range_settings=("SELECT set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)",),
     ann_honours_scope=True,
     # Plan-pinned: a BitmapOr of path-index scans with the facts beside the OR, as without them.
     scope_facts_beside_fan=True,
