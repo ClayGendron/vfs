@@ -1,0 +1,43 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+== A. the session was shown v1, another caller wrote v2, the program opens to write blind
+open: opened | commit: REFUSED vfs.conflict.changed (stamp differs; nothing dispatched)
+store: 'v2 by another\n'
+
+== B. the program read v1, another wrote v2, another call of the same session read v2
+commit of the v1-based body: REFUSED vfs.conflict.changed (stamp differs; nothing dispatched)
+store: 'v2 by another\n'
+
+== B2. as B, but another call of the same session writes v2 itself
+commit of the v1-based body: REFUSED vfs.conflict.changed (stamp differs; nothing dispatched)
+store: 'v2 by a line of the session\n'
+
+== C. the program read v1, another appended, the program appended, then rewrites
+append: written v3
+open to rewrite: ESTALE at the open
+commit regardless, with the record: REFUSED vfs.conflict
+store: "line1\nother's line\nprogram's line\n"
+
+== C2. the same through a session
+append: written v3 | open: ESTALE at the open | commit: REFUSED vfs.conflict.changed
+store: "line1\nother's\np\n"
+
+== D. write_guard off: the program read v1, opened, another wrote v2 before the close
+open: opened
+commit: REFUSED vfs.conflict.changed
+store: 'v2 by another\n'
+
+== E. two spellings of one path: read in NFD, another writes, open to write in NFC
+keys: ['/work/café.txt'] | open: ESTALE at the open
+
+== F. a never-read file: another writes between the program's open and its close
+open: opened
+commit: REFUSED vfs.conflict | store: 'v2 by another\n'
+
+== G. a created file: another creates it between the program's open and its close
+open: opened
+commit: REFUSED vfs.exists | store: 'made by another\n'
+
+== H. unlink and rename over a file the run read, after another changed it, through a session
+rename tmp over h: REFUSED vfs.conflict.changed
+unlink h: REFUSED vfs.conflict.changed
+store: 'v2 by another\n'

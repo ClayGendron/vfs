@@ -107,20 +107,20 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-1. H1:
-2. H2:
-3. M1:
-4. M2:
-5. M3:
-6. L1:
-7. L2:
-8. L3:
-9. L4:
-10. L5:
-11. L6:
-12. L7:
-13. L8:
-14. L9:
+1. H1: fixed: decision 9 opens to write by one `stat` with `WRITE_STAT_COLUMNS`, which leaves no stamp; decision 23's `SessionRouter` forwards every keyword; decision 24 gives `SessionGuard.write` and `delete` `if_vid` and `move` `if_vid` and `if_dest_vid`, default `None`, a differing stamp refusing `vfs.conflict.changed` with nothing dispatched and the given vid otherwise sent in the one kernel call, with `write_guard` on or off; decision 13 states that no version the run did not see is replaced untold; Choice 1 and the tests are as the fix text, the guard's test in `tests/base/test_session_guard.py`, where the guard's tests live (`tests/test_session_guard.py` does not exist); re-run as verb calls against a sketch of the amended guard, cases A, B, B2, D and H refused with the other caller's bytes kept (`probes/part-4/part_4_whether_the_amended_guard_loses_an_update.txt`); the plan's row was amended outside this file.
+2. H2: fixed: decision 10 says an append's commit leaves the record as it was, citing `session_guard.py:696-697`; decision 13 adds the appended case; decision 18 keeps the append unguarded; test `test_an_append_leaves_the_record_and_a_later_rewrite_is_refused`; re-run, cases C and C2: `ESTALE` at the open, a forced commit `conflict`, both lines kept.
+3. M1: fixed: a section "Decisions of part 3 this part amends" names part 3's decisions 2, 3, 8, 9, 11, 12, 15, 16, 17, 19 and 21 and its Security bound, each with what it said and what it now says for a path the run changed; Security carries the fix text's sentence on `hold_bytes` after a revoke; the plan's seam is the plan's file, amended outside this spec.
+4. M2: fixed: decision 5 says a read handle opened before the pending body answers from it, its window dropped, takes the run's last commit's version and hash after the last pending handle closes, and answers `ESTALE` once that commit was refused; test `test_a_reader_opened_before_a_write_sees_the_write_and_is_not_refused` with the refused case; reasoned, not run (Not checked says so).
+5. M3: fixed: decision 10 keys the record and the pending bodies by `normalize_path`, as the guard keys its stamps (`session_guard.py:734-738`); test `test_two_spellings_of_one_path_share_one_record`; re-run, case E: NFD read and NFC open are one key, `ESTALE`.
+6. L1: fixed: 23 statements for a new file, 17 to 23 in Cost, about 260,000 for 10,000 files.
+7. L2: fixed: the Cost row says two more copies at a text commit and one at a bytes commit, about three times `hold_bytes` and the engine's copy, counted by part 5.
+8. L3: fixed: decision 13's case "A file read again" says a read moves the record and what bytes kept from the earlier read then do.
+9. L4: fixed: decision 10 says `mkdir` sets nothing and the record never holds a directory; decision 16 says a refused commit of a pending source answers the `rename` and nothing is moved.
+10. L5: fixed: decision 6 answers the errno part 5's table names, `EFBIG` unless part 5 names another.
+11. L6: fixed: the Cost row's bound is about 5,000 new files at the default `verb_calls` of 10,000, part 5 sets the figure, no designed cap.
+12. L7: fixed: decision 19's rules make a `not_found` answering a commit or `move` that carried a vid `ESTALE`, and keep `ENOENT` for a missing parent under an `absent` guard.
+13. L8: fixed: decision 22 says part 8 lists the bit difference for `sed -i`.
+14. L9: fixed: tests `test_no_change_carries_a_request_key_and_edit_is_never_called`, `test_mkdir_is_one_mkdir` and `test_rename_commits_a_pending_source_first` are in the list.
 
 ## Verdict
 
