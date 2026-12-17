@@ -1071,6 +1071,11 @@ async def words_held(mount: Mount, who: Authority) -> frozenset[str] | list[Resu
     return frozenset(word.name for word in words if LEVEL_RANK[rungs[word.seam]] >= need)
 
 
+async def tool_rungs(mount: Mount, seam_paths: Sequence[Path], who: Authority) -> dict[Path, Rung] | list[ResultError]:
+    """The rung *who* holds at each seam path on the root *mount*; a word vfs ships is answered by the catalogue."""
+    return await _ask_rungs(mount, seam_paths, who)
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers — rights, listings, glob, grep, row projection, and exec
 # ---------------------------------------------------------------------------

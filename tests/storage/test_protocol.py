@@ -32,6 +32,7 @@ from vfs.storage import (
     SupportsAcceptBody,
     SupportsAdmits,
     SupportsClose,
+    SupportsHeldEnds,
     SupportsHolds,
     SupportsInstallExtensions,
     SupportsModes,
@@ -586,3 +587,12 @@ async def test_rungs_at_is_a_protocol_of_its_own(tmp_path: FilePath) -> None:
         await sqlite.close()
         await postgres.close()
         await memory.close()
+
+
+def test_a_storage_that_serves_rungs_at_takes_held_on_its_edge_verbs_and_its_walk() -> None:
+    assert {"Held", "SupportsHeldEnds"} <= set(vfs.storage.__all__)
+    assert "SupportsHeldEnds" not in vfs.__all__
+    assert issubclass(DatabaseStorage, SupportsHeldEnds)
+    for name in ("mkedge", "rmedge", "traverse"):
+        held = inspect.signature(getattr(DatabaseStorage, name)).parameters["held"]
+        assert held.kind is inspect.Parameter.KEYWORD_ONLY and held.default == frozenset()

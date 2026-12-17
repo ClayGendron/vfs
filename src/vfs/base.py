@@ -65,7 +65,7 @@ from vfs.authority import (
     runs_anonymous,
     warn_if_system_default,
 )
-from vfs.call_ids import current_session, note_current_mount
+from vfs.call_ids import current_session, no_session_scope, note_current_mount
 from vfs.call_log import LOG_LIFETIME, CallLog, logged_as, logs_calls, validate_log_options
 from vfs.caller_rights import shown_rights
 from vfs.catalogue import (
@@ -311,6 +311,7 @@ from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.dispatch import dispatch_storage
 from vfs.storage.replace import EditOperation
 from vfs.storage.session_changes import CONFIRM_DEADLINE, REWIND_UNDOES, Filing, records_changes
+from vfs.tool_edges import ToolEnd, anchor_entries, at_face, end_in_view, held_seams, prove_tool_ends
 from vfs.tool_input import TOOL_INPUT_BYTES, input_budget_run
 from vfs.turns import decode_shell_state, encode_shell_state
 from vfs.views import GrepViewOptions, row_ceiling_warning
@@ -5405,6 +5406,8 @@ class AsyncVirtualFileSystem(Kernel):
         groups: dict[Path, tuple[Mount, list[Edge]]] = {}
         seen: set[tuple[Path, Path, str]] = set()
         item_mounts: list[Path] = []
+        tool_ends: list[ToolEnd] = []
+        proven: list[ToolEnd] = []
         for raw_source, raw_target, raw_type, weight, distance in rows:
             src_full = self._resolve_face_path(raw_source)
             if isinstance(src_full, ResultError):
@@ -5416,6 +5419,12 @@ class AsyncVirtualFileSystem(Kernel):
                 if is_face_trash_path(endpoint):
                     detail = f"{label} must not be a trash path beneath '{TRASH_VIEW}': {endpoint}"
                     return refused(op, classified(ErrorKind.invalid, endpoint, detail=detail))
+            src_seam = end_in_view(src_full)
+            if isinstance(src_seam, ResultError):
+                return refused(op, src_seam)
+            tgt_seam = end_in_view(tgt_full)
+            if isinstance(tgt_seam, ResultError):
+                return refused(op, tgt_seam)
             identity = (src_full, tgt_full, raw_type)
             if identity in seen:
                 detail = f"duplicate {raw_type} edge in batch"
@@ -5423,10 +5432,17 @@ class AsyncVirtualFileSystem(Kernel):
             seen.add(identity)
             src_terminal = self._resolve_terminal(src_full)
             tgt_terminal = self._resolve_terminal(tgt_full)
+            named = [
+                ToolEnd(full, seam, position)
+                for full, seam, position in ((src_full, src_seam, "source"), (tgt_full, tgt_seam, "target"))
+                if seam is not None
+            ]
+            tool_ends += named
+            proven += [end for end in named if op == "mkedge" or end.position == "source"]
             try:
                 edge = Edge(
-                    source=src_terminal.rel,
-                    target=tgt_terminal.rel,
+                    source=src_terminal.rel if src_seam is None else src_seam,
+                    target=tgt_terminal.rel if tgt_seam is None else tgt_seam,
                     edge_type=raw_type,
                     weight=weight,
                     distance=distance,
@@ -5436,9 +5452,13 @@ class AsyncVirtualFileSystem(Kernel):
             if src_terminal.mount.path != tgt_terminal.mount.path:
                 detail = "the edge's endpoints resolve to different mounts"
                 return refused(op, classified(ErrorKind.cross_mount, src_full, target=tgt_full, detail=detail))
-            # An edge write mutates both endpoints' metadata sets, so
-            # both endpoint paths must be writable.
-            err = self._gate_entry(src_terminal.mount, op, write_rels=(src_terminal.rel, tgt_terminal.rel))
+            # An edge write mutates both endpoints' metadata sets, so both must be writable; a tool's by its maps.
+            pairs = ((src_terminal.rel, src_seam), (tgt_terminal.rel, tgt_seam))
+            file_rels = tuple(rel for rel, seam in pairs if seam is None)
+            err = self._gate_entry(src_terminal.mount, op, write_rels=file_rels)
+            for end in named:
+                if err is None:
+                    err = check_writable_composed(self._permission_layers(end.face), op)
             if err is not None:
                 return refused(op, err)
             _b, group = groups.setdefault(src_terminal.mount.path, (src_terminal.mount, []))
@@ -5448,20 +5468,70 @@ class AsyncVirtualFileSystem(Kernel):
         mounts = [mount for mount, _ in groups.values()]
         if request_key is not None and (unkept := replay_refusal(mounts)) is not None:
             return refused(op, unkept)
+        who = caller_for(authority, self._default_authority, op=op)
+        if proven:
+            root = self._mounts[ROOT]
+            refusals = await prove_tool_ends(self._catalogue, root, op, proven, who)
+            if refusals:
+                return refused(op, *refusals)
         extra: dict[str, Any] = {"provenance": provenance} if provenance is not None else {}
         if request_key is not None:
             extra["request_key"] = request_key
-        plan = tuple(_PlanSlot(mount, {"edges": group, **extra}) for mount, group in groups.values())
+        seams = {end.seam for end in tool_ends}
+        if op == "mkedge" and seams:
+            made = await self._make_anchors(self._mounts[ROOT], seams)
+            if made is not None:
+                return refused(op, made)
+        plan = tuple(
+            _PlanSlot(mount, {"edges": group, **extra, **self._held_ends(mount, group, seams, who)})
+            for mount, group in groups.values()
+        )
         return await self._admit_and_dispatch(
             op,
             Rows[EdgeChange],
             call,
             plan=plan,
             narrow=(None if listed is None else partial(_narrow_batch_call, call, "edges", listed, item_mounts)),
-            dispatch=lambda slot: self._dispatch_entry(
-                slot.mount, op, Rows[EdgeChange], authority=authority, **slot.arguments
-            ),
+            dispatch=lambda slot: self._dispatch_edges(slot, op, tool_ends, authority=authority),
         )
+
+    async def _dispatch_edges(
+        self,
+        slot: _PlanSlot,
+        op: Literal["mkedge", "rmedge"],
+        tool_ends: Sequence[ToolEnd],
+        *,
+        authority: Authority | None,
+    ) -> Rows[EdgeChange]:
+        """Send one mount's edges to its storage; a tool's seam address in the answer is put back at the face."""
+        result = await self._dispatch_entry(slot.mount, op, Rows[EdgeChange], authority=authority, **slot.arguments)
+        return at_face(result, tool_ends) if tool_ends and slot.mount.path == ROOT else result
+
+    def _held_ends(self, mount: Mount, group: Sequence[Edge], seams: set[Path], who: Authority) -> dict[str, object]:
+        """The ``held`` keyword for one mount's edges: the words vfs ships among their tool ends, or nothing."""
+        named = {end for edge in group for end in (edge.source, edge.target) if end in seams}
+        held = held_seams(self._catalogue, mount, named, who) if named else frozenset()
+        return {"held": held} if held else {}
+
+    async def _make_anchors(self, mount: Mount, seams: set[Path]) -> ResultError | None:
+        """Write, as the system and outside any session, the anchor of each of *seams* the root storage lacks."""
+        system = Authority.system()
+        with no_session_scope():
+            found = await self._call_storage(mount, "stat", Rows[EntryRow], authority=system, paths=sorted(seams))
+            missing = seams - {row.path for row in found.rows}
+            if not missing:
+                return None
+            written = await self._call_storage(
+                mount,
+                "write",
+                Rows[Change],
+                authority=system,
+                entries=anchor_entries(missing),
+                if_absent=True,
+                parents=True,
+            )
+        # A rival call that wrote the same anchor first leaves it made.
+        return next((e for e in written.errors if e.is_fatal and e.kind != ErrorKind.exists), None)
 
     # -------------------------------------------------------------------
     # hop budget — loops survived, not detected

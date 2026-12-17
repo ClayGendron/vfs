@@ -9,7 +9,7 @@ session, and ``rights`` does the judging.
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING, Final, cast
+from typing import TYPE_CHECKING, Final, Protocol, cast
 
 from sqlalchemy import select
 
@@ -34,8 +34,15 @@ if TYPE_CHECKING:
     from vfs.storage.backends.database.engine import EngineHost
     from vfs.storage.backends.database.rights import Resolution, WriteGate
     from vfs.storage.grants import PostureRows
+    from vfs.storage.protocol import Held
 
-    GateFor = Callable[[AsyncSession, Authority, Needs], Awaitable[WriteGate | ResultError]]
+    class GateFor(Protocol):
+        """The storage's write gate for one call: its session, its caller and the verb's rungs, and any held paths."""
+
+        def __call__(
+            self, session: AsyncSession, who: Authority, needs: Needs, /, *, held: Held = ...
+        ) -> Awaitable[WriteGate | ResultError]: ...
+
     ResolveFor = Callable[[AsyncSession, Authority], Awaitable[Resolution | ResultError]]
     RungsSnapshot = tuple[Resolution, PostureRows] | ResultError
     ReadRungs = Callable[[Callable[[AsyncSession], Awaitable[RungsSnapshot]]], Awaitable[RungsSnapshot]]

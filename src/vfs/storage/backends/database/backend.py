@@ -23,7 +23,6 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from datetime import UTC, datetime
-from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar, assert_never, cast
 
 from sqlalchemy import update
@@ -1289,7 +1288,6 @@ class DatabaseStorage:
         held: Held = frozenset(),
     ) -> Rows[EdgeChange]:
         host = self._host
-        gate_for = partial(self._gate, held=held)
         who = self._named(authority)
         keyed = await self._prepare_keyed(
             MkedgeCall(edges=edges, provenance=provenance), request_key, authority, Rows[EdgeChange]
@@ -1298,7 +1296,7 @@ class DatabaseStorage:
             return keyed
 
         async def run(session: AsyncSession) -> Rows[EdgeChange]:
-            judged = await judge_mkedge(session, host, gate_for, who, edges=edges, provenance=provenance)
+            judged = await judge_mkedge(session, host, self._gate, who, edges=edges, provenance=provenance, held=held)
             if judged.refusals:
                 return refused("mkedge", *judged.refusals)
             return await mkedge_rows(
@@ -1324,14 +1322,13 @@ class DatabaseStorage:
         held: Held = frozenset(),
     ) -> Rows[EdgeChange]:
         host = self._host
-        gate_for = partial(self._gate, held=held)
         who = self._named(authority)
         keyed = await self._prepare_keyed(RmedgeCall(edges=edges), request_key, authority, Rows[EdgeChange])
         if isinstance(keyed, Rows):
             return keyed
 
         async def run(session: AsyncSession) -> Rows[EdgeChange]:
-            judged = await judge_rmedge(session, host, gate_for, who, edges=edges)
+            judged = await judge_rmedge(session, host, self._gate, who, edges=edges, held=held)
             if judged.refusals:
                 return refused("rmedge", *judged.refusals)
             assert judged.gate is not None
