@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import httpx2
+import pytest
 from sqlalchemy import select
 
-from tests.support.mcp_http import RESOURCE_TEXT, RESOURCE_URI, RecordingServer, status
+from tests.support.mcp_http import RESOURCE_TEXT, RESOURCE_URI, RecordingServer, StandingStream, status
 from tests.support.per_caller import CountingStore, bearers, token_for
 from vfs import AsyncVirtualFileSystem, Authority, Credential, Principal
 from vfs.mcp_servers import pool as pool_module
@@ -22,10 +23,8 @@ from vfs.mcp_servers.pool import (
     STORE_TIMEOUT_DETAIL,
 )
 from vfs.mcp_servers.snapshot import resource_id_of
+from vfs.mcp_servers.transport import CREDENTIAL_REFUSED_PHRASE
 from vfs.results import ErrorKind
-
-if TYPE_CHECKING:
-    import pytest
 
 SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
@@ -386,3 +385,92 @@ async def test_a_token_that_expired_refuses_no_caller(monkeypatch: pytest.Monkey
         assert store.rejected_with == [], "no caller was refused for a token that merely expired"
     finally:
         await fs.close()
+
+    # A standing stream answered 401 once the connection is live ends it with nothing sent again.
+    clock[0] = 1_000.0
+    store = _ExpiringStore()
+    server, stream = RecordingServer(), StandingStream()
+    server.override["GET"] = stream
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mcp("mail", URL, credentials=store)
+    try:
+        assert (await fs.exec(TOOL, authority=ANN)).success
+        pool = fs._mcp.pools["mail"]
+        owner = pool.live_owner(ANN)
+        assert owner is not None
+        await _until(lambda: stream.opened == 1)
+        store.expired, stream.refuse = True, "old"
+        stream.release.set()
+        await _until(lambda: owner.is_done)
+        stream.release = asyncio.Event()
+        assert stream.refused == ["old"], "the refused credential reached the stream's GET once"
+        assert [seen for seen in server.seen if seen.method == "DELETE"] == [], "no closing request"
+        assert pool.live_owner(ANN) is None
+        asked = len(store.asked)
+        assert (await fs.exec(TOOL, authority=ANN)).success, "no instant: the next operation asks and opens"
+        assert len(store.asked) == asked + 1 and bearers(server, "initialize")[-1] == "new"
+        assert store.rejected_with == [] and stream.refused == ["old"]
+    finally:
+        await fs.close()
+
+    # The same 401 on a static server's stream breaks the connection and answers no caller.
+    server, stream = RecordingServer(), StandingStream()
+    server.override["GET"] = stream
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mcp("maps", URL, credentials=Credential.bearer("fixed"))
+    try:
+        owner = fs._mcp.servers["maps"]
+        await _until(lambda: stream.opened == 1)
+        stream.refuse = "fixed"
+        stream.release.set()
+        await _until(lambda: not owner.is_connected)
+        stream.release = asyncio.Event()
+        await asyncio.sleep(0.05)
+        assert stream.refused == ["fixed"] and not owner.is_done
+        stream.refuse = None
+        refused_generation = owner._generation
+        assert (await fs.exec("/mcp/maps/tools/act", authority=SYSTEM)).success, "a later operation reconnects"
+        # A refusal of an earlier connection's stream stops nothing of the one now live.
+        owner._on_stream_refused(refused_generation)
+        assert owner.is_connected and owner.carrier is not None and not owner.carrier.stopped
+    finally:
+        await fs.close()
+
+    # A stream refused while the connection opens fails the open, as a 401 to the open would.
+    server, stream = _ListsAfterTheStream(), StandingStream(refuse="fixed")
+    server.stream = stream
+    server.override["GET"] = stream
+    fs = AsyncVirtualFileSystem()
+    try:
+        with pytest.raises(ConnectionError, match=CREDENTIAL_REFUSED_PHRASE):
+            await fs.add_mcp("maps", URL, credentials=Credential.bearer("fixed"))
+        assert stream.refused == ["fixed"]
+    finally:
+        await fs.close()
+    store = CountingStore()
+    server, stream = _ListsAfterTheStream(), StandingStream(refuse=token_for(ANN))
+    server.stream = stream
+    server.override["GET"] = stream
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mcp("mail", URL, credentials=store)
+    try:
+        opened = await fs.exec(TOOL, authority=ANN)
+        assert (opened.exit_code, opened.errors[0].kind) == (126, ErrorKind.permission_denied)
+        assert opened.errors[0].message.endswith(CALLER_REFUSED_DETAIL)
+        assert stream.refused == [token_for(ANN)] and server.rpc_seen("tools/call") == []
+    finally:
+        await fs.close()
+
+
+class _ListsAfterTheStream(RecordingServer):
+    """A server that answers ``tools/list`` only once its standing stream has refused a GET."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stream = StandingStream()
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if request.method == "POST" and b'"tools/list"' in await request.aread():
+            await _until(lambda: bool(self.stream.refused))
+        return await super().handle_async_request(request)

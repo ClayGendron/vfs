@@ -63,7 +63,7 @@ from vfs.rendering.seam import load_library
 from vfs.results import ErrorKind
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable
 
 # JSON-RPC error codes checked structurally (never by reading SDK error messages).
 CODE_CONNECTION_CLOSED: Final = -32000
@@ -465,12 +465,16 @@ async def open_mcp_client(
     target: ServerTarget,
     *,
     frame_bytes: int,
+    on_stream_refused: Callable[[], None] | None = None,
 ) -> AsyncGenerator[Any, None]:
-    """Open and yield one MCP SDK ``Client`` with no cache, no callbacks, and bounded SSE frames."""
+    """Open and yield one MCP SDK ``Client`` with no cache, no callbacks, and bounded SSE frames.
+
+    *on_stream_refused* is called, in the task that sent it, when a GET of the standing stream is answered 401.
+    """
     sdk = require_mcp_sdk()
     if isinstance(target, HttpTarget):
         inner = build_http_transport()
-        observed = make_observed_transport(sdk.httpx2, inner, frame_bytes)
+        observed = make_observed_transport(sdk.httpx2, inner, frame_bytes, on_stream_refused=on_stream_refused)
         timeout = sdk.httpx2.Timeout(30.0, read=300.0)
         http_client = sdk.httpx2.AsyncClient(transport=observed, timeout=timeout, auth=target.carrier)
         async with http_client:
@@ -492,8 +496,14 @@ def make_observed_transport(
     httpx_mod: Any,
     inner: Any,
     max_sse_event_size: int,
+    *,
+    on_stream_refused: Callable[[], None] | None = None,
 ) -> Any:
-    """Wrap *inner* ``httpx2.AsyncBaseTransport`` to record HTTP status, content type, JSON body, and SSE breaches."""
+    """Wrap *inner* ``httpx2.AsyncBaseTransport`` to record HTTP status, content type, JSON body, and SSE breaches.
+
+    A GET of the standing stream answered 401 is told to *on_stream_refused*, the one place that status is kept,
+    since the SDK swallows a failed GET and tries again.
+    """
 
     class _ObservedBodyStream(httpx_mod.AsyncByteStream):
         def __init__(self, stream: Any, obs: HttpObservation, limit: int | None) -> None:
@@ -618,6 +628,8 @@ def make_observed_transport(
                     elif request.method == "GET" and request.headers.get("last-event-id") is not None:
                         obs.resumption_failed = True
                 raise
+            if request.method == "GET" and response.status_code == 401 and on_stream_refused is not None:
+                on_stream_refused()
             if obs is None:
                 return response
             ct = response.headers.get("content-type", "").lower()

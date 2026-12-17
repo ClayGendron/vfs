@@ -6,11 +6,17 @@ it, with its method, URL and headers recorded before it is answered. It speaks
 the 2025-06-18 protocol with a session, lists one tool ``act`` and one text
 resource, and answers a call with the text ``ok``. ``override`` answers a
 JSON-RPC method, or the GET of the standing stream, or a DELETE, in place of
-the default, so a test can answer 401, redirect, or echo.
+the default, so a test can answer 401, redirect, or echo. :class:`StandingStream`
+is such an override for the GET: it holds the stream open until released, and
+answers 401 to a bearer it is told to refuse. :func:`serve_on_loopback` serves a
+recording server on a socket of ``127.0.0.1``, so a connection reaches it through
+the HTTP library's own transport.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -18,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 import httpx2
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable
 
 # The URI of the one resource the server lists, and the body it answers a read of it with.
 RESOURCE_URI = "http://mock/doc"
@@ -98,6 +104,72 @@ class RecordingServer(httpx2.AsyncBaseTransport):
         if req_id is not None:
             return json_reply(request, error(req_id, -32601, "Method not found"))
         return httpx2.Response(202, request=request)
+
+
+@dataclass(eq=False)
+class StandingStream:
+    """The GET of the standing stream: held open until :attr:`release` is set, then ended with a retry of 0 ms.
+
+    A GET whose bearer is :attr:`refuse` is answered 401 and recorded in :attr:`refused`;
+    every GET that was answered a stream is counted in :attr:`opened`.
+    """
+
+    refuse: str | None = None
+    release: asyncio.Event = field(default_factory=asyncio.Event)
+    opened: int = 0
+    refused: list[str] = field(default_factory=list)
+
+    def __call__(self, request: httpx2.Request, _body: Any) -> httpx2.Response:
+        bearer = request.headers.get("authorization", "").removeprefix("Bearer ")
+        if self.refuse is not None and bearer == self.refuse:
+            self.refused.append(bearer)
+            return httpx2.Response(401, request=request)
+        self.opened += 1
+        release = self.release
+
+        async def _events() -> AsyncIterator[bytes]:
+            await release.wait()
+            yield b"retry: 0\n\n"
+
+        headers = {"content-type": "text/event-stream"}
+        return httpx2.Response(200, headers=headers, content=_events(), request=request)
+
+
+@contextlib.asynccontextmanager
+async def serve_on_loopback(server: RecordingServer) -> AsyncGenerator[str]:
+    """Serve *server* over HTTP/1.1 on a socket of ``127.0.0.1``, one request a connection; yields the MCP URL."""
+
+    async def _one(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            head = (await reader.readuntil(b"\r\n\r\n")).decode("latin-1").split("\r\n")
+            method, target, _version = head[0].split(" ", 2)
+            headers = [(name, value) for name, _, value in (line.partition(": ") for line in head[1:] if line)]
+            length = int({name.lower(): value for name, value in headers}.get("content-length", "0"))
+            content = await reader.readexactly(length) if length else b""
+            request = httpx2.Request(method, f"http://127.0.0.1{target}", headers=headers, content=content)
+            response = await server.handle_async_request(request)
+            payload = await response.aread()
+            lines = [f"HTTP/1.1 {response.status_code} {response.reason_phrase}"]
+            lines += [f"{k}: {v}" for k, v in response.headers.items() if k.lower() not in _HOP_HEADERS]
+            lines += [f"content-length: {len(payload)}", "connection: close", "", ""]
+            writer.write("\r\n".join(lines).encode("latin-1") + payload)
+            await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            writer.close()
+
+    listening = await asyncio.start_server(_one, "127.0.0.1", 0)
+    port = listening.sockets[0].getsockname()[1]
+    try:
+        yield f"http://127.0.0.1:{port}/mcp"
+    finally:
+        listening.close()
+        await listening.wait_closed()
+
+
+# Headers of one hop that the loopback server writes itself.
+_HOP_HEADERS = frozenset({"content-length", "transfer-encoding", "connection"})
 
 
 def ok(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:

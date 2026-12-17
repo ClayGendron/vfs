@@ -190,6 +190,8 @@ class ServerOwner:
         self._uri_namer = uri_namer
         self._carrier: Carrier | None = target.carrier if isinstance(target, HttpTarget) else None
         self._credential_refused = False
+        # The server answered 401 to the standing stream of the current connection.
+        self._stream_refused = False
 
         self._snapshot: ServerSnapshot | None = None
         # The walk's own time and time to live, since a shared snapshot is no one walk's.
@@ -659,6 +661,9 @@ class ServerOwner:
                 self._generation += 1
                 gen = self._generation
                 self._break_requested = False
+                if self._stream_refused and self._carrier is not None:
+                    self._carrier.resume()
+                self._stream_refused = False
                 connect_deadline = Deadline.after(MCP_CONNECT_MS / 1000.0)
                 try:
                     async with contextlib.AsyncExitStack() as stack:
@@ -716,9 +721,7 @@ class ServerOwner:
         leave = _ClientLeave(self._name, deadline)
         try:
             async with scope:
-                client = await stack.enter_async_context(
-                    leave.around(open_mcp_client(self._target, frame_bytes=self._frame_bytes))
-                )
+                client = await stack.enter_async_context(leave.around(self._open_client()))
                 phase = "walk"
                 walked = await self._walk_client(client, deadline)
                 snap = self._shelve(walked)
@@ -734,7 +737,7 @@ class ServerOwner:
                     raise
                 return None
             if initial:
-                refused = self._carrier is not None and obs.status_code == 401
+                refused = self._carrier is not None and (obs.status_code == 401 or self._stream_refused)
                 self._credential_refused = refused
                 err = classify_connect_error(self._name, self._target, phase, exc, credential_refused=refused)
                 if self._initial_ready is not None and not self._initial_ready.done():
@@ -827,6 +830,37 @@ class ServerOwner:
             self._carrier.stop()
         self._request_break(generation)
         self.signal_stop()
+
+    def _open_client(self) -> contextlib.AbstractAsyncContextManager[Any]:
+        """The client of the next connection; a credentialed one tells the owner of its stream's 401."""
+        if self._carrier is None:
+            return open_mcp_client(self._target, frame_bytes=self._frame_bytes)
+        refused = partial(self._on_stream_refused, self._generation)
+        return open_mcp_client(self._target, frame_bytes=self._frame_bytes, on_stream_refused=refused)
+
+    def _on_stream_refused(self, generation: int) -> None:
+        """The server answered 401 to a GET of connection *generation*'s standing stream: stop it and end it.
+
+        The carrier stops every later request of the connection, so the SDK's next attempt sends nothing.
+        A live connection of a caller ends with no closing request and no reconnect, and a static one breaks;
+        neither answers a caller. During a connect, the connect fails at once, as a 401 to it would.
+        """
+        if generation != self._generation or self._stopped:
+            return
+        if self._carrier is not None:
+            self._carrier.stop()
+        self._stream_refused = True
+        opening = self._initial_ready is not None and not self._initial_ready.done()
+        if self._acts_as_caller and (self._connected or not opening):
+            self._end_refused(generation)
+            return
+        if self._connected:
+            self._request_break(generation)
+            return
+        scope = self._active_connect_scope
+        if scope is not None:
+            with contextlib.suppress(RuntimeError):
+                scope.reschedule(-1.0)
 
     def _request_break(self, generation: int) -> None:
         if generation == self._generation and not self._break_requested:

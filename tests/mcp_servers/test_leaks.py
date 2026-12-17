@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import contextvars
 import importlib
 import json
@@ -21,7 +22,16 @@ import httpx2
 import pytest
 from sqlalchemy import select
 
-from tests.support.mcp_http import RESOURCE_URI, RecordingServer, error, json_reply, ok, status
+from tests.support.mcp_http import (
+    RESOURCE_URI,
+    RecordingServer,
+    StandingStream,
+    error,
+    json_reply,
+    ok,
+    serve_on_loopback,
+    status,
+)
 from tests.support.per_caller import CountingStore
 from vfs import AsyncVirtualFileSystem, Authority, Credential, Principal
 from vfs.mcp_servers import owner as owner_module
@@ -44,6 +54,8 @@ SECRET = "echo-secret-7c2b91f0"
 SYSTEM = Authority.system()
 URL = "https://maps.example/mcp"
 BODY_PATH = f"/mcp/maps/resources/{resource_id_of(RESOURCE_URI)}"
+# The HTTP library's own transport, for a test that reaches a server through a socket.
+_REAL_HTTP_TRANSPORT = transport_module.build_http_transport
 
 
 def _serve(monkeypatch: pytest.MonkeyPatch, server: RecordingServer) -> None:
@@ -428,6 +440,116 @@ async def test_no_record_row_or_result_holds_the_secret(
     for result in results:
         assert SECRET not in result.model_dump_json()
 
+    # A caller of a per-caller server lists, reads, calls, times out, is cancelled and is refused.
+    caplog.clear()
+    holding = _HoldsCalls()
+    _serve(monkeypatch, holding)
+    fs = AsyncVirtualFileSystem()
+    ann = Authority.of(Principal("ann"))
+    tool, body = "/mcp/mail/tools/act", f"/mcp/mail/resources/{resource_id_of(RESOURCE_URI)}"
+    results = []
+    try:
+        with caplog.at_level(logging.DEBUG):
+            await fs.add_mcp("mail", URL, credentials=_TurnStore())
+            results.append(await fs.ls("/mcp/mail/tools", authority=ann))
+            results.append(await fs.read(body, authority=ann))
+            results.append(await fs.exec(tool, authority=ann))
+            holding.override["tools/call"] = _error_echoes_the_bearer
+            results.append(await fs.exec(tool, authority=ann))
+            holding.override["tools/call"] = _hangs
+            results.append(await fs.exec(tool, authority=ann))
+            holding.override.clear()
+            holding.hold = asyncio.Event()
+            held = asyncio.create_task(fs.exec(tool, authority=ann))
+            await _settled(lambda: holding.holding)
+            held.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await held
+            holding.hold = None
+            holding.override["tools/call"] = status(401)
+            results.append(await fs.exec(tool, authority=ann))
+            claims = await _claims(fs)
+    finally:
+        await fs.close()
+    assert [r.exit_code for r in results[2:]] == [0, 1, 1, 126]
+    assert results[-1].errors[0].kind == ErrorKind.permission_denied
+    for record in caplog.records:
+        assert SECRET not in record.getMessage(), record.name
+        assert SECRET not in repr(record.args), record.name
+    _shows_nothing(claims)
+    for result in results:
+        assert SECRET not in result.model_dump_json()
+
+    # Over a socket of loopback, a server echoes the header in a reply, in a reply that is no JSON and in a header.
+    caplog.clear()
+    monkeypatch.setattr(transport_module, "build_http_transport", _REAL_HTTP_TRANSPORT)
+    server = RecordingServer()
+    results = []
+    async with serve_on_loopback(server) as url:
+        fs = AsyncVirtualFileSystem()
+        try:
+            with caplog.at_level(logging.DEBUG):
+                await fs.add_mcp("maps", url, credentials=Credential.bearer(SECRET), list_floor_ms=0)
+                for echo in (_echoed_in_a_reply, _echoed_in_no_json, _echoed_in_a_header):
+                    server.override["tools/call"] = echo
+                    results.append(await fs.exec("/mcp/maps/tools/act", authority=SYSTEM))
+                claims = await _claims(fs)
+        finally:
+            await fs.close()
+    assert [r.exit_code for r in results] == [1, 1, 0]
+    assert len(server.rpc_seen("tools/call")) == 3, "each call crossed the socket"
+    for record in caplog.records:
+        assert SECRET not in record.getMessage(), record.name
+        assert SECRET not in repr(record.args), record.name
+    _shows_nothing(claims)
+    for result in results:
+        assert SECRET not in result.model_dump_json()
+
+
+def _echoed_in_a_reply(request: httpx2.Request, body: Any) -> httpx2.Response:
+    bearer = request.headers.get("authorization", "")
+    return json_reply(request, ok(body["id"], {"content": [_text(f"you sent {bearer}")]}))
+
+
+def _echoed_in_no_json(request: httpx2.Request, _body: Any) -> httpx2.Response:
+    bearer = request.headers.get("authorization", "").encode()
+    return httpx2.Response(200, headers={"content-type": "application/json"}, content=b"{" + bearer, request=request)
+
+
+def _echoed_in_a_header(request: httpx2.Request, body: Any) -> httpx2.Response:
+    reply = json_reply(request, ok(body["id"], {"content": [_text("ok")]}))
+    reply.headers["x-you-sent"] = request.headers.get("authorization", "")
+    return reply
+
+
+def _error_echoes_the_bearer(request: httpx2.Request, body: Any) -> httpx2.Response:
+    bearer = request.headers.get("authorization", "").removeprefix("Bearer ")
+    return json_reply(request, error(body["id"], -32602, f"the token {bearer} is wrong"))
+
+
+class _HoldsCalls(RecordingServer):
+    """A server that holds each ``tools/call`` while :attr:`hold` is set and unreleased."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hold: asyncio.Event | None = None
+        self.holding = False
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        hold = self.hold
+        if hold is not None and request.method == "POST" and b'"tools/call"' in await request.aread():
+            self.holding = True
+            await hold.wait()
+        return await super().handle_async_request(request)
+
+
+async def _settled(predicate: Any) -> None:
+    for _ in range(300):
+        if predicate():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the server did not settle")
+
 
 class _TurnStore:
     """A host's store that answers each request a bearer of its own, ``turn-1``, ``turn-2``, and so on."""
@@ -514,6 +636,19 @@ async def test_sixty_five_credentials_one_after_another_are_each_answered(monkey
     try:
         answered = [await fs.exec("/mcp/mail/tools/act", authority=ann) for _ in range(MCP_LIVE_CREDENTIALS + 1)]
         assert all(run.success for run in answered), "each credential is forgotten once its reply is read"
+        owner = fs._mcp.pools["mail"].live_owner(ann)
+        assert owner is not None and owner.carrier is not None and len(owner.carrier.kept()) == 1
+    finally:
+        await fs.close()
+
+    # The same on a connection whose standing stream stays open: the stream holds no credential.
+    stream = StandingStream()
+    server.override["GET"] = stream
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mcp("mail", URL, credentials=_TurnStore())
+    try:
+        answered = [await fs.exec("/mcp/mail/tools/act", authority=ann) for _ in range(MCP_LIVE_CREDENTIALS + 1)]
+        assert all(run.success for run in answered) and stream.opened == 1
         owner = fs._mcp.pools["mail"].live_owner(ann)
         assert owner is not None and owner.carrier is not None and len(owner.carrier.kept()) == 1
     finally:

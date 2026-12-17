@@ -209,6 +209,10 @@ class Carrier:
         """Stop every later request of this connection before a byte, the closing request included."""
         self._stopped = True
 
+    def resume(self) -> None:
+        """Send requests again: a static server's next connection, after its last one's stream was refused."""
+        self._stopped = False
+
     def __call__(self, request: Any) -> Any:
         url = request.url
         if self._stopped or url.userinfo or _origin_of(url) != self._origin:
