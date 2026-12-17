@@ -627,8 +627,8 @@ pub use command::{
     Expanded, HostOutcome, call_function, exec_command, nest, run_program, run_program_with_path,
 };
 pub use lookup::{
-    ExecOutcome, NotRunnableReason, execute_request, lookup_all_runnable, lookup_first_runnable,
-    resolve_and_execute,
+    ExecOutcome, NotRunnableReason, Runnable, execute_request, lookup_all_runnable,
+    lookup_first_runnable, resolve_and_execute,
 };
 pub use redirect::{
     BROKEN_PIPE, absolute, flush_all, normalize, read_whole, read_whole_terminal, sync_path,

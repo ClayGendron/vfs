@@ -357,6 +357,44 @@ async def test_a_lookup_that_failed_is_126_and_runs_nothing() -> None:
         await fs2.close()
 
 
+@pytest.mark.parametrize("authority", [ANN, ANON], ids=["named", "anonymous"])
+async def test_type_command_which_and_hash_say_a_refused_lookup_was_refused(authority: Authority) -> None:
+    """A lookup that could not finish is said in its own words by each reporter, status 1, never "not found"."""
+
+    class _UnavailableStatStorage(InMemoryStorage):
+        async def stat(self, *args: Any, **kwargs: Any) -> Rows[EntryRow]:
+            return refused("stat", classified(ErrorKind.unavailable, detail="backend down"), answer=Rows[EntryRow])
+
+    commands = ("type run", "type -t run", "command -v run", "command -V run", "which run", "hash -t run", "hash run")
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mount(_UnavailableStatStorage(), "/down", authority=SYSTEM)
+        assert (
+            await fs.write(path="/ok/run", content="echo ran\n", parents=True, executable=True, authority=ANN)
+        ).success
+        for line in commands:
+            r_down = await fs.cli(f"PATH=/down:/ok {line}", authority=authority)
+            name = line.split()[0]
+            assert (r_down.exit_code, r_down.stdout) == (1, ""), line
+            assert f"{name}: run: " in r_down.stderr, (line, r_down.stderr)
+            assert "not found" not in r_down.stderr, (line, r_down.stderr)
+            assert any(e.kind == ErrorKind.unavailable for e in r_down.errors), line
+
+        @policy
+        async def deny_stat(_step: StatStep) -> Decision:
+            return Decision.deny("stat blocked")
+
+        fs.add_policy(deny_stat)
+        for line in commands:
+            r_pol = await fs.cli(f"PATH=/ok {line}", authority=authority)
+            name = line.split()[0]
+            assert (r_pol.exit_code, r_pol.stdout) == (1, ""), line
+            assert r_pol.stderr.endswith(f"{name}: run: Permission denied\n"), (line, r_pol.stderr)
+            assert any(e.kind == ErrorKind.policy_denied for e in r_pol.errors), line
+    finally:
+        await fs.close()
+
+
 async def test_a_right_taken_away_after_the_lookup_is_answered_by_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
     """Revoking read right after stat makes exec refuse 126 with no script machine created."""
     fs = AsyncVirtualFileSystem()

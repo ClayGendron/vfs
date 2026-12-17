@@ -9,6 +9,9 @@
 //! timeout 3 xargs -n1 sleep <<< '1 1 1 1'
 //!   bound 3000 ── xargs's fork ── sleep 1 (left 2000) ── sleep 1 (1000) ── sleep 1 (0, reached)
 //! ```
+//!
+//! A call the host runs, a script or a tool started through `exec`, is handed what the tightest
+//! bound has left, and the time it took, read on the host's clock, is spent from every bound.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -77,8 +80,9 @@ impl Bounds {
         self.0.iter().map(|bound| bound.left.get()).min()
     }
 
-    /// Spend `elapsed_ms` after a host-enforced `Execute` timeout and mark each exhausted bound reached.
-    pub fn mark_timed_out(&self, elapsed_ms: u64) {
+    /// Spend `elapsed_ms` a call the host ran took, and mark each bound it left nothing of reached:
+    /// once a bound is spent, no further call is started under it.
+    pub fn charge(&self, elapsed_ms: u64) {
         for bound in &self.0 {
             let left = bound.left.get().saturating_sub(elapsed_ms);
             bound.left.set(left);

@@ -4,9 +4,10 @@
 use std::collections::BTreeMap;
 
 use super::exec::{
-    self, Ctx, ExecOutcome, Expanded, Flow, Index, Status, absolute, assign_array, assign_element,
-    assign_scalar, call_function, execute_request, lookup_all_runnable, lookup_first_runnable,
-    resolve_nameref, run_program, run_program_with_path, set_value, subscript, write_or_die,
+    self, Ctx, ExecOutcome, Expanded, Flow, Index, Runnable, Status, absolute, assign_array,
+    assign_element, assign_scalar, call_function, execute_request, lookup_all_runnable,
+    lookup_first_runnable, resolve_nameref, run_program, run_program_with_path, set_value,
+    subscript, write_or_die,
 };
 use super::expand::{self, Mode, expand_single, split_read};
 use super::files::FileReader;
@@ -965,7 +966,7 @@ async fn hash_builtin(sh: &mut Shell, args: &[String]) -> Status {
                 continue;
             }
             match lookup_first_runnable(sh, name, false).await? {
-                Some(path) => {
+                Runnable::Found(Some(path)) => {
                     let line = if multi {
                         format!("{name}\t{path}\n")
                     } else {
@@ -973,8 +974,12 @@ async fn hash_builtin(sh: &mut Shell, args: &[String]) -> Status {
                     };
                     out(sh, &line).await?;
                 }
-                None => {
+                Runnable::Found(None) => {
                     err(sh, "hash", &format!("{name}: not found")).await?;
+                    status = 1;
+                }
+                Runnable::Refused(words) => {
+                    err(sh, "hash", &format!("{name}: {words}")).await?;
                     status = 1;
                 }
             }
@@ -995,10 +1000,13 @@ async fn hash_builtin(sh: &mut Shell, args: &[String]) -> Status {
         if sh.functions.contains_key(name) || is_shell_builtin(sh, name) {
             continue;
         }
-        if lookup_first_runnable(sh, name, false).await?.is_none() {
-            err(sh, "hash", &format!("{name}: not found")).await?;
-            status = 1;
-        }
+        let words = match lookup_first_runnable(sh, name, false).await? {
+            Runnable::Found(Some(_)) => continue,
+            Runnable::Found(None) => "not found".to_owned(),
+            Runnable::Refused(words) => words,
+        };
+        err(sh, "hash", &format!("{name}: {words}")).await?;
+        status = 1;
     }
     Ok(status)
 }

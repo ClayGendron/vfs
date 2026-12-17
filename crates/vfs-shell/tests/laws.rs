@@ -1117,6 +1117,73 @@ fn a_command_word_is_looked_up_after_a_function_and_a_builtin() {
 }
 
 #[test]
+fn the_candidates_of_a_lookup_are_held_against_the_memory_budget() {
+    // 1,000 distinct components and a 200-byte name form about 207 KB of candidates from a
+    // line of about 8 KB, so the candidates alone pass a 64 KiB budget.
+    let path: Vec<String> = (0..1000).map(|i| format!("/d{i:04}")).collect();
+    let path = path.join(":");
+    let name = "t".repeat(200);
+    let small = Limits {
+        memory_bytes: 64 << 10,
+        ..Limits::default()
+    };
+    for line in [
+        format!("PATH={path}; {name}"),
+        format!("PATH={path}; type {name}"),
+    ] {
+        let outcome = run(&line, small, |_| {});
+        assert_eq!(
+            outcome.ended,
+            Some(Fatal::Budget(BudgetKey::MemoryBytes, 64 << 10)),
+            "status {}",
+            outcome.status
+        );
+        assert!(
+            !outcome.requests.iter().any(|r| r.contains("Lookup {")),
+            "the candidates are refused before they are sent"
+        );
+    }
+
+    // Under a budget that holds one lookup's candidates but not ten, ten lookups run: each
+    // lookup's candidates are given back once it is answered.
+    let one = Limits {
+        memory_bytes: 512 << 10,
+        ..Limits::default()
+    };
+    let outcome = run(
+        &format!("PATH={path}; for i in 1 2 3 4 5 6 7 8 9 10; do {name}; done; echo $?"),
+        one,
+        |_| {},
+    );
+    assert_eq!(outcome.ended, None, "status {}", outcome.status);
+    assert_eq!(String::from_utf8(outcome.stdout).unwrap(), "127\n");
+    assert_eq!(
+        outcome
+            .requests
+            .iter()
+            .filter(|r| r.contains("Lookup {"))
+            .count(),
+        10
+    );
+
+    // The same holds for `type`, which looks up every runnable candidate.
+    let outcome = run(
+        &format!("PATH={path}; for i in 1 2 3 4 5 6 7 8 9 10; do type {name}; done"),
+        one,
+        |_| {},
+    );
+    assert_eq!(outcome.ended, None, "status {}", outcome.status);
+    assert_eq!(
+        outcome
+            .requests
+            .iter()
+            .filter(|r| r.contains("Lookup {"))
+            .count(),
+        10
+    );
+}
+
+#[test]
 fn type_command_which_and_hash_report_what_a_command_would_run() {
     let mut host = MemoryHost::new();
     host.add_dir("/work");
@@ -1199,6 +1266,96 @@ fn type_command_which_and_hash_report_what_a_command_would_run() {
     );
     assert!(stdout.contains("h7=0\n"), "{stdout}");
     assert!(stderr.is_empty(), "unexpected stderr: {stderr}");
+}
+
+/// Run `source` on a host that misses every `Start` and answers every `Lookup` with `refusal`.
+fn run_refused_lookup(source: &str, refusal: &Reply) -> (i32, String) {
+    use shell::machine::HostError;
+    use shell::programs;
+
+    let cfg = Config {
+        cwd: "/work".to_owned(),
+        env: vec![("PATH".to_owned(), "/w".to_owned())],
+        programs: programs::NAMES
+            .iter()
+            .map(|n| ((*n).to_owned(), ProgramKind::Library))
+            .collect(),
+        ..Config::default()
+    };
+    let mut m = Machine::with_library(source, cfg, Some(programs::run_boxed)).unwrap();
+    let mut replies = Vec::new();
+    let mut stdout = Vec::new();
+    loop {
+        let step = m.step(std::mem::take(&mut replies));
+        for (stream, bytes) in step.output {
+            if stream == shell::machine::Stream::Stdout {
+                stdout.extend_from_slice(&bytes);
+            }
+        }
+        match step.status {
+            Status::Running => {
+                for (key, req) in step.requests {
+                    let reply = match req {
+                        Request::Start { .. } => Reply::Error(HostError::NotFound),
+                        Request::Lookup { .. } => refusal.clone(),
+                        _ => Reply::Done,
+                    };
+                    replies.push((key, reply));
+                }
+            }
+            Status::Done(code) | Status::Ended(_, code) => {
+                return (code, String::from_utf8_lossy(&stdout).into_owned());
+            }
+        }
+    }
+}
+
+#[test]
+fn type_command_which_and_hash_say_a_refused_lookup_was_refused() {
+    use shell::machine::HostError;
+
+    let script = concat!(
+        "type s.sh 2>&1; echo t=$?\n",
+        "type -t s.sh 2>&1; echo tt=$?\n",
+        "type -P s.sh 2>&1; echo tp=$?\n",
+        "type -a echo 2>&1; echo ta=$?\n",
+        "command -v s.sh 2>&1; echo cv=$?\n",
+        "command -V s.sh 2>&1; echo cw=$?\n",
+        "which s.sh 2>&1; echo w=$?\n",
+        "hash -t s.sh 2>&1; echo ht=$?\n",
+        "hash s.sh 2>&1; echo h=$?\n",
+    );
+    let refusals = [
+        (
+            Reply::Refused {
+                status: 126,
+                message: "Permission denied".to_owned(),
+            },
+            "Permission denied",
+        ),
+        (Reply::Error(HostError::Io), "Input/output error"),
+    ];
+    for (refusal, words) in &refusals {
+        let (status, stdout) = run_refused_lookup(script, refusal);
+        assert_eq!(status, 0, "{stdout}");
+        assert!(!stdout.contains("not found"), "{stdout}");
+        for (command, marker) in [
+            ("type", "t=1"),
+            ("type", "tt=1"),
+            ("type", "tp=1"),
+            ("command", "cv=1"),
+            ("command", "cw=1"),
+            ("which", "w=1"),
+            ("hash", "ht=1"),
+            ("hash", "h=1"),
+        ] {
+            let said = format!("{command}: s.sh: {words}\n{marker}\n");
+            assert!(stdout.contains(&said), "{said:?} in {stdout}");
+        }
+        // A builtin found before the lookup keeps its line and status; the refusal is said after it.
+        let said = format!("echo is a shell builtin\nbash: line 4: type: echo: {words}\nta=0\n");
+        assert!(stdout.contains(&said), "{said:?} in {stdout}");
+    }
 }
 
 #[test]
@@ -1401,4 +1558,110 @@ fn execute_timed_out_marks_timeout_bounds_reached() {
         run_timed("printf 'a\\nb\\nc\\n' | timeout 1 xargs -n1 ./hang.sh");
     assert_eq!(rc_xargs, 124);
     assert_eq!(execs, 1);
+}
+
+/// A host whose every `Execute` spends `cost` milliseconds of its clock, or is ended at its
+/// `timeout_ms` when that is less, and whose clock answers `Value { Clock }`.
+fn run_charged(source: &str, cost: u64) -> (i32, usize, usize, Vec<String>) {
+    use shell::machine::{EntryKind, HostError, LookupEntry, ValueKind};
+    use shell::programs;
+
+    let cfg = Config {
+        cwd: "/work".to_owned(),
+        env: vec![("PATH".to_owned(), "/bin".to_owned())],
+        programs: programs::NAMES
+            .iter()
+            .map(|n| ((*n).to_owned(), ProgramKind::Library))
+            .collect(),
+        ..Config::default()
+    };
+    let mut m = Machine::with_library(source, cfg, Some(programs::run_boxed)).unwrap();
+    let mut replies = Vec::new();
+    let (mut clock, mut started, mut finished) = (0u64, 0usize, 0usize);
+    let mut asked = Vec::new();
+    loop {
+        let step = m.step(std::mem::take(&mut replies));
+        match step.status {
+            Status::Running => {
+                for (key, req) in step.requests {
+                    asked.push(format!("{req:?}"));
+                    let reply = match req {
+                        Request::Start { .. } => Reply::Error(HostError::NotFound),
+                        Request::Lookup { .. } => Reply::Found {
+                            entries: vec![LookupEntry {
+                                index: 0,
+                                kind: EntryKind::File,
+                                executable: true,
+                                readable: true,
+                            }],
+                        },
+                        Request::Value {
+                            kind: ValueKind::Clock,
+                        } => Reply::Text(clock.to_string()),
+                        Request::Execute { timeout_ms, .. } => {
+                            started += 1;
+                            match timeout_ms {
+                                Some(left) if left < cost => {
+                                    clock += left;
+                                    Reply::TimedOut
+                                }
+                                _ => {
+                                    clock += cost;
+                                    Reply::Started { input: false }
+                                }
+                            }
+                        }
+                        Request::Feed { .. } => {
+                            finished += 1;
+                            Reply::Output {
+                                stdout: Vec::new(),
+                                stderr: Vec::new(),
+                                status: Some(0),
+                            }
+                        }
+                        _ => Reply::Done,
+                    };
+                    replies.push((key, reply));
+                }
+            }
+            Status::Done(code) | Status::Ended(_, code) => return (code, started, finished, asked),
+        }
+    }
+}
+
+#[test]
+fn timeout_charges_the_time_each_started_call_spent() {
+    // 4 calls of 600 ms under 1 s: the first ends at 600, the second is given 400 and cut there.
+    let (rc, started, finished, _) = run_charged(
+        "printf '1\\n2\\n3\\n4\\n' | timeout 1 xargs -n1 ./s.sh",
+        600,
+    );
+    assert_eq!((rc, started, finished), (124, 2, 1));
+
+    // Two calls spend 1.2 s exactly: nothing is left, so no third call starts.
+    let (rc, started, finished, _) = run_charged(
+        "printf '1\\n2\\n3\\n4\\n' | timeout 1.2 xargs -n1 ./s.sh",
+        600,
+    );
+    assert_eq!((rc, started, finished), (124, 2, 2));
+
+    // A /bin tool by its bare word is charged the same way.
+    let (rc, started, finished, asked) =
+        run_charged("printf '1\\n2\\n3\\n' | timeout 1 xargs -n1 tool", 600);
+    assert_eq!((rc, started, finished), (124, 2, 1));
+    assert!(
+        asked
+            .iter()
+            .any(|r| r.contains("Execute { path: \"/bin/tool\"")),
+        "{asked:?}"
+    );
+
+    // Calls that fit run to the end; with no `timeout` the clock is never read.
+    let (rc, started, finished, _) =
+        run_charged("printf '1\\n2\\n3\\n' | timeout 2 xargs -n1 ./s.sh", 600);
+    assert_eq!((rc, started, finished), (0, 3, 3));
+    let (rc, started, finished, asked) =
+        run_charged("printf '1\\n2\\n3\\n4\\n' | xargs -n1 ./s.sh", 600);
+    assert_eq!((rc, started, finished), (0, 4, 4));
+    assert!(!asked.iter().any(|r| r.contains("Clock")), "{asked:?}");
 }

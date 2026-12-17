@@ -47,7 +47,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, TypeVar, cast
 
 from vfs import decisions
-from vfs.deadline import Deadline, current_exec_depth, exec_depth
+from vfs.deadline import Deadline, clock_millis, current_exec_depth, exec_depth
 from vfs.native import extension
 from vfs.offload import call_offloaded, shell_pool
 from vfs.paths import Path, normalize_path, validate_path
@@ -1097,14 +1097,17 @@ def _body(data: bytes) -> dict[str, Any]:
 
 def _value(name: str, user: str = "") -> tuple[str, object]:
     """A value that is not a function of the line: the clock, a random number, or ``user``, the
-    principal the line runs as, or ``hostname`` and ``system``, which name vfs. Nothing of the server
-    itself (its user, its name, its kernel) is a value."""
+    principal the line runs as, or ``hostname`` and ``system``, which name vfs. ``clock`` is the
+    monotonic clock in milliseconds that the line's deadline reads, with which ``timeout`` measures
+    each call it starts. Nothing of the server itself (its user, its name, its kernel) is a value."""
     if name == "user":
         return "text", user
     if name in ("hostname", "system"):
         return "text", HOST_NAME
     if name == "time":
         return "text", str(int(time.time()))
+    if name == "clock":
+        return "text", str(clock_millis())
     if name == "random":
         return "text", str(random.randrange(32768))
     return "error", "unsupported"

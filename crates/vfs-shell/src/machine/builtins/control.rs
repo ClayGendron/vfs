@@ -474,7 +474,10 @@ pub(super) async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
                 continue;
             }
         }
-        let files = lookup_all_runnable(sh, &name, false).await?;
+        let (files, refused) = match lookup_all_runnable(sh, &name, false).await? {
+            Runnable::Found(files) => (files, None),
+            Runnable::Refused(words) => (Vec::new(), Some(words)),
+        };
         let to_print = if all {
             files
         } else {
@@ -491,10 +494,13 @@ pub(super) async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
             out(sh, &line).await?;
             found = true;
         }
+        // A lookup that could not finish is said in every form, and answers what a miss answers.
+        if let Some(words) = refused {
+            err(sh, "type", &format!("{name}: {words}")).await?;
+        } else if !found && !terse && !path_only {
+            err(sh, "type", &format!("{name}: not found")).await?;
+        }
         if !found {
-            if !terse && !path_only {
-                err(sh, "type", &format!("{name}: not found")).await?;
-            }
             status = 1;
         }
     }
@@ -543,17 +549,21 @@ pub(super) async fn command(ctx: &Ctx<'_>, sh: &mut Shell, args: &[String]) -> S
                 } else {
                     format!("{name}\n")
                 }
-            } else if let Some(path) = lookup_first_runnable(sh, name, use_default_path).await? {
-                if verbose {
-                    format!("{name} is {path}\n")
-                } else {
-                    format!("{path}\n")
-                }
             } else {
-                if verbose {
-                    err(sh, "command", &format!("{name}: not found")).await?;
+                match lookup_first_runnable(sh, name, use_default_path).await? {
+                    Runnable::Found(Some(path)) if verbose => format!("{name} is {path}\n"),
+                    Runnable::Found(Some(path)) => format!("{path}\n"),
+                    Runnable::Found(None) => {
+                        if verbose {
+                            err(sh, "command", &format!("{name}: not found")).await?;
+                        }
+                        continue;
+                    }
+                    Runnable::Refused(words) => {
+                        err(sh, "command", &format!("{name}: {words}")).await?;
+                        continue;
+                    }
                 }
-                continue;
             };
             found = true;
             out(sh, &line).await?;

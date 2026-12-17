@@ -807,6 +807,7 @@ impl MemoryHost {
                     .ok_or(HostError::Unsupported),
                 ValueKind::Hostname => Ok(Reply::Text(HOST_NAME.to_owned())),
                 ValueKind::System => Ok(Reply::Text(SYSTEM.to_owned())),
+                ValueKind::Clock => Ok(Reply::Text(self.waited.to_string())),
                 ValueKind::Random => {
                     self.random = self
                         .random

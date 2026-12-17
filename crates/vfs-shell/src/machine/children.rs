@@ -24,8 +24,10 @@ pub enum Child {
     Refused { status: i32, message: String },
     /// No builtin, no program and no file has its name; nothing ran.
     NotFound,
-    /// Its name is a file or directory that cannot be executed; nothing ran.
-    NotACommand,
+    /// Its name is a file or directory that cannot be executed; nothing ran. The reason is
+    /// the one `execve` gives: "Permission denied" for a directory or a file without the bit,
+    /// "Not a directory" for a path through a file.
+    NotACommand { reason: &'static str },
 }
 
 /// Run `words` as a utility in a fork of `sh`, with `stdin` as its input when given and the
@@ -64,17 +66,15 @@ pub async fn run(
                     ExecOutcome::Ran(status) => Child::Ran(status),
                     ExecOutcome::Refused { status, message } => Child::Refused { status, message },
                     ExecOutcome::NotFound => Child::NotFound,
-                    ExecOutcome::NotRunnable(NotRunnableReason::IsDir) => Child::Refused {
-                        status: 126,
-                        message: "Is a directory".to_owned(),
+                    // GNU's programs report `execve`'s error, which names a directory EACCES.
+                    ExecOutcome::NotRunnable(
+                        NotRunnableReason::IsDir | NotRunnableReason::PermissionDenied,
+                    ) => Child::NotACommand {
+                        reason: "Permission denied",
                     },
-                    ExecOutcome::NotRunnable(NotRunnableReason::NotDir) => Child::Refused {
-                        status: 126,
-                        message: "Not a directory".to_owned(),
+                    ExecOutcome::NotRunnable(NotRunnableReason::NotDir) => Child::NotACommand {
+                        reason: "Not a directory",
                     },
-                    ExecOutcome::NotRunnable(NotRunnableReason::PermissionDenied) => {
-                        Child::NotACommand
-                    }
                 })
         };
         let resolved = match outcome {

@@ -495,6 +495,33 @@ fn a_file_that_is_no_command_gives_126() {
 }
 
 #[test]
+fn a_directory_or_a_path_through_a_file_is_refused_in_each_programs_quoted_form() {
+    for (source, expected) in [
+        (
+            "echo x | xargs ./src",
+            "xargs: failed to run command ‘./src’: Permission denied\n",
+        ),
+        (
+            "timeout 1 ./src",
+            "timeout: failed to run command ‘./src’: Permission denied\n",
+        ),
+        ("env ./src", "env: ‘./src’: Permission denied\n"),
+        (
+            "echo x | xargs ./a.txt/",
+            "xargs: failed to run command ‘./a.txt/’: Not a directory\n",
+        ),
+        (
+            "timeout 1 ./a.txt/",
+            "timeout: failed to run command ‘./a.txt/’: Not a directory\n",
+        ),
+        ("env ./a.txt/", "env: ‘./a.txt/’: Not a directory\n"),
+    ] {
+        let (_, stderr, status) = out(source);
+        assert_eq!((stderr.as_str(), status), (expected, 126), "{source}");
+    }
+}
+
+#[test]
 fn stat_quotes_a_name_only_where_a_shell_needs_it() {
     let mut host = host();
     for name in ["a b", "it's", "a$b'c", "a=b", "x~", "~x"] {

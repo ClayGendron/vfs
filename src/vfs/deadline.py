@@ -261,6 +261,12 @@ class Stopwatch:
         return max(0, round((monotonic() - self.started) * 1_000_000_000))
 
 
+def clock_millis() -> int:
+    """This module's monotonic clock in whole milliseconds, from no fixed start: two readings measure
+    what ran between them, as a shell's ``timeout`` measures each call it starts."""
+    return int(monotonic() * 1000)
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
