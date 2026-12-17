@@ -29,7 +29,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import and_, delete, event, func, insert, select, update
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.support.commit_worlds import clearing, land
@@ -83,7 +83,6 @@ from vfs.storage.backends.database.rights import (
     weight,
 )
 from vfs.storage.backends.database.rights_materialization import (
-    MaterializedSpans,
     compile_materialized_rows,
     materialize_caller,
     should_materialize,
@@ -2768,38 +2767,31 @@ class TestGrantMaterialization:
         )
         assert rv_binds > 0 and "vfs_rights_spans" in str(rv_pred.compile(dialect=pg_dialect))
 
-        # Idempotent materialize_caller (with and without tag), empty _insert_ignore, and host queue edges.
+        # Idempotent materialize_caller, and a drain stopped mid-way.
         storage = InMemoryStorage()
         try:
             assert (await storage.first_touch()).success is True
             host = storage._host
-            async with host.session_factory() as session, session.begin():
-                await begin_as_writer(session)
-                first_mat = await materialize_caller(
-                    session,
-                    host.tables,
-                    host.profile,
-                    host.parameter_budget,
-                    principal_id="alice",
-                    stamp=7,
-                    keeps_folders=False,
-                    resolution=list_only,
-                    tag=None,
-                )
-                again_mat = await materialize_caller(
-                    session,
-                    host.tables,
-                    host.profile,
-                    host.parameter_budget,
-                    principal_id="alice",
-                    stamp=7,
-                    keeps_folders=False,
-                    resolution=list_only,
-                    tag="probe_tag",
-                )
-                await rights_mat_module._insert_ignore(
-                    session, host.tables.caller_spans, [], host.profile, host.parameter_budget
-                )
+            first_mat = await materialize_caller(
+                host._commit_rights_slice,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                principal_id="alice",
+                stamp=7,
+                keeps_folders=False,
+                resolution=list_only,
+            )
+            again_mat = await materialize_caller(
+                host._commit_rights_slice,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                principal_id="alice",
+                stamp=7,
+                keeps_folders=False,
+                resolution=list_only,
+            )
             assert again_mat == first_mat
 
             # Tight membership_budget falls back cleanly from folded queries and _revalidate without overflow.
@@ -2829,30 +2821,21 @@ class TestGrantMaterialization:
                 )
             assert isinstance(warm_resolved, Resolution)
 
-            # Queue dedup, 256-cap eviction, stop cancellation, and SQLAlchemyError resilience.
+            # Stopping cancels a running drain and clears the queue.
             gate = asyncio.Event()
             started = asyncio.Event()
 
-            async def slow_materialize(*_a: Any, **_kw: Any) -> MaterializedSpans:
+            async def slow_materialize(*_a: Any) -> None:
                 started.set()
                 await gate.wait()
-                return first_mat
 
-            monkeypatch.setattr("vfs.storage.backends.database.engine.materialize_caller", slow_materialize)
-            for idx in range(260):
-                host.request_rights_materialization(f"p{idx}", 1, False, list_only)
-            host.request_rights_materialization("p259", 1, False, list_only)
-            assert len(host._rights_mat_queue) <= 256
+            monkeypatch.setattr(host, "_materialize_rights", slow_materialize)
+            host.request_rights_materialization("p0", keeps_folders=False)
+            host.request_rights_materialization("p0", keeps_folders=False)
+            host.request_rights_materialization("p1", keeps_folders=False)
             await started.wait()
             await host.stop_rights_materialization()
             assert host._rights_mat_queue == {}
-
-            async def failing_materialize(*_a: Any, **_kw: Any) -> MaterializedSpans:
-                raise SQLAlchemyError("transient failure")
-
-            monkeypatch.setattr("vfs.storage.backends.database.engine.materialize_caller", failing_materialize)
-            host.request_rights_materialization("err_user", 1, False, list_only)
-            await host.settle_rights_materialization()
         finally:
             await storage.close()
 
@@ -2867,7 +2850,7 @@ class TestGrantMaterialization:
             # Warm RightsCache while deferring materialization commit.
             queued: list[tuple[Any, ...]] = []
             real_req = host.request_rights_materialization
-            monkeypatch.setattr(host, "request_rights_materialization", lambda *a: queued.append(a))
+            monkeypatch.setattr(host, "request_rights_materialization", lambda *a, **kw: queued.append((a, kw)))
             first_ls = await storage.ls(path=Path("/users"), authority=caller)
             assert first_ls.success is True and len(first_ls.rows) == 41
             assert queued
@@ -2881,7 +2864,8 @@ class TestGrantMaterialization:
                 res = await real_reval(*args, **kwargs)
                 if not fired[0]:
                     fired[0] = True
-                    real_req(*queued[-1])
+                    a, kw = queued[-1]
+                    real_req(*a, **kw)
                     await host.settle_rights_materialization()
                 return res
 

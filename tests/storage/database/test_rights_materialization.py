@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import event, func, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from tests.support.database_helpers import _url
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
@@ -24,6 +26,7 @@ from vfs.authority import Authority, Principal
 from vfs.models import Entry
 from vfs.paths import Path
 from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database import engine as engine_module
 from vfs.storage.backends.database.rights_materialization import SPAN_MATERIALIZE_THRESHOLD
 from vfs.storage.backends.memory import InMemoryStorage
 
@@ -77,6 +80,100 @@ async def test_the_sweep_keeps_every_current_callers_rows_and_removes_a_stale_st
 
         assert (await storage.rebuild()).success is True
         assert await _stored(storage) == {key: rows for key, rows in moved.items() if key not in stale}
+
+
+# ---------------------------------------------------------------------------
+# The background writer
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+async def test_the_writer_and_the_sweep_write_one_bounded_slice_per_transaction(
+    env_var: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: a caller's stored rows written, or a stale stamp's removed, in one transaction of every row.
+
+    The parameter budget is cut so a slice is 10 rows. Every statement that writes a stored table writes at most
+    a slice, and no transaction holds two of them: the lock a writer takes is held for one slice.
+    """
+    async with _engine_leg(env_var) as storage:
+        await _seed(storage)
+        for n in range(SHARED):
+            path = Path(f"/s/f{n:03d}.txt")
+            assert (await storage.grant(path=path, principal="alice", level="read", authority=SYSTEM)).success
+        monkeypatch.setattr(type(storage._host), "parameter_budget", property(lambda _host: 70))
+        writes = _stored_writes(storage)
+        await _materialize(storage, "alice")
+        extra = Path("/s/extra.txt")
+        assert (await storage.grant(path=extra, principal="alice", level="read", authority=SYSTEM)).success is True
+        await _materialize(storage, "alice")
+        written = [rows for batch in writes for rows in batch]
+        assert len(await _stored(storage)) == 2 and len(written) > 2 * SHARED // 10, written
+        writes[:] = [[]]
+        assert (await storage.rebuild()).success is True
+        assert len(await _stored(storage)) == 1
+        swept = [rows for batch in writes for rows in batch]
+        assert len(swept) > SHARED // 10, swept
+        assert [batch for batch in writes if len(batch) > 1] == []
+        assert [rows for rows in written + swept if rows > 10] == []
+
+
+async def test_the_queue_holds_names_and_a_failed_caller_is_logged_and_passed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Guards: a queue that holds each caller's whole resolution, and a failure dropped with no word.
+
+    Requests past the cap leave at most 256 entries, each a caller's name and its folder flag alone. A caller
+    whose write fails is logged once at WARNING by name, and the caller queued after it is still written.
+    """
+    async with _engine_leg(None) as storage:
+        await _seed(storage)
+        for n in range(SHARED):
+            path = Path(f"/s/f{n:03d}.txt")
+            assert (await storage.grant(path=path, principal="alice", level="read", authority=SYSTEM)).success
+        host = storage._host
+        real = engine_module.materialize_caller
+
+        async def failing(*args: Any, principal_id: str, **kwargs: Any) -> Any:
+            if principal_id == "mallory":
+                raise SQLAlchemyError("refused")
+            return await real(*args, principal_id=principal_id, **kwargs)
+
+        monkeypatch.setattr(engine_module, "materialize_caller", failing)
+        caplog.set_level(logging.WARNING, logger=engine_module.__name__)
+        for n in range(300):
+            host.request_rights_materialization(f"p{n:03d}", keeps_folders=False)
+        assert len(host._rights_mat_queue) == 256
+        assert {(type(name), type(kept)) for name, kept in host._rights_mat_queue} == {(str, bool)}
+        assert set(host._rights_mat_queue.values()) == {None}
+        await host.stop_rights_materialization()
+        for name in ("mallory", "alice"):
+            granted = await storage.grant(path=Path("/s/extra.txt"), principal=name, level="read", authority=SYSTEM)
+            assert granted.success is True
+            for n in range(SHARED):
+                path = Path(f"/s/f{n:03d}.txt")
+                assert (await storage.grant(path=path, principal=name, level="read", authority=SYSTEM)).success
+        await _materialize(storage, "mallory", "alice")
+        dropped = [record for record in caplog.records if "mallory" in record.getMessage()]
+        assert [record.levelno for record in dropped] == [logging.WARNING]
+        assert {key[0] for key in await _stored(storage)} == {"alice"}
+
+
+@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+async def test_every_statement_the_background_writer_sends_carries_its_name(env_var: str | None) -> None:
+    """Guards a read the writer makes for itself landing in the statement count of a verb running beside it."""
+    async with _engine_leg(env_var) as storage:
+        await _seed(storage)
+        for n in range(SHARED):
+            path = Path(f"/s/f{n:03d}.txt")
+            assert (await storage.grant(path=path, principal="alice", level="read", authority=SYSTEM)).success
+        sent: list[str] = []
+        engine = storage._host.engine.sync_engine
+        event.listen(engine, "before_cursor_execute", lambda _c, _cu, sql, *_rest: sent.append(sql))
+        storage._host.request_rights_materialization("alice", keeps_folders=False)
+        await storage._host.settle_rights_materialization()
+        assert sent and [sql for sql in sent if not is_statistics_statement(sql)] == []
+        assert await _stored(storage)
 
 
 # ---------------------------------------------------------------------------
@@ -165,6 +262,27 @@ async def _analyze(storage: DatabaseStorage) -> None:
     await storage._host.settle_statistics()
     async with storage._host.engine.begin() as connection:
         await connection.exec_driver_sql("ANALYZE")
+
+
+def _stored_writes(storage: DatabaseStorage) -> list[list[int]]:
+    """Per committed transaction, the rows each statement that wrote a stored rights table wrote, in order."""
+    batches: list[list[int]] = [[]]
+    engine = storage._host.engine.sync_engine
+    stored = ("vfs_rights_spans", "vfs_rights_roads", "vfs_rights_span_state")
+
+    def after(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+        head = statement.lstrip().split("(", 1)[0]
+        rows = len(parameters) if many else int(cursor.rowcount)
+        if rows > 0 and statement.lstrip().startswith(("INSERT", "DELETE")) and any(name in head for name in stored):
+            batches[-1].append(rows)
+
+    def commit(conn: Any) -> None:
+        if batches[-1]:
+            batches.append([])
+
+    event.listen(engine, "after_cursor_execute", after)
+    event.listen(engine, "commit", commit)
+    return batches
 
 
 async def _work(storage: DatabaseStorage, sql: str, parameters: Any) -> int:

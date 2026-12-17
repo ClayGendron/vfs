@@ -16,7 +16,9 @@ concurrent readers.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from sqlalchemy import (
@@ -30,6 +32,7 @@ from sqlalchemy import (
     literal_column,
     or_,
     select,
+    tuple_,
     union_all,
 )
 
@@ -66,6 +69,9 @@ ROAD_HINT_COL: Final = "_vfs_road_hint"
 
 _MAX_RANK: Final = max(LEVEL_RANK.values())
 
+Committer = Callable[[Callable[["AsyncSession"], Awaitable[None]]], Awaitable[None]]
+"""Runs one slice of work in a writer transaction of its own and commits it."""
+
 _STATE_RANK_COLUMNS: Final[tuple[tuple[GrantLevel, str], ...]] = (
     ("list", "list_rank"),
     ("read", "read_rank"),
@@ -89,27 +95,6 @@ class MaterializedSpans(NamedTuple):
             if rung == level:
                 return rank
         return 0  # pragma: no cover - every GrantLevel is always stored in rung_ranks
-
-
-def parse_state_ranks(
-    principal_id: str,
-    stamp: int,
-    keeps_folders: int,
-    list_rank: int,
-    read_rank: int,
-    add_rank: int,
-    contribute_rank: int,
-    read_write_rank: int,
-) -> MaterializedSpans:
-    """Build a :class:`MaterializedSpans` handle from one ``vfs_rights_span_state`` row."""
-    ranks: tuple[tuple[GrantLevel, int], ...] = (
-        ("list", int(list_rank)),
-        ("read", int(read_rank)),
-        ("add", int(add_rank)),
-        ("contribute", int(contribute_rank)),
-        ("read_write", int(read_write_rank)),
-    )
-    return MaterializedSpans(principal_id, int(stamp), int(keeps_folders), ranks)
 
 
 def should_materialize(resolution: Resolution) -> bool:
@@ -239,8 +224,17 @@ def compile_materialized_rows(
     return mat, span_rows, road_rows
 
 
+async def is_materialized(
+    session: AsyncSession, tables: VFSTables, principal_id: str, stamp: int, keeps_folders: bool
+) -> bool:
+    """Whether the state row of ``(principal_id, stamp, keeps_folders)`` is committed in *session*'s snapshot."""
+    state = tables.caller_span_state
+    probe = select(literal_column("1")).where(*_state_key(state, principal_id, stamp, 1 if keeps_folders else 0))
+    return (await session.execute(probe)).first() is not None
+
+
 async def materialize_caller(
-    session: AsyncSession,
+    commit: Committer,
     tables: VFSTables,
     profile: DialectProfile,
     parameter_budget: int,
@@ -249,46 +243,18 @@ async def materialize_caller(
     stamp: int,
     keeps_folders: bool,
     resolution: Resolution,
-    tag: str | None = None,
 ) -> MaterializedSpans:
     """Idempotently persist *resolution*'s spans and roads under ``(principal_id, stamp, keeps_folders)``.
 
-    Writes ``vfs_rights_spans`` and ``vfs_rights_roads`` first and inserts the
-    ``vfs_rights_span_state`` commit marker last inside the caller's writer
-    transaction, using ``ON CONFLICT DO NOTHING`` so concurrent workers never
-    fail or block readers.
+    Each statement is one slice, the rows one insert carries within
+    *parameter_budget*, and *commit* runs each in a writer transaction of
+    its own, so a lock is held for one slice. The spans and roads land
+    first and the ``vfs_rights_span_state`` row last: a reader joins the
+    stored rows only once that row is committed, so a writer stopped
+    between slices is never read, and a later one fills the rest.
     """
     kf = 1 if keeps_folders else 0
-    state = tables.caller_span_state
-    probe = select(
-        state.c.list_rank,
-        state.c.read_rank,
-        state.c.add_rank,
-        state.c.contribute_rank,
-        state.c.read_write_rank,
-    ).where(
-        state.c.principal_id == principal_id,
-        state.c.stamp == stamp,
-        state.c.keeps_folders == kf,
-    )
-    if tag is not None:
-        probe = probe.prefix_with(f"/* {tag} */")
-    existing = (await session.execute(probe)).one_or_none()
-    if existing is not None:
-        return parse_state_ranks(
-            principal_id,
-            stamp,
-            kf,
-            existing.list_rank,
-            existing.read_rank,
-            existing.add_rank,
-            existing.contribute_rank,
-            existing.read_write_rank,
-        )
-
     mat, span_rows, road_rows = compile_materialized_rows(principal_id, stamp, kf, resolution)
-    await _insert_ignore(session, tables.caller_spans, span_rows, profile, parameter_budget, tag=tag)
-    await _insert_ignore(session, tables.caller_roads, road_rows, profile, parameter_budget, tag=tag)
     rank_values = {col: mat.rank_for(level) for level, col in _STATE_RANK_COLUMNS}
     state_row: dict[str, object] = {
         "principal_id": principal_id,
@@ -297,65 +263,38 @@ async def materialize_caller(
         **rank_values,
         "materialized_at": datetime.now(UTC),
     }
-    await _insert_ignore(session, state, [state_row], profile, parameter_budget, tag=tag)
+    for table, rows in ((tables.caller_spans, span_rows), (tables.caller_roads, road_rows)):
+        if rows:
+            stmt = _insert_ignore(table, profile)
+            for chunk in chunked(rows, rows_per_statement(parameter_budget, rows)):
+                await commit(partial(_execute, stmt, list(chunk)))
+    await commit(partial(_execute, _insert_ignore(tables.caller_span_state, profile), [state_row]))
     return mat
 
 
-async def sweep_stale_caller_spans(session: AsyncSession, tables: VFSTables) -> int:
-    """Remove materialized span and road rows whose ``(principal_id, stamp)`` is no longer current.
+async def sweep_stale_slice(session: AsyncSession, tables: VFSTables, parameter_budget: int) -> int:
+    """Remove one slice of one stale stamp's stored rows; how many rows went, ``0`` once no stamp is stale.
 
-    Runs inside an existing maintenance write transaction using pure server-side
-    ``DELETE`` statements (zero rows transferred over the wire) so stale revisions
-    are reclaimed asynchronously without blocking concurrent read verbs.
+    A stamp is stale once the caller's own stamp has moved past it or a
+    newer stamp of the caller is stored; no reader joins it again. Its
+    spans, then its roads, go in slices of the rows one insert of the
+    table carries, and its state row last, so a pass cut short leaves the
+    stamp stale and the next pass finds it. The caller runs each slice
+    in a transaction of its own.
     """
     state = tables.caller_span_state
-    spans = tables.caller_spans
-    roads = tables.caller_roads
-    revs = tables.principal_revisions
-    closure = tables.principal_closure
-    newer = state.alias("vfs_st_newer")
-
-    def _is_stale(st: FromClause) -> ColumnElement[bool]:
-        live_rev = (
-            select(func.coalesce(func.max(revs.c.revision), 0))
-            .where(
-                or_(
-                    revs.c.principal_id == st.c.principal_id,
-                    revs.c.principal_id.in_(
-                        select(closure.c.ancestor_id).where(closure.c.member_id == st.c.principal_id).correlate(st)
-                    ),
-                )
-            )
-            .correlate(st)
-            .scalar_subquery()
-        )
-        superseded = (
-            select(literal_column("1"))
-            .where(
-                newer.c.principal_id == st.c.principal_id,
-                newer.c.keeps_folders == st.c.keeps_folders,
-                newer.c.stamp > st.c.stamp,
-            )
-            .correlate(st)
-            .exists()
-        )
-        return or_(st.c.stamp < live_rev, superseded)
-
-    stale_state = state.alias("vfs_st_stale")
-    for child in (spans, roads):
-        has_stale = (
-            select(literal_column("1"))
-            .where(
-                stale_state.c.principal_id == child.c.principal_id,
-                stale_state.c.stamp == child.c.stamp,
-                stale_state.c.keeps_folders == child.c.keeps_folders,
-                _is_stale(stale_state),
-            )
-            .exists()
-        )
-        await session.execute(delete(child).where(has_stale))
-    removed = cast("CursorResult[Any]", await session.execute(delete(state).where(_is_stale(state))))
-    return int(removed.rowcount or 0)
+    stale = (await session.execute(select(*_key_columns(state)).where(_is_stale(tables, state)).limit(1))).first()
+    if stale is None:
+        return 0
+    principal_id, stamp, kf = stale
+    for child in (tables.caller_spans, tables.caller_roads):
+        key = _state_key(child, principal_id, stamp, kf)
+        doomed = select(*child.primary_key.columns).where(*key).limit(max(1, parameter_budget // len(child.columns)))
+        result = await session.execute(delete(child).where(tuple_(*child.primary_key.columns).in_(doomed)))
+        if removed := int(cast("CursorResult[Any]", result).rowcount or 0):
+            return removed
+    await session.execute(delete(state).where(*_state_key(state, principal_id, stamp, kf)))
+    return 1
 
 
 def road_hint_column(entry: Table, tables: VFSTables, mat: MaterializedSpans) -> ColumnElement[Any]:
@@ -586,25 +525,45 @@ def visible_children_select(
     )
 
 
-async def _insert_ignore(
-    session: AsyncSession,
-    table: Table,
-    rows: Sequence[dict[str, object]],
-    profile: DialectProfile,
-    parameter_budget: int,
-    *,
-    tag: str | None = None,
-) -> None:
-    """Chunked ``ON CONFLICT DO NOTHING`` insert into *table* within *parameter_budget*."""
-    if not rows:
-        return
-    per_stmt = rows_per_statement(parameter_budget, rows)
-    stmt = (
-        upsert_constructor(profile)(table)
-        .on_conflict_do_nothing()
-        .execution_options(insertmanyvalues_page_size=per_stmt)
+def _insert_ignore(table: Table, profile: DialectProfile) -> Any:
+    """An ``ON CONFLICT DO NOTHING`` insert into *table*."""
+    return upsert_constructor(profile)(table).on_conflict_do_nothing()
+
+
+async def _execute(stmt: Any, rows: list[dict[str, object]], session: AsyncSession) -> None:
+    """Run *stmt* over *rows* in *session*: one slice of the background writer."""
+    await session.execute(stmt, rows)
+
+
+def _key_columns(table: FromClause) -> tuple[ColumnElement[Any], ...]:
+    """The columns naming one stored stamp of one caller."""
+    return (table.c.principal_id, table.c.stamp, table.c.keeps_folders)
+
+
+def _state_key(table: FromClause, principal_id: str, stamp: int, keeps_folders: int) -> tuple[ColumnElement[bool], ...]:
+    """The rows of *table* stored under one caller's stamp."""
+    return (table.c.principal_id == principal_id, table.c.stamp == stamp, table.c.keeps_folders == keeps_folders)
+
+
+def _is_stale(tables: VFSTables, st: FromClause) -> ColumnElement[bool]:
+    """Whether the state row *st* names a stamp its caller has left: its own stamp moved on, or a newer one stored."""
+    revs, closure = tables.principal_revisions, tables.principal_closure
+    newer = tables.caller_span_state.alias("vfs_st_newer")
+    groups = select(closure.c.ancestor_id).where(closure.c.member_id == st.c.principal_id).correlate(st)
+    live_rev = (
+        select(func.coalesce(func.max(revs.c.revision), 0))
+        .where(or_(revs.c.principal_id == st.c.principal_id, revs.c.principal_id.in_(groups)))
+        .correlate(st)
+        .scalar_subquery()
     )
-    if tag is not None:
-        stmt = stmt.prefix_with(f"/* {tag} */")
-    for chunk in chunked(rows, per_stmt):
-        await session.execute(stmt, list(chunk))
+    superseded = (
+        select(literal_column("1"))
+        .where(
+            newer.c.principal_id == st.c.principal_id,
+            newer.c.keeps_folders == st.c.keeps_folders,
+            newer.c.stamp > st.c.stamp,
+        )
+        .correlate(st)
+        .exists()
+    )
+    return or_(st.c.stamp < live_rev, superseded)

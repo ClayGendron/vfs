@@ -1933,7 +1933,7 @@ class DatabaseStorage:
         rung = needs.passing or needs.primary
         judged = [address_of(path).stored for path in addressed]
 
-        pending_mat: list[tuple[str, int, Resolution]] = []
+        queued: list[str] = []
 
         async def run(session: AsyncSession) -> A:
             resolution = await self._resolution(session, who)
@@ -1948,7 +1948,7 @@ class DatabaseStorage:
                 and not who.is_anonymous
                 and should_materialize(resolution)
             ):
-                pending_mat.append((who.subject_names[0], resolution.stamp, resolution))
+                queued.append(who.subject_names[0])
             if scoped is not None:
                 refusals = await scoped_refusals(session, host, who, scoped, rung)
             else:
@@ -1964,9 +1964,8 @@ class DatabaseStorage:
             return stamped(await build(session, view), view)
 
         outcome = (await self._execute_as(op, run, answer))._drop_overlong()
-        if pending_mat:
-            pid, stamp, res = pending_mat[-1]
-            host.request_rights_materialization(pid, stamp, host.keeps_folders, res)
+        if queued:
+            host.request_rights_materialization(queued[-1], keeps_folders=host.keeps_folders)
         return outcome
 
     async def _gate(

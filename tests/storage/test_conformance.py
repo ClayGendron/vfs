@@ -1316,8 +1316,8 @@ class TestPostgresGrantMaterialization:
                 if not fired_grep[0]:
                     fired_grep[0] = True
                     # Commit materialization on a separate connection AFTER S1 already probed vfs_rights_span_state.
-                    a, _kw = queued[-1]
-                    real_req(a[0], res[0], a[2], a[3])
+                    a, kw = queued[-1]
+                    real_req(*a, **kw)
                     await host.settle_rights_materialization()
                 return res
 
