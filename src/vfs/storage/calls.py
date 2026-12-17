@@ -137,7 +137,6 @@ class MkedgeCall:
     op: ClassVar[Literal["mkedge"]] = "mkedge"
     edges: list[Edge]
     provenance: str = "system"
-    held: frozenset[Path] = frozenset()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -146,7 +145,6 @@ class RmedgeCall:
 
     op: ClassVar[Literal["rmedge"]] = "rmedge"
     edges: list[Edge]
-    held: frozenset[Path] = frozenset()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

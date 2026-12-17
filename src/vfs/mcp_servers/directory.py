@@ -75,7 +75,7 @@ SEARCH_DETAIL: Final = "a search does not open a server that acts as its caller;
 
 _LIST_RANK: Final = LEVEL_RANK["list"]
 _READ_RANK: Final = LEVEL_RANK["read"]
-_CONTRIBUTE_RANK: Final = LEVEL_RANK["contribute"]
+_RUN_RANK: Final = LEVEL_RANK[VERB_RUNGS["exec"].primary]
 
 
 # ---------------------------------------------------------------------------
@@ -456,7 +456,7 @@ def leaf_row(
 
 def is_executable_leaf(leaf: LeafRef, rung: Rung) -> bool:
     """Whether *leaf* is an executable MCP tool at the caller's *rung*."""
-    return leaf.kind == "tool" and LEVEL_RANK[rung] >= _CONTRIBUTE_RANK
+    return leaf.kind == "tool" and LEVEL_RANK[rung] >= _RUN_RANK
 
 
 # ---------------------------------------------------------------------------

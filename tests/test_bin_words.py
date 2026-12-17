@@ -186,38 +186,52 @@ async def test_a_shipped_row_has_a_tools_shape(fs: AsyncVirtualFileSystem) -> No
     assert word.populated == host.populated
 
 
-async def test_a_named_caller_is_shown_and_may_run_every_word(
+async def test_a_named_caller_holds_a_word_by_the_posture_and_the_grants(
     fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fs.add_tool(_shout())
+    assert (await fs.write(path="/a.md", content="one two\n", authority=SYSTEM)).success
     assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
-    counted = _Counted(monkeypatch, fs.mounts()[0].storage)
-    listed = await fs.ls("/bin", authority=ANN)
-    assert listed.success, listed.errors
-    assert "shout" not in _names(listed.rows)
-    assert [name for name in _names(listed.rows) if name != "shout"] == WORDS
-    manual = await fs.read("/bin/wc", authority=ANN)
-    assert manual.rows[0].content is not None and "wc" in manual.rows[0].content
-    counted.asked.clear()
-    words_only = await fs.ls("/bin", authority=BOB)
-    assert _names(words_only.rows) == WORDS
-    asked = {str(path) for paths in counted.asked for path in paths}
-    assert asked <= {"/.vfs/bin", "/.vfs/bin/shout"}, asked
+    assert _names((await fs.ls("/bin", authority=ANN)).rows) == []
+    assert [error.kind for error in (await fs.stat("/bin/wc", authority=ANN)).errors] == [ErrorKind.not_found]
+    assert (await fs.cli("echo a b | wc -w", authority=ANN)).exit_code == 127
+    assert (await fs.grant("/bin/wc", "ann", "read", authority=SYSTEM)).success
+    assert _names((await fs.ls("/bin", authority=ANN)).rows) == ["wc"]
     ran = await fs.exec("/bin/wc", ["-w"], stdin=b"one two three\n", authority=ANN)
-    assert ran.exit_code == 0, ran
-    assert ran.stdout.strip() == "3"
-    line = await fs.cli("echo a b | wc -w", authority=ANN)
-    assert line.stdout.strip() == "2"
+    assert (ran.exit_code, ran.stdout.strip()) == (0, "3"), ran
+    assert (await fs.cli("echo a b | wc -w", authority=ANN)).stdout.strip() == "2"
+    assert (await fs.cli("grep a", authority=ANN)).exit_code == 127
+    assert (await fs.cli("echo a b | wc -w", authority=BOB)).exit_code == 127
+    assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
+    for who in (ANN, BOB, ANON):
+        assert _names((await fs.ls("/bin", authority=who)).rows) == sorted([*WORDS, "shout"])
+        assert (await fs.cli("echo a b | wc -w", authority=who)).stdout.strip() == "2"
+    counted = _Counted(monkeypatch, fs.mounts()[0].storage)
+    assert _names((await fs.ls("/bin", authority=BOB)).rows) == sorted([*WORDS, "shout"])
+    assert 1 <= len(counted.asked) <= 2
 
 
-async def test_no_listing_of_a_named_caller_asks_a_question_where_no_tool_was_added(
+async def test_a_named_callers_listing_asks_at_most_two_questions(
     fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     counted = _Counted(monkeypatch, fs.mounts()[0].storage)
     assert _names((await fs.ls("/bin", authority=ANN)).rows) == WORDS
-    assert (await fs.stat("/bin/grep", authority=ANN)).success
-    assert (await fs.read("/bin/grep", authority=ANN)).success
-    assert counted.asked == []
+    assert 1 <= len(counted.asked) <= 2
+    asked = {str(path) for paths in counted.asked for path in paths}
+    assert {f"/.vfs/bin/{name}" for name in WORDS} <= asked
+
+
+async def test_a_named_callers_line_asks_one_question(
+    fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert (await fs.set_posture("/docs", "none", authority=SYSTEM)).success
+    counted = _Counted(monkeypatch, fs.mounts()[0].storage)
+    twenty = " | ".join(["wc -c"] * 20)
+    assert (await fs.cli(f"echo x | {twenty}", authority=ANN)).exit_code == 0
+    assert len(counted.asked) == 1 and len(counted.asked[0]) == len(WORDS)
+    counted.asked.clear()
+    refused = await fs.cli("echo x", authority=SYSTEM)
+    assert refused.exit_code != 0 and counted.asked == []
 
 
 async def test_a_hidden_tool_leaves_no_trace_among_the_words() -> None:
@@ -389,36 +403,23 @@ async def test_a_policy_denies_exec_of_a_word_and_not_the_word_typed(fs: AsyncVi
 # ---------------------------------------------------------------------------
 
 
-async def test_a_grant_at_a_words_path_is_refused_and_a_posture_is_taken(fs: AsyncVirtualFileSystem) -> None:
-    fs.add_tool(_shout())
+async def test_a_grant_at_a_words_path_is_taken(fs: AsyncVirtualFileSystem) -> None:
+    assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
     for path in ("/bin/grep", "/bin/grep/x", "/bin/trav"):
         granted = await fs.grant(path, "ann", "read", authority=SYSTEM)
-        assert [error.kind for error in granted.errors] == [ErrorKind.invalid]
-        assert "a program vfs ships is held by every named caller" in granted.errors[0].message
-        revoked = await fs.revoke(path, "ann", authority=SYSTEM)
-        assert [error.kind for error in revoked.errors] == [ErrorKind.invalid]
+        assert granted.success, granted.errors
     held = (await fs.grants("/bin/grep", authority=SYSTEM)).grants or ()
-    assert [grant for grant in held if grant.principal_id == "ann"] == []
-
-    assert _names((await fs.ls("/bin", authority=ANON)).rows) == sorted([*WORDS, "shout"])
-    assert (await fs.set_posture("/bin/grep", "none", authority=SYSTEM)).success
-    assert "grep" not in _names((await fs.ls("/bin", authority=ANON)).rows)
-    assert [error.kind for error in (await fs.exec("/bin/grep", ["x"], authority=ANON)).errors] == [
-        ErrorKind.unauthenticated
-    ]
-    assert "grep" in _names((await fs.ls("/bin", authority=ANN)).rows)
-
-    assert (await fs.set_posture("/bin", "none", authority=SYSTEM)).success
-    assert (await fs.ls("/bin", authority=ANON)).errors[0].kind == ErrorKind.unauthenticated
-    named = _names((await fs.ls("/bin", authority=ANN)).rows)
-    assert named == WORDS and "shout" not in named
-    assert (await fs.grant("/bin", "ann", "list", authority=SYSTEM)).success
-    assert _names((await fs.ls("/bin", authority=ANN)).rows) == sorted([*WORDS, "shout"])
-    assert (await fs.revoke("/bin", "ann", authority=SYSTEM)).success
-    assert _names((await fs.ls("/bin", authority=ANN)).rows) == WORDS
-    assert (await fs.set_posture("/bin", "contribute", authority=SYSTEM)).success
-    opened = _names((await fs.ls("/bin", authority=ANON)).rows)
-    assert "shout" in opened and "grep" not in opened and "wc" in opened
+    assert [grant.principal_id for grant in held if grant.principal_id == "ann"] == ["ann"]
+    assert _names((await fs.ls("/bin", authority=ANN)).rows) == ["grep", "trav"]
+    assert (await fs.cli("echo a | grep a", authority=ANN)).stdout == "a\n"
+    assert (await fs.cli("echo a | wc -l", authority=ANN)).exit_code == 127
+    for path in ("/bin/grep", "/bin/grep/x", "/bin/trav"):
+        revoked = await fs.revoke(path, "ann", authority=SYSTEM)
+        assert revoked.success, revoked.errors
+    assert _names((await fs.ls("/bin", authority=ANN)).rows) == []
+    assert (await fs.set_posture("/bin/grep", "read", authority=SYSTEM)).success
+    assert (await fs.cli("echo a | grep a", authority=ANON)).stdout == "a\n"
+    assert (await fs.cli("echo a | grep a", authority=ANN)).stdout == "a\n"
 
 
 # ---------------------------------------------------------------------------
@@ -466,15 +467,15 @@ async def test_a_caller_with_no_name_holds_a_word_by_the_posture(monkeypatch: py
         assert manual is not None and manual.startswith("Usage: wc")
         helped = await public.exec("/bin/wc", ["--help"], authority=ANON)
         assert (helped.exit_code, helped.stdout) == (0, manual)
-        refused = await public.exec("/bin/wc", ["-l"], authority=ANON)
-        assert refused.exit_code == 126 and [error.kind for error in refused.errors] == [ErrorKind.unauthenticated]
-        typed = await public.cli("wc /a.md", authority=ANON)
-        assert typed.exit_code == 126 and "Permission denied" in typed.stderr
+        ran = await public.exec("/bin/wc", ["-l"], stdin=b"a\n", authority=ANON)
+        assert (ran.exit_code, ran.stdout.strip()) == (0, "1")
+        typed = await public.cli("wc -w /a.md", authority=ANON)
+        assert (typed.exit_code, typed.stdout.strip()) == (0, "2 /a.md")
         assert (await public.cli("echo hi", authority=ANON)).stdout == "hi\n"
     finally:
         await public.close()
 
-    one = await kernel(("/", "none"), ("/bin/wc", "contribute"))
+    one = await kernel(("/", "none"), ("/bin/wc", "read"))
     try:
         assert (await one.exec("/bin/wc", ["-w"], stdin=b"a b c\n", authority=ANON)).stdout.strip() == "3"
         assert (await one.cli("echo a b | wc -w", authority=ANON)).stdout.strip() == "2"
@@ -492,7 +493,7 @@ async def test_a_caller_with_no_name_holds_a_word_by_the_posture(monkeypatch: py
         assert len(counted.asked) == 1
         counted.asked.clear()
         assert (await one.cli("echo a b | wc -w", authority=ANN)).exit_code == 0
-        assert counted.asked == []
+        assert len(counted.asked) == 1
     finally:
         await one.close()
 
@@ -521,14 +522,14 @@ async def _routes(kernel: AsyncVirtualFileSystem, word: str) -> list[tuple[int, 
 
 async def test_a_word_a_caller_with_no_name_does_not_hold_answers_as_a_hosts_tool_by_every_route() -> None:
     opened = ("/bin/which", "/bin/man", "/bin/xargs", "/bin/env", "/bin/timeout")
-    for base, status in (("read", 126), ("none", 127)):
+    for base, status in (("list", 126), ("none", 127)):
         kernel = AsyncVirtualFileSystem(storage=InMemoryStorage())
         try:
             kernel.add_tool(_shout())
             assert (await kernel.write(path="/a.md", content="a\n", authority=SYSTEM)).success
             assert (await kernel.set_posture("/", base, authority=SYSTEM)).success
             for path in opened:
-                assert (await kernel.set_posture(path, "contribute", authority=SYSTEM)).success
+                assert (await kernel.set_posture(path, "read", authority=SYSTEM)).success
             words = await _routes(kernel, "grep")
             tools = await _routes(kernel, "shout")
             assert words == tools
@@ -538,7 +539,7 @@ async def test_a_word_a_caller_with_no_name_does_not_hold_answers_as_a_hosts_too
             assert words[7][:2] == (1, "") and words[8][:2] == (1, "")
             assert "Usage" not in words[9][1] and "Usage" not in words[10][1]
             assert (await kernel.cli("echo x | grep x", authority=ANON)).exit_code == status
-            assert (await kernel.set_posture("/bin/grep", "contribute", authority=SYSTEM)).success
+            assert (await kernel.set_posture("/bin/grep", "read", authority=SYSTEM)).success
             assert (await kernel.cli("echo x | grep x", authority=ANON)).stdout == "x\n"
         finally:
             await kernel.close()
@@ -563,19 +564,19 @@ async def test_a_line_of_a_caller_with_no_name_runs_nothing_when_the_question_fa
 
     for answer, kind in ((broken, ErrorKind.backend_unavailable), (short, ErrorKind.unavailable)):
         monkeypatch.setattr(storage, "rungs_at", answer)
-        ran = await fs.cli("echo hi", authority=ANON)
-        assert (ran.exit_code, ran.stdout) == (2, "")
-        assert [error.kind for error in ran.errors] == [kind]
-        assert (await fs.cli("echo hi", authority=ANN)).stdout == "hi\n"
+        for who in (ANON, ANN):
+            ran = await fs.cli("echo hi", authority=who)
+            assert (ran.exit_code, ran.stdout) == (2, "")
+            assert [error.kind for error in ran.errors] == [kind]
     monkeypatch.setattr(storage, "rungs_at", real)
     await fs.close()
 
     opaque = AsyncVirtualFileSystem(storage=cast("Any", _GrantsWithoutRungs()))
     try:
-        ran = await opaque.cli("echo hi", authority=ANON)
-        assert (ran.exit_code, ran.stdout) == (2, "")
-        assert [error.kind for error in ran.errors] == [ErrorKind.unsupported]
-        assert (await opaque.cli("echo hi", authority=ANN)).stdout == "hi\n"
+        for who in (ANON, ANN):
+            ran = await opaque.cli("echo hi", authority=who)
+            assert (ran.exit_code, ran.stdout) == (2, "")
+            assert [error.kind for error in ran.errors] == [ErrorKind.unsupported]
     finally:
         await opaque.close()
 
@@ -594,10 +595,11 @@ async def test_a_line_of_a_caller_with_no_name_is_stopped_by_its_deadline_while_
 
     try:
         monkeypatch.setattr(storage, "rungs_at", stalled)
-        ran = await run_line(fs, "echo hi", ANON, deadline=Deadline.after(0.05))
-        assert asked.is_set()
-        assert (ran.exit_code, ran.stdout) == (DEADLINE_STATUS, "")
-        assert (await fs.cli("echo hi", authority=ANN)).stdout == "hi\n"
+        for who in (ANON, ANN):
+            asked.clear()
+            ran = await run_line(fs, "echo hi", who, deadline=Deadline.after(0.05))
+            assert asked.is_set()
+            assert (ran.exit_code, ran.stdout) == (DEADLINE_STATUS, "")
     finally:
         await fs.close()
 
@@ -646,9 +648,9 @@ async def test_a_short_spelling_is_held_at_its_own_path_by_a_caller_with_no_name
         kernel = AsyncVirtualFileSystem(storage=InMemoryStorage())
         try:
             assert (await kernel.write(path="/a.md", content="a\n", authority=SYSTEM)).success
-            assert (await kernel.set_posture("/", "read", authority=SYSTEM)).success
-            assert (await kernel.set_posture(f"/bin/{opened}", "contribute", authority=SYSTEM)).success
-            manual = (await kernel.read("/bin/traverse", authority=ANON)).rows[0].content
+            assert (await kernel.set_posture("/", "list", authority=SYSTEM)).success
+            assert (await kernel.set_posture(f"/bin/{opened}", "read", authority=SYSTEM)).success
+            manual = (await kernel.read("/bin/traverse", authority=SYSTEM)).rows[0].content
             helped = await kernel.cli(f"{opened} --help", authority=ANON)
             assert (helped.exit_code, helped.stdout) == (0, manual)
             assert (await kernel.cli(f"{opened} outbound /a.md", authority=ANON)).exit_code == 0

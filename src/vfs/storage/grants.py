@@ -513,24 +513,6 @@ class Rights:
         object.__setattr__(joined, "_owned", self._owned)
         return joined
 
-    def with_points(self, points: Iterable[str]) -> Rights:
-        """These rights joined with each of *points*, an exact path and nothing beneath it.
-
-        Each point joins the spans and the roots, so a row there passes,
-        the names on the road to it are shown, and its pieces are exact
-        paths a statement binds beside the others. Whole rights are
-        returned as they are.
-        """
-        if self.whole:
-            return self
-        own = RangeSet(tuple((point, point + _NEXT) for point in sorted(set(points))))
-        if not own:
-            return self
-        roots = tuple(sorted({*self.roots, *(lo for lo, _hi in own)}, key=tree_key))
-        joined = Rights(self.level, union(self.spans, own), self.owner_arms, roots, self.holes, self.sealed)
-        object.__setattr__(joined, "_owned", self._owned)
-        return joined
-
     @property
     def need(self) -> Rank:
         """The rank a row's everyone level must reach to pass on its own."""

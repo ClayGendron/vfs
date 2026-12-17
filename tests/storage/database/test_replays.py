@@ -527,8 +527,10 @@ async def test_a_keyed_edge_call_replays_whatever_ends_its_caller_holds_now() ->
         assert (await storage.set_posture(path=Path("/.vfs"), posture="none")).success
         unheld = await storage.mkedge(edges=[edge], request_key="n", authority=ALICE)
         assert [error.kind for error in unheld.errors] == [ErrorKind.not_found]
-        first = await storage.mkedge(edges=[edge], request_key="k", authority=ALICE, held=frozenset({seam}))
+        assert (await storage.grant(path=seam, principal="alice", level="read")).success
+        first = await storage.mkedge(edges=[edge], request_key="k", authority=ALICE)
         assert first.success, first.errors
+        assert (await storage.revoke(path=seam, principal="alice")).success
         again = await storage.mkedge(edges=[edge], request_key="k", authority=ALICE)
         assert again.success, again.errors
         assert [(row.path, row.status) for row in again.rows] == [(row.path, row.status) for row in first.rows]

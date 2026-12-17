@@ -25,10 +25,11 @@ library and of the host is a builtin, listed in ``/bin``: ``type grep``
 prints ``grep is a shell builtin`` and ``which grep`` prints ``/bin/grep``;
 for a runnable file ``deploy`` on ``PATH``, ``which deploy`` prints its path.
 
-A line of a caller with no name asks one rights question of every word
-vfs ships before its machine is made, and the machine is handed only the
-words that caller holds at ``contribute``; any other word is, to it, the
-file at ``/bin/<word>``, answered as a host's tool at the same rung is.
+A line asks one rights question of every word vfs ships before its
+machine is made, for a named caller as for a caller with no name, and the
+machine is handed only the words that caller holds at ``read``; any other
+word is, to it, the file at ``/bin/<word>``, answered as a host's tool at
+the same rung is.
 
 A builtin the host resolves (:data:`vfs.shell.programs.PROGRAMS`) is asked
 of the host at each start: ``grep -r`` and ``find`` are served from the
@@ -590,15 +591,12 @@ async def _line_run(
     via = Line(text=line, cwd=cwd)
 
     async def _run_bound() -> tuple[Run, _Writes, _End | None]:
-        words: frozenset[str] | None = None
-        if authority.is_anonymous:
-            try:
-                answered = await _within(deadline, partial(fs._shell_words_held, authority=authority))
-            except _DeadlinePassedError:
-                return _timed_out(), (), None
-            if isinstance(answered, list):
-                return Run(ops=LINE_OPS, errors=answered, exit_code=2), (), None
-            words = answered
+        try:
+            words = await _within(deadline, partial(fs._shell_words_held, authority=authority))
+        except _DeadlinePassedError:
+            return _timed_out(), (), None
+        if isinstance(words, list):
+            return Run(ops=LINE_OPS, errors=words, exit_code=2), (), None
         start = partial(
             extension().ShellMachine,
             line,
@@ -647,19 +645,12 @@ async def _line_run(
         turns.release()
 
 
-def _word_tables(words: frozenset[str] | None) -> dict[str, Any]:
-    """The shell's tables a machine is handed: whole for a named caller, else only the words *words* holds.
+def _word_tables(words: frozenset[str]) -> dict[str, Any]:
+    """The shell's tables a machine is handed: only the words its caller holds, *words*.
 
     A word left out is, to that machine, a file at ``/bin/<word>`` found by the lookup on ``PATH``. A short
     spelling held keeps the manual of the word it spells.
     """
-    if words is None:
-        return {
-            "programs": library_programs(),
-            "host_programs": [*PROGRAMS, *SPELLINGS],
-            "host_manuals": list(HOST_MANUALS),
-            "host_spellings": list(HOST_SPELLINGS),
-        }
     spelled = {canonical for alias, canonical in HOST_SPELLINGS if alias in words}
     return {
         "programs": [name for name in library_programs() if name in words],

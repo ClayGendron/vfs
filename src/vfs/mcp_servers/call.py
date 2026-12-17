@@ -46,6 +46,7 @@ from vfs.mcp_servers.reply import (
 )
 from vfs.mcp_servers.snapshot import SERVER_SUBDIRS, ToolEntry
 from vfs.offload import ToolPlaces, run_in_tool_thread
+from vfs.ops import VERB_RUNGS
 from vfs.paths import Path, seam_address
 from vfs.results import ErrorKind, Outcome, ResultError, Run, SavedBlock, Severity, classified, refused
 from vfs.results.execution import ExecStreams, run_of, writes_from_run
@@ -79,10 +80,8 @@ if TYPE_CHECKING:
 
 _log: Final = logging.getLogger(__name__)
 
-# Rung required to invoke a connected server's tool through exec.
-MCP_CALL_RUNG: Final[Rung] = "contribute"
 _LIST_RANK: Final = LEVEL_RANK["list"]
-_CONTRIBUTE_RANK: Final = LEVEL_RANK[MCP_CALL_RUNG]
+_RUN_RANK: Final = LEVEL_RANK[VERB_RUNGS["exec"].primary]
 
 # Shared offload thresholds referenced via module attributes so tests can narrow them.
 _CHECK_OFFLOAD_BYTES: Final = TOOL_CHECK_OFFLOAD_BYTES
@@ -124,7 +123,7 @@ async def answer_mcp_takes_stdin(
     places: ToolPlaces | None = None,
     default_deadline_ms: int = 30_000,
 ) -> bool:
-    """Prove mask and ``contribute`` at ``/mcp/<server>/tools/<tool>`` and return whether *words* take stdin."""
+    """Prove mask and ``read`` at ``/mcp/<server>/tools/<tool>`` and return whether *words* take stdin."""
     if full == MCP_HEAD or "exec" in mount.deny_ops:
         return False
     parsed = parse_mcp_path(full)
@@ -135,7 +134,7 @@ async def answer_mcp_takes_stdin(
         rungs = await ask_mcp_rungs(mount, (ask_seam,), who)
     except RungsRefusalError:
         return False
-    if LEVEL_RANK[rungs[ask_seam]] < _CONTRIBUTE_RANK:
+    if LEVEL_RANK[rungs[ask_seam]] < _RUN_RANK:
         return False
     owner = servers.get(parsed.server)
     if owner is None and isinstance(servers, CallerServers) and servers.acts_as_caller(parsed.server):
@@ -176,7 +175,7 @@ async def answer_mcp_exec(
 ) -> ExecStreams:
     """Execute one connected MCP server tool at ``/mcp/<server>/tools/<tool>`` (or print its manual on ``--help``)."""
     is_help = bool(words) and words[0] == "--help" and arguments is None
-    check_rung: Rung = "read" if is_help else MCP_CALL_RUNG
+    check_rung = VERB_RUNGS["exec"].primary
 
     if full == MCP_HEAD:
         return await _refuse_head_exec(mount, who)
@@ -469,13 +468,18 @@ async def _refuse_head_exec(mount: Mount, who: Authority) -> ExecStreams:
 
 
 def _refuse_non_tool(path: Path, rung: Rung, who: Authority) -> ExecStreams:
-    if who.is_anonymous and LEVEL_RANK[rung] < _CONTRIBUTE_RANK:
+    if who.is_anonymous and LEVEL_RANK[rung] < _RUN_RANK:
         return _streams_of(run_of(refused("exec", classified(ErrorKind.unauthenticated, path))))
     if LEVEL_RANK[rung] < _LIST_RANK:
         return _streams_of(run_of(refused("exec", classified(ErrorKind.not_found, path))))
-    if LEVEL_RANK[rung] < _CONTRIBUTE_RANK:
+    if LEVEL_RANK[rung] < _RUN_RANK:
         return _streams_of(
-            run_of(refused("exec", classified(ErrorKind.permission_denied, path, detail=f"requires {MCP_CALL_RUNG}")))
+            run_of(
+                refused(
+                    "exec",
+                    classified(ErrorKind.permission_denied, path, detail=f"requires {VERB_RUNGS['exec'].primary}"),
+                )
+            )
         )
     return _streams_of(run_of(refused("exec", classified(ErrorKind.unsupported, path, detail=_ONLY_TOOL_DETAIL))))
 

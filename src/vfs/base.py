@@ -83,9 +83,7 @@ from vfs.catalogue import (
     dispatch_view_batch,
     dispatch_view_fanout,
     dispatch_view_single,
-    is_shipped_path,
     shipped_catalogue,
-    shipped_seams,
     words_held,
 )
 from vfs.cursor import Cursor
@@ -326,7 +324,6 @@ from vfs.tool_edges import (
     anchor_entries,
     at_face,
     end_in_view,
-    held_seams,
     prove_seeds,
     prove_tool_ends,
     shown_walk,
@@ -407,9 +404,6 @@ _NO_RIGHT_AT_TMP: Final = "no right is stored at or beneath /tmp: a session's fo
 
 # A write that states the executable bit, to a mount whose storage keeps none, is refused with these words.
 _KEEPS_NO_BIT: Final = "the storage mounted here keeps no executable bit"
-
-# Refusal detail when a grant or revoke names a path of a program vfs ships.
-_SHIPPED_GRANT_DETAIL: Final = "a program vfs ships is held by every named caller"
 
 # The text a word vfs ships is run on by exec: its name and words arrive as positional words, never parsed.
 _WORD_LINE: Final = '"$@"'
@@ -1792,7 +1786,7 @@ class AsyncVirtualFileSystem(Kernel):
         return self._mcp.names()
 
     async def _shell_words_held(self, *, authority: Authority) -> frozenset[str] | list[ResultError]:
-        """The words vfs ships that *authority* holds at ``contribute``, by one rights question, or its errors."""
+        """The words vfs ships that *authority* holds at ``read``, by one rights question, or its errors."""
         root = self._mounts.get(ROOT)
         if root is None:
             return [closed_error()]
@@ -4771,8 +4765,6 @@ class AsyncVirtualFileSystem(Kernel):
                 f"rights on deleted files follow the live path '{live_trash}'"
             )
             return refused(op, classified(ErrorKind.invalid, full, detail=detail))
-        if op in ("grant", "revoke") and is_shipped_path(self._catalogue, full):
-            return refused(op, classified(ErrorKind.invalid, full, detail=_SHIPPED_GRANT_DETAIL))
         gated_path = ROOT if op in _MEMBERSHIP_OPS else terminal.rel
         subtree = reaches_beneath(op, terminal.rel, kwargs)
         if (err := self._gate_entry(terminal.mount, op, write_rels=(gated_path,), subtree=subtree)) is not None:
@@ -5764,10 +5756,7 @@ class AsyncVirtualFileSystem(Kernel):
             made = await self._make_anchors(self._mounts[ROOT], seams)
             if made is not None:
                 return refused(op, made)
-        plan = tuple(
-            _PlanSlot(mount, {"edges": group, **extra, **self._held_ends(mount, group, seams, who)})
-            for mount, group in groups.values()
-        )
+        plan = tuple(_PlanSlot(mount, {"edges": group, **extra}) for mount, group in groups.values())
         return await self._admit_and_dispatch(
             op,
             Rows[EdgeChange],
@@ -5797,12 +5786,6 @@ class AsyncVirtualFileSystem(Kernel):
         """
         with self._mcp.view(who) as servers:
             yield Tools(self._catalogue, servers, self.shell_deadline_ms())
-
-    def _held_ends(self, mount: Mount, group: Sequence[Edge], seams: set[Path], who: Authority) -> dict[str, object]:
-        """The ``held`` keyword for one mount's edges: the words vfs ships among their tool ends, or nothing."""
-        named = {end for edge in group for end in (edge.source, edge.target) if end in seams}
-        held = held_seams(self._catalogue, mount, named, who) if named else frozenset()
-        return {"held": held} if held else {}
 
     async def _make_anchors(self, mount: Mount, seams: set[Path]) -> ResultError | None:
         """Write, as the system and outside any session, the anchor of each of *seams* the root storage lacks."""
@@ -6141,15 +6124,13 @@ class AsyncVirtualFileSystem(Kernel):
         return await listing.called(ask, mount, op, answer, **kwargs)
 
     def _walk_arguments(self, mount: Mount, kwargs: dict[str, Any]) -> dict[str, Any]:
-        """A walk's keywords for the root storage: a seed at a tool at its seam, and the words vfs ships as held."""
+        """A walk's keywords for the root storage: a seed at a tool at its seam."""
         walked = dict(kwargs)
         if (seed := walked.get("path")) is not None:
             walked["path"] = tool_seam(seed) or seed
         if (seeds := walked.get("paths")) is not None:
             walked["paths"] = [tool_seam(seed) or seed for seed in seeds]
-        who = caller_for(walked.get("authority"), self._default_authority, op="traverse")
-        held = held_seams(self._catalogue, mount, shipped_seams(), who)
-        return {**walked, "held": held} if held else walked
+        return walked
 
     async def _dispatch_view_single(
         self,

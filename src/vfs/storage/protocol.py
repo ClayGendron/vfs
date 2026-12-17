@@ -87,7 +87,6 @@ from vfs.ops import (
     TRAVERSE_DEPTH_DEFAULT,
     TRAVERSE_LIMIT_DEFAULT,
 )
-from vfs.paths import Path
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -97,7 +96,7 @@ if TYPE_CHECKING:
     from vfs.authority import Authority
     from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
-    from vfs.paths import ObjectKind
+    from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
     from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, ResultError, Rows, Run, Rungs, Versions
     from vfs.storage.calls import ChangingCall, KeyedStorageCall
@@ -747,9 +746,7 @@ class SupportsRungsAt(Protocol):
     second bare, and serves the third its manual.
 
     This is not a routed verb. The :term:`kernel` asks it in process to
-    filter catalogues whose names hold no stored row. A storage that
-    serves it also takes the kernel's ``held`` on its edge verbs and its
-    walk, as :class:`SupportsHeldEnds` says.
+    filter catalogues whose names hold no stored row.
     """
 
     async def rungs_at(
@@ -758,64 +755,6 @@ class SupportsRungsAt(Protocol):
         paths: Sequence[Path],
         authority: Authority | None = None,
     ) -> Rungs: ...
-
-
-Held = frozenset[Path]
-"""Seam addresses the kernel hands a storage as held: at each, a named caller is judged to hold ``contribute``."""
-
-
-@runtime_checkable
-class SupportsHeldEnds(Protocol):
-    """The edge verbs and the walk of a root storage that serves ``rungs_at``, each taking the kernel's ``held``.
-
-    A word vfs ships is held at ``contribute`` by every named caller, by
-    the kernel's catalogue and by no row of any storage. Where the kernel
-    proved that rung itself, it hands the root storage the seam address
-    as one path of ``held``. At a path in ``held`` the storage asks no
-    rung and judges a named caller as holding ``contribute`` there, that
-    exact path alone; every other path, the far ends of an edge among
-    them, it judges as it does with ``held`` empty. A caller with no name
-    and the system are judged as with ``held`` empty. ``held`` is a seam
-    keyword: no face has it, and no policy is shown it.
-
-    The kernel passes ``held`` only to a root storage that serves
-    :class:`SupportsRungsAt`, and only when it is not empty, so a storage
-    that serves ``rungs_at`` takes this keyword on all three methods. A
-    storage that keeps no grants is never handed it.
-    """
-
-    async def mkedge(
-        self,
-        *,
-        edges: list[Edge],
-        provenance: str = "system",
-        authority: Authority | None = None,
-        held: Held = frozenset(),
-    ) -> Rows[EdgeChange]: ...
-
-    async def rmedge(
-        self,
-        *,
-        edges: list[Edge],
-        authority: Authority | None = None,
-        held: Held = frozenset(),
-    ) -> Rows[EdgeChange]: ...
-
-    async def traverse(
-        self,
-        *,
-        method: str,
-        path: Path | None = None,
-        paths: Sequence[Path] | None = None,
-        depth: int | None = TRAVERSE_DEPTH_DEFAULT,
-        edge_types: tuple[str, ...] = (),
-        edge_types_not: tuple[str, ...] = (),
-        minimal: bool = False,
-        limit: int | None = TRAVERSE_LIMIT_DEFAULT,
-        columns: frozenset[str] | None = None,
-        authority: Authority | None = None,
-        held: Held = frozenset(),
-    ) -> Graph: ...
 
 
 ADMITS: Final = "admits"

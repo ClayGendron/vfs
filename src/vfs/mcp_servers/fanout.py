@@ -78,7 +78,7 @@ if TYPE_CHECKING:
 _GREP_WALL_HINT: Final = "narrow the pattern or add globs to match fewer server manuals"
 _LIST_RANK: Final = LEVEL_RANK["list"]
 _READ_RANK: Final = LEVEL_RANK["read"]
-_RUN_RANK: Final = LEVEL_RANK["contribute"]
+_RUN_RANK: Final = LEVEL_RANK[VERB_RUNGS["exec"].primary]
 
 
 # ---------------------------------------------------------------------------

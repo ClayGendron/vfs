@@ -164,9 +164,6 @@ other rungs share pieces and weigh nothing extra: the entry ceiling binds
 first for ordinary callers and the byte budget for heavy ones.
 """
 
-HELD_RUNG: Final[GrantLevel] = "contribute"
-"""The rung a path handed as held is judged at: the one a named caller holds at a word vfs ships."""
-
 RIGHTS_FIELDS: Final[frozenset[str]] = frozenset({"owner_id", "everyone_level"})
 """The entry columns every row a view judges must carry beside its path."""
 
@@ -272,23 +269,6 @@ class Resolution:
         while len(self._joined) > JOINED_FOLDERS:
             self._joined.popitem(last=False)
         return joined
-
-    def holding(self, held: Iterable[str]) -> Resolution:
-        """These rights with each path of *held* held at ``contribute``, that exact path alone and nothing beneath it.
-
-        The paths join the compiles at ``contribute`` and every rung below
-        it as exact-path pieces, so the write gate, a read's pushdown and
-        the per-row judgement read them alike; ``read_write`` is left as
-        it is. The answer is made per call and never cached.
-        """
-        points = frozenset(held)
-        if not points:
-            return self
-        cap = LEVEL_RANK[HELD_RUNG]
-        return self._restated(
-            lambda rights: rights.with_points(points) if rights.need <= cap else rights,
-            lambda level: LEVEL_RANK[level] <= cap,
-        )
 
     def remembers(self, folder: str) -> bool:
         """Whether the join with *folder* is among those remembered."""
