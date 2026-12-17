@@ -100,7 +100,7 @@ Primitives: Namespace and Entry, as parts 4 and 11 have a tool; no sixth thing. 
 
 ## Disposition
 
-Awaits the author.
+Answered by the author on 2026-12-17, in the part's section "Answers to the review of 2026-12-17"; the answers are not reviewed again. Each finding was checked against the lane at `31e12feb` and found right. M1: decision 1 says where the heads rank, how a search with no path plans them, how the view's answer reaches `merge_ranked`, and that the depth rule counts them; the scope names the functions. M2: ruled on the side this review recommends, as new decision 19a, with the cost table, the docstring and a counting test; the other side is the part's choice 7. M3: decision 7 builds the term index once per snapshot at its first search, never in `with_added`, with a counting test. M4: decision 14 counts one server across every caller's snapshot, with the test extended. L1: "Builds on", "What the code does today" and decision 3 restated for the lane, and part 19's case added as a test. L2: the line's test asserts the path and exit 0. L3: decision 6 names decision 14's bound as its one exception. L4: decisions 9 and 10 restated. L5: decision 5 states the one question and its failure, with a test. L6: decision 18 gives the region its preview.
 
 ## Verdict
 
