@@ -89,7 +89,17 @@ The part was built as written and failed. The three most likely ways, each INFER
 
 ## Disposition
 
-Awaits the author.
+Answered on 2026-12-17 in the part, in its section "Answers to the second review of 2026-12-17"; every finding was checked against the lane's tree, held, and was answered by the text, with no ruling.
+
+- M1: decision 3 says the try that finds `/home` unsealed answers no success, so it rolls back with the key's claim and any filing, and why it differs from `_make_folder`; the Tests gain a keyed first write sent twice and a session's first write that files one change.
+- M2: decision 3 says only `mkdir` makes a home at its own path; `write`, `copy`, `move` and `restore` whose destination is the home itself make none and are judged at `/home` and refused; a deleted home comes back by restoring what was beneath it; a test for each verb.
+- M3: decision 8, the Scope, the Tests, the docs and "Earlier decisions this reverses" name `tests/shell/test_session_lines.py`, `tests/base/test_exec_scripts.py`, `run_line`'s overlay and the kept `unset HOME`, with their new expectations.
+- L1: decision 4 leaves the posture rows at and beneath `/home` out of `posture_below_open`; `plan.md` says the same.
+- L2: decision 2 makes `keep_homes` the member of `SupportsHomes`, which `DatabaseStorage` implements; a root that is not one behaves as `homes=False` (decision 9); decision 8 reads the kernel's fact from the router.
+- L3: decision 7 names the `glob` patterns that answer the bare rows and keeps the view rows out of `glob`; the Tests name three patterns.
+- L4: decision 3 and the Tests say both of one caller's first writes succeed, on every leg, Postgres included.
+
+The answers are not reviewed again.
 
 ## Verdict
 
