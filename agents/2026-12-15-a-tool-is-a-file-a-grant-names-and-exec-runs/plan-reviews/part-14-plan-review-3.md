@@ -137,7 +137,17 @@ The part was built as written and failed. The three most likely ways, each INFER
 
 ## Disposition
 
-Awaits the author.
+Answered on 2026-12-17 in the text of the part, in the section "Answers to the review of 2026-12-17"; each finding was checked against the lane at `018683f8` before it was answered, and none is left open or found wrong. The answers have not been reviewed again.
+
+- H1: answered. Run for the answer: `glob` and `stat` answer `source` where `columns` names it, and an ASCII manifest written as `data=` is `bytes`. New decision 10a drops a candidate whose `source` is not `text` before the `read`; decision 8's `glob` names `source`; decision 19's third fault is `file: is not text; write it as text`; decision 20 reads no such manifest; choice 11; the tests of decisions 11 and 19 gain the case.
+- M1: answered. Decision 12 holds a root at or beneath any view `view_name` names, `/proc` included, out of the listing and the check; decision 19 gains a fifth fault, `file: is not where a skill is kept`; the test is renamed and gains `skills /trash`.
+- M2: answered. Decisions 8 and 20 hop to `shell_pool`; read for the answer, a host program runs between two steps of its line's machine and holds no worker of that pool, so the hop cannot wait on its own line. The Cost states the measured page; the test counts the hop.
+- L1: answered in "Builds on".
+- L2: answered in "What the code does today", the first paragraph, "Earlier decisions this reverses" and the Scope.
+- L3: answered in the Cost. Decision 20 is now at most three calls: run for the answer, one `stat` of a directory's `SKILL.md` beside a file path answers `vfs.wrong_kind` naming the file, so a directory's manifest is asked in a second `stat`.
+- L4: answered in decision 7 and the misuse test.
+- L5: answered in the Scope and the test's name.
+- L6: answered in the budget test's text.
 
 ## Verdict
 
