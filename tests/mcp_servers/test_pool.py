@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from tests.support.mcp_http import RESOURCE_URI, RecordingServer, status
-from tests.support.per_caller import CountingStore
+from tests.support.per_caller import CountingStore, HeldServer
 from vfs import AsyncVirtualFileSystem, Authority, Credential, Principal
 from vfs.credentials import inbound_credential, inbound_token
 from vfs.deadline import Deadline
@@ -41,18 +41,6 @@ _PROBE: contextvars.ContextVar[str] = contextvars.ContextVar("pool_test_probe", 
 
 def _who(name: str) -> Authority:
     return Authority.of(Principal(name))
-
-
-@dataclass(eq=False)
-class _HeldServer(RecordingServer):
-    """A recording server that holds each ``initialize`` until :attr:`release` is set."""
-
-    release: asyncio.Event = field(default_factory=asyncio.Event)
-
-    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
-        if request.method == "POST" and b'"initialize"' in await request.aread():
-            await self.release.wait()
-        return await super().handle_async_request(request)
 
 
 async def _mail(
@@ -101,7 +89,7 @@ async def test_the_pool_is_bounded_and_a_closed_caller_opens_again(monkeypatch: 
 
 
 async def test_with_every_connection_busy_an_open_waits_and_then_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
-    server = _HeldServer()
+    server = HeldServer()
     fs, _ = await _mail(monkeypatch, CountingStore(), server, caller_connections=1)
     monkeypatch.setattr(fs, "shell_deadline_ms", lambda: 150)
     try:
@@ -130,7 +118,7 @@ async def test_two_first_operations_of_one_caller_share_one_open(monkeypatch: py
 
 
 async def test_an_open_outlives_the_call_whose_deadline_passed(monkeypatch: pytest.MonkeyPatch) -> None:
-    server = _HeldServer()
+    server = HeldServer()
     fs, _ = await _mail(monkeypatch, CountingStore(), server)
     monkeypatch.setattr(fs, "shell_deadline_ms", lambda: 100)
     try:
@@ -148,7 +136,7 @@ async def test_an_open_outlives_the_call_whose_deadline_passed(monkeypatch: pyte
 
 
 async def test_a_cancelled_caller_leaves_its_open_running(monkeypatch: pytest.MonkeyPatch) -> None:
-    server = _HeldServer()
+    server = HeldServer()
     fs, _ = await _mail(monkeypatch, CountingStore(), server)
     try:
         ann = _who("ann")

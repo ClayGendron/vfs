@@ -414,6 +414,10 @@ class CallerServers(Mapping[str, "ServerOwner | CallerOwner"]):
         """Whether *name* is a server that acts as its caller."""
         return name in self._pools
 
+    def unopened(self) -> tuple[str, ...]:
+        """The servers that act as their caller with which this caller holds no live connection, in order."""
+        return tuple(sorted(name for name, pool in self._pools.items() if pool.live_owner(self._who) is None))
+
     async def open(self, name: str, deadline: Deadline) -> CallerOwner | PoolRefusal:
         """Open, or join the open of, this caller's connection to the server *name*, and count it in use.
 

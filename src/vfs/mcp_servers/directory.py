@@ -67,6 +67,11 @@ MCP_SEAM_HEAD: Final = seam_address(MCP_HEAD)
 
 # Minimum slice width for the first rights question of a paged listing beneath /mcp.
 MCP_SLICE: Final = 256
+# The fixed words of the record a listing or a search from above carries for a server it did not open.
+ABOVE_DETAIL: Final = (
+    "a listing from above does not open a server that acts as its caller; list the server's own directory"
+)
+SEARCH_DETAIL: Final = "a search does not open a server that acts as its caller; read the server's own directory first"
 
 _LIST_RANK: Final = LEVEL_RANK["list"]
 _READ_RANK: Final = LEVEL_RANK["read"]
@@ -198,6 +203,75 @@ def subdir_visible(snap: ServerSnapshot, subdir: str, rungs: Mapping[Path, Rung]
     if who.is_anonymous:
         return False
     return any(LEVEL_RANK[rungs[leaf]] >= _LIST_RANK for leaf in snap.subdir_leaf_seams(subdir) if leaf in rungs)
+
+
+class UnopenedServer(NamedTuple):
+    """A server that acts as its caller and with which the caller holds no live connection.
+
+    Only its four directories are known, so only the rungs at them decide what a listing shows of it.
+    """
+
+    server: str
+    server_dir: Path
+    subdirs: tuple[tuple[str, Path], ...]
+
+    @property
+    def server_seam(self) -> Path:
+        """The seam of the server's own directory."""
+        return seam_address(self.server_dir)
+
+    def dir_seams(self) -> tuple[Path, ...]:
+        """The seams of the server's four directories."""
+        return (self.server_seam, *(seam_address(face) for _sub, face in self.subdirs))
+
+
+def unopened_servers(servers: Mapping[str, ServerSource]) -> list[UnopenedServer]:
+    """The servers acting as their caller that *servers* holds no live connection to, in order of name."""
+    if not isinstance(servers, CallerServers):
+        return []
+    return [_unopened(name) for name in servers.unopened()]
+
+
+def unopened_visible(server: UnopenedServer, rungs: Mapping[Path, Rung], who: Authority) -> bool:
+    """Whether *who* is shown *server*'s row, by the rungs at its four directories alone."""
+    seams = (server.server_seam,) if who.is_anonymous else server.dir_seams()
+    return any(LEVEL_RANK[rungs[seam]] >= _LIST_RANK for seam in seams)
+
+
+def unopened_rows(server: UnopenedServer, rungs: Mapping[Path, Rung], *, subdirs: bool) -> list[EntryRow]:
+    """The directory rows of *server* the rungs alone decide: its own, and with *subdirs* each one granted."""
+    rows = [bare_directory(server.server_dir)]
+    if subdirs:
+        rows.extend(
+            bare_directory(face) for _sub, face in server.subdirs if LEVEL_RANK[rungs[seam_address(face)]] >= _LIST_RANK
+        )
+    return rows
+
+
+def unopened_record(server: UnopenedServer, detail: str) -> ResultError:
+    """The one record that says a broad read did not open *server* and so left its rows out."""
+    return classified(ErrorKind.truncated, server.server_dir, severity=Severity.warning, detail=detail)
+
+
+async def open_for_read(
+    servers: CallerServers,
+    mount: Mount,
+    parsed: ParsedMcpPath,
+    path: Path,
+    who: Authority,
+    default_deadline_ms: int,
+) -> CallerOwner | PoolRefusal | None:
+    """Open the caller's connection for a first read at or beneath a server that acts as its caller.
+
+    The rung at the path read is asked first; below ``list`` nothing opens and the read answers as
+    an unconnected name does. The store, room and the open spend one bound, made at the read's entry.
+    """
+    deadline = effective_mcp_deadline(default_deadline_ms)
+    seam = leaf_ask_seam(parsed) if parsed.level == "leaf" else seam_address(path)
+    rungs = await ask_mcp_rungs(mount, (seam,), who)
+    if LEVEL_RANK[rungs[seam]] < _LIST_RANK:
+        return None
+    return await servers.open(parsed.server, deadline)
 
 
 @dataclass(frozen=True, slots=True)
@@ -429,7 +503,7 @@ async def answer_mcp_read(
         parsed = parse_mcp_path(path)
         owner = servers.get(parsed.server)
         if owner is None and isinstance(servers, CallerServers) and servers.acts_as_caller(parsed.server):
-            opened = await _open_for_read(servers, mount, parsed, path, who, default_deadline_ms)
+            opened = await open_for_read(servers, mount, parsed, path, who, default_deadline_ms)
             if isinstance(opened, PoolRefusal):
                 return refused(op, classified(opened.kind, path, detail=opened.detail), answer=answer)
             owner = opened
@@ -542,27 +616,6 @@ async def answer_traverse(mount: Mount, paths: Sequence[Path], who: Authority) -
 # ---------------------------------------------------------------------------
 
 
-async def _open_for_read(
-    servers: CallerServers,
-    mount: Mount,
-    parsed: ParsedMcpPath,
-    path: Path,
-    who: Authority,
-    default_deadline_ms: int,
-) -> CallerOwner | PoolRefusal | None:
-    """Open the caller's connection for a first read at or beneath a server that acts as its caller.
-
-    The rung at the path read is asked first; below ``list`` nothing opens and the read answers as
-    an unconnected name does. The store, room and the open spend one bound, made at the read's entry.
-    """
-    deadline = effective_mcp_deadline(default_deadline_ms)
-    seam = leaf_ask_seam(parsed) if parsed.level == "leaf" else seam_address(path)
-    rungs = await ask_mcp_rungs(mount, (seam,), who)
-    if LEVEL_RANK[rungs[seam]] < _LIST_RANK:
-        return None
-    return await servers.open(parsed.server, deadline)
-
-
 def _traverse_seam(target: Path) -> Path:
     if target == MCP_HEAD:
         return MCP_SEAM_HEAD
@@ -586,6 +639,7 @@ async def _ls_head(
     after = None if cursor is None else cursor.after
     limit = None if cursor is None else cursor.limit
     remaining = [(name, owner, snap) for name, owner, snap in ordered if after is None or snap.server_dir > after]
+    unopened = [u for u in unopened_servers(servers) if after is None or u.server_dir > after]
 
     if limit is not None:
         first_count = max(2 * limit, MCP_SLICE)
@@ -594,8 +648,10 @@ async def _ls_head(
         slice1, rest = remaining, []
 
     seams1: list[Path] = []
-    if who.is_anonymous or ordered:
+    if who.is_anonymous or ordered or unopened:
         seams1.append(MCP_SEAM_HEAD)
+    for u in unopened:
+        seams1.extend((u.server_seam,) if who.is_anonymous else u.dir_seams())
     for _name, _owner, snap in slice1:
         if who.is_anonymous:
             seams1.append(snap.server_seam)
@@ -650,24 +706,30 @@ async def _ls_head(
             if dir_visible(snap, rungs_all, who)
         ]
 
+    shown: list[tuple[Path, ServerSource | None]] = sorted(
+        [(snap.server_dir, owner) for owner, snap in visible]
+        + [(u.server_dir, None) for u in unopened if unopened_visible(u, rungs, who)],
+        key=lambda item: item[0],
+    )
     errors: list[ResultError] = []
-    has_more = limit is not None and len(visible) > limit
+    has_more = limit is not None and len(shown) > limit
     if limit is not None:
-        page_items = visible[:limit]
+        page_items = shown[:limit]
     else:
         cap = vfs_deadline.current_row_ceiling()
-        if cap is not None and len(visible) > cap:
-            page_items = visible[:cap]
+        if cap is not None and len(shown) > cap:
+            page_items = shown[:cap]
             errors.append(row_ceiling_warning("ls", cap))
         else:
-            page_items = visible
+            page_items = shown
 
     rows: list[EntryRow] = []
-    for owner, snap in page_items:
-        rows.append(bare_directory(snap.server_dir))
-        owner.maybe_refresh()
-        if owner.is_stale:
-            errors.append(stale_warning(snap))
+    for server_dir, owner in page_items:
+        rows.append(bare_directory(server_dir))
+        if owner is not None:
+            owner.maybe_refresh()
+            if owner.is_stale:
+                errors.append(stale_warning(owner.snapshot))
     next_after = rows[-1].path if has_more and rows else None
     _record_cursor(cursor, next_after)
     return Rows[EntryRow](ops=("ls",), rows=tuple(rows), errors=errors, next_after=next_after)
@@ -683,9 +745,12 @@ async def _tree_head(
     cursor: Cursor | None,
 ) -> Rows[EntryRow]:
     ordered = [(name, owner, owner.snapshot) for name, owner in sorted(servers.items())]
-    seams1: list[Path] = [MCP_SEAM_HEAD] if (who.is_anonymous or ordered) else []
+    unopened = unopened_servers(servers)
+    seams1: list[Path] = [MCP_SEAM_HEAD] if (who.is_anonymous or ordered or unopened) else []
     for _n, _o, snap in ordered:
         seams1.extend(snap.dir_seams())
+    for u in unopened:
+        seams1.extend(u.dir_seams())
     rungs1 = await ask_mcp_rungs(mount, dedup_seams(seams1), who)
     if who.is_anonymous and LEVEL_RANK[rungs1[MCP_SEAM_HEAD]] < _LIST_RANK:
         _record_cursor(cursor, None)
@@ -713,7 +778,14 @@ async def _tree_head(
     if seams2:
         rungs_all.update(await ask_mcp_rungs(mount, dedup_seams(seams2), who))
 
-    all_rows: list[tuple[ServerSource, ServerSnapshot, EntryRow]] = []
+    all_rows: list[tuple[ServerSource | None, ServerSnapshot | None, EntryRow]] = []
+    records: dict[Path, ResultError] = {}
+    for u in unopened:
+        if unopened_visible(u, rungs_all, who):
+            subdirs = max_depth is None or max_depth >= 2
+            all_rows.extend((None, None, row) for row in unopened_rows(u, rungs_all, subdirs=subdirs))
+            if max_depth is None or max_depth >= 3:
+                records[u.server_dir] = unopened_record(u, ABOVE_DETAIL)
     for _n, owner, snap in ordered:
         if not dir_visible(snap, rungs_all, who):
             continue
@@ -729,7 +801,7 @@ async def _tree_head(
                         if LEVEL_RANK[rung] >= _LIST_RANK:
                             all_rows.append((owner, snap, leaf_row(leaf, rung, op="tree", columns=columns)))
 
-    return _finalize_tree_rows(all_rows, cursor=cursor)
+    return _finalize_tree_rows(all_rows, cursor=cursor, records=records)
 
 
 async def _answer_server_dir(
@@ -813,7 +885,7 @@ async def _answer_server_dir(
                 rung = rungs_all.get(leaf.seam, "none")
                 if LEVEL_RANK[rung] >= _LIST_RANK:
                     all_rows.append((owner, snap, leaf_row(leaf, rung, op="tree", columns=columns)))
-    return as_answer(_finalize_tree_rows(all_rows, cursor=cursor), answer)
+    return as_answer(_finalize_tree_rows(all_rows, cursor=cursor, records={}), answer)
 
 
 async def _answer_subdir(
@@ -1009,9 +1081,10 @@ def _paginate_server_rows(
 
 
 def _finalize_tree_rows(
-    entries: list[tuple[ServerSource, ServerSnapshot, EntryRow]],
+    entries: Sequence[tuple[ServerSource | None, ServerSnapshot | None, EntryRow]],
     *,
     cursor: Cursor | None,
+    records: Mapping[Path, ResultError],
 ) -> Rows[EntryRow]:
     after = None if cursor is None else cursor.after
     limit = None if cursor is None else cursor.limit
@@ -1033,6 +1106,11 @@ def _finalize_tree_rows(
     rows: list[EntryRow] = []
     for owner, snap, row in page:
         rows.append(row)
+        if owner is None or snap is None:
+            record = records.get(Path("/".join(row.path.split("/")[:3])))
+            if record is not None and record not in errors:
+                errors.append(record)
+            continue
         if snap.server not in seen_servers:
             seen_servers.add(snap.server)
             owner.maybe_refresh()
@@ -1043,3 +1121,8 @@ def _finalize_tree_rows(
     if cursor is not None:
         cursor.keys.append(next_after)
     return Rows[EntryRow](ops=("tree",), rows=tuple(rows), errors=errors, next_after=next_after)
+
+
+def _unopened(name: str) -> UnopenedServer:
+    server_dir = Path(f"/mcp/{name}")
+    return UnopenedServer(name, server_dir, tuple((sub, Path(f"{server_dir}/{sub}")) for sub in SERVER_SUBDIRS))

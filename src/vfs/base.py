@@ -5877,6 +5877,7 @@ class AsyncVirtualFileSystem(Kernel):
                 anonymous_refusal=partial(self._anonymous_view_refusal, mount, op, authority),
             )
         admissions, exclusions, ext, ext_not, fold = filters
+        # The view stays open while the fanout runs, so a connection it opens is counted in use.
         with self._mcp.view(who) as servers:
             mcp_coro = answer_mcp_fanout(
                 servers,
@@ -5895,26 +5896,27 @@ class AsyncVirtualFileSystem(Kernel):
                 cursor=cursor,
                 columns=columns,
                 grep_options=grep_options,
+                default_deadline_ms=self.shell_deadline_ms(),
             )
-        if not other_roots:
-            return await mcp_coro
-        other_coro = dispatch_view_fanout(
-            self._catalogue,
-            mount,
-            op,
-            answer,
-            other_roots,
-            who=who,
-            filters=filters,
-            kind=kind,
-            max_count=max_count,
-            cursor=cursor,
-            columns=columns,
-            grep_options=grep_options,
-            anonymous_refusal=partial(self._anonymous_view_refusal, mount, op, authority),
-        )
-        ordered = (mcp_coro, other_coro) if view_name(roots[0]) == "mcp" else (other_coro, mcp_coro)
-        parts = await gather_settled(ordered)
+            if not other_roots:
+                return await mcp_coro
+            other_coro = dispatch_view_fanout(
+                self._catalogue,
+                mount,
+                op,
+                answer,
+                other_roots,
+                who=who,
+                filters=filters,
+                kind=kind,
+                max_count=max_count,
+                cursor=cursor,
+                columns=columns,
+                grep_options=grep_options,
+                anonymous_refusal=partial(self._anonymous_view_refusal, mount, op, authority),
+            )
+            ordered = (mcp_coro, other_coro) if view_name(roots[0]) == "mcp" else (other_coro, mcp_coro)
+            parts = await gather_settled(ordered)
         merged = answer.merge(parts, op=op)
         if op == "glob" and cursor is None and isinstance(merged, Rows):
             sorted_rows = sorted(merged.rows, key=lambda row: row.path)

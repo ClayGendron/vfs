@@ -2,25 +2,24 @@
 
 :class:`CountingStore` answers a bearer token made from the caller's actor and
 subjects, records every request it is asked with, and can be told to answer
-``None``, to raise, or to hold its answer until released. :func:`list_by_caller`
+``None``, to raise, or to hold its answer until released. :class:`HeldServer` holds
+each open's negotiation until released. :func:`list_by_caller`
 makes a :class:`~tests.support.mcp_http.RecordingServer` list one tool named for
 the token a request carried, so each caller's own lists can be told apart.
 """
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from tests.support.mcp_http import json_reply, ok
+from tests.support.mcp_http import RecordingServer, json_reply, ok
 from vfs import Credential, CredentialRequest
 
 if TYPE_CHECKING:
-    import asyncio
-
     import httpx2
 
-    from tests.support.mcp_http import RecordingServer
     from vfs import Authority
 
 
@@ -58,6 +57,18 @@ class CountingStore:
 
     async def rejected(self, request: CredentialRequest, credential: Credential) -> None:
         self.rejected_with.append((request, credential))
+
+
+@dataclass(eq=False)
+class HeldServer(RecordingServer):
+    """A recording server that holds each ``initialize`` until :attr:`release` is set."""
+
+    release: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if request.method == "POST" and b'"initialize"' in await request.aread():
+            await self.release.wait()
+        return await super().handle_async_request(request)
 
 
 def list_by_caller(server: RecordingServer) -> None:
