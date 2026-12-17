@@ -226,7 +226,7 @@ def test_rows_and_fingerprint_are_still_gated_when_statistics_passes_differ() ->
 def test_a_run_prints_one_line_for_the_shape_checks_its_workloads_left_out() -> None:
     lines = render_run_shapes(check_shapes(_wide(10.0))).splitlines()
     assert sum("red" in line for line in lines) == 1
-    assert lines[-1] == f"{len(SHAPES) - 1} shape checks need workloads this run left out"
+    assert lines[-1] == f"{len(SHAPES) - 1} shape checks need workloads this run left out or that errored"
     assert not any(line.startswith("absent") for line in lines)
 
 
@@ -234,7 +234,7 @@ def test_a_run_counts_apart_the_shape_checks_its_engine_does_not_measure() -> No
     lines = render_run_shapes(check_shapes(_result(_meta(engine="sqlite")))).splitlines()
     spills = sum(1 for shape in SHAPES if shape.count == "temp_blocks_written")
     assert lines[-2:] == [
-        f"{len(SHAPES) - spills} shape checks need workloads this run left out",
+        f"{len(SHAPES) - spills} shape checks need workloads this run left out or that errored",
         f"{spills} shape checks read a count this engine does not measure",
     ]
 

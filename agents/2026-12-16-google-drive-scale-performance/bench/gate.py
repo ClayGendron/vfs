@@ -351,7 +351,7 @@ def render_run_shapes(verdicts: list[Verdict]) -> str:
     unmeasured = sum(1 for v in verdicts if v.kind == "absent" and v.reason == UNMEASURED)
     lines = [render([v for v in verdicts if v.kind != "absent"]) or "every shape check it could compute passed"]
     if left_out:
-        lines.append(f"{left_out} shape checks need workloads this run left out")
+        lines.append(f"{left_out} shape checks need workloads this run left out or that errored")
     if unmeasured:
         lines.append(f"{unmeasured} shape checks read {UNMEASURED}")
     return "\n".join(lines)
