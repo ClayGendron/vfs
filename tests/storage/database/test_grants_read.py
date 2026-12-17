@@ -303,6 +303,39 @@ async def test_a_reading_statement_restates_a_sealed_tmp_a_session_folder_and_a_
         assert await _restated(storage, callers) == at_rest
 
 
+@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+async def test_a_folder_joined_outside_every_seal_is_sent_with_the_callers_pieces(env_var: str | None) -> None:
+    """Guards the joined leg listed beside a grant leg that already lists its rows: a path returned twice.
+
+    A storage that keeps no session folders seals nothing, so a folder joined to a caller's rights may lie
+    inside one of its grants. A reading statement's legs are disjoint only when every joined row is sealed,
+    so these rights are sent their pieces, and the visible set names each admitted row once.
+    """
+    async with _engine_leg(env_var) as storage:
+        await _write(storage, [*(f"/docs/d{n:02d}/f.txt" for n in range(12)), "/docs/d03/deep/g.txt"])
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        for n in range(10):
+            await _grant(storage, "ann", f"/docs/d{n:02d}", "read")
+        ann = Authority.of(Principal("ann"))
+        host = storage._host
+        entry = host.tables.entry
+        async with host.session_factory() as session:
+            plain = await resolve_authority(
+                session, host.tables, host.profile, host.membership_budget, ann, None, keeps_folders=False
+            )
+            assert isinstance(plain, rights_module.Resolution)
+            assert view_for(plain, "read", host, ann, stamps=False).grants_read is not None
+            view = view_for(plain.through("/docs/d03"), "read", host, ann, stamps=False)
+            assert view.grants_read is None
+            await view.prepare(session)
+            rows = (await session.execute(select(entry))).mappings().all()
+            admitted = sorted(row["path"] for row in rows if view.holds(row, "read"))
+            visible = view.entries()
+            assert visible is not None
+            stmt = select(entry.c.path).join(visible, visible.c.entry_id == entry.c.entry_id)
+            assert "/docs/d03/deep/g.txt" in admitted and await _paths(session, stmt) == admitted
+
+
 # ---------------------------------------------------------------------------
 # The verbs, judged by the same verbs sent the caller's pieces
 # ---------------------------------------------------------------------------
