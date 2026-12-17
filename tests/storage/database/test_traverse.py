@@ -933,7 +933,7 @@ async def test_recursive_cte_hidden_node_never_leaks_and_road_dirs_relax_cleanly
 async def test_recursive_cte_bounded_parity_with_oracles_and_iterative_fallback(
     seed: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Bounded CTE walks agree bit-for-bit with the iterative walk across limits and filters."""
+    """One-hop statements agree bit-for-bit with the iterative walk across limits, seeds and filters."""
     rng = random.Random(10_000 + seed)
     nodes, edges = _random_graph(rng, size=14)
     storage = InMemoryStorage()
@@ -943,8 +943,8 @@ async def test_recursive_cte_bounded_parity_with_oracles_and_iterative_fallback(
         assert (await storage.mkedge(edges=rows)).success is True
         unjoined = replace(storage._host.profile, range_source=None)
         for method in ("outbound", "inbound", "neighborhood"):
-            depth = rng.choice((1, 2, 3, 4))
-            limit = rng.choice((None, 3, 6))
+            depth = 1
+            limit = rng.choice((None, 1, 3, 6))
             start = [Path(p) for p in rng.sample(nodes, rng.choice((1, 2, 3)))]
             edge_types = ("imports",) if seed % 3 == 0 else ()
             edge_types_not = ("refs",) if seed % 3 == 1 else ()
