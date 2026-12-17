@@ -28,6 +28,8 @@ from vfs.mcp_servers.directory import (
     subdir_leaves,
     subdir_visible,
 )
+from vfs.mcp_servers.pool import OPEN_TIMEOUT_DETAIL, PoolRefusal
+from vfs.mcp_servers.registry import CallerServers
 from vfs.mcp_servers.snapshot import SERVER_SUBDIRS, ResourceEntry, ServerSnapshot
 from vfs.models import EntryRow
 from vfs.paths import Path, seam_address
@@ -69,12 +71,18 @@ async def answer_mcp_batch(
     """Answer a batched read verb over one or more ``/mcp`` paths in at most two ``rungs_at`` questions.
 
     One deadline, made at the call's entry, bounds every resource body the batch fetches; a resource
-    not reached before it passes is answered ``vfs.timeout`` and is not fetched.
+    not reached before it passes is answered ``vfs.timeout`` and is not fetched. Before any path is
+    answered, each server acting as its caller that the paths name, and with which the caller holds
+    no live connection, is opened once, one at a time in order of name, under that same deadline.
     """
     deadline = effective_mcp_deadline(default_deadline_ms)
     try:
         if op == "traverse":
             return as_answer(await answer_traverse(mount, paths, who), answer)
+
+        refusals: dict[Path, ResultError] = {}
+        if isinstance(servers, CallerServers):
+            refusals = await _open_named(servers, mount, paths, who, deadline)
 
         cols = frozenset(columns) if columns is not None else None
         snaps: dict[str, tuple[ServerSource, ServerSnapshot]] = {
@@ -98,6 +106,9 @@ async def answer_mcp_batch(
         for target in paths:
             if (budget is not None and budget.truncated) or row_capped:
                 break
+            if (refusal := refusals.get(target)) is not None:
+                errors.append(refusal)
+                continue
             part_rows, part_errors, touched = await _materialize_batch_target(
                 snaps,
                 rungs,
@@ -132,6 +143,34 @@ async def answer_mcp_batch(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+async def _open_named(
+    servers: CallerServers, mount: Mount, paths: Sequence[Path], who: Authority, deadline: vfs_deadline.Deadline
+) -> dict[Path, ResultError]:
+    """Open each unopened server acting as its caller that *paths* name, once; answer the paths it refused."""
+    named: dict[str, list[tuple[Path, Path]]] = {}
+    for target in paths:
+        if target == MCP_HEAD:
+            continue
+        parsed = parse_mcp_path(target)
+        if parsed.server not in servers and servers.acts_as_caller(parsed.server):
+            seam = leaf_ask_seam(parsed) if parsed.level == "leaf" else seam_address(target)
+            named.setdefault(parsed.server, []).append((target, seam))
+    refusals: dict[Path, ResultError] = {}
+    for name in sorted(named):
+        refusal: PoolRefusal | None = None
+        if deadline.expired():
+            refusal = PoolRefusal(ErrorKind.timeout, 124, OPEN_TIMEOUT_DETAIL)
+        else:
+            rungs = await ask_mcp_rungs(mount, dedup_seams([seam for _path, seam in named[name]]), who)
+            if any(LEVEL_RANK[rungs[seam]] >= _LIST_RANK for _path, seam in named[name]):
+                opened = await servers.open(name, deadline)
+                refusal = opened if isinstance(opened, PoolRefusal) else None
+        if refusal is not None:
+            for target, _seam in named[name]:
+                refusals[target] = classified(refusal.kind, target, detail=refusal.detail)
+    return refusals
 
 
 async def _collect_batch_rungs(

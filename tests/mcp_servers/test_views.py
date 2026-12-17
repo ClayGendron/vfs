@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
 
-from tests.support.mcp_http import RecordingServer
-from tests.support.per_caller import CountingStore, HeldServer, list_by_caller
+import pytest
+
+from tests.support.mcp_http import RecordingServer, status
+from tests.support.per_caller import CountingStore, HeldServer, list_by_caller, token_for
 from vfs import AsyncVirtualFileSystem, Authority, Principal
+from vfs.credentials import inbound_token
 from vfs.deadline import Deadline
 from vfs.mcp_servers import owner as owner_module
 from vfs.mcp_servers import transport as transport_module
 from vfs.mcp_servers.directory import ABOVE_DETAIL, SEARCH_DETAIL, unopened_servers
-from vfs.mcp_servers.registry import CallerOwner
+from vfs.mcp_servers.registry import CallerOwner, CallerServers
 from vfs.results import ErrorKind, Severity
-
-if TYPE_CHECKING:
-    import pytest
 
 SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
@@ -271,6 +270,10 @@ async def test_every_reader_is_handed_the_callers_snapshot_or_none(monkeypatch: 
             assert not any("t-ben" in str(row) for row in getattr(answered, "rows", ())), answered
         assert await fs._callable_tools(ANN) == ()
         assert bens not in read_by
+        batched = await fs.stat(paths=["/mcp/mail/tools/t-ben", "/mcp/mail/tools/t-ann"], authority=ANN)
+        assert [str(row.path) for row in batched.rows] == ["/mcp/mail/tools/t-ann"]
+        assert await fs.exec_takes_input("/mcp/mail/tools/t-ann", authority=ANN) is False
+        assert bens not in read_by, "Ann's batch and her line opened her own connection and read only it"
     finally:
         await fs.close()
 
@@ -302,5 +305,148 @@ async def test_a_glob_or_grep_beneath_the_server_opens_as_a_first_read(monkeypat
         assert [e.kind for e in hidden.errors] == [e.kind for e in unconnected.errors]
         assert not [r for r in store.asked if r.authority == dave]
         assert unopened_servers({}) == []
+    finally:
+        await fs.close()
+
+
+async def _two_servers(
+    monkeypatch: pytest.MonkeyPatch, server: RecordingServer
+) -> tuple[AsyncVirtualFileSystem, CountingStore, CountingStore]:
+    list_by_caller(server)
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    mail, cal = CountingStore(), CountingStore()
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mcp("mail", URL, credentials=mail)
+    await fs.add_mcp("cal", "https://cal.example/mcp", credentials=cal)
+    return fs, mail, cal
+
+
+@pytest.mark.slow
+async def test_a_batched_read_opens_each_per_caller_server_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = RecordingServer()
+    fs, mail, cal = await _two_servers(monkeypatch, server)
+    try:
+        many = [f"/mcp/mail/tools/x{i}" for i in range(10_000)]
+        batch = await fs.stat(paths=[*many, "/mcp/mail/tools/t-ann"], authority=ANN)
+        assert [str(row.path) for row in batch.rows] == ["/mcp/mail/tools/t-ann"]
+        assert len(server.rpc_seen("initialize")) == 1 and len(mail.asked) == 1
+
+        order: list[str] = []
+        real_open = CallerServers.open
+
+        async def _spied(self: CallerServers, name: str, deadline: Deadline) -> object:
+            order.append(name)
+            return await real_open(self, name, deadline)
+
+        monkeypatch.setattr(CallerServers, "open", _spied)
+        both = await fs.stat(paths=["/mcp/mail/tools/t-ben", "/mcp/cal/tools/t-ben"], authority=BEN)
+        assert order == ["cal", "mail"] and both.success
+        assert [str(row.path) for row in both.rows] == ["/mcp/mail/tools/t-ben", "/mcp/cal/tools/t-ben"]
+
+        cal.none_for = {"carol"}
+        carol = Authority.of(Principal("carol"))
+        mixed = await fs.stat(paths=["/mcp/cal/tools/t-carol", "/mcp/mail/tools/t-carol"], authority=carol)
+        assert [(e.kind, str(e.path)) for e in mixed.errors] == [
+            (ErrorKind.permission_denied, "/mcp/cal/tools/t-carol")
+        ]
+        assert [str(row.path) for row in mixed.rows] == ["/mcp/mail/tools/t-carol"]
+    finally:
+        await fs.close()
+
+
+async def test_a_batched_read_past_its_deadline_opens_no_later_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = HeldServer()
+    fs, _mail_store, _cal_store = await _two_servers(monkeypatch, server)
+    monkeypatch.setattr(fs, "shell_deadline_ms", lambda: 100)
+    try:
+        timed = await fs.stat(paths=["/mcp/mail/tools/t-ann", "/mcp/cal/tools/t-ann"], authority=ANN)
+        assert [(e.kind, str(e.path)) for e in timed.errors] == [
+            (ErrorKind.timeout, "/mcp/mail/tools/t-ann"),
+            (ErrorKind.timeout, "/mcp/cal/tools/t-ann"),
+        ]
+        await asyncio.sleep(0.05)
+        assert not any("mail.example" in seen.url for seen in server.seen), "the later server was not opened"
+        await fs.set_posture("/mcp", "none", authority=SYSTEM)
+        hidden = await fs.stat(paths=["/mcp/mail/tools/t-ben"], authority=BEN)
+        unconnected = await fs.stat(paths=["/mcp/nowhere/tools/t-ben"], authority=BEN)
+        assert [e.kind for e in hidden.errors] == [e.kind for e in unconnected.errors]
+    finally:
+        server.release.set()
+        await fs.close()
+
+
+async def test_a_read_at_a_broken_entry_takes_the_road_of_no_live_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, server, store = await _mail(monkeypatch)
+    try:
+        assert (await fs.ls("/mcp/mail/tools", authority=ANN)).success
+        pool = fs._mcp.pools["mail"]
+        owner = pool.live_owner(ANN)
+        assert owner is not None
+        owner.signal_stop()
+        await owner.stop(timeout=1.0)
+        assert pool.live_owner(ANN) is None, "a connection that ended holds no snapshot a reader is handed"
+        now = [1_000.0]
+        monkeypatch.setattr(pool, "_clock", lambda: now[0])
+
+        server.override["initialize"] = status(503)
+        asked = len(store.asked)
+        failed = await fs.ls("/mcp/mail/tools", authority=ANN)
+        assert failed.errors[0].kind == ErrorKind.backend_unavailable
+        assert len(store.asked) == asked + 1
+        before = await fs.ls("/mcp/mail/tools", authority=ANN)
+        assert before.errors[0].kind == ErrorKind.backend_unavailable
+        assert len(store.asked) == asked + 1, "before the server's instant the store is not asked"
+
+        del server.override["initialize"]
+        now[0] += 1.0
+        after = await fs.ls("/mcp/mail/tools", authority=ANN)
+        assert [str(row.path) for row in after.rows] == ["/mcp/mail/tools/t-ann"]
+        assert len(store.asked) == asked + 2
+    finally:
+        await fs.close()
+
+
+async def test_a_read_of_rows_whose_list_is_due_compares_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, server, _store = await _mail(monkeypatch)
+    try:
+        assert (await fs.ls("/mcp/mail/tools", authority=ANN)).success
+        owner = fs._mcp.pools["mail"].live_owner(ANN)
+        assert owner is not None
+        monkeypatch.setattr(owner, "_snapshot_is_due", lambda _now: True)
+        lists = len(server.rpc_seen("tools/list"))
+        with inbound_token(token_for(ANN)):
+            held = await fs.ls("/mcp/mail/tools", authority=ANN)
+        await asyncio.sleep(0.05)
+        assert [str(row.path) for row in held.rows] == ["/mcp/mail/tools/t-ann"]
+        assert len(server.rpc_seen("tools/list")) == lists, "the caller's own token started no walk"
+        assert (await fs.ls("/mcp/mail/tools", authority=ANN)).success
+        for _ in range(50):
+            if len(server.rpc_seen("tools/list")) > lists:
+                break
+            await asyncio.sleep(0.01)
+        assert len(server.rpc_seen("tools/list")) > lists, "with no token held the due list is walked"
+    finally:
+        await fs.close()
+
+
+async def test_a_caller_granted_one_tool_reaches_it_by_its_path_and_then_sees_the_road(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fs, server, _store = await _mail(monkeypatch)
+    try:
+        await fs.set_posture("/mcp", "none", authority=SYSTEM)
+        await fs.grant("/mcp/mail/tools/t-ann", "ann", "contribute", authority=SYSTEM)
+        assert (await fs.ls("/mcp", authority=ANN)).rows == ()
+        assert server.seen == []
+        assert (await fs.stat("/mcp/mail/tools/t-ann", authority=ANN)).success
+        assert [str(row.path) for row in (await fs.ls("/mcp", authority=ANN)).rows] == ["/mcp/mail"]
+
+        pool = fs._mcp.pools["mail"]
+        monkeypatch.setattr(pool, "_clock", lambda: 10.0**9)
+        await fs.grant("/mcp/mail", "ben", "list", authority=SYSTEM)
+        assert (await fs.stat("/mcp/mail/tools/t-ben", authority=BEN)).success, "Ben's open closes the idle one"
+        await asyncio.sleep(0.05)
+        assert pool.live_owner(ANN) is None
+        assert (await fs.ls("/mcp", authority=ANN)).rows == (), "the road is not shown once the connection closed"
     finally:
         await fs.close()
