@@ -14,8 +14,10 @@ from typing import TYPE_CHECKING, Any, Final
 from vfs import deadline as vfs_deadline
 from vfs.chain import judge_in_hand
 from vfs.mcp_servers.directory import (
+    ABOVE_DETAIL,
     MCP_HEAD,
     MCP_SEAM_HEAD,
+    SEARCH_DETAIL,
     LeafRef,
     McpHeadTarget,
     McpServerTarget,
@@ -28,12 +30,19 @@ from vfs.mcp_servers.directory import (
     leaf_ask_seam,
     leaf_row,
     manual_text_and_bytes,
+    open_for_read,
     parse_mcp_path,
     project_fields,
     stale_warning,
     subdir_leaves,
     subdir_visible,
+    unopened_record,
+    unopened_rows,
+    unopened_servers,
+    unopened_visible,
 )
+from vfs.mcp_servers.pool import PoolRefusal
+from vfs.mcp_servers.registry import CallerServers
 from vfs.mcp_servers.snapshot import SERVER_SUBDIRS, ServerSnapshot
 from vfs.models import EntryRow, GrepHit
 from vfs.offload import MEASURE_OFFLOAD_ITEMS, call_offloaded, offload_pool, wall_truncation
@@ -56,6 +65,7 @@ if TYPE_CHECKING:
 
     from vfs.authority import Authority
     from vfs.cursor import Cursor
+    from vfs.mcp_servers.directory import UnopenedServer
     from vfs.mcp_servers.owner import ServerSource
     from vfs.mounts import Mount
     from vfs.results import A
@@ -89,9 +99,20 @@ async def answer_mcp_fanout(
     cursor: Cursor | None = None,
     columns: frozenset[str] | None = None,
     grep_options: GrepViewOptions | None = None,
+    default_deadline_ms: int = 30_000,
 ) -> A:
-    """Answer a scoped ``glob``, ``grep``, or ``search`` aimed at ``/mcp`` or beneath it."""
+    """Answer a scoped ``glob``, ``grep``, or ``search`` aimed at ``/mcp`` or beneath it.
+
+    A ``glob`` or ``grep`` rooted at or beneath a server that acts as its caller opens the caller's
+    connection first, as a first read does; one rooted at ``/mcp`` and a ``search`` open nothing.
+    """
     try:
+        if op != "search" and isinstance(servers, CallerServers):
+            refusals, roots = await _open_beneath(servers, mount, roots, who, default_deadline_ms)
+            if not roots:
+                return refused(op, *refusals, answer=answer)
+        else:
+            refusals = []
         if op == "glob":
             return as_answer(
                 await _answer_glob(
@@ -108,6 +129,7 @@ async def answer_mcp_fanout(
                     max_count=max_count,
                     cursor=cursor,
                     columns=columns,
+                    refusals=refusals,
                 ),
                 answer,
             )
@@ -125,6 +147,7 @@ async def answer_mcp_fanout(
                     ext=ext,
                     ext_not=ext_not,
                     columns=columns,
+                    refusals=refusals,
                 ),
                 answer,
             )
@@ -152,11 +175,19 @@ async def _collect_fanout_rungs(
     *,
     who: Authority,
     op: Op,
+    unopened: Sequence[UnopenedServer] = (),
 ) -> dict[Path, Rung]:
-    """Prove all directory and leaf rights across *roots* in at most two ``rungs_at`` questions."""
+    """Prove all directory and leaf rights across *roots* in at most two ``rungs_at`` questions.
+
+    At a root of ``/mcp`` the four directories of each server in *unopened* are asked as well.
+    """
     seams1: list[Path] = []
     for root in roots:
         if root == MCP_HEAD:
+            if unopened and who.is_anonymous:
+                seams1.append(MCP_SEAM_HEAD)
+            for u in unopened:
+                seams1.extend(u.dir_seams())
             if op == "search":
                 if who.is_anonymous:
                     seams1.append(MCP_SEAM_HEAD)
@@ -258,16 +289,18 @@ async def _answer_glob(
     max_count: int | None,
     cursor: Cursor | None,
     columns: frozenset[str] | None,
+    refusals: list[ResultError],
 ) -> Rows[EntryRow]:
     snaps: dict[str, tuple[ServerSource, ServerSnapshot]] = {
         name: (owner, owner.snapshot) for name, owner in sorted(servers.items())
     }
-    rungs = await _collect_fanout_rungs(snaps, mount, roots, who=who, op="glob")
+    unopened = unopened_servers(servers)
+    rungs = await _collect_fanout_rungs(snaps, mount, roots, who=who, op="glob", unopened=unopened)
 
-    errors: list[ResultError] = []
+    errors: list[ResultError] = list(refusals)
     valid_roots: list[Path] = []
     root_rows: list[tuple[ServerSource | None, ServerSnapshot | None, EntryRow]] = []
-    child_rows: list[tuple[ServerSource, ServerSnapshot, EntryRow]] = []
+    child_rows: list[tuple[ServerSource | None, ServerSnapshot | None, EntryRow]] = []
     seen_roots: set[Path] = set()
     seen_children: set[Path] = set()
 
@@ -285,6 +318,12 @@ async def _answer_glob(
                 _append_server_descendants(
                     owner, snap, rungs, who, columns, seen_children, child_rows, include_server=True
                 )
+            for u in unopened:
+                if unopened_visible(u, rungs, who) and u.server_dir not in seen_children:
+                    rows = unopened_rows(u, rungs, subdirs=True)
+                    seen_children.update(row.path for row in rows)
+                    child_rows.extend((None, None, row) for row in rows)
+                    errors.append(unopened_record(u, ABOVE_DETAIL))
         elif isinstance(target, McpServerTarget):
             valid_roots.append(target.snap.server_dir)
             if target.snap.server_dir not in seen_roots:
@@ -381,6 +420,7 @@ async def _answer_grep(
     ext: tuple[str, ...],
     ext_not: tuple[str, ...],
     columns: frozenset[str] | None,
+    refusals: list[ResultError],
 ) -> Rows[GrepHit]:
     try:
         verifier = compile_verifier(
@@ -395,9 +435,10 @@ async def _answer_grep(
     snaps: dict[str, tuple[ServerSource, ServerSnapshot]] = {
         name: (owner, owner.snapshot) for name, owner in sorted(servers.items())
     }
-    rungs = await _collect_fanout_rungs(snaps, mount, roots, who=who, op="grep")
+    unopened = unopened_servers(servers)
+    rungs = await _collect_fanout_rungs(snaps, mount, roots, who=who, op="grep", unopened=unopened)
 
-    errors: list[ResultError] = []
+    errors: list[ResultError] = list(refusals)
     candidates: dict[Path, tuple[ServerSource, LeafRef, Rung]] = {}
     dir_roots: list[Path] = []
 
@@ -410,6 +451,8 @@ async def _answer_grep(
             dir_roots.append(MCP_HEAD)
             for owner, snap in snaps.values():
                 _collect_grep_leaves(owner, snap, rungs, who, candidates)
+            above = (unopened_record(u, ABOVE_DETAIL) for u in unopened if unopened_visible(u, rungs, who))
+            errors.extend(record for record in above if record not in errors)
         elif isinstance(target, McpServerTarget):
             dir_roots.append(target.snap.server_dir)
             _collect_grep_leaves(target.owner, target.snap, rungs, who, candidates)
@@ -493,13 +536,26 @@ async def _validate_search_roots(
     who: Authority,
 ) -> list[ResultError]:
     snaps = {name: (owner, owner.snapshot) for name, owner in sorted(servers.items())}
-    rungs = await _collect_fanout_rungs(snaps, mount, roots, who=who, op="search")
+    unopened = {u.server: u for u in unopened_servers(servers)}
+    rungs = await _collect_fanout_rungs(snaps, mount, roots, who=who, op="search", unopened=tuple(unopened.values()))
     errors: list[ResultError] = []
+    records: dict[str, ResultError] = {}
     for root in roots:
+        if root == MCP_HEAD:
+            for u in unopened.values():
+                if unopened_visible(u, rungs, who):
+                    records.setdefault(u.server, unopened_record(u, ABOVE_DETAIL))
+        else:
+            parsed = parse_mcp_path(root)
+            u = unopened.get(parsed.server)
+            seam = leaf_ask_seam(parsed) if parsed.level == "leaf" else seam_address(root)
+            if u is not None and LEVEL_RANK[rungs[seam]] >= _LIST_RANK:
+                records.setdefault(u.server, unopened_record(u, SEARCH_DETAIL))
+                continue
         target = classify_mcp_target(root, snaps, rungs, who, "search")
         if isinstance(target, ResultError):
             errors.append(target)
-    return errors
+    return [*errors, *records.values()]
 
 
 def _append_server_descendants(
@@ -509,7 +565,7 @@ def _append_server_descendants(
     who: Authority,
     columns: frozenset[str] | None,
     seen: set[Path],
-    out: list[tuple[ServerSource, ServerSnapshot, EntryRow]],
+    out: list[tuple[ServerSource | None, ServerSnapshot | None, EntryRow]],
     *,
     include_server: bool,
 ) -> None:
@@ -583,3 +639,33 @@ def _grep_hit(
         populated.add("count")
     fields["populated"] = frozenset(populated)
     return GrepHit.model_validate(fields)
+
+
+async def _open_beneath(
+    servers: CallerServers, mount: Mount, roots: Sequence[Path], who: Authority, default_deadline_ms: int
+) -> tuple[list[ResultError], list[Path]]:
+    """Open the caller's connection to each server acting as its caller that a root lies at or beneath.
+
+    A root whose open was refused is answered with that refusal and left out; the rest are kept in order.
+    """
+    refusals: list[ResultError] = []
+    kept: list[Path] = []
+    refused_by: dict[str, PoolRefusal] = {}
+    for root in roots:
+        if root == MCP_HEAD:
+            kept.append(root)
+            continue
+        parsed = parse_mcp_path(root)
+        if parsed.server in servers or not servers.acts_as_caller(parsed.server):
+            kept.append(root)
+            continue
+        opened = refused_by.get(parsed.server)
+        if opened is None:
+            answer = await open_for_read(servers, mount, parsed, root, who, default_deadline_ms)
+            if isinstance(answer, PoolRefusal):
+                refused_by[parsed.server] = opened = answer
+        if opened is None:
+            kept.append(root)
+        else:
+            refusals.append(classified(opened.kind, root, detail=opened.detail))
+    return refusals, kept

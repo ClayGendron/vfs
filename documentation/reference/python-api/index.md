@@ -42,6 +42,12 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`manifest_faults`](skills.md#vfs.manifest_faults): every rule a manifest's text breaks.
 - [`ManifestFault`](skills.md#vfs.ManifestFault): one rule a manifest breaks, the field it is in, and the words that say it.
 
+## Credentials
+
+- [`Credential`](credentials.md#vfs.Credential): a secret a connected server is called with, in one header, which shows nothing of itself.
+- [`CredentialRequest`](credentials.md#vfs.CredentialRequest): what a credential store is asked with: the server, its resource and the caller's authority.
+- [`CredentialStore`](credentials.md#vfs.CredentialStore): the protocol of a host's own store, asked for the credential of one caller on one server.
+
 ## Entries and Paths
 
 - [`Entry`](entry.md#vfs.Entry): the full record of one file or directory.

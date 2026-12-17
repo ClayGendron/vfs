@@ -35,6 +35,8 @@ from vfs.mcp_servers.directory import (
     parse_mcp_path,
 )
 from vfs.mcp_servers.owner import CallOutcome
+from vfs.mcp_servers.pool import CALLER_REFUSED_DETAIL, TOO_LARGE_DETAIL, PoolRefusal
+from vfs.mcp_servers.registry import CallerOwner, CallerServers
 from vfs.mcp_servers.reply import (
     PlannedBlockSave,
     ReplyRefusal,
@@ -113,7 +115,7 @@ class McpExecRuntime:
 
 
 async def answer_mcp_takes_stdin(
-    servers: Mapping[str, ServerOwner],
+    servers: Mapping[str, ServerOwner | CallerOwner],
     mount: Mount,
     full: Path,
     *,
@@ -136,6 +138,12 @@ async def answer_mcp_takes_stdin(
     if LEVEL_RANK[rungs[ask_seam]] < _CONTRIBUTE_RANK:
         return False
     owner = servers.get(parsed.server)
+    if owner is None and isinstance(servers, CallerServers) and servers.acts_as_caller(parsed.server):
+        opened = await servers.open(parsed.server, effective_mcp_deadline(default_deadline_ms))
+        if isinstance(opened, PoolRefusal):
+            # The exec that follows meets the refusal; gathered input is refused loudly, withheld is lost.
+            return True
+        owner = opened
     if owner is None:
         return False
     entry = owner.snapshot.tools.get(parsed.leaf)
@@ -154,7 +162,7 @@ async def answer_mcp_takes_stdin(
 
 
 async def answer_mcp_exec(
-    servers: Mapping[str, ServerOwner],
+    servers: Mapping[str, ServerOwner | CallerOwner],
     mount: Mount,
     full: Path,
     *,
@@ -189,6 +197,15 @@ async def answer_mcp_exec(
         return _streams_of(run_of(refused("exec", classified(ErrorKind.unauthenticated, full))))
     if LEVEL_RANK[rung] < _LIST_RANK:
         return _streams_of(run_of(refused("exec", classified(ErrorKind.not_found, full))))
+
+    # A server that acts as its caller: the deadline is made before the open, which the call awaits.
+    open_deadline: Deadline | None = None
+    if owner is None and isinstance(servers, CallerServers) and servers.acts_as_caller(parsed.server):
+        open_deadline = effective_mcp_deadline(runtime.default_deadline_ms)
+        opened = await servers.open(parsed.server, open_deadline)
+        if isinstance(opened, PoolRefusal):
+            return _streams_of(_fixed_refusal(opened.kind, full, exit_code=opened.exit_code, detail=opened.detail))
+        owner, snap = opened, opened.snapshot
 
     if snap is None or parsed.deeper:
         return _streams_of(run_of(refused("exec", classified(ErrorKind.not_found, full))))
@@ -289,7 +306,9 @@ async def answer_mcp_exec(
         actor = str.__str__(who.actor.sub)
         actor_kind = str.__str__(who.actor.kind)
 
-        call_deadline = effective_mcp_deadline(runtime.default_deadline_ms)
+        call_deadline = open_deadline or effective_mcp_deadline(runtime.default_deadline_ms)
+        if isinstance(owner, CallerOwner) and (asked := await owner.ask(call_deadline)) is not None:
+            return _streams_of(_fixed_refusal(asked.kind, leaf.face, exit_code=asked.exit_code, detail=asked.detail))
         freshness = await owner.ensure_fresh_snapshot(call_deadline)
         if freshness == "disconnected":
             return _streams_of(
@@ -299,6 +318,14 @@ async def answer_mcp_exec(
             )
         if freshness == "timeout":
             return _streams_of(unsent_timeout_run(leaf.face))
+        if freshness == "too_large":
+            return _streams_of(
+                _fixed_refusal(ErrorKind.backend_unavailable, leaf.face, exit_code=126, detail=TOO_LARGE_DETAIL)
+            )
+        if freshness == "refused":
+            return _streams_of(
+                _fixed_refusal(ErrorKind.permission_denied, leaf.face, exit_code=126, detail=CALLER_REFUSED_DETAIL)
+            )
         if freshness in ("walk_failed", "walk_blocked"):
             return _streams_of(
                 _fixed_refusal(ErrorKind.backend_unavailable, leaf.face, exit_code=126, detail=_LIST_UNREADABLE_DETAIL)

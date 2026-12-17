@@ -66,6 +66,7 @@
             "/reference/python-api/policies",
             "/reference/python-api/tools",
             "/reference/python-api/skills",
+            "/reference/python-api/credentials",
             "/reference/python-api/operations",
             "/reference/python-api/results",
             "/reference/python-api/authority",

@@ -85,6 +85,18 @@ A context exposes four read-only facts of the enclosing call — `authority`, `c
 
 A tool does through its context only what its caller may do. When the enclosing call returns, raises, passes its deadline, or is cancelled, the context ends: every nested call in flight through it is cancelled, and any later call on it returns a `vfs.cancelled` [answer](#answer) without touching [storage](#storage), policies, or the call log. A context guards against careless host code rather than untrusted code, cannot be pickled, and ending it closes neither the file tree nor any session.
 
+## Credential
+
+A credential is the secret a [connected server](#connected-server) asks of whoever calls it, with the one header it is sent in: a bearer token, written `Authorization: Bearer <token>`, or a value under a header the host names, such as `X-Api-Key`. A host makes one with `Credential.bearer` or `Credential.header`; the bare constructor is refused.
+
+A credential shows nothing of itself. Its `repr`, its `str` and every format hide the secret, it cannot be pickled or changed, and a copy of it is the same object. vfs writes it in one header of a request to the one origin the host registered and in no path, row, reply, error or log record. See [Credentials](python-api/credentials.md).
+
+## Credential store
+
+A credential store is an object of the host's own with one coroutine, `get`, that answers the [credential](#credential) for one caller on one [connected server](#connected-server), or `None` for a caller the host holds nothing for. It is asked with a `CredentialRequest`: the server's name, its resource and the caller's authority. How it keeps a credential, in a vault, a table or a token service, is the host's.
+
+A store may also have the coroutine `rejected`, which is told once when the server refuses, with status 401, a call, a read, a walk or an open that carried a credential `get` returned for the operation that sent it. vfs keeps no credential of its own, so the store is the one place a credential is cached. See [Credentials](python-api/credentials.md).
+
 ## Deleted row
 
 A deleted row is a file or a directory that was deleted and is kept, so that it can be brought back. A delete in VFS can be undone. The [entry](#entry) is not removed. It is marked as deleted and stays in its [storage](#storage).
@@ -270,6 +282,12 @@ Each page is a new read. VFS keeps no snapshot between pages. A file added or re
 
 Some calls take no page. `ls` of a batch of `paths` is refused with `invalid` when it passes `after` or `limit`. So is `glob` with `max_count`. `grep` takes no `after`. The `limit` of `search` is how many [hits](#hit) it returns, not a page.
 
+## Per-caller server
+
+A per-caller server is a [connected server](#connected-server) registered with a [credential store](#credential-store), so that it is called as its caller. It holds one connection for each caller, keyed by the actor and the subjects it acts for, each by name and kind, and each connection carries the [credential](#credential) the store returns for that caller. Each caller is shown the lists the server gave that caller.
+
+A server holds at most `caller_connections` such connections, 1,024 by default, and one no operation has used for an hour is closed by the next operation that looks. A caller with no name is refused before the store is asked. A listing from above and a `search` open no connection. See [Connect an MCP server](../how-to/connect-an-mcp-server.md#a-server-that-needs-a-credential).
+
 ## Policy
 
 A policy is a rule that the host writes as an `async` Python function marked with `@policy`. VFS calls the function just before each matching [step](#step) runs, and the function returns `Decision.allow()` or `Decision.deny(reason)` (or, once asking ships, awaits an [interrupt](#interrupt) asking its caller).
@@ -414,6 +432,10 @@ In code a storage is any object with the members of `StorageBackend`. It has a n
 | `DatabaseStorage` | Any SQL database SQLAlchemy reaches. The three above are built on it, and a database other than SQLite and Postgres is fit for testing only |
 
 A kernel that is given no storage makes an `InMemoryStorage` for its root. A storage can also wrap another kernel, and that is the only way two file trees are joined.
+
+## Token audience
+
+A token audience is the service a token names as the one it is for: the server's resource, its URL with the scheme and host in lower case and no fragment. A [credential store](#credential-store) that mints or exchanges a token for a [connected server](#connected-server) names that server's resource as the token audience. It is not an [audience](#audience), which is the set of people a session acts for.
 
 ## Tool
 

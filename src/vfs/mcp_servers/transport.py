@@ -27,6 +27,8 @@ from __future__ import annotations
 import base64
 import contextlib
 import contextvars
+import inspect
+import ipaddress
 import json
 import os
 import shutil
@@ -37,6 +39,7 @@ from urllib.parse import urlsplit
 
 from pydantic import TypeAdapter, ValidationError
 
+from vfs.credentials import Credential
 from vfs.mcp_servers.reply import (
     BytesReplyBlock,
     LinkReplyBlock,
@@ -60,7 +63,7 @@ from vfs.rendering.seam import load_library
 from vfs.results import ErrorKind
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable
 
 # JSON-RPC error codes checked structurally (never by reading SDK error messages).
 CODE_CONNECTION_CLOSED: Final = -32000
@@ -72,6 +75,9 @@ CODE_UNSUPPORTED_PROTOCOL: Final = -32022
 IN_DOUBT_DETAIL: Final = "the call was sent and no reply was read; the tool may have run"
 UNREADABLE_REPLY_DETAIL: Final = "the server's reply could not be read"
 REFUSED_REQUEST_DETAIL: Final = "the server refused the request"
+# The fixed words for a server that answered 401 to the credential it was connected with.
+CREDENTIAL_REFUSED_PHRASE: Final = "refused the credential it was connected with"
+REDIRECT_DETAIL: Final = "the server redirected the request, and the redirect was not followed"
 # Bytes of a 4xx JSON body kept to find a JSON-RPC error in it (64 KiB); a longer body is dropped.
 MCP_REFUSAL_BODY_BYTES: Final = 65_536
 
@@ -88,9 +94,14 @@ ACTIVE_HTTP_OBS: Final[contextvars.ContextVar[HttpObservation | None]] = context
 
 @dataclass(frozen=True, slots=True)
 class HttpTarget:
-    """Validated Streamable HTTP endpoint for a connected MCP server."""
+    """Validated Streamable HTTP endpoint for a connected MCP server.
+
+    ``carrier`` is the connection's carrier, which writes its credential, for a
+    server connected with one, and ``None`` for a server connected with none.
+    """
 
     url: str
+    carrier: Any = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +126,9 @@ class ValidatedAddArgs:
     catalogue_bytes: int
     resource_bytes: int
     in_flight: int
+    credential: Credential | None = field(default=None, repr=False)
+    store: Any = field(default=None, repr=False)
+    caller_connections: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +187,7 @@ class HttpObservation:
     stream_failed: bool = False
     transport_failed: bool = False
     resumption_failed: bool = False
+    carrier_stopped: bool = False
     _sse_invalid_json: bool = False
     _sse_unreadable_json: bool = False
     _sse_has_result: bool = False
@@ -194,6 +209,7 @@ class HttpObservation:
         self.stream_failed = False
         self.transport_failed = False
         self.resumption_failed = False
+        self.carrier_stopped = False
         self._sse_invalid_json = False
         self._sse_unreadable_json = False
         self._sse_has_result = False
@@ -289,8 +305,17 @@ def validate_add_mcp_args(
     catalogue_bytes: Any = None,
     resource_bytes: Any = None,
     in_flight: Any = None,
+    credentials: Any = None,
+    caller_connections: Any = None,
 ) -> ValidatedAddArgs:
-    """Validate the pure argument shapes and bounds for ``add_mcp`` without I/O or SDK imports."""
+    """Validate the pure argument shapes and bounds for ``add_mcp`` without I/O or SDK imports.
+
+    ``credentials`` is ``None``, a :class:`~vfs.Credential` for a static server, or an
+    object (no class) whose ``get`` is a coroutine function, and whose ``rejected``, where it
+    has one, is one too, for a per-caller server. A server sent a credential is ``https``,
+    or ``http`` on loopback, and is no command. ``caller_connections`` is given with a store
+    alone and is at least 1; ``None`` leaves the pool's default to the registry.
+    """
     if not isinstance(name, str):
         msg = f"add_mcp server name must be a str, got {type(name).__name__}"
         raise TypeError(msg)
@@ -302,9 +327,14 @@ def validate_add_mcp_args(
     cat_bytes = _check_bound("catalogue_bytes", catalogue_bytes, default=MCP_CATALOGUE_BYTES, minimum=1)
     res_bytes = _check_bound("resource_bytes", resource_bytes, default=MCP_RESOURCE_BYTES, minimum=1)
     places = _check_bound("in_flight", in_flight, default=MCP_IN_FLIGHT, minimum=1)
+    credential, store = _check_credentials(credentials)
+    connections = _check_caller_connections(caller_connections, has_store=store is not None)
+    sent_a_credential = credential is not None or store is not None
 
     if isinstance(server, str):
         _validate_http_url(server)
+        if sent_a_credential:
+            _validate_credential_endpoint(server)
         return ValidatedAddArgs(
             name=name,
             raw_url=server,
@@ -313,6 +343,9 @@ def validate_add_mcp_args(
             catalogue_bytes=cat_bytes,
             resource_bytes=res_bytes,
             in_flight=places,
+            credential=credential,
+            store=store,
+            caller_connections=connections,
         )
     if isinstance(server, (list, tuple)):
         if not server:
@@ -329,6 +362,9 @@ def validate_add_mcp_args(
             words.append(item)
         if not words[0]:
             msg = "add_mcp server command executable must not be empty"
+            raise ValueError(msg)
+        if sent_a_credential:
+            msg = "add_mcp credentials are sent over HTTP; a command takes none"
             raise ValueError(msg)
         return ValidatedAddArgs(
             name=name,
@@ -429,14 +465,18 @@ async def open_mcp_client(
     target: ServerTarget,
     *,
     frame_bytes: int,
+    on_stream_refused: Callable[[], None] | None = None,
 ) -> AsyncGenerator[Any, None]:
-    """Open and yield one MCP SDK ``Client`` with no cache, no callbacks, and bounded SSE frames."""
+    """Open and yield one MCP SDK ``Client`` with no cache, no callbacks, and bounded SSE frames.
+
+    *on_stream_refused* is called, in the task that sent it, when a GET of the standing stream is answered 401.
+    """
     sdk = require_mcp_sdk()
     if isinstance(target, HttpTarget):
         inner = build_http_transport()
-        observed = make_observed_transport(sdk.httpx2, inner, frame_bytes)
+        observed = make_observed_transport(sdk.httpx2, inner, frame_bytes, on_stream_refused=on_stream_refused)
         timeout = sdk.httpx2.Timeout(30.0, read=300.0)
-        http_client = sdk.httpx2.AsyncClient(transport=observed, timeout=timeout)
+        http_client = sdk.httpx2.AsyncClient(transport=observed, timeout=timeout, auth=target.carrier)
         async with http_client:
             transport = sdk.streamable_http_client(
                 target.url,
@@ -456,8 +496,14 @@ def make_observed_transport(
     httpx_mod: Any,
     inner: Any,
     max_sse_event_size: int,
+    *,
+    on_stream_refused: Callable[[], None] | None = None,
 ) -> Any:
-    """Wrap *inner* ``httpx2.AsyncBaseTransport`` to record HTTP status, content type, JSON body, and SSE breaches."""
+    """Wrap *inner* ``httpx2.AsyncBaseTransport`` to record HTTP status, content type, JSON body, and SSE breaches.
+
+    A GET of the standing stream answered 401 is told to *on_stream_refused*, the one place that status is kept,
+    since the SDK swallows a failed GET and tries again.
+    """
 
     class _ObservedBodyStream(httpx_mod.AsyncByteStream):
         def __init__(self, stream: Any, obs: HttpObservation, limit: int | None) -> None:
@@ -582,6 +628,8 @@ def make_observed_transport(
                     elif request.method == "GET" and request.headers.get("last-event-id") is not None:
                         obs.resumption_failed = True
                 raise
+            if request.method == "GET" and response.status_code == 401 and on_stream_refused is not None:
+                on_stream_refused()
             if obs is None:
                 return response
             ct = response.headers.get("content-type", "").lower()
@@ -660,8 +708,16 @@ def breaks_connection(exc: BaseException, obs: HttpObservation) -> bool:
     return breaks_connection_exc(exc)
 
 
-def classify_connect_error(name: str, target: ServerTarget, phase: str, exc: BaseException) -> ConnectionError:
-    """Map an initial connection or first-walk failure to one of the five fixed phrases with no cause."""
+def classify_connect_error(
+    name: str, target: ServerTarget, phase: str, exc: BaseException, *, credential_refused: bool = False
+) -> ConnectionError:
+    """Map an initial connection or first-walk failure to one of the six fixed phrases with no cause.
+
+    *credential_refused* says the server answered 401 to a request that carried the credential the
+    server was connected with.
+    """
+    if credential_refused:
+        return _fixed_connection_error(f"{name}: {CREDENTIAL_REFUSED_PHRASE}")
     leaves = unwrap_exceptions(exc)
     if any(isinstance(leaf, TimeoutError) for leaf in leaves):
         return _fixed_connection_error(f"{name}: did not answer in time")
@@ -678,8 +734,19 @@ def classify_connect_error(name: str, target: ServerTarget, phase: str, exc: Bas
     return _fixed_connection_error(f"{name}: could not be reached")
 
 
-def classify_call_error(sdk: SdkModules, exc: BaseException, obs: HttpObservation) -> CallErrorClassification:
-    """Classify an exception raised after ``send_request`` was entered, using *obs* over HTTP and never SDK text."""
+def classify_call_error(
+    sdk: SdkModules, exc: BaseException, obs: HttpObservation, *, credentialed: bool = False
+) -> CallErrorClassification:
+    """Classify an exception raised after ``send_request`` was entered, using *obs* over HTTP and never SDK text.
+
+    On a *credentialed* connection a 401 is the server's refusal of the credential it was
+    connected with, and a redirect the SDK did not follow, or one the carrier stopped, is
+    answered as such; each is settled, since the server answered.
+    """
+    if credentialed:
+        refused = classify_credentialed_refusal(obs)
+        if refused is not None:
+            return refused
     if obs.frame_exceeded:
         return CallErrorClassification(
             error_kind=ErrorKind.budget_exhausted,
@@ -795,6 +862,28 @@ def classify_call_error(sdk: SdkModules, exc: BaseException, obs: HttpObservatio
         settled=False,
         breaks_connection=True,
     )
+
+
+def classify_credentialed_refusal(obs: HttpObservation) -> CallErrorClassification | None:
+    """The answer to a 401 or an unfollowed redirect on a credentialed connection, or ``None`` for any other end."""
+    status = obs.status_code
+    if status == 401:
+        return CallErrorClassification(
+            error_kind=ErrorKind.backend_unavailable,
+            exit_code=1,
+            detail=CREDENTIAL_REFUSED_PHRASE,
+            settled=True,
+            breaks_connection=True,
+        )
+    if status is not None and 300 <= status < 400:
+        return CallErrorClassification(
+            error_kind=ErrorKind.backend_unavailable,
+            exit_code=1,
+            detail=REDIRECT_DETAIL,
+            settled=True,
+            breaks_connection=obs.carrier_stopped,
+        )
+    return None
 
 
 def extract_raw_tool_reply(sdk: SdkModules, reply: Any) -> RawToolReply:
@@ -1019,6 +1108,55 @@ def _check_bound(label: str, value: Any, *, default: int, minimum: int) -> int:
         msg = f"add_mcp {label} must be >= {minimum}, got {value}"
         raise ValueError(msg)
     return value
+
+
+def _check_credentials(credentials: Any) -> tuple[Credential | None, Any]:
+    """Split ``credentials`` into a static credential or a store, refusing any other shape with ``TypeError``."""
+    if credentials is None:
+        return None, None
+    if isinstance(credentials, Credential):
+        return credentials, None
+    if not isinstance(credentials, type) and inspect.iscoroutinefunction(getattr(credentials, "get", None)):
+        rejected = getattr(credentials, "rejected", None)
+        if rejected is None or inspect.iscoroutinefunction(rejected):
+            return None, credentials
+    msg = "credentials takes a Credential or an object with an async get; wrap a token with Credential.bearer"
+    raise TypeError(msg)
+
+
+def _check_caller_connections(value: Any, *, has_store: bool) -> int | None:
+    """Validate ``caller_connections``, which is given with a store alone and is at least 1."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        msg = f"add_mcp caller_connections must be an int or None, got {type(value).__name__}"
+        raise TypeError(msg)
+    if not has_store:
+        msg = "add_mcp caller_connections is given with a credential store alone"
+        raise ValueError(msg)
+    if value < 1:
+        msg = f"add_mcp caller_connections must be >= 1, got {value}"
+        raise ValueError(msg)
+    return value
+
+
+def _validate_credential_endpoint(url: str) -> None:
+    """Refuse an endpoint a credential would be sent to that is neither ``https`` nor ``http`` on loopback."""
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() == "https" or _is_loopback_host(parsed.hostname or ""):
+        return
+    msg = "add_mcp sends a credential only to an https URL, or to http on localhost, 127.0.0.0/8 or ::1"
+    raise ValueError(msg)
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Whether *host* is ``localhost``, an address in ``127.0.0.0/8``, or ``::1``."""
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _validate_http_url(url: str) -> None:

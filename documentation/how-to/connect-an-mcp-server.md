@@ -181,3 +181,63 @@ Image, audio, and binary embedded resource blocks are handled according to wheth
 
 - **With a session folder:** each binary block is saved in one atomic write to `<folder>/output/<stem>.<index>.<ext>` (at any call depth, even when the reply was not truncated), recorded in `Run.saved` as a `SavedBlock`, and named on `stdout` by one line: `[image/png, 1234 bytes, saved in /tmp/.../output/<stem>.0.png]`.
 - **With no session folder** (including calls made without a session or over MCP): nothing is written, and `stdout` carries one line instead: `[image/png, 1234 bytes, not kept: this call has no session folder]`.
+
+## A Server That Needs a Credential
+
+A server that asks who is calling takes a [credential](../reference/glossary.md#credential): one secret, sent in one header. There are two shapes, chosen by what you pass as `credentials=`.
+
+- **One credential for every caller.** Pass a `Credential`. The server is connected once, as in Step 1, and every request carries the header.
+- **The caller's own credential.** Pass a [credential store](../reference/glossary.md#credential-store), an object with a coroutine `get`. The server is a [per-caller server](../reference/glossary.md#per-caller-server): each caller gets a connection of its own, and each call carries the credential your store returns for that caller.
+
+```python
+from vfs import Credential, CredentialRequest
+
+# One secret for every caller, as a bearer token or under a header the server names:
+await fs.add_mcp("maps", "https://maps.example/mcp", credentials=Credential.bearer(maps_token))
+await fs.add_mcp("weather", "https://weather.example/mcp", credentials=Credential.header("X-Api-Key", key))
+
+
+class MailTokens:
+    """A store of ten lines: one token per person, kept by the host."""
+
+    def __init__(self, tokens: dict[str, str]) -> None:
+        self._tokens = tokens
+
+    async def get(self, request: CredentialRequest) -> Credential | None:
+        if request.resource != "https://mail.example/mcp":
+            return None
+        token = self._tokens.get(request.authority.actor.sub)
+        return None if token is None else Credential.bearer(token)
+
+    async def rejected(self, request: CredentialRequest, credential: Credential) -> None:
+        self._tokens.pop(request.authority.actor.sub, None)
+
+
+await fs.add_mcp("mail", "https://mail.example/mcp", credentials=MailTokens(tokens))
+```
+
+`Credential.bearer(token)` is sent as `Authorization: Bearer <token>`. `Credential.header(name, value)` is sent as that header, for a server that reads its key from a header of its own. A name is letters, digits and hyphens, and `Credential.header` refuses a name the transport or the protocol writes: `Authorization`, `Proxy-Authorization`, `Host`, `Cookie`, `Accept`, `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Last-Event-ID`, and any name that begins `Mcp-`. A credential shows nothing of itself: its `repr` and every format hide the secret.
+
+A server that is sent a credential must be `https`, or `http` on loopback. If your resolver could answer `localhost` with another address, register `127.0.0.1`. A command takes no credential; start a child that needs a secret through a program of your own that sets it.
+
+### Who the Store Is Asked For
+
+The store is handed one `CredentialRequest`: the server's name, its resource (the URL you registered, with its scheme and host in lower case and no fragment) and the caller's authority. Its answer may depend on the server's name, the resource, the actor and the subjects, and on nothing else of the authority, since those are what tell one caller's connection from another's. It may be asked by many calls at once, and it is the place to cache: vfs keeps no credential of its own.
+
+A caller with no name is refused before the store is asked, `vfs.unauthenticated`, because it is nobody in particular. Every other caller is put to the store, the system and an agent acting for a set of people among them, and the store answers `None` for a caller it holds nothing for. That caller is answered `vfs.permission_denied`, "the host holds no credential for this caller on this server", and nothing is sent. A store that raises, or answers anything that is no `Credential`, answers `vfs.unavailable` and logs the exception's type and none of its words.
+
+The store is asked once for each thing sent for a caller: each call, each read of a resource's body, and each open of the caller's connection. A walk of the lists on a live connection asks nothing. `rejected`, where your store has it, is told when the server answers 401 to a request that carried a credential `get` returned for the operation that sent it, while that operation waits: a call, a read of a body, a walk of the lists the operation started, or the open of the caller's connection. It is told of no other refusal, and nothing is sent again after it. The caller is answered `vfs.permission_denied`, its connection is ended with no closing request, and its operations are refused with nothing asked or sent until an instant of its own, 250 ms after the first such refusal and doubling to 30 s. An operation that joined a walk or an open another started is answered as a lost connection. A walk nobody waits on that the server answers 401, as when a token has expired, ends that caller's connection and refuses no one: the caller's next operation asks `get` again and opens. So does a 401 to the standing stream of a live or reconnecting connection, the request on which the server sends what no call asked for; the refused credential reaches that stream once, and nothing of the connection is sent after it. A 401 to the standing stream while the caller's connection first opens is that open's own refusal, since the stream then carries the credential of the open whose operation waits: the caller is answered `vfs.permission_denied`, its instant is set, and `rejected` is told once. On a static server the same 401 breaks the connection, answers no caller, and the next operation connects again.
+
+Never register a static server with a token your own callers present to vfs. A token minted for vfs names vfs as its audience, and vfs refuses to send a server the token a served request's caller presented. A host that verifies tokens in a front of its own gets no such comparison, so its store must not answer the token it was sent.
+
+### What Each Caller Is Shown
+
+Each caller is shown the lists the server gave that caller, over that caller's own connection. The first read of a server by a caller waits for that caller's connection to open, under the read's deadline; later reads wait for no walk. A per-caller server shows no last list while its connection is broken.
+
+A listing from above opens nothing. `ls /mcp`, and a `tree`, `glob` or `grep` of `/mcp`, show a caller with no connection only the server's directories its grants name, and where the listing would have gone beneath them it carries one warning, `vfs.budget_exhausted.truncated`, at the server's path. In a line, that warning makes `find` of `/mcp` exit 1 and `glob` and `grep` exit 2, as for any cut answer, so list the server's own directory instead: that read opens the connection.
+
+A `search` opens no connection either. It ranks a per-caller server's tools only for a caller holding a connection, and a `search` rooted at or beneath the server by a caller with none carries the same warning, so read the server's own directory first. A batched read opens each per-caller server it names once, one at a time, under the batch's one deadline. A piped line at a per-caller server's tool, by a caller with no connection, opens it before the line runs, and gathers its input where the open does not end.
+
+A caller granted one tool and nothing above it is shown nothing of the server until it has named the tool's path, by `stat`, `read` or `exec`; from then on the directories above it are shown, and again not once its connection is closed.
+
+A reply that holds a credential its connection carried is withheld, `vfs.unavailable.backend`. For a call the words say the tool ran, so a retry runs the tool again.

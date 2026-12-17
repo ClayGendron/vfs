@@ -30,6 +30,8 @@ from sqlalchemy import select
 
 from mcp import Client
 from tests.support.base_doubles import BindableStorage, RecorderStorage, RunnerStorage
+from tests.support.mcp_http import RecordingServer
+from tests.support.per_caller import CountingStore
 from tests.support.server_schemas import server_storage
 from tests.support.statements import recorded
 from vfs import (
@@ -69,6 +71,7 @@ from vfs.deadline import row_ceiling, verb_ceilings
 from vfs.kernel_store.stamps import Stamp, stamps_in_turn
 from vfs.kernel_store.turns import NO_TURN
 from vfs.mcp_servers import owner as owner_module
+from vfs.mcp_servers import transport as mcp_transport_module
 from vfs.mcp_servers.snapshot import build_snapshot
 from vfs.offload import MEASURE_OFFLOAD_ITEMS
 from vfs.paths import MAX_PATH_LENGTH, Path
@@ -5817,5 +5820,22 @@ async def test_capabilities_holds_no_exec_on_a_root_that_masks_it_with_a_server_
     try:
         await fs.add_mcp("srv", "https://srv.example/mcp")
         assert "exec" not in fs.capabilities()
+    finally:
+        await fs.close()
+
+
+async def test_callable_by_names_no_tool_of_a_per_caller_server_for_no_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A caller with no name is named no tool of a server that acts as its caller, whatever the posture."""
+    server = RecordingServer()
+    monkeypatch.setattr(mcp_transport_module, "build_http_transport", lambda: server)
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("mail", "https://mail.example/mcp", credentials=CountingStore())
+        await fs.grant("/mcp", "anyone", "contribute", authority=SYSTEM)
+        assert (await fs.stat("/mcp/mail/tools/act", authority=ANN)).success
+        assert "/mcp/mail/tools/act" in [str(p) for p in await fs._callable_tools(ANN)]
+        assert not [p for p in await fs._callable_tools(ANON) if str(p).startswith("/mcp/mail")]
+        assert not [p for p in await fs._callable_tools(SYSTEM) if str(p).startswith("/mcp/mail")]
+        assert len(server.rpc_seen("initialize")) == 1, "naming the callable tools opens nothing"
     finally:
         await fs.close()

@@ -12,6 +12,7 @@ from vfs.authority import (
 )
 from vfs.base import AsyncVirtualFileSystem
 from vfs.call_ids import SessionLabel
+from vfs.credentials import Credential, CredentialRequest, CredentialStore
 from vfs.decisions import Decision, Policy, policy
 from vfs.exceptions import (
     MountError,
@@ -191,6 +192,9 @@ __all__ = [
     "ContentHash",
     "CopyCall",
     "CopyStep",
+    "Credential",
+    "CredentialRequest",
+    "CredentialStore",
     "DatabaseStorage",
     "Decision",
     "DeleteCall",

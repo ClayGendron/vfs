@@ -28,10 +28,12 @@ from sqlalchemy import select
 
 from mcp import Client
 from tests.mcp.conftest import SYSTEM, CallbackVerifier, free_port, mcp_http_client
+from tests.support.mcp_http import RecordingServer
 from tests.support.tokens import lawful_claims, sign, verifier
-from vfs import AsyncVirtualFileSystem, Decision, InMemoryStorage, policy
+from vfs import AsyncVirtualFileSystem, Credential, Decision, InMemoryStorage, policy
 from vfs import tool as register_tool
 from vfs.authority import ATTEST_MEMBERS_SCOPE, MAX_SUBJECTS, Authority, Principal
+from vfs.credentials import inbound_credential
 from vfs.mcp import HttpTransport, StdioTransport, http_app, serve
 from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets
 from vfs.mcp.serve import (
@@ -44,6 +46,7 @@ from vfs.mcp.serve import (
 )
 from vfs.mcp.testing import from_call_tool_result
 from vfs.mcp_servers import owner as owner_module
+from vfs.mcp_servers import transport as mcp_transport_module
 from vfs.models import EntryRow
 from vfs.ops import DEVELOPER_OPS
 from vfs.paths import Path
@@ -3571,3 +3574,87 @@ async def test_a_walk_during_the_question_stops_nothing(monkeypatch: pytest.Monk
         assert list_count == 2
     finally:
         await fs.close()
+
+
+async def test_the_token_a_caller_sent_is_not_forwarded(
+    auth_edge: _AuthEdgeEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A static server registered with the token a caller presents is sent nothing for that caller's call.
+
+    The served request holds its verified token for its own length, read by the comparison alone: a
+    call through ``exec`` in each protocol mode is refused before a place, with the server's
+    transport counting no call, while a caller presenting another token is answered.
+    """
+    server = RecordingServer()
+    monkeypatch.setattr(mcp_transport_module, "build_http_transport", lambda: server)
+    fs = auth_edge.fs
+    await fs.add_mcp("maps", "https://maps.example/mcp", credentials=Credential.bearer("tok-alice-default"))
+    held: list[Credential | None] = []
+    spied = fs._call_storage
+
+    async def _record(mount: Any, op: Any, answer: Any, **kwargs: Any) -> Any:
+        held.append(inbound_credential())
+        return await spied(mount, op, answer, **kwargs)
+
+    monkeypatch.setattr(fs, "_call_storage", _record)
+    call_body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "exec",
+            "arguments": {"path": "/mcp/maps/tools/act"},
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+        },
+    }
+    async with auth_edge.app.lifespan(), mcp_http_client(auth_edge.app) as client:
+        refused_resp = await client.post(
+            "/mcp/verbs",
+            json=call_body,
+            headers={
+                **BASE_RPC_HEADERS,
+                "MCP-Method": "tools/call",
+                "MCP-Name": "exec",
+                **_bearer("tok-alice-default"),
+            },
+        )
+        stat_resp = await client.post(
+            "/mcp/verbs",
+            json={**call_body, "params": {**call_body["params"], "name": "stat", "arguments": {"path": "/open.md"}}},
+            headers={
+                **BASE_RPC_HEADERS,
+                "MCP-Method": "tools/call",
+                "MCP-Name": "stat",
+                **_bearer("tok-alice-default"),
+            },
+        )
+        session_id = await _init_http_session(client, "/mcp/verbs", headers=_bearer("tok-alice-default"))
+        legacy = await _post_rpc(
+            client,
+            "/mcp/verbs",
+            "tools/call",
+            {"name": "exec", "arguments": {"path": "/mcp/maps/tools/act"}},
+            headers={"MCP-Session-Id": session_id, **_bearer("tok-alice-default")},
+            req_id=7,
+        )
+        answered = await client.post(
+            "/mcp/verbs",
+            json=call_body,
+            headers={**BASE_RPC_HEADERS, "MCP-Method": "tools/call", "MCP-Name": "exec", **_bearer("tok-alice-client")},
+        )
+    assert refused_resp.status_code == 200 and legacy.status_code == 200 and answered.status_code == 200
+    words = "this server's credential is the token the caller sent, and it is not forwarded"
+    assert words in refused_resp.text and words in legacy.text
+    assert "tok-alice-default" not in refused_resp.text and "tok-alice-default" not in legacy.text
+    assert words not in answered.text
+    assert len(server.rpc_seen("tools/call")) == 1
+    assert stat_resp.status_code == 200
+    assert held and held[0] is not None and held[0].same_as(Credential.bearer("tok-alice-default"))
+    assert inbound_credential() is None
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
