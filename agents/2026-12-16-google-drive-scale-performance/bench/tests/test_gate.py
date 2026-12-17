@@ -17,6 +17,7 @@ from ..gate import (
     compare,
     failed,
     render,
+    render_run_shapes,
 )
 
 
@@ -186,6 +187,56 @@ def test_an_evicted_statement_skips_the_engine_counts_with_a_line() -> None:
     evicted = {**_workload(blocks=9_000, wal_bytes=90_000, statements=11), "evicted": True}
     kinds = _kinds(compare(base, _result(_meta(), [evicted])))
     assert kinds == {("w", "statements"): "regression", ("w", "engine counts"): "skipped"}
+
+
+def _passes(statistics: int | None, **counts: Any) -> dict[str, Any]:
+    workload = _workload(**counts)
+    if statistics is not None:
+        workload["statistics_statements"] = statistics
+    return _result(_meta(engine="sqlite"), [workload])
+
+
+def test_statistics_passes_that_differ_skip_every_count_that_adds_up_with_a_line() -> None:
+    rises = {"statements": 18, "vm_steps": 4_496_200, "bytes_sent": 90_000, "blocks": 9_000, "wal_bytes": 90_000}
+    verdicts = compare(_passes(12, vm_steps=3_271_500), _passes(18, **rises))
+    assert _kinds(verdicts) == {("w", "additive counts"): "skipped"}
+    assert not failed(verdicts)
+    assert "statistics passes differ: 12 against 18 statements" in render(verdicts)
+
+
+def test_equal_statistics_passes_leave_the_gate_as_it_was() -> None:
+    verdicts = compare(_passes(12), _passes(12, statements=11))
+    assert _kinds(verdicts) == {("w", "statements"): "regression"}
+
+
+def test_a_file_without_the_field_reads_as_no_statistics_work() -> None:
+    assert _kinds(compare(_passes(None), _passes(0, statements=11))) == {("w", "statements"): "regression"}
+    assert _kinds(compare(_passes(None), _passes(6, statements=16))) == {("w", "additive counts"): "skipped"}
+
+
+def test_rows_and_fingerprint_are_still_gated_when_statistics_passes_differ() -> None:
+    kinds = _kinds(compare(_passes(12), _passes(18, rows=9, fp="g")))
+    assert kinds == {
+        ("w", "additive counts"): "skipped",
+        ("w", "rows"): "regression",
+        ("w", "fingerprint"): "regression",
+    }
+
+
+def test_a_run_prints_one_line_for_the_shape_checks_its_workloads_left_out() -> None:
+    lines = render_run_shapes(check_shapes(_wide(10.0))).splitlines()
+    assert sum("red" in line for line in lines) == 1
+    assert lines[-1] == f"{len(SHAPES) - 1} shape checks need workloads this run left out"
+    assert not any(line.startswith("absent") for line in lines)
+
+
+def test_a_run_counts_apart_the_shape_checks_its_engine_does_not_measure() -> None:
+    lines = render_run_shapes(check_shapes(_result(_meta(engine="sqlite")))).splitlines()
+    spills = sum(1 for shape in SHAPES if shape.count == "temp_blocks_written")
+    assert lines[-2:] == [
+        f"{len(SHAPES) - spills} shape checks need workloads this run left out",
+        f"{spills} shape checks read a count this engine does not measure",
+    ]
 
 
 def test_a_different_snapshot_marks_engine_work_of_an_index_workload() -> None:

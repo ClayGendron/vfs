@@ -44,7 +44,7 @@ from .corpus import (
     build_snapshot,
     snapshot_manifest_path,
 )
-from .gate import HARNESS_VERSION, RefusedError, check_shapes, failed, render, snapshot_warning
+from .gate import HARNESS_VERSION, RefusedError, check_shapes, failed, render, render_run_shapes, snapshot_warning
 from .gate import compare as compare_files
 from .latency_proxy import proxy_for
 from .meter import Front, measure
@@ -139,7 +139,7 @@ async def run(args: argparse.Namespace) -> int:
             out.write_text(_dumps(meta, records), encoding="utf-8")
     print(f"wrote {len(records)} workloads to {out}", flush=True)
     print("shape checks of this file, without a baseline (printed, never failing):")
-    print(render(check_shapes({"meta": meta, "workloads": records})) or "every shape check passed")
+    print(render_run_shapes(check_shapes({"meta": meta, "workloads": records})))
     return 0
 
 

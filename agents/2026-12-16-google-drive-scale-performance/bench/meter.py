@@ -29,6 +29,8 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.util import await_only
 
+from vfs.storage.backends.database.engine import STATISTICS_NAME
+
 from .corpus import EMBED_DIM, clone_database, drop_database, open_storage, pg_url_for_db
 from .latency_proxy import query as proxy_query
 
@@ -279,10 +281,14 @@ class Front:
 
 
 class Statements:
-    """Statements one storage issues, transaction control included, and the bytes bound and buffered."""
+    """Statements one storage issues, transaction control included, and the bytes bound and buffered.
+
+    ``statistics_statements`` counts, within ``statements``, those the storage's planner-statistics task
+    issued: the task and its inner pass task carry vfs's ``STATISTICS_NAME``, and the hooks run inside them.
+    """
 
     def __init__(self, storage: DatabaseStorage) -> None:
-        self.counts = dict.fromkeys(("statements", "bind_bytes", "fetched_bytes"), 0)
+        self.counts = dict.fromkeys(("statements", "bind_bytes", "fetched_bytes", "statistics_statements"), 0)
         engine = storage.engine.sync_engine
         event.listen(engine, "before_cursor_execute", self._before)
         event.listen(engine, "after_cursor_execute", self._after)
@@ -294,7 +300,7 @@ class Statements:
         self.counts = dict.fromkeys(self.counts, 0)
 
     def _before(self, conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
-        self.counts["statements"] += 1
+        self._count()
         self.counts["bind_bytes"] += _value_bytes(parameters)
 
     def _after(self, conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
@@ -302,7 +308,12 @@ class Statements:
         self.counts["fetched_bytes"] += _value_bytes(list(getattr(cursor, "_rows", None) or ()))
 
     def _control(self, *_: Any) -> None:
+        self._count()
+
+    def _count(self) -> None:
         self.counts["statements"] += 1
+        if _in_statistics_task():
+            self.counts["statistics_statements"] += 1
 
 
 class VmSteps:
@@ -423,6 +434,7 @@ async def _counted_pass(workload: Workload, front: Front) -> dict[str, Any]:
         top = await instruments.top_statements() if counts.get("blocks", 0) >= TOP_STATEMENT_BLOCKS else []
         await settle(opened.storage)
         total = await instruments.read()
+        statistics_statements = opened.statements.counts["statistics_statements"] if opened.statements else 0
         evicted = await instruments.evictions() != evictions
     finally:
         if workload.fresh:
@@ -435,6 +447,7 @@ async def _counted_pass(workload: Workload, front: Front) -> dict[str, Any]:
         "background": {key: value for key, value in background.items() if value},
         "fingerprint": fingerprint(answer, ordered=workload.ordered),
         "summary": summary,
+        "statistics_statements": statistics_statements,
     }
     if top:
         record["top_statements"] = top
@@ -489,6 +502,15 @@ async def _call(workload: Workload, opened: Opened) -> Any:
 async def _close(opened: Opened) -> None:
     with contextlib.suppress(TimeoutError):
         await asyncio.wait_for(opened.storage.close(), SETTLE_SECONDS)
+
+
+def _in_statistics_task() -> bool:
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        return False
+    name = task.get_name() if task is not None else ""
+    return name == STATISTICS_NAME or name.startswith(f"{STATISTICS_NAME}-")
 
 
 def _canonical(value: Any) -> Any:

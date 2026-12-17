@@ -19,7 +19,9 @@ from .gate import (
     LADDER_VERBS,
     RULES,
     SHAPES,
+    STATISTICS_COUNT,
     Verdict,
+    adds_up,
     check_shapes,
     compare,
     gated_value,
@@ -310,7 +312,7 @@ def build_report(results: list[dict[str, Any]]) -> str:
     lines += _findings(by_engine)
     lines += _shapes(by_engine)
     lines += _ledger(results)
-    lines += _comparisons(by_engine)
+    lines += comparisons(by_engine)
     lines += _network(by_engine.get("postgres", []))
     return "\n".join(lines).rstrip() + "\n"
 
@@ -324,7 +326,9 @@ def finding_row(f: Finding, below: dict[str, Any], head: dict[str, Any]) -> str:
         name = f"`{f.check}` (shape)"
     else:
         found = {(v.workload, v.count): v for v in compare(below, head)}
-        v = found.get((f.check, f.count)) or found.get((f.check, "status"))
+        rule = next((r for r in RULES if r.count == f.count), None)
+        skipped = found.get((f.check, STATISTICS_COUNT)) if rule is not None and adds_up(rule) else None
+        v = found.get((f.check, f.count)) or found.get((f.check, "status")) or skipped
         word = _rule_word(v)
         values = (_count(below, f.check, f.count), _count(head, f.check, f.count))
         name = f"`{f.check}`"
@@ -341,6 +345,35 @@ def fill_note(note: str, below: dict[str, Any], head: dict[str, Any]) -> str:
         raise ValueError(f"the note types a figure instead of citing it: {note!r}")
     files = {"below": below, "head": head}
     return _NOTE_VALUE.sub(lambda m: str(_count(files[m.group(1)], m.group(2), m.group(3))), note)
+
+
+def comparisons(by_engine: dict[str, list[dict[str, Any]]]) -> list[str]:
+    """The section that reads each head against the one below, per engine."""
+    lines = [
+        "## Each head against the one below",
+        "",
+        "Regressions and improvements counted by front and count, then the largest regressions by ratio; "
+        "`python -m bench.runner compare` lists every verdict.",
+        "",
+    ]
+    for engine, results in by_engine.items():
+        for below, head in itertools.pairwise(results):
+            verdicts = compare(below, head)
+            fronts = {w["name"]: w.get("front", "") for w in head["workloads"]}
+            lines += [f"### {engine}: `{_head(head)}` against `{_head(below)}`", ""]
+            if warning := snapshot_warning(below, head):
+                lines += [f"{warning.capitalize()}.", ""]
+            lines += _tally(verdicts, fronts)
+            if passes := sorted(v.workload for v in verdicts if v.count == STATISTICS_COUNT):
+                noun = "workload" if len(passes) == 1 else "workloads"
+                named = ", ".join(f"`{name}`" for name in passes)
+                lines += [
+                    "",
+                    f"Statistics passes differ on {len(passes)} {noun}, whose additive counts are not gated: {named}.",
+                ]
+            worst = sorted((v for v in verdicts if v.kind == "regression"), key=lambda v: (-(v.ratio or 0), v.workload))
+            lines += ["", "```", *(_verdict_line(v) for v in worst[:LARGEST]), "```", ""] if worst else [""]
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -476,27 +509,6 @@ def _ledger(results: list[dict[str, Any]]) -> list[str]:
     return [*lines, "", *details, ""]
 
 
-def _comparisons(by_engine: dict[str, list[dict[str, Any]]]) -> list[str]:
-    lines = [
-        "## Each head against the one below",
-        "",
-        "Regressions and improvements counted by front and count, then the largest regressions by ratio; "
-        "`python -m bench.runner compare` lists every verdict.",
-        "",
-    ]
-    for engine, results in by_engine.items():
-        for below, head in itertools.pairwise(results):
-            verdicts = compare(below, head)
-            fronts = {w["name"]: w.get("front", "") for w in head["workloads"]}
-            lines += [f"### {engine}: `{_head(head)}` against `{_head(below)}`", ""]
-            if warning := snapshot_warning(below, head):
-                lines += [f"{warning.capitalize()}.", ""]
-            lines += _tally(verdicts, fronts)
-            worst = sorted((v for v in verdicts if v.kind == "regression"), key=lambda v: (-(v.ratio or 0), v.workload))
-            lines += ["", "```", *(_verdict_line(v) for v in worst[:LARGEST]), "```", ""] if worst else [""]
-    return lines
-
-
 def _tally(verdicts: list[Verdict], fronts: dict[str, str]) -> list[str]:
     cells: dict[tuple[str, str], list[int]] = collections.defaultdict(lambda: [0, 0])
     for v in verdicts:
@@ -575,7 +587,9 @@ def _rule_word(v: Verdict | None) -> str:
         "improvement": "not red, an improvement",
         "different_snapshot": "different snapshot",
         "absent": "absent",
-        "skipped": "skipped: engine counts evicted",
+        "skipped": "skipped: statistics passes differ"
+        if v.count == STATISTICS_COUNT
+        else "skipped: engine counts evicted",
     }[v.kind]
     return f"{word} ({v.base} to {v.current})" if v.count == "status" else word
 

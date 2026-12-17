@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from ..gate import HARNESS_VERSION
-from ..report import Finding, fill_note, finding_row
+from ..report import Finding, comparisons, fill_note, finding_row
 
 
 def _file(commit: str, **workloads: dict[str, Any]) -> dict[str, Any]:
@@ -68,3 +68,17 @@ def test_a_note_cites_values_computed_from_the_files() -> None:
 def test_a_note_without_a_computed_value_is_refused() -> None:
     with pytest.raises(ValueError, match="cites no value"):
         fill_note("the review measured 38,478 entries", _file("a"), _file("b"))
+
+
+def test_a_workload_finding_skipped_for_statistics_passes_says_so() -> None:
+    finding = Finding("Bytes follow the grants", "bbbbbbbb", "postgres", "w", "bytes_sent")
+    below, head = _file("aaaaaaaa", w={"bytes_sent": 400}), _file("bbbbbbbb", w={"bytes_sent": 33_000})
+    head["workloads"][0]["statistics_statements"] = 6
+    assert finding_row(finding, below, head).endswith("| skipped: statistics passes differ |")
+
+
+def test_the_comparison_names_the_workloads_whose_statistics_passes_differ() -> None:
+    below, head = _file("aaaaaaaa", w={"statements": 4}), _file("bbbbbbbb", w={"statements": 10})
+    head["workloads"][0]["statistics_statements"] = 6
+    lines = comparisons({"postgres": [below, head]})
+    assert "Statistics passes differ on 1 workload, whose additive counts are not gated: `w`." in lines

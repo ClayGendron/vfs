@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 from .accepted import ACCEPTED, Accepted
 
-HARNESS_VERSION = 3
+HARNESS_VERSION = 4
 """Bumped whenever a workload or a count changes meaning; files of two versions are never compared."""
 
 MATCH_KEYS = ("kernel_commit", "scale", "engine", "harness_version")
@@ -76,6 +76,10 @@ ENGINE_COUNTS = frozenset({"blocks", "temp_blocks_written", "wal_bytes", "engine
 """Counts read from ``pg_stat_statements``, so PostgreSQL's alone; an evicted statement voids them all."""
 INDEX_VERBS = ("search", "grep")
 """Workloads whose plan follows the snapshot's index and statistics, so two snapshots may differ."""
+STATISTICS_COUNT = "additive counts"
+"""The count named by the one verdict printed when two records' planner-statistics passes differ."""
+UNMEASURED = "a count this engine does not measure"
+"""The reason of an absent shape check whose count the file's engine never measures."""
 SHAPE_WORSE = 0.25
 """A shape check past its bound on both files fails only when the current ratio is this much worse."""
 
@@ -240,8 +244,14 @@ def compare(
         if evicted:
             reason = "a statement was evicted from pg_stat_statements during the call"
             verdicts.append(Verdict(name, "engine counts", None, None, "skipped", reason))
+        passes = base.get("statistics_statements", 0), cur.get("statistics_statements", 0)
+        if passes[0] != passes[1]:
+            reason = f"statistics passes differ: {passes[0]} against {passes[1]} statements"
+            verdicts.append(Verdict(name, STATISTICS_COUNT, None, None, "skipped", reason))
         for rule in RULES:
             if evicted and rule.count in ENGINE_COUNTS:
+                continue
+            if passes[0] != passes[1] and adds_up(rule):
                 continue
             before, after = gated_value(base, rule), gated_value(cur, rule)
             if before is None or after is None:
@@ -270,7 +280,9 @@ def check_shapes(
     for shape in SHAPES:
         measured, why = _measure(result, shape)
         if measured is None:
-            verdicts.append(Verdict(shape.name, shape.count, None, None, why or "absent", ""))
+            unmeasured = shape.count in ENGINE_COUNTS and result["meta"].get("engine") == "sqlite"
+            reason = UNMEASURED if unmeasured else ""
+            verdicts.append(Verdict(shape.name, shape.count, None, None, why or "absent", reason))
             continue
         base = _measure(baseline, shape)[0]
         past = measured > shape.bound
@@ -286,6 +298,11 @@ def check_shapes(
         verdict = Verdict(shape.name, shape.count, base, measured, kind, reason)
         verdicts.append(_judged(verdict, accepted, measured) if kind == "regression" else verdict)
     return verdicts
+
+
+def adds_up(rule: Rule) -> bool:
+    """Whether *rule* reads a count that adds up over the call, which a statistics pass more or less moves."""
+    return rule.kind in ADDITIVE_KINDS or rule.count in ENGINE_COUNTS
 
 
 def gated_value(workload: dict[str, Any], rule: Rule) -> Any:
@@ -325,6 +342,18 @@ def render(verdicts: list[Verdict]) -> str:
         lines.append(
             f"{kind:<18} {v.workload:<48} {v.count:<24} {_shown(v.base)} -> {_shown(v.current)}{ratio}{reason}"
         )
+    return "\n".join(lines)
+
+
+def render_run_shapes(verdicts: list[Verdict]) -> str:
+    """:func:`render` of a run's own shape checks, with the checks it could not compute as one count line."""
+    left_out = sum(1 for v in verdicts if v.kind == "absent" and v.reason != UNMEASURED)
+    unmeasured = sum(1 for v in verdicts if v.kind == "absent" and v.reason == UNMEASURED)
+    lines = [render([v for v in verdicts if v.kind != "absent"]) or "every shape check it could compute passed"]
+    if left_out:
+        lines.append(f"{left_out} shape checks need workloads this run left out")
+    if unmeasured:
+        lines.append(f"{unmeasured} shape checks read {UNMEASURED}")
     return "\n".join(lines)
 
 
