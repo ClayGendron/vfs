@@ -31,6 +31,7 @@ from vfs.mcp_servers.carrier import (
     UNFILTERED_LOGGER_MODULES,
     install_record_filters,
     mark_credentialed_task,
+    resource_reply_holds_credential,
     tool_reply_holds_credential,
 )
 from vfs.mcp_servers.snapshot import resource_id_of
@@ -215,6 +216,55 @@ async def test_a_large_reply_is_searched_off_the_loop(monkeypatch: pytest.Monkey
         server.override["tools/call"] = _call_answers({"content": [_text("short")]})
         assert (await fs.exec("/mcp/maps/tools/act", authority=SYSTEM)).success
         assert len(searched_off) == 1
+    finally:
+        await fs.close()
+
+
+async def test_a_large_body_is_searched_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    searched_off: list[object] = []
+
+    async def _offloaded(executor: object, work: Any) -> Any:
+        if getattr(work, "func", None) is resource_reply_holds_credential:
+            searched_off.append(work)
+        return work()
+
+    monkeypatch.setattr(owner_module, "MCP_SNAPSHOT_OFFLOAD_BYTES", 16)
+    monkeypatch.setattr(owner_module, "call_offloaded", _offloaded)
+    server = RecordingServer()
+    _serve(monkeypatch, server)
+    fs = AsyncVirtualFileSystem()
+    body: dict[str, Any] = {"text": "a body long enough to be searched off the loop"}
+    beside: dict[str, Any] = {}
+
+    def _read(request: httpx2.Request, payload: Any) -> httpx2.Response:
+        contents = [{"uri": RESOURCE_URI, "mimeType": "text/plain", **body}]
+        return json_reply(request, ok(payload["id"], {"contents": contents, **beside}))
+
+    server.override["resources/read"] = _read
+    try:
+        await fs.add_mcp("maps", URL, credentials=Credential.bearer(SECRET))
+        assert (await fs.read(BODY_PATH, authority=SYSTEM)).success
+        assert len(searched_off) == 1
+        body["text"] = "short"
+        assert (await fs.read(BODY_PATH, authority=SYSTEM)).success
+        assert len(searched_off) == 1, "a short body is searched on the loop"
+
+        # Off the loop or on it, an echo in a long text, in a blob's bytes or in its base64 is withheld.
+        for echoed in (
+            {"text": f"a long body that echoes {SECRET}"},
+            {"blob": base64.b64encode(f"long bytes that echo {SECRET}".encode()).decode()},
+            {"text": "a long body that is itself clean", "_meta": {"note": SECRET}},
+        ):
+            body.clear()
+            body.update(echoed)
+            read = await fs.read(BODY_PATH, authority=SYSTEM)
+            assert read.errors[0].message.endswith(ECHO_READ_DETAIL), echoed
+        body.update({"text": "a long body that is itself clean"})
+        body.pop("_meta")
+        beside["_meta"] = {"note": SECRET}
+        read = await fs.read(BODY_PATH, authority=SYSTEM)
+        assert read.errors[0].message.endswith(ECHO_READ_DETAIL), "an echo beside the contents is withheld"
+        assert len(searched_off) == 5
     finally:
         await fs.close()
 

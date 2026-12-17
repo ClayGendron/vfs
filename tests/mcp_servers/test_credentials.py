@@ -210,7 +210,8 @@ async def test_a_static_servers_credential_that_is_the_callers_own_token_is_not_
         await asyncio.sleep(0.05)
         assert len(server.seen) == sent_before
         records = [r for r in caplog.records if r.name == "vfs.mcp_servers.pool"]
-        assert records and all("maps" in r.getMessage() and SECRET not in r.getMessage() for r in records)
+        assert all("maps" in r.getMessage() and SECRET not in r.getMessage() for r in records)
+        assert len(records) == 2, "one warning for the refused call and one for the refused read, none for the ls"
         with inbound_token("another-token"):
             assert (await fs.exec("/mcp/maps/tools/act", authority=SYSTEM)).success
         assert (await fs.exec("/mcp/maps/tools/act", authority=SYSTEM)).success

@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from vfs.credentials import Credential
     from vfs.deadline import Deadline
     from vfs.mcp_servers.reply import RawToolReply
+    from vfs.mcp_servers.snapshot import ResourceReadResult
 
 _log: Final = logging.getLogger(__name__)
 
@@ -87,6 +88,8 @@ UNFILTERED_LOGGER_MODULES: Final = {
 # The fixed words of a reply withheld because it held a credential its connection carried.
 ECHO_CALL_DETAIL: Final = "the server's reply held a credential and was withheld; the tool ran"
 ECHO_READ_DETAIL: Final = "the server's reply held a credential and was withheld"
+# The fields of a read's item that hold its body, searched where they lie rather than copied.
+_BODY_FIELDS: Final = ("text", "blob")
 
 
 class Origin(NamedTuple):
@@ -257,6 +260,26 @@ def tool_reply_holds_credential(credentials: tuple[Credential, ...], dumped: obj
     return False
 
 
+def resource_reply_holds_credential(credentials: tuple[Credential, ...], raw: Any, body: ResourceReadResult) -> bool:
+    """Whether a read's reply holds a credential: its decoded body, each item's text or base64, or any other field.
+
+    The body's text and base64 are searched where they lie, and the rest of the reply is decoded without them,
+    so a large body is not copied before it is searched.
+    """
+    if value_holds_credential(credentials, [body.text, body.data]):
+        return True
+    contents = getattr(raw, "contents", None)
+    items = contents if isinstance(contents, list) else []
+    for item in items:
+        for name in _BODY_FIELDS:
+            value = getattr(item, name, None)
+            if isinstance(value, str) and any(cred.found_in(value) for cred in credentials):
+                return True
+        if value_holds_credential(credentials, item.model_dump(mode="json", by_alias=True, exclude=set(_BODY_FIELDS))):
+            return True
+    return value_holds_credential(credentials, raw.model_dump(mode="json", by_alias=True, exclude={"contents"}))
+
+
 def warn_withheld(server: str) -> None:
     """Write the one record of a reply withheld for an echo; it names the server and nothing of the reply."""
     _log.warning("mcp server %s: a reply held a credential and was withheld", server)
@@ -322,6 +345,7 @@ __all__ = [
     "Origin",
     "install_record_filters",
     "mark_credentialed_task",
+    "resource_reply_holds_credential",
     "tool_reply_holds_credential",
     "value_holds_credential",
     "warn_withheld",

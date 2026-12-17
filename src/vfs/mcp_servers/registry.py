@@ -39,6 +39,11 @@ if TYPE_CHECKING:
     from vfs.mcp_servers.snapshot import ServerSnapshot
 
 
+# ---------------------------------------------------------------------------
+# The registry
+# ---------------------------------------------------------------------------
+
+
 class McpRegistry:
     """Lifecycle table for a kernel's connected, reserving, ending, and stranded MCP servers."""
 
@@ -262,6 +267,11 @@ class McpRegistry:
                 raise ValueError(msg)
             self._refuse_taken(validated.name)
             self._pools[validated.name] = pool
+
+
+# ---------------------------------------------------------------------------
+# One caller's servers
+# ---------------------------------------------------------------------------
 
 
 class CallerOwner:

@@ -10,9 +10,10 @@ from mcp.shared._httpx_utils import create_mcp_http_client
 
 from tests.mcp_servers.test_call import _claims
 from tests.support.mcp_http import RESOURCE_URI, RecordingServer, SeenRequest, status
-from vfs import AsyncVirtualFileSystem, Authority, Credential
+from tests.support.per_caller import bearers
+from vfs import AsyncVirtualFileSystem, Authority, Credential, CredentialRequest, Principal
 from vfs.mcp_servers import transport as transport_module
-from vfs.mcp_servers.carrier import Carrier, CarrierStoppedError
+from vfs.mcp_servers.carrier import ACTIVE_CREDENTIAL, Carrier, CarrierStoppedError
 from vfs.mcp_servers.snapshot import resource_id_of
 from vfs.results import ErrorKind
 
@@ -311,3 +312,61 @@ async def test_the_client_has_the_sdks_timeouts_and_is_closed_once(monkeypatch: 
     assert isinstance(kwargs["auth"], Carrier)
     assert dict(client.headers).get("authorization") is None
     assert closed.count(client) == 1
+
+
+class _TurnStore:
+    """A host's store that answers each request a token of its own, ``turn-1``, ``turn-2``, ..., after a release."""
+
+    def __init__(self) -> None:
+        self.asked = 0
+        self.release = asyncio.Event()
+        self.release.set()
+
+    async def get(self, request: CredentialRequest) -> Credential:
+        self.asked += 1
+        turn = self.asked
+        await self.release.wait()
+        return Credential.bearer(f"turn-{turn}")
+
+
+async def test_each_request_carries_its_own_operations_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = RecordingServer()
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    store = _TurnStore()
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mcp("mail", "https://mail.example/mcp", credentials=store)
+    ann = Authority.of(Principal("ann"))
+    try:
+        assert (await fs.exec("/mcp/mail/tools/act", authority=ann)).success
+        assert bearers(server, "initialize") == ["turn-1"] and bearers(server, "tools/call") == ["turn-1"]
+        store.release.clear()
+        both = [asyncio.create_task(fs.exec("/mcp/mail/tools/act", authority=ann)) for _ in range(2)]
+        while store.asked < 3:
+            await asyncio.sleep(0.01)
+        store.release.set()
+        assert all(r.success for r in await asyncio.gather(*both))
+        assert sorted(bearers(server, "tools/call")[1:]) == ["turn-2", "turn-3"], "each call carried its own answer"
+    finally:
+        await fs.close()
+
+    # Both operations hand the connection their credential before either request is written.
+    carrier = Carrier("https://mail.example/mcp", Credential.bearer("turn-0"))
+    both_begun = asyncio.Event()
+
+    async def _send_as(token: str) -> str:
+        credential = Credential.bearer(token)
+        carrier.begin(credential)
+        ACTIVE_CREDENTIAL.set(credential)
+        if len(carrier.kept()) == 3:
+            both_begun.set()
+        await both_begun.wait()
+        sent = await _send_through(carrier, "https://mail.example/mcp")
+        assert sent is not None
+        return sent.headers["authorization"]
+
+    headers = await asyncio.gather(*(asyncio.create_task(_send_as(t)) for t in ("turn-1", "turn-2")))
+    assert headers == ["Bearer turn-1", "Bearer turn-2"]
+
+    # A request no operation sends, as a walk nobody waits on, carries the credential last handed over.
+    last = await _send_through(carrier, "https://mail.example/mcp")
+    assert last is not None and last.headers["authorization"] == "Bearer turn-2"

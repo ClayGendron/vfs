@@ -25,11 +25,12 @@ from vfs.mcp_servers.carrier import (
     ECHO_CALL_DETAIL,
     ECHO_READ_DETAIL,
     mark_credentialed_task,
+    resource_reply_holds_credential,
     tool_reply_holds_credential,
     value_holds_credential,
     warn_withheld,
 )
-from vfs.mcp_servers.pool import INBOUND_TOKEN_DETAIL, forwards_inbound_token
+from vfs.mcp_servers.pool import INBOUND_TOKEN_DETAIL, forwards_inbound_token, is_inbound_token
 from vfs.mcp_servers.reply import BytesReplyBlock, TextReplyBlock
 from vfs.mcp_servers.snapshot import (
     MCP_CATALOGUE_BYTES,
@@ -295,7 +296,7 @@ class ServerOwner:
 
     def maybe_refresh(self) -> None:
         """Trigger a non-blocking walk or eligible reconnect if needed; never waits."""
-        if self._stopped or self._snapshot is None or self._forwards_inbound():
+        if self._stopped or self._snapshot is None or self._carries_inbound():
             return
         now = _now()
         if not self._connected:
@@ -327,7 +328,7 @@ class ServerOwner:
         """Await a due snapshot walk under *deadline*, sharing concurrent walks or refusing when floor-blocked."""
         if self._stopped:
             return "disconnected"
-        if not self._connected or self._forwards_inbound():
+        if not self._connected or self._carries_inbound():
             return "ok"
         if self._walking:
             return await self._await_current_walk(deadline)
@@ -520,6 +521,10 @@ class ServerOwner:
     def _forwards_inbound(self) -> bool:
         """Whether this connection's credential is the token the current served request's caller sent."""
         return self._carrier is not None and forwards_inbound_token(self._name, self._carrier.last)
+
+    def _carries_inbound(self) -> bool:
+        """The comparison of :meth:`_forwards_inbound` with nothing logged, for a walk that refuses no one."""
+        return self._carrier is not None and is_inbound_token(self._carrier.last)
 
     async def _join_unshielded(self) -> None:
         task = self._owner_task
@@ -808,10 +813,7 @@ class ServerOwner:
             async with asyncio.timeout(cmd.deadline.remaining()):
                 raw = await client.read_resource(cmd.uri, cache_mode="bypass")
             result = decode_resource_reply(sdk, raw, self._resource_bytes)
-            if self._carrier is not None and value_holds_credential(
-                self._carrier.kept(), [result.text, result.data, raw.model_dump(mode="json", by_alias=True)]
-            ):
-                warn_withheld(self._name)
+            if await self._echoes_in_read(raw, result):
                 result = ResourceReadResult(error_kind=ErrorKind.backend_unavailable, detail=ECHO_READ_DETAIL)
         except asyncio.CancelledError:
             if not cmd.reply.done():
@@ -1079,6 +1081,17 @@ class ServerOwner:
             if _reply_size(reply) >= MCP_SNAPSHOT_OFFLOAD_BYTES
             else search()
         )
+        if held:
+            warn_withheld(self._name)
+        return held
+
+    async def _echoes_in_read(self, raw: Any, body: ResourceReadResult) -> bool:
+        """Whether a read's reply holds a credential the carrier keeps, searched off the loop when large."""
+        if self._carrier is None:
+            return False
+        search = partial(resource_reply_holds_credential, self._carrier.kept(), raw, body)
+        large = (body.size_bytes or 0) >= MCP_SNAPSHOT_OFFLOAD_BYTES
+        held = await call_offloaded(offload_pool(), search) if large else search()
         if held:
             warn_withheld(self._name)
         return held

@@ -2,11 +2,12 @@
 
 A server connected with a credential store holds one connection for each
 caller, at most ``MCP_CALLER_CONNECTIONS`` of them; one no operation has used
-for ``MCP_CALLER_IDLE_MS`` is closed by the next operation that looks. The
-distinct snapshots of one such server together hold at most
-``MCP_POOL_SNAPSHOTS`` times its ``catalogue_bytes``, and one connection's
-carrier keeps at most ``MCP_LIVE_CREDENTIALS`` credentials. The figures rest on
-no measurement.
+for ``MCP_CALLER_IDLE_MS`` is closed by the next operation that looks. One
+connection's carrier keeps at most ``MCP_LIVE_CREDENTIALS`` credentials. Each
+connection holds a snapshot of its own, of at most the server's
+``catalogue_bytes``, so a server's snapshots together grow with its
+connections; ``MCP_POOL_SNAPSHOTS`` is declared for a bound on them that is not
+yet enforced. The figures rest on no measurement.
 
 A caller is its actor and the subjects it acts for, each by name and kind, and
 a caller with no name is refused before the host's store is asked. The store is
@@ -31,6 +32,7 @@ import contextvars
 import inspect
 import logging
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Generic, NamedTuple, Protocol, TypeVar
 
 from vfs.credentials import Credential, CredentialRequest, inbound_credential, resource_of
@@ -128,13 +130,18 @@ def caller_key(who: Authority) -> CallerKey | None:
 # ---------------------------------------------------------------------------
 
 
-def forwards_inbound_token(server: str, credential: Credential) -> bool:
-    """Whether *credential* is the token the current served request's caller presented, logged once if so.
+def is_inbound_token(credential: Credential) -> bool:
+    """Whether *credential* is the token the current served request's caller presented, with nothing logged.
 
     From Python and over standard streams no request holds a token, and the answer is ``False``.
     """
     inbound = inbound_credential()
-    if inbound is None or not credential.same_as(inbound):
+    return inbound is not None and credential.same_as(inbound)
+
+
+def forwards_inbound_token(server: str, credential: Credential) -> bool:
+    """Whether *credential* is the token the current served request's caller presented, logged once if so."""
+    if not is_inbound_token(credential):
         return False
     _log.warning("mcp server %s: its credential is the token the caller sent, and it is not forwarded", server)
     return True
@@ -162,6 +169,7 @@ class _Entry(Generic[_O]):
     backoff_ms: int = _BACKOFF_INITIAL_MS
     starter_waiting: bool = False
     request: CredentialRequest | None = field(default=None, repr=False)
+    # Kept from the open's start until it succeeds or the store is told it was refused.
     credential: Credential | None = field(default=None, repr=False)
 
     def is_live(self) -> bool:
@@ -199,7 +207,7 @@ class CallerPool(Generic[_O]):
         self._close_timeout = close_timeout
         self._clock = _now if clock is None else clock
         self._entries: dict[CallerKey, _Entry[_O]] = {}
-        self._closing: dict[CallerKey, asyncio.Task[None]] = {}
+        self._closing: dict[CallerKey, list[asyncio.Task[None]]] = {}
         self._room = asyncio.Event()
         self._server_at = 0.0
         self._server_backoff_ms = _BACKOFF_INITIAL_MS
@@ -219,7 +227,7 @@ class CallerPool(Generic[_O]):
 
     def held(self) -> int:
         """The connections the server holds now: live, opening, refused and closing ones."""
-        return len(self._entries) + len(self._closing)
+        return len(self._entries) + sum(len(tasks) for tasks in self._closing.values())
 
     def live_owner(self, who: Authority) -> _O | None:
         """The owner of *who*'s live connection, or ``None`` where it holds none."""
@@ -274,7 +282,7 @@ class CallerPool(Generic[_O]):
             return PoolRefusal(ErrorKind.backend_unavailable, 126, LOST_DETAIL)
         self._close_idle()
         closing = self._closing.get(key)
-        if closing is not None and not await _wait(closing, deadline):
+        if closing and not await _wait(closing, deadline):
             return PoolRefusal(ErrorKind.timeout, 124, OPEN_TIMEOUT_DETAIL)
         entry = self._entries.get(key)
         now = self._clock()
@@ -423,6 +431,7 @@ class CallerPool(Generic[_O]):
             self._forget(entry)
             return "failed"
         entry.opening = None
+        entry.credential = None
         entry.backoff_ms = _BACKOFF_INITIAL_MS
         entry.instant = 0.0
         self._server_backoff_ms = _BACKOFF_INITIAL_MS
@@ -463,10 +472,11 @@ class CallerPool(Generic[_O]):
         return PoolRefusal(ErrorKind.backend_unavailable, 126, LOST_DETAIL)
 
     async def _tell_rejected(self, entry: _Entry[_O], deadline: Deadline) -> None:
+        request, credential = entry.request, entry.credential
+        entry.credential = None
         rejected = getattr(self._store, "rejected", None)
         if rejected is None or not inspect.iscoroutinefunction(rejected):
             return
-        request, credential = entry.request, entry.credential
         assert request is not None and credential is not None
         try:
             async with asyncio.timeout(deadline.remaining()):
@@ -488,32 +498,42 @@ class CallerPool(Generic[_O]):
 
     def _end_without_closing(self, key: CallerKey) -> None:
         entry = self._entries.get(key)
-        if entry is not None and entry.opening is None:
+        if entry is not None:
             self._drop(key, entry, closing_request=False)
 
     def _drop(self, key: CallerKey, entry: _Entry[_O], *, closing_request: bool) -> None:
         """Remove *entry* and end its connection; with no closing request its carrier stops the DELETE."""
         del self._entries[key]
-        owner = entry.owner
+        owner, opening = entry.owner, entry.opening
         if owner is None:
             self._room.set()
             return
         if not closing_request and owner.carrier is not None:
             owner.carrier.stop()
-        task = asyncio.get_running_loop().create_task(self._close(key, owner), context=contextvars.Context())
-        self._closing[key] = task
+        # An open in progress is cancelled; its waiters are then answered a lost connection.
+        if opening is not None:
+            opening.cancel()
+        task = asyncio.get_running_loop().create_task(self._close(owner, opening), context=contextvars.Context())
+        self._closing.setdefault(key, []).append(task)
+        task.add_done_callback(partial(self._closed, key))
 
-    async def _close(self, key: CallerKey, owner: _O) -> None:
+    def _closed(self, key: CallerKey, task: asyncio.Task[None]) -> None:
+        tasks = self._closing[key]
+        tasks.remove(task)
+        if not tasks:
+            del self._closing[key]
+        self._room.set()
+
+    async def _close(self, owner: _O, opening: asyncio.Task[str] | None) -> None:
         try:
+            if opening is not None:
+                await asyncio.gather(opening, return_exceptions=True)
             await owner.stop(timeout=self._close_timeout)
         except (TimeoutError, Exception):
             _log.warning("mcp server %s: a connection did not close in time", self._name)
-        finally:
-            self._closing.pop(key, None)
-            self._room.set()
 
     async def _stop_all(self, owners: list[_O], openings: list[asyncio.Task[str]], timeout: float) -> None:
-        closing = list(self._closing.values())
+        closing = [task for tasks in self._closing.values() for task in tasks]
         await asyncio.gather(
             *(owner.stop(timeout=timeout) for owner in owners), *openings, *closing, return_exceptions=True
         )
@@ -531,11 +551,11 @@ def _now() -> float:
     return instant
 
 
-async def _wait(task: asyncio.Task[None], deadline: Deadline) -> bool:
-    """Wait for *task* under *deadline*, leaving it running; ``False`` where the deadline passed first."""
+async def _wait(tasks: list[asyncio.Task[None]], deadline: Deadline) -> bool:
+    """Wait for each of *tasks* under *deadline*, leaving them running; ``False`` where the deadline passed first."""
     try:
         async with asyncio.timeout(deadline.remaining()):
-            await asyncio.shield(task)
+            await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
     except TimeoutError:
         return False
     return True
@@ -561,4 +581,5 @@ __all__ = [
     "PooledOwner",
     "caller_key",
     "forwards_inbound_token",
+    "is_inbound_token",
 ]
