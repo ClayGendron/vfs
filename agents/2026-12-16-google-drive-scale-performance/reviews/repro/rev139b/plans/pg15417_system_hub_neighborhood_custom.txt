@@ -1,0 +1,87 @@
+Append  (cost=65568.20..66708.44 rows=123 width=1658) (actual time=190.697..618.819 rows=100127 loops=1)
+  Buffers: shared hit=804172, temp read=846 written=1373
+  CTE vfs_tr_walk
+    ->  Recursive Union  (cost=0.42..63798.04 rows=10111 width=20) (actual time=0.015..135.622 rows=100001 loops=1)
+          Buffers: shared hit=3782, temp read=367 written=367
+          ->  Index Only Scan using ix_vfs_entries_entry_id on vfs_entries vfs_entries_1  (cost=0.42..8.44 rows=1 width=20) (actual time=0.011..0.012 rows=1 loops=1)
+                Index Cond: (entry_id = '01a2861e-9c61-698d-ac1b-a16860669551'::uuid)
+                Heap Fetches: 0
+                Buffers: shared hit=4
+          ->  Hash Join  (cost=6067.15..6368.85 rows=1011 width=20) (actual time=18.321..48.052 rows=50000 loops=2)
+                Hash Cond: (vfs_edges_1.target_id = vfs_entries_2.entry_id)
+                Buffers: shared hit=3778, temp read=367 written=1
+                ->  Nested Loop  (cost=0.42..296.94 rows=1011 width=20) (actual time=2.394..17.937 rows=50000 loops=2)
+                      Buffers: shared hit=722, temp read=367 written=1
+                      ->  WorkTable Scan on vfs_tr_walk  (cost=0.00..0.22 rows=3 width=20) (actual time=2.385..2.385 rows=0 loops=2)
+                            Filter: (depth < 1)
+                            Rows Removed by Filter: 50000
+                            Buffers: temp read=367 written=1
+                      ->  Append  (cost=0.42..95.53 rows=337 width=16) (actual time=0.016..20.740 rows=100000 loops=1)
+                            Buffers: shared hit=722
+                            ->  Index Only Scan using uq_vfs_edges_src_tgt_type on vfs_edges vfs_edges_1  (cost=0.42..85.39 rows=336 width=16) (actual time=0.015..13.466 rows=100000 loops=1)
+                                  Index Cond: (source_id = vfs_tr_walk.entry_id)
+                                  Filter: ((edge_type)::text <> 'fs'::text)
+                                  Heap Fetches: 0
+                                  Buffers: shared hit=718
+                            ->  Index Only Scan using ix_vfs_edges_rev on vfs_edges vfs_edges_2  (cost=0.42..8.46 rows=1 width=16) (actual time=0.024..0.024 rows=0 loops=1)
+                                  Index Cond: (target_id = vfs_tr_walk.entry_id)
+                                  Filter: ((edge_type)::text <> 'fs'::text)
+                                  Rows Removed by Filter: 1
+                                  Heap Fetches: 0
+                                  Buffers: shared hit=4
+                ->  Hash  (cost=4812.37..4812.37 rows=100349 width=16) (actual time=31.721..31.722 rows=100364 loops=1)
+                      Buckets: 131072  Batches: 1  Memory Usage: 5729kB
+                      Buffers: shared hit=3056
+                      ->  Seq Scan on vfs_entries vfs_entries_2  (cost=0.00..4812.37 rows=100349 width=16) (actual time=0.011..19.710 rows=100364 loops=1)
+                            Filter: ((deleted_at IS NULL) AND ((path)::text <> '/.vfs'::text) AND (((path)::text <= '/.vfs/'::text) OR ((path)::text >= '/.vfs0'::text)))
+                            Buffers: shared hit=3056
+  CTE vfs_tr_reached
+    ->  HashAggregate  (cost=252.78..254.78 rows=200 width=20) (actual time=190.671..222.184 rows=100001 loops=1)
+          Group Key: vfs_tr_walk_1.entry_id
+          Batches: 5  Memory Usage: 8257kB  Disk Usage: 1568kB
+          Buffers: shared hit=3782, temp read=479 written=1006
+          ->  CTE Scan on vfs_tr_walk vfs_tr_walk_1  (cost=0.00..202.22 rows=10111 width=20) (actual time=0.015..160.537 rows=100001 loops=1)
+                Buffers: shared hit=3782, temp read=367 written=733
+  CTE vfs_tr_shown
+    ->  Limit  (cost=1514.64..1514.96 rows=128 width=41) (actual time=174.900..174.919 rows=128 loops=1)
+          Buffers: shared hit=400004, temp read=367 written=1
+          ->  Sort  (cost=1514.64..1515.14 rows=200 width=41) (actual time=174.897..174.906 rows=128 loops=1)
+                Sort Key: vfs_tr_reached_1.depth, vfs_entries_3.path COLLATE "C"
+                Sort Method: top-N heapsort  Memory: 39kB
+                Buffers: shared hit=400004, temp read=367 written=1
+                ->  Nested Loop  (cost=0.42..1507.00 rows=200 width=41) (actual time=0.019..160.309 rows=100001 loops=1)
+                      Buffers: shared hit=400004, temp read=367 written=1
+                      ->  CTE Scan on vfs_tr_reached vfs_tr_reached_1  (cost=0.00..4.00 rows=200 width=20) (actual time=0.007..7.972 rows=100001 loops=1)
+                            Buffers: temp read=367 written=1
+                      ->  Index Scan using ix_vfs_entries_entry_id on vfs_entries vfs_entries_3  (cost=0.42..7.52 rows=1 width=37) (actual time=0.001..0.001 rows=1 loops=100001)
+                            Index Cond: (entry_id = vfs_tr_reached_1.entry_id)
+                            Buffers: shared hit=400004
+  ->  Nested Loop  (cost=0.42..549.65 rows=67 width=1801) (actual time=190.696..436.073 rows=100000 loops=1)
+        Buffers: shared hit=403782, temp read=479 written=1372
+        ->  CTE Scan on vfs_tr_reached  (cost=0.00..4.50 rows=67 width=20) (actual time=190.674..244.650 rows=100000 loops=1)
+              Filter: (depth >= 1)
+              Rows Removed by Filter: 1
+              Buffers: shared hit=3782, temp read=479 written=1372
+        ->  Index Scan using ix_vfs_entries_entry_id on vfs_entries  (cost=0.42..8.14 rows=1 width=1233) (actual time=0.001..0.001 rows=1 loops=100000)
+              Index Cond: (entry_id = vfs_tr_reached.entry_id)
+              Buffers: shared hit=400000
+  ->  Hash Join  (cost=4.58..590.40 rows=56 width=1487) (actual time=174.995..175.171 rows=127 loops=1)
+        Hash Cond: (vfs_edges.source_id = vfs_tr_r1.entry_id)
+        Buffers: shared hit=400390, temp read=367 written=1
+        ->  Nested Loop  (cost=0.42..585.17 rows=137 width=52) (actual time=174.932..175.088 rows=135 loops=1)
+              Buffers: shared hit=400390, temp read=367 written=1
+              ->  CTE Scan on vfs_tr_shown vfs_tr_r2  (cost=0.00..2.56 rows=128 width=16) (actual time=174.904..174.915 rows=128 loops=1)
+                    Buffers: shared hit=400004, temp read=367 written=1
+              ->  Index Only Scan using ix_vfs_edges_rev on vfs_edges  (cost=0.42..4.54 rows=1 width=52) (actual time=0.001..0.001 rows=1 loops=128)
+                    Index Cond: (target_id = vfs_tr_r2.entry_id)
+                    Filter: ((edge_type)::text <> 'fs'::text)
+                    Rows Removed by Filter: 1
+                    Heap Fetches: 0
+                    Buffers: shared hit=386
+        ->  Hash  (cost=2.56..2.56 rows=128 width=16) (actual time=0.046..0.046 rows=128 loops=1)
+              Buckets: 1024  Batches: 1  Memory Usage: 14kB
+              ->  CTE Scan on vfs_tr_shown vfs_tr_r1  (cost=0.00..2.56 rows=128 width=16) (actual time=0.001..0.031 rows=128 loops=1)
+Planning:
+  Buffers: shared hit=24
+Planning Time: 0.602 ms
+Execution Time: 624.637 ms
