@@ -12,6 +12,15 @@ back transparently to inline predicates otherwise. Materialization itself runs
 out-of-band in background host tasks or during ``rebuild`` maintenance, and
 stale revisions are swept asynchronously during maintenance without locking
 concurrent readers.
+
+The cost of keeping the stored rows current is honest to state. A
+rights change that moves a group's stamp moves every member's, so each
+stored member's rows are written again: one grant to a group of a
+hundred members holding a thousand grants each was measured inserting
+about 600,000 rows. The queue of callers to write is capped, and a
+caller past the cap is read inline until it reads again. Writing what a
+change touched, rather than every member's whole projection, is the
+direction to take.
 """
 
 from __future__ import annotations
