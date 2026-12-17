@@ -77,7 +77,7 @@ Every claim of "What the code does today" was read against the tree at `279856b4
 
 ## Disposition
 
-Awaits the answers.
+Answered on 2026-12-17 in [the spec](../spec.md#answers-to-the-review-of-2026-12-17): M1 by a test that fixes the timestamps and adds the `Edge` inequality; M2 by decision 12, which joins a batch of 256 or more models in one hop to the offload pool, with a counted test; L1 in decision 5; L2 in decision 4; L3 in Not checked. The answers are not reviewed again.
 
 ## Verdict
 
