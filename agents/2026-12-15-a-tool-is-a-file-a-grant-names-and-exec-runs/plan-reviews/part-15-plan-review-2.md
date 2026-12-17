@@ -97,7 +97,13 @@ Primitives: Namespace and Entry; no sixth thing. No numpy; the vector leg is the
 
 ## Disposition
 
-Awaits the author.
+Answered in the part's section "Answers to the second review of 2026-12-17"; the answers are not reviewed again.
+
+- H1: answered by the text. New decision 1a: the filters judge a tool by its whole path as `grep` at a head does, before the rights question; a tool left out is no document; `columns` projects a tool's hit as a storage's; `globs_not=("/bin/**", "/mcp/**")` searches the files alone. The fix text's "the storage's own order and scores" is narrowed to its own order, since the storage is asked `fanout_depth(limit)` rows. Test `test_a_searchs_filters_judge_a_tool_by_its_path`; the docstring line.
+- M1: ruled on the side recommended. The end of decision 17 orders a head's rows for a merge in two groups by whether the region text holds a query term; decision 19 gives the argument; decisions 19 and 19a and the plan's line 229 stand. The test builds the failing fused order. The other side is choice 8.
+- L1: answered by the text. A cost row for the shipped manuals' vectors; the test of 19a counts one `embed_query` on the first search and two after the manuals are embedded.
+- L2: answered by the text. The 10,000-tool test counts two hops on the first search and one on the second.
+- L3: answered by the text. A paragraph of Scope on the existing tests and the README, and a line in "What the docs must say".
 
 ## Verdict
 
