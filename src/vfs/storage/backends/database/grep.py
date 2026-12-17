@@ -69,8 +69,9 @@ none begins or commits — ``backend.py`` owns the transaction.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Final, NamedTuple
+from typing import TYPE_CHECKING, Annotated, Any, Final, NamedTuple
 
+from pydantic_core import PydanticUndefined
 from sqlalchemy import and_, case, func, select
 
 from vfs.batching import byte_chunked
@@ -166,6 +167,11 @@ _POSTING_COST_US_PER_BYTE: Final = 0.055
 _GROUP_SETUP_US: Final = 500.0
 
 _REFINE_GUIDANCE: Final = "narrow the pattern, add globs or ext filters, or scope with paths"
+
+_GREP_HIT_DEFAULTS: Final[dict[str, Any]] = {
+    name: field.default for name, field in GrepHit.model_fields.items() if field.default is not PydanticUndefined
+}
+_GREP_LINE_FIELDS: Final[frozenset[str]] = frozenset({"number", "start", "end", "content"})
 
 
 DocIds = Annotated[list[int], "sorted entries-table surrogate ids - the posting doc ids"]
@@ -339,7 +345,9 @@ async def grep_rows(
             hide_meta=not (gates.admissions or gates.scoped),
             trashed=trashed,
         )
-        indexed = await _entries_for_docs(session, tables, profile, membership_budget, doc_ids, fetched, pushdown)
+        indexed = await _entries_for_docs(
+            session, tables, profile, membership_budget, doc_ids, fetched, pushdown, view=view
+        )
         admitted, completed = await _gated(executor, gates, indexed, gated=gated, trashed=trashed, deadline=deadline)
         if not completed and WALL_TIME_CAUSE not in truncations:
             truncations.append(WALL_TIME_CAUSE)
@@ -493,7 +501,12 @@ async def grep_rows(
                             truncations.append(f"{budget.limit}-byte wire ceiling")
                             content_capped = True
                             break
-                    lines = tuple(GrepLine(number=m, start=s, end=e, content=c) for s, e, m, c in row)
+                    lines = tuple(
+                        GrepLine.model_construct(
+                            _fields_set=set(_GREP_LINE_FIELDS), number=m, start=s, end=e, content=c
+                        )
+                        for s, e, m, c in row
+                    )
                     hit = _observe_hit(
                         mapping, projected, mask, text, lines, None, carry_content=carry_content, mint=mint
                     )
@@ -681,6 +694,8 @@ async def _entries_for_docs(
     doc_ids: DocIds,
     fetched: frozenset[str],
     pushdown: Pushdown,
+    *,
+    view: Visibility | None = None,
 ) -> list[RowMapping]:
     """Candidate doc ids resolved to their live, encoded entry rows.
 
@@ -690,17 +705,26 @@ async def _entries_for_docs(
     ``name`` ride for the string gate. *pushdown* carries its true bind
     spend, which shrinks the id chunk beside the statement's own base
     facts so the executed parameter count stays inside the budgets.
+    Under a partial *view* with a range source, the view's single-statement
+    row predicate rides beside the id chunk so hidden candidates never
+    cross the wire.
     """
     entry = tables.entry
     columns = [entry.c.entry_id, *(entry.c[field] for field in sorted((fetched | FETCH_RIDE) - {"content", "vid"}))]
     # The kind membership charges its element width; the encoded flag
     # renders as an inline literal on every dialect and binds nothing.
     kinds = kind_membership(entry)
-    per_chunk = max(1, membership_budget - pushdown.binds - kinds.binds)
+    available = membership_budget - pushdown.binds - kinds.binds
+    vis_filter = None if view is None else view.row_predicate(include_directories=False)
+    if vis_filter is not None and vis_filter[1] > (available - 1) // 2:
+        vis_filter = None
+    vis_terms = (vis_filter[0],) if vis_filter is not None else ()
+    vis_binds = vis_filter[1] if vis_filter is not None else 0
+    per_chunk = max(1, available - vis_binds)
     rows: list[RowMapping] = []
     for chunk in chunked(doc_ids, per_chunk):
         stmt = select(*columns).where(
-            membership(entry.c.id, chunk, profile), entry.c.encoded, kinds.predicate, *pushdown.terms
+            membership(entry.c.id, chunk, profile), entry.c.encoded, kinds.predicate, *pushdown.terms, *vis_terms
         )
         rows.extend((await session.execute(stmt)).mappings())
     return rows
@@ -762,7 +786,7 @@ def _observe_hit(
     non-content fetched fields) and *mask* (the populated set) are
     call-invariant, hoisted by the caller off the per-row path.
     """
-    values: dict[str, object] = {field: mapping[field] for field in projected}
+    values: dict[str, Any] = {field: mapping[field] for field in projected}
     # Stored paths passed the gate at write time; re-brand without re-gating.
     values["path"] = Path._brand(mapping["path"])
     if carry_content:
@@ -774,4 +798,4 @@ def _observe_hit(
     if "vid" in mask:
         values["vid"] = vid_of(mint, mapping)
     values["populated"] = mask
-    return GrepHit.model_validate(values)
+    return GrepHit.model_construct(_fields_set=set(values), **{**_GREP_HIT_DEFAULTS, **values})

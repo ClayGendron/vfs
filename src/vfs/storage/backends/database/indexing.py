@@ -75,10 +75,11 @@ from vfs.models.lexical import options_fingerprint
 from vfs.models.links import link_generation
 from vfs.models.postings import postings_builder
 from vfs.models.rows import ENCODING_DELTA_VARINT
+from vfs.native import extension
 from vfs.offload import call_offloaded
 from vfs.paths import Path, beneath_tmp
 from vfs.results import ErrorKind, Maintenance, ResultError, Severity, classified, refused
-from vfs.storage.backends.database.bulk import bulk_insert
+from vfs.storage.backends.database.bulk import bulk_insert, bulk_insert_tuples
 from vfs.storage.backends.database.dialects import (
     StaleSnapshot,
     chunked,
@@ -141,7 +142,8 @@ CHUNK_SLICE_ENTRIES: Final = 256
 # within a factor of four on both; past it an entry is a slice of one.
 CHUNK_SLICE_BYTES: Final = 1 << 20
 
-_SCAN_YIELD_ROWS: Final = 256
+_SCAN_YIELD_ROWS: Final = 1_024
+_POSTING_COLUMNS: Final = ("epoch", "gram_key", "postings", "encoding", "doc_count", "byte_size")
 
 
 def index_options_hash() -> str:
@@ -829,14 +831,17 @@ def _doc_size(doc: tuple[int, str]) -> int:
 
 def _feed_docs(builder: Any, batch: list[tuple[int, str]]) -> None:
     """Fold and feed one extract batch — the build's CPU, off the loop."""
-    builder.add_docs([(row_id, folded_bytes(content)) for row_id, content in batch])
+    try:
+        builder.add_raw_docs(batch)
+    except UnicodeEncodeError:
+        builder.add_docs([(row_id, folded_bytes(content)) for row_id, content in batch])
 
 
 def _indexable(content: str) -> bool:
     data = normalize_content(content)
     if not (GRAM_SIZE <= len(data) <= MAX_INDEXABLE_BYTES):
         return False
-    return distinct_gram_count(folded_bytes(content), MAX_DISTINCT_GRAMS) <= MAX_DISTINCT_GRAMS
+    return distinct_gram_count(extension().gram_fold(data), MAX_DISTINCT_GRAMS) <= MAX_DISTINCT_GRAMS
 
 
 async def _work_pending(
@@ -873,31 +878,19 @@ async def _post_epoch(
     covered: dict[str, int] = {}
     batcher: ByteBatcher[tuple[int, str]] = ByteBatcher(_doc_size, _EXTRACT_BATCH_BYTES)
     rows = await session.stream(scan.execution_options(yield_per=_SCAN_YIELD_ROWS))
-    async for row in rows:
-        covered[row.entry_id] = row.version
-        full = batcher.add((row.id, row.content))
-        if full is not None:
-            await call_offloaded(executor, partial(_feed_docs, builder, full))
+    async for partition in rows.partitions(_SCAN_YIELD_ROWS):
+        for row_id, entry_id, version, content in partition:
+            covered[entry_id] = version
+            full = batcher.add((row_id, content))
+            if full is not None:
+                await call_offloaded(executor, partial(_feed_docs, builder, full))
     final = batcher.flush()
     if final is not None:
         await call_offloaded(executor, partial(_feed_docs, builder, final))
-    drain = partial(builder.next_batch, _POSTING_BATCH_BYTES)
+    native: Any = builder
+    drain = partial(native.next_posting_rows, epoch, ENCODING_DELTA_VARINT, _POSTING_BATCH_BYTES)
     while (drained := await call_offloaded(executor, drain)) is not None:
-        await bulk_insert(
-            session,
-            tables.posting_list,
-            [
-                {
-                    "epoch": epoch,
-                    "gram_key": gram,
-                    "postings": blob,
-                    "encoding": ENCODING_DELTA_VARINT,
-                    "doc_count": doc_count,
-                    "byte_size": len(blob),
-                }
-                for gram, blob, doc_count in drained
-            ],
-        )
+        await bulk_insert_tuples(session, tables.posting_list, _POSTING_COLUMNS, drained)
     return covered
 
 

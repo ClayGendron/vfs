@@ -43,6 +43,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
+from pydantic_core import PydanticUndefined
 from sqlalchemy import Update, bindparam, column, select, update, values
 
 from vfs.models import CONTENT_KINDS, Change
@@ -349,16 +350,30 @@ def observe_settled(path: Path, status: str, row: RowMapping, version: int, mint
     return written(row["content_hash"], path=path, kind=row["kind"], version=version, vid=vid, status=status)
 
 
+_CHANGE_DEFAULTS: Final[dict[str, Any]] = {
+    name: field.default for name, field in Change.model_fields.items() if field.default is not PydanticUndefined
+}
+
+
 def written(content_hash: str | None, **fields: Any) -> Change:
     """A written row's change: a file carries its recorded hash in its mask, a null one included.
 
     A directory has no body, so its mask never names the hash. A write,
     an edit, an append, a copy and a move report through this one rule.
     """
-    row = Change(**fields, content_hash=content_hash)
-    if row.kind in CONTENT_KINDS and "content_hash" not in row.populated:
-        return row.model_copy(update={"populated": row.populated | {"content_hash"}})
-    return row
+    data: dict[str, Any] = dict(fields)
+    data["content_hash"] = content_hash
+    kind = data.get("kind")
+    if kind is not None and kind not in CONTENT_KINDS:
+        data["size_bytes"] = None
+        data["executable"] = None
+    populated = data.get("populated")
+    if populated is None:
+        populated = frozenset(k for k, v in data.items() if v is not None and k in Change.model_fields)
+    if kind in CONTENT_KINDS and "content_hash" not in populated:
+        populated = populated | {"content_hash"}
+    data["populated"] = populated
+    return Change.model_construct(_fields_set=set(data), **{**_CHANGE_DEFAULTS, **data})
 
 
 # ---------------------------------------------------------------------------

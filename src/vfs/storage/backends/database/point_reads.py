@@ -216,6 +216,7 @@ async def _point_rows(
         judged=judged,
         checked=checked,
         span=span,
+        view=view,
     )
     shown, road, missing = await screen(session, tables, profile, membership_budget, targets, found, view)
     rows: list[EntryRow] = []

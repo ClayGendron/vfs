@@ -45,10 +45,12 @@ from sqlalchemy import (
     ARRAY,
     Text,
     and_,
+    any_,
     bindparam,
     collate,
     func,
     literal,
+    literal_column,
     not_,
     or_,
     select,
@@ -64,7 +66,7 @@ from vfs.storage.backends.database.descent import descendant_bounds
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from sqlalchemy import CTE, Column, ColumnElement, FromClause, Select, Subquery, Table
+    from sqlalchemy import CTE, BindParameter, Column, ColumnElement, FromClause, Select, Subquery, Table
     from sqlalchemy.sql.compiler import SQLCompiler
 
     from vfs.storage.backends.database.dialects import DialectProfile, RangeSource
@@ -143,6 +145,117 @@ def hole_free(path: ColumnElement[Any], holes: Pieces, profile: DialectProfile) 
     return and_(*terms)
 
 
+_FULL_PIECES_TUPLE: tuple[tuple[str, ...], tuple[tuple[str, str], ...]] = (("/",), (("/", "0"),))
+_INLINE_OPEN_LIMIT = 8
+
+
+def in_pieces(path: ColumnElement[Any], found: Pieces, profile: DialectProfile) -> ColumnElement[bool]:
+    """``path`` lies in one of *found*'s pieces — unpacked once through the dialect's range source."""
+    return in_pieces_counted(path, found, profile)[0]
+
+
+def in_pieces_counted(
+    path: ColumnElement[Any], found: Pieces, profile: DialectProfile
+) -> tuple[ColumnElement[bool], int]:
+    """Like :func:`in_pieces`, also returning the exact bind-parameter count emitted."""
+    source = profile.range_source
+    assert source is not None, "in_pieces requires a dialect range source"
+    pg_points: BindParameter[Any] | None = None
+    sqlite_points_json: str | None = None
+    terms: list[ColumnElement[bool]] = []
+    binds = 0
+    if found.points:
+        if source == "unnest":
+            pg_points = bindparam(None, list(found.points), type_=ARRAY(Text))
+            terms.append(path == any_(pg_points))
+        else:
+            sqlite_points_json = json.dumps(list(found.points))
+            rows = func.json_each(sqlite_points_json).table_valued("value", name=_POINTS_ALIAS)
+            terms.append(path.in_(select(rows.c.value).select_from(rows)))
+        binds += 1
+    opens = found.opens
+    if len(opens) > _INLINE_OPEN_LIMIT:
+        prefix_roots, opens = _split_pieces(found)
+        if prefix_roots:
+            same_as_points = prefix_roots == found.points
+            shared_pg = pg_points if same_as_points else None
+            shared_json = sqlite_points_json if same_as_points else None
+            terms.append(_ancestor_in(path, prefix_roots, source, shared_pg, shared_json))
+            if shared_pg is None:
+                binds += 1
+    if opens:
+        if len(opens) <= _INLINE_OPEN_LIMIT:
+            terms.extend(and_(path > lo, path < hi) for lo, hi in opens)
+            binds += 2 * len(opens)
+        else:
+            rows, lo, hi = open_rows(opens, source)
+            if source == "json_each":
+                cte = (
+                    select(lo.label("lo"), hi.label("hi"))
+                    .select_from(rows)
+                    .cte()
+                    .prefix_with("MATERIALIZED", dialect="sqlite")
+                )
+                terms.append(
+                    select(literal_column("1")).select_from(cte).where(path > cte.c.lo, path < cte.c.hi).exists()
+                )
+                binds += 3
+            else:
+                terms.append(select(literal_column("1")).select_from(rows).where(path > lo, path < hi).exists())
+                binds += 2
+    return or_(*terms), binds
+
+
+def row_visible(
+    entry: Table,
+    span_pieces: Pieces,
+    owner_pieces: Sequence[tuple[str, Pieces]],
+    holes: Pieces,
+    need: Rank,
+    profile: DialectProfile,
+    *,
+    include_directories: bool = False,
+) -> tuple[ColumnElement[bool], int]:
+    """Row-level visibility predicate on *entry* and its exact bind count, without materializing ``visible_entries``.
+
+    Evaluates the exact same law as :meth:`~vfs.storage.grants.Rights.admits`
+    directly on already-selected rows, ordering scalar short-circuits before
+    table-function membership tests. When *include_directories* is true,
+    hidden directories are also admitted for the caller's road check.
+    """
+    has_holes = bool(holes.points or holes.opens)
+    full_owners: list[str] = []
+    partial_groups: dict[Pieces, list[str]] = {}
+    for owner, found in owner_pieces:
+        if (found.points, found.opens) == _FULL_PIECES_TUPLE:
+            full_owners.append(owner)
+        elif found.points or found.opens:
+            partial_groups.setdefault(found, []).append(owner)
+    terms: list[ColumnElement[bool]] = []
+    binds = 0
+    if not has_holes:
+        terms.append(entry.c.everyone_level >= need)
+        binds += 1
+    if full_owners:
+        terms.append(_owner_in(entry.c.owner_id, full_owners, profile))
+        binds += 1
+    if include_directories:
+        terms.append(entry.c.kind == "directory")
+        binds += 1
+    if has_holes:
+        terms.append(and_(entry.c.everyone_level >= need, hole_free(entry.c.path, holes, profile)))
+        binds += 1 + _hole_free_binds(holes, profile)
+    for found, owners in partial_groups.items():
+        pred, pred_binds = in_pieces_counted(entry.c.path, found, profile)
+        terms.append(and_(_owner_in(entry.c.owner_id, owners, profile), pred))
+        binds += 1 + pred_binds
+    if span_pieces.points or span_pieces.opens:
+        pred, pred_binds = in_pieces_counted(entry.c.path, span_pieces, profile)
+        terms.append(pred)
+        binds += pred_binds
+    return or_(*terms), binds
+
+
 def range_counts(entry: Table, opens: Sequence[Open], profile: DialectProfile) -> Select[Any]:
     """``(lo, hi, rows)`` for every open range of *opens* — the ranges drive, one seek each.
 
@@ -186,13 +299,15 @@ def _render_range_join(element: _RangeJoin, compiler: SQLCompiler, **kw: Any) ->
 # ---------------------------------------------------------------------------
 
 
-def point_rows(points: Sequence[str], source: RangeSource) -> tuple[FromClause, ColumnElement[Any]]:
+def point_rows(
+    points: Sequence[str], source: RangeSource, *, alias: str = _POINTS_ALIAS
+) -> tuple[FromClause, ColumnElement[Any]]:
     """*points* as rows from one bind, and the column holding each path."""
     if source == "unnest":
         unpacked = func.unnest(bindparam(None, list(points), type_=ARRAY(Text)))
-        rows = unpacked.table_valued("value", name=_POINTS_ALIAS).render_derived()
+        rows = unpacked.table_valued("value", name=alias).render_derived()
         return rows, collate(rows.c.value, "C")
-    rows = func.json_each(json.dumps(list(points))).table_valued("value", name=_POINTS_ALIAS)
+    rows = func.json_each(json.dumps(list(points))).table_valued("value", name=alias)
     return rows, rows.c.value
 
 
@@ -210,6 +325,65 @@ def open_rows(opens: Sequence[Open], source: RangeSource) -> tuple[FromClause, C
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _hole_free_binds(holes: Pieces, profile: DialectProfile) -> int:
+    """Exact bind-parameter count emitted by :func:`hole_free` for non-empty *holes*."""
+    source = profile.range_source
+    if source is None:
+        return len(holes.points) + 2 * len(holes.opens)
+    binds = 2 if holes.points else 0
+    if holes.opens:
+        binds += 4 if source == "json_each" else 3
+    return binds
+
+
+def _split_pieces(found: Pieces) -> tuple[tuple[str, ...], tuple[Open, ...]]:
+    """Partition *found*'s opens into uncarved prefix roots (whose root lies in ``found.points``) and carved opens."""
+    point_set = frozenset(found.points)
+    prefix_roots: list[str] = []
+    carved_opens: list[Open] = []
+    for lo, hi in found.opens:
+        if lo.endswith("/") and len(lo) > 1 and hi == lo[:-1] + "0":
+            root = lo[:-1]
+            if root in point_set:
+                prefix_roots.append(root)
+                continue
+        carved_opens.append((lo, hi))
+    return tuple(prefix_roots), tuple(carved_opens)
+
+
+def _ancestor_in(
+    path: ColumnElement[Any],
+    roots: tuple[str, ...],
+    source: RangeSource,
+    pg_array: BindParameter[Any] | None = None,
+    sqlite_json: str | None = None,
+) -> ColumnElement[bool]:
+    """Whether any proper path-segment ancestor of *path* lies in *roots* — O(depth) hash/Bloom probes."""
+    pos_fn = func.strpos if source == "unnest" else func.instr
+    two, slash, zero, one = literal_column("2"), literal_column("'/'"), literal_column("0"), literal_column("1")
+    base = (
+        select(pos_fn(func.substr(path, two), slash).label("pos"))
+        .correlate_except()
+        .cte("anc", recursive=True, nesting=True)
+    )
+    nxt = pos_fn(func.substr(path, base.c.pos + two), slash)
+    rec = base.union_all(
+        select((base.c.pos + nxt).label("pos"))
+        .select_from(base)
+        .correlate_except(base)
+        .where(base.c.pos > zero, nxt > zero)
+    )
+    prefix = func.substr(path, one, rec.c.pos)
+    if source == "unnest":
+        arr = pg_array if pg_array is not None else bindparam(None, list(roots), type_=ARRAY(Text))
+        matched = prefix == any_(arr)
+    else:
+        payload = sqlite_json if sqlite_json is not None else json.dumps(list(roots))
+        rows = func.json_each(payload).table_valued("value", name="pfx")
+        matched = prefix.in_(select(rows.c.value).select_from(rows))
+    return select(one).select_from(rec).correlate_except(rec).where(rec.c.pos > zero, matched).exists()
 
 
 def _branches(
@@ -248,6 +422,18 @@ def _range_select(
 ) -> Select[Any]:
     """``SELECT columns`` from the unpacked *rows* joined to *entry* on *on*, in the profile's keyword."""
     return select(*columns).select_from(pinned_join(rows, entry, on, profile))
+
+
+def _owner_in(owner_col: ColumnElement[Any], owners: Sequence[str], profile: DialectProfile) -> ColumnElement[bool]:
+    """``owner_col`` matches one of *owners*, using a single bound parameter for multi-group callers."""
+    if len(owners) == 1:
+        return owner_col == owners[0]
+    source = profile.range_source
+    assert source is not None
+    if source == "unnest":
+        return owner_col == any_(bindparam(None, list(owners), type_=ARRAY(Text)))
+    rows, value = point_rows(owners, source, alias="own")
+    return owner_col.in_(select(value).select_from(rows))
 
 
 def _scoped(entry: Table, scope: str | None) -> list[ColumnElement[bool]]:

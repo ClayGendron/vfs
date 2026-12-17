@@ -958,7 +958,7 @@ async def test_a_matched_change_adds_only_the_judgement_reads(tmp_path: FsPath) 
         assert (await fs_guarded.write(path="/one.txt", content="1", authority=ALICE)).success
 
         added = len(log_guarded.verbs()) - len(log_plain.verbs())
-        assert added == 4
+        assert added == 3
     finally:
         await fs_plain.close()
         await fs_guarded.close()
@@ -1002,7 +1002,7 @@ async def test_a_ten_thousand_entry_write_is_one_step(tmp_path: FsPath) -> None:
         assert res.success is True
         assert policy_calls == 1
         assert admits_calls == 1
-        assert admits_stmts == 4
+        assert admits_stmts == 3
     finally:
         await fs.close()
 

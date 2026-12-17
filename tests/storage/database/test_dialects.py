@@ -200,7 +200,11 @@ class TestDialectPolicy:
     def test_the_range_join_keyword_and_hints_are_the_measured_ones(self) -> None:
         # Each planner misreads the everyone-level term its own way; the profile carries the keyword it needs.
         assert SQLITE.range_join == "CROSS JOIN"
-        assert POSTGRESQL.range_join == "JOIN" and POSTGRESQL.range_settings == ("SET LOCAL jit = off",)
+        assert POSTGRESQL.range_join == "JOIN" and POSTGRESQL.range_settings == (
+            "SELECT set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)",
+        )
+        # Nothing a partial read needs outlives its transaction on a connection a pooler hands on.
+        assert POSTGRESQL.session_settings == ()
         assert GENERIC.range_source is None and GENERIC.range_join == "JOIN"
         assert all(p.range_settings == () for p in (SQLITE, GENERIC))
         assert SQLITE.range_fence == "MATERIALIZED"

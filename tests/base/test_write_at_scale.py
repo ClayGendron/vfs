@@ -38,6 +38,7 @@ SHRUNKEN_BUDGET = 480
 FAMILIES: tuple[tuple[str, str], ...] = (
     ("begin", "BEGIN IMMEDIATE"),
     ("revision", "SELECT vfs_meta.grant_revision"),
+    ("revalidate", "SELECT NULL AS path_prefix, max(vfs_principal_revisions.revision)"),
     ("grants", "SELECT vfs_grants."),
     ("principal revision", "SELECT max(vfs_principal_revisions.revision)"),
     ("everyone stamp", "SELECT vfs_principal_revisions.revision"),
@@ -111,13 +112,13 @@ def _expected(host: EngineHost, columns: dict[str, tuple[str, ...]], directories
     return Counter(
         {
             "begin": 1,
-            # The revision the gate opens under, and the stamps read again by the fence before the commit.
+            # The revision the gate opens under, coalesced revalidation, and the commit fence.
             "revision": 1,
-            "grants": 2 * math.ceil(paths / membership_budget),
-            "principal revision": 2,
+            "revalidate": 1,
+            "grants": math.ceil(paths / membership_budget),
+            "principal revision": 1,
             # What a create proves its labels with: read before them, held as the last statement.
             "everyone stamp": 2,
-            "relabels": 1,
             "target probe": math.ceil(paths / membership_budget),
             "committed fetch": math.ceil(paths / membership_budget),
             "savepoint": pages,
@@ -209,7 +210,16 @@ async def test_the_formula_holds_under_a_shrunken_budget(tmp_path: FsPath) -> No
         min(
             expected[name]
             for name, _ in FAMILIES
-            if name not in ("begin", "revision", "principal revision", "everyone stamp", "relabels", "parent bump")
+            if name
+            not in (
+                "begin",
+                "revision",
+                "revalidate",
+                "principal revision",
+                "everyone stamp",
+                "relabels",
+                "parent bump",
+            )
         )
         > 1
     )

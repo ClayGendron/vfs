@@ -30,6 +30,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects import mysql, postgresql, sqlite
 from sqlalchemy.dialects.mysql import mariadb
+from sqlalchemy.engine.default import DefaultDialect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import ColumnDefault, CreateIndex, CreateTable, DefaultClause
 from sqlalchemy.sql import ClauseElement
@@ -526,6 +527,10 @@ class TestBuildVFSTables:
         kind = BytewiseString(MAX_PATH_LENGTH)
         assert kind.process_result_value("/é.txt", sqlite.dialect()) == "/é.txt"
         assert kind.process_result_value("/é.txt".encode(), sqlite.dialect()) == "/é.txt"
+        assert kind.result_processor(sqlite.dialect(), None) is None
+        assert kind.result_processor(postgresql.dialect(), None) is None
+        processor = kind.result_processor(DefaultDialect(), None)
+        assert callable(processor) and processor(b"/\xc3\xa9.txt") == "/é.txt"
 
     def test_bodies_live_outside_entries_and_sit_last(self, tables: VFSTables) -> None:
         assert "content" not in tables.entry.c
@@ -774,8 +779,17 @@ class TestULIDKey:
         # that keeps binary identity indexes time-local.
         assert sorted(bound) == bound
         assert [key.process_result_value(b, dialect) for b in bound] == ulids
+        for invalid in (ulids[0].lower(), "0" * 25 + "\xa0", "0" + "\uff10" * 25, "0" + "\u0660" * 25):
+            with pytest.raises(ValueError, match="Encoded ULID"):
+                key.process_bind_param(invalid, dialect)
         assert key.process_bind_param(None, dialect) is None
         assert key.process_result_value(None, dialect) is None
+
+    @pytest.mark.parametrize("width", [0, 15, 17, 32])
+    def test_the_bytes_arm_refuses_a_value_that_is_not_sixteen_bytes(self, width: int) -> None:
+        """Guards: a stored id of the wrong width decoded as some other id rather than refused."""
+        with pytest.raises(ValueError, match="16 bytes"):
+            ULIDKey().process_result_value(b"\x01" * width, sqlite.dialect())
 
     def test_uuid_arm_round_trips_and_sorts_like_the_string(self) -> None:
         key = ULIDKey()
