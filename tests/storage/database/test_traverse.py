@@ -6,12 +6,10 @@ parity with the readable oracles on random digraphs.
 
 from __future__ import annotations
 
-import gc
 import itertools
 import math
 import random
 import threading
-import weakref
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -48,7 +46,7 @@ from vfs.storage.backends.database.traverse import (
     hop_statement,
 )
 from vfs.storage.backends.memory import InMemoryStorage
-from vfs.storage.grants import OwnerArm, Rights, cover
+from vfs.storage.grants import OwnerArm, Rights, cover, cover_all
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Generator
@@ -329,9 +327,10 @@ class TestStatements:
             assert all(binds <= cap for _text, binds in recorded.statements)
 
     @pytest.mark.slow
-    async def test_the_cycle_bomb_issues_one_cte_statement_at_any_depth(self, storage: InMemoryStorage) -> None:
-        # A 200-node fully connected cluster: the UNION-deduplicated recursive
-        # CTE collapses every depth level and induced edge into one statement.
+    async def test_the_cycle_bomb_issues_two_hop_statements_at_any_depth(self, storage: InMemoryStorage) -> None:
+        # A 200-node fully connected cluster: the second hop finds nothing
+        # new and the walk stops; every node was expanded, so no induced
+        # fetch runs. The recursive statement would enumerate 1.58 billion paths.
         nodes = [f"/k/{n:03}.md" for n in range(200)]
         assert (await storage.write(entries=[Entry(path=Path(p), content="x") for p in nodes], parents=True)).success
         edges = [Edge(source=Path(a), target=Path(b), edge_type="calls") for a in nodes for b in nodes if a != b]
@@ -339,7 +338,7 @@ class TestStatements:
         with recording(storage) as recorded:
             result = await storage.traverse(method="outbound", path=Path(nodes[0]), depth=4, limit=None)
         assert len(_nodes(result)) == 200 and len(_edges(result)) == 199 * 200
-        assert len(recorded.seeds()) == 1 and len(recorded.edges()) == 1
+        assert len(recorded.seeds()) == 1 and len(recorded.edges()) == 2
 
     @pytest.mark.slow
     async def test_meet_stops_when_the_seeds_join(self, storage: InMemoryStorage) -> None:
@@ -654,8 +653,8 @@ async def test_traverse_hop_uses_row_predicate_without_materializing_visible_ent
         ("/u/seed.md", "/h/road_dir", "refs"),
         ("/h/road_dir", "/h/road_dir/child.md", "refs"),
     }
-    # At most two hops (one recursive CTE hop when materialized roads fold in) and no full-corpus visible_entries CTE.
-    assert 1 <= len(rec.hops()) <= 2, rec.hops()
+    # Two hops, one statement per hop (road check folded in) and no full-corpus visible_entries CTE.
+    assert len(rec.hops()) == 2, rec.hops()
     assert not any("WITH visible" in sql for sql in rec.hops()), rec.hops()
 
 
@@ -796,8 +795,8 @@ def _compile_sqlite_explain(element: _ExplainPlan, compiler: Any, **kw: Any) -> 
     return "EXPLAIN QUERY PLAN " + str(compiler.process(element.element, **kw))
 
 
-async def test_recursive_cte_issues_constant_statements_across_depths(storage: InMemoryStorage) -> None:
-    """Bounded walks issue one recursive edge statement at any depth (1..4), for system and a caller of many grants."""
+async def test_one_hop_is_one_edge_statement(storage: InMemoryStorage) -> None:
+    """A one-hop walk issues one edge statement in every direction, for system and a caller of many grants."""
     nodes = [f"/c/n{i}.md" for i in range(6)]
     extra = [f"/s/f{i:03d}.md" for i in range(40)]
     assert (
@@ -818,18 +817,17 @@ async def test_recursive_cte_issues_constant_statements_across_depths(storage: I
     assert (await storage.stat(path=Path(nodes[0]), authority=BOB)).success is True
 
     for authority, max_total in ((SYSTEM, 2), (BOB, 3)):
-        for depth in (1, 2, 3, 4):
-            for method, paths in (
-                ("outbound", [Path(nodes[0])]),
-                ("inbound", [Path(nodes[-1])]),
-                ("neighborhood", [Path(nodes[2])]),
-            ):
-                with recording(storage) as rec:
-                    res = await storage.traverse(method=method, paths=paths, depth=depth, authority=authority)
-                assert res.success is True
-                assert len(rec.edges()) == 1, (authority, method, depth, rec.edges())
-                data_sql = [s for s, _ in rec.statements if s != "BEGIN"]
-                assert len(data_sql) <= max_total, (authority, method, depth, len(data_sql))
+        for method, paths in (
+            ("outbound", [Path(nodes[0])]),
+            ("inbound", [Path(nodes[-1])]),
+            ("neighborhood", [Path(nodes[2])]),
+        ):
+            with recording(storage) as rec:
+                res = await storage.traverse(method=method, paths=paths, depth=1, authority=authority)
+            assert res.success is True
+            assert len(rec.edges()) == 1, (authority, method, rec.edges())
+            data_sql = [s for s, _ in rec.statements if s != "BEGIN"]
+            assert len(data_sql) <= max_total, (authority, method, len(data_sql))
 
 
 async def test_recursive_cte_hidden_node_never_leaks_and_road_dirs_relax_cleanly(storage: InMemoryStorage) -> None:
@@ -975,22 +973,14 @@ async def test_recursive_cte_bounded_parity_with_oracles_and_iterative_fallback(
         await storage.close()
 
 
-async def test_recursive_cte_overflow_cache_eviction_and_deadline_cuts(
+async def test_recursive_cte_deep_fallback_single_seed_meet_and_deadline_cuts(
     storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """CTE row-cap overflow, cache eviction, deep fallback, single-seed meet, and deadline cuts stay exact."""
+    """Deep walks, a single-seed meet, boundary meetings and deadline cuts stay exact."""
     chain = [f"/ov/n{i}.md" for i in range(6)]
     assert (await storage.write(entries=[Entry(path=Path(p), content="x") for p in chain], parents=True)).success
     edges = [Edge(source=Path(a), target=Path(b), edge_type="refs") for a, b in itertools.pairwise(chain)]
     assert (await storage.mkedge(edges=edges)).success is True
-
-    # 1. Row-cap overflow fallback for both frontier and meet.
-    monkeypatch.setattr(traverse_module, "_CTE_ROW_CAP", 2)
-    out_ov = await storage.traverse(method="outbound", path=Path(chain[0]), depth=4)
-    assert _nodes(out_ov) == {chain[i]: i for i in range(5)}
-    meet_ov = await storage.traverse(method="meet", paths=[Path(chain[0]), Path(chain[3])], depth=2)
-    assert _nodes(meet_ov) == {chain[0]: 0, chain[1]: 1, chain[2]: 1, chain[3]: 0}
-    monkeypatch.undo()
 
     # 2. Boundary radius_spent (seeds 5 hops apart at depth=1 -> radius_spent=True with data={"depth": 1})
     #    and boundary-hop meeting (seeds 3 = 2*1 + 1 hops apart at depth=1 -> join!).
@@ -999,21 +989,13 @@ async def test_recursive_cte_overflow_cache_eviction_and_deadline_cuts(
     boundary_hit = await storage.traverse(method="meet", paths=[Path(chain[0]), Path(chain[3])], depth=1)
     assert _nodes(boundary_hit) == {chain[0]: 0, chain[1]: 1, chain[2]: 1, chain[3]: 0} and boundary_hit.errors == []
 
-    # 3. Single-seed meet and depth > _CTE_MAX_DEPTH (7) fall back cleanly.
+    # 3. Single-seed meet and a deep walk answer cleanly.
     one_seed = await storage.traverse(method="meet", paths=[Path(chain[0])], depth=2)
     assert _nodes(one_seed) == {chain[0]: 0}
     deep_walk = await storage.traverse(method="outbound", path=Path(chain[0]), depth=7)
     assert _nodes(deep_walk) == {chain[i]: i for i in range(6)}
 
-    # 4. Statement cache eviction (_CTE_STMT_CACHE_MAX = 2) across distinct shapes.
-    storage._host.tables.entry.info.pop(traverse_module._CTE_STMT_CACHE_KEY, None)
-    monkeypatch.setattr(traverse_module, "_CTE_STMT_CACHE_MAX", 2)
-    for m in ("outbound", "inbound", "neighborhood"):
-        assert (await storage.traverse(method=m, path=Path(chain[2]), depth=2)).success is True
-    assert len(storage._host.tables.entry.info[traverse_module._CTE_STMT_CACHE_KEY]) == 2
-    monkeypatch.undo()
-
-    # 5. Wall-time deadline cuts inside a meeting (with a road dir candidate) and _cte_frontier_walk.
+    # 4. Wall-time deadline cuts inside a meeting and the one-hop statement, each with a road dir candidate.
     assert (await storage.write(entries=[Entry(path=Path("/rd/dir/leaf.md"), content="x")], parents=True)).success
     assert (
         await storage.mkedge(
@@ -1035,7 +1017,7 @@ async def test_recursive_cte_overflow_cache_eviction_and_deadline_cuts(
     assert meet_cuts and all(cut.success and any(at_the_wall(e) for e in cut.errors) for cut in meet_cuts)
 
     async def bob_out() -> Graph:
-        return await storage.traverse(method="outbound", path=Path(chain[0]), depth=3, authority=BOB)
+        return await storage.traverse(method="outbound", path=Path(chain[0]), depth=1, authority=BOB)
 
     out_cuts = await answers_cut_at_each_read(monkeypatch, bob_out)
     assert out_cuts and all(cut.success and any(at_the_wall(e) for e in cut.errors) for cut in out_cuts)
@@ -1052,7 +1034,7 @@ def test_recursive_cte_compiles_covering_joins_on_sqlite_and_lateral_on_postgres
         view = Visibility(res, "list", tables, profile, 1_000, 32_700)
         for method in ("outbound", "inbound", "neighborhood"):
             req = GraphRequest(method, 3, (), (), False, 100, frozenset({"path", "kind"}))
-            sql = str(cte_frontier_statement(site, req, ["0" * 26], view, 2048).compile(dialect=dialect))
+            sql = str(cte_frontier_statement(site, req, ["0" * 26], view).compile(dialect=dialect))
             assert "WITH RECURSIVE" in sql and "UNION " in sql
             if name == "sqlite":
                 assert "CROSS JOIN vfs_edges" in sql
@@ -1110,7 +1092,7 @@ async def test_recursive_cte_sqlite_explain_uses_covering_indexes_under_poisoned
             ("neighborhood", [id0], "MULTI-INDEX OR"),
         ):
             req = GraphRequest(method, 3, (), (), False, 100, frozenset({"path", "kind"}))
-            stmt = cte_frontier_statement(site, req, ids, view, 2048)
+            stmt = cte_frontier_statement(site, req, ids, view)
             plan = [row[3] for row in (await session.execute(_ExplainPlan(stmt))).fetchall()]
             joined_plan = "\n".join(plan)
             assert expected_idx in joined_plan, (method, joined_plan)
@@ -1121,7 +1103,7 @@ async def test_recursive_cte_sqlite_explain_uses_covering_indexes_under_poisoned
 async def test_recursive_cte_preserves_boundary_induced_edges_with_confirmed_road_dirs(
     storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """CTE boundary nodes keep every induced edge to road-confirmed and road-discovered nodes in every direction."""
+    """CTE boundary nodes keep every induced edge to road-confirmed nodes; a road short of the depth takes the walk."""
     entries = [
         Entry(path=Path("/g/seed.md"), content="x"),
         Entry(path=Path("/g/a.md"), content="x"),
@@ -1165,7 +1147,9 @@ async def test_recursive_cte_preserves_boundary_induced_edges_with_confirmed_roa
         ("neighborhood", Path("/g/seed.md"), 1),
         ("inbound", Path("/in/seed.md"), 1),
     ):
+        monkeypatch.setattr(traverse_module, "_can_use_recursive_cte", lambda *_: True)
         cte = await storage.traverse(method=method, path=seed_path, depth=depth, authority=BOB)
+        monkeypatch.undo()
         monkeypatch.setattr(EngineHost, "profile", property(lambda _self: unjoined))
         it = await storage.traverse(method=method, path=seed_path, depth=depth, authority=BOB)
         monkeypatch.undo()
@@ -1173,42 +1157,31 @@ async def test_recursive_cte_preserves_boundary_induced_edges_with_confirmed_roa
         assert _edges(cte) == _edges(it), (method, depth)
 
 
-def test_cte_bind_budgets_and_cache_gc() -> None:
-    """_can_use_recursive_cte tracks multiplicity, and the cache frees cleanly."""
-    tables = build_vfs_tables.__wrapped__(schema="cte_gc_check")
-    # Postgres neighborhood emits 5x type_filter: 6,600 edge_types must fall back instead of exceeding 32,700 binds.
-    rights = Rights("list", cover("/grant"), (OwnerArm("bob", ("/",)),))
-    res = Resolution({rights.level: rights})
-    for name, dialect in (("sqlite", sqlite.dialect()), ("postgresql", postgresql.dialect())):
-        profile = PROFILES[name]
-        cap = 32_700
-        mb = membership_budget(profile, cap)
-        site = Site(tables, profile, mb, mint=TEST_MINT)
-        view = Visibility(res, "list", tables, profile, mb, cap)
-        roots = [
-            traverse_module.WalkNode("0" * 26, "/a.md", "file", 0, True, None),
-            traverse_module.WalkNode("1" * 26, "/b.md", "file", 0, True, None),
-        ]
-        too_many = GraphRequest(
-            "neighborhood", 2, tuple(f"t{i}" for i in range(6_600)), (), False, 100, frozenset({"path", "kind"})
-        )
-        if name == "postgresql":
-            assert traverse_module._can_use_recursive_cte(site, too_many, roots, view) is False
-        for method in ("neighborhood", "outbound"):
-            ok_req = GraphRequest(
-                method, 2, tuple(f"t{i}" for i in range(2_000)), (), False, 100, frozenset({"path", "kind"})
-            )
-            assert traverse_module._can_use_recursive_cte(site, ok_req, roots, view) is True
-            stmt, params = traverse_module._cached_cte_exec(site, ok_req, ["0" * 26, "1" * 26], view, 2048)
-            bound = stmt.params(**params) if params is not None else stmt
-            compiled_cte = bound.compile(dialect=dialect, compile_kwargs={"render_postcompile": True})
-            assert len(compiled_cte.params) <= cap
-
-    # Storing the statement cache on entry.info never pins evicted VFSTables/MetaData across gc.collect().
-    meta_ref = weakref.ref(tables.metadata)
-    del tables, site, view, stmt, params, bound, compiled_cte
-    gc.collect()
-    assert meta_ref() is None
+@pytest.mark.parametrize("name", ["sqlite", "postgresql"])
+def test_every_shape_the_gate_admits_compiles_inside_the_binds(name: str) -> None:
+    """Guards: a one-hop statement the gate admits that the engine then refuses for its bind count."""
+    tables = build_vfs_tables()
+    profile, dialect = PROFILES[name], {"sqlite": sqlite.dialect(), "postgresql": postgresql.dialect()}[name]
+    cap = 32_700
+    site = Site(tables, profile, membership_budget(profile, cap), mint=TEST_MINT)
+    admitted, refused = 0, 0
+    shapes = itertools.product(
+        (1, 400, 4_000), ("outbound", "neighborhood"), (1, 64), (0, 2_000, 6_600, 12_000), (0, 3_000)
+    )
+    for grants, method, seeds, types, types_not in shapes:
+        rights = Rights("list", cover_all(f"/g{i:05d}" for i in range(grants)), (OwnerArm("bob", ("/",)),))
+        view = Visibility(Resolution({rights.level: rights}), "list", tables, profile, site.membership_budget, cap)
+        roots = [traverse_module.WalkNode(f"{i:026d}", f"/s{i}.md", "file", 0, True, None) for i in range(seeds)]
+        kinds = tuple(f"t{i}" for i in range(types)), tuple(f"n{i}" for i in range(types_not))
+        request = GraphRequest(method, 1, *kinds, False, 100, frozenset({"path", "kind"}))
+        if not traverse_module._can_use_recursive_cte(site, request, roots, view):
+            refused += 1
+            continue
+        admitted += 1
+        stmt = cte_frontier_statement(site, request, [root.entry_id for root in roots], view)
+        compiled = stmt.compile(dialect=dialect, compile_kwargs={"render_postcompile": True})
+        assert len(compiled.params) <= cap, (grants, method, seeds, types, types_not, len(compiled.params))
+    assert admitted and refused, (admitted, refused)
 
 
 # ---------------------------------------------------------------------------

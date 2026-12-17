@@ -1254,7 +1254,7 @@ class TestPostgresRecursiveCteTraverse:
     """Covering adjacency index-only scans, constant SQL counts, and opacity on real Postgres."""
 
     async def test_recursive_cte_security_and_constant_statements_on_postgres(self) -> None:
-        """Hidden depth-1 nodes never leak depth-2 visible nodes across all modes; SQL count stays constant."""
+        """Hidden depth-1 nodes never leak depth-2 visible nodes across all modes; one hop is four statements."""
         async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
             entries = [
                 Entry(path=Path("/g/seed.md"), content="seed"),
@@ -1317,7 +1317,7 @@ class TestPostgresRecursiveCteTraverse:
                 "/r/road_dir": 1,
             }
 
-            # Constant statements (revalidate, range settings, seeds, one recursive statement) across depths 1..4
+            # A one-hop walk is four statements (revalidate, range settings, seeds, one recursive statement)
             # once no hidden directory beside the walk asks the road.
             assert (
                 await storage.rmedge(
@@ -1338,15 +1338,14 @@ class TestPostgresRecursiveCteTraverse:
             sync = storage._host.engine.sync_engine
             event.listen(sync, "before_cursor_execute", record)
             try:
-                for depth in (1, 2, 3, 4):
-                    for method, paths in (
-                        ("outbound", [Path("/g/seed.md")]),
-                        ("neighborhood", [Path("/g/seed.md")]),
-                    ):
-                        statements.clear()
-                        res = await storage.traverse(method=method, paths=paths, depth=depth, authority=BOB)
-                        assert res.success is True
-                        assert len(statements) <= 4, (method, depth, len(statements), statements)
+                for method, paths in (
+                    ("outbound", [Path("/g/seed.md")]),
+                    ("neighborhood", [Path("/g/seed.md")]),
+                ):
+                    statements.clear()
+                    res = await storage.traverse(method=method, paths=paths, depth=1, authority=BOB)
+                    assert res.success is True
+                    assert len(statements) <= 4, (method, len(statements), statements)
             finally:
                 event.remove(sync, "before_cursor_execute", record)
 
@@ -1388,16 +1387,15 @@ class TestPostgresRecursiveCteTraverse:
                     ("neighborhood", [id0], ("ix_vfs_edges_fwd", "ix_vfs_edges_rev")),
                 ):
                     req = GraphRequest(method, 3, ("refs",), (), False, 100, frozenset({"path", "kind"}))
-                    stmt = cte_frontier_statement(site, req, ids, None, 2048)
+                    stmt = cte_frontier_statement(site, req, ids, None)
                     plan_text = "\n".join(row[0] for row in (await session.execute(_PgExplainAnalyze(stmt))).fetchall())
                     for idx_name in expected_indexes:
                         assert f"Index Only Scan using {idx_name}" in plan_text, (method, idx_name, plan_text)
                     assert "Heap Fetches: 0" in plan_text, (method, plan_text)
 
     async def test_postgres_large_edge_type_meet_stays_within_limits(self) -> None:
-        """A 6,450-type meet stays within the binds."""
+        """A 6,450-type meet is the walk's, its hops chunked inside the binds."""
         async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
-            # A meet with 6,450 edge_types is the walk's, its hops chunked inside the binds.
             assert (
                 await storage.write(
                     entries=[Entry(path=Path("/m/a.md"), content="a"), Entry(path=Path("/m/b.md"), content="b")],

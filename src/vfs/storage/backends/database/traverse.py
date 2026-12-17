@@ -1,23 +1,23 @@
-"""The graph walk — recursive CTE traversal on SQLite and Postgres, with iterative fallback.
+"""The graph walk: one chunked hop statement per level, and one statement for a single hop.
 
-For bounded-depth walks on SQLite and Postgres, a single ``WITH RECURSIVE``
-statement over the covering adjacency indexes (``ix_vfs_edges_fwd`` and
-``ix_vfs_edges_rev``) computes the reachable subgraph and its induced edges
-in one database round trip. The recursive step joins ``vfs_entries`` on the
-far endpoint with the liveness predicate, type filter, and caller's
-row-level visibility predicate (at ``list``) before emitting any neighbor
-into the next frontier, so traversal never crosses a hidden intermediate
-node. Under a partial named view, an auxiliary leg detects adjacent hidden
-directories so road directories are verified in one batched road probe and
-expanded if needed. A node the caller may read comes back whole; one it may
-only name comes back bare, and an edge touching it carries its type and no
-measure.
+The walk runs one hop statement per level (two for bidirectional walks)
+and stops at the level that reaches ``limit``; an induced-edge fetch over
+the nodes it never expanded completes the edges among the nodes shown.
 
-Unbounded walks (``depth=None``), deep walks, large seed batches, tight bind
-budgets, CTE row-cap overflows, and dialects without a range source (the
-generic floor) execute the iterative frontier loop: one chunked hop
-statement per level (two for bidirectional walks) plus an induced-edge fetch
-over unexpanded nodes.
+A one-hop ``outbound``, ``inbound`` or ``neighborhood`` walk on SQLite or
+Postgres is one ``WITH RECURSIVE`` statement over the covering adjacency
+indexes (``ix_vfs_edges_fwd`` and ``ix_vfs_edges_rev``): the reached nodes
+and, cut at ``limit`` in ``(depth, path)`` order, the edges among the nodes
+shown, in one round trip. Its step joins ``vfs_entries`` on the far endpoint
+with the liveness predicate, the type filter and the caller's row-level
+predicate at ``list``, and each row it returns is judged again before it is
+kept. Under a partial named view an auxiliary leg returns the adjacent hidden
+directories, so road directories are confirmed in one road probe. A node the
+caller may read comes back whole; one it may only name comes back bare, and
+an edge touching it carries its type and no measure. Past one hop the
+statement would probe the index once per reached row and depth, with no set
+of nodes already expanded, so deeper walks, ``meet``, large seed batches,
+tight bind budgets and the generic floor take the walk.
 
 ``inbound``, ``outbound`` and ``neighborhood`` share the single-source/multi-seed
 traversal shape. ``meet`` is the multi-source undirected form: every node is
@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from pydantic_core import PydanticUndefined
-from sqlalchemy import Integer, String, bindparam, case, exists, func, literal, null, or_, select, true, union_all
+from sqlalchemy import Integer, String, case, exists, func, literal, null, or_, select, true, union_all
 from sqlalchemy import cast as sa_cast
 
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
@@ -84,14 +84,10 @@ BARE_FIELDS: Final[frozenset[str]] = LIST_FIELDS | {"depth"}
 
 TRAVERSE_OPS: Final = ("traverse",)
 
-# Recursive CTE eligibility and memory bounds (overridden in tests to cover overflow fallback).
+# The engines the single-statement walk runs on, its seed cap, and the binds its fixed shape takes.
 _CTE_DIALECTS: Final[frozenset[str]] = frozenset({"sqlite", "postgresql"})
-_CTE_MAX_DEPTH: Final = 6
 _CTE_MAX_SEEDS: Final = 64
-_CTE_ROW_CAP: int = 16_384
 _CTE_FIXED_BINDS: Final = 36
-_CTE_STMT_CACHE_MAX: int = 32
-_CTE_STMT_CACHE_KEY: Final = "_vfs_cte_stmt_cache"
 
 _NODE_DEFAULTS: Final[dict[str, Any]] = {
     name: field.default for name, field in Node.model_fields.items() if field.default is not PydanticUndefined
@@ -531,27 +527,20 @@ def _can_use_recursive_cte(
     roots: Sequence[WalkNode],
     view: Visibility | None,
 ) -> bool:
-    """Whether *request* qualifies for single-statement recursive CTE traversal."""
+    """Whether *request* is one hop the single statement answers inside the binds.
+
+    Past one hop the walk reads and ships less: a recursive step probes the
+    index once per reached row and depth, and keeps no set of nodes already
+    expanded, so the statement is kept to the hop where it saves round trips.
+    """
     if site.profile.name not in _CTE_DIALECTS or site.profile.range_source is None:
         return False
-    if request.depth is None or request.depth < 1 or request.depth > _CTE_MAX_DEPTH:
+    if request.depth != 1 or not 1 <= len(roots) <= _CTE_MAX_SEEDS:
         return False
-    if not 1 <= len(roots) <= _CTE_MAX_SEEDS:
-        return False
-    if view is None or view.rights.whole:
-        view_binds = 0
-    else:
-        _, view_binds = _cte_view_filter(site, view)
+    _, view_binds = _cte_view_filter(site, view)
     type_binds = (len(request.edge_types) or 1) + len(request.edge_types_not)
     type_copies = 5 if site.profile.name == "postgresql" and len(request.directions) == 2 else 3
     return len(roots) + view_binds + type_copies * type_binds + _CTE_FIXED_BINDS <= site.membership_budget
-
-
-def _cte_row_cap(request: GraphRequest) -> int:
-    """Upper bound on ``(entry_id, depth)`` rows emitted by the recursive CTE before iterative fallback."""
-    if request.limit is None or request.depth is None:
-        return _CTE_ROW_CAP
-    return min(_CTE_ROW_CAP, max(2_048, (request.limit + 1) * (request.depth + 1) * 4))
 
 
 def _cte_entry_columns(site: Site, request: GraphRequest) -> tuple[Column[Any], ...]:
@@ -679,23 +668,23 @@ def _cte_output_legs(
     site: Site,
     request: GraphRequest,
     reached: FromClause,
-    bounded: FromClause,
     max_depth: ColumnElement[int],
-    row_cap: ColumnElement[int],
     view: Visibility | None,
-) -> tuple[list[Select[Any]], tuple[ColumnElement[Any], ...], tuple[ColumnElement[Any], ...]]:
-    """Build the node, induced-edge, optional hidden-directory, and overflow sentinel legs."""
+) -> list[Select[Any]]:
+    """The node leg, the leg of edges among the nodes shown, and the hidden-directory leg where roads count."""
     edges, entry = site.tables.edges, site.tables.entry
     edge_cols = (edges.c.source_id, edges.c.target_id, edges.c.edge_type, edges.c.weight, edges.c.distance)
     entry_cols = _cte_entry_columns(site, request)
     null_edges = tuple(_null_for(col) for col in edge_cols)
     null_entries = tuple(_null_for(col) for col in entry_cols)
-    node_leg = (
-        select(reached.c.depth.label("depth"), *null_edges, *entry_cols)
-        .select_from(pinned_join(reached, entry, entry.c.entry_id == reached.c.entry_id, site.profile))
-        .where(reached.c.depth >= 1)
-    )
-    r1, r2 = reached.alias("vfs_tr_r1"), reached.alias("vfs_tr_r2")
+    node_join = pinned_join(reached, entry, entry.c.entry_id == reached.c.entry_id, site.profile)
+    node_leg = select(reached.c.depth.label("depth"), *null_edges, *entry_cols).select_from(node_join)
+    shown: FromClause = reached
+    if request.limit is not None:
+        # The answer is cut at ``limit`` in ``(depth, path)`` order: only edges among those nodes ship.
+        order = select(reached.c.entry_id).select_from(node_join).order_by(reached.c.depth, entry.c.path)
+        shown = order.limit(request.limit).cte("vfs_tr_shown")
+    r1, r2 = shown.alias("vfs_tr_r1"), shown.alias("vfs_tr_r2")
     edge_join: FromClause = pinned_join(r1, edges, edges.c.source_id == r1.c.entry_id, site.profile)
     edge_join = pinned_join(edge_join, r2, r2.c.entry_id == edges.c.target_id, site.profile)
     edge_leg = (
@@ -703,28 +692,25 @@ def _cte_output_legs(
         .select_from(edge_join)
         .where(*type_filter(site, request))
     )
-    legs: list[Select[Any]] = [node_leg, edge_leg]
+    legs: list[Select[Any]] = [node_leg.where(reached.c.depth >= 1), edge_leg]
     if view is not None and not view.rights.whole and view.derives_road:
         legs.append(_cte_road_leg(site, request, reached, edge_cols, entry_cols, max_depth))
-    overflow_leg = select(literal(0, Integer).label("depth"), *null_edges, *null_entries).where(
-        select(func.count()).select_from(bounded).scalar_subquery() >= row_cap
-    )
-    legs.append(overflow_leg)
-    return legs, null_edges, null_entries
+    return legs
 
 
-def _build_cte_frontier_statement(
+def cte_frontier_statement(
     site: Site,
     request: GraphRequest,
-    root_pred: ColumnElement[bool],
+    root_ids: Sequence[str],
     view: Visibility | None,
-    max_depth: ColumnElement[int],
-    row_cap: ColumnElement[int],
 ) -> CompoundSelect[Any]:
+    """One ``WITH RECURSIVE`` statement for a bounded ``outbound``, ``inbound`` or ``neighborhood`` walk."""
+    assert request.depth is not None
     entry = site.tables.entry
+    max_depth = literal(request.depth, Integer)
     view_pred, _ = _cte_view_filter(site, view)
-    base = select(entry.c.entry_id.label("entry_id"), literal(0, Integer).label("depth")).where(root_pred)
-    walk_cte = base.cte("vfs_tr_walk", recursive=True)
+    base = select(entry.c.entry_id.label("entry_id"), literal(0, Integer).label("depth"))
+    walk_cte = base.where(membership(entry.c.entry_id, root_ids, site.profile)).cte("vfs_tr_walk", recursive=True)
     step_join, _, step_where = _cte_adj_step(site, request, walk_cte, walk_cte.c.entry_id, alias_name="vfs_tr_adj")
     step_filters: list[ColumnElement[bool]] = [
         walk_cte.c.depth < max_depth,
@@ -739,73 +725,12 @@ def _build_cte_frontier_statement(
         .where(*step_filters)
     )
     walk_cte = walk_cte.union(step)
-    bounded = select(walk_cte.c.entry_id, walk_cte.c.depth).limit(row_cap).cte("vfs_tr_bounded")
     reached = (
-        select(bounded.c.entry_id.label("entry_id"), func.min(bounded.c.depth).label("depth"))
-        .group_by(bounded.c.entry_id)
+        select(walk_cte.c.entry_id.label("entry_id"), func.min(walk_cte.c.depth).label("depth"))
+        .group_by(walk_cte.c.entry_id)
         .cte("vfs_tr_reached")
     )
-    legs, _, _ = _cte_output_legs(site, request, reached, bounded, max_depth, row_cap, view)
-    return union_all(*legs)
-
-
-def cte_frontier_statement(
-    site: Site,
-    request: GraphRequest,
-    root_ids: Sequence[str],
-    view: Visibility | None,
-    row_cap: int,
-) -> CompoundSelect[Any]:
-    """Single ``WITH RECURSIVE`` statement for bounded ``outbound``, ``inbound``, or ``neighborhood`` walks."""
-    assert request.depth is not None
-    root_pred = membership(site.tables.entry.c.entry_id, root_ids, site.profile)
-    return _build_cte_frontier_statement(
-        site, request, root_pred, view, literal(request.depth, Integer), literal(row_cap, Integer)
-    )
-
-
-def _cached_cte_exec(
-    site: Site,
-    request: GraphRequest,
-    root_ids: Sequence[str],
-    view: Visibility | None,
-    row_cap: int,
-) -> tuple[CompoundSelect[Any], dict[str, object] | None]:
-    """Return a cached parameterized CTE statement + bind dict for 1-2 seed calls, else build directly."""
-    assert request.depth is not None
-    if len(root_ids) > 2:
-        return cte_frontier_statement(site, request, root_ids, view, row_cap), None
-    fields = tuple(sorted((request.fetched - BODY_FIELDS - DERIVED_FIELDS) | RIGHTS_FIELDS))
-    view_key = None if (view is None or view.rights.whole) else (view.rights, view.derives_road, view.grants_read)
-    key = (
-        site.profile.name,
-        request.method,
-        len(root_ids),
-        fields,
-        request.edge_types,
-        request.edge_types_not,
-        view_key,
-    )
-    bucket: dict[tuple[Any, ...], CompoundSelect[Any]] = site.tables.entry.info.setdefault(_CTE_STMT_CACHE_KEY, {})
-    stmt = bucket.get(key)
-    if stmt is None:
-        id_type = site.tables.entry.c.entry_id.type
-        bp_r0 = bindparam("tr_r0", type_=id_type)
-        if len(root_ids) == 1:
-            root_pred: ColumnElement[bool] = site.tables.entry.c.entry_id == bp_r0
-        else:
-            bp_r1 = bindparam("tr_r1", type_=id_type)
-            root_pred = site.tables.entry.c.entry_id.in_([bp_r0, bp_r1])
-        bp_depth = bindparam("tr_max_depth", type_=Integer)
-        bp_cap = bindparam("tr_row_cap", type_=Integer)
-        stmt = _build_cte_frontier_statement(site, request, root_pred, view, bp_depth, bp_cap)
-        while len(bucket) >= _CTE_STMT_CACHE_MAX:
-            bucket.pop(next(iter(bucket)))
-        bucket[key] = stmt
-    params: dict[str, object] = {"tr_r0": root_ids[0], "tr_max_depth": request.depth, "tr_row_cap": row_cap}
-    if len(root_ids) == 2:
-        params["tr_r1"] = root_ids[1]
-    return stmt, params
+    return union_all(*_cte_output_legs(site, request, reached, max_depth, view))
 
 
 def _build_frontier_walk(
@@ -814,9 +739,6 @@ def _build_frontier_walk(
     all_edges: dict[tuple[str, str, str], WalkEdge],
     expanded_ids: set[str],
     request: GraphRequest,
-    *,
-    max_level: int | None = None,
-    walled: bool = False,
 ) -> Walk:
     """Replay level-by-level truncation so ``limit``, ``depth_reached``, and ``more`` match ``frontier_walk``."""
     assert request.depth is not None
@@ -825,8 +747,7 @@ def _build_frontier_walk(
     for node in reached_nodes.values():
         if node.depth >= 1:
             by_depth.setdefault(node.depth, []).append(node)
-    upper = request.depth if max_level is None else min(max_level, request.depth)
-    for level in range(1, upper + 1):
+    for level in range(1, request.depth + 1):
         at_level = by_depth.get(level)
         if not at_level:
             break
@@ -841,9 +762,6 @@ def _build_frontier_walk(
         if edge.source_id in kept_ids and edge.target_id in kept_ids:
             walk.see(edge)
     walk.expanded = expanded_ids & kept_ids
-    if walled:
-        walk.more = True
-        walk.walled = True
     return walk
 
 
@@ -856,15 +774,15 @@ async def _cte_frontier_walk(
     *,
     deadline: Deadline | None = None,
 ) -> Walk:
-    """Single-query recursive CTE walk for ``outbound``, ``inbound``, and ``neighborhood``."""
+    """The single-statement walk for ``outbound``, ``inbound`` and ``neighborhood``."""
     assert request.depth is not None
+    walled = Walk({root.entry_id: root for root in roots}, more=True, walled=True)
     if deadline is not None and deadline.expired():
-        return Walk({root.entry_id: root for root in roots}, more=True, walled=True)
-    row_cap = _cte_row_cap(request)
-    stmt, params = _cached_cte_exec(site, request, [root.entry_id for root in roots], view, row_cap)
-    mappings = list((await session.execute(stmt, params)).mappings())
+        return walled
+    stmt = cte_frontier_statement(site, request, [root.entry_id for root in roots], view)
+    mappings = list((await session.execute(stmt)).mappings())
     if deadline is not None and deadline.expired():
-        return Walk({root.entry_id: root for root in roots}, more=True, walled=True)
+        return walled
     reached_nodes: dict[str, WalkNode] = {root.entry_id: root for root in roots}
     all_edges: dict[tuple[str, str, str], WalkEdge] = {}
     road_candidates: dict[str, tuple[RowMapping, int, list[WalkEdge]]] = {}
@@ -873,71 +791,29 @@ async def _cte_frontier_walk(
         if depth is None:
             edge = _edge_of(mapping)
             all_edges.setdefault(edge.key, edge)
-        elif depth == 0:
-            return await frontier_walk(session, site, request, roots, view, deadline=deadline)
         elif depth > 0:
-            assert view is None or view.holds(mapping, "list")
-            reached_nodes[mapping["entry_id"]] = _node_of(mapping, view, depth)
+            # The statement's predicate keeps the walk off hidden nodes; this check decides what leaves.
+            if view is None or view.holds(mapping, "list"):
+                reached_nodes[mapping["entry_id"]] = _node_of(mapping, view, depth)
         else:
-            road_depth = -depth
             entry_id = mapping["entry_id"]
-            edge = _edge_of(mapping)
-            prev = road_candidates.get(entry_id)
-            if prev is None:
-                road_candidates[entry_id] = (mapping, road_depth, [edge])
-            else:
-                prev[2].append(edge)
-                road_candidates[entry_id] = (mapping, min(prev[1], road_depth), prev[2])
+            _, road_depth, road_edges = road_candidates.get(entry_id, (mapping, -depth, []))
+            road_candidates[entry_id] = (mapping, min(road_depth, -depth), [*road_edges, _edge_of(mapping)])
     expanded_ids: set[str] = set(reached_nodes)
     if road_candidates and view is not None:
-        if deadline is not None and deadline.expired():
-            return _build_frontier_walk(
-                roots, reached_nodes, all_edges, expanded_ids, request, max_level=0, walled=True
-            )
         road_paths = await view.road(session, {cand[0]["path"] for cand in road_candidates.values()})
         if deadline is not None and deadline.expired():
-            return _build_frontier_walk(
-                roots, reached_nodes, all_edges, expanded_ids, request, max_level=0, walled=True
-            )
-        if road_paths:
-            # Boundary CTE nodes were not expanded against newly admitted road nodes; leave them for induced_edges.
+            return walled
+        confirmed = [cand for cand in road_candidates.values() if cand[0]["path"] in road_paths]
+        if any(road_depth < request.depth for _, road_depth, _ in confirmed):
+            return await frontier_walk(session, site, request, roots, view, deadline=deadline)
+        if confirmed:
+            # The deepest level never met the road directories; ``induced_edges`` finds its edges to them.
             expanded_ids = {eid for eid, node in reached_nodes.items() if node.depth < request.depth}
-        pending_by_depth: dict[int, set[str]] = {}
-        for entry_id, (mapping, road_depth, road_edges) in road_candidates.items():
-            if mapping["path"] not in road_paths:
-                continue
-            reached_nodes[entry_id] = _bare_node(mapping, road_depth)
+        for mapping, road_depth, road_edges in confirmed:
+            reached_nodes[mapping["entry_id"]] = _bare_node(mapping, road_depth)
             for edge in road_edges:
                 all_edges.setdefault(edge.key, edge)
-            if road_depth < request.depth:
-                pending_by_depth.setdefault(road_depth, set()).add(entry_id)
-        for level in range(1, request.depth):
-            if (
-                request.limit is not None
-                and sum(1 for n in reached_nodes.values() if n.depth <= level) >= request.limit
-            ):
-                break
-            frontier = sorted(pending_by_depth.pop(level, ()))
-            if not frontier:
-                continue
-            if deadline is not None and deadline.expired():
-                return _build_frontier_walk(
-                    roots, reached_nodes, all_edges, expanded_ids, request, max_level=level, walled=True
-                )
-            hop_rows = await hop(session, site, request, frontier, view, deadline=deadline)
-            if deadline is not None and deadline.expired():
-                return _build_frontier_walk(
-                    roots, reached_nodes, all_edges, expanded_ids, request, max_level=level, walled=True
-                )
-            expanded_ids.update(frontier)
-            for hrow in hop_rows:
-                all_edges.setdefault(hrow.edge.key, hrow.edge)
-                far_id = hrow.far.entry_id
-                existing = reached_nodes.get(far_id)
-                if existing is None or level + 1 < existing.depth:
-                    reached_nodes[far_id] = hrow.far._replace(depth=level + 1)
-                    if level + 1 < request.depth:
-                        pending_by_depth.setdefault(level + 1, set()).add(far_id)
     return _build_frontier_walk(roots, reached_nodes, all_edges, expanded_ids, request)
 
 
