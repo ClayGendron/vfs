@@ -31,11 +31,13 @@ This module is not public.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import contextvars
 import importlib
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from vfs.mcp_servers.reply import BytesReplyBlock, TextReplyBlock
@@ -43,6 +45,7 @@ from vfs.mcp_servers.transport import ACTIVE_HTTP_OBS, require_mcp_sdk
 
 if TYPE_CHECKING:
     from vfs.credentials import Credential
+    from vfs.deadline import Deadline
     from vfs.mcp_servers.reply import RawToolReply
 
 _log: Final = logging.getLogger(__name__)
@@ -52,6 +55,8 @@ ACTIVE_CREDENTIAL: Final[contextvars.ContextVar[Credential | None]] = contextvar
     "vfs_mcp_active_credential", default=None
 )
 _DEFAULT_PORTS: Final = {"http": 80, "https": 443}
+# The most credentials one connection's carrier keeps at once; the figure rests on no measurement.
+MCP_LIVE_CREDENTIALS: Final = 64
 # Set in the task of an owner whose connection carries a credential, and inherited by its subtasks.
 _IN_CREDENTIALED: Final[contextvars.ContextVar[bool]] = contextvars.ContextVar(
     "vfs_mcp_in_credentialed_owner", default=False
@@ -92,6 +97,14 @@ class Origin(NamedTuple):
     port: int
 
 
+@dataclass(eq=False, slots=True)
+class _Kept:
+    """One credential a carrier keeps, with the count of open requests beside it."""
+
+    credential: Credential
+    beside: int = 0
+
+
 class CarrierStoppedError(Exception):
     """Raised by a carrier to stop a request before a byte of it is sent; it holds no request."""
 
@@ -111,13 +124,17 @@ class Carrier:
     told to stop.
     """
 
-    __slots__ = ("_last", "_origin", "_stopped")
+    __slots__ = ("_kept", "_last", "_next_request", "_open", "_origin", "_room", "_stopped")
 
     def __init__(self, url: str, credential: Credential) -> None:
         install_record_filters()
         self._origin = _origin_of(require_mcp_sdk().httpx2.URL(url))
         self._last = credential
         self._stopped = False
+        self._kept: list[_Kept] = [_Kept(credential)]
+        self._open: dict[int, list[_Kept]] = {}
+        self._next_request = 0
+        self._room = asyncio.Event()
 
     @property
     def last(self) -> Credential:
@@ -125,8 +142,60 @@ class Carrier:
         return self._last
 
     def kept(self) -> tuple[Credential, ...]:
-        """Every credential a reply read on this connection could echo; a static server keeps its one."""
-        return (self._last,)
+        """Every credential a reply on this connection could echo: the last, and each still beside a request."""
+        return tuple(kept.credential for kept in self._kept)
+
+    def has_room_for(self, credential: Credential) -> bool:
+        """Whether *credential* is kept already, or one more credential fits under ``MCP_LIVE_CREDENTIALS``."""
+        return self._find(credential) is not None or len(self._kept) < MCP_LIVE_CREDENTIALS
+
+    async def wait_for_room(self, credential: Credential, deadline: Deadline) -> bool:
+        """Wait under *deadline* until :meth:`has_room_for` holds; ``False`` where the deadline passed first."""
+        while not self.has_room_for(credential):
+            self._room.clear()
+            remaining = deadline.remaining()
+            try:
+                async with asyncio.timeout(remaining):
+                    await self._room.wait()
+            except TimeoutError:
+                return False
+        return True
+
+    def begin(self, credential: Credential) -> int | None:
+        """Hand the connection *credential* for one request and keep it until every reply beside it is read.
+
+        Returns the request's number for :meth:`end`, or ``None`` where it would be one credential past
+        ``MCP_LIVE_CREDENTIALS``. Two credentials ``same_as`` says are one are kept once.
+        """
+        kept = self._find(credential)
+        if kept is None:
+            if len(self._kept) >= MCP_LIVE_CREDENTIALS:
+                return None
+            kept = _Kept(credential)
+            self._kept.append(kept)
+            for beside in self._open.values():
+                beside.append(kept)
+                kept.beside += 1
+        self._last = credential
+        number = self._next_request
+        self._next_request += 1
+        members = list(self._kept)
+        for member in members:
+            member.beside += 1
+        self._open[number] = members
+        return number
+
+    def end(self, number: int) -> None:
+        """The reply of request *number* is read or cancelled: forget each credential no open request is beside."""
+        for member in self._open.pop(number, ()):
+            member.beside -= 1
+        before = len(self._kept)
+        self._kept = [kept for kept in self._kept if kept.beside > 0 or kept.credential.same_as(self._last)]
+        if len(self._kept) < before:
+            self._room.set()
+
+    def _find(self, credential: Credential) -> _Kept | None:
+        return next((kept for kept in self._kept if kept.credential.same_as(credential)), None)
 
     @property
     def stopped(self) -> bool:
@@ -246,6 +315,7 @@ __all__ = [
     "ECHO_CALL_DETAIL",
     "ECHO_READ_DETAIL",
     "FILTERED_LOGGER_MODULES",
+    "MCP_LIVE_CREDENTIALS",
     "UNFILTERED_LOGGER_MODULES",
     "Carrier",
     "CarrierStoppedError",

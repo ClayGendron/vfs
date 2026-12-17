@@ -30,7 +30,8 @@ from vfs.mcp_servers.owner import (
     ServerSource,
     create_owner,
 )
-from vfs.mcp_servers.registry import McpRegistry
+from vfs.mcp_servers.pool import CallerPool
+from vfs.mcp_servers.registry import CallerServers, McpRegistry
 from vfs.mcp_servers.reply import (
     MCP_BLOCK_LIMIT,
     PlannedBlockSave,
@@ -96,6 +97,8 @@ __all__ = [
     "REMOVED_CODE_POINT_RANGES",
     "SERVER_SUBDIRS",
     "CallOutcome",
+    "CallerPool",
+    "CallerServers",
     "DroppedCounts",
     "HttpTarget",
     "McpExecRuntime",

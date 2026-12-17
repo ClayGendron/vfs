@@ -10,22 +10,33 @@ This module is not public.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from vfs.mcp_servers import owner as owner_module
 from vfs.mcp_servers.carrier import Carrier
+from vfs.mcp_servers.owner import CallOutcome
+from vfs.mcp_servers.pool import MCP_CALLER_CONNECTIONS, CallerPool, PoolRefusal
+from vfs.mcp_servers.snapshot import ResourceReadResult
 from vfs.mcp_servers.transport import (
     HttpTarget,
+    ValidatedAddArgs,
     require_mcp_sdk,
     resolve_server_target,
     validate_add_mcp_args,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable, Iterator
+    from types import TracebackType
 
-    from vfs.mcp_servers.owner import ServerOwner
+    from vfs.authority import Authority
+    from vfs.credentials import Credential
+    from vfs.deadline import Deadline
+    from vfs.mcp_servers.owner import ServerOwner, SnapshotFreshness
+    from vfs.mcp_servers.snapshot import ServerSnapshot
 
 
 class McpRegistry:
@@ -33,9 +44,10 @@ class McpRegistry:
 
     def __init__(self) -> None:
         self._servers: dict[str, ServerOwner] = {}
+        self._pools: dict[str, CallerPool[ServerOwner]] = {}
         self._reserving: dict[str, ServerOwner] = {}
-        self._ending: dict[str, ServerOwner] = {}
-        self._stranded: dict[int, ServerOwner] = {}
+        self._ending: dict[str, ServerOwner | CallerPool[ServerOwner]] = {}
+        self._stranded: dict[int, ServerOwner | CallerPool[ServerOwner]] = {}
 
     @property
     def servers(self) -> dict[str, ServerOwner]:
@@ -43,13 +55,22 @@ class McpRegistry:
         return self._servers
 
     @property
-    def ending(self) -> dict[str, ServerOwner]:
+    def pools(self) -> dict[str, CallerPool[ServerOwner]]:
+        """Mapping of published names of servers that act as their caller to their pools."""
+        return self._pools
+
+    @property
+    def ending(self) -> dict[str, ServerOwner | CallerPool[ServerOwner]]:
         """Mapping of server names currently completing teardown."""
         return self._ending
 
     def names(self) -> tuple[str, ...]:
-        """Return published server names in sorted order."""
-        return tuple(sorted(self._servers))
+        """Return published server names in sorted order, servers that act as their caller included."""
+        return tuple(sorted((*self._servers, *self._pools)))
+
+    def view(self, who: Authority) -> CallerServers:
+        """The servers *who*'s operation reads: each static server, and its own live connection to each other."""
+        return CallerServers(self._servers, self._pools, who)
 
     async def add(
         self,
@@ -84,21 +105,20 @@ class McpRegistry:
             credentials=credentials,
             caller_connections=caller_connections,
         )
-        if validated.store is not None:
-            msg = "a server that acts as its caller, connected with a credential store, is not served yet"
-            raise NotImplementedError(msg)
         require_mcp_sdk()
         target = resolve_server_target(validated)
         if validated.credential is not None and isinstance(target, HttpTarget):
             target = dataclasses.replace(target, carrier=Carrier(target.url, validated.credential))
+        if validated.store is not None:
+            assert isinstance(target, HttpTarget)
+            await self._publish_pool(lock, is_open, close_timeout, validated, target)
+            return
 
         async with lock:
             if not is_open():
                 msg = "Cannot add MCP server: filesystem is closed"
                 raise ValueError(msg)
-            if name in self._servers or name in self._reserving or name in self._ending:
-                msg = f"MCP server {name!r} is already connected or in transition"
-                raise ValueError(msg)
+            self._refuse_taken(name)
             owner = owner_module.create_owner(
                 validated.name,
                 target,
@@ -152,7 +172,9 @@ class McpRegistry:
             if not is_open():
                 msg = "Cannot remove MCP server: filesystem is closed"
                 raise ValueError(msg)
-            owner = self._servers.pop(name, None)
+            owner: ServerOwner | CallerPool[ServerOwner] | None = self._servers.pop(name, None) or self._pools.pop(
+                name, None
+            )
             if owner is None:
                 msg = f"MCP server {name!r} is not connected"
                 raise ValueError(msg)
@@ -180,12 +202,18 @@ class McpRegistry:
                 if self._ending.get(name) is owner:
                     del self._ending[name]
 
-    def drain_for_close(self) -> dict[int, ServerOwner]:
+    def drain_for_close(self) -> dict[int, ServerOwner | CallerPool[ServerOwner]]:
         """Take ownership of all active, reserving, ending, and stranded servers under the mount lock."""
-        targets: dict[int, ServerOwner] = dict(self._stranded)
-        for owner in (*self._servers.values(), *self._reserving.values(), *self._ending.values()):
+        targets: dict[int, ServerOwner | CallerPool[ServerOwner]] = dict(self._stranded)
+        for owner in (
+            *self._servers.values(),
+            *self._pools.values(),
+            *self._reserving.values(),
+            *self._ending.values(),
+        ):
             targets.setdefault(id(owner), owner)
         self._servers.clear()
+        self._pools.clear()
         self._reserving.clear()
         self._ending.clear()
         self._stranded = dict(targets)
@@ -194,3 +222,212 @@ class McpRegistry:
     def mark_closed(self, owner_id: int) -> None:
         """Remove a stopped server from the stranded close table."""
         self._stranded.pop(owner_id, None)
+
+    def _refuse_taken(self, name: str) -> None:
+        if name in self._servers or name in self._pools or name in self._reserving or name in self._ending:
+            msg = f"MCP server {name!r} is already connected or in transition"
+            raise ValueError(msg)
+
+    async def _publish_pool(
+        self,
+        lock: asyncio.Lock,
+        is_open: Callable[[], bool],
+        close_timeout: float,
+        validated: ValidatedAddArgs,
+        target: HttpTarget,
+    ) -> None:
+        """Publish a server that acts as its caller with no connection: no caller exists yet to ask for."""
+
+        def make_owner(carrier: Carrier) -> ServerOwner:
+            return owner_module.create_owner(
+                validated.name,
+                dataclasses.replace(target, carrier=carrier),
+                list_floor_ms=validated.list_floor_ms,
+                catalogue_bytes=validated.catalogue_bytes,
+                resource_bytes=validated.resource_bytes,
+                in_flight=validated.in_flight,
+            )
+
+        pool = CallerPool(
+            validated.name,
+            target.url,
+            validated.store,
+            size=validated.caller_connections or MCP_CALLER_CONNECTIONS,
+            make_owner=make_owner,
+            close_timeout=close_timeout,
+        )
+        async with lock:
+            if not is_open():
+                msg = "Cannot add MCP server: filesystem is closed"
+                raise ValueError(msg)
+            self._refuse_taken(validated.name)
+            self._pools[validated.name] = pool
+
+
+class CallerOwner:
+    """One caller's live connection to a server that acts as its caller, as a reader is handed it.
+
+    It reads as the connection's owner does, and asks the host's store before each
+    thing it sends for the caller: a read of a body asks at the read, and a call asks
+    at :meth:`ask`, before its walk and its place, unless the open it made has just
+    asked. The answer is compared with the caller's own token before anything is sent.
+    """
+
+    def __init__(
+        self, owner: ServerOwner, pool: CallerPool[ServerOwner], who: Authority, *, credential: Credential | None = None
+    ) -> None:
+        self._owner = owner
+        self._pool = pool
+        self._who = who
+        self._credential = credential
+
+    @property
+    def name(self) -> str:
+        """Host-assigned server name."""
+        return self._owner.name
+
+    @property
+    def snapshot(self) -> ServerSnapshot:
+        """The caller's own snapshot."""
+        return self._owner.snapshot
+
+    @property
+    def is_connected(self) -> bool:
+        """Whether the caller's connection is live."""
+        return self._owner.is_connected
+
+    @property
+    def last_walk_failed(self) -> bool:
+        """Whether the caller's last walk failed."""
+        return self._owner.last_walk_failed
+
+    @property
+    def is_stale(self) -> bool:
+        """Whether answers from the caller's connection carry a stale-list warning."""
+        return self._owner.is_stale
+
+    def maybe_refresh(self) -> None:
+        """Start a walk of the caller's connection nobody waits on, where one is due."""
+        self._owner.maybe_refresh()
+
+    def signal_stop(self) -> None:
+        """Signal the caller's connection to end."""
+        self._owner.signal_stop()
+
+    async def stop(self, *, timeout: float) -> None:
+        """End the caller's connection within *timeout* seconds."""
+        await self._owner.stop(timeout=timeout)
+
+    async def ask(self, deadline: Deadline) -> PoolRefusal | None:
+        """Ask the store for the credential of the call about to be sent, unless the open just asked."""
+        if self._credential is not None:
+            return None
+        answer = await self._pool.credential(self._who, deadline)
+        if isinstance(answer, PoolRefusal):
+            return answer
+        self._credential = answer
+        return None
+
+    async def ensure_fresh_snapshot(self, deadline: Deadline) -> SnapshotFreshness:
+        """Await a due walk of the caller's connection, as the owner does."""
+        return await self._owner.ensure_fresh_snapshot(deadline)
+
+    async def read_resource(self, uri: str, deadline: Deadline) -> ResourceReadResult:
+        """Ask the store, then fetch *uri* over the caller's connection carrying the answer."""
+        refusal = await self.ask(deadline)
+        if refusal is not None:
+            return ResourceReadResult(error_kind=refusal.kind, detail=refusal.detail)
+        credential, self._credential = self._credential, None
+        return await self._owner.read_resource(uri, deadline, credential=credential)
+
+    async def call_tool(
+        self,
+        *,
+        tool_name: str,
+        expected_digest: str,
+        arguments: dict[str, Any],
+        deadline: Deadline,
+        commit_claim: Callable[[Deadline], Awaitable[CallOutcome | None]],
+    ) -> CallOutcome:
+        """Send one call over the caller's connection carrying the credential :meth:`ask` was answered."""
+        refusal = await self.ask(deadline)
+        if refusal is not None:
+            return CallOutcome.unsent(refusal.kind, refusal.exit_code, refusal.detail)
+        credential, self._credential = self._credential, None
+        return await self._owner.call_tool(
+            tool_name=tool_name,
+            expected_digest=expected_digest,
+            arguments=arguments,
+            deadline=deadline,
+            commit_claim=commit_claim,
+            credential=credential,
+        )
+
+
+class CallerServers(Mapping[str, "ServerOwner | CallerOwner"]):
+    """The servers one operation of one caller reads, used as a ``with`` block.
+
+    It maps each static server's name to its owner, and the name of each server
+    that acts as its caller to the owner of this caller's live connection, where
+    it holds one. A server of the second kind with no live connection is absent
+    from the mapping and is reached through :meth:`open`. Each connection of this
+    caller read through the mapping or opened is counted in use until the block
+    ends, so it is closed neither for room nor for idleness meanwhile.
+    """
+
+    def __init__(
+        self, static: Mapping[str, ServerOwner], pools: Mapping[str, CallerPool[ServerOwner]], who: Authority
+    ) -> None:
+        self._static = static
+        self._pools = pools
+        self._who = who
+        self._uses = contextlib.ExitStack()
+        self._used: set[str] = set()
+
+    def __enter__(self) -> CallerServers:
+        return self
+
+    def __exit__(
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None
+    ) -> None:
+        self._uses.close()
+
+    def __getitem__(self, name: str) -> ServerOwner | CallerOwner:
+        owner = self._static.get(name)
+        if owner is not None:
+            return owner
+        pool = self._pools.get(name)
+        live = pool.live_owner(self._who) if pool is not None else None
+        if pool is None or live is None:
+            raise KeyError(name)
+        self._use(pool)
+        return CallerOwner(live, pool, self._who)
+
+    def __iter__(self) -> Iterator[str]:
+        live = (name for name, pool in self._pools.items() if pool.live_owner(self._who) is not None)
+        return iter(sorted((*self._static, *live)))
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
+
+    def acts_as_caller(self, name: str) -> bool:
+        """Whether *name* is a server that acts as its caller."""
+        return name in self._pools
+
+    async def open(self, name: str, deadline: Deadline) -> CallerOwner | PoolRefusal:
+        """Open, or join the open of, this caller's connection to the server *name*, and count it in use.
+
+        The credential the open asked for is the one the operation's first request carries.
+        """
+        pool = self._pools[name]
+        opened = await pool.open(self._who, deadline)
+        if isinstance(opened, PoolRefusal):
+            return opened
+        self._use(pool)
+        owner, credential = opened
+        return CallerOwner(owner, pool, self._who, credential=credential)
+
+    def _use(self, pool: CallerPool[ServerOwner]) -> None:
+        if pool.name not in self._used:
+            self._used.add(pool.name)
+            self._uses.enter_context(pool.using(self._who))

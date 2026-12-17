@@ -126,6 +126,7 @@ from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_fo
 from vfs.kernel_store.turns import SESSION_NOT_STORED, keep_line_state, line_state, start_turn, turns_page
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
 from vfs.mcp_servers import (
+    CallerPool,
     McpExecRuntime,
     McpRegistry,
     PlannedBlockSave,
@@ -947,7 +948,7 @@ class AsyncVirtualFileSystem(Kernel):
             assert isinstance(target, SupportsClose)
             await asyncio.wait_for(target.close(), timeout=self._close_timeout)
 
-        async def _close_mcp(owner: ServerOwner) -> None:
+        async def _close_mcp(owner: ServerOwner | CallerPool[ServerOwner]) -> None:
             await owner.stop(timeout=self._close_timeout)
 
         storage_list = list(targets.values())
@@ -1560,7 +1561,7 @@ class AsyncVirtualFileSystem(Kernel):
             if "read" in mount.caps and "exec" not in mount.deny_ops:
                 caps.add("exec")
         root = self._mounts.get(ROOT)
-        if root is not None and (self._catalogue.names or self._mcp.servers) and "exec" not in root.deny_ops:
+        if root is not None and (self._catalogue.names or self._mcp.names()) and "exec" not in root.deny_ops:
             caps.add("exec")
         return frozenset(caps)
 
@@ -1647,8 +1648,10 @@ class AsyncVirtualFileSystem(Kernel):
         (16 MiB), ``MCP_RESOURCE_BYTES`` (16 MiB), and ``MCP_IN_FLIGHT`` (16).
 
         ``credentials`` is ``None``, a :class:`~vfs.Credential` sent on every request to the server, or
-        a :class:`~vfs.CredentialStore` asked for each caller's own; a store is not served yet and
-        raises ``NotImplementedError``. A credential is sent only to an ``https`` URL or to ``http`` on
+        a :class:`~vfs.CredentialStore` asked for each caller's own. A server connected with a store is
+        registered without connecting: each named caller gets a connection of its own, opened by its
+        first read or call at or beneath the server, at most ``caller_connections`` of them
+        (``MCP_CALLER_CONNECTIONS``, 1,024, by default). A credential is sent only to an ``https`` URL or to ``http`` on
         ``localhost``, ``127.0.0.0/8`` or ``::1``, never to a command, and only to the origin of the
         URL: a request anywhere else, a redirect the SDK would follow to ``https`` included, is stopped
         before a byte. A server that answers 401 to it raises ``ConnectionError`` here, and answers a
@@ -1656,7 +1659,7 @@ class AsyncVirtualFileSystem(Kernel):
         followed answers ``vfs.unavailable.backend``, settled. ``caller_connections`` is given with a
         store alone.
 
-        Connects and completes the initial snapshot walk before returning; no mount is created and
+        Otherwise connects and completes the initial snapshot walk before returning; no mount is created and
         nothing is awaited while holding the mount lock. The wait, leaving the client of a failed
         attempt included, is bounded by ``MCP_CONNECT_MS`` (30,000 ms).
 
@@ -1710,7 +1713,9 @@ class AsyncVirtualFileSystem(Kernel):
     async def _callable_tools(self, authority: Authority) -> tuple[Path, ...]:
         """Return face paths of registered and connected-server tools *authority* may call."""
         catalogue = self._catalogue
-        mcp_snapshots = tuple(owner.snapshot for _name, owner in sorted(self._mcp.servers.items()))
+        # A server that acts as its caller names only the tools of this caller's live connection.
+        with self._mcp.view(authority) as servers:
+            mcp_snapshots = tuple(owner.snapshot for _name, owner in sorted(servers.items()))
         if not catalogue.names and not mcp_snapshots:
             return ()
         mounts_before = [(mount.path, id(mount.storage)) for mount in self.mounts()]
@@ -3630,15 +3635,16 @@ class AsyncVirtualFileSystem(Kernel):
         if view_name(full) == "mcp":
             words = tuple(args) if isinstance(args, (tuple, list)) else ()
             who = caller_for(authority, self._default_authority, op="exec")
-            return await answer_mcp_takes_stdin(
-                self._mcp.servers,
-                root_mount,
-                full,
-                who=who,
-                words=words,
-                places=self._tool_places,
-                default_deadline_ms=self.shell_deadline_ms(),
-            )
+            with self._mcp.view(who) as servers:
+                return await answer_mcp_takes_stdin(
+                    servers,
+                    root_mount,
+                    full,
+                    who=who,
+                    words=words,
+                    places=self._tool_places,
+                    default_deadline_ms=self.shell_deadline_ms(),
+                )
         if view_name(full) == "bin":
             words = tuple(args) if isinstance(args, (tuple, list)) else ()
             who = caller_for(authority, self._default_authority, op="exec")
@@ -3814,18 +3820,19 @@ class AsyncVirtualFileSystem(Kernel):
                     read_file=_read_file,
                     write_blocks=_write_blocks,
                 )
-                return await answer_mcp_exec(
-                    self._mcp.servers,
-                    root_mount,
-                    full,
-                    who=who,
-                    words=words,
-                    arguments=arguments,
-                    stdin=stdin,
-                    cwd=directory.path,
-                    call_template=call,
-                    runtime=mcp_runtime,
-                )
+                with self._mcp.view(who) as servers:
+                    return await answer_mcp_exec(
+                        servers,
+                        root_mount,
+                        full,
+                        who=who,
+                        words=words,
+                        arguments=arguments,
+                        stdin=stdin,
+                        cwd=directory.path,
+                        call_template=call,
+                        runtime=mcp_runtime,
+                    )
 
             runtime = ToolExecRuntime(
                 fs=self,
@@ -5719,20 +5726,21 @@ class AsyncVirtualFileSystem(Kernel):
             await self._check_shadowed_views(mount)
             who = caller_for(authority, self._default_authority, op=op)
             if view_name(full) == "mcp":
-                return await answer_mcp_read(
-                    self._mcp.servers,
-                    mount,
-                    op,
-                    answer,
-                    full,
-                    who=who,
-                    columns=columns,
-                    byte_range=byte_range,
-                    version=version,
-                    max_depth=max_depth,
-                    cursor=cursor,
-                    default_deadline_ms=self.shell_deadline_ms(),
-                )
+                with self._mcp.view(who) as servers:
+                    return await answer_mcp_read(
+                        servers,
+                        mount,
+                        op,
+                        answer,
+                        full,
+                        who=who,
+                        columns=columns,
+                        byte_range=byte_range,
+                        version=version,
+                        max_depth=max_depth,
+                        cursor=cursor,
+                        default_deadline_ms=self.shell_deadline_ms(),
+                    )
             return await dispatch_view_single(
                 self._catalogue,
                 mount,
@@ -5773,18 +5781,19 @@ class AsyncVirtualFileSystem(Kernel):
             other_paths = [p for p in paths if view_name(p) != "mcp"]
 
             async def _run_mcp() -> A:
-                return await answer_mcp_batch(
-                    self._mcp.servers,
-                    mount,
-                    op,
-                    answer,
-                    mcp_paths,
-                    who=who,
-                    columns=columns,
-                    byte_range=byte_range,
-                    version=version,
-                    default_deadline_ms=self.shell_deadline_ms(),
-                )
+                with self._mcp.view(who) as servers:
+                    return await answer_mcp_batch(
+                        servers,
+                        mount,
+                        op,
+                        answer,
+                        mcp_paths,
+                        who=who,
+                        columns=columns,
+                        byte_range=byte_range,
+                        version=version,
+                        default_deadline_ms=self.shell_deadline_ms(),
+                    )
 
             async def _run_other() -> A:
                 return await dispatch_view_batch(
@@ -5868,24 +5877,25 @@ class AsyncVirtualFileSystem(Kernel):
                 anonymous_refusal=partial(self._anonymous_view_refusal, mount, op, authority),
             )
         admissions, exclusions, ext, ext_not, fold = filters
-        mcp_coro = answer_mcp_fanout(
-            self._mcp.servers,
-            mount,
-            op,
-            answer,
-            mcp_roots,
-            who=who,
-            admissions=admissions,
-            exclusions=exclusions,
-            ext=ext,
-            ext_not=ext_not,
-            fold=fold,
-            kind=kind,
-            max_count=max_count,
-            cursor=cursor,
-            columns=columns,
-            grep_options=grep_options,
-        )
+        with self._mcp.view(who) as servers:
+            mcp_coro = answer_mcp_fanout(
+                servers,
+                mount,
+                op,
+                answer,
+                mcp_roots,
+                who=who,
+                admissions=admissions,
+                exclusions=exclusions,
+                ext=ext,
+                ext_not=ext_not,
+                fold=fold,
+                kind=kind,
+                max_count=max_count,
+                cursor=cursor,
+                columns=columns,
+                grep_options=grep_options,
+            )
         if not other_roots:
             return await mcp_coro
         other_coro = dispatch_view_fanout(

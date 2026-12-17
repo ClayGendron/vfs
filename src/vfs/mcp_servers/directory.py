@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from vfs import deadline as vfs_deadline
+from vfs.mcp_servers.pool import PoolRefusal
+from vfs.mcp_servers.registry import CallerServers
 from vfs.mcp_servers.snapshot import (
     SERVER_SUBDIRS,
     PromptEntry,
@@ -55,6 +57,7 @@ if TYPE_CHECKING:
     from vfs.authority import Authority
     from vfs.cursor import Cursor
     from vfs.mcp_servers.owner import ServerSource
+    from vfs.mcp_servers.registry import CallerOwner
     from vfs.mounts import Mount
     from vfs.results import A
 
@@ -425,6 +428,11 @@ async def answer_mcp_read(
 
         parsed = parse_mcp_path(path)
         owner = servers.get(parsed.server)
+        if owner is None and isinstance(servers, CallerServers) and servers.acts_as_caller(parsed.server):
+            opened = await _open_for_read(servers, mount, parsed, path, who, default_deadline_ms)
+            if isinstance(opened, PoolRefusal):
+                return refused(op, classified(opened.kind, path, detail=opened.detail), answer=answer)
+            owner = opened
         snap = owner.snapshot if owner is not None else None
 
         if parsed.level == "server":
@@ -532,6 +540,27 @@ async def answer_traverse(mount: Mount, paths: Sequence[Path], who: Authority) -
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+async def _open_for_read(
+    servers: CallerServers,
+    mount: Mount,
+    parsed: ParsedMcpPath,
+    path: Path,
+    who: Authority,
+    default_deadline_ms: int,
+) -> CallerOwner | PoolRefusal | None:
+    """Open the caller's connection for a first read at or beneath a server that acts as its caller.
+
+    The rung at the path read is asked first; below ``list`` nothing opens and the read answers as
+    an unconnected name does. The store, room and the open spend one bound, made at the read's entry.
+    """
+    deadline = effective_mcp_deadline(default_deadline_ms)
+    seam = leaf_ask_seam(parsed) if parsed.level == "leaf" else seam_address(path)
+    rungs = await ask_mcp_rungs(mount, (seam,), who)
+    if LEVEL_RANK[rungs[seam]] < _LIST_RANK:
+        return None
+    return await servers.open(parsed.server, deadline)
 
 
 def _traverse_seam(target: Path) -> Path:

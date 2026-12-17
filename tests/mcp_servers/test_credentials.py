@@ -28,6 +28,15 @@ class _Store:
         return None
 
 
+class _CountingStore:
+    def __init__(self) -> None:
+        self.asked = 0
+
+    async def get(self, request: CredentialRequest) -> Credential | None:
+        self.asked += 1
+        return None
+
+
 class _StoreWithRejected(_Store):
     async def rejected(self, request: CredentialRequest, credential: Credential) -> None:
         return None
@@ -65,12 +74,20 @@ def test_credentials_takes_three_shapes_and_refuses_a_string() -> None:
         assert SECRET not in str(caught.value)
 
 
-async def test_a_per_caller_server_is_refused_until_the_pool_is_built() -> None:
+async def test_a_per_caller_server_is_registered_with_no_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = RecordingServer()
+    _serve(monkeypatch, server)
+    store = _CountingStore()
     fs = AsyncVirtualFileSystem()
     try:
-        with pytest.raises(NotImplementedError):
-            await fs.add_mcp("mail", "https://mail.example/mcp", credentials=_Store())
-        assert fs.mcp_servers() == ()
+        await fs.add_mcp("mail", "https://mail.example/mcp", credentials=store, caller_connections=4)
+        assert fs.mcp_servers() == ("mail",)
+        assert server.seen == [] and store.asked == 0
+        assert fs._mcp.pools["mail"].size == 4
+        with pytest.raises(ValueError, match="already connected"):
+            await fs.add_mcp("mail", "https://mail.example/mcp", credentials=store)
+        await fs.remove_mcp("mail")
+        assert fs.mcp_servers() == () and server.seen == []
     finally:
         await fs.close()
 

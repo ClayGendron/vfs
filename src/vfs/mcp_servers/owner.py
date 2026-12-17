@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, runtime_checkab
 
 from vfs.deadline import Deadline
 from vfs.mcp_servers.carrier import (
+    ACTIVE_CREDENTIAL,
     ECHO_CALL_DETAIL,
     ECHO_READ_DETAIL,
     mark_credentialed_task,
@@ -76,6 +77,7 @@ from vfs.results import ErrorKind
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
 
+    from vfs.credentials import Credential
     from vfs.mcp_servers.carrier import Carrier
     from vfs.mcp_servers.reply import RawToolReply
 
@@ -171,6 +173,7 @@ class ServerOwner:
         self._frame_bytes = frame_bytes_for(catalogue_bytes, resource_bytes)
         self._uri_namer = uri_namer
         self._carrier: Carrier | None = target.carrier if isinstance(target, HttpTarget) else None
+        self._credential_refused = False
 
         self._snapshot: ServerSnapshot | None = None
         self._connected = False
@@ -208,6 +211,21 @@ class ServerOwner:
         """Latest published immutable snapshot."""
         assert self._snapshot is not None, "ServerOwner snapshot accessed before start()"
         return self._snapshot
+
+    @property
+    def carrier(self) -> Carrier | None:
+        """The carrier of this connection's credential, or ``None`` for a server connected with none."""
+        return self._carrier
+
+    @property
+    def credential_refused(self) -> bool:
+        """Whether the server answered 401 to the first connection, which carried the open's credential."""
+        return self._credential_refused
+
+    @property
+    def has_snapshot(self) -> bool:
+        """Whether a snapshot has been published, so :attr:`snapshot` may be read."""
+        return self._snapshot is not None
 
     @property
     def is_connected(self) -> bool:
@@ -328,13 +346,19 @@ class ServerOwner:
         self._wake_event.set()
         return await self._wait_for_walk_future(waiter, deadline)
 
-    async def read_resource(self, uri: str, deadline: Deadline) -> ResourceReadResult:
-        """Fetch *uri* from the server under *deadline*, occupying one of the server's read ``in_flight`` places."""
+    async def read_resource(
+        self, uri: str, deadline: Deadline, *, credential: Credential | None = None
+    ) -> ResourceReadResult:
+        """Fetch *uri* from the server under *deadline*, occupying one of the server's read ``in_flight`` places.
+
+        *credential* is the one the read's own operation was answered by its caller's store; the read's
+        request carries it, and a read whose credential would be one past the carrier's bound waits for room.
+        """
         if self._stopped:
             return ResourceReadResult(error_kind=ErrorKind.backend_unavailable, detail="the server is disconnected")
         if self._forwards_inbound():
             return ResourceReadResult(error_kind=ErrorKind.unavailable, detail=INBOUND_TOKEN_DETAIL)
-        if deadline.expired():
+        if deadline.expired() or not await self._room_for(credential, deadline):
             return ResourceReadResult(error_kind=ErrorKind.timeout, detail="the resource read timed out")
         try:
             async with asyncio.timeout(deadline.remaining()):
@@ -358,7 +382,7 @@ class ServerOwner:
 
             loop = asyncio.get_running_loop()
             reply: asyncio.Future[ResourceReadResult] = loop.create_future()
-            cmd = _ReadCmd(uri=uri, deadline=deadline, reply=reply)
+            cmd = _ReadCmd(uri=uri, deadline=deadline, reply=reply, credential=credential)
             self._pending_cmds.append(cmd)
             self._wake_event.set()
             try:
@@ -381,13 +405,18 @@ class ServerOwner:
         arguments: dict[str, Any],
         deadline: Deadline,
         commit_claim: Callable[[Deadline], Awaitable[CallOutcome | None]],
+        credential: Credential | None = None,
     ) -> CallOutcome:
-        """Acquire a call place, verify descriptor digest, commit the claim, and send exactly one ``tools/call``."""
+        """Acquire a call place, verify descriptor digest, commit the claim, and send exactly one ``tools/call``.
+
+        *credential*, where given, is the one the call's own operation was answered by its caller's
+        store; the call's request carries it.
+        """
         if self._stopped:
             return CallOutcome.unsent(ErrorKind.backend_unavailable, 126, "the server is disconnected")
         if self._forwards_inbound():
             return CallOutcome.unsent(ErrorKind.unavailable, 126, INBOUND_TOKEN_DETAIL)
-        if deadline.expired():
+        if deadline.expired() or not await self._room_for(credential, deadline):
             return CallOutcome.unsent(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
         try:
             async with asyncio.timeout(deadline.remaining()):
@@ -439,7 +468,9 @@ class ServerOwner:
 
             loop = asyncio.get_running_loop()
             reply: asyncio.Future[CallOutcome] = loop.create_future()
-            cmd = _CallCmd(tool_name=tool_name, arguments=arguments, deadline=deadline, reply=reply)
+            cmd = _CallCmd(
+                tool_name=tool_name, arguments=arguments, deadline=deadline, reply=reply, credential=credential
+            )
             self._pending_cmds.append(cmd)
             self._wake_event.set()
             try:
@@ -466,6 +497,25 @@ class ServerOwner:
     # -------------------------------------------------------------------
     # Internal owner loop and request helpers
     # -------------------------------------------------------------------
+
+    async def _room_for(self, credential: Credential | None, deadline: Deadline) -> bool:
+        """Wait under *deadline* for the carrier to have room for *credential*; ``True`` with none to keep."""
+        if credential is None or self._carrier is None:
+            return True
+        return await self._carrier.wait_for_room(credential, deadline)
+
+    def _carry(self, credential: Credential | None) -> int | None:
+        """Hand the carrier this request's credential in the sending task; ``-1`` where there is none to hand."""
+        if credential is None or self._carrier is None:
+            return -1
+        number = self._carrier.begin(credential)
+        if number is not None:
+            ACTIVE_CREDENTIAL.set(credential)
+        return number
+
+    def _uncarry(self, number: int | None) -> None:
+        if number is not None and number >= 0 and self._carrier is not None:
+            self._carrier.end(number)
 
     def _forwards_inbound(self) -> bool:
         """Whether this connection's credential is the token the current served request's caller sent."""
@@ -627,6 +677,7 @@ class ServerOwner:
                 return None
             if initial:
                 refused = self._carrier is not None and obs.status_code == 401
+                self._credential_refused = refused
                 err = classify_connect_error(self._name, self._target, phase, exc, credential_refused=refused)
                 if self._initial_ready is not None and not self._initial_ready.done():
                     self._initial_ready.set_exception(err)
@@ -750,8 +801,9 @@ class ServerOwner:
         obs = HttpObservation()
         token = ACTIVE_HTTP_OBS.set(obs)
         result: ResourceReadResult | None = None
+        carried = self._carry(cmd.credential)
         try:
-            if cmd.deadline.expired():
+            if cmd.deadline.expired() or carried is None:
                 raise TimeoutError
             async with asyncio.timeout(cmd.deadline.remaining()):
                 raw = await client.read_resource(cmd.uri, cache_mode="bypass")
@@ -794,6 +846,7 @@ class ServerOwner:
                 )
                 self._request_break(generation)
         finally:
+            self._uncarry(carried)
             obs.clear_body()
             ACTIVE_HTTP_OBS.reset(token)
             if result is not None and not cmd.reply.done():
@@ -813,6 +866,10 @@ class ServerOwner:
             cmd.reply.set_result(_committed_unsent(ErrorKind.timeout, 124, "the call timed out; the call was not sent"))
             return
 
+        carried = self._carry(cmd.credential)
+        if carried is None:
+            cmd.reply.set_result(_committed_unsent(ErrorKind.timeout, 124, "the call timed out; the call was not sent"))
+            return
         sdk = require_mcp_sdk()
         obs = HttpObservation(track_call_reply=True)
         token = ACTIVE_HTTP_OBS.set(obs)
@@ -863,6 +920,7 @@ class ServerOwner:
                 claim_committed=True,
             )
         finally:
+            self._uncarry(carried)
             obs.clear_body()
             ACTIVE_HTTP_OBS.reset(token)
             if outcome is not None and not cmd.reply.done():
@@ -1200,6 +1258,7 @@ class _ReadCmd:
     reply: asyncio.Future[ResourceReadResult]
     task: asyncio.Task[None] | None = None
     cancelled: bool = False
+    credential: Credential | None = None
 
     def cancel(self) -> None:
         self.cancelled = True
@@ -1220,6 +1279,7 @@ class _CallCmd:
     entered: bool = False
     timed_out: bool = False
     caller_cancelled: bool = False
+    credential: Credential | None = None
 
     def cancel(self) -> None:
         self.cancelled = True

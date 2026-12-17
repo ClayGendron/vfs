@@ -1,0 +1,527 @@
+"""One connection for each caller of a server that acts as its caller: bounded, shared while opening, and ended."""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+from dataclasses import dataclass, field
+from functools import partial
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from tests.support.mcp_http import RESOURCE_URI, RecordingServer, status
+from tests.support.per_caller import CountingStore
+from vfs import AsyncVirtualFileSystem, Authority, Credential, Principal
+from vfs.credentials import inbound_credential, inbound_token
+from vfs.deadline import Deadline
+from vfs.mcp_servers import transport as transport_module
+from vfs.mcp_servers.carrier import MCP_LIVE_CREDENTIALS, Carrier
+from vfs.mcp_servers.pool import (
+    CALLER_REFUSED_DETAIL,
+    LOST_DETAIL,
+    MCP_CALLER_IDLE_MS,
+    STORE_FAILED_DETAIL,
+    UNREACHABLE_DETAIL,
+    CallerPool,
+    PoolRefusal,
+)
+from vfs.mcp_servers.registry import McpRegistry
+from vfs.mcp_servers.snapshot import resource_id_of
+from vfs.results import ErrorKind
+
+if TYPE_CHECKING:
+    import httpx2
+
+SYSTEM = Authority.system()
+TOOL = "/mcp/mail/tools/act"
+URL = "https://mail.example/mcp"
+_PROBE: contextvars.ContextVar[str] = contextvars.ContextVar("pool_test_probe", default="unset")
+
+
+def _who(name: str) -> Authority:
+    return Authority.of(Principal(name))
+
+
+@dataclass(eq=False)
+class _HeldServer(RecordingServer):
+    """A recording server that holds each ``initialize`` until :attr:`release` is set."""
+
+    release: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if request.method == "POST" and b'"initialize"' in await request.aread():
+            await self.release.wait()
+        return await super().handle_async_request(request)
+
+
+async def _mail(
+    monkeypatch: pytest.MonkeyPatch, store: CountingStore, server: RecordingServer | None = None, **kwargs: Any
+) -> tuple[AsyncVirtualFileSystem, RecordingServer]:
+    served = RecordingServer() if server is None else server
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: served)
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mcp("mail", URL, credentials=store, **kwargs)
+    return fs, served
+
+
+def _deletes(server: RecordingServer) -> int:
+    return sum(1 for seen in server.seen if seen.method == "DELETE")
+
+
+async def _settled(predicate: Any) -> None:
+    for _ in range(300):
+        if predicate():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the pool did not settle")
+
+
+async def test_the_pool_is_bounded_and_a_closed_caller_opens_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = CountingStore(none_for={"zed"})
+    fs, server = await _mail(monkeypatch, store, caller_connections=3)
+    try:
+        pool = fs._mcp.pools["mail"]
+        for name in ("ann", "ben", "cat"):
+            assert (await fs.exec(TOOL, authority=_who(name))).success
+        assert pool.held() == 3
+        refused = await fs.exec(TOOL, authority=_who("zed"))
+        assert refused.errors[0].kind == ErrorKind.permission_denied
+        assert pool.held() == 3 and _deletes(server) == 0, "a caller the host holds nothing for closes no one"
+        assert (await fs.exec(TOOL, authority=_who("dan"))).success
+        assert pool.held() <= 3
+        await _settled(lambda: _deletes(server) == 1)
+        assert pool.live_owner(_who("ann")) is None, "the one idle longest was closed"
+        assert all(pool.live_owner(_who(n)) is not None for n in ("ben", "cat", "dan"))
+        opens = len(server.rpc_seen("initialize"))
+        assert (await fs.exec(TOOL, authority=_who("ann"))).success
+        assert len(server.rpc_seen("initialize")) == opens + 1 and pool.held() <= 3
+    finally:
+        await fs.close()
+
+
+async def test_with_every_connection_busy_an_open_waits_and_then_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _HeldServer()
+    fs, _ = await _mail(monkeypatch, CountingStore(), server, caller_connections=1)
+    monkeypatch.setattr(fs, "shell_deadline_ms", lambda: 150)
+    try:
+        first = asyncio.create_task(fs.exec(TOOL, authority=_who("ann")))
+        await _settled(lambda: fs._mcp.pools["mail"].held() == 1)
+        second = await fs.exec(TOOL, authority=_who("ben"))
+        assert (second.exit_code, second.errors[0].kind) == (124, ErrorKind.timeout)
+        server.release.set()
+        await first
+    finally:
+        server.release.set()
+        await fs.close()
+
+
+async def test_two_first_operations_of_one_caller_share_one_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = CountingStore()
+    fs, server = await _mail(monkeypatch, store)
+    try:
+        ann = _who("ann")
+        stats = await asyncio.gather(*(fs.stat(TOOL, authority=ann) for _ in range(4)))
+        assert all(s.success for s in stats)
+        assert len(server.rpc_seen("initialize")) == 1
+        assert len(store.asked) == 4, "each operation that joins an open asks the store first"
+    finally:
+        await fs.close()
+
+
+async def test_an_open_outlives_the_call_whose_deadline_passed(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _HeldServer()
+    fs, _ = await _mail(monkeypatch, CountingStore(), server)
+    monkeypatch.setattr(fs, "shell_deadline_ms", lambda: 100)
+    try:
+        ann = _who("ann")
+        timed_out = await fs.exec(TOOL, authority=ann)
+        assert (timed_out.exit_code, timed_out.errors[0].kind) == (124, ErrorKind.timeout)
+        server.release.set()
+        pool = fs._mcp.pools["mail"]
+        await _settled(lambda: pool.live_owner(ann) is not None)
+        assert (await fs.exec(TOOL, authority=ann)).success
+        assert len(server.rpc_seen("initialize")) == 1
+    finally:
+        server.release.set()
+        await fs.close()
+
+
+async def test_a_cancelled_caller_leaves_its_open_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _HeldServer()
+    fs, _ = await _mail(monkeypatch, CountingStore(), server)
+    try:
+        ann = _who("ann")
+        task = asyncio.create_task(fs.exec(TOOL, authority=ann))
+        await _settled(lambda: len(server.seen) == 1)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        server.release.set()
+        await _settled(lambda: fs._mcp.pools["mail"].live_owner(ann) is not None)
+        assert len(server.rpc_seen("initialize")) == 1
+    finally:
+        server.release.set()
+        await fs.close()
+
+
+async def test_an_owner_starts_in_an_empty_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, object]] = []
+    server = RecordingServer()
+
+    def _initialize(request: httpx2.Request, _body: Any) -> None:
+        seen.append((_PROBE.get(), inbound_credential()))
+
+    server.override["initialize"] = _initialize
+    fs, _ = await _mail(monkeypatch, CountingStore(), server)
+    try:
+        _PROBE.set("the call's own")
+        with inbound_token("the-callers-own-token-1"):
+            assert (await fs.exec(TOOL, authority=_who("ann"))).success
+        assert seen == [("unset", None)]
+    finally:
+        await fs.close()
+
+
+async def test_a_server_that_refuses_connections_is_tried_once_for_ten_callers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = RecordingServer()
+    server.override["initialize"] = status(503)
+    store = CountingStore()
+    fs, _ = await _mail(monkeypatch, store, server)
+    try:
+        answers = [await fs.exec(TOOL, authority=_who(f"c{i}")) for i in range(10)]
+        assert all((a.exit_code, a.errors[0].kind) == (126, ErrorKind.backend_unavailable) for a in answers)
+        assert all(a.errors[0].message.endswith(UNREACHABLE_DETAIL) for a in answers)
+        assert len(server.rpc_seen("initialize")) == 1 and len(store.asked) == 1
+    finally:
+        await fs.close()
+
+    # A caller the server answered 401 at its open is refused before its instant, the store not asked.
+    server = RecordingServer()
+    server.override["initialize"] = status(401)
+    store = CountingStore()
+    fs, _ = await _mail(monkeypatch, store, server)
+    try:
+        ann = _who("ann")
+        first = await fs.exec(TOOL, authority=ann)
+        assert (first.exit_code, first.errors[0].kind) == (126, ErrorKind.permission_denied)
+        assert first.errors[0].message.endswith(CALLER_REFUSED_DETAIL)
+        assert len(store.rejected_with) == 1
+        assert store.rejected_with[0] == (store.asked[0], store.answered[0])
+        again = await fs.exec(TOOL, authority=ann)
+        assert again.errors[0].message.endswith(CALLER_REFUSED_DETAIL)
+        assert len(store.asked) == 1 and len(server.rpc_seen("initialize")) == 1
+        assert fs._mcp.pools["mail"].held() == 1, "the refused caller's entry counts toward the size"
+        ben = await fs.exec(TOOL, authority=_who("ben"))
+        assert ben.errors[0].kind == ErrorKind.permission_denied and len(store.asked) == 2
+    finally:
+        await fs.close()
+
+
+async def test_remove_and_close_join_every_owner_within_one_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, server = await _mail(monkeypatch, CountingStore())
+    try:
+        for name in ("ann", "ben", "cat"):
+            assert (await fs.exec(TOOL, authority=_who(name))).success
+        pool = fs._mcp.pools["mail"]
+        await fs.remove_mcp("mail")
+        assert pool.is_done and fs.mcp_servers() == ()
+        assert _deletes(server) == 3
+    finally:
+        await fs.close()
+
+    fs, server = await _mail(monkeypatch, CountingStore())
+    for name in ("ann", "ben"):
+        assert (await fs.exec(TOOL, authority=_who(name))).success
+    pool = fs._mcp.pools["mail"]
+    await fs.close()
+    assert pool.is_done and _deletes(server) == 2
+
+
+async def test_how_a_connection_ends_says_what_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = CountingStore()
+    fs, server = await _mail(monkeypatch, store)
+    try:
+        pool = fs._mcp.pools["mail"]
+        assert (await fs.exec(TOOL, authority=_who("ann"))).success
+        store.none_for = {"ann"}
+        await fs.exec(TOOL, authority=_who("ann"))
+        await _settled(lambda: not pool._closing)
+        assert _deletes(server) == 0, "a None sends no closing request"
+
+        assert (await fs.exec(TOOL, authority=_who("ben"))).success
+        later = pool._clock() + MCP_CALLER_IDLE_MS / 1000.0 + 1
+        monkeypatch.setattr(pool, "_clock", lambda: later)
+        assert (await fs.exec(TOOL, authority=_who("cat"))).success
+        await _settled(lambda: _deletes(server) == 1)
+        assert pool.live_owner(_who("ben")) is None, "a connection unused past the idle bound is closed"
+    finally:
+        await fs.close()
+
+
+@dataclass(eq=False)
+class _FakeOwner:
+    """An owner with no SDK whose start succeeds, refuses its credential, fails or waits, as a test says."""
+
+    carrier: Any
+    outcome: str = "ok"
+    gate: asyncio.Event | None = None
+    stopped: bool = False
+    fail_stop: bool = False
+    stop_gate: asyncio.Event | None = None
+    credential_refused: bool = False
+    is_connected: bool = False
+    has_snapshot: bool = False
+
+    @property
+    def snapshot(self) -> Any:
+        return None
+
+    async def start(self) -> None:
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.outcome == "ok":
+            self.is_connected = self.has_snapshot = True
+            return
+        self.credential_refused = self.outcome == "refused"
+        raise ConnectionError("mail: fixed phrase")
+
+    def signal_stop(self) -> None:
+        self.stopped = True
+
+    async def stop(self, *, timeout: float) -> None:
+        self.stopped = True
+        if self.stop_gate is not None:
+            await self.stop_gate.wait()
+        if self.fail_stop:
+            raise TimeoutError
+
+
+def _pool(store: Any, **kwargs: Any) -> tuple[CallerPool[_FakeOwner], list[_FakeOwner]]:
+    made: list[_FakeOwner] = []
+    settings: dict[str, Any] = {"outcome": "ok", **kwargs.pop("owner", {})}
+
+    def make_owner(carrier: Any) -> _FakeOwner:
+        made.append(_FakeOwner(carrier, **settings))
+        return made[-1]
+
+    return CallerPool("mail", URL, store, make_owner=make_owner, close_timeout=1.0, **kwargs), made
+
+
+def _refused(answer: object) -> PoolRefusal:
+    assert isinstance(answer, PoolRefusal), answer
+    return answer
+
+
+def _made(made: list[_FakeOwner], carrier: Any, gate: asyncio.Event | None = None) -> _FakeOwner:
+    made.append(_FakeOwner(carrier, gate=gate))
+    return made[-1]
+
+
+def _soon(seconds: float = 1.0) -> Deadline:
+    return Deadline.after(seconds)
+
+
+class _RaisingRejected(CountingStore):
+    async def rejected(self, request: Any, credential: Any) -> None:
+        raise LookupError(PLANTED)
+
+
+class _SlowRejected(CountingStore):
+    async def rejected(self, request: Any, credential: Any) -> None:
+        await asyncio.Event().wait()
+
+
+PLANTED = "planted-rejected-words-9d2e"
+
+
+async def test_the_pools_rarer_roads(caplog: pytest.LogCaptureFixture) -> None:
+    ann, ben = _who("ann"), _who("ben")
+
+    # A store that raises TimeoutError itself failed; it is no deadline of the operation's.
+    pool, _ = _pool(CountingStore(raises=TimeoutError()))
+    refused = await pool.open(ann, _soon())
+    assert isinstance(refused, PoolRefusal) and refused.detail == STORE_FAILED_DETAIL
+
+    # A stopped pool opens nothing; a caller with no name is refused by credential() as by open().
+    pool, made = _pool(CountingStore())
+    assert not isinstance(await pool.open(ann, _soon()), PoolRefusal)
+    assert _refused(await pool.credential(Authority.anonymous(), _soon())).kind == ErrorKind.unauthenticated
+    with pool.using(ben):
+        pass
+    called: list[object] = []
+    pool.add_done_callback(called.append)
+    await pool.stop(timeout=1.0)
+    pool.add_done_callback(called.append)
+    await asyncio.sleep(0)
+    assert _refused(await pool.open(ann, _soon())).detail == LOST_DETAIL and made[0].stopped and called
+
+    # A broken connection is dropped and opened again; one whose close fails still frees its place.
+    pool, made = _pool(CountingStore())
+    assert not isinstance(await pool.open(ann, _soon()), PoolRefusal)
+    made[0].is_connected = False
+    made[0].fail_stop = True
+    assert not isinstance(await pool.open(ann, _soon()), PoolRefusal)
+    assert len(made) == 2
+
+    # An operation of a caller whose connection is closing waits for the close, under its deadline.
+    pool, made = _pool(CountingStore(), size=1)
+    assert not isinstance(await pool.open(ann, _soon()), PoolRefusal)
+    gate = asyncio.Event()
+    made[0].stop_gate = gate
+    ben_open = asyncio.create_task(pool.open(ben, _soon()))
+    await asyncio.sleep(0.01)
+    assert pool.held() == 1, "the closing connection holds its place until its close has ended"
+    assert _refused(await pool.open(ann, _soon(0.05))).kind == ErrorKind.timeout
+    gate.set()
+    assert not isinstance(await ben_open, PoolRefusal)
+
+    # A 401 whose starter left before it arrived keeps no entry; a joiner is answered a lost connection.
+    gate = asyncio.Event()
+    pool, made = _pool(CountingStore(), owner={"outcome": "refused", "gate": gate})
+    starter = await pool.open(ann, _soon(0.05))
+    assert _refused(starter).kind == ErrorKind.timeout
+    joiner = asyncio.create_task(pool.open(ann, _soon()))
+    await asyncio.sleep(0.01)
+    gate.set()
+    assert _refused(await joiner).detail == LOST_DETAIL and pool.held() == 0
+
+    # A rejected that raises logs its type alone; one held past the deadline is cancelled.
+    for store in (_RaisingRejected(), _SlowRejected()):
+        pool, _ = _pool(store, owner={"outcome": "refused"})
+        caplog.clear()
+        answered = await pool.open(ann, _soon(0.1))
+        assert _refused(answered).detail == CALLER_REFUSED_DETAIL
+        assert all(PLANTED not in r.getMessage() for r in caplog.records)
+    pool, _ = _pool(_StoreWithNoRejected(), owner={"outcome": "refused"})
+    assert _refused(await pool.open(ann, _soon())).detail == CALLER_REFUSED_DETAIL
+
+    # A cancelled open answers its waiters a lost connection.
+    gate = asyncio.Event()
+    pool, _ = _pool(CountingStore(), owner={"gate": gate})
+    waiting = asyncio.create_task(pool.open(ann, _soon()))
+    await asyncio.sleep(0.01)
+    pool.signal_stop()
+    assert _refused(await waiting).detail == LOST_DETAIL
+
+
+class _StoreWithNoRejected:
+    async def get(self, request: Any) -> Any:
+        return Credential.bearer("a-token-1")
+
+
+async def test_a_caller_whose_own_token_the_store_answers_ends_the_connection_that_carried_it() -> None:
+    pool, made = _pool(_StoreWithNoRejected())
+    ann = _who("ann")
+    assert not isinstance(await pool.open(ann, _soon()), PoolRefusal)
+    made[0].carrier.begin(Credential.bearer("a-token-1"))
+    with inbound_token("a-token-1"):
+        refused = await pool.credential(ann, _soon())
+    assert isinstance(refused, PoolRefusal) and refused.detail == STORE_FAILED_DETAIL
+    assert pool.live_owner(ann) is None and made[0].carrier.stopped
+
+
+def test_a_sixty_fifth_credential_waits() -> None:
+    carrier = Carrier(URL, Credential.bearer("tok-0"))
+    open_requests = [carrier.begin(Credential.bearer(f"tok-{i}")) for i in range(1, MCP_LIVE_CREDENTIALS)]
+    assert None not in open_requests and len(carrier.kept()) == MCP_LIVE_CREDENTIALS
+    assert carrier.begin(Credential.bearer("tok-65")) is None
+    assert carrier.has_room_for(Credential.bearer("tok-3"))
+
+    async def _waits() -> None:
+        assert not await carrier.wait_for_room(Credential.bearer("tok-65"), _soon(0.05))
+        waiter = asyncio.create_task(carrier.wait_for_room(Credential.bearer("tok-65"), _soon()))
+        await asyncio.sleep(0.01)
+        for number in open_requests:
+            assert number is not None
+            carrier.end(number)
+        assert await waiter
+        assert len(carrier.kept()) == 1, "each is forgotten once no open request is beside it, but the last"
+
+    asyncio.run(_waits())
+
+
+def test_an_earlier_credential_is_kept_while_a_request_beside_it_is_open() -> None:
+    carrier = Carrier(URL, Credential.bearer("first-1"))
+    first = carrier.begin(Credential.bearer("first-1"))
+    second = carrier.begin(Credential.bearer("second-2"))
+    assert first is not None and second is not None
+    assert len(carrier.kept()) == 2
+    carrier.end(second)
+    assert len(carrier.kept()) == 2, "the first is beside an open request, the second is the last handed"
+    carrier.end(first)
+    assert [c.same_as(Credential.bearer("second-2")) for c in carrier.kept()] == [True]
+    for _ in range(100):
+        carrier.end(carrier.begin(Credential.bearer("second-2")) or 0)
+    assert len(carrier.kept()) == 1, "a store that wraps one token anew holds one"
+
+
+async def test_a_request_whose_credential_finds_no_room_at_its_send_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fs, server = await _mail(monkeypatch, CountingStore())
+    try:
+        ann = _who("ann")
+        assert (await fs.stat(TOOL, authority=ann)).success
+        monkeypatch.setattr(Carrier, "begin", lambda _self, _credential: None)
+        called = await fs.exec(TOOL, authority=ann)
+        assert (called.exit_code, called.errors[0].kind) == (124, ErrorKind.timeout)
+        read = await fs.read("/mcp/mail/resources/" + resource_id_of(RESOURCE_URI), authority=ann)
+        assert read.errors[0].kind == ErrorKind.timeout
+        assert server.rpc_seen("tools/call") == [] and server.rpc_seen("resources/read") == []
+    finally:
+        await fs.close()
+
+
+async def test_a_server_registered_as_its_file_system_closes_is_not_published() -> None:
+    registry = McpRegistry()
+    answers = iter((True, False))
+    with pytest.raises(ValueError, match="closed"):
+        await registry.add(
+            lock=asyncio.Lock(),
+            is_open=lambda: next(answers),
+            close_timeout=1.0,
+            name="mail",
+            server=URL,
+            credentials=CountingStore(),
+        )
+    assert registry.names() == ()
+
+
+async def test_after_a_failed_open_one_open_at_a_time_is_started_for_the_server() -> None:
+    now = [100.0]
+    gate = asyncio.Event()
+    pool, made = _pool(CountingStore(), owner={"outcome": "failed"}, clock=lambda: now[0])
+    ann, ben, cat = _who("ann"), _who("ben"), _who("cat")
+    assert _refused(await pool.open(ann, _soon())).detail == UNREACHABLE_DETAIL
+    assert _refused(await pool.open(ben, _soon())).detail == UNREACHABLE_DETAIL and len(made) == 1
+    now[0] += 1.0
+    pool._make_owner = partial(_made, made, gate=gate)
+    trying = asyncio.create_task(pool.open(ben, _soon()))
+    await asyncio.sleep(0.01)
+    assert _refused(await pool.open(cat, _soon())).detail == UNREACHABLE_DETAIL, "one open at a time after a failure"
+    gate.set()
+    assert not isinstance(await trying, PoolRefusal)
+    assert not isinstance(await pool.open(cat, _soon()), PoolRefusal)
+
+
+async def test_a_refused_callers_entry_is_closed_when_idle_and_a_caller_waits_for_its_own_close() -> None:
+    now = [100.0]
+    pool, made = _pool(CountingStore(), owner={"outcome": "refused"}, clock=lambda: now[0])
+    ann = _who("ann")
+    assert _refused(await pool.open(ann, _soon())).detail == CALLER_REFUSED_DETAIL
+    assert pool.held() == 1
+    now[0] += MCP_CALLER_IDLE_MS / 1000.0 + 1
+    pool._make_owner = partial(_made, made)
+    assert not isinstance(await pool.open(_who("ben"), _soon()), PoolRefusal)
+    assert pool.held() == 1, "the refused caller's idle entry was removed"
+
+    # A caller's own connection closed for idleness is waited for, then opened again.
+    gate = asyncio.Event()
+    made[-1].stop_gate = gate
+    now[0] += MCP_CALLER_IDLE_MS / 1000.0 + 1
+    reopening = asyncio.create_task(pool.open(_who("ben"), _soon()))
+    await asyncio.sleep(0.01)
+    gate.set()
+    assert not isinstance(await reopening, PoolRefusal)
