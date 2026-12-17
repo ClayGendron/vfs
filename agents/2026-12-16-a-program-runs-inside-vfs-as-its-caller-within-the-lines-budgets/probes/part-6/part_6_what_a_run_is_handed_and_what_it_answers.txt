@@ -1,0 +1,35 @@
+A. words reach the program unchanged, and argv[0] is the script; the program word is perl
+  exit 0 stdout b'argv0=/work/s.pl\nargv=;|$HOME|*|--help|a b\ncwd_rel=no\n'
+  provider paths ['/d.txt', '/work/s.pl']
+B. a relative name resolves against / today, PWD in env changes nothing (222 not built)
+  stdout b'found\n' asked [('stat', '/work/d.txt')]
+C. the environment a non-Python program sees is exactly env=, and nothing of the host's
+  keys with env given: b'FOO,HOME\n'
+  keys with env=None: b'\n'
+D. the environment Python sees: wasiverse adds TMPDIR, PYTHONTZPATH and HOME unless env names them
+   [('FOO', 'bar'), ('HOME', '/tmp/.home-a5c221f92df0f65e'), ('PYTHONTZPATH', ''), ('TMPDIR', '/tmp')]
+  HOME and TMPDIR given: / /session/tmp
+E. keys wasiverse refuses before it runs
+   ['_PYTHON_X'] ValueError env key '_PYTHON_X' is reserved
+   ['A'] ValueError env['A'] must not contain NUL bytes
+  word 'a\x00b' ValueError argv[2] must not contain NUL bytes
+  word '\udc80' ValueError argv[2] is not valid UTF-8: 'utf-8' codec can't encode character '\udc80' in pos
+F. exit statuses as Completed reports them
+  exit 0 -> 0 trapped None
+  exit 3 -> 3 trapped None
+  exit 255 -> 255 trapped None
+  exit 256 -> 0 trapped None
+  exit 300 -> 44 trapped None
+G. output is bytes, kept apart by stream; non-UTF-8 bytes are kept
+  stdout b'\xff\xfeok\nmore\n' stderr b'err\n' fuel_used 1654526
+H. standard input: None and b'' read nothing; bytes are read whole
+  stdin None -> b'0'
+  stdin b'' -> b'0'
+  stdin b'line one\nline two -> b'2'
+I. a word typed is the program's argv[0]: python3 and python both dispatch
+   python ['-c']
+   python3 ['-c']
+J. utils and jq through run_async on this build
+   rev ArtifactsMissing /tmp/claude-0/s/996450330415/scratchpad/p6store/utils/wasiverse-utils.wasm failed SHA-256 
+   jq ArtifactsMissing /tmp/claude-0/s/996450330415/scratchpad/p6store/jq/jq.wasm failed SHA-256 verification (go
+   utils ArtifactsMissing /tmp/claude-0/s/996450330415/scratchpad/p6store/utils/wasiverse-utils.wasm failed SHA-256 
