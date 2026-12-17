@@ -515,6 +515,9 @@ _Writes = tuple[tuple[int, bytes], ...]
 
 _NOT_UNICODE: Final = "the line, directory, arguments, and environment are Unicode text, and one holds a lone surrogate"
 _SYSTEM_ACTOR_DETAIL: Final = "a line never runs as the system actor; name the caller's authority"
+# bash runs ``.`` and ``source`` as one builtin, so ``.`` is held exactly where ``source`` is.
+_DOT: Final = "."
+_SOURCE: Final = "source"
 
 
 async def _cli_run(
@@ -649,7 +652,8 @@ def _word_tables(words: frozenset[str]) -> dict[str, Any]:
     """The shell's tables a machine is handed: only the words its caller holds, *words*.
 
     A word left out is, to that machine, a file at ``/bin/<word>`` found by the lookup on ``PATH``. A short
-    spelling held keeps the manual of the word it spells.
+    spelling held keeps the manual of the word it spells. Every builtin of bash not held is handed as
+    refused, ``.`` beside ``source``; a refused special builtin ends the shell that runs it with 126.
     """
     spelled = {canonical for alias, canonical in HOST_SPELLINGS if alias in words}
     return {
@@ -657,6 +661,9 @@ def _word_tables(words: frozenset[str]) -> dict[str, Any]:
         "host_programs": [name for name in (*PROGRAMS, *SPELLINGS) if name in words],
         "host_manuals": [(name, text) for name, text in HOST_MANUALS if name in words or name in spelled],
         "host_spellings": [(alias, canonical) for alias, canonical in HOST_SPELLINGS if alias in words],
+        "refused_builtins": [
+            name for name in extension().SHELL_BUILTINS if (_SOURCE if name == _DOT else name) not in words
+        ],
     }
 
 

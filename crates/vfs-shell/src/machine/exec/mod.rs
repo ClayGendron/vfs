@@ -168,6 +168,7 @@ fn new_shell(hub: HubRef, source: Rc<str>, config: &Config) -> Result<Shell, Fat
             host_spellings: Rc::new(config.host_spellings.iter().cloned().collect()),
             default_path: Rc::from(config.default_path.as_str()),
             refused_programs: Rc::new(config.refused_programs.iter().cloned().collect()),
+            refused_builtins: Rc::new(config.refused_builtins.iter().cloned().collect()),
             hub,
             dir_stack: Vec::new(),
             umask: 0o022,
@@ -625,6 +626,7 @@ pub use assign::{
 };
 pub use command::{
     Expanded, HostOutcome, call_function, exec_command, nest, run_program, run_program_with_path,
+    run_refused_builtin,
 };
 pub use lookup::{
     ExecOutcome, NotRunnableReason, Runnable, execute_request, lookup_all_runnable,

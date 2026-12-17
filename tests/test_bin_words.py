@@ -29,7 +29,7 @@ from vfs.results import ErrorKind, Outcome, Rows, Rungs, SavedStream
 from vfs.results.execution import REPLY_CHARACTERS
 from vfs.shell import run_line
 from vfs.shell.budgets import DEADLINE_STATUS
-from vfs.shell.host import library_programs
+from vfs.shell.host import _word_tables, library_programs
 from vfs.shell.manuals import SPELLINGS
 from vfs.shell.programs import PROGRAMS
 from vfs.steps import ExecStep
@@ -200,7 +200,8 @@ async def test_a_named_caller_holds_a_word_by_the_posture_and_the_grants(
     assert [error.kind for error in (await fs.stat("/bin/wc", authority=ANN)).errors] == [ErrorKind.not_found]
     assert (await fs.cli("echo a b | wc -w", authority=ANN)).exit_code == 127
     assert (await fs.grant("/bin/wc", "ann", "read", authority=SYSTEM)).success
-    assert _names((await fs.ls("/bin", authority=ANN)).rows) == ["wc"]
+    assert (await fs.grant("/bin/echo", "ann", "read", authority=SYSTEM)).success
+    assert _names((await fs.ls("/bin", authority=ANN)).rows) == ["echo", "wc"]
     ran = await fs.exec("/bin/wc", ["-w"], stdin=b"one two three\n", authority=ANN)
     assert (ran.exit_code, ran.stdout.strip()) == (0, "3"), ran
     assert (await fs.cli("echo a b | wc -w", authority=ANN)).stdout.strip() == "2"
@@ -419,18 +420,19 @@ async def test_a_policy_denies_exec_of_a_word_and_not_the_word_typed(fs: AsyncVi
 
 async def test_a_grant_at_a_words_path_is_taken(fs: AsyncVirtualFileSystem) -> None:
     assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+    assert (await fs.set_posture("/bin/echo", "read", authority=SYSTEM)).success
     for path in ("/bin/grep", "/bin/grep/x", "/bin/trav"):
         granted = await fs.grant(path, "ann", "read", authority=SYSTEM)
         assert granted.success, granted.errors
     held = (await fs.grants("/bin/grep", authority=SYSTEM)).grants or ()
     assert [grant.principal_id for grant in held if grant.principal_id == "ann"] == ["ann"]
-    assert _names((await fs.ls("/bin", authority=ANN)).rows) == ["grep", "trav"]
+    assert _names((await fs.ls("/bin", authority=ANN)).rows) == ["echo", "grep", "trav"]
     assert (await fs.cli("echo a | grep a", authority=ANN)).stdout == "a\n"
     assert (await fs.cli("echo a | wc -l", authority=ANN)).exit_code == 127
     for path in ("/bin/grep", "/bin/grep/x", "/bin/trav"):
         revoked = await fs.revoke(path, "ann", authority=SYSTEM)
         assert revoked.success, revoked.errors
-    assert _names((await fs.ls("/bin", authority=ANN)).rows) == []
+    assert _names((await fs.ls("/bin", authority=ANN)).rows) == ["echo"]
     assert (await fs.set_posture("/bin/grep", "read", authority=SYSTEM)).success
     assert (await fs.cli("echo a | grep a", authority=ANON)).stdout == "a\n"
     assert (await fs.cli("echo a | grep a", authority=ANN)).stdout == "a\n"
@@ -470,7 +472,7 @@ async def test_a_caller_with_no_name_holds_a_word_by_the_posture(monkeypatch: py
         shut = await closed.exec("/bin/wc", authority=ANON)
         assert shut.exit_code == 126 and [error.kind for error in shut.errors] == [ErrorKind.unauthenticated]
         assert (await closed.cli("wc /a.md", authority=ANON)).exit_code == 127
-        assert (await closed.cli("echo hi", authority=ANON)).stdout == "hi\n"
+        assert (await closed.cli("echo hi", authority=ANON)).exit_code == 127
     finally:
         await closed.close()
 
@@ -489,7 +491,7 @@ async def test_a_caller_with_no_name_holds_a_word_by_the_posture(monkeypatch: py
     finally:
         await public.close()
 
-    one = await kernel(("/", "none"), ("/bin/wc", "read"))
+    one = await kernel(("/", "none"), ("/bin/wc", "read"), ("/bin/echo", "read"))
     try:
         assert (await one.exec("/bin/wc", ["-w"], stdin=b"a b c\n", authority=ANON)).stdout.strip() == "3"
         assert (await one.cli("echo a b | wc -w", authority=ANON)).stdout.strip() == "2"
@@ -535,7 +537,9 @@ async def _routes(kernel: AsyncVirtualFileSystem, word: str) -> list[tuple[int, 
 
 
 async def test_a_word_a_caller_with_no_name_does_not_hold_answers_as_a_hosts_tool_by_every_route() -> None:
-    opened = ("/bin/which", "/bin/man", "/bin/xargs", "/bin/env", "/bin/timeout")
+    opened = tuple(
+        f"/bin/{word}" for word in ("which", "man", "xargs", "env", "timeout", "echo", "type", "command", "help")
+    )
     for base, status in (("list", 126), ("none", 127)):
         kernel = AsyncVirtualFileSystem(storage=InMemoryStorage())
         try:
@@ -644,7 +648,11 @@ async def test_a_word_takes_what_it_is_handed_on_its_input(fs: AsyncVirtualFileS
 async def test_which_prints_a_words_path_and_type_still_names_it_a_builtin(fs: AsyncVirtualFileSystem) -> None:
     answers = {
         "which grep sort": (0, "/bin/grep\n/bin/sort\n"),
-        "which cd": (1, ""),
+        "which cd": (0, "/bin/cd\n"),
+        "type cd": (0, "cd is a shell builtin\n"),
+        "type -a cd": (0, "cd is a shell builtin\ncd is /bin/cd\n"),
+        "type -P cd": (0, "/bin/cd\n"),
+        "which if": (1, ""),
         "type grep": (0, "grep is a shell builtin\n"),
         "type -t grep": (0, "builtin\n"),
         "type -a grep": (0, "grep is a shell builtin\ngrep is /bin/grep\n"),
@@ -655,6 +663,56 @@ async def test_which_prints_a_words_path_and_type_still_names_it_a_builtin(fs: A
     for line, answer in answers.items():
         ran = await fs.cli(line, authority=ANN)
         assert (ran.exit_code, ran.stdout) == answer, line
+
+
+def test_dot_is_judged_at_source() -> None:
+    every = frozenset(LISTED)
+    assert _word_tables(every)["refused_builtins"] == []
+    without_source = _word_tables(every - {"source"})["refused_builtins"]
+    assert sorted(without_source) == [".", "source"]
+    assert "." not in _word_tables(every - {"cd"})["refused_builtins"]
+
+
+async def test_a_refused_special_builtin_stops_the_line(fs: AsyncVirtualFileSystem) -> None:
+    line = "test -f /missing || exit 1; echo after"
+    assert (await fs.set_posture("/bin/exit", "none", authority=SYSTEM)).success
+    ran = await fs.cli(line, authority=ANN)
+    assert (ran.exit_code, ran.stdout) == (126, "")
+    assert "exit: command not found" in ran.stderr
+    assert (await fs.set_posture("/bin/exit", "list", authority=SYSTEM)).success
+    ran = await fs.cli(line, authority=ANN)
+    assert (ran.exit_code, ran.stdout) == (126, "")
+    assert "exit: Permission denied" in ran.stderr
+    ran = await fs.cli('( exit 1 ); echo "after $?"', authority=ANN)
+    assert (ran.exit_code, ran.stdout) == (0, "after 126\n")
+
+
+async def test_a_refused_builtin_that_is_not_special_fails_and_the_line_goes_on(fs: AsyncVirtualFileSystem) -> None:
+    assert (await fs.set_posture("/bin/cd", "list", authority=SYSTEM)).success
+    ran = await fs.cli("cd /x; echo after", authority=ANN)
+    assert (ran.exit_code, ran.stdout) == (0, "after\n")
+    assert "cd: Permission denied" in ran.stderr
+    assert (await fs.set_posture("/bin/cd", "none", authority=SYSTEM)).success
+    ran = await fs.cli("cd /x; echo after", authority=ANN)
+    assert (ran.exit_code, ran.stdout) == (0, "after\n")
+    assert "cd: command not found" in ran.stderr
+
+
+async def test_every_route_to_a_refused_builtin_meets_the_refusal(fs: AsyncVirtualFileSystem) -> None:
+    for word in ("exit", "cd"):
+        assert (await fs.set_posture(f"/bin/{word}", "none", authority=SYSTEM)).success
+    for line in ("builtin exit; echo after", "command exit; echo after", "f() { exit 1; }; f; echo after"):
+        ran = await fs.cli(line, authority=ANN)
+        assert (ran.exit_code, ran.stdout) == (126, ""), line
+    for line in ("builtin cd /; echo after", "command cd /; echo after"):
+        ran = await fs.cli(line, authority=ANN)
+        assert (ran.exit_code, ran.stdout) == (0, "after\n"), line
+        assert "cd: command not found" in ran.stderr, line
+    typed = await fs.cli("type cd", authority=ANN)
+    assert (typed.exit_code, typed.stdout) == (1, "")
+    assert "not found" in typed.stderr
+    shadowed = await fs.cli("cd() { echo mine; }; cd; echo after", authority=ANN)
+    assert (shadowed.exit_code, shadowed.stdout) == (0, "mine\nafter\n")
 
 
 async def test_a_short_spelling_is_held_at_its_own_path_by_a_caller_with_no_name() -> None:

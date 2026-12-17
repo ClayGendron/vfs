@@ -183,6 +183,13 @@ pub fn decode_start(text: &str) -> Result<(String, Config), String> {
         .iter()
         .filter_map(|p| p.text().map(str::to_owned))
         .collect();
+    config.refused_builtins = doc
+        .get("refused_builtins")
+        .map(Json::list)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| p.text().map(str::to_owned))
+        .collect();
     Ok((source, config))
 }
 
@@ -630,9 +637,10 @@ pub fn encode_start(source: &str, config: &Config) -> String {
         .map(|(k, v)| format!("[{},{}]", quote(k), quote(v)))
         .collect();
     let refused_programs: Vec<String> = config.refused_programs.iter().map(|p| quote(p)).collect();
+    let refused_builtins: Vec<String> = config.refused_builtins.iter().map(|p| quote(p)).collect();
     let l = &config.limits;
     format!(
-        "{{\"source\":{},\"env\":[{}],\"cwd\":{},\"name\":{},\"args\":[{}],\"stdin\":\"{}\",\"programs\":[{}],\"host_programs\":[{}],\"pid\":{},\"brand\":{},\"host_manuals\":[{}],\"host_spellings\":[{}],\"default_path\":{},\"refused_programs\":[{}],\"limits\":{{\"memory_bytes\":{},\"loop_iterations\":{},\"function_depth\":{},\"nesting\":{},\"slice\":{},\"output_bytes\":{},\"verb_calls\":{},\"source_bytes\":{},\"tokens\":{},\"depth\":{},\"pipeline_stages\":{}}}}}",
+        "{{\"source\":{},\"env\":[{}],\"cwd\":{},\"name\":{},\"args\":[{}],\"stdin\":\"{}\",\"programs\":[{}],\"host_programs\":[{}],\"pid\":{},\"brand\":{},\"host_manuals\":[{}],\"host_spellings\":[{}],\"default_path\":{},\"refused_programs\":[{}],\"refused_builtins\":[{}],\"limits\":{{\"memory_bytes\":{},\"loop_iterations\":{},\"function_depth\":{},\"nesting\":{},\"slice\":{},\"output_bytes\":{},\"verb_calls\":{},\"source_bytes\":{},\"tokens\":{},\"depth\":{},\"pipeline_stages\":{}}}}}",
         quote(source),
         pairs.join(","),
         quote(&config.cwd),
@@ -647,6 +655,7 @@ pub fn encode_start(source: &str, config: &Config) -> String {
         host_spellings.join(","),
         quote(&config.default_path),
         refused_programs.join(","),
+        refused_builtins.join(","),
         l.memory_bytes,
         l.loop_iterations,
         l.function_depth,

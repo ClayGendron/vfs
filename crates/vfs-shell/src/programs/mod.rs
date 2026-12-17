@@ -432,13 +432,10 @@ impl Prog<'_> {
     }
 
     /// Look up the runnable file path for `name` as `which` reports it; answers no path for
-    /// keywords, functions, builtins, and names with no runnable file, and the host's words for
-    /// a lookup it refused.
+    /// keywords, functions, and names with no runnable file, a builtin's own entry beneath
+    /// `/bin` as any file's, and the host's words for a lookup it refused.
     pub async fn lookup_which(&mut self, name: &str) -> Result<Runnable<Option<String>>, Flow> {
-        if crate::syntax::KEYWORDS.contains(&name)
-            || self.sh.functions.contains_key(name)
-            || crate::machine::builtins::is_builtin(name)
-        {
+        if crate::syntax::KEYWORDS.contains(&name) || self.sh.functions.contains_key(name) {
             return Ok(Runnable::Found(None));
         }
         crate::machine::exec::lookup_first_runnable(self.sh, name, false).await
