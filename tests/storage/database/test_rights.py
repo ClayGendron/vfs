@@ -983,6 +983,16 @@ async def _assert_labels(storage: InMemoryStorage, world: GrantWorld) -> None:
     assert {p: pair for p, pair in wrong.items() if pair[0] != pair[1]} == {}, world.grants
 
 
+async def _membership_rows(storage: InMemoryStorage) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """The stored direct memberships and closure pairs, each as (member, group)."""
+    memberships, closure = storage._host.tables.memberships, storage._host.tables.principal_closure
+    async with storage._host.session_factory() as session:
+        direct = await session.execute(select(memberships.c.principal_id, memberships.c.group_id))
+        pairs = await session.execute(select(closure.c.member_id, closure.c.ancestor_id))
+        held = {(row.principal_id, row.group_id) for row in direct}
+        return held, {(row.member_id, row.ancestor_id) for row in pairs}
+
+
 def _expected_trash(world: GrantWorld, subjects: tuple[str, ...], subtree: list[str], layout: Layout) -> set[str]:
     """What a glob of the trash view should name: the deleted rows the caller may name and the road to one."""
     admitted = {t for t in subtree if set_rank(world, subjects, t) >= LEVEL_RANK["list"]}
@@ -2644,7 +2654,11 @@ async def test_a_budget_too_tight_for_the_folded_statements_resolves_by_the_sepa
 
 
 async def test_raw_sql_transitive_membership_drift_and_rebuild_depth_guard() -> None:
-    """Raw-SQL transitive group chains trigger closure drift fallback and authority_budget enforcement."""
+    """Raw-SQL transitive group chains trigger closure drift fallback and authority_budget enforcement.
+
+    Guards a removal that deletes a member's closure rows, cannot recompute them past the chain, and commits
+    the closure short: the refusal is the verb's answer and the transaction rolls back.
+    """
     storage = InMemoryStorage()
     try:
         assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
@@ -2685,8 +2699,11 @@ async def test_raw_sql_transitive_membership_drift_and_rebuild_depth_guard() -> 
         assert refused_read.success is False
         assert refused_read.errors[0].kind is ErrorKind.authority_budget
 
-        # Removing an unrelated membership must not crash _rebuild_member_closures on the drifted chain.
+        # A removal whose closure cannot be rebuilt past the chain is refused and leaves every row as it was.
+        before = await _membership_rows(storage)
         removed = await storage.remove_member(group="group:other", member="carol", authority=SYSTEM)
-        assert removed.success is True
+        assert removed.success is False and [error.kind for error in removed.errors] == [ErrorKind.authority_budget]
+        assert await _membership_rows(storage) == before
+        assert ("carol", "group:other") in before[0] and ("carol", "group:other") in before[1]
     finally:
         await storage.close()

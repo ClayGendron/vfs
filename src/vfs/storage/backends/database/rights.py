@@ -1735,7 +1735,9 @@ async def remove_member_rows(
 
     A removed row stamps *member*, as ``add_member`` does, and rebuilds
     ``vfs_principal_closure`` for *member* and its descendants inside the same
-    transaction so diamond paths stay intact.
+    transaction so diamond paths stay intact. A closure that cannot be
+    recomputed, past the depth bound, refuses the removal, so the
+    transaction rolls back with the rows it deleted.
     """
     if (refusal := membership_refusal("remove_member", group, member, authority)) is not None:
         return refused("remove_member", refusal)
@@ -1755,7 +1757,8 @@ async def remove_member_rows(
             data={"group_id": group, "principal_id": member},
         )
         return Grants(ops=("remove_member",), errors=[fact])
-    await _rebuild_member_closures(session, tables, profile, membership_budget, member)
+    if (refusal := await _rebuild_member_closures(session, tables, profile, membership_budget, member)) is not None:
+        return refused("remove_member", refusal)
     await stamp_principals(session, tables, [member], revision)
     change = RightsChange(
         verb="remove_member",
@@ -1829,8 +1832,11 @@ async def _rebuild_member_closures(
     profile: DialectProfile,
     budget: int,
     member: str,
-) -> None:
-    """Recompute ``vfs_principal_closure`` for *member* and every descendant currently reaching it."""
+) -> ResultError | None:
+    """Recompute ``vfs_principal_closure`` for *member* and every descendant currently reaching it.
+
+    The refusal of the recomputation is returned, and the caller refuses the write with it.
+    """
     closure = tables.principal_closure
     reaching = select(closure.c.member_id).where(closure.c.ancestor_id == member)
     cleared = delete(closure).where(or_(closure.c.member_id == member, closure.c.member_id.in_(reaching)))
@@ -1838,9 +1844,10 @@ async def _rebuild_member_closures(
     affected = sorted({member, *map(str, gone.scalars())})
     recomputed = await _closures(session, tables, profile, budget, affected)
     if isinstance(recomputed, ResultError):
-        return
+        return recomputed
     fresh_rows = [{"member_id": mid, "ancestor_id": anc} for mid, ancestors in recomputed.items() for anc in ancestors]
     await _insert_closure_rows(session, tables, profile, budget, fresh_rows)
+    return None
 
 
 async def _opened_and_closures(
