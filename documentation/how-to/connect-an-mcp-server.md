@@ -192,28 +192,48 @@ A server that asks who is calling takes a [credential](../reference/glossary.md#
 ```python
 from vfs import Credential, CredentialRequest
 
-# One secret for every caller, as a bearer token or under a header the server names:
-await fs.add_mcp("maps", "https://maps.example/mcp", credentials=Credential.bearer(maps_token))
-await fs.add_mcp("weather", "https://weather.example/mcp", credentials=Credential.header("X-Api-Key", key))
+# One secret for every caller: a bearer token, or a header
+# the server names.
+await fs.add_mcp(
+    "maps",
+    "https://maps.example/mcp",
+    credentials=Credential.bearer(maps_token),
+)
+await fs.add_mcp(
+    "weather",
+    "https://weather.example/mcp",
+    credentials=Credential.header("X-Api-Key", key),
+)
 
 
 class MailTokens:
-    """A store of ten lines: one token per person, kept by the host."""
+    """One token per person, kept by the host."""
 
     def __init__(self, tokens: dict[str, str]) -> None:
         self._tokens = tokens
 
-    async def get(self, request: CredentialRequest) -> Credential | None:
+    async def get(
+        self, request: CredentialRequest
+    ) -> Credential | None:
         if request.resource != "https://mail.example/mcp":
             return None
-        token = self._tokens.get(request.authority.actor.sub)
-        return None if token is None else Credential.bearer(token)
+        who = request.authority.actor.sub
+        token = self._tokens.get(who)
+        if token is None:
+            return None
+        return Credential.bearer(token)
 
-    async def rejected(self, request: CredentialRequest, credential: Credential) -> None:
+    async def rejected(
+        self, request: CredentialRequest, credential: Credential
+    ) -> None:
         self._tokens.pop(request.authority.actor.sub, None)
 
 
-await fs.add_mcp("mail", "https://mail.example/mcp", credentials=MailTokens(tokens))
+await fs.add_mcp(
+    "mail",
+    "https://mail.example/mcp",
+    credentials=MailTokens(tokens),
+)
 ```
 
 `Credential.bearer(token)` is sent as `Authorization: Bearer <token>`. `Credential.header(name, value)` is sent as that header, for a server that reads its key from a header of its own. A name is letters, digits and hyphens, and `Credential.header` refuses a name the transport or the protocol writes: `Authorization`, `Proxy-Authorization`, `Host`, `Cookie`, `Accept`, `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Last-Event-ID`, and any name that begins `Mcp-`. A credential shows nothing of itself: its `repr` and every format hide the secret.
