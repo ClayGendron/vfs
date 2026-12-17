@@ -89,9 +89,9 @@ if TYPE_CHECKING:
 # Entries-table columns with no counterpart field on the domain model: the id
 # backbone, the tombstone's root (the row a delete named, which restore and
 # destroy act on as a set) and its generation, and the per-entry version — minted and guarded
-# storage-side, reported on observations, never authored on an Entry.
+# storage-side, reported on observations, never authored on an Entry; and the tool mark, shown to no caller.
 ENTRY_ROW_ONLY_COLUMNS: Final[frozenset[str]] = frozenset(
-    {"id", "entry_id", "parent_id", "trash_root_id", "name_generation", "version", "body_version"}
+    {"id", "entry_id", "parent_id", "trash_root_id", "name_generation", "version", "body_version", "tool"}
     | {"chunked", "encoded", "indexable", "indexed_epoch", "chunk_source_hash", "chunk_generation"}
     | {"link_source_hash", "link_generation", "everyone_level"}
     | {"render_source_hash", "render_generation", "render_detail", "render_units", "media_width", "media_height"},
@@ -147,7 +147,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 42
+SCHEMA_FORMAT_VERSION: Final = 43
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -458,6 +458,8 @@ def build_vfs_tables(
         Column("size_bytes", Integer, nullable=False, default=0),
         # The one mode bit a file stores: set, it is meant to be run by naming it. A directory holds false.
         Column("executable", Boolean, nullable=False, default=False, server_default=false()),
+        # The tool mark: set, the row is a tool's entry the system's write of tools wrote; no caller sees it.
+        Column("tool", Boolean, nullable=False, server_default=false()),
         # Overlay flags: `chunked`, derived state reflects this content; `encoded`,
         # nothing of the row awaits the gram index, so a directory is always true.
         Column("chunked", Boolean, nullable=False, default=False),

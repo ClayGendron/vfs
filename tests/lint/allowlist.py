@@ -36,6 +36,7 @@ PATH_STATEMENT_SIDES: dict[str, dict[str, tuple[str, ...]]] = {
     "serialized.py": {"point_row": ("live",)},
     "session_changes.py": {"_in_front": ("deleted",), "_live_at": ("live",)},
     "session_folders.py": {"claim_folder": ("live",)},
+    "tool_entries.py": {"mark_tools": ("live",)},
     "writes.py": {
         "_lock_live_path": ("live",),
         "_occupant_query": ("live",),

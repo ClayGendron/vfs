@@ -905,6 +905,55 @@ class SupportsHomes(Protocol):
         ...
 
 
+TOOL_HEADS: Final[tuple[str, str]] = ("/bin", "/mcp")
+"""The two directories of a root storage beneath which a tool's entry stands."""
+
+
+class ToolText(NamedTuple):
+    """A tool's entry to write: its path strictly beneath one of :data:`TOOL_HEADS`, and its manual's text."""
+
+    path: str
+    text: str
+
+
+class StoredTool(NamedTuple):
+    """What is stored at a tool's path: the row's kind, the sha256 of its text, its executable bit and its mark.
+
+    ``content_hash`` is the hash :class:`~vfs.models.Entry` measures, so a process compares the hash
+    of its own manual with it and reads no manual; a directory holds ``None``. ``tool`` is true only
+    on a row the system's write of tools wrote and nothing has moved since.
+    """
+
+    kind: ObjectKind
+    content_hash: str | None
+    executable: bool
+    tool: bool
+
+
+@runtime_checkable
+class SupportsToolEntries(Protocol):
+    """Optional: a root storage that keeps the entries of tools beneath ``/bin`` and ``/mcp``.
+
+    The kernel calls ``keep_tools`` once, on its root storage, and no caller's verb reaches it.
+    From then on no authority but the system holds a rung above ``read`` at or beneath either
+    of :data:`TOOL_HEADS`, whatever the posture or a grant there or above gives; below ``read``
+    the posture and the grants decide as they do everywhere. A storage mounted anywhere else is
+    never told, and a ``bin`` directory in it is an ordinary directory.
+    """
+
+    def keep_tools(self) -> None:
+        """Hold every caller but the system at ``read`` or below beneath the heads from now on; no I/O."""
+        ...
+
+    async def stored_tools(self, paths: Sequence[str]) -> dict[str, StoredTool] | ResultError:
+        """What the live row at each of *paths* holds, as the system, reading no body; a path with none is absent."""
+        ...
+
+    async def write_tools(self, texts: Sequence[ToolText]) -> Rows[Change]:
+        """Write each text as the system, executable, and mark each row a tool's; whole or not at all."""
+        ...
+
+
 @runtime_checkable
 class SupportsSessionFolders(Protocol):
     """Optional: a root storage that keeps each session's folder under ``/tmp``.

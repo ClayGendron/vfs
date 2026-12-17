@@ -64,6 +64,10 @@ A file written by the system, or by a caller with no name, has no owner.
 
 A caller with exactly one subject also holds `read_write` at and beneath its [home](glossary.md#home), `/home` and then a name made from that subject, such as `/home/ann`. No grant row is stored for it: VFS adds the rule each time it compiles the caller's rights. With the owner rule above, it is one of the two rights no stored row gives. A caller holds nothing at another's home but what was granted to it there, and a posture at or beneath `/home` is set by the system alone, so a caller shares from its home by a grant. A set of subjects, the system and a caller with no name have no home. [Give Each Caller a Home](../how-to/give-each-caller-a-home.md) shows it in use.
 
+## Where Tools Stand
+
+A root storage that keeps tools holds every caller but the system at `read` or below at and beneath `/bin` and `/mcp`, whatever the posture or any grant there or above gives. A named caller holding `read_write` at `/` writes, moves, deletes and destroys nothing there and sets no access there; only the system does. A posture or a grant there below `read` closes a tool to the callers it reaches, and one above `read` is kept as written and gives `read`.
+
 ## Who Holds a Level
 
 A level is given to a person, to a group, or to everyone.

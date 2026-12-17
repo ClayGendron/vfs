@@ -192,6 +192,7 @@ class EngineHost(EngineCore):
         self.tables: VFSTables = build_vfs_tables(schema=schema, native_embedding=native_embedding)
         self.keeps_folders = False
         self.keeps_homes = False
+        self.keeps_tools = False
         self.embedder = embedder
         self.native_embedding = native_embedding
         # What everyone holds at the root of a freshly provisioned mount;
@@ -281,7 +282,7 @@ class EngineHost(EngineCore):
     @property
     def kept_apart(self) -> KeptApart:
         """The directories this root storage keeps, which a named caller's retention pass leaves alone."""
-        return KeptApart(folders=self.keeps_folders, homes=self.keeps_homes)
+        return KeptApart(folders=self.keeps_folders, homes=self.keeps_homes, tools=self.keeps_tools)
 
     @property
     def mint(self) -> VidMint:
