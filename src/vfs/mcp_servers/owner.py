@@ -20,7 +20,16 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, runtime_checkable
 
 from vfs.deadline import Deadline
+from vfs.mcp_servers.carrier import (
+    ECHO_CALL_DETAIL,
+    ECHO_READ_DETAIL,
+    mark_credentialed_task,
+    tool_reply_holds_credential,
+    value_holds_credential,
+    warn_withheld,
+)
 from vfs.mcp_servers.pool import INBOUND_TOKEN_DETAIL, forwards_inbound_token
+from vfs.mcp_servers.reply import BytesReplyBlock, TextReplyBlock
 from vfs.mcp_servers.snapshot import (
     MCP_CATALOGUE_BYTES,
     MCP_CONNECT_MS,
@@ -535,6 +544,8 @@ class ServerOwner:
             return None
 
     async def _run(self) -> None:
+        if self._carrier is not None:
+            mark_credentialed_task()
         initial = True
         try:
             while not self._stopped:
@@ -745,6 +756,11 @@ class ServerOwner:
             async with asyncio.timeout(cmd.deadline.remaining()):
                 raw = await client.read_resource(cmd.uri, cache_mode="bypass")
             result = decode_resource_reply(sdk, raw, self._resource_bytes)
+            if self._carrier is not None and value_holds_credential(
+                self._carrier.kept(), [result.text, result.data, raw.model_dump(mode="json", by_alias=True)]
+            ):
+                warn_withheld(self._name)
+                result = ResourceReadResult(error_kind=ErrorKind.backend_unavailable, detail=ECHO_READ_DETAIL)
         except asyncio.CancelledError:
             if not cmd.reply.done():
                 cmd.reply.set_result(
@@ -815,7 +831,11 @@ class ServerOwner:
                     claim_committed=True,
                 )
             else:
-                outcome = CallOutcome(reply=extract_raw_tool_reply(sdk, raw), settled=True, claim_committed=True)
+                reply = extract_raw_tool_reply(sdk, raw)
+                if await self._echoes_in_call(raw, reply):
+                    outcome = _withheld(ECHO_CALL_DETAIL)
+                else:
+                    outcome = CallOutcome(reply=reply, settled=True, claim_committed=True)
         except asyncio.CancelledError:
             if not cmd.caller_cancelled and not cmd.timed_out and not cmd.reply.done():
                 # A redirect the carrier stopped ended the transport, and so this task; the server answered it.
@@ -832,6 +852,9 @@ class ServerOwner:
             classified_err = classify_call_error(sdk, exc, obs, credentialed=self._carrier is not None)
             if classified_err.breaks_connection:
                 self._request_break(generation)
+            if self._error_echoes(sdk, exc):
+                outcome = _withheld(ECHO_CALL_DETAIL)
+                return
             outcome = CallOutcome(
                 error_kind=classified_err.error_kind,
                 exit_code=classified_err.exit_code,
@@ -954,6 +977,11 @@ class ServerOwner:
             page_ttl = 0 if raw_ttl is None or raw_ttl < 0 else min(int(raw_ttl), MCP_MAX_TTL_MS)
             min_ttl = page_ttl if min_ttl is None else min(min_ttl, page_ttl)
 
+            if self._carrier is not None and value_holds_credential(
+                self._carrier.kept(), page.model_dump(mode="json", by_alias=True)
+            ):
+                warn_withheld(self._name)
+                raise _WalkRejectedError("a page held a credential")
             items = getattr(page, field_name)
             next_cursor = getattr(page, "next_cursor", None)
             if next_cursor is not None:
@@ -977,6 +1005,36 @@ class ServerOwner:
             if next_cursor is None:
                 return collected, collected_json, total_bytes, min_ttl
             cursor = next_cursor
+
+    async def _echoes_in_call(self, raw: Any, reply: RawToolReply) -> bool:
+        """Whether a call's reply holds a credential the carrier keeps, searched off the loop when large."""
+        if self._carrier is None:
+            return False
+        search = partial(
+            tool_reply_holds_credential,
+            self._carrier.kept(),
+            raw.model_dump(mode="json", by_alias=True),
+            reply,
+        )
+        held = (
+            await call_offloaded(offload_pool(), search)
+            if _reply_size(reply) >= MCP_SNAPSHOT_OFFLOAD_BYTES
+            else search()
+        )
+        if held:
+            warn_withheld(self._name)
+        return held
+
+    def _error_echoes(self, sdk: Any, exc: BaseException) -> bool:
+        """Whether a JSON-RPC error raised into a call holds a credential the carrier keeps, its message or data."""
+        if self._carrier is None or not isinstance(exc, sdk.MCPError):
+            return False
+        error_data = getattr(exc, "error", None)
+        fields = [getattr(error_data, "message", None), getattr(error_data, "data", None)]
+        if not value_holds_credential(self._carrier.kept(), fields):
+            return False
+        warn_withheld(self._name)
+        return True
 
     def _publish_snapshot(self, snap: ServerSnapshot) -> None:
         self._snapshot = snap
@@ -1030,6 +1088,22 @@ def _now() -> float:
 def _all_cancelled(exc: BaseException) -> bool:
     """Whether every leaf of *exc* (or a nested exception group) is ``asyncio.CancelledError``."""
     return all(isinstance(leaf, asyncio.CancelledError) for leaf in unwrap_exceptions(exc))
+
+
+def _withheld(detail: str) -> CallOutcome:
+    """A call's reply withheld for an echo: the tool ran, the server answered, and the claim is settled."""
+    return CallOutcome(
+        error_kind=ErrorKind.backend_unavailable, exit_code=1, detail=detail, settled=True, claim_committed=True
+    )
+
+
+def _reply_size(reply: RawToolReply) -> int:
+    """The characters of a call's text and byte blocks, which decide whether its search leaves the loop."""
+    return sum(
+        len(block.text) if isinstance(block, TextReplyBlock) else len(block.data_b64)
+        for block in reply.blocks
+        if isinstance(block, (TextReplyBlock, BytesReplyBlock))
+    )
 
 
 def _committed_unsent(kind: ErrorKind, exit_code: int, detail: str) -> CallOutcome:
