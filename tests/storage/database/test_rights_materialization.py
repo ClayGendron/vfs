@@ -225,6 +225,42 @@ async def test_a_materialized_ls_reads_the_same_rows_whatever_the_grants_held_el
 
 
 # ---------------------------------------------------------------------------
+# Searching
+# ---------------------------------------------------------------------------
+
+
+async def test_a_materialized_callers_visible_corpus_seeks_the_docs_from_the_visible_set_on_sqlite(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Guards the visible-corpus aggregate of a caller whose visible set joins stored spans reading every doc row."""
+    async with _file_leg(None, tmp_path) as storage:
+        await _seed(storage)
+        for n in range(SHARED):
+            path = Path(f"/s/f{n:03d}.txt")
+            assert (await storage.grant(path=path, principal="alice", level="read", authority=SYSTEM)).success
+        assert (await storage.rebuild()).success is True
+        await _materialize(storage, "alice")
+        assert await _stored(storage)
+        aggregates: list[tuple[str, Any]] = []
+        engine = storage._host.engine.sync_engine
+
+        def record(_conn: Any, _cursor: Any, sql: str, parameters: Any, _context: Any, _many: bool) -> None:
+            if "count(*)" in sql and "vfs_lex_docs" in sql:
+                aggregates.append((sql, parameters))
+
+        event.listen(engine, "before_cursor_execute", record)
+        result = await storage.search(query="needle", authority=Authority.of(Principal("alice")))
+        event.remove(engine, "before_cursor_execute", record)
+        assert result.success is True and len(result.rows) == 10, result.errors
+        [(sql, parameters)] = aggregates
+        async with storage._host.engine.connect() as connection:
+            plan = [str(row[-1]) for row in await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {sql}", parameters)]
+        [docs] = [line for line in plan if "vfs_lex_docs" in line]
+        assert docs == "SEARCH vfs_lex_docs USING INDEX ix_vfs_lex_docs_entry (epoch=? AND entry_id=?)", plan
+        assert plan.index(docs) > plan.index("SCAN visible"), plan
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
