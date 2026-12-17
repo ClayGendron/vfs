@@ -233,16 +233,17 @@ A name is made by one part and read by the others. The package `src/vfs/programs
 
 ## Cost at the reference deployment
 
-The multiplier is the verb call: about 150,000 a day, about 20 a second at peak. A run of a program is one verb call, `exec`, and each of its file calls and door calls is one more, each with a policy step and a call-log row. No public figure gives the share of verb calls that are runs, so the figures below rest on two *assumptions*: one verb call in a hundred is a run, and a run makes 50 file calls, the top of the 9 to 51 that a Python start measures (wasiverse's probe `p2`; 223 decision 11).
+The multiplier is the verb call: about 150,000 a day, about 20 a second at peak. A run of a program is one verb call, `exec`, and each of its file calls and door calls is one more, each with a policy step and a call-log row. No public figure gives the share of verb calls that are runs, so the figures below rest on two *assumptions*: one verb call in a hundred is a run of a word other than `sed`, and a run makes 50 file calls, the top of the 9 to 51 that a Python start measures (wasiverse's probe `p2`; 223 decision 11).
 
 | What | Arithmetic | Figure |
 |---|---|---|
 | Runs | 150,000 × 1% | 1,500 a day; 0.2 a second at peak |
 | File calls added | 1,500 × 50 | 75,000 verb calls, policy steps and rows a day, half again the day's 150,000 |
 | File calls at peak | 0.2 × 50 | 10 a second beside the 20 of every other caller |
+| `sed` runs, part 8 | 150,000 × 0.65, at most: a measured log's count of `sed` a line, were every verb call a line | 97,500 a day; 13 a second at peak; about 6 file calls each for a 4 KB file |
 | Memory, worst case | 4 places of `lines` a core (`src/vfs/shell/budgets.py:28`) × 16 cores, an *assumption* × 1 GiB, wasiverse's default | 64 GiB, if every place holds a run at its ceiling |
 
-The second row is why a run's start is counted and pinned, and the last is why part 5 states its count and its memory budget as a product. Every part states its own cost against these rules, and a part that breaks one is not fit to build.
+The second row is why a run's start is counted and pinned. The `sed` row, added on 2026-12-17 from [part 8](part-8-each-name-has-one-home-and-sed-leaves-the-shell.md)'s measurement, is an upper bound on one word and is 65 times the Runs row: once `sed` leaves the shell each `sed` is a run, and part 8 prices it. The last row is why part 5 states its count and its memory budget as a product. Every part states its own cost against these rules, and a part that breaks one is not fit to build.
 
 - **A program's files are loaded once in a process, never once a call.** The Python module is 118,592,564 bytes (`artifacts.toml:24`). EXECUTED: it was loaded once across eight runs in one process and compiled at no run. A stored module is compiled once for each distinct body in a process and kept in memory (225 decision 8). Part 2 decides where the compiled cache is and whether a file system loads a program before the first caller's run pays for it.
 - **No verb call downloads anything.** A word whose files are absent is not listed and not found (spec 5 part 19 decision 19).
