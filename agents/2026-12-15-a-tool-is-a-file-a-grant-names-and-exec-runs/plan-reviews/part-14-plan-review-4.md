@@ -100,7 +100,13 @@ The part was built as written and failed. The three most likely ways, each INFER
 
 ## Disposition
 
-Not yet answered.
+Answered in the part on 2026-12-17, in its section "Answers to the third review of 2026-12-17"; each finding was checked against the lane's tree and needed no ruling. The answers have not been reviewed again.
+
+- M1: decision 20 reads the manifests a cut `read` left out in a further `read`, as decision 10 does, and prints the verb's words, status 2, for a manifest whose `read` alone is still cut; the Cost names it, and `test_a_check_is_three_calls_for_many_paths` gains the case under a `read_bytes` ceiling.
+- L1: decision 20 answers a `SKILL.md` the second `stat` answers as a directory as `holds no SKILL.md` and reads nothing; `test_skills_check_prints_ok_or_one_line_a_fault` gains the case.
+- L2: decision 12, the Scope and the Cost cite `src/vfs/paths.py:1020` and `src/vfs/session_guard.py:66`, `:287-304` and `:656-660`, at `018683f8`.
+- L3: decision 20's title is "A check is two calls of `stat` and one `read` a hundred manifests, made as the caller".
+- L4: `plan.md` names the views beside `/tmp` in its line on what `skills` leaves out, and `manifest_faults` and `ManifestFault` in part 14's row.
 
 ## Verdict
 
