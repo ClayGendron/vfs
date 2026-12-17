@@ -39,6 +39,8 @@ ADA = Authority.of(Principal("ada"))
 # The partial indexes that hold a live page's read work to the rows it returns.
 LIVE_CHILDREN = "ix_vfs_entries_live_children"
 LIVE_PATHS = "ix_vfs_entries_live_path"
+# The live rows by name: on Postgres it serves a children page's last rows at the cost of the children index.
+LIVE_NAMES = "ix_vfs_entries_live_name"
 
 
 class Page(NamedTuple):
@@ -213,7 +215,9 @@ class CursorContract:
         for page in pages:
             [(sql, parameters)] = paged_selects(page)
             indexes, visited = await plan_of(storage, sql, parameters)
-            assert LIVE_CHILDREN in indexes, indexes
+            # Where the engine counts its visits, the count is the pin, and either index of the live rows may serve.
+            served = {LIVE_CHILDREN} if visited is None else {LIVE_CHILDREN, LIVE_NAMES}
+            assert indexes and indexes <= served, indexes
             assert visited is None or visited <= 11
 
     async def test_a_live_page_keeps_its_index_on_statistics_that_predate_a_mass_delete(

@@ -1,6 +1,6 @@
 # Give Each Caller a Home
 
-This guide shows the home VFS gives each caller: one directory, `/home/<name>`, where that caller may always write, with no grant written by the host. It shows how a caller shares a file from its home, what the others then see, and how a host turns homes off. Use it when many people and their agents share one file system and each needs a place of its own.
+This guide shows the home VFS gives each caller: one directory beneath `/home` where that caller may always write, with no grant written by the host. It shows how a caller shares a file from its home, what the others then see, and how a host turns homes off. Use it when many people and their agents share one file system and each needs a place of its own.
 
 **A home is the one place a caller may always write.** A caller with exactly one subject has one, at `/home` and then a name made from that subject, such as `/home/ann`. A set of subjects acting together, the system and a caller with no name have none. The rule is built into how VFS compiles a caller's rights: no grant row is stored for it, so a thousand callers cost no thousand grants.
 
