@@ -851,7 +851,9 @@ class ServerOwner:
             self._carrier.stop()
         self._stream_refused = True
         opening = self._initial_ready is not None and not self._initial_ready.done()
-        if self._acts_as_caller and (self._connected or not opening):
+        live_or_reconnecting = self._connected or not opening
+        # A caller's live or reconnecting connection ends; during its first open the open is refused below.
+        if self._acts_as_caller and live_or_reconnecting:
             self._end_refused(generation)
             return
         if self._connected:

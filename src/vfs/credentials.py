@@ -227,8 +227,11 @@ class CredentialStore(Protocol):
     operation started, or the open it started. It is handed the request object
     ``get`` was asked with and the credential object it returned, and what it
     returns is not read. An operation that joined another's walk or open, a
-    walk nobody waits on, and the standing stream tell it nothing. A store with
-    no ``rejected`` is told nothing.
+    walk nobody waits on, and the standing stream of a live or reconnecting
+    connection tell it nothing. A 401 to the standing stream while the caller's
+    connection first opens is that open's own refusal, since the stream then
+    carries the credential of the open whose operation waits, and tells it
+    once. A store with no ``rejected`` is told nothing.
     """
 
     async def get(self, request: CredentialRequest) -> Credential | None: ...

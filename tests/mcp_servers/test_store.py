@@ -462,6 +462,9 @@ async def test_a_token_that_expired_refuses_no_caller(monkeypatch: pytest.Monkey
         assert (opened.exit_code, opened.errors[0].kind) == (126, ErrorKind.permission_denied)
         assert opened.errors[0].message.endswith(CALLER_REFUSED_DETAIL)
         assert stream.refused == [token_for(ANN)] and server.rpc_seen("tools/call") == []
+        # The stream carried the open's own credential while the open waited, so the open is refused.
+        assert len(store.rejected_with) == 1 and store.rejected_with[0][0] is store.asked[-1]
+        assert store.rejected_with[0][1] is store.answered[-1]
     finally:
         await fs.close()
 
