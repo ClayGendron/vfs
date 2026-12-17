@@ -265,6 +265,7 @@ class TestMountRebasing:
         # row paths are unchanged — an errorless result stays equal.
         result = Rows[EntryRow](rows=[entry("/a.md")])
         assert result.with_mount("") is result
+        assert result.without_mount("") is result
         assert result.without_mount("/") is result
         rooted = result.with_mount("/")
         assert rooted.paths == ("/a.md",)

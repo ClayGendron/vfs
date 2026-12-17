@@ -509,6 +509,53 @@ def test_dest_entry_converts_validation_error_into_invalid_at_global_dest() -> N
     assert (err.kind, err.path) == (ErrorKind.invalid, Path("/dst"))
 
 
+async def test_gate_cross_copy_refuses_a_destination_its_mount_reserves_in_the_face_words() -> None:
+    """Mutant: drop the destination check, and a pair a direct caller built under ``/.vfs`` reaches the write gate.
+
+    A router call cannot reach this check: its own mutation grammar and meta guard refuse such a destination first.
+    """
+    fs, _src, _dst = await _two_mounts()
+    src_mount = fs._resolve_terminal(Path("/src/f.txt")).mount
+    dest_mount = fs._resolve_terminal(Path("/dst/x")).mount
+    for dest_rel, words in (
+        ("/.vfs/x", "Cannot mutate beneath the reserved tree '/.vfs'"),
+        ("/.vfs/trash/x", "Cannot write beneath '/trash': vfs serves what is there"),
+    ):
+        pair = pairs_mod.CrossPair(Path("/src/f.txt"), Path("/f.txt"), Path(f"/dst{dest_rel}"), Path(dest_rel))
+        err = pairs_mod.gate_cross_copy(src_mount, dest_mount, pair, [])
+        assert err is not None
+        assert (err.kind, err.path) == (ErrorKind.invalid, Path(f"/dst{dest_rel}"))
+        assert words in str(err.message)
+    await fs.close()
+
+
+async def test_cross_copy_refusal_answers_invalid_for_a_first_page_destination_no_file_can_take() -> None:
+    """Mutant: drop the blank entry's refusal arm, and a destination at a mount's root reaches the write judgement.
+
+    A router call cannot send such a pair: a mount's root is busy to a copy before any proof runs.
+    """
+    fs, _src, _dst = await _two_mounts()
+    assert (await fs.write(path="/src/f.txt", content="hi", authority=SYSTEM)).success
+    src_mount = fs._resolve_terminal(Path("/src/f.txt")).mount
+    dest_mount = fs._resolve_terminal(Path("/dst/x")).mount
+    pair = pairs_mod.CrossPair(Path("/src/f.txt"), Path("/f.txt"), Path("/dst"), Path("/"))
+    noted: list[str] = []
+    answer = await pairs_mod.cross_copy_refusal(
+        pairs_mod.CrossMountGroup(src_mount, dest_mount, [pair]),
+        fs._dispatch_entry,
+        SYSTEM,
+        replace=False,
+        src_vids={},
+        dest_vids={},
+        authority=SYSTEM,
+        note_mount=noted.append,
+    )
+    assert answer is not None and answer.success is False
+    assert [(e.kind, e.path) for e in answer.errors] == [(ErrorKind.invalid, Path("/dst"))]
+    assert noted == []
+    await fs.close()
+
+
 async def test_non_db_source_edge_cases() -> None:
     async def run_case(handler: Any, pairs: list[tuple[str, str]]) -> Any:
         fs = AsyncVirtualFileSystem()

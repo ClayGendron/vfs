@@ -2474,9 +2474,6 @@ class AsyncVirtualFileSystem(Kernel):
             return refused("restore", busy)
         if (busy := self._busy_guard(dest_full, subtree=True)) is not None:
             return refused("restore", busy)
-        ok, reason = check_mount_target_path(dest_terminal.rel, dest_terminal.mount.path, verb="write")
-        if not ok:
-            return refused("restore", classified(ErrorKind.invalid, dest_full, detail=reason))
         extra_caps: tuple[Op, ...] = ("mkdir",) if parents else ()
         err = self._gate_entry(
             src_terminal.mount,
