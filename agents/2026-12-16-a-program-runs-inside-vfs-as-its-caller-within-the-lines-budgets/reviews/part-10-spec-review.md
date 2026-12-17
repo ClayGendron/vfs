@@ -97,27 +97,27 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-M1:
+M1: Fixed: decision 2 bounds a line naming a served word at `FIRST_LINE_BYTES`, 254 bytes, and a longer one answers `vfs.wrong_kind`, 126, "bad interpreter: the #! line is longer than 254 bytes" (`_LONG_LINE_DETAIL`, decision 5), while a shell line keeps decision 13's answer at any length; decision 13's title names the word and the argument as what reaches the program; "Not checked" carries the long-word probe's result; `test_the_longest_first_line_taken_and_the_first_refused` pins 254 taken and 255 refused. The figure is 254, not the fix text's 255: `BINPRM_BUF_SIZE` is 256 bytes and `#!` takes two of them.
 
-M2:
+M2: Fixed: "Earlier decisions this reverses" gains "Part 6 decision 6, in form alone", in the fix text's words; the plan's row was given its half by the plan's keeper.
 
-L1:
+L1: Fixed: decision 5, `bash FILE`'s call narrows with `assert not isinstance(loaded, WordScript)`.
 
-L2:
+L2: Fixed: Tests, `tests/shell/test_lookup.py:578` stores and `:613-622` asserts `#!/usr/bin/ruby`.
 
-L3:
+L3: Fixed: decision 12 cites the jq probe (EXECUTED) and POSIX `awk` (READ); "Left as it is" says `jq` refuses a byte-order mark, 3; `jq` is struck from "Not checked".
 
-L4:
+L4: Fixed: decision 8's reason, in the fix text's words.
 
-L5:
+L5: Fixed: decision 2, a `#!` argument not encodable as UTF-8 answers row 3; a case in `test_the_longest_first_line_taken_and_the_first_refused`.
 
-L6:
+L6: Fixed: choice 1 says the wider side and why.
 
-L7:
+L7: Fixed: "What the docs must say", the `shell.md` bullet names each of a program's names.
 
-L8:
+L8: Fixed: decision 6 lists the consultation's refusal (`base.py:3863`).
 
-L9:
+L9: Fixed: `test_a_first_line_argument_of_help_reaches_the_program` added; decision 14 says what pins its halves and why a change between reads is not tested.
 
 ## Verdict
 
