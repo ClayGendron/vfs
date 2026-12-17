@@ -18,7 +18,7 @@ import json
 import random
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from uuid import UUID
 
 import pytest
@@ -32,6 +32,7 @@ from tests.support.oracles.grants import GrantWorld, set_rank
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import is_statistics_statement
 from vfs.authority import EVERYONE_NAME, Authority, Principal
+from vfs.deadline import row_ceiling
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Edge, Entry
 from vfs.models.rows import LIVE_CHILDREN_INDEX, build_vfs_tables
@@ -599,6 +600,8 @@ async def test_a_listing_names_the_children_and_the_roads_the_pointwise_oracle_n
     there names no live path. Every caller lists every live directory of its world and the mount's root.
     On a server a listing in a world that lost nothing sends no statement after the one that reads the
     children: only a trashed row standing first beneath a hidden directory leaves its road to a later one.
+    In one world in four, some of each kind, every directory is listed again two rows a page, which names
+    the same children in the same order.
     """
     rng = random.Random(1717)
     worlds = {f"/w{n:02d}": _placed(random_world(rng, layout), f"/w{n:02d}", f"w{n:02d}") for n in range(PLACED)}
@@ -630,6 +633,11 @@ async def test_a_listing_names_the_children_and_the_roads_the_pointwise_oracle_n
                     if env_var is not None and number % 3 == 0:
                         assert _sent_after_the_children(sent) == 0, context
                         settled += len(_listing_statements(sent))
+                    if number % 4 == 0:
+                        paged = await _pages(storage, directory, who, limit=2)
+                        named = [(str(row.path), row.populated == LIST_FIELDS) for row in paged.rows]
+                        assert named == expected, context
+                        assert paged.road_checks == 0 or env_var is None or number % 3 != 0, context
             # The mount's root holds every world: a caller sees its own top and the tops everyone may list.
             subject = f"{top[1:]}{USERS[0]}"
             shown = await storage.ls(path=Path("/"), authority=Authority.of(Principal(subject)))
@@ -639,6 +647,9 @@ async def test_a_listing_names_the_children_and_the_roads_the_pointwise_oracle_n
             mount.owners = {path: owner for w in worlds.values() for path, owner in w.owners.items()}
             tops = _listing_of(mount, subject, {"/", *everything}, {"/", *set().union(*folders.values())}, "/")
             assert [(str(row.path), row.populated == LIST_FIELDS) for row in shown.rows] == tops, (subject, top)
+            if number % 4 == 0:
+                paged = await _pages(storage, "/", Authority.of(Principal(subject)), limit=5)
+                assert [(str(row.path), row.populated == LIST_FIELDS) for row in paged.rows] == tops, (subject, top)
         assert listings > PLACED and (settled > PLACED // 3) == (env_var is not None)
 
 
@@ -652,7 +663,9 @@ async def test_a_listing_settles_each_kind_of_road_and_each_kind_of_dead_end(env
     byte below ``/``. A directory with many children the walks would find and few hidden ones is listed the
     same: the walks stop at the number hidden and each directory past them is probed alone. Where a trashed
     row stands first beneath such a directory the probe settles nothing, and that directory alone is left
-    to a later statement.
+    to a later statement. Each directory lists the same a page at a time, at one row a page, at four and at
+    more than it holds, and under a row ceiling as far as the ceiling: every read of the children settles
+    the roads of the rows it read, a page that starts past the first child included.
     """
     async with _engine_leg(env_var) as storage:
         roads = await _seed_roads(storage)
@@ -665,6 +678,22 @@ async def test_a_listing_settles_each_kind_of_road_and_each_kind_of_dead_end(env
             if env_var is not None:
                 assert (_sent_after_the_children(sent) == 0) == (directory != UNSETTLED), directory
                 assert len(_listing_statements(sent)) == 1, directory
+            for limit in (1, 4, 100):
+                paged = await _pages(storage, directory, ann, limit=limit)
+                names = [(row.path.name, row.populated == LIST_FIELDS) for row in paged.rows]
+                assert names == expected, (directory, limit)
+                if env_var is not None:
+                    # A short page walks few steps, so a trashed row standing first is met more often than whole.
+                    assert paged.road_checks == 0 or directory in TRASH_BENEATH, (directory, limit)
+                    assert _listing_statements(paged.reads) == paged.reads, (directory, limit)
+            with row_ceiling(2), _sent(storage) as sent:
+                capped = await storage.ls(path=Path(directory), authority=ann)
+            assert [(row.path.name, row.populated == LIST_FIELDS) for row in capped.rows] == expected[:2], directory
+            if env_var is not None:
+                assert _sent_after_the_children(sent) == 0 or directory == UNSETTLED, directory
+                assert len(_listing_statements(sent)) == len(_children_reads(sent)), directory
+            # Seventy dead ends sort before the first road: a ceiling of two reads past the first sixty-four.
+            assert len(_children_reads(sent)) == (2 if directory == "/wide" else 1), directory
 
 
 @pytest.mark.parametrize("env_var", EITHER_ENGINE)
@@ -721,7 +750,8 @@ async def test_postgres_settles_a_listings_roads_in_work_that_follows_the_hidden
     read of its children and nothing else; the grants are read through their key once per principal; the
     walks of the owner and the level indexes stop at the number of hidden directories, however many
     children hold a row they would find; and every read of the entries is a seek of the one index its
-    shape fits, the same seeks as often whatever the statistics say.
+    shape fits, the same seeks as often whatever the statistics say. A page from the first child and a
+    page from the middle are held to the same, by the rows the page read.
     """
     async with server_storage(env_var) as storage:
         assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
@@ -1371,10 +1401,40 @@ def _listing_statements(sent: Sequence[tuple[str, Any]]) -> list[tuple[str, Any]
     return [(sql, values) for sql, values in sent if "parent_id" in sql and "vfs_principal_closure" in sql]
 
 
+def _children_reads(sent: Sequence[tuple[str, Any]]) -> list[int]:
+    """The positions among *sent* of the statements that read a directory's children."""
+    return [number for number, (sql, _) in enumerate(sent) if "parent_id" in sql]
+
+
 def _sent_after_the_children(sent: Sequence[tuple[str, Any]]) -> int:
-    """How many statements follow the last read of a directory's children: the road checks of a listing."""
-    reads = [number for number, (sql, _) in enumerate(sent) if "parent_id" in sql]
-    return len(sent) - 1 - reads[-1] if reads else 0
+    """How many statements of one call follow its first read of the children and read none: its road checks."""
+    reads = _children_reads(sent)
+    return len(sent) - reads[0] - len(reads) if reads else 0
+
+
+class _Paged(NamedTuple):
+    """A listing read a page at a time: its rows, its reads of the children, and the road checks between them."""
+
+    rows: list[Any]
+    reads: list[tuple[str, Any]]
+    road_checks: int
+
+
+async def _pages(storage: DatabaseStorage, directory: str, who: Authority, *, limit: int) -> _Paged:
+    """*who*'s listing of *directory*, read *limit* rows a page from the first page to the last."""
+    paged = _Paged([], [], 0)
+    after: Path | None = None
+    while True:
+        with _sent(storage) as sent:
+            page = await storage.ls(path=Path(directory), after=after, limit=limit, authority=who)
+        assert page.success is True, (directory, after, page.errors)
+        assert len(page.rows) <= limit
+        reads = [sent[number] for number in _children_reads(sent)]
+        checks = paged.road_checks + _sent_after_the_children(sent)
+        paged = _Paged([*paged.rows, *page.rows], [*paged.reads, *reads], checks)
+        if page.next_after is None:
+            return paged
+        after = Path(page.next_after)
 
 
 # The hidden children of ``/d`` that are on the road to a row ann may name, and the children shown bare.
@@ -1388,6 +1448,10 @@ CAP_SHOWN = tuple(f"s{n:02d}" for n in range(12))
 
 # The directory whose walks stop before its five hidden children, two of them with a trashed row standing first.
 UNSETTLED = "/tomb"
+# The rows of a page whose plan is read.
+PAGE = 6
+# The directories with a trashed row beneath a hidden child, which a probe may meet first.
+TRASH_BENEATH = ("/d", UNSETTLED)
 TOMB_SHOWN = tuple(f"t{n:02d}" for n in range(8))
 
 
@@ -1400,7 +1464,8 @@ async def _seed_roads(storage: DatabaseStorage) -> dict[str, list[tuple[str, boo
     and ``x``, ``y`` and ``z`` after. ``/tomb`` holds eight shown children and five hidden after them. A
     trashed row of ann's stands first beneath ``x``, with a live one behind it, and beneath ``y`` and ``z``,
     with none; a trashed row everyone could read stands alone beneath ``w``. ``z`` holds a row everyone may
-    read and ``zz`` a live row of ann's.
+    read and ``zz`` a live row of ann's. ``/wide`` is itself hidden and on the road: seventy dead ends
+    sort before the three children that hold a row of ann's.
     """
     assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
     owned = {"/d/mine.txt": "ann", "/d/owned/deep/mine.txt": "ann", "/d/foreign/deep/theirs.txt": "bob"}
@@ -1415,6 +1480,8 @@ async def _seed_roads(storage: DatabaseStorage) -> dict[str, list[tuple[str, boo
     plain += ["/d/c0/in/f.txt", "/d/direct/f.txt", "/d/direct0/f.txt", "/d/trash/pub/f.txt", "/d/secret.txt"]
     plain += [f"/d/lvl-{level}/pub/f.txt" for level in LEVEL_RANK]
     plain += ["/cap/x/f.txt", "/cap/z/pub/f.txt", "/tomb/w/pub/f.txt", "/tomb/y/k.txt", "/tomb/z/pub/f.txt"]
+    owned |= {f"/wide/r{n}/mine.txt": "ann" for n in range(3)}
+    plain += [f"/wide/h{n:02d}/f.txt" for n in range(70)]
     await _write(storage, [*plain, *owned], owners=owned)
     hidden = [f"/d/{name}" for name in (*ROADS, *DEAD_ENDS, "direct", "trash", "secret.txt")]
     hidden += [f"/cap/{name}" for name in ("a", "x", "y", "z")] + [
@@ -1443,7 +1510,7 @@ async def _seed_roads(storage: DatabaseStorage) -> dict[str, list[tuple[str, boo
     cap = dict.fromkeys(CAP_SHOWN, True) | {"a": True, "y": True, "z": True}
     tomb = dict.fromkeys((*TOMB_SHOWN, "x", "z", "zz"), True)
     listed = {"/d": sorted(d.items()), "/cap": sorted(cap.items()), UNSETTLED: sorted(tomb.items())}
-    return listed | {"/cap/s00": [("mine.txt", False)]}
+    return listed | {"/cap/s00": [("mine.txt", False)], "/wide": [(f"r{n}", True) for n in range(3)]}
 
 
 async def _check_listing_plans(storage: DatabaseStorage) -> list[list[tuple[str, str, int]]]:
@@ -1457,10 +1524,15 @@ async def _check_listing_plans(storage: DatabaseStorage) -> list[list[tuple[str,
     entry, grants, closure = host.tables.entry.name, host.tables.grants.name, host.tables.principal_closure.name
     walked = ("ix_vfs_entries_owner_id", "ix_vfs_entries_everyone_path")
     seeks: list[list[tuple[str, str, int]]] = []
-    for directory, hidden in (("/d", len(ROADS) + len(DEAD_ENDS) + 2), ("/cap", 4), (UNSETTLED, 5), ("/cap/s00", 0)):
+    whole: list[tuple[str, int, Path | None, int | None]] = [("/d", len(ROADS) + len(DEAD_ENDS) + 2, None, None)]
+    whole += [("/cap", 4, None, None), (UNSETTLED, 5, None, None), ("/cap/s00", 0, None, None)]
+    # A page reads one row past its limit, and its walks are held to the rows it read.
+    pages = [("/d", PAGE + 1, None, PAGE), ("/d", PAGE + 1, Path("/d/c"), PAGE)]
+    for directory, hidden, after, limit in whole + pages:
         with _sent(storage) as sent:
-            assert (await storage.ls(path=Path(directory), authority=ann)).success is True
-        ((sql, values),) = _listing_statements(sent)
+            assert (await storage.ls(path=Path(directory), after=after, limit=limit, authority=ann)).success is True
+        assert limit is not None or len(_listing_statements(sent)) == 1, directory
+        sql, values = _listing_statements(sent)[0]
         made: list[tuple[int, list[tuple[str, str, int]]]] = []
         for generic in (False, True):
             async with host.session_factory() as session:

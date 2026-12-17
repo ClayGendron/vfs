@@ -20,6 +20,11 @@ and not the directory:
 - a hidden child past the point a walk stopped is asked alone for the
   first key beneath it (:func:`first_beneath`).
 
+A page of the children is read the same way: the children after a
+name, at most so many of them, and the grants and the walks between
+the first and the last child the page read, so a page costs what the
+page holds.
+
 Nothing but the read of the children runs when none of them is hidden.
 Every read of the entries is one of two shapes that leave the planner
 a single index: the first key at or after a point in an index's own
@@ -31,6 +36,7 @@ decides which verdicts it may use
 (:meth:`~vfs.storage.grants.Rights.judged_by_rows`).
 
     stmt = children_with_roads(entry, read, parent_id, "/users", columns, sided)
+    page = children_with_roads(entry, read, parent_id, "/users", columns, sided, after="u0100", limit=101)
 """
 
 from __future__ import annotations
@@ -93,18 +99,28 @@ class Inside(NamedTuple):
     Every path inside the directory lies strictly between *lo*, the
     directory's path and a slash, and *hi*, the same with the slash
     replaced by the byte after it. *start* is the position of the first
-    character after *lo*.
+    character after *lo*. What a statement reads of the directory lies
+    between *first* and *last*: the whole of it, or one page.
     """
 
     lo: ColumnElement[Any]
     hi: ColumnElement[Any]
     start: ColumnElement[int]
+    first: ColumnElement[Any]
+    last: ColumnElement[Any]
 
     @classmethod
-    def of(cls, directory: str, kind: TypeEngine[Any]) -> Inside:
-        """The directory at the stored path *directory*, its bounds bound as values of the path column's *kind*."""
+    def of(cls, directory: str, kind: TypeEngine[Any], after: str | None = None) -> Inside:
+        """The directory at the stored path *directory*, its bounds bound as values of the path column's *kind*.
+
+        With *after*, a child's name, what is read starts at that
+        child's path: its later siblings sort after it, and so does
+        everything beneath them.
+        """
         stem = "" if directory == ROOT else directory
-        return cls(literal(stem + "/", kind), literal(stem + "0", kind), literal(len(stem) + 2))
+        lo, hi = literal(stem + "/", kind), literal(stem + "0", kind)
+        first = lo if after is None else literal(f"{stem}/{after}", kind)
+        return cls(lo, hi, literal(len(stem) + 2), first, hi)
 
 
 # ---------------------------------------------------------------------------
@@ -119,11 +135,17 @@ def children_with_roads(
     directory: str,
     columns: Sequence[ColumnElement[Any]],
     sided: Sequence[ColumnElement[bool]],
+    *,
+    after: str | None = None,
+    limit: int | None = None,
 ) -> Select[Any]:
     """The live children of *directory* in name order: ``parent_id``, *columns*, and each one's :data:`ROAD` verdict.
 
     *parent_id* is the directory's own row and *sided* the liveness
-    terms of its side. A child is judged when it is a directory that
+    terms of its side. With *after* the children are those whose name
+    sorts after it, and with *limit* the first so many of them: the
+    grants are then read, and the indexes walked, no further than the
+    last child read. A child is judged when it is a directory that
     neither its label nor its owner shows the caller and no grant of
     the caller's names it; every other child carries NULL. A judged
     child is on the road when a live row lies strictly beneath it that
@@ -132,12 +154,12 @@ def children_with_roads(
     it is a trashed row and which nothing else puts on the road,
     carries NULL as well: it is left to the caller.
     """
-    inside = Inside.of(directory, entry.c.path.type)
+    inside = Inside.of(directory, entry.c.path.type, after)
     subject = literal(read.subject, entry.c.owner_id.type)
     ranks = sorted(LEVEL_RANK[level] for level in read.levels)
     shown = list(dict.fromkeys([entry.c.parent_id, *columns]))
     unshown = (entry.c.kind == "directory") & (entry.c.everyone_level < ranks[0])
-    kids = (
+    page = (
         select(
             *shown,
             entry.c.path.label(_PATH),
@@ -147,10 +169,14 @@ def children_with_roads(
         .where(entry.c.parent_id == parent_id, *sided)
         # Ordered as the plain read of the children is, so the planner is left the same index for it.
         .order_by(entry.c.parent_id, entry.c.name)
-        .cte("kids")
-        .prefix_with("MATERIALIZED")
     )
+    if after is not None:
+        page = page.where(entry.c.name > after)
+    kids = (page if limit is None else page.limit(limit)).cte("kids").prefix_with("MATERIALIZED")
     child = kids.c[_PATH]
+    if limit is not None:
+        # The greatest bound, not the last child's: beneath ``a`` sorts after ``a!`` and everything beneath that.
+        inside = inside._replace(last=select(func.max(child.concat(_ZERO))).scalar_subquery())
 
     granted = _granted(read, inside, select(_ONE).select_from(kids).where(kids.c[_HIDDEN]).exists())
     beneath_it = granted.op("->")(child)
@@ -285,10 +311,10 @@ def _walk(entry: Table, lead: str, leads: FromClause, inside: Inside, count: Sca
     than there are hidden children: a walk that found a key at that
     step was stopped, and the children past that key are not settled.
     """
-    first = walk_step(entry, lead, leads.c.lead, inside.lo, inside.hi).correlate(leads).lateral("s")
+    first = walk_step(entry, lead, leads.c.lead, inside.first, inside.last).correlate(leads).lateral("s")
     start = select(leads.c.lead, first.c.p, first.c.live, _ONE.label("n")).select_from(leads.join(first, true()))
     walk = start.where(count > literal_column("0")).cte(name, recursive=True)
-    following = walk_step(entry, lead, walk.c.lead, _beyond(walk.c.p, walk.c.live, inside), inside.hi)
+    following = walk_step(entry, lead, walk.c.lead, _beyond(walk.c.p, walk.c.live, inside), inside.last)
     step = following.correlate(walk).lateral("s")
     return walk.union_all(
         select(walk.c.lead, step.c.p, step.c.live, walk.c.n + _ONE)
@@ -310,11 +336,11 @@ def _walked(walks: Sequence[Any], inside: Inside) -> ScalarSelect[Any]:
 
 
 def _granted(read: GrantsRead, inside: Inside, wanted: ColumnElement[bool]) -> ScalarSelect[Any]:
-    """The caller's grants inside the directory, by child: one JSON object of child to the prefixes at or beneath it.
+    """The caller's grants in what is read of the directory, by child: a JSON object of child to the prefixes there.
 
     The grants are read once, through the closure, and only when *wanted*.
     """
-    held = held_between(read, inside.lo, inside.hi).where(wanted).subquery("inside")
+    held = held_between(read, inside.first, inside.last).where(wanted).subquery("inside")
     child, _ = child_of(held.c.prefix, inside)
     placed = select(child.label("child"), held.c.prefix).subquery("placed")
     by_child = select(placed.c.child, func.jsonb_agg(placed.c.prefix).label("prefixes")).group_by(placed.c.child)

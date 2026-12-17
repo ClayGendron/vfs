@@ -55,15 +55,16 @@ def test_the_statement_reads_the_children_once_and_the_callers_grants_once() -> 
     assert text.rstrip().endswith("ORDER BY kids.road_name") and f"AS {ROAD}" in text
 
 
-def test_every_other_read_of_the_entries_is_a_first_key_or_the_live_row_at_one_path() -> None:
+@pytest.mark.parametrize("page", [{}, {"after": "u0100", "limit": 101}], ids=["whole", "page"])
+def test_every_other_read_of_the_entries_is_a_first_key_or_the_live_row_at_one_path(page: dict[str, Any]) -> None:
     """Guards a read the planner can turn: a liveness term beside a path, or a range with a filter.
 
     Beside the children, the entries are read under two aliases. One is the first key at or after a point in
     the order of the index its lead names, with nothing else to filter it. The other is the live row at one
     path, through the unique key of the path and the generation. No term asks for a row with no deletion
-    time but the one that reads the children.
+    time but the one that reads the children. A page of the children reads the entries no other way.
     """
-    text, _ = _statement()
+    text, _ = _statement(**page)
     aliases = re.findall(r"FROM vfs_entries AS (\w+)", text)
     assert set(aliases) == {"o", "r"}
     first_keys = re.findall(r"WHERE \(o\.(\w+), o\.path\) >= \(.+\) ORDER BY o\.(\w+), o\.path \n LIMIT 1\)", text)
@@ -102,6 +103,25 @@ def test_a_directory_is_bound_by_its_slash_and_the_byte_after_it(directory: str,
     assert set(bounds) <= set(values.values())
 
 
+def test_a_page_reads_the_children_after_a_name_and_nothing_past_the_last_child_it_read() -> None:
+    """Guards a page that costs the directory: grants read and indexes walked to the directory's end.
+
+    The children are those after the name, the first so many, inside the read that the rest of the
+    statement takes them from. The grants and the walks start at the path of the child the page follows
+    and stop at the greatest bound among the children read. That is not the last child's: everything
+    beneath ``a`` sorts after ``a!`` and all beneath it. A whole listing keeps the directory's bounds.
+    """
+    text, values = _statement(after="u0100", limit=101)
+    kids = text[: text.index("granted AS MATERIALIZED")]
+    assert re.search(r"vfs_entries\.name > %\(\w+\)s ORDER BY vfs_entries\.parent_id, vfs_entries\.name \n LIMIT", kids)
+    assert {"/users/u0100", 101} <= set(values.values()) and "/users0" not in values.values()
+    last = "(SELECT max(kids.road_path || '0') AS max_1 \nFROM kids)"
+    assert text.count(f"vfs_grants.path_prefix < {last}") == 1 and text.count(f"f.path < {last}") == 4
+    whole, bounds = _statement()
+    assert "max(kids.road_path" not in whole and "vfs_entries.name > " not in whole and "/users0" in bounds.values()
+    assert whole.count(" LIMIT ") == text.count(" LIMIT ") - 1
+
+
 # ---------------------------------------------------------------------------
 # What a listing does with the verdicts
 # ---------------------------------------------------------------------------
@@ -125,7 +145,7 @@ async def test_a_listing_takes_each_verdict_its_statement_gave_and_asks_the_road
         await _seed(storage)
         with _stand_in(monkeypatch, {"road": False, "dead": True, "tmp": True}) as asked, _sent(storage) as sent:
             listed = await storage.ls(path=Path("/d"), authority=ANN)
-        assert [row.path.name for row in listed.rows] == ["dead", "later", "shown"] and asked == ["/d"]
+        assert [row.path.name for row in listed.rows] == ["dead", "later", "shown"] and asked == [("/d", None, None)]
         assert _after_the_children(sent) > 0
         with _stand_in(monkeypatch, {"road": True, "dead": False, "later": True}), _sent(storage) as sent:
             listed = await storage.ls(path=Path("/d"), authority=ANN)
@@ -138,27 +158,50 @@ async def test_a_listing_takes_each_verdict_its_statement_gave_and_asks_the_road
         await storage.close()
 
 
-async def test_only_one_whole_live_directory_is_read_with_its_roads(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Guards the statement's reach: every other listing keeps the road check and builds no such statement.
+async def test_a_page_and_a_capped_listing_take_the_verdicts_of_the_rows_each_read_gave(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards a page or a listing under a row ceiling that asks the road check for what its read settled.
 
-    A page and a listing under a row ceiling read past a last row, several directories share one read, the
-    trash is read by path, and a tree and a glob read more than one directory's children. Each is answered
-    as it is with no statement to settle roads.
+    The stand-in's verdicts are the reverse of the truth, so the names say who decided. Each read of the
+    children is asked for the rows after the last name read and for no more than the batch, and a later
+    read's verdicts are used as the first's are.
+    """
+    storage = InMemoryStorage()
+    try:
+        await _seed(storage)
+        with _stand_in(monkeypatch, {"road": False, "dead": True, "later": False}) as asked:
+            first = await storage.ls(path=Path("/d"), limit=1, authority=ANN)
+            assert [row.path.name for row in first.rows] == ["dead"] and first.next_after is not None
+            # One row shown of the two read, so the page reads on from the last name for twice as many.
+            assert asked == [("/d", None, 2), ("/d", "later", 4)]
+            rest = await storage.ls(path=Path("/d"), after=Path(first.next_after), limit=5, authority=ANN)
+            assert [row.path.name for row in rest.rows] == ["shown"] and rest.next_after is None
+            assert asked[2:] == [("/d", "dead", 6)]
+            del asked[:]
+            with row_ceiling(1):
+                capped = await storage.ls(path=Path("/d"), authority=ANN)
+            assert [row.path.name for row in capped.rows] == ["dead"] and asked == [("/d", None, 64)]
+    finally:
+        await storage.close()
+
+
+async def test_several_directories_the_trash_a_tree_and_a_glob_keep_the_road_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards the statement's reach: it is built for one live directory read alone, and for nothing else.
+
+    Several directories share one read, the trash is read by path, whole or a page of it, and a tree and
+    a glob read more than one directory's children. Each is answered as it is with no statement to settle roads.
     """
     storage = InMemoryStorage()
     try:
         await _seed(storage)
         assert (await storage.delete(path=Path("/d/road/old"), authority=SYSTEM)).success is True
-
-        async def capped() -> Any:
-            with row_ceiling(1_000):
-                return await storage.ls(path=Path("/d"), authority=ANN)
-
         calls = {
-            "page": lambda: storage.ls(path=Path("/d"), limit=2, authority=ANN),
-            "capped": capped,
             "several": lambda: storage.ls(paths=[Path("/d"), Path("/d/shown")], authority=ANN),
             "trash": lambda: storage.ls(path=Path("/.vfs/trash/d/road/old"), authority=ANN),
+            "trash page": lambda: storage.ls(path=Path("/.vfs/trash/d/road/old"), limit=5, authority=ANN),
             "tree": lambda: storage.tree(path=Path("/d"), authority=ANN),
             "glob": lambda: storage.glob(patterns=("/d/*",), authority=ANN),
         }
@@ -169,7 +212,7 @@ async def test_only_one_whole_live_directory_is_read_with_its_roads(monkeypatch:
                 assert [str(row.path) for row in (await call()).rows] == plain[name], name
             assert asked == []
             assert [row.path.name for row in (await storage.ls(path=Path("/d"), authority=ANN)).rows] == ["shown"]
-            assert asked == ["/d"]
+            assert asked == [("/d", None, None)]
     finally:
         await storage.close()
 
@@ -196,12 +239,14 @@ async def _seed(storage: DatabaseStorage) -> None:
 
 
 @contextmanager
-def _stand_in(monkeypatch: pytest.MonkeyPatch, verdicts: dict[str, bool]) -> Generator[list[str]]:
+def _stand_in(
+    monkeypatch: pytest.MonkeyPatch, verdicts: dict[str, bool]
+) -> Generator[list[tuple[str, str | None, int | None]]]:
     """Every listing is given a read, and a statement that names *verdicts* by child name and none for the rest.
 
-    Yields the directories a statement was built for.
+    Yields each statement built: its directory, the name it reads after and its limit.
     """
-    asked: list[str] = []
+    asked: list[tuple[str, str | None, int | None]] = []
 
     def statement(
         entry: Table,
@@ -210,13 +255,17 @@ def _stand_in(monkeypatch: pytest.MonkeyPatch, verdicts: dict[str, bool]) -> Gen
         directory: str,
         columns: Sequence[ColumnElement[Any]],
         sided: Sequence[ColumnElement[bool]],
+        *,
+        after: str | None = None,
+        limit: int | None = None,
     ) -> Select[Any]:
         assert read is READ
-        asked.append(directory)
+        asked.append((directory, after, limit))
         verdict = case(*((entry.c.name == name, literal(said)) for name, said in verdicts.items()), else_=null())
         shown = dict.fromkeys([entry.c.parent_id, *columns])
         children = select(*shown, verdict.label(ROAD)).where(entry.c.parent_id == parent_id, *sided)
-        return children.order_by(entry.c.name)
+        children = children if after is None else children.where(entry.c.name > after)
+        return children.order_by(entry.c.name).limit(limit)
 
     with monkeypatch.context() as patched:
         patched.setattr(Visibility, "listing_read", lambda self, directory: READ)
@@ -247,11 +296,14 @@ def _after_the_children(sent: Sequence[str]) -> int:
 
 
 def _statement(
-    levels: tuple[GrantLevel, ...] = GRANTABLE_LEVELS, directory: str = "/users"
+    levels: tuple[GrantLevel, ...] = GRANTABLE_LEVELS,
+    directory: str = "/users",
+    after: str | None = None,
+    limit: int | None = None,
 ) -> tuple[str, dict[str, object]]:
     """The statement for ann's listing of *directory* as a server is sent it, and the values bound to it."""
     read = GrantsRead(TABLES.grants, TABLES.principal_closure, "ann", levels)
-    columns = [ENTRY.c.path, ENTRY.c.kind, ENTRY.c.parent_id]
-    stmt = children_with_roads(ENTRY, read, str(ULID()), directory, columns, [ENTRY.c.deleted_at.is_(None)])
+    columns, sided = [ENTRY.c.path, ENTRY.c.kind, ENTRY.c.parent_id], [ENTRY.c.deleted_at.is_(None)]
+    stmt = children_with_roads(ENTRY, read, str(ULID()), directory, columns, sided, after=after, limit=limit)
     compiled = stmt.compile(dialect=postgresql.dialect())
     return str(compiled), dict(compiled.params)
