@@ -106,27 +106,27 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-M1:
+M1: Applied. Confirmed by the prefix probe's output and `lib.rs:218`. Decision 17 holds the four-entry `MODULE_REFUSALS` and the reason naming the four `Display` strings; the Terms' "refused module" and the wasiverse facts name the wrong-type import; `test_each_module_wasiverse_refuses_answers_126` gains the mistyped `fd_write`; `test_a_refused_module_answers_wrong_kind_126_with_its_reason` covers four prefixes; choice 3's other side gains the typed exception.
 
-M2:
+M2: Decided by a third shape that vfs computes at the call site with no verb call: new decision 22 keys the compile by the stored path and the bytes. It appends a custom section `vfs.path` whose payload is the SHA-256 of a per-kernel salt and the full path. With the bytes alone as the key, a caller needs only a guess of the exact bytes and a writable folder to learn whether anyone ran them. With the path in the key, the question can be asked only of a file the caller may already read and run. At 1,000 callers of one shared 1 MiB module, the path key compiles once a process, at most 8.4 CPU seconds and 1 MiB of the cache's weight. A per-caller key compiles 1,000 times, 8,400 CPU seconds, and its 1,000 MiB of weight overflows the 128 MiB bound, so the cache thrashes past 128 callers. Every key leaves eviction. Other changes: decision 9's call; decision 21; the Security "What callers share" bullet; the Cost's bodies row, now 3 MiB a place; new choice 6, holding both other sides and the cost to reverse; `test_the_key_follows_the_path`; `test_a_module_is_compiled_once_for_its_path`. The old decisions 22 and 23 are now 23 and 24.
 
-M3:
+M3: Applied. Confirmed by the cores probe's output and `Cargo.toml:26`. The new figures are 8.4 CPU seconds a MiB over most cores, about 9 s of wall time a compile when every place compiles at once, and `RUN_PLACES` × 8.4 CPU seconds together. They replace the old figures in decision 4's reason, the Cost's compile row and its new "Compiles at once" row, the scale-cap bullet, Security's compile-bomb bullet, the docs bullet, the Problem and the wasiverse facts. Ask 4 is added, saying what the part does while it is unmet. "Not checked" names the 16-core extrapolation.
 
-M4:
+M4: Applied. "Earlier decisions this reverses" gains part 5 decisions 18 and 23 at this call site, spec 5 part 8 decision 8, and the plan's rows at `plan.md:205` and `:219`, written as already amended; decision 17's reason names the amendment. The plan and the earlier parts are not edited here.
 
-L1:
+L1: Applied to decision 6's fourth sentence, as given.
 
-L2:
+L2: Applied. Ask 3 gives 44 times its weight (the peak probe: 4.19 MiB leaving 186 MiB). The Cost's cache row reads 3 to 44 times, about 5.6 GiB, outside every place. It gains the process memory row, about 15 GiB at 16 cores and about 7.9 GiB at 4.
 
-L3:
+L3: Applied to the Cost's hash row, which now counts two SHA-256s.
 
-L4:
+L4: Applied. `test_hostile_modules_end_by_the_budgets` sets `fuel` to 100,000,000. The compile-count test, renamed `test_a_module_is_compiled_once_for_its_path`, carries a custom section naming the test.
 
-L5:
+L5: Applied in "Builds on".
 
-L6:
+L6: Applied at the end of decision 1.
 
-L7:
+L7: Applied in the `shell.md` bullet of "What the docs must say".
 
 ## Verdict
 
