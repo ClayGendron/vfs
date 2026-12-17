@@ -3,27 +3,49 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Any, cast
 
+import pytest
 from sqlalchemy import select
 
-from vfs import AsyncVirtualFileSystem, Authority, Change, Decision, Edge, InMemoryStorage, Principal, policy, tool
+from tests.support.server_schemas import server_storage
+from tests.support.statements import recorded as recorded_statements
+from vfs import (
+    AsyncVirtualFileSystem,
+    Authority,
+    Change,
+    Decision,
+    Edge,
+    Entry,
+    InMemoryStorage,
+    Principal,
+    SQLiteStorage,
+    policy,
+    tool,
+)
+from vfs.ops import GRANT_OPS
 from vfs.paths import Path
-from vfs.results import ErrorKind, Rows, classified
+from vfs.results import ErrorKind, Graph, Outcome, Rows, classified
 from vfs.steps import MkedgeStep
 from vfs.tool_edges import TOOL_END_DETAIL, ToolEnd, at_face
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+    from pathlib import Path as FsPath
+
     from pytest import MonkeyPatch
 
     from vfs.models import EdgeChange
     from vfs.ops import Op
+    from vfs.storage.backends.database import DatabaseStorage
 
 SYSTEM = Authority.system()
 ANON = Authority.anonymous()
 ANN = Authority.of(Principal("ann"))
 BEN = Authority.of(Principal("ben"))
 ANCHOR = "/.vfs/bin/publish"
+ENGINES = [pytest.param("sqlite", id="sqlite"), pytest.param("postgres", marks=pytest.mark.postgres, id="postgres")]
 
 
 @tool
@@ -60,7 +82,26 @@ async def _anchors(storage: InMemoryStorage) -> list[dict[str, Any]]:
         return [dict(row._mapping) for row in found]
 
 
-def _spy(storage: InMemoryStorage, name: str) -> list[dict[str, Any]]:
+@asynccontextmanager
+async def engine_fs(engine: str, tmp_path: FsPath) -> AsyncGenerator[tuple[AsyncVirtualFileSystem, DatabaseStorage]]:
+    """A file system on a SQLite file or on a fresh Postgres schema, closed after."""
+    if engine == "sqlite":
+        storage: DatabaseStorage = SQLiteStorage(path=tmp_path / "edges.db")
+        fs = AsyncVirtualFileSystem(storage=storage)
+        try:
+            yield fs, storage
+        finally:
+            await fs.close()
+        return
+    async with server_storage("VFS_TEST_POSTGRES_URL") as server:
+        fs = AsyncVirtualFileSystem(storage=server)
+        try:
+            yield fs, server
+        finally:
+            await fs.close()
+
+
+def _spy(storage: object, name: str) -> list[dict[str, Any]]:
     """The keywords of every call of the storage's *name*, which still runs."""
     calls: list[dict[str, Any]] = []
     method = getattr(storage, name)
@@ -73,7 +114,7 @@ def _spy(storage: InMemoryStorage, name: str) -> list[dict[str, Any]]:
     return calls
 
 
-def _failure(result: Rows[Any]) -> tuple[ErrorKind | str, str | None]:
+def _failure(result: Outcome) -> tuple[ErrorKind | str, str | None]:
     assert result.success is False, result
     return result.errors[0].kind, None if result.errors[0].path is None else str(result.errors[0].path)
 
@@ -148,6 +189,18 @@ async def test_a_named_caller_links_a_shipped_word_on_a_closed_root() -> None:
     assert made[-1]["held"] == frozenset({Path("/.vfs/bin/grep")})
     from_word = await fs.mkedge(source="/bin/grep", target="/docs/b.md", edge_type="uses", authority=ANN)
     assert from_word.success, from_word.errors
+    home = await fs.write(path="/home/ann/x.md", content="x", parents=True, authority=ANN)
+    assert home.success, home.errors
+    assert (await fs.mkedge(source="/home/ann/x.md", target="/bin/grep", edge_type="uses", authority=ANN)).success
+    # Her walk from either file reaches the word, dressed as its manual's row.
+    walked = _spy(storage, "traverse")
+    for start in ("/docs/a.md", "/home/ann/x.md"):
+        reached = await fs.traverse("outbound", start, authority=ANN)
+        word = next(node for node in reached.nodes if node.path == "/bin/grep")
+        assert word.depth == 1 and word.mime_type == "text/plain" and word.executable is True
+    assert all(Path("/.vfs/bin/grep") in call["held"] for call in walked)
+    back = await fs.traverse("inbound", "/bin/grep", authority=ANN)
+    assert _walked(back)[0] == {"/bin/grep": 0, "/docs/a.md": 1, "/home/ann/x.md": 1}
     assert (await fs.rmedge(**edge, authority=ANN)).rows[0].status == "deleted"
     # The word is held by the catalogue, and a host's tool beside it is not.
     assert _failure(await fs.mkedge(source="/docs/a.md", target="/bin/publish", edge_type="uses", authority=ANN)) == (
@@ -369,3 +422,322 @@ async def test_an_anchor_the_root_cannot_write_refuses_the_batch(monkeypatch: Mo
     monkeypatch.setattr(storage, "write", unwritable)
     refused = await fs.mkedge(source="/docs/a.md", target="/bin/grep", edge_type="uses", authority=ANN)
     assert _failure(refused)[0] == ErrorKind.unavailable and made == []
+
+
+# ---------------------------------------------------------------------------
+# The walk
+# ---------------------------------------------------------------------------
+
+
+def _walked(graph: Graph) -> tuple[dict[str, int], list[tuple[str, str, str]]]:
+    """A walk's nodes by path with their depth, and its edges by source, type and target."""
+    assert graph.success, graph.errors
+    nodes = {str(node.path): node.depth for node in graph.nodes}
+    return nodes, sorted((str(edge.source), edge.type, str(edge.target)) for edge in graph.edges)
+
+
+async def test_an_edge_links_a_file_and_a_tool_and_a_walk_finds_each() -> None:
+    fs, _storage = await _closed()
+    assert (await fs.grant("/bin/publish", "ann", "read", authority=SYSTEM)).success
+    edge: dict[str, Any] = {"source": "/docs/a.md", "target": "/bin/publish", "edge_type": "uses"}
+    assert (await fs.mkedge(**edge, authority=ANN)).success
+    uses = [("/docs/a.md", "uses", "/bin/publish")]
+    outbound = await fs.traverse("outbound", "/docs/a.md", authority=ANN)
+    assert _walked(outbound) == ({"/docs/a.md": 0, "/bin/publish": 1}, uses)
+    inbound = await fs.traverse("inbound", "/bin/publish", authority=ANN)
+    assert _walked(inbound) == ({"/bin/publish": 0, "/docs/a.md": 1}, uses)
+    assert (await fs.rmedge(**edge, authority=ANN)).rows[0].status == "deleted"
+    assert _walked(await fs.traverse("outbound", "/docs/a.md", authority=ANN)) == ({"/docs/a.md": 0}, [])
+    assert _walked(await fs.traverse("inbound", "/bin/publish", authority=ANN)) == ({"/bin/publish": 0}, [])
+
+
+def _delegated(name: str) -> Any:
+    """A method that sends its keywords to the same method of the wrapped storage."""
+
+    async def call(self: _NoGrants, **kwargs: Any) -> Any:
+        if name in ("mkedge", "traverse"):
+            self.edges.append(kwargs)
+        return await getattr(self.inner, name)(**kwargs)
+
+    return call
+
+
+class _NoGrants:
+    """A root that keeps no grants: an in-memory storage with no grant verb and no rights question."""
+
+    name = "no-grants"
+    description = "Storage that keeps no grants."
+
+    def __init__(self) -> None:
+        self.inner = InMemoryStorage()
+        self.edges: list[dict[str, Any]] = []
+
+    def capabilities(self) -> frozenset[str]:
+        return self.inner.capabilities() - GRANT_OPS
+
+    read = _delegated("read")
+    stat = _delegated("stat")
+    ls = _delegated("ls")
+    tree = _delegated("tree")
+    glob = _delegated("glob")
+    grep = _delegated("grep")
+    write = _delegated("write")
+    edit = _delegated("edit")
+    delete = _delegated("delete")
+    restore = _delegated("restore")
+    destroy = _delegated("destroy")
+    mkdir = _delegated("mkdir")
+    move = _delegated("move")
+    copy = _delegated("copy")
+    mkedge = _delegated("mkedge")
+    rmedge = _delegated("rmedge")
+    traverse = _delegated("traverse")
+
+    async def close(self) -> None:
+        await self.inner.close()
+
+
+async def test_a_root_that_keeps_no_grants_links_and_walks_a_tool_with_nothing_held() -> None:
+    plain = _NoGrants()
+    fs = AsyncVirtualFileSystem(storage=cast("Any", plain))
+    fs.add_tool(publish)
+    assert (await fs.write(path="/docs/a.md", content="a", parents=True, authority=SYSTEM)).success
+    for tool_path in ("/bin/grep", "/bin/publish"):
+        linked = await fs.mkedge(source="/docs/a.md", target=tool_path, edge_type="uses", authority=ANN)
+        assert linked.success, linked.errors
+    walked = await fs.traverse("outbound", "/docs/a.md", authority=ANN)
+    assert _walked(walked)[0] == {"/docs/a.md": 0, "/bin/grep": 1, "/bin/publish": 1}
+    assert plain.edges and all("held" not in call for call in plain.edges)
+    await fs.close()
+    # A root that keeps grants it cannot read refuses the tool end and writes no anchor.
+    opaque = _GrantsNoRungs()
+    closed = AsyncVirtualFileSystem(storage=opaque)
+    refused = await closed.mkedge(source="/docs/a.md", target="/bin/grep", edge_type="uses", authority=ANN)
+    assert _failure(refused) == (ErrorKind.unsupported, "/")
+    assert "write" not in opaque.sent
+    await closed.close()
+
+
+async def test_a_dressed_node_carries_the_columns_named() -> None:
+    fs, _storage = await _closed()
+    assert (await fs.grant("/bin/publish", "ann", "read", authority=SYSTEM)).success
+    assert (await fs.mkedge(source="/docs/a.md", target="/bin/publish", edge_type="uses", authority=ANN)).success
+    columns = frozenset({"size_bytes", "mime_type"})
+    walked = await fs.traverse("outbound", "/docs/a.md", columns=columns, authority=ANN)
+    node = next(node for node in walked.nodes if node.path == "/bin/publish")
+    stat = (await fs.stat("/bin/publish", columns=columns, authority=ANN)).rows[0]
+    assert node.populated == stat.populated | {"depth"}
+    assert {name: getattr(node, name) for name in stat.populated} == {
+        name: getattr(stat, name) for name in stat.populated
+    }
+    assert node.depth == 1 and node.version is None
+
+
+async def test_a_hidden_tool_leaves_no_trace_in_a_walk() -> None:
+    async def world(with_tool: bool) -> tuple[AsyncVirtualFileSystem, SQLiteStorage]:
+        storage = SQLiteStorage(path=":memory:")
+        fs = AsyncVirtualFileSystem(storage=storage)
+        for path in ("/docs/a.md", "/docs/c.md"):
+            assert (await fs.write(path=path, content=path, parents=True, authority=SYSTEM)).success
+        assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.grant("/docs", "ann", "contribute", authority=SYSTEM)).success
+        if with_tool:
+            fs.add_tool(publish)
+            assert (await fs.grant("/docs", "ben", "contribute", authority=SYSTEM)).success
+            assert (await fs.grant("/bin/publish", "ben", "contribute", authority=SYSTEM)).success
+            for source, target in (("/docs/a.md", "/bin/publish"), ("/bin/publish", "/docs/c.md")):
+                assert (await fs.mkedge(source=source, target=target, edge_type="uses", authority=BEN)).success
+        return fs, storage
+
+    shown, hidden = await world(False), await world(True)
+    for method in ("outbound", "inbound", "neighborhood", "meet"):
+        for depth in (1, 2):
+            seeds = ("/docs/a.md", "/docs/c.md") if method == "meet" else ("/docs/a.md",)
+            answers = []
+            for fs, storage in (shown, hidden):
+                statements = recorded_statements(storage)
+                walked = await fs.traverse(method, paths=seeds, depth=depth, authority=ANN)
+                answers.append((_walked(walked), [(e.kind, e.path) for e in walked.errors], len(statements)))
+            assert answers[0] == answers[1], (method, depth)
+    for fs, _storage in (shown, hidden):
+        await fs.close()
+
+
+async def test_a_node_reached_only_through_a_removed_tool_is_removed() -> None:
+    fs, _storage = await _closed()
+    fs.add_tool(deploy)
+    assert (await fs.write(path="/docs/c.md", content="c", authority=SYSTEM)).success
+    assert (await fs.grant("/bin", "ann", "list", authority=SYSTEM)).success
+    for source, target in (("/docs/a.md", "/bin/deploy"), ("/bin/deploy", "/docs/c.md")):
+        assert (await fs.mkedge(source=source, target=target, edge_type="uses", authority=SYSTEM)).success
+    through = await fs.traverse("outbound", "/docs/a.md", depth=3, authority=ANN)
+    assert _walked(through)[0] == {"/docs/a.md": 0, "/bin/deploy": 1, "/docs/c.md": 2}
+    fs.remove_tool("deploy")
+    assert _walked(await fs.traverse("outbound", "/docs/a.md", depth=3, authority=ANN)) == ({"/docs/a.md": 0}, [])
+    assert _walked(await fs.traverse("meet", paths=("/docs/a.md", "/docs/c.md"), authority=ANN)) == ({}, [])
+    # A second route that passes no tool keeps the far file, at that route's distance.
+    for source, target in (("/docs/a.md", "/docs/b.md"), ("/docs/b.md", "/docs/c.md")):
+        assert (await fs.mkedge(source=source, target=target, edge_type="cites", authority=SYSTEM)).success
+    around = await fs.traverse("outbound", "/docs/a.md", depth=3, authority=ANN)
+    assert _walked(around) == (
+        {"/docs/a.md": 0, "/docs/b.md": 1, "/docs/c.md": 2},
+        [("/docs/a.md", "cites", "/docs/b.md"), ("/docs/b.md", "cites", "/docs/c.md")],
+    )
+    back = await fs.traverse("inbound", "/docs/c.md", depth=3, authority=ANN)
+    assert _walked(back)[0] == {"/docs/c.md": 0, "/docs/b.md": 1, "/docs/a.md": 2}
+    fs.add_tool(deploy)
+    rejoined = await fs.traverse("meet", paths=("/docs/a.md", "/docs/c.md"), depth=3, authority=ANN)
+    assert "/bin/deploy" in _walked(rejoined)[0]
+
+
+async def test_a_meeting_only_through_a_removed_tool_is_none() -> None:
+    fs, _storage = await _closed()
+    fs.add_tool(deploy)
+    assert (await fs.grant("/bin", "ann", "list", authority=SYSTEM)).success
+    for path in ("/docs/c.md", "/docs/e.md"):
+        assert (await fs.write(path=path, content=path, authority=SYSTEM)).success
+    links = (("/docs/a.md", "/docs/b.md"), ("/docs/b.md", "/docs/c.md"), ("/docs/c.md", "/bin/deploy"))
+    for source, target in (*links, ("/bin/deploy", "/docs/e.md")):
+        assert (await fs.mkedge(source=source, target=target, edge_type="uses", authority=SYSTEM)).success
+    seeds = ("/docs/a.md", "/docs/c.md", "/docs/e.md")
+    assert "/docs/e.md" in _walked(await fs.traverse("meet", paths=seeds, depth=3, authority=ANN))[0]
+    fs.remove_tool("deploy")
+    met = await fs.traverse("meet", paths=seeds, depth=3, authority=ANN)
+    assert _walked(met) == (
+        {"/docs/a.md": 0, "/docs/b.md": 1, "/docs/c.md": 0},
+        [("/docs/a.md", "uses", "/docs/b.md"), ("/docs/b.md", "uses", "/docs/c.md")],
+    )
+
+
+async def test_a_tools_node_is_its_row_by_rung() -> None:
+    fs, _storage = await _closed()
+    measured = Edge(source=Path("/docs/a.md"), target=Path("/bin/publish"), edge_type="uses", weight=0.5, distance=2.0)
+    assert (await fs.mkedge([measured], authority=SYSTEM)).success
+    assert (await fs.grant("/bin/publish", "ann", "read", authority=SYSTEM)).success
+    assert (await fs.grant("/docs", "ben", "read", authority=SYSTEM)).success
+    assert (await fs.grant("/bin/publish", "ben", "list", authority=SYSTEM)).success
+    read = await fs.traverse("outbound", "/docs/a.md", authority=ANN)
+    manual = next(node for node in read.nodes if node.path == "/bin/publish")
+    assert manual.depth == 1 and manual.mime_type == "text/plain" and manual.size_bytes
+    assert [(edge.weight, edge.distance) for edge in read.edges] == [(0.5, 2.0)]
+    listed = await fs.traverse("outbound", "/docs/a.md", authority=BEN)
+    bare = next(node for node in listed.nodes if node.path == "/bin/publish")
+    assert bare.depth == 1 and bare.populated == frozenset({"path", "kind", "depth"})
+    assert [(edge.type, edge.weight, edge.distance) for edge in listed.edges] == [("uses", None, None)]
+
+
+async def test_a_seed_at_a_tool() -> None:
+    fs, _storage = await _closed()
+    assert (await fs.grant("/bin/publish", "ann", "list", authority=SYSTEM)).success
+    lone = await fs.traverse("outbound", "/bin/publish", authority=ANN)
+    assert _walked(lone) == ({"/bin/publish": 0}, [])
+    nowhere = await fs.traverse("outbound", "/bin/nope", authority=ANN)
+    hidden = await fs.traverse("outbound", "/bin/publish", authority=BEN)
+    assert _failure(nowhere) == (ErrorKind.not_found, "/bin/nope")
+    assert _failure(hidden) == (ErrorKind.not_found, "/bin/publish")
+    assert nowhere.nodes == hidden.nodes == ()
+    assert _failure(await fs.traverse("outbound", "/bin/publish", authority=ANON)) == (
+        ErrorKind.unauthenticated,
+        "/bin/publish",
+    )
+    malformed = await fs.traverse("outbound", paths=("/bin/grep", "/docs/a\x00.md"), authority=ANN)
+    assert _failure(malformed)[0] == ErrorKind.invalid
+    word = await fs.traverse("inbound", paths=("/bin/grep", "/docs/a.md"), authority=ANN)
+    assert _walked(word)[0] == {"/bin/grep": 0, "/docs/a.md": 0}
+
+
+async def test_a_seed_at_a_tool_on_a_root_whose_grants_cannot_be_read_is_refused() -> None:
+    opaque = _GrantsNoRungs()
+    fs = AsyncVirtualFileSystem(storage=opaque)
+    walked = await fs.traverse("outbound", "/bin/grep", authority=ANN)
+    assert _failure(walked) == (ErrorKind.unsupported, "/")
+    await fs.close()
+    assert _failure(await fs.traverse("outbound", "/bin/grep", authority=ANN))[0] == ErrorKind.backend_unavailable
+
+
+async def test_a_walk_with_no_tool_asks_no_rights_question() -> None:
+    fs, storage = await _closed()
+    assert (await fs.mkedge(source="/docs/a.md", target="/docs/b.md", edge_type="cites", authority=SYSTEM)).success
+    asked = _spy(storage, "rungs_at")
+    assert _walked(await fs.traverse("outbound", "/docs/a.md", authority=ANN))[0] == {"/docs/a.md": 0, "/docs/b.md": 1}
+    assert asked == []
+    assert (await fs.grant("/bin/publish", "ann", "list", authority=SYSTEM)).success
+    assert (await fs.mkedge(source="/docs/a.md", target="/bin/publish", edge_type="uses", authority=SYSTEM)).success
+    asked.clear()
+    walked = await fs.traverse("outbound", "/docs/a.md", authority=ANN)
+    assert "/bin/publish" in _walked(walked)[0] and len(asked) == 1
+
+
+async def test_an_edge_outlives_its_tool_and_returns_with_the_name() -> None:
+    fs, _storage = await _closed()
+    fs.add_tool(deploy)
+    assert (await fs.grant("/bin/deploy", "ann", "contribute", authority=SYSTEM)).success
+    edge: dict[str, Any] = {"source": "/bin/deploy", "target": "/docs/a.md", "edge_type": "uses"}
+    assert (await fs.mkedge(**edge, authority=ANN)).success
+    assert (await fs.mkedge(source="/docs/b.md", target="/bin/deploy", edge_type="uses", authority=ANN)).success
+    fs.remove_tool("deploy")
+    assert _walked(await fs.traverse("inbound", "/docs/a.md", authority=ANN)) == ({"/docs/a.md": 0}, [])
+    assert _failure(await fs.mkedge(**edge, authority=ANN)) == (ErrorKind.not_found, "/bin/deploy")
+    assert [row.status for row in (await fs.rmedge(**edge, authority=ANN)).rows] == ["deleted"]
+    fs.add_tool(deploy)
+    left = await fs.traverse("outbound", "/docs/b.md", authority=ANN)
+    assert _walked(left) == ({"/docs/b.md": 0, "/bin/deploy": 1}, [("/docs/b.md", "uses", "/bin/deploy")])
+
+
+async def test_an_anchor_is_shown_by_no_verb() -> None:
+    fs, _storage = await _closed()
+    assert (await fs.mkedge(source="/docs/a.md", target="/bin/publish", edge_type="uses", authority=SYSTEM)).success
+    answers: list[Rows[Any]] = [
+        await fs.stat("/bin/publish", authority=SYSTEM),
+        await fs.ls("/bin", authority=SYSTEM),
+        await fs.tree("/", authority=SYSTEM),
+        await fs.read("/bin/publish", authority=SYSTEM),
+        await fs.glob("**", paths=("/bin",), authority=SYSTEM),
+        await fs.glob("**", authority=SYSTEM),
+        await fs.grep("Publish", paths=("/bin",), authority=SYSTEM),
+        await fs.search("publish", authority=SYSTEM),
+    ]
+    for answer in answers:
+        for row in answer.rows:
+            assert not str(row.path).startswith("/.vfs"), row
+            if row.path == "/bin/publish":
+                assert getattr(row, "version", None) is None, row
+
+
+async def test_a_moved_file_keeps_its_edge_to_a_tool() -> None:
+    fs, _storage = await _closed()
+    assert (await fs.mkedge(source="/docs/a.md", target="/bin/publish", edge_type="uses", authority=SYSTEM)).success
+    assert (await fs.move("/docs/a.md", "/docs/z.md", authority=SYSTEM)).success
+    walked = await fs.traverse("inbound", "/bin/publish", authority=SYSTEM)
+    assert _walked(walked) == ({"/bin/publish": 0, "/docs/z.md": 1}, [("/docs/z.md", "uses", "/bin/publish")])
+
+
+async def test_a_deleted_file_hides_its_edge_and_a_restore_returns_it() -> None:
+    fs, _storage = await _closed()
+    assert (await fs.mkedge(source="/docs/a.md", target="/bin/publish", edge_type="uses", authority=SYSTEM)).success
+    assert (await fs.delete("/docs/a.md", authority=SYSTEM)).success
+    assert _walked(await fs.traverse("inbound", "/bin/publish", authority=SYSTEM)) == ({"/bin/publish": 0}, [])
+    assert (await fs.restore("/docs/a.md", authority=SYSTEM)).success
+    walked = await fs.traverse("inbound", "/bin/publish", authority=SYSTEM)
+    assert _walked(walked)[0] == {"/bin/publish": 0, "/docs/a.md": 1}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("engine", ENGINES)
+async def test_a_batch_of_ten_thousand_edges_to_tools_asks_one_rights_question(engine: str, tmp_path: FsPath) -> None:
+    async with engine_fs(engine, tmp_path) as (fs, storage):
+        fs.add_tool(publish)
+        files = [Entry(path=Path(f"/docs/{n}.md"), content="x") for n in range(10_000)]
+        assert (await fs.write(entries=files, parents=True, authority=SYSTEM)).success
+        assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.grant("/docs", "ann", "contribute", authority=SYSTEM)).success
+        assert (await fs.grant("/bin/publish", "ann", "list", authority=SYSTEM)).success
+        asked, writes = _spy(storage, "rungs_at"), _spy(storage, "write")
+        batch = [
+            Edge(source=f.path, target=Path("/bin/publish" if n % 2 else "/bin/grep"), edge_type="uses")
+            for n, f in enumerate(files)
+        ]
+        made = await fs.mkedge(batch, authority=ANN)
+        assert made.success, made.errors[:3]
+        assert len(made.rows) == 10_000
+        assert len(asked) == 1 and len(writes) == 1

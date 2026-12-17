@@ -419,7 +419,7 @@ A kernel that is given no storage makes an `InMemoryStorage` for its root. A sto
 
 A tool is a host-written Python function (plain `def`, `async def`, or a callable object with `name=`) marked with `@tool` and registered on a [kernel](#kernel) via `add_tool`. Decorating a function returns a frozen `Tool` descriptor and registers nothing; no [storage](#storage) stores a tool.
 
-Once registered, the tool appears in the `/bin` [view](#view) at `/bin/<name>`, where its [manual](#manual) is served from the kernel's catalogue according to the caller's access level at that path (`list` for the bare name, `read` for the manual, `contribute` for `x`). A caller holding `none` gets the same answer as if the tool were never registered. See [Tools](python-api/tools.md).
+Once registered, the tool appears in the `/bin` [view](#view) at `/bin/<name>`, where its [manual](#manual) is served from the kernel's catalogue according to the caller's access level at that path (`list` for the bare name, `read` for the manual, `contribute` for `x`). A caller holding `none` gets the same answer as if the tool were never registered. See [Tools](python-api/tools.md). An edge may name a tool's path as either end, and a walk shows the tool by the caller's rung there.
 
 ## Trash
 

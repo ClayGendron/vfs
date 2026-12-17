@@ -197,6 +197,59 @@ async def fetch_note(name: str) -> str:
 
 Set `deadline=` (in seconds) on `@tool` when a tool needs a shorter or longer ceiling than the file system's default (`shell_deadline_ms`, 30 seconds). Write tools that talk to slow or hanging external services as `async def` so cancellation reaches them at the deadline instead of leaving a daemon thread occupying one of the file system's 32 plain-tool worker places. Each plain body that outlives its call logs one `WARNING` on `vfs.tools` naming the tool; while all 32 places are held, every later plain tool call answers `124` saying the tool did not start.
 
+## Step 8: Link a Skill to the Tool It Uses
+
+An edge may name a tool at `/bin/<name>` as either end. Link a skill's `SKILL.md` to the tool it uses with `mkedge`, and a walk from either finds the other: outbound from the skill reaches the tool, and inbound from the tool reaches every file that links to it. A tool end needs what a file end needs in its place: `contribute` at the tool's path to link from it, and `list` to link to it. Ada holds `contribute` at the skill and `contribute` at the tool:
+
+```python
+await fs.write(
+    path="/skills/count/SKILL.md",
+    content="Count the words of a draft with word_count.",
+    parents=True,
+    authority=system,
+)
+await fs.grant("/skills", "ada", "contribute", authority=system)
+linked = await fs.mkedge(
+    source="/skills/count/SKILL.md",
+    target="/bin/word_count",
+    edge_type="uses",
+    authority=ada,
+)
+assert linked.success
+
+uses = await fs.traverse(
+    "outbound", "/skills/count/SKILL.md", authority=ada
+)
+assert uses.paths == ("/skills/count/SKILL.md", "/bin/word_count")
+users = await fs.traverse("inbound", "/bin/word_count", authority=ada)
+assert "/skills/count/SKILL.md" in users.paths
+
+# Bob may not list the tool, so his walk does not reach it.
+await fs.grant("/skills", "bob", "read", authority=system)
+hidden = await fs.traverse(
+    "outbound", "/skills/count/SKILL.md", authority=bob
+)
+assert hidden.paths == ("/skills/count/SKILL.md",)
+```
+
+A tool's node is the tool's own row, by the caller's rung, as `stat` of its path answers it: its manual's facts at `read`, a bare row at `list`. A tool the caller may not list is in no walk, and neither is anything reached only through it. An edge outlives a tool that is removed: no walk shows it while no tool has the name, and it returns when a tool of that name is registered again. `rmedge` removes such an edge for a caller who holds `contribute` at the tool's path, whether or not a tool has the name now:
+
+```python
+fs.remove_tool("word_count")
+gone = await fs.traverse(
+    "outbound", "/skills/count/SKILL.md", authority=ada
+)
+assert gone.paths == ("/skills/count/SKILL.md",)
+removed = await fs.rmedge(
+    source="/skills/count/SKILL.md",
+    target="/bin/word_count",
+    edge_type="uses",
+    authority=ada,
+)
+assert removed.rows[0].status == "deleted"
+fs.add_tool(word_count)
+```
+
 ## Operational Notes
 
 - **Validators run before policies or approvals.** Any Pydantic validator (such as `AfterValidator`) on a tool's parameter runs for every caller who holds `contribute` before host policies or approvals are asked. Keep validators pure, side-effect-free, and non-blocking.

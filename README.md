@@ -143,7 +143,7 @@ Files and directories live in one namespace. The root keeps seven Unix names for
 /enterprise/auth.py                      an ordinary file in the host's tree
 ```
 
-Five of the seven (`bin`, `dev`, `mcp`, `proc`, `trash`) are views answered by the router and stored in no storage; `home` and `tmp` are held by the root storage. A deleted file stays addressable through the trash view, and `restore` brings it back. Chunks, versions and edges belong to their file and are reached through it, never by a path of their own.
+Five of the seven (`bin`, `dev`, `mcp`, `proc`, `trash`) are views answered by the router and stored in no storage; `home` and `tmp` are held by the root storage. A deleted file stays addressable through the trash view, and `restore` brings it back. Chunks, versions and edges belong to their file and are reached through it, never by a path of their own. An edge may also name a tool at `/bin/<name>`, so a skill links to the tool it uses and `traverse` finds each from the other; nothing is written beneath `/bin` by a caller.
 
 A skill has no special place either: any directory that holds a well-formed `SKILL.md` is one, wherever it is stored, and `fs.cli("skills /team", authority=agent)` lists each skill beneath `/team` the agent may read, its directory and its description, one a line.
 

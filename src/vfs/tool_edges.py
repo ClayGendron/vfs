@@ -1,11 +1,13 @@
-"""Edges at a tool's path: which ends name a tool, what a tool end needs, and where the storage is answered.
+"""Edges at a tool's path: which ends name a tool, what a tool end needs, and how a walk shows a tool.
 
 A tool is no stored row, and an edge is two row ids. So the kernel gives
 a tool path an anchor, one empty file at the tool's seam address in the
 root storage, and hands the storage each tool end at that address. The
 proof that the caller may name the end is the kernel's, by the rung it
 holds at the tool's path, and comes first: a refusal here writes no
-anchor and calls no storage.
+anchor and calls no storage. A walk reaches an anchor as any row; the
+kernel then shows the tool's own row in its place, by the caller's rung,
+and removes a tool the caller may not list with all it alone reached.
 
     end_in_view(Path("/bin/publish"))      # Path("/.vfs/bin/publish"), a tool end
     end_in_view(Path("/bin"))              # invalid: an edge inside /bin or /mcp names a tool
@@ -14,18 +16,19 @@ anchor and calls no storage.
 
 from __future__ import annotations
 
+from collections import deque
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
-from vfs.catalogue import ShippedWord, tool_rungs
-from vfs.models import Entry
+from vfs.catalogue import ShippedWord, tool_node, tool_rungs
+from vfs.models import EdgeRow, Entry, Node
 from vfs.paths import METADATA_ROOT, Path, face_address, seam_address, view_name
 from vfs.result_errors import TARGET_KEY
-from vfs.results import ErrorKind, ResultError, Rows, classified
+from vfs.results import ErrorKind, Graph, ResultError, Rows, classified
 from vfs.storage.grants import LEVEL_RANK
-from vfs.views import root_rights_mode
+from vfs.views import ask_rungs, root_rights_mode
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Collection, Iterable, Mapping, Sequence
 
     from vfs.authority import Authority
     from vfs.catalogue import Catalogue
@@ -67,12 +70,15 @@ def end_in_view(full: Path) -> Path | ResultError | None:
     are refused. A path of ``/mcp`` is left to the grammar, which refuses
     a change there.
     """
-    view = view_name(full)
-    if view not in _TOOLLESS_VIEWS:
+    if view_name(full) not in _TOOLLESS_VIEWS:
         return None
-    if view == "bin" and full.count("/") == 2:
-        return seam_address(full)
-    return classified(ErrorKind.invalid, full, detail=TOOL_END_DETAIL)
+    seam = tool_seam(full)
+    return classified(ErrorKind.invalid, full, detail=TOOL_END_DETAIL) if seam is None else seam
+
+
+def tool_seam(full: Path) -> Path | None:
+    """The seam address of *full* when it is a tool's path, ``/bin/<name>``, else ``None``."""
+    return seam_address(full) if view_name(full) == "bin" and full.count("/") == 2 else None
 
 
 # ---------------------------------------------------------------------------
@@ -92,7 +98,7 @@ async def prove_tool_ends(
     source of ``rmedge`` needs ``contribute`` alone, so an edge at a name
     no tool has now can still be removed.
     """
-    rungs = await tool_rungs(mount, list(dict.fromkeys(end.seam for end in ends)), who)
+    rungs = await _rungs(mount, list(dict.fromkeys(end.seam for end in ends)), who)
     if isinstance(rungs, list):
         return rungs
     refusals: list[ResultError] = []
@@ -113,6 +119,79 @@ def held_seams(catalogue: Catalogue, mount: Mount, seams: Iterable[Path], who: A
     if who.is_anonymous or who.is_system or root_rights_mode(mount.storage, mount.declared_caps) != "rungs_at":
         return frozenset()
     return frozenset(seam for seam in seams if _shipped(catalogue, seam))
+
+
+# ---------------------------------------------------------------------------
+# The walk
+# ---------------------------------------------------------------------------
+
+
+async def prove_seeds(
+    catalogue: Catalogue, mount: Mount, seeds: Sequence[ToolEnd], who: Authority
+) -> dict[Path, Rung] | list[ResultError]:
+    """The rung *who* holds at each seed at a tool, or the refusals of the seeds it may not name.
+
+    A seed that is no tool of the caller's catalogue, or one below
+    ``list``, is ``not_found`` as one no tool has; a caller with no name
+    below ``list`` is ``unauthenticated``.
+    """
+    rungs = await _rungs(mount, list(dict.fromkeys(seed.seam for seed in seeds)), who)
+    if isinstance(rungs, list):
+        return rungs
+    refusals: list[ResultError] = []
+    for seed in seeds:
+        hidden = LEVEL_RANK[rungs[seed.seam]] < LEVEL_RANK["list"]
+        if who.is_anonymous and hidden:
+            refusals.append(classified(ErrorKind.unauthenticated, seed.face))
+        elif hidden or not _registered(catalogue, seed.seam):
+            refusals.append(classified(ErrorKind.not_found, seed.face))
+    return refusals or rungs
+
+
+async def shown_walk(
+    catalogue: Catalogue,
+    mount: Mount,
+    graph: Graph,
+    *,
+    seeds: Collection[Path],
+    proven: Mapping[Path, Rung],
+    method: str,
+    columns: Collection[str] | None,
+    who: Authority,
+) -> Graph:
+    """*graph* with each anchor shown as its tool's row by the caller's rung, and every hidden one removed.
+
+    *seeds* are the walk's starts at the face and *proven* the rungs the
+    seeds at a tool were proven by. A node beneath the meta root that is
+    no tool the caller may list is removed with its edges, and what is
+    then no longer reached is removed too, each depth counted again. A
+    walk that holds no such node asks nothing and is answered as it is.
+    """
+    anchors = [node for node in graph.nodes if _beneath_meta(node.path)]
+    lone = [seam for seam in proven if seam not in {node.path for node in graph.nodes}]
+    if not anchors and not lone:
+        return _errors_at_face(graph)
+    rungs = dict(proven)
+    asked = sorted({node.path for node in anchors} - rungs.keys())
+    answered = await _rungs(mount, asked, who) if asked else {}
+    if isinstance(answered, dict):
+        rungs.update(answered)
+    shown: dict[Path, Node] = {}
+    for node in anchors:
+        dressed = tool_node(catalogue, node.path, rungs.get(node.path, "none"), columns, node.depth)
+        if dressed is not None:
+            shown[node.path] = dressed
+    nodes = [shown.get(node.path, node) for node in graph.nodes if node.path in shown or not _beneath_meta(node.path)]
+    nodes += [dressed for seam in lone if (dressed := tool_node(catalogue, seam, rungs[seam], columns, 0)) is not None]
+    bare = {face_address(seam) for seam in shown if LEVEL_RANK[rungs[seam]] < LEVEL_RANK["read"]}
+    edges = [
+        _edge_at_face(edge, bare)
+        for edge in graph.edges
+        if all(not _beneath_meta(end) or end in shown for end in (edge.source, edge.target))
+    ]
+    if len(shown) < len(anchors):
+        nodes, edges = _walked_again(nodes, edges, seeds, method)
+    return _errors_at_face(graph.model_copy(update={"nodes": tuple(nodes), "edges": tuple(edges)}))
 
 
 # ---------------------------------------------------------------------------
@@ -155,6 +234,13 @@ def at_face(result: Rows[EdgeChange], ends: Sequence[ToolEnd]) -> Rows[EdgeChang
 # ---------------------------------------------------------------------------
 
 
+async def _rungs(mount: Mount, seams: Sequence[Path], who: Authority) -> dict[Path, Rung] | list[ResultError]:
+    """The rung *who* holds at each of *seams*; a root whose grants cannot be read refuses, a word vfs ships too."""
+    if root_rights_mode(mount.storage, mount.declared_caps) == "unreadable_grants":
+        return await ask_rungs(mount.storage, mount.path, mount.declared_caps, seams, who)
+    return await tool_rungs(mount, seams, who)
+
+
 def _shipped(catalogue: Catalogue, seam: Path) -> bool:
     """Whether *seam* is the seam address of a word vfs ships in *catalogue*."""
     entry = catalogue.entries.get(seam.rsplit("/", 1)[-1])
@@ -180,6 +266,77 @@ def _registered(catalogue: Catalogue, seam: Path) -> bool:
     """Whether a tool of *catalogue* stands at *seam*."""
     entry = catalogue.entries.get(seam.rsplit("/", 1)[-1])
     return entry is not None and entry.seam == seam
+
+
+def _beneath_meta(path: Path) -> bool:
+    """Whether *path* lies beneath the storage's meta root, where only an anchor is reached by a walk."""
+    return path.startswith(METADATA_ROOT + "/")
+
+
+def _edge_at_face(edge: EdgeRow, bare: Collection[Path]) -> EdgeRow:
+    """*edge* with its ends at the face; one that touches a bare tool carries its type and no measure."""
+    source, target = face_address(edge.source), face_address(edge.target)
+    update: dict[str, object] = {"path": source, "source": source, "target": target}
+    if source in bare or target in bare:
+        update |= {"weight": None, "distance": None}
+    return edge.model_copy(update=update)
+
+
+def _walked_again(
+    nodes: list[Node], edges: list[EdgeRow], seeds: Collection[Path], method: str
+) -> tuple[list[Node], list[EdgeRow]]:
+    """What is still reached from *seeds* over *edges*, in the direction of *method*, each at its new depth.
+
+    Both ways for ``neighborhood`` and ``meet``; for ``meet``, a group of
+    nodes joined by the edges left that holds fewer than two seeds is no
+    meeting and is removed.
+    """
+    near: dict[Path, list[Path]] = {}
+    for edge in edges:
+        if method != "inbound":
+            near.setdefault(edge.source, []).append(edge.target)
+        if method != "outbound":
+            near.setdefault(edge.target, []).append(edge.source)
+    present = {node.path for node in nodes}
+    starts = [seed for seed in dict.fromkeys(seeds) if seed in present]
+    depth = dict.fromkeys(starts, 0)
+    queue = deque(starts)
+    while queue:
+        here = queue.popleft()
+        for there in near.get(here, ()):
+            if there in present and there not in depth:
+                depth[there] = depth[here] + 1
+                queue.append(there)
+    if method == "meet":
+        depth = _met(depth, near, starts)
+    kept = [node.model_copy(update={"depth": depth[node.path]}) for node in nodes if node.path in depth]
+    return kept, [edge for edge in edges if edge.source in depth and edge.target in depth]
+
+
+def _met(depth: dict[Path, int], near: Mapping[Path, list[Path]], starts: Sequence[Path]) -> dict[Path, int]:
+    """The part of *depth* whose group, joined by *near*, holds two seeds or more."""
+    group: dict[Path, int] = {}
+    for index, start in enumerate(starts):
+        if start in group:
+            continue
+        group[start] = index
+        queue = deque([start])
+        while queue:
+            for there in near.get(queue.popleft(), ()):
+                if there in depth and there not in group:
+                    group[there] = index
+                    queue.append(there)
+    counts: dict[int, int] = {}
+    for start in starts:
+        counts[group[start]] = counts.get(group[start], 0) + 1
+    return {path: hops for path, hops in depth.items() if counts.get(group[path], 0) > 1}
+
+
+def _errors_at_face(graph: Graph) -> Graph:
+    """*graph* with every error that names a path beneath the meta root named at the face instead."""
+    if not graph.errors:
+        return graph
+    return graph.model_copy(update={"errors": [_error_at_face(error, ()) for error in graph.errors]})
 
 
 def _error_at_face(error: ResultError, ends: Sequence[ToolEnd]) -> ResultError:
