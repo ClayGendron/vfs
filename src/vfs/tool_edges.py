@@ -22,8 +22,9 @@ from __future__ import annotations
 from collections import deque
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
-from vfs.catalogue import ShippedWord, tool_node, tool_rungs
-from vfs.mcp_servers.directory import server_tool, tool_leaf_node
+from vfs.catalogue import ShippedWord, tool_rungs, tool_stat_row
+from vfs.mcp_servers.directory import effective_mcp_deadline, parse_mcp_path, server_tool, tool_leaf_row
+from vfs.mcp_servers.pool import OPEN_TIMEOUT_DETAIL, PoolRefusal
 from vfs.models import EdgeRow, Entry, Node
 from vfs.paths import METADATA_ROOT, Path, face_address, seam_address, view_name
 from vfs.result_errors import TARGET_KEY
@@ -36,7 +37,7 @@ if TYPE_CHECKING:
 
     from vfs.authority import Authority
     from vfs.catalogue import Catalogue
-    from vfs.mcp_servers import ServerSource
+    from vfs.mcp_servers.registry import CallerServers
     from vfs.models import EdgeChange
     from vfs.mounts import Mount
     from vfs.ops import Rung
@@ -55,10 +56,17 @@ Position = Literal["source", "target"]
 
 
 class Tools(NamedTuple):
-    """Where the kernel finds a tool: its catalogue of ``/bin`` and its connected servers by name."""
+    """Where the kernel finds a tool, for one caller: its catalogue of ``/bin`` and the servers that caller reads.
+
+    *servers* maps a static server to its owner and a server that acts as its
+    caller to that caller's own live connection, so a tool of one is proven and
+    shown against the calling caller's own snapshot alone. *open_ms* bounds the
+    wait for the caller's open where an end or a seed names such a server's tool.
+    """
 
     catalogue: Catalogue
-    servers: Mapping[str, ServerSource]
+    servers: CallerServers
+    open_ms: int
 
 
 class ToolEnd(NamedTuple):
@@ -116,9 +124,10 @@ async def prove_tool_ends(
     rungs = await _rungs(mount, list(dict.fromkeys(end.seam for end in ends)), who)
     if isinstance(rungs, list):
         return rungs
+    unopened = await _open_servers(tools, ends, rungs) if op == "mkedge" else {}
     refusals: list[ResultError] = []
     for end in ends:
-        refusal = _judged(tools, op, end, rungs[end.seam], who)
+        refusal = unopened.get(end.face) or _judged(tools, op, end, rungs[end.seam], who)
         if refusal is not None:
             refusals.append(refusal)
     return refusals
@@ -141,6 +150,13 @@ def held_seams(catalogue: Catalogue, mount: Mount, seams: Iterable[Path], who: A
 # ---------------------------------------------------------------------------
 
 
+class _Placed(NamedTuple):
+    """A walk's node beside the address the storage ordered it by, its seam address for a tool."""
+
+    at: Path
+    node: Node
+
+
 async def prove_seeds(
     tools: Tools, mount: Mount, seeds: Sequence[ToolEnd], who: Authority
 ) -> dict[Path, Rung] | list[ResultError]:
@@ -153,10 +169,13 @@ async def prove_seeds(
     rungs = await _rungs(mount, list(dict.fromkeys(seed.seam for seed in seeds)), who)
     if isinstance(rungs, list):
         return rungs
+    unopened = await _open_servers(tools, seeds, rungs)
     refusals: list[ResultError] = []
     for seed in seeds:
         hidden = LEVEL_RANK[rungs[seed.seam]] < LEVEL_RANK["list"]
-        if who.is_anonymous and hidden:
+        if (refusal := unopened.get(seed.face)) is not None:
+            refusals.append(refusal)
+        elif who.is_anonymous and hidden:
             refusals.append(classified(ErrorKind.unauthenticated, seed.face))
         elif hidden or not _registered(tools, seed.seam):
             refusals.append(classified(ErrorKind.not_found, seed.face))
@@ -197,8 +216,17 @@ async def shown_walk(
         dressed = _tool_node(tools, node.path, rungs.get(node.path, "none"), columns, node.depth)
         if dressed is not None:
             shown[node.path] = dressed
-    nodes = [shown.get(node.path, node) for node in graph.nodes if node.path in shown or not _beneath_meta(node.path)]
-    nodes += [dressed for seam in lone if (dressed := _tool_node(tools, seam, rungs[seam], columns, 0)) is not None]
+    placed = [
+        _Placed(node.path, shown.get(node.path, node))
+        for node in graph.nodes
+        if node.path in shown or not _beneath_meta(node.path)
+    ]
+    alone = [
+        _Placed(seam, node) for seam in lone if (node := _tool_node(tools, seam, rungs[seam], columns, 0)) is not None
+    ]
+    if alone:
+        placed = sorted([*placed, *alone], key=lambda one: (one.node.depth, one.at))
+    nodes = [one.node for one in placed]
     bare = {face_address(seam) for seam in shown if LEVEL_RANK[rungs[seam]] < LEVEL_RANK["read"]}
     edges = [
         _edge_at_face(edge, bare)
@@ -257,6 +285,37 @@ async def _rungs(mount: Mount, seams: Sequence[Path], who: Authority) -> dict[Pa
     return await tool_rungs(mount, seams, who)
 
 
+async def _open_servers(tools: Tools, ends: Sequence[ToolEnd], rungs: Mapping[Path, Rung]) -> dict[Path, ResultError]:
+    """Open the caller's connection to each server acting as its caller that an end it may list names, once each.
+
+    An end at such a server's tool is a read of that path: below ``list``
+    nothing opens. The servers are opened in order of name under one bound,
+    and every end at a server whose open was refused answers that refusal.
+    """
+    servers = tools.servers
+    named: dict[str, list[ToolEnd]] = {}
+    for end in ends:
+        if view_name(end.face) != "mcp":
+            continue
+        server = parse_mcp_path(end.face).server
+        if server not in servers and servers.acts_as_caller(server):
+            named.setdefault(server, []).append(end)
+    refusals: dict[Path, ResultError] = {}
+    deadline = effective_mcp_deadline(tools.open_ms) if named else None
+    for server in sorted(named):
+        assert deadline is not None
+        if not any(LEVEL_RANK[rungs[end.seam]] >= LEVEL_RANK["list"] for end in named[server]):
+            continue
+        opened = (
+            PoolRefusal(ErrorKind.timeout, 124, OPEN_TIMEOUT_DETAIL)
+            if deadline.expired()
+            else await servers.open(server, deadline)
+        )
+        if isinstance(opened, PoolRefusal):
+            refusals |= {end.face: classified(opened.kind, end.face, detail=opened.detail) for end in named[server]}
+    return refusals
+
+
 def _shipped(catalogue: Catalogue, seam: Path) -> bool:
     """Whether *seam* is the seam address of a word vfs ships in *catalogue*."""
     entry = catalogue.entries.get(seam.rsplit("/", 1)[-1])
@@ -293,11 +352,19 @@ def _registered(tools: Tools, seam: Path) -> bool:
 
 
 def _tool_node(tools: Tools, seam: Path, rung: Rung, columns: Collection[str] | None, depth: int) -> Node | None:
-    """The walk's node for the tool at *seam* by *rung*, or ``None`` where no tool stands there or it is hidden."""
+    """The walk's node for the tool at *seam* by *rung*: the row ``stat`` answers there, at *depth*.
+
+    ``None`` where no tool stands there for the caller or it is hidden.
+    """
     if view_name(face := face_address(seam)) != "mcp":
-        return tool_node(tools.catalogue, seam, rung, columns, depth)
-    leaf = server_tool(tools.servers, face)
-    return None if leaf is None else tool_leaf_node(leaf, rung, columns, depth)
+        row = tool_stat_row(tools.catalogue, seam, rung, columns)
+    else:
+        leaf = server_tool(tools.servers, face)
+        row = None if leaf is None else tool_leaf_row(leaf, rung, columns)
+    if row is None:
+        return None
+    values = {name: getattr(row, name) for name in row.populated}
+    return Node.model_validate({**values, "populated": row.populated | {"depth"}, "depth": depth})
 
 
 def _beneath_meta(path: Path) -> bool:

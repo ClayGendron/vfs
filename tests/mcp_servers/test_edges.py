@@ -2,17 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import select
 
 from tests.mcp_servers.test_directory import FakeOwner
+from tests.support.mcp_http import RecordingServer
+from tests.support.per_caller import CountingStore, HeldServer, list_by_caller
 from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal
+from vfs.mcp_servers import owner as owner_module
+from vfs.mcp_servers import transport as transport_module
 from vfs.mcp_servers.snapshot import build_snapshot
+from vfs.models import Edge
+from vfs.paths import Path
 from vfs.results import ErrorKind, Graph, Outcome
 from vfs.tool_edges import TOOL_END_DETAIL
 
 if TYPE_CHECKING:
+    import pytest
+
     from vfs.mcp_servers.snapshot import ServerSnapshot
 
 SYSTEM = Authority.system()
@@ -20,6 +29,7 @@ ANON = Authority.anonymous()
 ANN = Authority.of(Principal("ann"))
 BEN = Authority.of(Principal("ben"))
 TOOL = "/mcp/maps/tools/geocode"
+ANNS = "/mcp/mail/tools/t-ann"
 
 
 def _snapshot(*tools: str) -> ServerSnapshot:
@@ -146,3 +156,93 @@ async def test_a_servers_tool_whose_right_is_revoked_during_a_walk_is_not_shown(
     # The storage reached the anchor; the kernel's question, asked after the revoke, shows the lower rung.
     assert _walked(await fs.traverse("outbound", "/docs/a.md", authority=ANN)) == ({"/docs/a.md": 0}, [])
     await fs.close()
+
+
+async def test_a_per_caller_servers_tool_is_proven_against_the_callers_own_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = RecordingServer()
+    list_by_caller(server)
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    store = CountingStore()
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    await fs.add_mcp("mail", "https://mail.example/mcp", credentials=store)
+    try:
+        assert (await fs.write(path="/docs/a.md", content="a", parents=True, authority=SYSTEM)).success
+        assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        for name in ("ann", "ben"):
+            assert (await fs.grant("/docs", name, "contribute", authority=SYSTEM)).success
+        assert (await fs.grant("/mcp/mail", "ann", "list", authority=SYSTEM)).success
+        assert (await fs.grant(ANNS, "ben", "list", authority=SYSTEM)).success
+        edge: dict[str, Any] = {"source": "/docs/a.md", "target": ANNS, "edge_type": "uses"}
+        # Ann's seed at her tool is a read of its path: it opens her connection, and the tool stands alone.
+        assert _walked(await fs.traverse("outbound", ANNS, authority=ANN)) == ({ANNS: 0}, [])
+        assert len(server.rpc_seen("initialize")) == 1
+        made = await fs.mkedge(**edge, authority=ANN)
+        assert made.success, made.errors
+        uses = [("/docs/a.md", "uses", ANNS)]
+        assert _walked(await fs.traverse("outbound", "/docs/a.md", authority=ANN)) == ({"/docs/a.md": 0, ANNS: 1}, uses)
+        anns = fs._mcp.pools["mail"].live_owner(ANN)
+        assert anns is not None
+        read_by: list[object] = []
+        real = vars(owner_module.ServerOwner)["snapshot"]
+
+        def _spied(owner: owner_module.ServerOwner) -> object:
+            read_by.append(owner)
+            return real.__get__(owner, owner_module.ServerOwner)
+
+        monkeypatch.setattr(owner_module.ServerOwner, "snapshot", property(_spied))
+        asked = len(store.asked)
+        # A walk opens nothing for a node it reaches: Ben, with no connection, is shown nothing of Ann's tool.
+        assert _walked(await fs.traverse("outbound", "/docs/a.md", authority=BEN)) == ({"/docs/a.md": 0}, [])
+        assert len(store.asked) == asked and len(server.rpc_seen("initialize")) == 1
+        # Ben's own end and seed open his connection, whose list holds no such tool.
+        assert _failure(await fs.mkedge(**edge, authority=BEN)) == (ErrorKind.not_found, ANNS)
+        assert len(server.rpc_seen("initialize")) == 2
+        assert _failure(await fs.traverse("outbound", ANNS, authority=BEN)) == (ErrorKind.not_found, ANNS)
+        for method in ("outbound", "neighborhood"):
+            assert _walked(await fs.traverse(method, "/docs/a.md", authority=BEN)) == ({"/docs/a.md": 0}, [])
+        assert anns not in read_by, "no answer to Ben read Ann's snapshot"
+        # A seed or an end whose open is refused answers the refusal, at the path named.
+        dave = Authority.of(Principal("dave"))
+        store.none_for = {"dave"}
+        assert (await fs.grant(ANNS, "dave", "list", authority=SYSTEM)).success
+        assert _failure(await fs.traverse("outbound", ANNS, authority=dave)) == (ErrorKind.permission_denied, ANNS)
+        assert _failure(await fs.mkedge(**edge, authority=dave)) == (ErrorKind.permission_denied, ANNS)
+        # Below list at the path nothing opens, for a named caller and for one with no name.
+        asked = len(store.asked)
+        carol = Authority.of(Principal("carol"))
+        assert (await fs.grant("/docs", "carol", "contribute", authority=SYSTEM)).success
+        assert _failure(await fs.mkedge(**edge, authority=carol)) == (ErrorKind.not_found, ANNS)
+        assert _failure(await fs.traverse("outbound", ANNS, authority=carol)) == (ErrorKind.not_found, ANNS)
+        assert len(store.asked) == asked
+        assert _failure(await fs.mkedge(**edge, authority=ANON)) == (ErrorKind.unauthenticated, ANNS)
+        assert _failure(await fs.traverse("outbound", ANNS, authority=ANON)) == (ErrorKind.unauthenticated, ANNS)
+        assert len(store.asked) == asked
+        assert [row.status for row in (await fs.rmedge(**edge, authority=ANN)).rows] == ["deleted"]
+    finally:
+        await fs.close()
+
+
+async def test_an_edge_batch_opens_each_per_caller_server_once_under_one_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = HeldServer()
+    list_by_caller(server)
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    await fs.add_mcp("mail", "https://mail.example/mcp", credentials=CountingStore())
+    await fs.add_mcp("cal", "https://cal.example/mcp", credentials=CountingStore())
+    monkeypatch.setattr(fs, "shell_deadline_ms", lambda: 100)
+    try:
+        assert (await fs.write(path="/docs/a.md", content="a", parents=True, authority=SYSTEM)).success
+        ends = [ANNS, "/mcp/cal/tools/t-ann", "/mcp/cal/tools/t-ann2"]
+        batch = [Edge(source=Path("/docs/a.md"), target=Path(end), edge_type="uses") for end in ends]
+        timed = await fs.mkedge(batch, authority=ANN)
+        assert [(error.kind, str(error.path)) for error in timed.errors] == [(ErrorKind.timeout, end) for end in ends]
+        await asyncio.sleep(0.05)
+        assert [seen.url for seen in server.seen if "mail.example" in seen.url] == [], "the later server waits"
+        assert len([seen for seen in server.seen if "cal.example" in seen.url]) == 1, "one open for two ends"
+    finally:
+        server.release.set()
+        await fs.close()

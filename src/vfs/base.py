@@ -46,6 +46,7 @@ has already been checked.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import threading
 from collections.abc import Iterable, Mapping
@@ -330,7 +331,7 @@ from vfs.turns import decode_shell_state, encode_shell_state
 from vfs.views import GrepViewOptions, row_ceiling_warning
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Sequence
+    from collections.abc import Callable, Coroutine, Generator, Sequence
     from datetime import timedelta
 
     from vfs.call_ids import SessionLabel
@@ -3390,23 +3391,24 @@ class AsyncVirtualFileSystem(Kernel):
             starts.append(full)
             if (seam := tool_seam(full)) is not None:
                 seeds.append(ToolEnd(full, seam, "source"))
-        proven: dict[Path, Rung] = {}
-        if seeds:
-            rungs = await prove_seeds(self._tools(), root, seeds, who)
-            if isinstance(rungs, list):
-                return await self._refused_seeds(rungs, starts, call=call, authority=authority, **kwargs)
-            proven = rungs
-        graph = await self._route_single("traverse", Graph, path, paths, call=call, authority=authority, **kwargs)
-        return await shown_walk(
-            self._tools(),
-            root,
-            graph,
-            seeds=starts,
-            proven=proven,
-            method=kwargs["method"],
-            columns=kwargs.get("columns"),
-            who=who,
-        )
+        with self._tools(who) as tools:
+            proven: dict[Path, Rung] = {}
+            if seeds:
+                rungs = await prove_seeds(tools, root, seeds, who)
+                if isinstance(rungs, list):
+                    return await self._refused_seeds(rungs, starts, call=call, authority=authority, **kwargs)
+                proven = rungs
+            graph = await self._route_single("traverse", Graph, path, paths, call=call, authority=authority, **kwargs)
+            return await shown_walk(
+                tools,
+                root,
+                graph,
+                seeds=starts,
+                proven=proven,
+                method=kwargs["method"],
+                columns=kwargs.get("columns"),
+                who=who,
+            )
 
     async def _refused_seeds(
         self,
@@ -5588,7 +5590,8 @@ class AsyncVirtualFileSystem(Kernel):
         who = caller_for(authority, self._default_authority, op=op)
         if proven:
             root = self._mounts[ROOT]
-            refusals = await prove_tool_ends(self._tools(), root, op, proven, who)
+            with self._tools(who) as tools:
+                refusals = await prove_tool_ends(tools, root, op, proven, who)
             if refusals:
                 return refused(op, *refusals)
         extra: dict[str, Any] = {"provenance": provenance} if provenance is not None else {}
@@ -5624,9 +5627,14 @@ class AsyncVirtualFileSystem(Kernel):
         result = await self._dispatch_entry(slot.mount, op, Rows[EdgeChange], authority=authority, **slot.arguments)
         return at_face(result, tool_ends) if tool_ends and slot.mount.path == ROOT else result
 
-    def _tools(self) -> Tools:
-        """Where an edge's tool end or a walk's tool node is found: the catalogue and the connected servers."""
-        return Tools(self._catalogue, self._mcp.servers)
+    @contextlib.contextmanager
+    def _tools(self, who: Authority) -> Generator[Tools]:
+        """Where *who*'s edge end or walk node at a tool is found: the catalogue and the servers *who* reads.
+
+        A server that acts as its caller is *who*'s own live connection, held in use for the block.
+        """
+        with self._mcp.view(who) as servers:
+            yield Tools(self._catalogue, servers, self.shell_deadline_ms())
 
     def _held_ends(self, mount: Mount, group: Sequence[Edge], seams: set[Path], who: Authority) -> dict[str, object]:
         """The ``held`` keyword for one mount's edges: the words vfs ships among their tool ends, or nothing."""

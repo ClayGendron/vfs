@@ -26,7 +26,7 @@ from vfs.mcp_servers.snapshot import (
     ServerSnapshot,
     ToolEntry,
 )
-from vfs.models import EntryRow, Node
+from vfs.models import EntryRow
 from vfs.models.entry import CALLER_FIELDS
 from vfs.ops import VERB_RUNGS, ByteRange, Op, Rung
 from vfs.paths import Path, seam_address
@@ -473,13 +473,11 @@ def server_tool(servers: Mapping[str, ServerSource], face: Path) -> LeafRef | No
     return find_leaf(owner.snapshot, "tools", parsed.leaf)
 
 
-def tool_leaf_node(leaf: LeafRef, rung: Rung, columns: Collection[str] | None, depth: int) -> Node | None:
-    """A walk's node for a server's *leaf* by *rung*, the row ``stat`` answers with *columns*; ``None`` below list."""
+def tool_leaf_row(leaf: LeafRef, rung: Rung, columns: Collection[str] | None) -> EntryRow | None:
+    """The row ``stat`` answers for a server's *leaf* by *rung*, with *columns*; ``None`` below list."""
     if LEVEL_RANK[rung] < _LIST_RANK:
         return None
-    row = leaf_row(leaf, rung, op="stat", columns=None if columns is None else frozenset(columns))
-    values = {name: getattr(row, name) for name in row.populated}
-    return Node.model_validate({**values, "populated": row.populated | {"depth"}, "depth": depth})
+    return leaf_row(leaf, rung, op="stat", columns=None if columns is None else frozenset(columns))
 
 
 # ---------------------------------------------------------------------------

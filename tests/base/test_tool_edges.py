@@ -642,9 +642,9 @@ async def test_an_edge_to_a_bare_tool_loses_a_measure_the_storage_answered() -> 
         nodes=(Node(path=Path("/docs/a.md"), kind="file", depth=0), Node(path=Path(ANCHOR), kind="file", depth=1)),
         edges=(EdgeRow(source=Path("/docs/a.md"), type="uses", target=Path(ANCHOR), weight=0.5, distance=2.0),),
     )
-    shown = await shown_walk(
-        fs._tools(), fs._mounts[Path("/")], answered, seeds=(), proven={}, method="outbound", columns=None, who=BEN
-    )
+    with fs._tools(BEN) as tools:
+        root = fs._mounts[Path("/")]
+        shown = await shown_walk(tools, root, answered, seeds=(), proven={}, method="outbound", columns=None, who=BEN)
     assert [(str(edge.target), edge.weight, edge.distance) for edge in shown.edges] == [("/bin/publish", None, None)]
 
 
@@ -774,3 +774,22 @@ async def test_a_batch_of_ten_thousand_edges_to_tools_asks_one_rights_question(e
         assert made.success, made.errors[:3]
         assert len(made.rows) == 10_000
         assert len(asked) == 1 and len(writes) == 1
+
+
+async def test_a_lone_seed_stands_where_an_anchored_one_would() -> None:
+    # The storage orders a walk's nodes by depth and address; a seed with no anchor is placed by the same key.
+    walks: list[list[list[str]]] = []
+    for anchored in (False, True):
+        fs, _storage = await _closed()
+        assert (await fs.grant("/bin/publish", "ann", "list", authority=SYSTEM)).success
+        if anchored:
+            edge: dict[str, Any] = {"source": "/docs/b.md", "target": "/bin/publish", "edge_type": "uses"}
+            assert (await fs.mkedge(**edge, authority=ANN)).success
+            assert (await fs.rmedge(**edge, authority=ANN)).success
+        orders = []
+        for seeds in (["/bin/publish", "/docs/a.md"], ["/docs/a.md", "/bin/publish"]):
+            walked = await fs.traverse("outbound", paths=seeds, authority=ANN)
+            assert walked.success, walked.errors
+            orders.append([str(node.path) for node in walked.nodes])
+        walks.append(orders)
+    assert walks[0] == walks[1] == [["/bin/publish", "/docs/a.md"]] * 2

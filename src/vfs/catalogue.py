@@ -44,7 +44,7 @@ from vfs.deadline import (
     exec_depth,
 )
 from vfs.listing import gather_settled
-from vfs.models import EntryRow, GrepHit, Node
+from vfs.models import EntryRow, GrepHit
 from vfs.models.entry import CALLER_FIELDS
 from vfs.offload import (
     MEASURE_OFFLOAD_ITEMS,
@@ -460,7 +460,7 @@ async def answer_bin_read(
                 await _list_head(catalogue, mount, op, who, columns=cols, cursor=cursor),
                 answer,
             )
-        check = await _ask_rungs(mount, (BIN_SEAM_HEAD,) if who.is_anonymous else (), who)
+        check = await tool_rungs(mount, (BIN_SEAM_HEAD,) if who.is_anonymous else (), who)
         if isinstance(check, list):
             return refused(op, *check, answer=answer)
         need = VERB_RUNGS[op].primary
@@ -472,7 +472,7 @@ async def answer_bin_read(
         return refused("versions", err, answer=answer) if op == "versions" else refused(op, err, answer=answer)
 
     parsed = _split_bin_target(path)
-    rungs = await _ask_rungs(mount, (parsed.seam,), who)
+    rungs = await tool_rungs(mount, (parsed.seam,), who)
     if isinstance(rungs, list):
         return refused(op, *rungs, answer=answer)
     result = _judge_point(
@@ -519,7 +519,7 @@ async def answer_bin_batch(
             else:
                 yield _split_bin_target(target).seam
 
-    rungs = await _ask_rungs(mount, dedup_seams(_batch_seams()), who)
+    rungs = await tool_rungs(mount, dedup_seams(_batch_seams()), who)
     if isinstance(rungs, list):
         return refused(op, *rungs, answer=answer)
 
@@ -647,7 +647,7 @@ async def answer_bin_fanout(
         for root in roots
         if root != BIN_HEAD or who.is_anonymous
     )
-    rungs = await _ask_rungs(mount, seams, who)
+    rungs = await tool_rungs(mount, seams, who)
     if isinstance(rungs, list):
         return refused(op, *rungs, answer=answer)
     errors: list[ResultError] = []
@@ -753,7 +753,7 @@ async def answer_bin_takes_stdin(
     parsed = _split_bin_target(full)
     if parsed.deeper:
         return False
-    rungs = await _ask_rungs(mount, (parsed.seam,), who)
+    rungs = await tool_rungs(mount, (parsed.seam,), who)
     if isinstance(rungs, list):
         return False
     if LEVEL_RANK[rungs[parsed.seam]] < LEVEL_RANK[TOOL_CALL_RUNG]:
@@ -794,7 +794,7 @@ async def answer_bin_exec(
     is_help = bool(words) and words[0] == "--help" and arguments is None
     required_rung: Rung = "read" if is_help else TOOL_CALL_RUNG
 
-    rungs = await _ask_rungs(mount, (parsed.seam,), who)
+    rungs = await tool_rungs(mount, (parsed.seam,), who)
     if isinstance(rungs, list):
         return _streams_of(run_of(refused("exec", *rungs)))
     rung = rungs[parsed.seam]
@@ -1047,7 +1047,7 @@ async def callable_by(
     failed = f"failed to inspect the tools {who_label} could call on mount {mount.path}"
     for pairs in groups:
         try:
-            rungs = await _ask_rungs(mount, [seam for seam, _face in pairs], authority)
+            rungs = await tool_rungs(mount, [seam for seam, _face in pairs], authority)
         except Exception as exc:
             raise RuntimeError(f"{failed}: {exc}") from exc
         if isinstance(rungs, list):
@@ -1064,7 +1064,7 @@ async def words_held(mount: Mount, who: Authority) -> frozenset[str] | list[Resu
     """
     shipped = shipped_catalogue()
     words = [shipped.entries[name] for name in shipped.names]
-    rungs = await _ask_rungs(mount, [word.seam for word in words], who)
+    rungs = await tool_rungs(mount, [word.seam for word in words], who)
     if isinstance(rungs, list):
         return rungs
     need = LEVEL_RANK[TOOL_CALL_RUNG]
@@ -1072,36 +1072,7 @@ async def words_held(mount: Mount, who: Authority) -> frozenset[str] | list[Resu
 
 
 async def tool_rungs(mount: Mount, seam_paths: Sequence[Path], who: Authority) -> dict[Path, Rung] | list[ResultError]:
-    """The rung *who* holds at each seam path on the root *mount*; a word vfs ships is answered by the catalogue."""
-    return await _ask_rungs(mount, seam_paths, who)
-
-
-def tool_node(catalogue: Catalogue, seam: Path, rung: Rung, columns: Collection[str] | None, depth: int) -> Node | None:
-    """The walk's node for the tool at *seam* by *rung*, or ``None`` where no tool stands there or it is hidden.
-
-    At ``read`` or above the node is the manual's row, with the *columns*
-    a ``stat`` of the tool's path answers; at ``list`` it is a bare row.
-    """
-    entry = catalogue.entries.get(seam.rsplit("/", 1)[-1])
-    if entry is None or entry.seam != seam or LEVEL_RANK[rung] < LEVEL_RANK["list"]:
-        return None
-    row = _tool_row(entry, rung, op="stat", columns=columns)
-    values = {name: getattr(row, name) for name in row.populated}
-    return Node.model_validate({**values, "populated": row.populated | {"depth"}, "depth": depth})
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers — rights, listings, glob, grep, row projection, and exec
-# ---------------------------------------------------------------------------
-
-
-def _root_rights_mode(mount: Mount) -> Literal["rungs_at", "no_grants", "unreadable_grants"]:
-    """Classify *mount* for tool rights: queryable via ``rungs_at``, grantless, or opaque grants."""
-    return root_rights_mode(mount.storage, mount.declared_caps)
-
-
-async def _ask_rungs(mount: Mount, seam_paths: Sequence[Path], who: Authority) -> dict[Path, Rung] | list[ResultError]:
-    """Resolve the caller's rung at each seam path via ``rungs_at``, or return classified errors.
+    """The rung *who* holds at each seam path on the root *mount*, via ``rungs_at``, or classified errors.
 
     A named caller holds ``contribute`` at every word vfs ships, so its seams are answered here and left
     out of the question; a question left with no path is not asked. A caller with no name is asked of all.
@@ -1121,6 +1092,27 @@ async def _ask_rungs(mount: Mount, seam_paths: Sequence[Path], who: Authority) -
     return {**rungs, **dict.fromkeys(held, TOOL_CALL_RUNG)}
 
 
+def tool_stat_row(catalogue: Catalogue, seam: Path, rung: Rung, columns: Collection[str] | None) -> EntryRow | None:
+    """The row ``stat`` answers for the tool at *seam* by *rung*; ``None`` where no tool stands there or it is hidden.
+
+    At ``read`` or above it is the manual's row, with the *columns* named; at ``list`` it is a bare row.
+    """
+    entry = catalogue.entries.get(seam.rsplit("/", 1)[-1])
+    if entry is None or entry.seam != seam or LEVEL_RANK[rung] < LEVEL_RANK["list"]:
+        return None
+    return _tool_row(entry, rung, op="stat", columns=columns)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers — rights, listings, glob, grep, row projection, and exec
+# ---------------------------------------------------------------------------
+
+
+def _root_rights_mode(mount: Mount) -> Literal["rungs_at", "no_grants", "unreadable_grants"]:
+    """Classify *mount* for tool rights: queryable via ``rungs_at``, grantless, or opaque grants."""
+    return root_rights_mode(mount.storage, mount.declared_caps)
+
+
 async def _answer_traverse(mount: Mount, paths: Sequence[Path], who: Authority) -> Graph:
     """Answer ``traverse`` on ``/bin`` paths: empty graph, checking storage capability and anonymous posture."""
     seam_paths = (
@@ -1128,7 +1120,7 @@ async def _answer_traverse(mount: Mount, paths: Sequence[Path], who: Authority) 
         if who.is_anonymous
         else ()
     )
-    rungs = await _ask_rungs(mount, seam_paths, who)
+    rungs = await tool_rungs(mount, seam_paths, who)
     if isinstance(rungs, list):
         return refused("traverse", *rungs, answer=Graph)
     if who.is_anonymous:
@@ -1169,7 +1161,7 @@ async def _list_head(
     # Ask /.vfs/bin whenever tools exist so seeking past the last visible tool asks the same question.
     need_head = who.is_anonymous or bool(catalogue.tool_names)
     seams1 = ([BIN_SEAM_HEAD] if need_head else []) + [catalogue.entries[name].seam for name in slice1]
-    rungs1 = await _ask_rungs(mount, seams1, who)
+    rungs1 = await tool_rungs(mount, seams1, who)
     if isinstance(rungs1, list):
         return refused(op, *rungs1)
     if who.is_anonymous and LEVEL_RANK[rungs1[BIN_SEAM_HEAD]] < LEVEL_RANK["list"]:
@@ -1181,7 +1173,7 @@ async def _list_head(
         if LEVEL_RANK[(rung := rungs1[(entry := catalogue.entries[name]).seam])] >= LEVEL_RANK["list"]
     ]
     if limit is not None and len(visible) < limit + 1 and rest:
-        rungs2 = await _ask_rungs(mount, [catalogue.entries[name].seam for name in rest], who)
+        rungs2 = await tool_rungs(mount, [catalogue.entries[name].seam for name in rest], who)
         if isinstance(rungs2, list):
             return refused(op, *rungs2)
         visible.extend(
@@ -1246,7 +1238,7 @@ async def _answer_glob(
         for name in slice1:
             yield catalogue.entries[name].seam
 
-    rungs = await _ask_rungs(mount, dedup_seams(_glob_seams()), who)
+    rungs = await tool_rungs(mount, dedup_seams(_glob_seams()), who)
     if isinstance(rungs, list):
         return refused("glob", *rungs)
 
@@ -1311,7 +1303,7 @@ async def _answer_glob(
         slice1_end = catalogue.entries[slice1[-1]].face
         before_rest = sum(1 for matched_path in matched if matched_path <= slice1_end)
         if limit is not None and before_rest < limit + 1 and rest and completed:
-            rungs2 = await _ask_rungs(mount, [catalogue.entries[name].seam for name in rest], who)
+            rungs2 = await tool_rungs(mount, [catalogue.entries[name].seam for name in rest], who)
             if isinstance(rungs2, list):
                 return refused("glob", *rungs2)
             child_rows2 = [
@@ -1381,7 +1373,7 @@ async def _answer_grep(
             for name in catalogue.names:
                 yield catalogue.entries[name].seam
 
-    rungs = await _ask_rungs(mount, dedup_seams(_grep_seams()), who)
+    rungs = await tool_rungs(mount, dedup_seams(_grep_seams()), who)
     if isinstance(rungs, list):
         return refused("grep", *rungs)
 
