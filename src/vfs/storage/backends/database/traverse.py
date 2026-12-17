@@ -24,10 +24,11 @@ their seeds, stripped of undirected leaves and, with ``minimal``, of
 every non-articulation node.
 
 Round trips grow with the depth reached: a walk of depth *d* issues the
-seed fetch, at most *d* hops of one statement per frontier chunk (two
-for either-direction walks, one per clause plus a road probe on the
-generic floor), and one induced-edge fetch over the returned nodes the
-walk never expanded. The recursive statement that would fold the hops
+seed fetch, at most *d* hops of one statement per frontier chunk (a walk
+that follows both directions sends them as the two arms of one
+``UNION ALL``; the generic floor keeps one per direction, one per clause
+plus a road probe), and one induced-edge fetch over the returned nodes
+the walk never expanded. The recursive statement that would fold the hops
 into one is exponential on the engines that refuse ``UNION`` in a
 recursive member and cannot stop early; it is the recorded acceleration
 for the others, not the shape.
@@ -39,7 +40,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from pydantic_core import PydanticUndefined
-from sqlalchemy import select
+from sqlalchemy import literal_column, select, union_all
 
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.models import CONTENT_KINDS, EdgeRow, Node
@@ -60,7 +61,7 @@ if TYPE_CHECKING:
     from sqlalchemy import Column
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
-    from sqlalchemy.sql import ColumnElement, Select
+    from sqlalchemy.sql import ColumnElement, Executable, Select
 
     from vfs.models.rows import VFSTables
     from vfs.storage.backends.database.dialects import DialectProfile
@@ -278,9 +279,24 @@ async def resolve_seeds(
 # ---------------------------------------------------------------------------
 
 
-def frontier_budget(site: Site, request: GraphRequest, *, extra_binds: int = 0) -> int:
-    """Frontier ids per hop statement: membership budget net of type lists and visibility predicate binds."""
-    return max(1, site.membership_budget - len(request.edge_types) - len(request.edge_types_not) - extra_binds)
+def frontier_budget(site: Site, request: GraphRequest, *, extra_binds: int = 0, arms: int = 1) -> int:
+    """Frontier ids per hop statement: each arm's share of the membership budget net of its type lists and predicate."""
+    share = site.membership_budget // arms
+    return max(1, share - len(request.edge_types) - len(request.edge_types_not) - extra_binds)
+
+
+def arms_together(site: Site, request: GraphRequest, *, extra_binds: int = 0) -> int:
+    """The directions one hop statement carries: both where the view folds into one predicate and both arms fit.
+
+    The generic floor without a range source fans the view into clauses,
+    so it keeps one statement per direction; so does a type list too long
+    to bind twice.
+    """
+    arms = len(request.directions)
+    if arms == 1 or site.profile.range_source is None:
+        return 1
+    room = site.membership_budget // arms - len(request.edge_types) - len(request.edge_types_not) - extra_binds
+    return arms if room >= 1 else 1
 
 
 def type_filter(site: Site, request: GraphRequest) -> list[ColumnElement[bool]]:
@@ -330,30 +346,32 @@ async def hop(
 
     The statement filters reached far rows directly through the view's row
     predicate (folding hidden directories into the same query under a
-    partial named view) and every row passes ``holds`` at ``list``. Hidden
-    directories reached across the hop are checked in one batched road
-    probe; dialects without a range source fall back to the clause fan
-    plus the separate directories-only probe.
+    partial named view) and every row passes ``holds`` at ``list``. Both
+    directions of a chunk go as one statement, each arm naming its
+    direction, so a level is one round trip. Hidden directories reached
+    across the hop are checked in one batched road probe; dialects without
+    a range source fall back to one statement per direction, the clause
+    fan and the separate directories-only probe.
     """
     entry = site.tables.entry
     fields = sorted((request.fetched - BODY_FIELDS - DERIVED_FIELDS) | RIGHTS_FIELDS)
     columns: list[ColumnElement[object]] = [entry.c.entry_id, *(entry.c[name] for name in fields)]
     extra_binds = view.filter_binds(include_directories=True) if view is not None else 0
-    chunk_size = frontier_budget(site, request, extra_binds=extra_binds)
+    arms = arms_together(site, request, extra_binds=extra_binds)
+    chunk_size = frontier_budget(site, request, extra_binds=extra_binds, arms=arms)
+    groups = [request.directions] if arms > 1 else [(direction,) for direction in request.directions]
     rows: list[HopRow] = []
     hidden_dirs: list[tuple[Direction, RowMapping]] = []
-    for direction in request.directions:
+    for directions in groups:
         for chunk in chunked(frontier, chunk_size):
             if deadline is not None and deadline.expired():
                 return rows
-            stmt = hop_statement(site, request, direction, chunk, columns)
-            statements, road_folded = (
-                view.filter_rows(stmt, include_directories=True) if view is not None else ([stmt], True)
-            )
+            statements, road_folded = _hop_statements(site, request, directions, chunk, columns, view)
             for statement in statements:
                 if deadline is not None and deadline.expired():
                     return rows
                 for mapping in (await session.execute(statement)).mappings():
+                    direction = mapping["direction"]
                     if view is None or view.holds(mapping, "list"):
                         rows.append(_hop_row(mapping, direction, _node_of(mapping, view, 0)))
                     elif road_folded and view.derives_road and mapping["kind"] == "directory":
@@ -361,7 +379,8 @@ async def hop(
             if not road_folded and view is not None and view.derives_road:
                 if deadline is not None and deadline.expired():
                     return rows
-                rows.extend(await _road_rows(session, site, request, direction, chunk, view))
+                for direction in directions:
+                    rows.extend(await _road_rows(session, site, request, direction, chunk, view))
     if hidden_dirs and view is not None:
         if deadline is not None and deadline.expired():
             return rows
@@ -630,6 +649,31 @@ def _endpoints(site: Site, direction: Direction) -> tuple[Column[object], Column
     if direction == "outbound":
         return edges.c.source_id, edges.c.target_id
     return edges.c.target_id, edges.c.source_id
+
+
+def _hop_statements(
+    site: Site,
+    request: GraphRequest,
+    directions: Sequence[Direction],
+    chunk: Sequence[str],
+    columns: Sequence[ColumnElement[object]],
+    view: Visibility | None,
+) -> tuple[list[Executable], bool]:
+    """One chunk's hop over *directions*, each arm filtered by *view* and naming its direction; two arms as one.
+
+    Returns the view's ``road_folded`` flag beside the statements; two
+    arms are only ever asked of a view that folds into one predicate.
+    """
+    arms: list[Select[Any]] = []
+    road_folded = True
+    for direction in directions:
+        named = [*columns, literal_column(f"'{direction}'").label("direction")]
+        stmt = hop_statement(site, request, direction, chunk, named)
+        statements, road_folded = (
+            view.filter_rows(stmt, include_directories=True) if view is not None else ([stmt], True)
+        )
+        arms.extend(statements)
+    return ([union_all(*arms)] if len(directions) > 1 else list(arms)), road_folded
 
 
 def _hop_row(mapping: RowMapping, direction: Direction, far: WalkNode) -> HopRow:

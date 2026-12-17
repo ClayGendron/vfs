@@ -347,8 +347,8 @@ class TestStatements:
             result = await storage.traverse(method="meet", paths=batch, depth=None, limit=None)
         assert result.success is True and result.errors == []
         assert len(_nodes(result)) == 2 * count + 1 and len(_edges(result)) == 2 * count
-        # two hops by two directions by one chunk, plus the induced fetch of the one unexpanded node (two directions)
-        assert len(recorded.hops()) == 4 and len(recorded.edges()) == 6
+        # two hops of one statement each (both directions), plus the induced fetch of the one unexpanded node
+        assert len(recorded.hops()) == 2 and len(recorded.edges()) == 4
 
 
 # ---------------------------------------------------------------------------
@@ -760,3 +760,27 @@ def test_traverse_hop_deducts_visibility_binds_under_multi_subject_and_generic_f
         len(s.compile(dialect=sqlite.dialect(), compile_kwargs={"render_postcompile": True}).params) <= g_cap
         for s in g_stmts
     )
+
+
+@pytest.mark.parametrize(
+    ("profile", "dialect", "cap"), [(SQLITE, sqlite.dialect(), 32_766), (POSTGRESQL, postgresql.dialect(), 32_767)]
+)
+def test_both_arms_of_a_full_chunk_fit_the_engines_binds(profile, dialect, cap: int) -> None:
+    """Guards: a two-arm hop chunked as if it carried one arm, which binds the frontier twice past the engine's cap."""
+    tables = build_vfs_tables()
+    request = GraphRequest("neighborhood", 1, (), (), False, None, frozenset({"path", "kind"}))
+    arms = tuple(OwnerArm(f"g{s:02d}", tuple(f"/s{s:02d}/p{k}" for k in range(8))) for s in range(64))
+    resolution = Resolution({"list": Rights("list", cover("/grant"), arms)})
+    budget = membership_budget(profile, cap)
+    view = Visibility(resolution, "list", tables, profile, budget, cap)
+    site = Site(tables, profile, budget, mint=TEST_MINT)
+    extra = view.filter_binds(include_directories=True)
+    assert traverse_module.arms_together(site, request, extra_binds=extra) == 2
+    chunk = [f"id{i}" for i in range(frontier_budget(site, request, extra_binds=extra, arms=2))]
+    columns = [tables.entry.c.entry_id, tables.entry.c.path, tables.entry.c.kind]
+    statements, folded = traverse_module._hop_statements(site, request, ("outbound", "inbound"), chunk, columns, view)
+    assert folded is True and len(statements) == 1
+    assert len(statements[0].compile(dialect=dialect, compile_kwargs={"render_postcompile": True}).params) <= cap
+    # A type list too long to bind in both arms keeps one statement a direction.
+    crowded = request._replace(edge_types=tuple(f"t{n}" for n in range(budget // 2)))
+    assert traverse_module.arms_together(site, crowded, extra_binds=extra) == 1
