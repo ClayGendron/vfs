@@ -251,10 +251,10 @@ async def test_the_refusals_before_a_send(monkeypatch: pytest.MonkeyPatch) -> No
         r_abs = await fs.exec("/mcp/maps/tools/absent", authority=ANN)
         assert (r_abs.success, r_abs.exit_code, r_abs.errors[0].kind) == (False, 127, ErrorKind.not_found)
 
-        # Named at read -> permission_denied (126) on normal exec, manual (0) on --help (decision 3).
+        # Named at read -> the call is admitted and its input checked: no required key answers invalid (2).
         await fs.grant("/mcp/maps", "ann", "read", authority=SYSTEM)
         r_read = await fs.exec(tool_path, authority=ANN)
-        assert (r_read.success, r_read.exit_code, r_read.errors[0].kind) == (False, 126, ErrorKind.permission_denied)
+        assert (r_read.success, r_read.exit_code, r_read.errors[0].kind) == (False, 2, ErrorKind.invalid)
         r_help = await fs.exec(tool_path, ["--help"], authority=ANN)
         assert (r_help.success, r_help.exit_code) == (True, 0)
         assert "geocode" in r_help.stdout and "runs on maps" in r_help.stdout
@@ -286,6 +286,35 @@ async def test_the_refusals_before_a_send(monkeypatch: pytest.MonkeyPatch) -> No
 
         assert counts.get("tools/call", 0) == 0
         assert await _claims(fs) == []
+    finally:
+        await fs.close()
+
+
+async def test_a_server_tool_runs_at_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A named caller holding read runs a server's tool; at list it is refused before any request is sent."""
+    counts: collections.Counter[str] = collections.Counter()
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[_tool("geocode")])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        return types.CallToolResult(content=[types.TextContent(type="text", text="48.85,2.35")])
+
+    srv = Server("maps", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+    _patch_inproc(monkeypatch, lambda _t: srv, method_counts=counts)
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("maps", "https://maps.example/mcp")
+        await fs.set_posture("/mcp", "none", authority=SYSTEM)
+        await fs.grant("/mcp/maps", "ann", "list", authority=SYSTEM)
+        counts.clear()
+        listed = await fs.exec("/mcp/maps/tools/geocode", arguments={"query": "paris"}, authority=ANN)
+        assert (listed.success, listed.exit_code, listed.errors[0].kind) == (False, 126, ErrorKind.permission_denied)
+        assert counts.get("tools/call", 0) == 0
+        await fs.grant("/mcp/maps", "ann", "read", authority=SYSTEM)
+        ran = await fs.exec("/mcp/maps/tools/geocode", arguments={"query": "paris"}, authority=ANN)
+        assert ran.success, ran.errors
+        assert "48.85,2.35" in ran.stdout and counts["tools/call"] == 1
     finally:
         await fs.close()
 
@@ -1643,9 +1672,9 @@ async def test_takes_stdin_edges_and_offload(monkeypatch: pytest.MonkeyPatch) ->
             )
             is False
         )
-        # Below contribute -> False.
+        # Below read -> False.
         await fs.set_posture("/mcp", "none", authority=SYSTEM)
-        await fs.grant("/mcp/srv/tools", "bob", "read", authority=SYSTEM)
+        await fs.grant("/mcp/srv/tools", "bob", "list", authority=SYSTEM)
         bob = Authority.of(Principal("bob"))
         assert (
             await call_module.answer_mcp_takes_stdin(
@@ -1763,7 +1792,7 @@ async def test_exec_admission_help_policy_and_hop_budget_edges(monkeypatch: pyte
         assert (await fs.exec("/mcp/srv/tools/act/extra", authority=ANN)).errors[0].kind is ErrorKind.not_found
         assert (await fs.exec("/mcp/srv/bogus", authority=ANN)).errors[0].kind is ErrorKind.not_found
         r_read_dir = await fs.exec("/mcp/srv", authority=bob)
-        assert (r_read_dir.exit_code, r_read_dir.errors[0].kind) == (126, ErrorKind.permission_denied)
+        assert (r_read_dir.exit_code, r_read_dir.errors[0].kind) == (126, ErrorKind.unsupported)
 
         # --help with stdin refused, --help with policy allowed and denied.
         r_help_stdin = await fs.exec("/mcp/srv/tools/act", ["--help"], stdin=b"x", authority=bob)

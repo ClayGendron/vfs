@@ -466,24 +466,22 @@ async def _check_open_postures(fs: AsyncVirtualFileSystem, *, allow_open: bool) 
         )
         for opened in await fs.open_mounts()
     ]
-    if not findings:
-        return
-
     callable_tools = await fs._callable_tools(Authority.anonymous())
+    if not findings and not callable_tools:
+        return
 
     if not allow_open:
         details = "; ".join(f"{binding} ({detail})" for binding, detail in findings)
+        refused = [f"refusing to serve anonymously writable mount(s): {details}"] if findings else ["refusing to serve"]
         if callable_tools:
             shown = ", ".join(str(path) for path in callable_tools[:_TOOL_NAME_LIMIT])
             extra = len(callable_tools) - _TOOL_NAME_LIMIT
-            tool_names = f"{shown}, and {extra} more" if extra > 0 else shown
-            msg = (
-                f"refusing to serve anonymously writable mount(s): {details}; "
-                f"a caller with no name could call: {tool_names}; pass allow_open=True to override"
+            refused.append(
+                f"a caller with no name could call: {shown}, and {extra} more"
+                if extra > 0
+                else f"a caller with no name could call: {shown}"
             )
-        else:
-            msg = f"refusing to serve anonymously writable mount(s): {details}; pass allow_open=True to override"
-        raise ValueError(msg)
+        raise ValueError("; ".join([*refused, "pass allow_open=True to override"]))
 
     for binding, detail in findings:
         _log.warning("serving anonymously writable mount %s (%s) because allow_open=True", binding, detail)
