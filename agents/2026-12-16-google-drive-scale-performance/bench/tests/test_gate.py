@@ -225,7 +225,7 @@ def test_rows_and_fingerprint_are_still_gated_when_statistics_passes_differ() ->
 
 def test_a_run_prints_one_line_for_the_shape_checks_its_workloads_left_out() -> None:
     lines = render_run_shapes(check_shapes(_wide(10.0))).splitlines()
-    assert sum("red" in line for line in lines) == 1
+    assert sum(line.startswith("red ") for line in lines) == 1
     assert lines[-1] == f"{len(SHAPES) - 1} shape checks need workloads this run left out or that errored"
     assert not any(line.startswith("absent") for line in lines)
 
