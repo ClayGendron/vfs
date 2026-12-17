@@ -13,10 +13,10 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from tests.support.database_helpers import begin_as_writer
-from tests.support.server_schemas import ENGINE_LEGS, server_storage
+from tests.support.server_schemas import DRIVER_LEGS, ENGINE_LEGS, server_storage
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
 from vfs.models import Entry, EntryRow
@@ -96,6 +96,28 @@ async def _revoke(storage: DatabaseStorage, path: str, principal: str) -> None:
 def _rights(result: Rows[EntryRow]) -> dict[str, tuple[bool | None, bool | None]]:
     assert result.success is True, result.errors
     return {str(row.path): (row.can_read, row.can_write) for row in result.rows}
+
+
+async def _planner_settings(storage: DatabaseStorage, *, prepared: bool = False) -> str | tuple[str, ...]:
+    """``reset`` where jit and plan_cache_mode hold the server's own values; else their values.
+
+    With *prepared*, read inside a transaction after the profile's range settings, as a partial read sends them.
+    """
+    host = storage._host
+    async with host.session_factory() as session:
+        if prepared:
+            for statement in host.profile.range_settings:
+                await session.execute(text(statement))
+        rows = (await session.execute(_PLANNER_SETTINGS)).all()
+        await session.rollback()
+    if all(setting == reset for _name, setting, reset in rows):
+        return "reset"
+    return tuple(setting for _name, setting, _reset in rows)
+
+
+_PLANNER_SETTINGS = text(
+    "SELECT name, setting, reset_val FROM pg_settings WHERE name IN ('jit', 'plan_cache_mode') ORDER BY name"
+)
 
 
 def _expected() -> dict[str, tuple[bool, bool]]:
@@ -318,6 +340,17 @@ async def test_the_range_settings_run_for_a_partial_view_only_whether_or_not_the
             ("system", False): 0,
             ("system", True): 0,
         }
+
+
+@pytest.mark.parametrize("env_var", DRIVER_LEGS)
+async def test_the_range_settings_hold_in_the_partial_read_and_leave_the_connection_as_found(env_var: str) -> None:
+    # One pooled connection, as a transaction-mode pooler hands it on: the next client finds the server's settings.
+    async with server_storage(env_var, engine_arguments={"pool_size": 1, "max_overflow": 0}) as storage:
+        assert await _planner_settings(storage) == "reset"
+        await _world(storage)
+        assert await _planner_settings(storage, prepared=True) == ("off", "force_custom_plan")
+        assert (await storage.ls(path=Path("/p"), columns=CALLER, authority=ANN)).success is True
+        assert await _planner_settings(storage) == "reset"
 
 
 def test_a_row_the_stamping_view_never_judged_shows_no_w() -> None:

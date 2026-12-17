@@ -239,11 +239,13 @@ class DialectProfile:
     1 ms at 1,000 users), so it takes ``CROSS JOIN`` with the ranges
     driving; Postgres plans the plain ``JOIN`` correctly.
     ``range_settings`` are statements issued in the transaction before a
-    partial caller's read where a dialect cannot pin them at connect time
-    via ``session_settings`` (Postgres pins ``jit = off`` and
-    ``plan_cache_mode = force_custom_plan`` once per connection so range
-    joins avoid JIT overhead and generic-plan switches after five
-    executions). ``range_fence`` names the common-table-expression prefix
+    partial caller's read, scoped to that transaction so that nothing
+    outlives it on a connection a pooler hands to another client: Postgres
+    turns JIT off, because the range branch is misestimated by orders of
+    magnitude and JIT compilation then costs a hundred milliseconds a
+    statement, and forces a custom plan, so a range join bound to the
+    caller's grants is never served a generic plan after five executions.
+    Both ride in one statement, one round trip. ``range_fence`` names the common-table-expression prefix
     that keeps the visible set from being pushed down into the statement
     that joins it: both SQLite and Postgres use ``MATERIALIZED`` so the
     union is computed once and probed rather than pushing an outer scan
@@ -562,9 +564,9 @@ POSTGRESQL: Final = DialectProfile(
             DurabilityColumn(full=frozenset({"on"}), relaxed=frozenset({"off"})),
         ),
     ),
-    session_settings=("SET jit = off", "SET plan_cache_mode = force_custom_plan"),
     range_source="unnest",
     body_slice="convert_to",
+    range_settings=("SELECT set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)",),
     range_fence="MATERIALIZED",
     ann_honours_scope=True,
     # Plan-pinned: a BitmapOr of path-index scans with the facts beside the OR, as without them.
