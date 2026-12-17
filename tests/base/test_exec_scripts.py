@@ -1010,14 +1010,14 @@ async def test_the_environment_of_a_script() -> None:
         r_none = await fs.exec("/env.sh", cwd="/work", authority=ANN)
         assert (r_none.success, r_none.exit_code) == (True, 0)
         lines_none = dict(line.split("=", 1) for line in r_none.stdout.splitlines())
-        assert lines_none["HOME"] == "/"
+        assert lines_none["HOME"] == "/home/ann"
         assert lines_none["PATH"] == "/bin"
         assert lines_none["PWD"] == "/work"
 
-        # Mapping -> exact variables + PWD (replacing any mapping PWD).
+        # Mapping -> exact variables + the caller's HOME + PWD (replacing any mapping PWD).
         r_map = await fs.exec("/env.sh", cwd="/work", env={"FOO": "bar", "PWD": "/wrong"}, authority=ANN)
         assert (r_map.success, r_map.exit_code) == (True, 0)
-        assert r_map.stdout.splitlines() == ["FOO=bar", "PWD=/work"]
+        assert r_map.stdout.splitlines() == ["FOO=bar", "HOME=/home/ann", "PWD=/work"]
 
         # Through a session: adds TMPDIR unless mapping names one; env=None does NOT inherit session's exported vars.
         sess = await fs.session("s-env", principal="ann")
@@ -1026,11 +1026,11 @@ async def test_the_environment_of_a_script() -> None:
 
         r_sess_map = await sess.exec("/env.sh", cwd="/work", env={"FOO": "bar"})
         assert (r_sess_map.success, r_sess_map.exit_code) == (True, 0)
-        assert r_sess_map.stdout.splitlines() == ["FOO=bar", "PWD=/work", f"TMPDIR={sess.temp_path}"]
+        assert r_sess_map.stdout.splitlines() == ["FOO=bar", "HOME=/home/ann", "PWD=/work", f"TMPDIR={sess.temp_path}"]
 
         r_sess_custom = await sess.exec("/env.sh", cwd="/work", env={"FOO": "bar", "TMPDIR": "/custom"})
         assert (r_sess_custom.success, r_sess_custom.exit_code) == (True, 0)
-        assert r_sess_custom.stdout.splitlines() == ["FOO=bar", "PWD=/work", "TMPDIR=/custom"]
+        assert r_sess_custom.stdout.splitlines() == ["FOO=bar", "HOME=/home/ann", "PWD=/work", "TMPDIR=/custom"]
 
         r_sess_none = await sess.exec("/env.sh", cwd="/work")
         assert (r_sess_none.success, r_sess_none.exit_code) == (True, 0)

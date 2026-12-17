@@ -96,6 +96,7 @@ async def test_a_directory_the_router_supplies_between_mounts_is_listed_and_not_
         "/a": (True, False),
         "/bin": (True, False),
         "/dev": (True, False),
+        "/home": (True, False),
         "/mcp": (True, False),
         "/trash": (True, False),
     }

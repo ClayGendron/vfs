@@ -241,3 +241,45 @@ async def test_a_root_that_keeps_no_homes_behaves_as_homes_off() -> None:
         assert not kernel.keeps_homes()
     finally:
         await kernel.close()
+
+
+# ---------------------------------------------------------------------------
+# Before a home is made
+# ---------------------------------------------------------------------------
+
+
+async def test_an_unmade_home_is_listed_bare_and_nothing_is_written(fs: AsyncVirtualFileSystem) -> None:
+    statements = recorded(root_of(fs))
+    stat = await fs.stat("/home/ann", authority=ANN)
+    assert [(str(row.path), row.kind) for row in stat.rows] == [("/home/ann", "directory")]
+    assert paths(await fs.ls("/home/ann", authority=ANN)) == []
+    assert paths(await fs.ls("/home", authority=ANN)) == ["/home/ann"]
+    assert paths(await fs.ls("/", authority=ANN)) == ["/bin", "/dev", "/home", "/mcp", "/trash"]
+    assert paths(await fs.tree("/", authority=ANN)) == ["/bin", "/dev", "/home", "/home/ann", "/mcp", "/trash"]
+    assert paths(await fs.tree("/home", authority=ANN)) == ["/home/ann"]
+    assert paths(await fs.glob("/*", authority=ANN)) == ["/home"]
+    assert paths(await fs.glob("/home/*", authority=ANN)) == ["/home/ann"]
+    assert paths(await fs.glob("/**", authority=ANN)) == ["/home", "/home/ann"]
+    assert paths(await fs.ls("/", authority=SYSTEM)) == ["/bin", "/dev", "/home", "/mcp", "/trash"]
+    assert kind(await fs.ls("/", authority=Authority.anonymous())) == ErrorKind.unauthenticated
+    assert paths(await fs.ls("/", authority=PAIR)) == VIEWS
+    assert not statements.mutations()
+
+
+async def test_a_page_of_the_root_keeps_the_bare_home_under_its_frontier(fs: AsyncVirtualFileSystem) -> None:
+    first = await fs.ls("/", limit=2, authority=ANN)
+    assert paths(first) == ["/bin", "/dev"] and first.next_after is not None
+    second = await fs.ls("/", after=first.next_after, limit=2, authority=ANN)
+    assert paths(second) == ["/home", "/mcp"]
+    paged = await fs.glob("/**", limit=1, authority=ANN)
+    assert paths(paged) == ["/home"]
+    rest = await fs.glob("/**", after=paged.next_after, authority=ANN)
+    assert paths(rest) == ["/home/ann"]
+
+
+async def test_a_made_home_is_listed_by_its_stored_row(fs: AsyncVirtualFileSystem) -> None:
+    assert (await fs.write(path="/home/ann/notes.md", content="draft", authority=ANN)).success
+    listed = await fs.ls("/home", authority=ANN)
+    assert paths(listed) == ["/home/ann"] and listed.rows[0].vid is not None, "the stored row, not a bare one"
+    assert paths(await fs.ls("/home/ann", authority=ANN)) == ["/home/ann/notes.md"]
+    assert paths(await fs.glob("/home/**", authority=ANN)) == ["/home/ann", "/home/ann/notes.md"]

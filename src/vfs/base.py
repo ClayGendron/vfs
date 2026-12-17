@@ -631,6 +631,11 @@ class AsyncVirtualFileSystem(Kernel):
         self._removals = Removals()
         self._stranded_disposals: dict[int, StorageBackend | KernelStore] = {}
         self._mcp = McpRegistry()
+        # A root that keeps homes gives each named caller its own directory beneath /home from now on.
+        self._homes = False
+        if homes and isinstance(storage, SupportsHomes):
+            storage.keep_homes()
+            self._homes = True
         root = Mount(
             path=ROOT,
             storage=storage,
@@ -667,11 +672,6 @@ class AsyncVirtualFileSystem(Kernel):
             self._folder_keeper = storage
             self._endings_by_name.append(self._end_session_folders)
         self._endings_by_life.append(self._end_session_changes)
-        # A root that keeps homes gives each named caller its own directory beneath /home from now on.
-        self._homes = False
-        if homes and isinstance(storage, SupportsHomes):
-            storage.keep_homes()
-            self._homes = True
         self._class_name = self.__class__.__name__
         warn_if_system_default(default_authority)
 
@@ -1846,7 +1846,7 @@ class AsyncVirtualFileSystem(Kernel):
         show at the mount points is worked out again, from a copy of the same table.
         """
         self._sorted_mount_paths: list[Path] = sorted(self._mounts.keys(), reverse=True)
-        self._listing = MountListing(self._mounts)
+        self._listing = MountListing(self._mounts, homes=self._homes, default=self._default_authority)
 
     def _is_the_roots_trash(self, path: str) -> bool:
         """Whether ``path`` names the root :term:`mount`'s head ``/trash``, whose destroy reclaims kernel records."""
@@ -3518,7 +3518,8 @@ class AsyncVirtualFileSystem(Kernel):
         stored script starts. ``env`` is the thing's environment, names to values: ``None`` hands none
         to a storage and starts a stored file with a line's default environment (a mapping gives the
         script exactly those variables with ``PWD`` set to ``cwd``, plus ``TMPDIR`` through a session
-        unless named). A word, a name or a value that holds a NUL character, a name that is empty or
+        unless named). Every stored script's ``HOME`` is its caller's :term:`home`, or ``/`` for a caller
+        with none, whatever ``env`` names. A word, a name or a value that holds a NUL character, a name that is empty or
         holds ``=``, and a ``cwd`` the path check refuses are each ``invalid`` before any storage is
         called.
 
@@ -4821,7 +4822,7 @@ class AsyncVirtualFileSystem(Kernel):
             self._call_storage if cursor is None else cursor.asking(self._call_storage, covering=listing.covering_local)
         )
         probes, unverifiable = listing.root_probes(self._call_storage, roots, gates, kind, columns, authority)
-        points = listing.matched(roots, filters, kind)
+        points = listing.matched(roots, filters, kind, listing.home_rows(ROOT, authority, None))
         branches = [
             (
                 key,
