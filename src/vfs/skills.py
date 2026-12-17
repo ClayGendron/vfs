@@ -293,6 +293,16 @@ def manifest_faults(
     return faults
 
 
+def frontmatter_unclosed(text: str) -> bool:
+    """Whether *text* opens a frontmatter and holds no line that closes it.
+
+    It reads the fences alone and parses no YAML, so a program can tell from
+    the first bytes of a long body whether more of the body must be read.
+    """
+    located = _frontmatter(text, 0)
+    return isinstance(located, ManifestFault) and located.code in ("not_closed", "too_long")
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -317,7 +327,7 @@ def _read_manifest(
     try:
         front = yaml.load(located, Loader=_LOADER)
     except Exception as exc:  # a loader raises far past YAMLError on hostile text: recursion, value errors
-        return None, (_not_yaml(exc),)
+        return None, (_not_yaml(exc, located),)
     if not isinstance(front, dict):
         return None, (ManifestFault("frontmatter", "not_a_mapping", "must be lines of `key: value`"),)
     rooted = [ManifestFault("file", "no_directory", "is at `/`, which has no name a skill can take")]
@@ -345,13 +355,18 @@ def _frontmatter(text: str, size: int) -> str | ManifestFault:
     return ManifestFault("frontmatter", "not_closed", "no line `---` closes it")
 
 
-def _not_yaml(exc: Exception) -> ManifestFault:
-    """The loader's fault as a line number alone: its words differ between loaders and can quote the text."""
+def _not_yaml(exc: Exception, front: str) -> ManifestFault:
+    """The loader's fault as a line number alone: its words differ between loaders and can quote the text.
+
+    The line is counted in line feeds up to the loader's place, since the loader also breaks lines at
+    U+0085, U+2028 and U+2029, which no manifest line ends at.
+    """
     mark = getattr(exc, "problem_mark", None) or getattr(exc, "context_mark", None)
     if mark is None:
         return ManifestFault("frontmatter", "not_yaml", "is not valid YAML")
-    # The loader counts from 0 within the frontmatter, which begins on the manifest's second line.
-    return ManifestFault("frontmatter", "not_yaml", f"is not valid YAML, near line {mark.line + 2}")
+    # Counted from 0 within the frontmatter, which begins on the manifest's second line.
+    line = front[: mark.index].count("\n") + 2
+    return ManifestFault("frontmatter", "not_yaml", f"is not valid YAML, near line {line}")
 
 
 def _name_faults(front: dict[Any, Any], directory: str | None) -> list[ManifestFault]:

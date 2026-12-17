@@ -55,7 +55,14 @@ from vfs.shell.invocation import (
 )
 from vfs.shell.manuals import manual, version
 from vfs.shell.served import find, grep
-from vfs.skills import SKILL_FRONTMATTER_BYTES, SKILL_MANIFEST, ManifestFault, manifest_faults, manifest_head
+from vfs.skills import (
+    SKILL_FRONTMATTER_BYTES,
+    SKILL_MANIFEST,
+    ManifestFault,
+    frontmatter_unclosed,
+    manifest_faults,
+    manifest_head,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -368,7 +375,7 @@ async def skills(caller: Caller, asked: Invocation) -> Ran | Reads:
     if not isinstance(roots, _Roots):
         return roots
     listing = _Listing(caller, out, roots.named, count.value)
-    for root in [*roots.named] or [None]:
+    for root in [path for path, _written in roots.given] or [None]:
         if root is not None and _kept_out(root):
             continue
         if not await listing.root(root):
@@ -498,7 +505,7 @@ async def _check_skills(
         return _misuse("skills", "missing path to check")
     check = _Check(caller, out, roots.named)
     await check.run()
-    for path, written in roots.named.items():
+    for path, written in roots.given:
         for line in check.lines.get(path, ()):
             out.out(f"{line}\n")
         if path not in check.lines and path not in check.troubled:
@@ -527,37 +534,44 @@ class _Check:
             else:
                 asked.append(path)
         given = await self._stat({path: path for path in asked})
-        manifests = {path: path for path, row in given.items() if row.kind == "file"}
-        inside = {_joined(path, SKILL_MANIFEST): path for path, row in given.items() if row.kind == "directory"}
+        manifests: dict[str, list[str]] = {}
+        for path, row in given.items():
+            if row.kind == "file":
+                manifests.setdefault(path, []).append(path)
+        inside = {str(Path(path) / SKILL_MANIFEST): path for path, row in given.items() if row.kind == "directory"}
         found = await self._stat(inside, quiet=(ErrorKind.not_found,))
         for manifest, path in inside.items():
             row = found.get(manifest)
             if row is not None and row.kind == "file":
-                manifests[manifest] = path
+                manifests.setdefault(manifest, []).append(path)
             elif path not in self.troubled:
                 self.lines[path] = [f"{path}: file: holds no {SKILL_MANIFEST}"]
         rows = {**given, **found}
         text = [manifest for manifest in manifests if rows[manifest].source == "text"]
-        for manifest, path in manifests.items():
+        judged_lines: dict[str, list[str]] = {}
+        for manifest in manifests:
             if not manifest.endswith("/" + SKILL_MANIFEST):
-                self.lines.setdefault(path, []).append(f"{manifest}: file: is not named {SKILL_MANIFEST}")
+                judged_lines.setdefault(manifest, []).append(f"{manifest}: file: is not named {SKILL_MANIFEST}")
             if manifest not in text:
-                self.lines.setdefault(path, []).append(f"{manifest}: file: is not text; write it as text")
+                judged_lines.setdefault(manifest, []).append(f"{manifest}: file: is not text; write it as text")
         read = await _read_texts(self.caller, self.out, text, SKILL_FRONTMATTER_BYTES, quiet=(ErrorKind.not_found,))
         self.trouble = self.trouble or read.trouble or bool(read.cut)
         judged = [(manifest, read.texts[manifest], rows[manifest].size_bytes) for manifest in read.texts]
         faults = await call_offloaded(shell_pool(), partial(_judged, judged))
         for (manifest, _text, _size), found_faults in zip(judged, faults, strict=True):
-            lines = self.lines.setdefault(manifests[manifest], [])
+            lines = judged_lines.setdefault(manifest, [])
             lines += [f"{manifest}: {fault.field}: {fault.message}" for fault in found_faults]
             if not lines:
                 lines.append(f"{manifest}: ok")
+        for manifest, lines in judged_lines.items():
+            for path in manifests[manifest]:
+                self.lines[path] = lines
         for manifest in set(text) - set(read.texts):
-            path = manifests[manifest]
-            if manifest in read.cut or manifest in read.refused:
-                self.troubled.add(path)
-            elif path != manifest:
-                self.lines[path] = [f"{path}: file: holds no {SKILL_MANIFEST}"]
+            for path in manifests[manifest]:
+                if manifest in read.cut or manifest in read.refused:
+                    self.troubled.add(path)
+                elif path != manifest:
+                    self.lines[path] = [f"{path}: file: holds no {SKILL_MANIFEST}"]
 
     async def _stat(self, paths: dict[str, str], *, quiet: tuple[ErrorKind, ...] = ()) -> dict[str, EntryRow]:
         """One ``stat`` of each of *paths*, which maps it to the path given, as the caller: each row by path.
@@ -733,10 +747,12 @@ def _acted(caller: Caller, name: str, result: Outcome, typed: dict[str, str]) ->
 
 class _Roots(NamedTuple):
     """The roots or starts a line names: each canonical path with the spelling that first named it,
-    typed operands first, and whether the path gate refused one, which the program has printed."""
+    typed operands first, and whether the path gate refused one, which the program has printed; and
+    each path with its spelling as given, a path named twice twice, for a program that answers each."""
 
     named: dict[str, str]
     refused: bool
+    given: tuple[tuple[str, str], ...] = ()
 
 
 async def _roots(
@@ -759,6 +775,7 @@ async def _roots(
     if isinstance(named, (Ran, Reads)):
         return named
     admitted: dict[str, str] = {}
+    given: list[tuple[str, str]] = []
     refused = False
     for one in named:
         if one.path is None:
@@ -766,9 +783,10 @@ async def _roots(
             refused = True
         else:
             admitted.setdefault(one.path, one.written)
+            given.append((one.path, one.written))
     if not admitted and (named or source is not None):
         return out.done(2 if refused else 1)
-    return _Roots(admitted, refused)
+    return _Roots(admitted, refused, tuple(given))
 
 
 def _kept_out(path: str) -> bool:
@@ -782,22 +800,9 @@ def _of_kind(fact: ResultError, kinds: tuple[ErrorKind, ...]) -> bool:
     return any(kind == str(each) or kind.startswith(f"{each}.") for each in kinds)
 
 
-def _joined(directory: str, name: str) -> str:
-    return f"{directory.rstrip('/')}/{name}"
-
-
-def _parent(path: str) -> tuple[str, str]:
-    """The directory that holds *path* and that directory's name, which is empty at ``/``."""
-    directory = path.rsplit("/", 1)[0] or "/"
-    return directory, directory.rsplit("/", 1)[-1]
-
-
 def _unclosed_head(text: str, size: int | None) -> bool:
     """Whether a head opens a frontmatter it holds no closing line of, and the body runs on past it."""
-    if not text.startswith("---") or size is None or size <= len(text.encode()):
-        return False
-    first = text.find("\n")
-    return first < 0 or ("\n---\n" not in text[first:] and "\n---\r\n" not in text[first:])
+    return size is not None and size > len(text.encode()) and frontmatter_unclosed(text)
 
 
 def _listed(heads: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -805,9 +810,9 @@ def _listed(heads: list[tuple[str, str]]) -> list[tuple[str, str]]:
     listed: list[tuple[str, str]] = []
     for path, text in heads:
         head = manifest_head(text)
-        directory, name = _parent(path)
-        if head is not None and name and head.name == name:
-            listed.append((directory, " ".join(head.description.translate(_CONTROLS).split())))
+        directory = Path(path).parent_dir
+        if head is not None and directory.name and head.name == directory.name:
+            listed.append((str(directory), " ".join(head.description.translate(_CONTROLS).split())))
     return listed
 
 
@@ -815,5 +820,5 @@ def _judged(texts: list[tuple[str, str, int | None]]) -> list[tuple[ManifestFaul
     """Every fault of each manifest's text, judged against its directory and the size of its whole body."""
     judged: list[tuple[ManifestFault, ...]] = []
     for path, text, size in texts:
-        judged.append(manifest_faults(text, directory=_parent(path)[1], size_bytes=size))
+        judged.append(manifest_faults(text, directory=Path(path).parent_dir.name, size_bytes=size))
     return judged

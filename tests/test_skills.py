@@ -12,7 +12,15 @@ from vfs import AsyncVirtualFileSystem, Authority
 from vfs import skills as skills_module
 from vfs.paths import Path, RelativePath
 from vfs.results import ErrorKind
-from vfs.skills import SKILL_FRONTMATTER_BYTES, ManifestHead, Skill, SkillResource, manifest_faults, manifest_head
+from vfs.skills import (
+    SKILL_FRONTMATTER_BYTES,
+    ManifestHead,
+    Skill,
+    SkillResource,
+    frontmatter_unclosed,
+    manifest_faults,
+    manifest_head,
+)
 
 
 def _frontmatter(manifest: str | None) -> dict:
@@ -344,6 +352,19 @@ class TestManifestHead:
         assert manifest_head(at_limit) == ManifestHead("a", "b")
         assert manifest_head(_closing_at(SKILL_FRONTMATTER_BYTES + 1)) is None
 
+    def test_frontmatter_unclosed_reads_the_fences_alone(self) -> None:
+        unclosed = (
+            "---\nname: a\n",
+            "---\nname: a\n---",
+            "---",
+            "---\r\nname: a\r\n",
+            _closing_at(SKILL_FRONTMATTER_BYTES + 1),
+        )
+        closed = ("---\nname: a\n---\n", "---\r\nname: a\r\n---\r\n", "---\n: : [\n---\nbody")
+        unopened = ("----\nname: a\n", "--- \n", "# no frontmatter\n", "\ufeff---\n")
+        assert [frontmatter_unclosed(text) for text in unclosed] == [True] * len(unclosed)
+        assert not any(frontmatter_unclosed(text) for text in (*closed, *unopened))
+
 
 class TestManifestFaults:
     def test_manifest_faults_names_each_broken_rule(self) -> None:
@@ -377,7 +398,9 @@ class TestManifestFaults:
         long = manifest_faults(_manifest(f"name: {'a' * 65}\ndescription: b"))
         assert [f.message for f in long] == ["is 65 characters; at most 64"]
         yaml_fault = manifest_faults(_manifest("name: a\ndescription: b\nkey: [x"))
-        assert yaml_fault[0].message.startswith("is not valid YAML, near line ")
+        assert yaml_fault[0].message == "is not valid YAML, near line 4"
+        separated = manifest_faults(_manifest("name: a\u2028\u2029\u0085b\nkey: [x"))
+        assert separated[0].message == "is not valid YAML, near line 3"
 
     def test_manifest_head_answers_a_head_exactly_where_no_fault_is_found(self) -> None:
         texts = [text for text, _field, _code in _MALFORMED] + [skill.render_manifest() for skill in _RENDERED]

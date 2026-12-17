@@ -7,6 +7,7 @@ The listing is pages of one ``glob`` and one ``read`` as the caller; the check i
 
 from __future__ import annotations
 
+import threading
 from typing import TYPE_CHECKING, Any
 
 from vfs import AsyncVirtualFileSystem
@@ -218,10 +219,19 @@ async def test_skills_is_two_calls_a_page(monkeypatch: pytest.MonkeyPatch) -> No
         return await original(executor, work)
 
     monkeypatch.setattr(programs_module, "call_offloaded", counted)
+    loaded_on: list[threading.Thread] = []
+    load = programs_module.manifest_head
+
+    def watched(text: str) -> Any:
+        loaded_on.append(threading.current_thread())
+        return load(text)
+
+    monkeypatch.setattr(programs_module, "manifest_head", watched)
     try:
         calls = spy(monkeypatch, fs, ("glob", "read"))
         out, _err, status = ran(await fs.cli("skills /many", authority=ANN))
         assert (out.count("\n"), status) == (250, 0)
+        assert len(loaded_on) >= 250 and threading.current_thread() not in loaded_on
         assert [verb for verb, _ in calls] == ["glob", "read"] * 3
         assert all(len(call["paths"]) == 1 for verb, call in calls if verb == "glob")
         assert hops == [offload_module.shell_pool()] * 3
@@ -298,6 +308,8 @@ async def test_skills_looks_beneath_the_roots_it_is_given(monkeypatch: pytest.Mo
         )
         assert (err, status) == ("", 0)
         assert all(len(call["paths"]) == 1 for _verb, call in calls)
+        twice = ("/team/tools/zed\tthe zed skill\n" * 2, "", 0)
+        assert ran(await fs.cli("skills /team /team/", authority=ANN)) == twice
         piped = await fs.cli("echo /team | skills --files-from=-", authority=ANN)
         assert ran(piped) == ("/team/tools/zed\tthe zed skill\n", "", 0)
         out, err, status = ran(await fs.cli("skills /nope /team", authority=ANN))
@@ -435,6 +447,25 @@ async def test_skills_check_prints_ok_or_one_line_a_fault(monkeypatch: pytest.Mo
         assert not any("dirshaped" in path or "bytes" in path for path in named(calls, "read"))
         both = ran(await fs.cli("skills --check /skills/empty /skills/pdf", authority=ANN))
         assert both == (f"/skills/empty: file: holds no SKILL.md\n{good}", "", 1)
+    finally:
+        await fs.close()
+
+
+async def test_a_check_answers_a_directory_and_its_manifest_each_in_the_order_given() -> None:
+    fs = await world(extra=(Entry(path=f"/skills/bad/{MANIFEST}", content="---\nname: bad\n---\n"),))
+    try:
+        good, bad = f"/skills/pdf/{MANIFEST}: ok\n", f"/skills/bad/{MANIFEST}: description: is missing\n"
+        for line, expected in (
+            (f"skills --check /skills/pdf /skills/pdf/{MANIFEST}", (good * 2, "", 0)),
+            (f"skills --check /skills/pdf/{MANIFEST} /skills/pdf", (good * 2, "", 0)),
+            (
+                f"skills --check /skills/pdf/{MANIFEST} /team/tools/zed /skills/pdf",
+                (f"{good}/team/tools/zed/{MANIFEST}: ok\n{good}", "", 0),
+            ),
+            (f"skills --check /skills/bad /skills/pdf /skills/bad/{MANIFEST}", (bad + good + bad, "", 1)),
+            ("skills --check /skills/pdf /skills/pdf/", (good * 2, "", 0)),
+        ):
+            assert ran(await fs.cli(line, authority=ANN)) == expected, line
     finally:
         await fs.close()
 
