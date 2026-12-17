@@ -1,6 +1,6 @@
 # A tool's manual is an entry of the root storage, and read runs it
 
-A draft, written on 2026-12-17 against the work branch `a-tool-is-a-file-a-grant-names-and-exec-runs` at `423ac0c5`, the commit at which the nineteen parts of [the tool plan](../2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/plan.md) are built except part 19's decisions 18 to 21. It is not reviewed, and nothing is built. It records eight rulings made on 2026-12-17 after that tree was built, what each reverses, and the choices the rulings leave. It is not fit to build until those choices are ruled.
+A draft, written on 2026-12-17 against the work branch `a-tool-is-a-file-a-grant-names-and-exec-runs` at `423ac0c5`, the commit at which the nineteen parts of [the tool plan](../2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/plan.md) are built except part 19's decisions 18 to 21. It is not reviewed, and nothing is built. It records eleven rulings made on 2026-12-17 after that tree was built, what each reverses, and the choices the rulings leave. It is not fit to build until those choices are ruled.
 
 ## The outcome wanted
 
@@ -38,15 +38,18 @@ Each was ruled on 2026-12-17.
 6. **Every builtin of bash is an entry of `/bin`.** It reverses part 19's decision 5. Reason: decision 3 leaves no word outside the rule.
 7. **A manual is ranked as a file is.** A search asks the storage's one index. This answers [the search spec](../2026-12-17-a-search-with-no-path-answers-the-same-rows-whenever-it-is-asked/spec.md)'s four choices by removing the heads they are about, and the ruling made earlier the same day that a shipped word is ranked as every tool is holds by construction.
 8. **Only the system writes an entry of `/bin`.** A caller holds at most `read` at or beneath `/bin`, whatever the root's posture gives; a posture or a grant there closes the directory or one tool to a caller and raises no caller above `read`. The side not taken left `/bin` as writable as the root says. Reason: a line finds its command words in `/bin` and a stored script runs as whoever runs it, so a caller who could write a script at a word's path would have it run by every caller who types the word, with that caller's rights; on Unix `/bin` is written by root alone. The rule is one for the whole directory and holds for every entry alike, and since `read` runs a tool (decision 5) it takes nothing from a caller who uses one.
+9. **A process that starts writes only the manuals whose stored text differs from its own.** It reads the stored manuals of the tools it registers in one statement for each budget slice and writes the ones that differ. The side not taken writes every manual at every start. Reason: every process of an application registers the same tools, so fifty processes that start would write a few hundred rows fifty times to change nothing.
+10. **An entry is removed by `remove_tool` alone.** No process removes at its start an entry it does not register. Reason: while a new version is rolled out, processes of two versions run on one database, and an old process that removed what it does not register would remove the new version's tools until a new process started again; a migration of a database adds first and drops by a later step of its own for the same reason. The cost is stated: a tool taken out of the code with no call of `remove_tool` leaves an entry that is listed and found.
+11. **`exec` at an entry whose function its process does not hold refuses, exit status 126, with words that say the tool is not available in this process.** It never reads the manual as a script. It is what an old process answers for a new version's tool and what any process answers at an entry decision 10 left behind.
 
 ## Choices to confirm
 
 Each is put with the facts that bear on it, and is not ruled unless it says so.
 
 1. **Ruled on 2026-12-17: who may write, overwrite, move or delete an entry of `/bin`.** The system alone (decision 8). Still open beneath the ruling: whether the same holds beneath `/mcp`, where no line looks a word up and an overwritten manual would still mislead its reader; the side taken is that it does.
-2. **What a process does with its tools when it starts.** Each process of an application registers the same tools. The sides are a write of every manual at every start, and a write only where the stored text differs.
-3. **What removes an entry whose tool is no longer registered.** While a new version of an application is rolled out, processes of two versions run on one database. An old process that removed what it does not register would remove the new version's tools.
-4. **What `exec` answers at an entry whose function its process does not hold.** The same rollout puts such an entry before an old process.
+2. **Ruled on 2026-12-17: what a process does with its tools when it starts.** It writes the manuals that differ (decision 9). Still open beneath the ruling: an old process that starts after the new ones writes the old manual back, and it stays until a new process starts; the cure is a version the application names, which is not taken.
+3. **Ruled on 2026-12-17: what removes an entry whose tool is no longer registered.** `remove_tool` alone (decision 10).
+4. **Ruled on 2026-12-17: what `exec` answers at an entry whose function its process does not hold.** A refusal, 126 (decision 11).
 5. **What marks an entry as a tool.** `exec` must start the process's function and not read the manual as a script.
 6. **Where the tools of a server called with the caller's own credential are kept.** Each caller of such a server is shown its own list, so one shared entry for each tool does not hold them.
 7. **When a manual's vector is made.** An ordinary file's is made by the index pass. A ruling made on 2026-12-17, before decision 2, took the side that manuals are embedded when the file system starts; under decision 2 that is a treatment a file lacks.
@@ -69,4 +72,4 @@ Not drafted. The rulings reach `src/vfs/catalogue.py`, `src/vfs/manual_search.py
 
 ## One line
 
-Ruled on 2026-12-17: one application owns a database, so a tool's manual is an ordinary entry of the root storage, judged by the posture and grants of its path for every caller, run at `read`, with every builtin of bash listed beside it, and written by the system alone; eight choices are left before it can be built.
+Ruled on 2026-12-17: one application owns a database, so a tool's manual is an ordinary entry of the root storage, judged by the posture and grants of its path for every caller, run at `read`, with every builtin of bash listed beside it, and written by the system alone; five choices are left before it can be built.
