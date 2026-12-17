@@ -162,6 +162,7 @@ from vfs.storage.backends.database.rights_materialization import (
     should_materialize,
     stamp_with_materialized_bit,
 )
+from vfs.storage.backends.database.seams import seam
 from vfs.storage.grants import (
     FULL,
     GRANTABLE_LEVELS,
@@ -191,9 +192,6 @@ if TYPE_CHECKING:
     from vfs.ops import Rung
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.grants import GrantLevel, Posture, PostureRows
-
-# Sentinel reference so tests that monkeypatch ``read_revision`` keep the unfenced check.
-_DEFAULT_READ_REVISION: Final = read_revision
 
 JOINED_FOLDERS: Final = 8
 """The joins with a session's folder one cached resolution remembers, oldest dropped."""
@@ -585,23 +583,23 @@ async def _sealed_resolution(
                 mat = materialized_handle(single_sub, stamp, kf, cached) if mat_visible else None
                 return cached.with_materialization(stamp, mat)
             return cached
-    folded = read_revision is _DEFAULT_READ_REVISION and _grant_rows is _DEFAULT_GRANT_ROWS
     if authority.is_anonymous:
         opened = await read_revision(session, tables)
         walked: dict[str, frozenset[str]] | ResultError = {sub: frozenset() for sub in subjects}
-    elif folded and len(subjects) * 3 + 4 <= membership_budget:
+    elif len(subjects) * 3 + 4 <= membership_budget:
         opened, walked = await _opened_and_closures(session, tables, profile, membership_budget, subjects)
     else:
         opened = await read_revision(session, tables)
         walked = await _closures(session, tables, profile, membership_budget, subjects)
     if isinstance(walked, ResultError):
         return walked
+    await seam("rights:after-open")
     closures = walked
     ids = sorted({*subjects, *(group for groups in closures.values() for group in groups)})
     stamped = [*ids, EVERYONE_NAME] if authority.is_anonymous else ids
     mat_visible = False
     probe_cold = single_sub if cache is not None else None
-    if folded and len(stamped) + len(ids) + 6 <= membership_budget:
+    if len(stamped) + len(ids) + 6 <= membership_budget:
         stamp, marks, rows, closed, mat_visible = await _fetch_cold_rights(
             session,
             tables,
@@ -2014,9 +2012,6 @@ async def _grant_rows(
         )
         rows.extend(GrantRow(row.principal_id, row.path_prefix, row.level) for row in await session.execute(stmt))
     return rows
-
-
-_DEFAULT_GRANT_ROWS: Final = _grant_rows
 
 
 async def _revalidate(

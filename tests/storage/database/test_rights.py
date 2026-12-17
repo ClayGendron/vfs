@@ -20,6 +20,7 @@ import weakref
 from contextlib import asynccontextmanager, closing
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
@@ -31,7 +32,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.support.commit_worlds import land
+from tests.support.commit_worlds import clearing, land
 from tests.support.database_helpers import _fresh_url, _url, begin_as_writer
 from tests.support.grant_worlds import DIRECTORIES, LAYOUTS, PATHS, SUBJECT_SETS, Layout, random_world
 from tests.support.oracles import derived
@@ -88,6 +89,7 @@ from vfs.storage.backends.database.rights_materialization import (
     should_materialize,
     visible_children_select,
 )
+from vfs.storage.backends.database.seams import installed
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.grants import (
     LEVEL_RANK,
@@ -680,9 +682,7 @@ async def test_a_cached_caller_costs_its_stamps_and_the_marks_per_call(storage: 
     assert tables.memberships.name not in "".join(selects)
 
 
-async def test_a_compile_an_admin_write_landed_inside_is_answered_but_not_remembered(
-    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_compile_an_admin_write_landed_inside_is_answered_but_not_remembered(storage: InMemoryStorage) -> None:
     # The mount revision is read first and last around a miss; when the
     # two disagree an admin write committed between the compile's
     # statements, so the compile serves this call and the next one reads
@@ -690,18 +690,13 @@ async def test_a_compile_an_admin_write_landed_inside_is_answered_but_not_rememb
     ann = Authority.of(Principal("ann"))
     await storage.write(entries=[Entry(path=Path("/d/f.md"), content="x")], parents=True, authority=SYSTEM)
     host = storage._host
-    revisions = iter(range(100))
-    real = rights_module.read_revision
-
-    async def drifting(session: Any, tables: Any) -> int:
-        return await real(session, tables) + next(revisions)
-
-    monkeypatch.setattr(rights_module, "read_revision", drifting)
     cache = RightsCache()
     async with host.session_factory() as session:
-        first = await resolve_authority(session, host.tables, host.profile, host.membership_budget, ann, cache)
+        await begin_as_writer(session)
+        landed = clearing("rights:after-open", partial(bump_revision, session, host.tables))
+        with installed("rights:after-open", landed):
+            first = await resolve_authority(session, host.tables, host.profile, host.membership_budget, ann, cache)
         assert isinstance(first, Resolution) and cache.ids(ann.subject_names) is None
-    monkeypatch.setattr(rights_module, "read_revision", real)
     async with host.session_factory() as session:
         second = await resolve_authority(session, host.tables, host.profile, host.membership_budget, ann, cache)
         assert second is not first and cache.ids(ann.subject_names) == ("ann",)
