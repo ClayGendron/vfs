@@ -3707,8 +3707,9 @@ class AsyncVirtualFileSystem(Kernel):
         called.
 
         A registered :term:`tool` at ``/bin/<name>`` is run by the kernel for any caller who holds
-        ``contribute`` at that path. Words are bound to the tool's schema by one table of options,
-        operands, and ``@path`` file reads (read as the caller from ``cwd``), or bypassed via
+        ``read`` at that path, the rung ``exec`` asks of everything it runs. Words are bound to the tool's
+        schema by one table of options, operands, and ``@path`` file reads (read as the caller from
+        ``cwd``), or bypassed via
         ``arguments=``, ``["--json", text]``, or ``["--json", "-"]`` reading UTF-8 JSON from
         ``stdin``. Connected ``stdin`` on a word call is bound to the host-named ``stdin=``
         argument or the sole unset required argument whose type accepts input (text, base64, array,
@@ -3722,9 +3723,9 @@ class AsyncVirtualFileSystem(Kernel):
         A word the shell runs itself is listed at ``/bin/<word>`` (``/bin/grep``, ``/bin/sort``) and
         run by ``exec`` in one new shell as the caller: the word, then each of ``args`` as one word,
         never parsed, expanded or split, with ``stdin``, ``cwd`` and ``env`` as for a stored file. Every
-        named caller may run it; a caller with no name needs ``contribute`` at its path and is answered
-        ``unauthenticated`` (126) below it. ``--help`` as the first word prints its manual at ``read``
-        with no shell started, and the words after it and ``stdin`` are ignored. ``arguments`` is
+        caller, named or not, needs ``read`` at its path, by the posture and the grants there; a caller
+        with no name is answered ``unauthenticated`` (126) below it. ``--help`` as the first word prints its
+        manual at ``read`` with no shell started, and the words after it and ``stdin`` are ignored. ``arguments`` is
         refused ``invalid`` (2), since a word has no schema; matching policies judge the
         ``ExecStep``; the system actor is refused ``invalid`` (2); and the input budget and the
         ``exec`` depth are held as for a stored file. The run counts one in the depth of ``exec``,
@@ -4172,7 +4173,7 @@ class AsyncVirtualFileSystem(Kernel):
         The call returns a :class:`Grants` whose ``grants`` holds the grant written. The caller must hold
         ``read_write`` at ``path`` and everywhere beneath it, for every subject it acts for, so nobody
         grants more than it holds. A grant at the path of a word the shell runs itself, such as
-        ``/bin/grep``, or beneath one, is refused ``invalid``: every named caller holds such a word.
+        ``/bin/grep``, is taken as one at a host's tool is: ``read`` there lets the grantee run the word.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
@@ -4238,8 +4239,8 @@ class AsyncVirtualFileSystem(Kernel):
         :meth:`add_mount` set another. Grants still add access on top. The deepest posture that covers a
         path decides what everyone holds there. Only a developer calls this verb, because it changes the
         policy of a whole mount. At ``/bin``, or at the path of a word the shell runs itself such as
-        ``/bin/grep``, a posture decides what a caller with no name is shown and may run of the shell's
-        words, and changes nothing a named caller is shown of them.
+        ``/bin/grep``, a posture decides what every caller, named or not, is shown and may run of the
+        shell's words: ``list`` shows a word, and ``read`` reads its manual and runs it.
 
         The call returns a :class:`Grants`. Its ``grants`` holds the grant written for everyone, and its ``relabel``
         what the relabel of the entries beneath did, once that has run. The caller must hold ``read_write`` at ``path``.

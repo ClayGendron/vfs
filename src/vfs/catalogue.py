@@ -185,9 +185,8 @@ class _BinTarget(NamedTuple):
 class ShippedWord:
     """A command word vfs ships in ``/bin``: its name, its face and seam addresses, and its manual.
 
-    It is listed and read as a host's tool is, and ``exec`` of its path runs the shell's own word. A named
-    caller holds ``contribute`` at it with no rights question; a caller with no name holds the rung the
-    root storage answers at its seam, as for a host's tool.
+    It is listed and read as a host's tool is, and ``exec`` of its path runs the shell's own word. Every
+    caller but the system holds the rung the root storage answers at its seam, as for a host's tool.
     """
 
     name: str

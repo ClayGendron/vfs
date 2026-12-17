@@ -83,6 +83,7 @@ async def test_chmod_lands_on_each_engine(engine: str, tmp_path: Path) -> None:
     async with _engine(engine, tmp_path) as fs:
         assert (await fs.mkdir("/w", authority=SYSTEM)).success
         assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
         assert (await fs.grant("/w", "ada", "read_write", authority=SYSTEM)).success
         result = await fs.cli("cd /w; printf 'echo hi\\n' > s.sh; chmod +x s.sh; test -x s.sh && ls -F", authority=ADA)
         assert (result.stdout, result.stderr) == ("s.sh*\n", "")
@@ -96,6 +97,7 @@ async def test_each_effect_lands_on_the_engine(engine: str, tmp_path: Path) -> N
         assert (await fs.mkdir("/ro", authority=SYSTEM)).success
         assert (await fs.mkdir("/w", authority=SYSTEM)).success
         assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
         assert (await fs.grant("/w", "ada", "read_write", authority=SYSTEM)).success
         assert (await fs.grant("/ro", "ada", "read", authority=SYSTEM)).success
         line = (
@@ -202,6 +204,7 @@ async def test_install_and_lookup_obey_the_callers_rights(engine: str, tmp_path:
         assert (await fs.mkdir("/ro", authority=SYSTEM)).success
         assert (await fs.mkdir("/w", authority=SYSTEM)).success
         assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
         assert (await fs.grant("/ro", "ada", "read", authority=SYSTEM)).success
         assert (await fs.grant("/w", "ada", "add", authority=SYSTEM)).success
 

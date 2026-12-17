@@ -31,6 +31,7 @@ from vfs.manual_search import EMBEDDER_SILENT, ManualVectors
 from vfs.paths import Path
 from vfs.rerank import fanout_depth
 from vfs.results import ErrorKind, Ranking, Severity
+from vfs.tools import shipped_words
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Sequence
@@ -275,10 +276,11 @@ async def test_a_tool_the_caller_cannot_read_changes_nothing(tmp_path: FsPath, h
 async def test_a_shipped_words_manual_is_ranked_by_the_posture() -> None:
     fs = AsyncVirtualFileSystem(tool_vectors=False)
     assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
-    named = await fs.search("count words lines bytes", authority=ANN)
-    assert "/bin/wc" in _paths(named)
-    nameless = await fs.search("count words lines bytes", authority=ANON)
-    assert _tools(nameless) == []
+    for who in (ANN, ANON):
+        assert _tools(await fs.search("count words lines bytes", authority=who)) == []
+    assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
+    for who in (ANN, ANON):
+        assert "/bin/wc" in _paths(await fs.search("count words lines bytes", authority=who))
     await fs.close()
 
 
@@ -626,10 +628,10 @@ async def test_a_search_of_ten_thousand_tools_asks_one_rights_question(
         rec = recorded(storage)
         first = await fs.search("sends word3", paths=["/bin"], authority=ANN)
         assert first.success is True
-        assert asked == [10_000]
+        assert asked == [10_000 + len(shipped_words())]
         assert len(hops) == 2
         assert len([sql for sql in rec if re.search(r"FROM (\w+\.)?vfs_grants\b", sql)]) == 1
         second = await fs.search("sends word3", paths=["/bin"], authority=ANN)
         assert _paths(second) == _paths(first)
-        assert asked == [10_000, 10_000]
+        assert asked == [10_000 + len(shipped_words())] * 2
         assert len(hops) == 3

@@ -132,7 +132,7 @@ Each tool's region text, its first 4,096 bytes, is sent to the file system's too
 
 ## Step 5: Run a Tool
 
-A caller holding `contribute` at `/mcp/<server>/tools/<name>` can run the tool through `exec` or inside a shell line (by full path or by adding `/mcp/<server>/tools` to `PATH`). Passing `--help` as the first word prints the tool's manual at `read` rung without calling the server.
+A caller holding `read` at `/mcp/<server>/tools/<name>` can run the tool through `exec` or inside a shell line (by full path or by adding `/mcp/<server>/tools` to `PATH`). Passing `--help` as the first word prints the tool's manual at `read` rung without calling the server.
 
 Arguments can be supplied in any of the three spellings shared with registered tools:
 
