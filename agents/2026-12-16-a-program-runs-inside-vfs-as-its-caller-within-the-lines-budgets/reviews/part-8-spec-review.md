@@ -102,26 +102,26 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-Awaits the answers.
+A1 to A7, on part 4's amendment, were answered in part 4; the rest in part 8.
 
-1. A1:
-2. A2:
-3. A3:
-4. A4:
-5. A5:
-6. A6:
-7. A7:
-8. H1:
-9. H2:
-10. M1:
-11. M2:
-12. M3:
-13. M4:
-14. L1:
-15. L2:
-16. L3:
-17. L4:
-18. L5:
+1. A1: Fixed: part 4 decision 22's two sentences are replaced by the fix text.
+2. A2: Fixed: part 4 decision 16 tries one `move` under `if_dest_vid="absent"` where the record holds nothing for the destination and copies only when refused `exists`; the test and the Cost bullet gain the cases.
+3. A3: Fixed: part 4 decision 16 states that a backup suffix leaves the file's entry with the backup, and part 8 lists it (its decisions 11 and 14).
+4. A4: Fixed: part 4 decision 8 says at most three verb calls, and decision 16 says what a run that ends between the two calls leaves.
+5. A5: Fixed: part 4 decision 16's reason names the rung each call needs and the mount that masks `delete`; the Security bullet names `copy`.
+6. A6: Fixed: the four lists of part 4 name `copy`.
+7. A7: Fixed: part 4 decision 10 re-keys `made` and the record beneath a moved directory, with a test case.
+8. H1: Fixed: decision 10 maps the rename to one `copy` with `replace=True` and one `delete`, and `-i.bak` to two `move`s; decision 11 states eight verb calls and one deleted row an edit; Builds on cites part 4's amended decision 16 and drops the unwritten amendment; decision 14's `-i` row, the test renamed `..._with_eight_verb_calls`, the conflict test's `copy`, the Cost row (8 calls; 2,875 edits, 23,000 calls and 2,875 deleted rows a day; about 259,000 standing) follow; the "Before decision 11 holds" bullet is gone.
+9. H2: Fixed: decision 16 resets `measured_corpus.rs`'s `WEIGHTED_RUN_FLOOR` to the rate measured after the removal, with its comment, and the Scope names the file (READ: lines 3 and 6 of `s1/corpus.jsonl` type `sed` and nothing else missing; floor 75 at `measured_corpus.rs:72`).
+10. M1: Fixed: decision 14's lead says GNU matched 11 of the 12 and the harness changes `options-through-one-reader`; the row is `\U`, `\L`, `\u`, `\E` in a replacement; rows added for `Q T R W v z F`, `addr,~N`/`M`/exit codes, `w /dev/stdout`/`/dev/stderr`, and `--posix` (joined with `--version` and `--sandbox`); Unchanged names `w` to a file and `\w`, `\s`, `\+` in a regex; each row gains a column naming its probe or source; the forms probe is cited in the header.
+11. M2: Fixed: decision 11 begins "Without a backup suffix" and states the `-i.bak` outcome; decision 14 gains the `-i.bak` row and drops `-i.bak` from Unchanged; `test_sed_i_keeps_the_files_entry`'s `-i.bak` arm checks the backup's three versions and bit and the file's one version and no bit; decision 10 states the two `move`s.
+12. M3: Fixed: the Cost cites the plan's `sed` row instead of restating it, and gains the rows Provider calls (1,024 bytes a call, about 585,000 hops a day, `fuel` before `max_file_calls`) and A 10,000-file `sed -i` (about 1,428 files, then 137), and the bullet on waiting for a place; Scope's "reported, not amended" bullet is gone.
+13. M4: Fixed: decision 15 gives `_cases(*, with_deltas: bool = False)`, the runner's judging of a delta case against its `.shell.json`, and records written under `VFS_RECORD_SHELL_ANSWERS=1`, never by hand; Tests mark the runner `slow` at about 14 s of one worker.
+14. L1: Fixed: Earlier decisions this reverses names part 7 decision 1's sentence beside decision 12's.
+15. L2: Fixed: decision 15 and the Scope count 11 new `.shell.json` files and one replaced.
+16. L3: Fixed otherwise: the row was neither run nor read, so it leaves decision 14, whose rows are all EXECUTED or READ, and Not checked states it.
+17. L4: Fixed: Not checked names the place wait and `sed -i`, with or without `-i.bak`, through part 4's provider.
+18. L5: Fixed: choice 1 states the 12.1% and `sed -n 'A,Bp'` answering 127; the get-started paragraph gives `head -n B f | tail -n +A`.
 
 ## Verdict
 
