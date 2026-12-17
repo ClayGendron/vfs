@@ -78,7 +78,7 @@ async def main() -> None:
     print("  exit", done.exit_code, "stdout", done.stdout)
     print("  provider paths", sorted({p for _, p in tree.asked}))
 
-    print("B. a relative name resolves against / today, PWD in env changes nothing (222 not built)")
+    print("B. with PWD in env, the Perl guest reads PWD and resolves a relative name against it (222 decision 4)")
     tree = Tree()
     done = await perl(["-e", 'print((-e "d.txt") ? "found\\n" : "absent\\n")'], mounts=[Mount(tree, "/")], env={"PWD": "/work"})
     print("  stdout", done.stdout, "asked", [a for a in tree.asked if "d.txt" in a[1]])

@@ -104,24 +104,24 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-1. H1:
-2. H2:
-3. M1:
-4. M2:
-5. M3:
-6. L1:
-7. L2:
-8. L3:
-9. L4:
-10. L5:
-11. L6:
-12. L7:
-13. L8:
-14. L9:
-15. L10:
-16. L11:
-17. L12:
-18. L13:
+1. H1: Fixed: decision 9 states that a line starts a served word by one `exec` of its path, so a policy denial binds the typed word with the same answer, and part 19 decision 10's sentence holds for a shell word alone; decision 21 repeats it; the policy case of `test_each_refusal_comes_before_a_place_and_runs_nothing` takes the review's text (evidence: the review probe's saved output, 126 `vfs.permission_denied.policy` both ways).
+2. H2: Fixed: decision 19 names `Ended`'s fields `kind`, `status`, `data`, `line`, takes the detail from `ended.line`, and converts `trapped` as the program's `Run` (success true, no error, 134); `test_each_end_that_is_not_an_exit_is_a_failed_run` gains the `stack overflow` case. Part 5 names the four contents but not the field names; the names are this part's reading of part 5 decision 23.
+3. M1: Fixed: decision 6 selects the arm before any rung, answers `wrong_kind` for a deeper path and asks no storage question; decision 8 asks neither a rung nor a binding; new test `test_exec_of_a_served_word_asks_no_rung_and_a_deeper_path_is_wrong_kind` (evidence: `catalogue.py:722-731`).
+4. M2: Fixed: the 222 item in Builds on now says Perl reads `PWD` (part B asked `/work/d.txt`) and every other program resolves against `/`; the probe's part B heading in the `.py` and `.txt` corrected.
+5. M3: Fixed: Builds on reads "drafted, not reviewed, not built, waited on"; decision 2 states this part's own shipped entries from `words` and `programs`, adds no field to part 19's structure, and applies part 19's rules by name; Scope and Not checked lose "second shipped kind".
+6. L1: Fixed: Scope names `tests/shell/test_host_components.py:52`; What the docs must say gives the `shell.md` rows 313 to 316 change.
+7. L2: Fixed: decision 1, one caller, `check_tool_name_available`, and `served_words` the second (evidence: `tools.py:223` alone).
+8. L3: Fixed: the first test reads the 19 words of `utils` and `jq`, `jaq` among them.
+9. L4: Fixed: `test_the_python_runtime_directory_is_refused_by_wasiverse` takes the review's text, with one `HandleMount` at `/` and the `/usr/local/libx` case.
+10. L5: Fixed: decision 18 makes `RunLoops` under a module lock and resets `PLACES` after a fork, naming `RunPlaces._reset_after_fork` as an amendment of part 5 (in Scope); new test `test_a_forked_child_holds_no_place_and_runs`. Part 5's own text is not edited; it needs the method added when part 5 is next amended.
+11. L6: Fixed: decision 12 and `test_no_program_row_names_a_closed_keyword` name `os.environ`, `os.environb`, `os.getenv` and `os.getenvb`.
+12. L7: Fixed: decision 2 takes the review's text; no file system holds `EMPTY_CATALOGUE` (evidence: `base.py:604`).
+13. L8: Fixed: Left as it is gains the `HOME` for `env=None` item, the review's text.
+14. L9: Fixed: decision 3, `size_bytes` is `None` on this part's commit.
+15. L10: Fixed: decision 20 logs the first fault and a count of the rest in one `ERROR` line; the test now expects one line (evidence: `_mounts.py:30`, `:174`).
+16. L11: Fixed: Left as it is takes the review's text on a closed loop.
+17. L12: Fixed: decision 6's closure adds `self._lines` and `self._hop_budget_default`.
+18. L13: Fixed: the three Cost bullets are replaced by "Part 5's Cost holds for every run; this part adds the rows above."; decision 5 keeps "listed above"; further Reasons and quotes cut, 6,070 words.
 
 ## Verdict
 

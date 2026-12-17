@@ -1,7 +1,7 @@
 A. words reach the program unchanged, and argv[0] is the script; the program word is perl
   exit 0 stdout b'argv0=/work/s.pl\nargv=;|$HOME|*|--help|a b\ncwd_rel=no\n'
   provider paths ['/d.txt', '/work/s.pl']
-B. a relative name resolves against / today, PWD in env changes nothing (222 not built)
+B. with PWD in env, the Perl guest reads PWD and resolves a relative name against it (222 decision 4)
   stdout b'found\n' asked [('stat', '/work/d.txt')]
 C. the environment a non-Python program sees is exactly env=, and nothing of the host's
   keys with env given: b'FOO,HOME\n'
