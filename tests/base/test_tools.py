@@ -818,7 +818,8 @@ async def test_grant_between_pages_modes_shadowed_rows_mutations_and_storage_cap
 async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_errors() -> None:
     """Mutant: mishandle batched /bin paths, Slice 2 rungs_at, traverse/search, or TransportError."""
     storage = InMemoryStorage()
-    fs = AsyncVirtualFileSystem(storage=storage)
+    # The search below ranks the manuals by their words, so no vector may lift a manual sharing none.
+    fs = AsyncVirtualFileSystem(storage=storage, tool_vectors=False)
     fs.add_tool(_make_tool("alpha", "Alpha needle manual."))
     fs.add_tool(_make_tool("beta", "Beta needle manual."))
     assert (await fs.set_posture("/bin", "none", authority=SYSTEM)).success

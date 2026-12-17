@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from tests.support.base_doubles import NO_TOOLS
 from vfs import (
     AsyncVirtualFileSystem,
     Change,
@@ -153,7 +154,7 @@ async def test_grep_lines_and_search_regions_are_different_fields() -> None:
     assert hit.count is None
     assert {"lines"} <= hit.populated and not {"count", "score", "matches", "regions"} & hit.populated
     assert not hasattr(hit, "score") and not hasattr(hit, "matches") and not hasattr(hit, "regions")
-    ranked = await fs.search("alpha")
+    ranked = await fs.search("alpha", globs_not=NO_TOOLS)
     assert type(ranked) is Ranking
     top = ranked.one()
     assert type(top) is SearchHit and top.score > 0.0

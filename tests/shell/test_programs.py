@@ -922,7 +922,7 @@ UNREAD = "standard input was not read; add --files-from=- to read paths from it\
         ("search -n 5 token /d | traverse inbound --files-from=-", "/d/b.md\n/d/sub/c.md\n/d/a.md\n"),
         ("search refund /d | grep -n '30 days' --files-from=-", "/d/a.md:2:30 days\n"),
         (
-            "{ search -n 3 policy; search -n 3 expiry; } | traverse meet --files-from=-",
+            "{ search -n 3 policy /d; search -n 3 expiry /d; } | traverse meet --files-from=-",
             "/d/a.md\n/d/sub/c.md\n/d/b.md\n",
         ),
         ("glob -t d sub | grep -l refund --files-from=-", "/d/sub/c.md\n"),

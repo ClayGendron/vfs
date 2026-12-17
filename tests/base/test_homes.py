@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 from sqlalchemy import func, select
 
-from tests.support.base_doubles import RecorderStorage
+from tests.support.base_doubles import NO_TOOLS, RecorderStorage
 from tests.support.statements import recorded
 from vfs import Decision, MkdirStep, WriteStep, policy
 from vfs.authority import EVERYONE_NAME, Authority, Principal
@@ -122,7 +122,7 @@ async def test_the_one_shared_a_file_sees_it_and_the_road_to_it(drive: AsyncVirt
     assert kind(await drive.read("/home/ann/q3/budget.md", authority=BEN)) == ErrorKind.not_found
     assert paths(await drive.glob("/home/ann/**", kind="file", authority=BEN)) == ["/home/ann/q3/plan.md"]
     assert paths(await drive.grep("launch", authority=BEN)) == ["/home/ann/q3/plan.md"]
-    assert paths(await drive.search("launch", authority=BEN)) == ["/home/ann/q3/plan.md"]
+    assert paths(await drive.search("launch", globs_not=NO_TOOLS, authority=BEN)) == ["/home/ann/q3/plan.md"]
 
 
 async def test_a_caller_shared_nothing_sees_nothing_of_another_home(drive: AsyncVirtualFileSystem) -> None:
@@ -130,7 +130,7 @@ async def test_a_caller_shared_nothing_sees_nothing_of_another_home(drive: Async
     assert kind(await drive.ls("/home/ann", authority=CAT)) == ErrorKind.not_found
     assert paths(await drive.glob("/home/ann/**", authority=CAT)) == []
     assert paths(await drive.grep("launch", authority=CAT)) == []
-    assert paths(await drive.search("launch", authority=CAT)) == []
+    assert paths(await drive.search("launch", globs_not=NO_TOOLS, authority=CAT)) == []
 
 
 async def test_a_set_of_subjects_sees_what_every_member_sees(drive: AsyncVirtualFileSystem) -> None:

@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from tests.support.base_doubles import CannedStorage
+from tests.support.base_doubles import NO_TOOLS, CannedStorage
 from tests.support.kernel_store import START, SteppedClock
 from tests.support.statements import recorded
 from vfs import AsyncVirtualFileSystem, Authority, Decision, Entry, InMemoryStorage, Principal, Step, policy
@@ -158,7 +158,7 @@ async def test_trash_scoped_and_unscoped_glob_grep_and_search() -> None:
     # Unscoped pattern verbs answer no deleted row.
     assert (await fs.glob("**/*.md", authority=SYSTEM)).paths == ("/live.md",)
     assert (await fs.grep("needle", authority=SYSTEM)).paths == ()
-    assert (await fs.search("needle", authority=SYSTEM)).paths == ()
+    assert (await fs.search("needle", globs_not=NO_TOOLS, authority=SYSTEM)).paths == ()
     await fs.close()
 
 
