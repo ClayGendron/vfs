@@ -76,8 +76,10 @@ from vfs.catalogue import (
     ShippedWord,
     ToolExecRuntime,
     answer_bin_exec,
+    answer_bin_search,
     answer_bin_takes_stdin,
     callable_by,
+    catalogue_pending,
     dispatch_view_batch,
     dispatch_view_fanout,
     dispatch_view_single,
@@ -101,6 +103,7 @@ from vfs.deadline import (
     stored_path_budget,
 )
 from vfs.decisions import Policy, PolicySet
+from vfs.embedding.provider import EmbeddingProvider
 from vfs.exceptions import MountError, VFSError, raise_lone_or_group
 from vfs.fanout import (
     ScopePlan,
@@ -130,7 +133,9 @@ from vfs.kernel_store.stamps import STAMP_TRIMS, STAMPS, StampMeter
 from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
 from vfs.kernel_store.turns import SESSION_NOT_STORED, keep_line_state, line_state, start_turn, turns_page
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
+from vfs.manual_search import HeadSearch, ManualVectors, QueryVector, ServerBudget
 from vfs.mcp_servers import (
+    MCP_HEAD,
     CallerPool,
     McpExecRuntime,
     McpRegistry,
@@ -140,6 +145,7 @@ from vfs.mcp_servers import (
     answer_mcp_exec,
     answer_mcp_fanout,
     answer_mcp_read,
+    answer_mcp_search,
     answer_mcp_takes_stdin,
 )
 from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
@@ -368,6 +374,9 @@ _SHADOWED_VIEW_PATHS: Final[tuple[Path, ...]] = tuple(Path(f"/{name}") for name 
 # and the delete of its directory) run as the system actor, not as any caller.
 _ADMIN_AUTHORITY: Final = Authority.system()
 
+# The heads of the root a search reaches from above, in the order their answers are merged.
+_SEARCH_HEADS: Final[tuple[Path, ...]] = (BIN_HEAD, MCP_HEAD)
+
 # The grant verbs that change membership rows: mount-wide, so they carry no path.
 _MEMBERSHIP_OPS: frozenset[Op] = frozenset({"add_member", "remove_member"})
 
@@ -461,8 +470,9 @@ class _FanoutPlan(NamedTuple):
     ``unscoped`` holds the mounts that are asked whole. ``skips`` records each mount that cannot answer
     the verb. They are added after the merge, so a skipped mount never lowers another mount's answer.
     ``refusal`` is the only way a failure travels. When it is set, the collections are empty and the
-    caller answers with it. ``views`` holds any root-view paths named in ``paths``. The plan holds
-    results only, and the inputs stay arguments.
+    caller answers with it. ``views`` holds any root-view paths named in ``paths``. ``above`` holds
+    each head of the root a ``search`` reaches from ``/`` or by naming no path, and did not name. The
+    plan holds results only, and the inputs stay arguments.
     """
 
     scoped: dict[Path, tuple[Mount, list[Path]]]
@@ -470,6 +480,7 @@ class _FanoutPlan(NamedTuple):
     skips: list[ResultError]
     refusal: ResultError | None = None
     views: tuple[Path, ...] = ()
+    above: tuple[Path, ...] = ()
 
 
 class _Dispatches(NamedTuple, Generic[A]):
@@ -623,6 +634,8 @@ class AsyncVirtualFileSystem(Kernel):
         log_lifetime: timedelta | None = LOG_LIFETIME,
         session_lifetime: timedelta | None = SESSION_LIFETIME,
         homes: bool = True,
+        tool_embedder: EmbeddingProvider | None = None,
+        tool_vectors: bool = True,
     ) -> None:
         self._session_lifetime = checked_lifetime(session_lifetime)
         validated_log, validated_text, validated_lifetime = validate_log_options(
@@ -634,6 +647,8 @@ class AsyncVirtualFileSystem(Kernel):
         if storage is None:
             storage = InMemoryStorage()
         require_storage(storage)
+        self._tool_vectors = _tool_vectors_of(storage, tool_embedder, tool_vectors)
+        self._mcp_budgets: dict[str, ServerBudget] = {}
         self._rerankers = tuple(rerankers)
         for stage in self._rerankers:
             if not isinstance(stage, Reranker):
@@ -970,6 +985,10 @@ class AsyncVirtualFileSystem(Kernel):
             self._rebuild_sorted_mounts()
             mcp_targets = self._mcp.drain_for_close()
         self._left_tool_tasks.cancel_all()
+        if self._tool_vectors is not None:
+            self._tool_vectors.cancel()
+        for budget in self._mcp_budgets.values():
+            budget.vectors.cancel()
         for owner in mcp_targets.values():
             owner.signal_stop()
 
@@ -1644,6 +1663,7 @@ class AsyncVirtualFileSystem(Kernel):
                 msg = "Cannot add tool: filesystem is closed"
                 raise ValueError(msg)
             self._catalogue = self._catalogue.with_added(tool)
+        self._catalogue_swapped()
 
     def remove_tool(self, name: str) -> None:
         """Remove the :term:`tool` named *name* from this kernel's catalogue.
@@ -1656,6 +1676,12 @@ class AsyncVirtualFileSystem(Kernel):
                 msg = "Cannot remove tool: filesystem is closed"
                 raise ValueError(msg)
             self._catalogue = self._catalogue.with_removed(name)
+        self._catalogue_swapped()
+
+    def _catalogue_swapped(self) -> None:
+        """Start the embedding of the manuals of the catalogue swapped in, where it has run before."""
+        if self._tool_vectors is not None:
+            self._tool_vectors.swapped(lambda: catalogue_pending(self._catalogue))
 
     def tools(self) -> tuple[Tool, ...]:
         """Return this kernel's registered :class:`~vfs.Tool` descriptors in name order."""
@@ -1672,6 +1698,7 @@ class AsyncVirtualFileSystem(Kernel):
         in_flight: int | None = None,
         credentials: Credential | CredentialStore | None = None,
         caller_connections: int | None = None,
+        embed: bool | None = None,
     ) -> None:
         """Connect an external MCP server under ``/mcp/<name>`` as a :term:`connected server`.
 
@@ -1700,11 +1727,16 @@ class AsyncVirtualFileSystem(Kernel):
         followed answers ``vfs.unavailable.backend``, settled. ``caller_connections`` is given with a
         store alone.
 
+        ``embed`` says whether the server's tool manuals are sent to the file system's tool embedder, so
+        ``search`` ranks them by their vectors as well as their words: ``None`` or ``True`` sends each
+        tool's first 4,096 bytes, at most ``MCP_EMBED_MANUALS`` (4,096) distinct texts held for the
+        server and a tool whose text changed sent again no sooner than ``MCP_EMBED_FLOOR_MS`` (one hour)
+        after its name was; ``False`` sends nothing, and the tools are ranked by their words alone.
         Otherwise connects and completes the initial snapshot walk before returning; no mount is created and
         nothing is awaited while holding the mount lock. The wait, leaving the client of a failed
         attempt included, is bounded by ``MCP_CONNECT_MS`` (30,000 ms).
 
-        Raises ``TypeError`` when ``name``, ``server``, ``credentials`` or any bound has an invalid type
+        Raises ``TypeError`` when ``name``, ``server``, ``credentials``, ``embed`` or any bound has an invalid type
         (including a ``bool`` bound, and a bare ``str`` credential); ``ValueError`` when the kernel is
         closed, ``name`` is invalid or already connected or in transition, ``server`` has a disallowed
         URL or unresolvable command, a credential would be sent where it may not, or a bound is out of
@@ -1713,6 +1745,9 @@ class AsyncVirtualFileSystem(Kernel):
         started, cannot be reached, does not answer in time, speaks no supported protocol, sends a
         list that is rejected, or refuses the credential it was connected with.
         """
+        if embed is not None and not isinstance(embed, bool):
+            msg = f"embed must be a bool or None, not {type(embed).__name__}"
+            raise TypeError(msg)
         await self._mcp.add(
             lock=self._mount_lock,
             is_open=lambda: bool(self._mounts),
@@ -1726,6 +1761,8 @@ class AsyncVirtualFileSystem(Kernel):
             credentials=credentials,
             caller_connections=caller_connections,
         )
+        if embed is not False and self._tool_vectors is not None:
+            self._mcp_budgets[name] = ServerBudget(name, self._tool_vectors.provider)
 
     async def remove_mcp(self, name: str) -> None:
         """Withdraw the :term:`connected server` named *name* from ``/mcp`` and close its connection.
@@ -1746,6 +1783,9 @@ class AsyncVirtualFileSystem(Kernel):
             close_timeout=self._close_timeout,
             name=name,
         )
+        budget = self._mcp_budgets.pop(name, None)
+        if budget is not None:
+            budget.vectors.cancel()
 
     def mcp_servers(self) -> tuple[str, ...]:
         """Return the names of this kernel's :term:`connected server` instances in name order."""
@@ -3248,6 +3288,19 @@ class AsyncVirtualFileSystem(Kernel):
         To rank only what an earlier answer found, pass its ``paths`` as ``paths``. Each is a root, as
         it is for :meth:`glob`. An empty ``paths`` is a hand-off of nothing, and the call answers no
         row; ``None`` reaches every mount.
+
+        A search also ranks the manuals of the :term:`tools <tool>` the caller may read. Each head of
+        the root, ``/bin`` and ``/mcp``, is one more answerer beside the mounts: a search with no path,
+        or rooted at ``/``, reaches both; one rooted at or beneath a head reaches what lies there; one
+        rooted beneath a mount reaches neither. A tool's row is at the tool's path, and its one region
+        is its manual, to its first 4,096 bytes. A tool the caller holds below ``read`` is never ranked,
+        and changes no score, count or record. A manual is ranked by its words, and by its vector where
+        the file system holds a tool embedder; it is ranked by its words until its vector is made, and
+        no search waits for one. Since ``/bin`` holds the shell's words on every file system, a search
+        that reaches a head is merged even on one storage, so its file rows carry merged scores.
+        ``globs``, ``globs_not``, ``ext`` and ``ext_not`` judge a tool by its path: any ``ext`` leaves
+        out every tool of ``/bin``, whose names hold no dot, and ``globs_not=("/bin/**", "/mcp/**")``
+        searches the files alone.
 
         The call returns a :class:`Ranking`. After a merge, its ``legs`` field says how the merge was
         made. A root that is not there is an error for that root, beside the rows of the roots that are.
@@ -4812,7 +4865,8 @@ class AsyncVirtualFileSystem(Kernel):
             named = named if settle is None else await settle(named, branch_results)
             if view_result is not None:
                 named = [*named, view_result]
-            merged = self._merge_fanout(named, branch_results, frozenset(plan.scoped), op, answer)
+            pinned = frozenset(plan.scoped) | frozenset(head for head in _SEARCH_HEADS if head not in plan.above)
+            merged = self._merge_fanout(named, branch_results, pinned, op, answer, above=frozenset(plan.above))
             return self._with_skips(merged if rank is None else await rank(branch_results, merged), skips)
         finally:
             self._exit_hop(grant.token)
@@ -4838,12 +4892,14 @@ class AsyncVirtualFileSystem(Kernel):
 
         has_trash = False
         has_live = False
+        reaches_heads = not paths
 
         if paths:
             for raw in paths:
                 full = self._resolve_face_path(raw, listing=listing)
                 if isinstance(full, ResultError):
                     return _FanoutPlan({}, {}, [], refusal=full)
+                reaches_heads = reaches_heads or full == ROOT
                 if is_face_trash_path(full):
                     has_trash = True
                 else:
@@ -4894,11 +4950,18 @@ class AsyncVirtualFileSystem(Kernel):
                 ) is not None:
                     return _FanoutPlan({}, {}, [], refusal=meta_err)
 
+        views = tuple(dict.fromkeys(view_roots))
+        above = (
+            tuple(head for head in _SEARCH_HEADS if not any(view_name(root) == view_name(head) for root in views))
+            if op == "search" and reaches_heads and "search" in listing.mounts[ROOT].caps
+            else ()
+        )
         return _FanoutPlan(
             scoped=scoped,
             unscoped=unscoped,
             skips=list(skipped.values()),
-            views=tuple(dict.fromkeys(view_roots)),
+            views=views,
+            above=above,
         )
 
     async def _glob_dispatches(
@@ -5110,17 +5173,40 @@ class AsyncVirtualFileSystem(Kernel):
         )
         live_roots = tuple(root for root in roots if not is_face_trash_path(root))
         trash_roots = tuple(root for root in roots if is_face_trash_path(root))
-        if depth is not None and len({*plan.scoped, *plan.unscoped}) > 1:
+        heads = _searched_heads(plan) if op == "search" else ()
+        answerers = len({*plan.scoped, *plan.unscoped}) + len(heads)
+        if depth is not None and answerers > 1:
             kwargs = {**kwargs, "limit": depth}
         capable = {**plan.unscoped, **{key: mount for key, (mount, _rels) in plan.scoped.items()}}
         raw_columns = kwargs.get("columns")
         view_columns = frozenset(raw_columns) if isinstance(raw_columns, (frozenset, set, tuple, list)) else None
+        static_views = tuple(root for root in plan.views if not heads or _head_of(root) is None)
+        vectors = self._tool_vectors
+        shared = QueryVector(vectors.provider, str(kwargs["query"])) if vectors is not None and heads else None
+        head_branches = [
+            (
+                head,
+                self._search_head(
+                    listing.mounts[ROOT],
+                    head,
+                    plan,
+                    filters,
+                    answer,
+                    answerers,
+                    view_columns,
+                    shared,
+                    authority,
+                    kwargs,
+                ),
+            )
+            for head in heads
+        ]
         view_coro = (
             self._dispatch_view_fanout(
                 listing.mounts[ROOT],
                 op,
                 answer,
-                plan.views,
+                static_views,
                 filters=filters,
                 kind=None,
                 max_count=None,
@@ -5129,11 +5215,11 @@ class AsyncVirtualFileSystem(Kernel):
                 grep_options=grep_options,
                 authority=authority,
             )
-            if plan.views
+            if static_views
             else None
         )
-        if not capable and not roots and view_coro is not None:
-            return _Dispatches[A]([], [], list(plan.skips), views=view_coro)
+        if not capable and not roots and (view_coro is not None or head_branches):
+            return _Dispatches[A]([], head_branches, list(plan.skips), views=view_coro)
         skip_paths = tuple(skip.path for skip in plan.skips if skip.path is not None)
         reach = globs or ("**",)
         records: list[ResultError] = []
@@ -5185,10 +5271,82 @@ class AsyncVirtualFileSystem(Kernel):
         reports = [self._reported(probe, answer) for probe in probes]
         return _Dispatches[A](
             reports,
-            branches,
+            [*branches, *head_branches],
             scope_skips(plan.skips, merge_scope_skips(live_scope, trash_scope), [*records, *unverifiable]),
             views=view_coro,
         )
+
+    def _search_head(
+        self,
+        mount: Mount,
+        head: Path,
+        plan: _FanoutPlan,
+        filters: PathFilters,
+        answer: type[A],
+        answerers: int,
+        columns: frozenset[str] | None,
+        query_vector: QueryVector | None,
+        authority: Authority | None,
+        kwargs: Mapping[str, object],
+    ) -> Coroutine[Any, Any, A]:
+        """The answer of one head of the root to a ``search``: its manuals ranked as one more answerer of the merge."""
+        query, limit = kwargs["query"], kwargs["limit"]
+        assert isinstance(query, str) and isinstance(limit, int)
+        search = HeadSearch(query, limit, answerers > 1, columns, query_vector)
+        roots = tuple(root for root in plan.views if _head_of(root) == head)
+        if head == MCP_HEAD:
+            return self._search_mcp(mount, roots, head in plan.above, filters, search, answer, authority)
+        return self._search_bin(mount, roots, head in plan.above, filters, search, answer, authority)
+
+    async def _search_bin(
+        self,
+        mount: Mount,
+        roots: tuple[Path, ...],
+        above: bool,
+        filters: PathFilters,
+        search: HeadSearch,
+        answer: type[A],
+        authority: Authority | None,
+    ) -> A:
+        """Rank the manuals of ``/bin`` for one search, as the caller."""
+        await self._check_shadowed_views(mount)
+        who = caller_for(authority, self._default_authority, op="search")
+        found = await answer_bin_search(
+            self._catalogue,
+            mount,
+            roots,
+            above=above,
+            who=who,
+            filters=filters,
+            search=search,
+            vectors=self._tool_vectors,
+        )
+        return as_answer(found, answer)
+
+    async def _search_mcp(
+        self,
+        mount: Mount,
+        roots: tuple[Path, ...],
+        above: bool,
+        filters: PathFilters,
+        search: HeadSearch,
+        answer: type[A],
+        authority: Authority | None,
+    ) -> A:
+        """Rank the manuals of the connected servers' tools for one search, as the caller, from their snapshots."""
+        who = caller_for(authority, self._default_authority, op="search")
+        with self._mcp.view(who) as servers:
+            found = await answer_mcp_search(
+                servers,
+                mount,
+                roots,
+                above=above,
+                who=who,
+                filters=filters,
+                search=search,
+                budgets=self._mcp_budgets,
+            )
+        return as_answer(found, answer)
 
     @staticmethod
     async def _reported(probe: Coroutine[Any, Any, Rows[EntryRow]], answer: type[A]) -> A:
@@ -5206,18 +5364,22 @@ class AsyncVirtualFileSystem(Kernel):
         scoped_keys: frozenset[Path],
         op: Op,
         answer: type[A],
+        *,
+        above: frozenset[Path] = frozenset(),
     ) -> A:
         """Merge the answers of a search over several mounts, as the type ``answer``.
 
         A mount that the caller named is merged plainly, even when it was asked whole because a region
         covered it. The caller asked about that mount, so its failure fails the call, whatever the
         others returned. Only the other mounts are merged so that one that fails, among several that
-        answer, becomes a warning.
+        answer, becomes a warning. A head in ``above`` was reached from above: its failure is always a
+        warning, and its answer never makes the failure of every mount a warning.
         """
         pinned = [r for p, r in branch_results if p in scoped_keys]
-        demotable = [r for p, r in branch_results if p not in scoped_keys]
-        branches = answer.merge_branches(demotable, op=op)
-        return answer.merge([*named, *pinned, branches], op=op)
+        demotable = [r for p, r in branch_results if p not in scoped_keys and p not in above]
+        heads = [r if r.success else r._demoted() for p, r in branch_results if p in above]
+        branches = [answer.merge_branches(demotable, op=op)] if demotable else []
+        return answer.merge([*named, *pinned, *branches, *heads], op=op)
 
     async def _route_pairs(
         self,
@@ -6450,6 +6612,31 @@ def _addressed_values(value: object) -> tuple[object, ...]:
 def _walks_from_anchor(op: Op, full: Path) -> bool:
     """Whether *full* is a walk's seed at a tool, which the root storage walks from the tool's anchor."""
     return op == "traverse" and tool_seam(full) is not None
+
+
+def _tool_vectors_of(storage: StorageBackend, embedder: object, wanted: object) -> ManualVectors | None:
+    """The manual vectors a file system keeps, made by *embedder* or the root storage's; none if *wanted* is false."""
+    if embedder is not None and not isinstance(embedder, EmbeddingProvider):
+        msg = f"tool_embedder must be an EmbeddingProvider, got {type(embedder).__name__}"
+        raise TypeError(msg)
+    if not isinstance(wanted, bool):
+        msg = f"tool_vectors must be a bool, got {type(wanted).__name__}"
+        raise TypeError(msg)
+    provider = embedder if embedder is not None else getattr(storage, "embedder", None)
+    if not wanted or not isinstance(provider, EmbeddingProvider):
+        return None
+    return ManualVectors(provider)
+
+
+def _head_of(root: Path) -> Path | None:
+    """The head of the root a search ranks manuals under that *root* lies at or beneath, or ``None``."""
+    return next((head for head in _SEARCH_HEADS if view_name(root) == view_name(head)), None)
+
+
+def _searched_heads(plan: _FanoutPlan) -> tuple[Path, ...]:
+    """The heads a search's *plan* reaches, named or from above, in the order their answers are merged."""
+    named = {head for root in plan.views if (head := _head_of(root)) is not None}
+    return tuple(head for head in _SEARCH_HEADS if head in named or head in plan.above)
 
 
 def _is_router_view(full: Path) -> bool:

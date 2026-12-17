@@ -255,6 +255,37 @@ assert removed.rows[0].status == "deleted"
 fs.add_tool(word_count)
 ```
 
+## Step 9: Let an Agent Find a Tool
+
+An agent that has a task and no tool in mind searches, with the verb it already uses for files. A `search` that names no path ranks the manuals of the tools the caller may read beside the files, in one list; a tool's row is at the tool's own path and its one region is its manual. Scope it to `/bin` to rank the tools alone, and pass `globs_not=("/bin/**", "/mcp/**")` to rank the files alone:
+
+```python
+found = await fs.search(
+    "count the words of a text", authority=ada
+)
+assert "/bin/word_count" in found.paths
+
+tools_only = await fs.search(
+    "count words", paths=["/bin"], authority=ada
+)
+assert "/bin/word_count" in tools_only.paths
+
+files_only = await fs.search(
+    "count words",
+    globs_not=("/bin/**", "/mcp/**"),
+    authority=ada,
+)
+assert not any(
+    str(path).startswith("/bin/") for path in files_only.paths
+)
+```
+
+`grep` and `glob` find a tool only when their `paths` name `/bin` or a path beneath it; one that names no path reads no manual. A caller needs `read` at a tool's path for `search` to rank it: a tool it may only list is found by `ls` and `glob` and never by `search`, and a tool below `read` changes no score, no count and no record of the answer.
+
+A manual is ranked by its words, with the lexical index's own tokenizer and BM25, and by its vector where the file system holds an embedder for tools. `tool_embedder=` names that provider; with none, the root storage's own embedder is used, and `tool_vectors=False` ranks manuals by their words alone. A manual's vector is made off every call by a task of the file system, so a search never waits on the provider: a manual is ranked by its words until its vector is made, and a search's `legs` say how many manuals had none.
+
+Where a mount answers too, the kernel's merge places every row by one BM25 over its region text and keeps each answerer's own order. A tool that matches the query by meaning alone and shares no word with it therefore keeps its place among the tools and is placed after every row that shares a word. A host that wants meaning to place a tool among files gives the file system a `rerankers=` stage of its own.
+
 ## Operational Notes
 
 - **Validators run before policies or approvals.** Any Pydantic validator (such as `AfterValidator`) on a tool's parameter runs for every caller who holds `contribute` before host policies or approvals are asked. Keep validators pure, side-effect-free, and non-blocking.

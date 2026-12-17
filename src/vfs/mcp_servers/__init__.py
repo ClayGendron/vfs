@@ -23,7 +23,7 @@ from vfs.mcp_servers.directory import (
     MCP_SEAM_HEAD,
     answer_mcp_read,
 )
-from vfs.mcp_servers.fanout import answer_mcp_fanout
+from vfs.mcp_servers.fanout import answer_mcp_fanout, answer_mcp_search
 from vfs.mcp_servers.owner import (
     CallOutcome,
     ServerOwner,
@@ -118,6 +118,7 @@ __all__ = [
     "answer_mcp_exec",
     "answer_mcp_fanout",
     "answer_mcp_read",
+    "answer_mcp_search",
     "answer_mcp_takes_stdin",
     "build_snapshot",
     "clean_peer_cell",

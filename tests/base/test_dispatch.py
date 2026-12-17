@@ -16,6 +16,7 @@ from sqlalchemy.exc import DBAPIError
 
 from tests.base.test_authority import ALICE
 from tests.support.base_doubles import (
+    NO_TOOLS,
     BindableEchoStorage,
     BindableStorage,
     BuggyWriteStorage,
@@ -716,7 +717,7 @@ async def test_fanout_reaches_every_mount_in_table_order(op: str) -> None:
     a, b = EchoStorage(), EchoStorage()
     await root.add_mount(a, "/a")
     await root.add_mount(b, "/b")
-    result = await _fan(root, op)
+    result = await _fan(root, op, **_storages_only(op))
     assert result.success is True
     assert result.paths == ("/a/hit.md", "/b/hit.md")  # rebased, mount-table order
     assert a.calls[0][0] == op and b.calls[0][0] == op
@@ -734,7 +735,7 @@ async def test_fanout_skips_incapable_terminal_with_info_record(op: str) -> None
     b = EchoStorage(caps=frozenset({"read"}))
     await root.add_mount(a, "/a")
     await root.add_mount(b, "/b")
-    result = await _fan(root, op)
+    result = await _fan(root, op, **_storages_only(op))
     assert result.success is True
     assert result.paths == ("/a/hit.md",)
     assert b.calls == []
@@ -743,6 +744,11 @@ async def test_fanout_skips_incapable_terminal_with_info_record(op: str) -> None
     assert all(e.kind is ErrorKind.unsupported and e.severity is Severity.info for e in result.errors)
     skip = next(e for e in result.errors if e.path == "/b")
     assert skip.source == "/b"
+
+
+def _storages_only(op: str) -> dict[str, Any]:
+    """The keywords that leave the tools' manuals out of a search, so the storages' own rows are compared."""
+    return {"globs_not": NO_TOOLS} if op == "search" else {}
 
 
 @pytest.mark.parametrize("op", ["glob", "grep", "search"])

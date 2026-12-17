@@ -1547,3 +1547,11 @@ async def test_cli_mkedge_stamps_provenance_from_caller_authority(
         assert any(row["provenance"] == expected for row in rows)
     finally:
         await fs.close()
+
+
+async def test_a_lines_search_prints_a_tool() -> None:
+    fs = AsyncVirtualFileSystem(tool_vectors=False)
+    result = await run_line(fs, 'search -n 3 "count words lines bytes"', AGENT, cwd="/", env=ENVIRONMENT)
+    assert result.exit_code == 0
+    assert "/bin/wc" in result.stdout.splitlines()
+    await fs.close()

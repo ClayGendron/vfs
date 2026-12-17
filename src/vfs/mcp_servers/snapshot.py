@@ -12,11 +12,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 from vfs.binding import BindingTable
+from vfs.manual_search import IndexCell, ManualFacts, build_term_index, manual_facts
 from vfs.paths import MAX_SEGMENT_LENGTH, Path, byte_length, resolve_path, seam_address, validate_segment
 from vfs.storage.request_keys import canonical_json, digest
 
@@ -139,6 +140,7 @@ class ToolEntry:
     required: tuple[str, ...]
     forbid_additional: bool
     declared_properties: frozenset[str]
+    facts: ManualFacts
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,6 +224,7 @@ class ServerSnapshot:
     taken_at: float
     min_ttl_ms: int
     dropped: DroppedCounts
+    search_index: IndexCell = field(default_factory=IndexCell, compare=False, repr=False)
 
     def dir_seams(self) -> tuple[Path, Path, Path, Path]:
         """Return the four directory seam paths of this server (server root and three subdirs)."""
@@ -462,6 +465,7 @@ def build_snapshot(
                 required=tuple(req_list),
                 forbid_additional=schema.get("additionalProperties") is False,
                 declared_properties=declared_props,
+                facts=manual_facts(manual),
             )
 
     kept_prompts: dict[str, PromptEntry] = {}
@@ -596,6 +600,12 @@ def build_snapshot(
             resources=dropped_resources,
             templates=dropped_templates,
             prompts=dropped_prompts,
+        ),
+        search_index=IndexCell(
+            build_term_index(
+                tuple(kept_tools[name].face for name in tool_names),
+                tuple(kept_tools[name].facts for name in tool_names),
+            )
         ),
     )
 

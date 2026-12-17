@@ -124,6 +124,12 @@ A list is read again only when the server is read or one of its tools is called.
 
 When a connected server loses its connection or its latest background walk fails, VFS keeps serving the last valid snapshot for discovery reads. Every answer that shows a caller at least one row of that server carries a warning (`severity="warning"`, `kind="vfs.unavailable.backend"`, `path="/mcp/<server>"`) stating that the list shown is the last one read and the server could not be reached. Callers who are shown no row of that server receive neither the warning nor any signal that the server exists.
 
+### Find a Tool with `search`
+
+`search` ranks a server's tool manuals beside the files, by their words and by their vectors, and a tool's row carries one region, its manual. A search with no path, rooted at `/`, at `/mcp`, at `/mcp/<server>`, at its `tools` directory or at one tool reaches them; a caller who may not `read` a tool is never shown it, and `globs_not=("/bin/**", "/mcp/**")` searches the files alone. A search reads only the snapshot already held: it sends nothing to any server and opens no connection to a server that acts as its caller, so such a server's tools are found only through the caller's own connection, once a read or a call has opened it. A search that finds a server's list due starts its walk and does not wait for it.
+
+Each tool's region text, its first 4,096 bytes, is sent to the file system's tool embedder (`tool_embedder=`, by default the root storage's own) to make its vector, unless the server was connected with `add_mcp(..., embed=False)`, which leaves its tools ranked by their words alone. Two bounds hold what one server can cost: at most 4,096 of its distinct texts hold a vector (`MCP_EMBED_MANUALS`), and a tool whose text changed is embedded again no sooner than an hour after its name was last embedded (`MCP_EMBED_FLOOR_MS`). A text held back by either bound is ranked by its words, and one `WARNING` names the server and how many texts were held back.
+
 ## Step 5: Run a Tool
 
 A caller holding `contribute` at `/mcp/<server>/tools/<name>` can run the tool through `exec` or inside a shell line (by full path or by adding `/mcp/<server>/tools` to `PATH`). Passing `--help` as the first word prints the tool's manual at `read` rung without calling the server.

@@ -644,9 +644,9 @@ async def test_glob_grep_and_search_at_and_above_the_head() -> None:
             gr = await fs.grep("coordinates", paths=paths_arg, authority=SYSTEM)
             assert gr.success and gr.paths == ("/note.txt",)
 
-        # Scoped search returns empty ranking cleanly in part 11.
+        # A search scoped to /mcp ranks the tool whose manual holds the word.
         sr = await fs.search("coordinates", paths=("/mcp",), authority=SYSTEM)
-        assert sr.success and sr.paths == ()
+        assert sr.success and sr.paths == ("/mcp/maps/tools/geocode",)
     finally:
         await fs.close()
 
@@ -1275,11 +1275,11 @@ async def test_anonymous_fanout_sibling_roots_and_search_root_only_questions() -
         assert any(e.kind is ErrorKind.unauthenticated and str(e.path) == "/mcp" for e in gr.errors)
         assert gr.paths == ("/mcp/maps/tools/geocode",)
 
-        # search on /mcp asks 0 seams for named callers and only root seams for anonymous (never leaf seams).
+        # search on /mcp asks a named caller one question, of the tools; an anonymous refusal asks only root seams.
         asked_batches.clear()
         sr_alice = await fs.search("coordinates", paths=("/mcp",), authority=ALICE)
-        assert sr_alice.success and sr_alice.paths == ()
-        assert asked_batches == []
+        assert sr_alice.success and sr_alice.paths == ("/mcp/maps/tools/geocode",)
+        assert len(asked_batches) == 1
 
         asked_batches.clear()
         sr_anon = await fs.search("coordinates", paths=("/mcp", "/mcp/maps"), authority=ANON)
@@ -1289,7 +1289,7 @@ async def test_anonymous_fanout_sibling_roots_and_search_root_only_questions() -
         # search on server/subdir root by named caller with deep grant discovers road cleanly.
         await fs.grant("/mcp/maps/tools/geocode", "alice", "read", authority=SYSTEM)
         sr_road = await fs.search("coordinates", paths=("/mcp/maps", "/mcp/maps/tools"), authority=ALICE)
-        assert sr_road.success and sr_road.paths == ()
+        assert sr_road.success and sr_road.paths == ("/mcp/maps/tools/geocode",)
     finally:
         await fs.close()
 
