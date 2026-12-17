@@ -322,7 +322,7 @@ async def sweep_stale_caller_spans(session: AsyncSession, tables: VFSTables) -> 
                 or_(
                     revs.c.principal_id == st.c.principal_id,
                     revs.c.principal_id.in_(
-                        select(closure.c.ancestor_id).where(closure.c.member_id == st.c.principal_id)
+                        select(closure.c.ancestor_id).where(closure.c.member_id == st.c.principal_id).correlate(st)
                     ),
                 )
             )
