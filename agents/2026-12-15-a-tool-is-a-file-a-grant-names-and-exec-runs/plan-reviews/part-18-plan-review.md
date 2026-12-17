@@ -90,7 +90,19 @@ The part was built as written and failed. The three most likely ways, each INFER
 
 ## Disposition
 
-Awaits the author.
+Written on 2026-12-17 with the answers, in [the part](../part-18-a-caller-has-a-home-and-is-shown-its-own-part-of-everyone-elses.md) under "Answers to the review of 2026-12-17". Every finding is accepted; H2 and H3 are answered with another text than the one given, and M2 is a ruling that takes the side recommended. The answers are not reviewed again.
+
+- H1: accepted. Decision 4 seals `/home` as `_seal_tmp` seals `/tmp`, keyed on the posture row, in transactions of its own by the built protocol; decision 3 seals before the make and runs the call again; the Cost names the seal's lock; the Tests gain two callers' first writes and a `/home` made first.
+- H2: accepted, with another text. A named caller's retention pass takes no root beneath `/home`, by a bound of its own beside `outside_tmp` in `descent.py`, since `outside_tmp` also bounds every reader of the index (`maintenance.py:569`, `:622`; `backend.py:815`) and a home's files are searched. The given sentence "a caller destroys its own home's deleted files by their trash paths" does not hold: `_any_below_open` (`trash.py:1585-1600`) refuses a named caller's trash path labelled below `read_write`; decision 4 says so and a test holds it.
+- H3: accepted, with the drop placed in `run_session_cli` of `src/vfs/shell/host.py`, where the kept state is built, and not in `src/vfs/base.py`. Decision 8, choice 7, decision 11, the Scope and the gates are restated; nothing in `crates/` changes.
+- H4: accepted. Decision 3 names the layer, the check, the make, the verbs and the bound of one make a call; the Tests gain a case per verb and a 10,000-entry write.
+- M1: accepted. Decision 2 adds a row for each subject of a named authority; `test_rights.py` gains the pair.
+- M2: a ruling; the side recommended is taken. Decision 6 refuses `set_posture` at or beneath `/home` to every caller but the system; it is the part's choice 8.
+- M3: accepted. Decision 7 names the three test files and how `tree /` and `glob '/*'` answer `/home`.
+- L1: accepted; "Builds on" and the decisions cite the lane's tree.
+- L2: accepted; "What the code does today" and the shared-drive test read `ls /` with part 2's view rows.
+- L3: accepted; decision 8.
+- L4: accepted; decision 9.
 
 ## Verdict
 
