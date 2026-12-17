@@ -79,7 +79,7 @@ Six months on, the failure most likely to have happened: a host's Postgres role 
 
 ## Disposition
 
-Not yet answered.
+Answered on 2026-12-17 in the part's section "Answers to the review of 2026-12-17", all eight findings in the text and none by a ruling. 1: decision 1 bounds a call's wait on the start at one second and answers from what is stored when the start is slow or fails, with one warning and a retry after sixty seconds or a new catalogue; decision 2 writes over an unmarked file and skips a directory at a tool's path; choices 6 and 7. 2: decision 12 carries `exec_takes_input` and `answer_bin_takes_stdin` to the mark's selection, with a new test and `tests/base/test_exec.py:260` restated. 3: decision 13 lists where a line and `exec` differ, the how-to states it, a test pins it; choice 9. 4: `remove_tool` swaps the catalogue alone on a read-only root and raises `ValueError` for a refusal, `ConnectionError` for a storage failure; choice 8. 5: two cost rows, the start's own wait on both engines and a failed start. 6: the restated list names every file over a double and the build counts them. 7: Scope drops `held_seams`. 8: the claim is restated and the test's file shares no word.
 
 ## Verdict
 
