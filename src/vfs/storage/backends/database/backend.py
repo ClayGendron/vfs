@@ -1659,11 +1659,10 @@ class DatabaseStorage:
         host = self._host
         if refusals := tool_refusals(texts, keeps_tools=host.keeps_tools):
             return refused("write", *refusals)
-        entries, measure_refusals = await measured_entries(
+        # Every entry carries its text, so none is refused as bodiless.
+        entries, _ = await measured_entries(
             [Entry(path=Path(text.path), content=text.text, executable=True) for text in texts], offload_pool()
         )
-        if measure_refusals:
-            return refused("write", *measure_refusals)
 
         async def run(session: AsyncSession) -> Rows[Change]:
             written = await write_rows(

@@ -170,7 +170,7 @@ class ToolEntriesContract:
         early = await store.write_tools([ToolText("/bin/a", "a\n")])
         assert early.errors[0].kind == ErrorKind.invalid, early
         store.keep_tools()
-        for path in ("/data/a", "/bin", "/mcp", "/binx/a", "/"):
+        for path in ("/data/a", "/bin", "/mcp", "/binx/a", "/", "/bin/../data/a", "bin/a", "/bin/a\x00"):
             refused = await store.write_tools([ToolText("/bin/ok", "ok\n"), ToolText(path, "x\n")])
             assert refused.success is False and refused.errors[0].kind == ErrorKind.invalid, (path, refused)
         assert statements.verbs() == [], statements
