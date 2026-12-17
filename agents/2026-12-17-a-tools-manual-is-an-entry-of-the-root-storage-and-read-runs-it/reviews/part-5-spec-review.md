@@ -75,7 +75,18 @@ The claims about the tree hold at every probe: the nine `NO_TOOLS` files, the se
 
 ## Disposition
 
-Awaits the author.
+Answered on 2026-12-17 in the part's section "Answers to the review of 2026-12-17"; the answers are not reviewed again.
+
+- H1: decision 2 deletes nothing at a first walk and later only what the process's previous list held; decision 6 and the cost follow; a test added.
+- H2: decision 5 keeps a pending set keyed by path for a per-caller server; a test added and the one-credential test scoped.
+- M1: side taken in decision 3, a differing manual overwritten at most once a tool for each process start; choice 1 records the sides; a test added.
+- M2: new decision 3b keeps `ToolEntry.face` as `path`, the writer's only source of a path; decision 13 and the scope changed; a test added.
+- M3: new decision 5a takes part 4's decision 5's side; choice 6; a test added.
+- L1: new decision 3a; decision 8 cites it; a test added.
+- L2: decision 12 scoped to a per-caller server, new decision 12a; a test added.
+- L3: decision 4 states the other processes' behaviour.
+- L4: decision 5 names `settled(server)`; the tests' preamble uses it.
+- L5: new decision 10a and the scope's `check_reserved_path`; a test added.
 
 ## Verdict
 
