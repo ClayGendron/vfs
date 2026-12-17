@@ -219,6 +219,14 @@ async def test_a_per_caller_servers_tool_is_proven_against_the_callers_own_snaps
         assert _failure(await fs.mkedge(**edge, authority=ANON)) == (ErrorKind.unauthenticated, ANNS)
         assert _failure(await fs.traverse("outbound", ANNS, authority=ANON)) == (ErrorKind.unauthenticated, ANNS)
         assert len(store.asked) == asked
+        # Removing an edge asks the rung alone: a caller with no connection opens none and the store is not asked.
+        erin = Authority.of(Principal("erin"))
+        assert (await fs.grant("/docs", "erin", "contribute", authority=SYSTEM)).success
+        assert (await fs.grant(ANNS, "erin", "contribute", authority=SYSTEM)).success
+        opened = len(server.rpc_seen("initialize"))
+        absent = await fs.rmedge(source=ANNS, target="/docs/a.md", edge_type="uses", authority=erin)
+        assert absent.success and not absent.rows, absent.errors
+        assert (len(store.asked), len(server.rpc_seen("initialize"))) == (asked, opened)
         assert [row.status for row in (await fs.rmedge(**edge, authority=ANN)).rows] == ["deleted"]
     finally:
         await fs.close()
