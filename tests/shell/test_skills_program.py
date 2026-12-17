@@ -132,6 +132,29 @@ async def test_skills_prints_one_line_a_skill_the_caller_may_read() -> None:
         await fs.close()
 
 
+DIRECTION_FORMATTING = "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+
+
+async def test_skills_prints_a_space_for_each_direction_formatting_character_and_keeps_a_direction_mark() -> None:
+    mixed = "".join(letter + mark for letter, mark in zip("abcdefghi", DIRECTION_FORMATTING, strict=True)) + "j"
+    hebrew = "\u05e9\u05dc\u05d5\u05dd \u200fabc\u200f \u05e2\u05d5\u05dc\u05dd"
+    arabic = "\u0645\u0631\u062d\u0628\u0627\u200f \u0628\u0627\u0644\u0639\u0627\u0644\u0645"
+    extra = (
+        Entry(path=f"/skills/bidi/{MANIFEST}", content=f'---\nname: bidi\ndescription: "{mixed}"\n---\n'),
+        Entry(path=f"/skills/hebrew/{MANIFEST}", content=f'---\nname: hebrew\ndescription: "{hebrew}"\n---\n'),
+        Entry(path=f"/skills/arabic/{MANIFEST}", content=f'---\nname: arabic\ndescription: "{arabic}"\n---\n'),
+    )
+    fs = await world(extra=extra)
+    try:
+        out, err, status = ran(await fs.cli("skills", authority=ANN))
+        assert (err, status) == ("", 0)
+        assert "/skills/bidi\ta b c d e f g h i j\n" in out
+        assert not set(DIRECTION_FORMATTING) & set(out)
+        assert f"/skills/hebrew\t{hebrew}\n" in out and f"/skills/arabic\t{arabic}\n" in out
+    finally:
+        await fs.close()
+
+
 async def test_skills_skips_a_candidate_that_is_no_skill(monkeypatch: pytest.MonkeyPatch) -> None:
     extra = (
         Entry(path=f"/{MANIFEST}", content=manifest("root")),
