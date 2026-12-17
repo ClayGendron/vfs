@@ -697,6 +697,37 @@ async def test_a_listing_settles_each_kind_of_road_and_each_kind_of_dead_end(env
 
 
 @pytest.mark.parametrize("env_var", EITHER_ENGINE)
+async def test_a_walk_stopped_inside_a_later_siblings_subtree_leaves_the_hidden_child_before_it_unsettled(
+    env_var: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a hidden child taken as settled because its own path sorts before the point a walk stopped.
+
+    Everything beneath ``a`` sorts after its siblings ``a!``, ``a-`` and ``a.b`` and all beneath them,
+    since each of those bytes sorts below ``/``. Here the siblings use up a walk's steps, the owner's in
+    one pair of directories and the levels' in the other, and the walk stops among them before it reaches
+    anything beneath ``a``: a hidden child is settled by that walk only once its whole subtree lies before
+    the stop. Each directory lists, whole and at one, two and seven rows a page, as it does when the
+    listing reads no grants and asks the road check for every hidden child.
+    """
+    async with _engine_leg(env_var) as storage:
+        expected = await _seed_interleaved(storage)
+        ann = Authority.of(Principal("ann"))
+        for directory, names in expected.items():
+            with monkeypatch.context() as patched:
+                patched.setattr(Visibility, "listing_read", lambda self, directory: None)
+                bound = await storage.ls(path=Path(directory), authority=ann)
+            oracle = [(str(row.path), row.populated == LIST_FIELDS) for row in bound.rows]
+            assert [path.rsplit("/", 1)[1] for path, _ in oracle] == names, directory
+            with _sent(storage) as sent:
+                listed = await storage.ls(path=Path(directory), authority=ann)
+            assert [(str(row.path), row.populated == LIST_FIELDS) for row in listed.rows] == oracle, directory
+            assert len(_listing_statements(sent)) == (env_var is not None), directory
+            for limit in (1, 2, 7):
+                paged = await _pages(storage, directory, ann, limit=limit)
+                assert [(str(row.path), row.populated == LIST_FIELDS) for row in paged.rows] == oracle, limit
+
+
+@pytest.mark.parametrize("env_var", EITHER_ENGINE)
 async def test_a_listing_leaves_a_road_the_rows_do_not_decide_to_the_resolved_rights(
     env_var: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1511,6 +1542,34 @@ async def _seed_roads(storage: DatabaseStorage) -> dict[str, list[tuple[str, boo
     tomb = dict.fromkeys((*TOMB_SHOWN, "x", "z", "zz"), True)
     listed = {"/d": sorted(d.items()), "/cap": sorted(cap.items()), UNSETTLED: sorted(tomb.items())}
     return listed | {"/cap/s00": [("mine.txt", False)], "/wide": [(f"r{n}", True) for n in range(3)]}
+
+
+async def _seed_interleaved(storage: DatabaseStorage) -> dict[str, list[str]]:
+    """Four directories everyone may list whose siblings' subtrees sort between a hidden child and its own.
+
+    In ``/o1`` and ``/o2`` ann owns a row beneath each hidden road and owns the shown siblings ``a!``,
+    ``a-`` and ``a.b`` (``a-!`` and ``a-.`` in ``/o2``); in ``/e1`` and ``/e2`` a directory beneath each
+    hidden road and each shown sibling is open to everyone at ``read``, with a row beneath it. ``a0`` is a
+    hidden dead end in each. ann holds one grant, outside them all. What ann lists in each, by name.
+    """
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    owned = dict.fromkeys(("/o1/a/sub/f.txt", "/o1/a!", "/o1/a-", "/o1/a.b"), "ann")
+    owned |= dict.fromkeys(("/o2/a/sub/f.txt", "/o2/a-/sub/f.txt", "/o2/a!", "/o2/a-!", "/o2/a-."), "ann")
+    opened = ["/e1/a/sub", "/e1/a!", "/e1/a-", "/e1/a.b", "/e2/a/sub", "/e2/a-/sub", "/e2/a!", "/e2/a-!", "/e2/a.b"]
+    dead = [f"/{top}/a0/f.txt" for top in ("o1", "o2", "e1", "e2")]
+    await _write(storage, [*owned, *dead, *(f"{path}/f.txt" for path in opened), "/elsewhere/x.txt"], owners=owned)
+    hidden = [f"/{top}/{name}" for top in ("o1", "o2", "e1", "e2") for name in ("a", "a0")] + ["/o2/a-", "/e2/a-"]
+    postures: list[tuple[str, GrantLevel]] = [(f"/{top}", "list") for top in ("o1", "o2", "e1", "e2")]
+    postures += [(path, "none") for path in hidden] + [(path, "read") for path in opened]
+    for path, level in postures:
+        assert (await storage.set_posture(path=Path(path), posture=level, authority=SYSTEM)).success is True
+    await _grant(storage, "ann", "/elsewhere/x.txt", "read")
+    return {
+        "/o1": ["a", "a!", "a-", "a.b"],
+        "/o2": ["a", "a!", "a-", "a-!", "a-."],
+        "/e1": ["a", "a!", "a-", "a.b"],
+        "/e2": ["a", "a!", "a-", "a-!", "a.b"],
+    }
 
 
 async def _check_listing_plans(storage: DatabaseStorage) -> list[list[tuple[str, str, int]]]:

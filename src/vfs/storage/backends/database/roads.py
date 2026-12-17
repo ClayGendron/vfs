@@ -17,8 +17,11 @@ and not the directory:
   list, are walked in their own indexes, each walk jumping from one
   child to the next (:func:`walk_step`) and stopping after as many
   steps as there are hidden children;
-- a hidden child past the point a walk stopped is asked alone for the
-  first key beneath it (:func:`first_beneath`).
+- a hidden child whose subtree reaches past the point a walk stopped is
+  asked alone for the first key beneath it (:func:`first_beneath`).
+  It is the subtree that is compared, not the child's own path:
+  everything beneath ``a`` sorts after ``a!`` and all beneath that, so
+  a walk can stop inside a later sibling before it reached ``a/``.
 
 A page of the children is read the same way: the children after a
 name, at most so many of them, and the grants and the walks between
@@ -205,8 +208,10 @@ def children_with_roads(
     prefixes = func.jsonb_array_elements_text(beneath_it).table_valued("prefix").render_derived(name="prefixes")
     at_a_live_path = on_live_row(entry, prefixes.c.prefix, "name_generation").is_not(None)
     a_live_grant = select(_ONE).select_from(prefixes).where(at_a_live_path).correlate_except(prefixes)
-    past_own = case((child > own_stop, first_beneath(entry, "owner_id", owner, child)), else_=false())
-    past_open = case((child > open_stop, first_beneath(entry, "everyone_level", levels, child)), else_=false())
+    # A stopped walk settles a child only once all beneath it lies before the stop: ``a/`` sorts after ``a!/``.
+    end = child.concat(_ZERO)
+    past_own = case((end > own_stop, first_beneath(entry, "owner_id", owner, child)), else_=false())
+    past_open = case((end > open_stop, first_beneath(entry, "everyone_level", levels, child)), else_=false())
     # Three-valued: a trashed row standing first leaves a probe NULL, and the verdict with it unless another is true.
     on_road = or_(walked.op("->")(child).is_not(None), past_own, past_open, a_live_grant.exists())
     verdict = case((~kids.c[_HIDDEN], null()), (named, null()), else_=on_road)
