@@ -55,6 +55,7 @@ from vfs.models.lexical import (
     score_blocks,
     select_blocks,
 )
+from vfs.models.rows import LEX_DOCS_ENTRY_INDEX
 from vfs.native import extension
 from vfs.offload import call_offloaded
 from vfs.storage.backends.database.bulk import bulk_insert_tuples
@@ -590,6 +591,9 @@ async def _visible_corpus(
         if visible is not None:
             on_visible = pinned_join(visible, docs, docs.c.entry_id == visible.c.entry_id, profile)
             stmt = select(*aggregate).select_from(on_visible).where(in_live)
+            if profile.live_index_hint is not None:
+                # Before the statistics load, SQLite reads a whole epoch per visible row; the hint holds the seek.
+                stmt = stmt.with_hint(docs, profile.live_index_hint.format(index=LEX_DOCS_ENTRY_INDEX), profile.name)
         elif len(clauses) == 1:
             stmt = select(*aggregate).select_from(joined).where(in_live, clauses[0].predicate)
         else:
