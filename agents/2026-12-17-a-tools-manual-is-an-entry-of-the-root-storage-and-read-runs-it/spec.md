@@ -1,6 +1,6 @@
 # A tool's manual is an entry of the root storage, and read runs it
 
-A draft, written on 2026-12-17 against the work branch `a-tool-is-a-file-a-grant-names-and-exec-runs` at `423ac0c5`, the commit at which the nineteen parts of [the tool plan](../2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/plan.md) are built except part 19's decisions 18 to 21. It is not reviewed, and nothing is built. It records eleven rulings made on 2026-12-17 after that tree was built, what each reverses, and the choices the rulings leave. It is not fit to build until those choices are ruled.
+A draft, written on 2026-12-17 against the work branch `a-tool-is-a-file-a-grant-names-and-exec-runs` at `423ac0c5`, the commit at which the nineteen parts of [the tool plan](../2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/plan.md) are built except part 19's decisions 18 to 21. It is not reviewed, and nothing is built. It records twelve rulings made on 2026-12-17 after that tree was built, what each reverses, and the choices the rulings leave. It is not fit to build until those choices are ruled.
 
 ## The outcome wanted
 
@@ -41,6 +41,7 @@ Each was ruled on 2026-12-17.
 9. **A process that starts writes only the manuals whose stored text differs from its own.** It reads the stored manuals of the tools it registers in one statement for each budget slice and writes the ones that differ. The side not taken writes every manual at every start. Reason: every process of an application registers the same tools, so fifty processes that start would write a few hundred rows fifty times to change nothing.
 10. **An entry is removed by `remove_tool` alone.** No process removes at its start an entry it does not register. Reason: while a new version is rolled out, processes of two versions run on one database, and an old process that removed what it does not register would remove the new version's tools until a new process started again; a migration of a database adds first and drops by a later step of its own for the same reason. The cost is stated: a tool taken out of the code with no call of `remove_tool` leaves an entry that is listed and found.
 11. **`exec` at an entry whose function its process does not hold refuses, exit status 126, with words that say the tool is not available in this process.** It never reads the manual as a script. It is what an old process answers for a new version's tool and what any process answers at an entry decision 10 left behind.
+12. **A manual's vector is made by the index pass, as a file's is.** A manual is found by its words from the moment it is written and by its vector after the next pass. It replaces the ruling made earlier on 2026-12-17, before decision 2, that manuals are embedded when the file system starts: with a manual stored as an entry its vector is stored once, no process makes it again, and no answer changes with the moment a search is asked. The side not taken embeds a manual when it is written, which is a rule a file lacks and puts a request to the embedding provider inside an application's start. The cost is stated: until the next pass a new or changed manual is found by its words alone, and on a tree whose host runs no pass a tool is found by its words alone, as its files are.
 
 ## Choices to confirm
 
@@ -52,7 +53,7 @@ Each is put with the facts that bear on it, and is not ruled unless it says so.
 4. **Ruled on 2026-12-17: what `exec` answers at an entry whose function its process does not hold.** A refusal, 126 (decision 11).
 5. **What marks an entry as a tool.** `exec` must start the process's function and not read the manual as a script.
 6. **Where the tools of a server called with the caller's own credential are kept.** Each caller of such a server is shown its own list, so one shared entry for each tool does not hold them.
-7. **When a manual's vector is made.** An ordinary file's is made by the index pass. A ruling made on 2026-12-17, before decision 2, took the side that manuals are embedded when the file system starts; under decision 2 that is a treatment a file lacks.
+7. **Ruled on 2026-12-17: when a manual's vector is made.** By the index pass (decision 12).
 8. **What a line does where its caller lacks a builtin of bash.** By decisions 3 and 6 a caller may hold `echo` and not `exit`, or no word at all.
 9. **Whether a deleted manual goes to the trash and an overwritten one keeps its versions**, as a file's do.
 
@@ -72,4 +73,4 @@ Not drafted. The rulings reach `src/vfs/catalogue.py`, `src/vfs/manual_search.py
 
 ## One line
 
-Ruled on 2026-12-17: one application owns a database, so a tool's manual is an ordinary entry of the root storage, judged by the posture and grants of its path for every caller, run at `read`, with every builtin of bash listed beside it, and written by the system alone; five choices are left before it can be built.
+Ruled on 2026-12-17: one application owns a database, so a tool's manual is an ordinary entry of the root storage, judged by the posture and grants of its path for every caller, run at `read`, with every builtin of bash listed beside it, and written by the system alone; four choices are left before it can be built.
