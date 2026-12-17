@@ -44,6 +44,7 @@ from vfs import ChangeCursor, ChangePage, Filing
 from vfs import ChangeWhat, SessionChange
 from vfs import Beneath, EntryNow, PathNow
 from vfs import Rungs, VersionReadTarget
+from vfs import StoredTool, ToolText
 ```
 
 ::: vfs.StorageBackend
@@ -57,6 +58,10 @@ from vfs import Rungs, VersionReadTarget
 ::: vfs.RecordPlace
 
 ::: vfs.FolderLeft
+
+::: vfs.ToolText
+
+::: vfs.StoredTool
 
 ::: vfs.Filing
 
