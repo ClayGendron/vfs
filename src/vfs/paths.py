@@ -24,6 +24,7 @@ Examples:
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 import unicodedata
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, TypeVar
@@ -75,6 +76,12 @@ _SEAM_VIEW_NAMES: Final[frozenset[str]] = frozenset({"bin", "mcp"})
 
 # The one directory of a root storage that holds every session's folder; no storage is mounted at or beneath it.
 TMP_ROOT = "/tmp"
+# The one directory of a root storage that holds every caller's home; no storage is mounted at or beneath it.
+HOME_ROOT: Final = "/home"
+# The characters an owner's segment keeps as they are; every other ASCII character is written %XX.
+_KEPT_ASCII: Final = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._@:+")
+_DIGEST_LEAD: Final = "="
+_ASCII_CEILING: Final = 127
 
 EXTENSIONLESS_FILES = frozenset(
     {
@@ -1026,6 +1033,12 @@ def beneath_tmp(path: str) -> bool:
     return stored == TMP_ROOT or stored.startswith(TMP_ROOT + "/")
 
 
+def beneath_home(path: str) -> bool:
+    """Whether *path* addresses ``/home`` or a path beneath it; a trash path is judged at the path it addresses."""
+    stored = address_of(path).stored
+    return stored == HOME_ROOT or stored.startswith(HOME_ROOT + "/")
+
+
 def is_trash_path(value: str) -> bool:
     """Whether a canonical path string is the trash view's head or lies beneath it.
 
@@ -1217,8 +1230,66 @@ def absolute_from_cwd(cwd: str, path: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# The owner's segment and a caller's home
+# ---------------------------------------------------------------------------
+
+
+def owner_segment(owner_id: str) -> str:
+    """Return ``owner_id`` written as one segment of a path, so that two owner ids never give one segment.
+
+    The rule has three steps, and the first that gives a segment a path keeps byte for byte is
+    the answer.
+
+    1. The readable form. An ASCII letter or digit and each of ``-``, ``.``, ``_``, ``@``, ``:``
+       and ``+`` is kept, and so is every character above ASCII. A ``.`` in first place is not
+       kept. Every other character is written as ``%`` and two upper-case hex digits for each
+       byte of its UTF-8 form. ``%`` and ``=`` are never kept.
+    2. The plain form, which is the same with no character above ASCII kept.
+    3. ``=`` and the 64 hex digits of the SHA-256 of the id's UTF-8 bytes, for an id whose plain
+       form is longer than a segment.
+
+    A segment of the first two steps reads back to its id by percent-decoding, and only a segment
+    of the third begins with ``=``. So ``ann``, ``audience:42`` and ``ada@example.com`` are their
+    own segments, and ``auth0/ada`` is ``auth0%2Fada``. A session's folder and a caller's home
+    are both named by it.
+    """
+    for readable in (True, False):
+        made = _escaped(owner_id, readable=readable)
+        if _kept_exactly(made):
+            return made
+    return _DIGEST_LEAD + hashlib.sha256(owner_id.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def home_path(subject: str) -> str:
+    """Return the home of the one subject *subject*: ``/home`` and its owner's segment (:func:`owner_segment`)."""
+    return f"{HOME_ROOT}/{owner_segment(subject)}"
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _escaped(owner_id: str, *, readable: bool) -> str:
+    """``owner_id`` with each character that is not kept written as the ``%XX`` of its UTF-8 bytes."""
+    out: list[str] = []
+    for index, char in enumerate(owner_id):
+        kept = char in _KEPT_ASCII and not (char == "." and index == 0)
+        if kept or (readable and ord(char) > _ASCII_CEILING):
+            out.append(char)
+        else:
+            out.extend(f"%{byte:02X}" for byte in char.encode("utf-8", "surrogatepass"))
+    return "".join(out)
+
+
+def _kept_exactly(segment: str) -> bool:
+    """Whether a path keeps ``segment`` as one segment, byte for byte."""
+    if not segment or "/" in segment or len(segment) > MAX_SEGMENT_LENGTH:
+        return False
+    if len(segment.encode("utf-8", "surrogatepass")) > MAX_SEGMENT_LENGTH:
+        return False
+    whole = "/" + segment
+    return validate_path(whole)[0] and normalize_path(whole) == whole
 
 
 def _passthrough_or_gate(cls: type[_BrandedT]) -> Callable[[object, ValidatorFunctionWrapHandler], _BrandedT]:

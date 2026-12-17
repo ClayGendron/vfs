@@ -1,8 +1,7 @@
 """Tests for vfs.paths — the path gate, Path, and the pure helpers it composes.
 
-Self-contained: imports only from ``vfs.paths`` and the op table of ``vfs.ops`` (no
-backends, models, or fixtures) so it collects and runs while the rest of the tree is
-mid-refactor.
+Self-contained: imports only from ``vfs.paths``, the op table of ``vfs.ops`` and the
+authorities ``home_of`` reads (no backends, models, or fixtures).
 """
 
 from __future__ import annotations
@@ -15,8 +14,10 @@ import pytest
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 import vfs.paths as paths_module
+from vfs.authority import Authority, Principal, home_of
 from vfs.ops import MUTATING_OPS
 from vfs.paths import (
+    HOME_ROOT,
     MAX_PATH_LENGTH,
     MAX_SEGMENT_LENGTH,
     METADATA_ROOT,
@@ -36,6 +37,7 @@ from vfs.paths import (
     compute_parent_dir,
     extract_extension,
     face_address,
+    home_path,
     is_meta_path,
     is_reserved_directory,
     local_after,
@@ -1506,3 +1508,22 @@ def _products(segments: tuple[str, ...], depth: int) -> list[tuple[str, ...]]:
         frontier = [(*parts, segment) for parts in frontier for segment in segments]
         out += frontier
     return out
+
+
+# ---------------------------------------------------------------------------
+# A caller's home
+# ---------------------------------------------------------------------------
+
+
+def test_home_of_one_subject_is_its_owner_segment_beneath_home() -> None:
+    assert HOME_ROOT == "/home"
+    assert home_of(Authority.of(Principal("ann"))) == "/home/ann"
+    assert home_of(Authority.of(Principal("auth0/ada"))) == "/home/auth0%2Fada"
+    assert home_path("ada@example.com") == "/home/ada@example.com"
+
+
+def test_home_of_a_set_the_system_and_a_caller_with_no_name_is_none() -> None:
+    pair = Authority.on_behalf_of({Principal("ann"), Principal("ben")}, actor=Principal("ann"))
+    assert home_of(pair) is None
+    assert home_of(Authority.system()) is None
+    assert home_of(Authority.anonymous()) is None

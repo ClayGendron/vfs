@@ -1583,6 +1583,18 @@ class DatabaseStorage:
         self._host.keeps_folders = True
         self._rights = RightsCache()
 
+    # -------------------------------------------------------------------
+    # Homes
+    # -------------------------------------------------------------------
+
+    def keep_homes(self) -> None:
+        """Give each named subject ``read_write`` at its home beneath ``/home`` from now on; no I/O.
+
+        Rights resolved before the call are dropped, so every compile after it holds the homes.
+        """
+        self._host.keeps_homes = True
+        self._rights = RightsCache()
+
     async def session_folder_life(self, folder: str) -> str | ResultError | None:
         """The life of the live folder at *folder*, in one read; ``None`` when no live row stands there."""
         entry = self._host.tables.entry
@@ -1910,6 +1922,7 @@ class DatabaseStorage:
             self._named(authority),
             self._rights if cached else None,
             keeps_folders=self._host.keeps_folders,
+            keeps_homes=self._host.keeps_homes,
         )
 
     async def _viewed(

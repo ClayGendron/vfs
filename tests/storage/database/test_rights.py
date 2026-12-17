@@ -776,6 +776,50 @@ async def test_a_cached_resolution_is_sealed_and_joins_without_a_statement(stora
     assert isinstance(system, Resolution) and system.whole, "the system authority is not sealed"
 
 
+async def test_a_compile_holds_each_named_subjects_home_where_the_storage_keeps_homes(storage: InMemoryStorage) -> None:
+    # The home rule is a row the compile adds for each named subject: no grant is stored for it.
+    ann, ben = Authority.of(Principal("ann")), Authority.of(Principal("ben"))
+    pair = Authority.on_behalf_of({Principal("ann"), Principal("ben")}, actor=Principal("ann"))
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+    shared = await storage.grant(path=Path("/home/ann/q3"), principal="ben", level="read_write", authority=SYSTEM)
+    assert shared.success
+    host = storage._host
+    cache = RightsCache()
+    args = (host.tables, host.profile, host.membership_budget)
+    async with host.session_factory() as session:
+        held = await resolve_authority(session, *args, ann, cache, keeps_homes=True)
+        statements = recorded(storage)
+        again = await resolve_authority(session, *args, ann, cache, keeps_homes=True)
+        cached_reads = len(statements)
+        unkept = await resolve_authority(session, *args, ann, RightsCache(), keeps_folders=True)
+        anonymous = await resolve_authority(session, *args, Authority.anonymous(), RightsCache(), keeps_homes=True)
+        system = await resolve_authority(session, *args, SYSTEM, RightsCache(), keeps_homes=True)
+        both = await resolve_authority(session, *args, pair, RightsCache(), keeps_homes=True)
+        through = await resolve_authority(
+            session, *args, ann.in_session("/tmp/ann/s1"), RightsCache(), keeps_folders=True, keeps_homes=True
+        )
+        bens = await resolve_authority(session, *args, ben, RightsCache(), keeps_homes=True)
+    assert isinstance(held, Resolution) and again is held, "the second call is served from the cache"
+    assert cached_reads <= 2, "a cached compile reads only its stamps and the relabels in flight"
+    assert held.at("read_write").admits("/home/ann/notes.md", None, 0)
+    assert held.at("read_write").admits("/home/ann", None, 0)
+    assert not held.at("list").admits("/home/ben/notes.md", None, 0)
+    assert not held.at("list").admits("/home", None, 0)
+    assert isinstance(unkept, Resolution) and not unkept.at("list").admits("/home/ann/notes.md", None, 0)
+    assert isinstance(anonymous, Resolution) and not anonymous.at("list").admits("/home/anonymous/x", None, 0)
+    assert isinstance(system, Resolution) and system.whole
+    assert isinstance(both, Resolution)
+    assert not both.at("list").admits("/home/ann/notes.md", None, 0), "a set holds neither member's home"
+    assert not both.at("list").admits("/home/ben/notes.md", None, 0)
+    assert both.at("read_write").admits("/home/ann/q3/made-by-ben.md", "ben", 0), "ann by her home, ben as owner"
+    assert not both.at("list").admits("/home/ann/budget.md", "ann", 0), "ben holds nothing outside the share"
+    assert isinstance(bens, Resolution) and bens.at("read_write").admits("/home/ann/q3/plan.md", None, 0)
+    assert isinstance(through, Resolution)
+    assert through.at("read_write").admits("/home/ann/x", None, 0) and through.at("read_write").admits(
+        "/tmp/ann/s1/x", None, 0
+    )
+
+
 def test_the_memo_holds_eight_folders() -> None:
     assert JOINED_FOLDERS == 8
     sealed = _resolution_over(["/a", "/b"]).sealed_at("/tmp")
