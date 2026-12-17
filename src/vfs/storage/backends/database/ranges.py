@@ -181,7 +181,7 @@ def visible_entries(
 
 def visible_entries_through(
     entry: Table, read: GrantsRead, holes: Pieces, need: Rank, profile: DialectProfile, scope: str | None = None
-) -> Subquery | CTE:
+) -> Subquery:
     """:func:`visible_entries` for a caller whose grants the statement reads itself: the same rows, nothing sent.
 
     The everyone leg is unchanged. The caller owns its rows wherever
@@ -205,16 +205,13 @@ def visible_entries_through(
     branches = [
         select(entry.c.entry_id).where(labelled, *within),
         select(entry.c.entry_id).where(entry.c.owner_id == read.subject, *rest),
-        *_granted(entry, read, profile, scope, others),
+        _granted(entry, read, scope, others),
     ]
     if read.widened.points or read.widened.opens:
-        ungranted = not_(_in_grants(path, read, profile, scope))
+        ungranted = not_(_in_grants(path, read, scope))
         branches += _branches(entry, path, read.widened, profile, [ungranted, *others])
     branches += _branches(entry, path, read.joined, profile, within)
-    visible = union_all(*branches)
-    if profile.range_fence is None:
-        return visible.subquery(VISIBLE_ALIAS)
-    return visible.cte(VISIBLE_ALIAS).prefix_with(profile.range_fence, dialect=profile.name)
+    return union_all(*branches).subquery(VISIBLE_ALIAS)
 
 
 def hole_free(path: ColumnElement[Any], holes: Pieces, profile: DialectProfile) -> ColumnElement[bool]:
@@ -356,6 +353,17 @@ def row_visible(
         terms.append(pred)
         binds += pred_binds
     return or_(*terms), binds
+
+
+def held_between(read: GrantsRead, lo: ColumnElement[Any], hi: ColumnElement[Any]) -> Select[Any]:
+    """The prefixes the caller's principals hold strictly between *lo* and *hi*, one column ``prefix``.
+
+    One range of the grants key per principal, so the read costs what
+    the caller holds between the bounds and nothing for what it holds
+    elsewhere.
+    """
+    prefix = read.grants.c.path_prefix
+    return _held_where(read, [prefix > lo, prefix < hi])
 
 
 def range_counts(entry: Table, opens: Sequence[Open], profile: DialectProfile) -> Select[Any]:
@@ -589,7 +597,7 @@ def _in_restated_grants(
     The rows' covers and the widened pieces, less the sealed ones, and
     then the joined ones: in that order, as the resolver builds them.
     """
-    inside, binds = _in_grants(path, read, profile, None), _HELD_BINDS
+    inside, binds = _in_grants(path, read, None), _HELD_BINDS
     if read.widened.points or read.widened.opens:
         widened, more = in_pieces_counted(path, read.widened, profile)
         inside, binds = or_(inside, widened), binds + more
@@ -602,49 +610,63 @@ def _in_restated_grants(
     return inside, binds
 
 
-def _held(read: GrantsRead, profile: DialectProfile, scope: str | None) -> Select[Any]:
+def _held(read: GrantsRead, scope: str | None) -> Select[Any]:
     """The prefixes the caller's principals hold at the read's levels, one column ``prefix``, read once.
 
+    Under *scope* only the prefixes that can cover a strict descendant
+    of it are read: the prefixes beneath it as one range of the key,
+    and the scope itself and its ancestors as one point of it each.
+    """
+    if scope is None:
+        return _held_where(read, [])
+    prefix = read.grants.c.path_prefix
+    lo, hi = descendant_bounds(scope)
+    return _held_where(read, [prefix > lo, prefix < hi], at=ancestors_and_self(scope))
+
+
+def _held_where(read: GrantsRead, narrowed: Sequence[ColumnElement[bool]], at: Sequence[str] = ()) -> Select[Any]:
+    """The prefixes the caller's principals hold at the read's levels that *narrowed* admits, and those among *at*.
+
     The caller and its ancestors in the closure each drive one read of
-    the grants key, fenced so the planner cannot turn it. Under *scope*
-    only the prefixes that can cover a strict descendant of it are
-    read: the scope itself, its ancestors and the prefixes beneath it,
-    each kind one range of the key.
+    the grants key, fenced so the planner cannot turn it. Each path of
+    *at* is asked of the key alone, a principal and a prefix, which
+    holds one row at most: a list of prefixes in one term would leave
+    the planner a read of the whole table wherever it believes the
+    table small.
     """
     grants, closure = read.grants, read.closure
     own = select(literal(read.subject, closure.c.ancestor_id.type).label("id"))
     who = union_all(own, select(closure.c.ancestor_id).where(closure.c.member_id == read.subject)).subquery("who")
     theirs = grants.c.principal_id == who.c.id
     levelled = grants.c.level.in_([_LEVELS[level] for level in read.levels])
-    narrowed: list[list[ColumnElement[bool]]] = [[]]
-    if scope is not None:
-        lo, hi = descendant_bounds(scope)
-        above = _one_of(grants.c.path_prefix, ancestors_and_self(scope), profile)
-        narrowed = [[above], [grants.c.path_prefix > lo, grants.c.path_prefix < hi]]
-    prefix = grants.c.path_prefix.label("prefix")
-    arms = [select(prefix).where(theirs, levelled, *narrow) for narrow in narrowed]
-    rows = (arms[0] if len(arms) == 1 else union_all(*arms)).offset(_FENCE).lateral("held")
-    return select(rows.c.prefix).select_from(who.join(rows, true()))
+    ranged = select(grants.c.path_prefix.label("prefix")).where(theirs, levelled, *narrowed)
+    if not at:
+        rows = ranged.offset(_FENCE).lateral("held")
+        return select(rows.c.prefix).select_from(who.join(rows, true()))
+    points = func.unnest(bindparam(None, list(at), type_=ARRAY(Text))).table_valued("at").render_derived(name="points")
+    at_it = select(grants.c.path_prefix).where(theirs, levelled, grants.c.path_prefix == points.c.at)
+    held_at = select(at_it.correlate(who, points).scalar_subquery().label("prefix")).select_from(points)
+    rows = union_all(ranged, held_at).offset(_FENCE).lateral("held")
+    # A point no principal holds comes back as no value, and a range built from none would be unbounded.
+    return select(rows.c.prefix).select_from(who.join(rows, true())).where(rows.c.prefix.is_not(None))
 
 
-def _in_grants(
-    path: ColumnElement[Any], read: GrantsRead, profile: DialectProfile, scope: str | None
-) -> ColumnElement[bool]:
+def _in_grants(path: ColumnElement[Any], read: GrantsRead, scope: str | None) -> ColumnElement[bool]:
     """*path* is a prefix the caller holds or lies beneath one: two-valued, the grants read once per statement.
 
     The read is one multirange and the test a search of it in memory.
     """
-    return func.coalesce(_multirange(read, profile, scope).bool_op("@>")(cast(path, Text)), false())
+    return func.coalesce(_multirange(read, scope).bool_op("@>")(cast(path, Text)), false())
 
 
-def _multirange(read: GrantsRead, profile: DialectProfile, scope: str | None) -> ScalarSelect[Any]:
+def _multirange(read: GrantsRead, scope: str | None) -> ScalarSelect[Any]:
     """The caller's grants as one multirange of paths, sorted and disjoint: a subquery the executor runs once.
 
     Each prefix is the point it names and the subtree beneath it; the
     root's subtree starts at the root. Ranges that overlap or touch
     merge, so a range's bounds say nothing of which prefix it came from.
     """
-    held = _held(read, profile, scope).subquery("mine")
+    held = _held(read, scope).subquery("mine")
     prefix, schema = held.c.prefix, read.grants.schema
     stem = func.rtrim(prefix, _SLASH, type_=Text)
     points = func.range_agg(_PathRange(prefix, prefix, "[]", schema))
@@ -652,9 +674,7 @@ def _multirange(read: GrantsRead, profile: DialectProfile, scope: str | None) ->
     return select(points.op("+")(beneath)).select_from(held).scalar_subquery()
 
 
-def _granted(
-    entry: Table, read: GrantsRead, profile: DialectProfile, scope: str | None, extra: Sequence[ColumnElement[bool]]
-) -> list[Select[Any]]:
+def _granted(entry: Table, read: GrantsRead, scope: str | None, extra: Sequence[ColumnElement[bool]]) -> Select[Any]:
     """The entries the caller's grants cover and *extra* admits, each once, the grants driving keyed reads.
 
     Every range of the multirange drives one read between its bounds,
@@ -663,8 +683,8 @@ def _granted(
     range, whatever its bounds.
     """
     path = entry.c.path
-    found = func.unnest(_multirange(read, profile, scope)).table_valued("r").render_derived(name="granted")
+    found = func.unnest(_multirange(read, scope)).table_valued("r").render_derived(name="granted")
     lo, hi = collate(func.lower(found.c.r), "C"), collate(func.upper(found.c.r), "C")
     inside = select(entry.c.entry_id, path).where(path >= lo, path <= hi, *extra).offset(_FENCE).lateral("covered")
     closed = or_(func.upper_inc(found.c.r), inside.c.path < hi)
-    return [select(inside.c.entry_id).select_from(found.join(inside, true())).where(closed)]
+    return select(inside.c.entry_id).select_from(found.join(inside, true())).where(closed)

@@ -731,3 +731,24 @@ def test_sealing_after_a_join_takes_the_sealed_region_out_of_what_was_joined() -
 
     assert resealed.joined == NO_SPANS and not resealed.covers(OWN + "/x")
     assert resealed.spans == union(subtract(cover("/docs"), resealed.sealed), resealed.joined)
+
+
+def test_the_rows_decide_a_road_only_where_the_final_rights_are_what_the_rows_say() -> None:
+    """Guards a road settled from the stored rows where a seal, a join or a relabel in flight overrules them."""
+    rows = [GrantRow("*", "/", "none"), GrantRow("*", "/top/open", "read"), GrantRow("*", "/low/pub", "none")]
+    rows.append(GrantRow("ann", "/docs", "list"))
+    asked = ["/docs", "/top", "/top/open", "/topper", "/low", "/low0", "/tmp", "/tmp/ann", "/tmp-x", "/tmp0", "/plain"]
+
+    at_rest = resolve({"ann": frozenset()}, rows, "list")
+    assert at_rest.judged_by_rows(asked) == set(asked) - {"/docs"}, "what the spans cover is shown, not judged"
+
+    held = resolve({"ann": frozenset()}, rows, "list", pending={"/top/open", "/low/pub"})
+    assert held.widened == cover("/top/open") and held.holes == cover("/low/pub")
+    in_flight = held.judged_by_rows(asked)
+    assert in_flight == {"/topper", "/low0", "/tmp", "/tmp/ann", "/tmp-x", "/tmp0", "/plain"}
+
+    sealed = held.sealed_at(TMP)
+    assert sealed.judged_by_rows(asked) == in_flight - {"/tmp", "/tmp/ann"}
+    joined = at_rest.with_folder("/home/ann/s2", itself=True)
+    assert joined.judged_by_rows(["/home", "/home/ann", "/home0", "/plain"]) == {"/home0", "/plain"}
+    assert at_rest.judged_by_rows([ROOT]) == {ROOT} and held.judged_by_rows([ROOT]) == set()

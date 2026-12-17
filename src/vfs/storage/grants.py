@@ -645,6 +645,23 @@ class Rights:
         """
         return (everyone_level >= self.need and not contains(self.sealed, path)) or self.covers(path)
 
+    def judged_by_rows(self, paths: Iterable[str]) -> set[str]:
+        """The *paths* whose road the stored rows alone decide: the grants, the owners and the labels as they stand.
+
+        A path is left out when the spans cover it, or when it or
+        anything beneath it lies where the final rights differ from the
+        rows: a region a relabel in flight widens or leaves unlabelled,
+        the sealed region, or a folder joined after the seal. A
+        statement that settles roads from the rows is right for the
+        paths returned and is not asked about the others.
+        """
+        restated = union(union(self.unlabelled, self.widened), self.joined)
+        return {
+            path
+            for path in paths
+            if not contains(self.spans, path) and not (restated and intersect(cover(path), restated))
+        }
+
     def covers_subtree(self, path: str) -> bool:
         """Whether the spans cover *path* and everything beneath it, no gap inside."""
         return all(_contains_span(self.spans, lo, hi) for lo, hi in cover(path))

@@ -52,6 +52,7 @@ from vfs.storage.backends.database.reads import (
     screen,
 )
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS
+from vfs.storage.backends.database.roads import ROAD, children_with_roads
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -588,8 +589,13 @@ async def _admit_children_batch(
             )
             for m in raw_rows
         ]
-    hidden = [m["path"] for m in raw_rows if m["kind"] == "directory" and not view.shows(m)]
-    road = await view.road(session, hidden, trashed=trashed) if hidden else set()
+    hidden = [m for m in raw_rows if m["kind"] == "directory" and not view.shows(m)]
+    if not hidden:
+        road: set[str] = set()
+    elif ROAD in hidden[0]:
+        road = await view.road_among(session, {m["path"]: m[ROAD] for m in hidden})
+    else:
+        road = await view.road(session, [m["path"] for m in hidden], trashed=trashed)
     emitted: list[tuple[str, EntryRow]] = []
     for mapping in raw_rows:
         parent_id = parents[(mapping["path"].rsplit("/", 1)[0] or "/") if trashed else mapping["parent_id"]]
@@ -632,10 +638,12 @@ async def _children_by_parent(
     if paged:
         wanted |= {"name"}
     scopes: dict[tuple[bool, bool], dict[str, str]] = {}
+    stored: dict[str, str] = {}
     for target in directories:
         address = address_of(str(target))
         key = address.stored if address.trashed else found[str(target)]["entry_id"]
         scopes.setdefault((address.meta, address.trashed), {})[key] = found[str(target)]["entry_id"]
+        stored[key] = address.stored
     children: dict[str, list[EntryRow]] = {}
     collected = 0
     capped = False
@@ -650,9 +658,16 @@ async def _children_by_parent(
                 if deadline.expired():
                     walled = True
                     break
-                stmt = _children_chunk_statement(
-                    entry, profile, wanted, chunk, sided, trashed=trashed, paged=paged, after=cursor_key
-                )
+                read = None
+                if view is not None and not trashed and not paged and len(chunk) == 1:
+                    read = view.listing_read(stored[chunk[0]])
+                if read is not None:
+                    columns = entry_columns(entry, wanted)
+                    stmt = children_with_roads(entry, read, chunk[0], stored[chunk[0]], columns, sided)
+                else:
+                    stmt = _children_chunk_statement(
+                        entry, profile, wanted, chunk, sided, trashed=trashed, paged=paged, after=cursor_key
+                    )
                 if batch is not None:
                     stmt = stmt.limit(batch)
                 raw_rows = (await session.execute(stmt)).mappings().all()

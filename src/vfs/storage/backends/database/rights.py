@@ -802,6 +802,37 @@ class Visibility:
             self._grants_read.append(self._reading())
         return self._grants_read[0]
 
+    def listing_read(self, directory: str) -> GrantsRead | None:
+        """What a listing of *directory* settles its roads with in the statement that reads the children, or ``None``.
+
+        One named caller who owns by the plain rule, on an engine whose
+        statements read the grants, however few it holds: a road check
+        sent the caller's grant roots is two to four more statements.
+        ``None`` where the caller derives no road, where its grants
+        cover the directory and everything beneath it, and for every
+        other caller: the listing then asks :meth:`road`.
+        """
+        listing, subject = self._listing, self.resolution.subject
+        if subject is None or not self._road or self._profile.range_source != "unnest":
+            return None
+        if listing.whole or listing.owner_arms != (OwnerArm(subject, (ROOT,)),) or listing.covers_subtree(directory):
+            return None
+        tables = self._tables
+        return GrantsRead(tables.grants, tables.principal_closure, subject, GRANTABLE_LEVELS)
+
+    async def road_among(self, session: AsyncSession, verdicts: Mapping[str, bool | None]) -> set[str]:
+        """The hidden directories of *verdicts* that are on the road, each with the verdict its statement gave it.
+
+        A verdict stands where the rows alone decide the road
+        (:meth:`~vfs.storage.grants.Rights.judged_by_rows`). A directory
+        the statement did not judge, or one the rows do not decide,
+        is asked of :meth:`road`.
+        """
+        decided = self._listing.judged_by_rows(path for path, verdict in verdicts.items() if verdict is not None)
+        found = {path for path in decided if verdicts[path]}
+        rest = [path for path in verdicts if path not in decided]
+        return found | await self.road(session, rest) if rest else found
+
     def admits(self, mapping: Mapping[Any, Any]) -> Rung:
         """The highest rung the caller holds on the row — ``none`` when it may not even name it."""
         for rights in self.resolution.compiled():

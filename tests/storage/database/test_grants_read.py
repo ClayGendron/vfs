@@ -19,9 +19,11 @@ import random
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
+from uuid import UUID
 
 import pytest
 from sqlalchemy import and_, event, func, insert, or_, select, text, update
+from sqlalchemy.dialects import postgresql
 
 from tests.support.commit_worlds import clearing
 from tests.support.database_helpers import _url, begin_as_writer
@@ -32,15 +34,18 @@ from tests.support.statements import is_statistics_statement
 from vfs.authority import EVERYONE_NAME, Authority, Principal
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Edge, Entry
+from vfs.models.rows import LIVE_CHILDREN_INDEX, build_vfs_tables
 from vfs.paths import Path
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database.caller_rights import view_for
+from vfs.storage.backends.database.dialects import POSTGRESQL, SQLITE
 from vfs.storage.backends.database.labels import Relabeller, mark_relabel
 from vfs.storage.backends.database.ranges import GrantsRead, row_visible, visible_entries_through
+from vfs.storage.backends.database.reads import LIST_FIELDS
 from vfs.storage.backends.database.revision import bump_revision, stamp_principals
-from vfs.storage.backends.database.rights import resolve_authority
+from vfs.storage.backends.database.rights import SENT_RANGES, Resolution, Visibility, resolve_authority
 from vfs.storage.backends.database.seams import installed
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.grants import GRANTABLE_LEVELS, LEVEL_RANK, GrantLevel, GrantRow, Pieces, covers
@@ -53,13 +58,16 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import CursorResult
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from vfs.storage.backends.database.rights import Visibility
+    from vfs.storage.backends.database.dialects import DialectProfile
 
 SYSTEM = Authority.system()
 
 EITHER_ENGINE = [pytest.param(None, id="sqlite"), *ENGINE_LEGS]
 
 NO_PIECES = Pieces((), ())
+
+# One mount's tables, for the views and statements built with no storage.
+TABLES = build_vfs_tables()
 
 # The rungs a read verb's statements fetch at, and the top one.
 READ_RUNGS: tuple[GrantLevel, ...] = ("list", "read", "read_write")
@@ -363,8 +371,8 @@ async def test_every_read_verb_answers_the_same_reading_grants_as_sent_them(
     """Guards a verb whose answer moves when its statements read the caller's grants instead of being sent them.
 
     ann holds enough rows to read them. After each rights change and each move, delete and restore, every read
-    verb answers once reading her grants and once sent her pieces, and the two answers are the same, in as
-    many statements. The statements that read are counted, so the first answer is known to come from them.
+    verb answers once reading her grants and once sent her pieces, and the two answers are the same, in no
+    more statements. The statements that read are counted, so the first answer is known to come from them.
     """
     async with _engine_leg(env_var, embedder=HashEmbeddingProvider(16)) as storage:
         await _seed_shares(storage)
@@ -380,13 +388,14 @@ async def test_every_read_verb_answers_the_same_reading_grants_as_sent_them(
             assert len(reads) >= 8 if env_var is not None else reads == [], (step, len(reads))
             with monkeypatch.context() as patched, _sent(storage) as bound:
                 patched.setattr(rights_module, "SENT_RANGES", 1_000_000)
+                patched.setattr(Visibility, "listing_read", lambda self, directory: None)
                 reads.clear()
                 sent = await _answers(storage, ann)
                 assert reads == [], step
             differing = [key for key in sent if reading[key] != sent[key]]
             assert differing == [], (step, differing[0], reading[differing[0]], sent[differing[0]])
             # A call that reads the grants issues no statement the same call sent its pieces does not.
-            assert len(read_through) == len(bound), step
+            assert len(read_through) <= len(bound), step
 
         await same("as seeded")
         root, inner, outer = Path("/shares/s000"), "group:inner", "group:outer"
@@ -573,8 +582,270 @@ async def test_a_revoke_committed_after_the_rights_resolved_leaves_the_call_on_i
 
 
 # ---------------------------------------------------------------------------
+# A listing's roads, settled in the statement that reads the children
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("layout", [BASE, SIBLINGS], ids=["base", "siblings"])
+@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+async def test_a_listing_names_the_children_and_the_roads_the_pointwise_oracle_names(
+    env_var: str | None, layout: Layout
+) -> None:
+    """Guards a listing that shows a hidden directory no row leads through, or drops one a row does.
+
+    Random worlds share one mount, each beneath its own directory, with every everyone level, owners of
+    their own, of others and of nobody, and in one layout names whose bytes sort around ``/``. A third of
+    them lose a directory and what lies beneath it and a third a file: the rows stay as trash, and a grant
+    there names no live path. Every caller lists every live directory of its world and the mount's root.
+    On a server a listing in a world that lost nothing sends no statement after the one that reads the
+    children: only a trashed row standing first beneath a hidden directory leaves its road to a later one.
+    """
+    rng = random.Random(1717)
+    worlds = {f"/w{n:02d}": _placed(random_world(rng, layout), f"/w{n:02d}", f"w{n:02d}") for n in range(PLACED)}
+    async with _engine_leg(env_var) as storage:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        await _replay(storage, worlds.values())
+        live = {top: {top, *(top + path for path in layout.paths)} for top in worlds}
+        folders = {top: {top, *(top + path for path in layout.directories)} for top in worlds}
+        for number, top in enumerate(worlds):
+            lost = (None, rng.choice(layout.directories), rng.choice(layout.files))[number % 3]
+            if lost is not None:
+                assert (await storage.delete(path=Path(top + lost), authority=SYSTEM)).success is True
+                live[top] = {path for path in live[top] if not covers(top + lost, path)}
+        listings = settled = 0
+        for number, (top, world) in enumerate(worlds.items()):
+            for user in USERS:
+                subject = f"{top[1:]}{user}"
+                who = Authority.of(Principal(subject))
+                for directory in sorted(folders[top] & live[top]):
+                    expected = _listing_of(world, subject, live[top], folders[top], directory)
+                    with _sent(storage) as sent:
+                        listed = await storage.ls(path=Path(directory), authority=who)
+                    context = (world.grants, world.member_of, world.owners, subject, directory)
+                    if expected is None:
+                        assert listed.success is False, context
+                        continue
+                    assert [(str(row.path), row.populated == LIST_FIELDS) for row in listed.rows] == expected, context
+                    listings += 1
+                    if env_var is not None and number % 3 == 0:
+                        assert _sent_after_the_children(sent) == 0, context
+                        settled += len(_listing_statements(sent))
+            # The mount's root holds every world: a caller sees its own top and the tops everyone may list.
+            subject = f"{top[1:]}{USERS[0]}"
+            shown = await storage.ls(path=Path("/"), authority=Authority.of(Principal(subject)))
+            everything = set().union(*live.values())
+            mount = GrantWorld(grants=[row for w in worlds.values() for row in w.grants], member_of=world.member_of)
+            mount.grants.append(GrantRow(EVERYONE_NAME, "/", "none"))
+            mount.owners = {path: owner for w in worlds.values() for path, owner in w.owners.items()}
+            tops = _listing_of(mount, subject, {"/", *everything}, {"/", *set().union(*folders.values())}, "/")
+            assert [(str(row.path), row.populated == LIST_FIELDS) for row in shown.rows] == tops, (subject, top)
+        assert listings > PLACED and (settled > PLACED // 3) == (env_var is not None)
+
+
+@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+async def test_a_listing_settles_each_kind_of_road_and_each_kind_of_dead_end(env_var: str | None) -> None:
+    """Guards the three sources of a road, each beside the dead end that looks like it.
+
+    A grant the caller or one of its groups holds on a live path beneath the child, against a grant on a
+    path that is trash; a row the caller owns, against another's, nobody's and a trashed one; a row at each
+    everyone level, against none; and each beneath a name whose sibling differs by a trailing ``0`` or by a
+    byte below ``/``. A directory with many children the walks would find and few hidden ones is listed the
+    same: the walks stop at the number hidden and each directory past them is probed alone. Where a trashed
+    row stands first beneath such a directory the probe settles nothing, and that directory alone is left
+    to a later statement.
+    """
+    async with _engine_leg(env_var) as storage:
+        roads = await _seed_roads(storage)
+        ann = Authority.of(Principal("ann"))
+        for directory, expected in roads.items():
+            with _sent(storage) as sent:
+                listed = await storage.ls(path=Path(directory), authority=ann)
+            assert listed.success is True, listed.errors
+            assert [(row.path.name, row.populated == LIST_FIELDS) for row in listed.rows] == expected, directory
+            if env_var is not None:
+                assert (_sent_after_the_children(sent) == 0) == (directory != UNSETTLED), directory
+                assert len(_listing_statements(sent)) == 1, directory
+
+
+@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+async def test_a_listing_leaves_a_road_the_rows_do_not_decide_to_the_resolved_rights(
+    env_var: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a road settled from the rows where a seal, a joined folder or a posture in flight overrules them.
+
+    ann owns a row inside the sealed ``/tmp``, which the rows alone would make a road. A posture change that
+    opens ``/top/open`` is held before its labels are rewritten, so the rows show no road through ``/top``
+    and the rights do; one that closes ``/low/pub`` is held the same way, so the rows show a road through
+    ``/low`` and the rights none. At each step the root lists the same for ann, in a session of hers and in
+    none, as it does when the listing is sent her pieces, and by name as the rights at that step say.
+    """
+    async with _engine_leg(env_var) as storage:
+        storage.keep_session_folders()
+        folder = "/tmp/ann/s1"
+        owned = {"/tmp/bob/s9/hers.txt": "ann", "/plain/own/hers.txt": "ann"}
+        files = ["/top/open/f.txt", "/low/pub/f.txt", f"{folder}/t.txt", "/shown/f.txt", "/dead/end/f.txt"]
+        await _write(storage, [*files, *owned], owners=owned)
+        for path, level in (("/", "none"), ("/shown", "list"), ("/low/pub", "read")):
+            assert (await storage.set_posture(path=Path(path), posture=level, authority=SYSTEM)).success is True
+        ann = Authority.of(Principal("ann"))
+
+        async def listed(expected: set[str]) -> None:
+            for who in (ann, ann.in_session(folder)):
+                with _sent(storage) as sent:
+                    reading = await storage.ls(path=Path("/"), authority=who)
+                assert bool(_listing_statements(sent)) == (env_var is not None)
+                with monkeypatch.context() as patched:
+                    patched.setattr(Visibility, "listing_read", lambda self, directory: None)
+                    bound = await storage.ls(path=Path("/"), authority=who)
+                names = [(row.path.name, row.populated == LIST_FIELDS) for row in reading.rows]
+                assert names == [(row.path.name, row.populated == LIST_FIELDS) for row in bound.rows]
+                assert {name for name, _ in names} - {"tmp"} == expected, who
+
+        await listed({"low", "plain", "shown"})
+        await _hold_posture(storage, "/top/open", "read")
+        await _hold_posture(storage, "/low/pub", "none")
+        await listed({"top", "plain", "shown"})
+        await _finish_relabels(storage)
+        await listed({"top", "plain", "shown"})
+        out_of_session = await storage.ls(path=Path("/"), authority=ann)
+        assert "tmp" not in {row.path.name for row in out_of_session.rows}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+async def test_postgres_settles_a_listings_roads_in_work_that_follows_the_hidden_directories(env_var: str) -> None:
+    """Guards a listing whose roads cost the directory's size, the caller's rows or the planner's luck.
+
+    The listing statements are planned with no statistics, with fresh ones and with stale ones, each for
+    its values and for none. The counts are the engine's own: a directory with nothing hidden runs the
+    read of its children and nothing else; the grants are read through their key once per principal; the
+    walks of the owner and the level indexes stop at the number of hidden directories, however many
+    children hold a row they would find; and every read of the entries is a seek of the one index its
+    shape fits, the same seeks as often whatever the statistics say.
+    """
+    async with server_storage(env_var) as storage:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        host = storage._host
+        async with host.engine.connect() as conn:
+            await conn.execution_options(isolation_level="AUTOCOMMIT")
+            for table in (host.tables.entry, host.tables.grants, host.tables.principal_closure):
+                await conn.exec_driver_sql(f"ALTER TABLE {table.fullname} SET (autovacuum_enabled = false)")
+        await _seed_roads(storage)
+        await _write(storage, [f"/bulk/b{n:04d}/f.txt" for n in range(1_000)])
+        await _hold(storage, [(f"u{n:04d}", f"/bulk/b{n:04d}", "read") for n in range(1_000)])
+        assert await _statistics(storage) == (0, True)
+        unseen = await _check_listing_plans(storage)
+        await _analyze(storage)
+        gathered, never = await _statistics(storage)
+        assert gathered > 0 and never is False
+        assert await _check_listing_plans(storage) == unseen
+        # Stale: the statistics were gathered before the mount grew fourfold beside the listed directories.
+        await _write(storage, [f"/grown/g{n:04d}/f.txt" for n in range(3_000)])
+        await _hold(storage, [(f"v{n:04d}", f"/grown/g{n:04d}", "read") for n in range(3_000)])
+        assert await _check_listing_plans(storage) == unseen
+
+
+# ---------------------------------------------------------------------------
+# Who reads its grants, decided on every leg, the ones with no server included
+# ---------------------------------------------------------------------------
+
+
+def test_a_range_engine_reads_the_grants_of_one_named_caller_of_many_ranges_and_sends_every_other_its_pieces() -> None:
+    """Guards the choice of the caller whose statements read its grants, and what they are told to restate.
+
+    The rights are compiled from rows with no storage and viewed as PostgreSQL views them. One caller
+    named alone, owner by the plain rule, holding more ranges than a statement is sent, reads: at the
+    levels at or above the rung, restating the sealed region, a folder joined inside it and what a
+    relabel in flight widens. Sent its pieces: a caller of few ranges, of every row, of no single name
+    or without the owner rule; a folder joined outside every seal; more restated ranges than a statement
+    spells; and every caller on SQLite. A reading view's statements bind the caller and none of its rows.
+    """
+    many = [GrantRow("ann", f"/docs/d{n:02d}", "read") for n in range(SENT_RANGES + 1)]
+    reading = _view_of(many).grants_read
+    assert reading is not None and reading.levels == ("read", "add", "contribute", "read_write")
+    assert (reading.subject, reading.widened, reading.sealed, reading.joined) == (
+        "ann",
+        NO_PIECES,
+        NO_PIECES,
+        NO_PIECES,
+    )
+    at_list = _view_of(many, rung="list").grants_read
+    assert at_list is not None and at_list.levels == GRANTABLE_LEVELS
+    sent = [_view_of(many[:-1]), _view_of([*many, GrantRow("ann", "/", "read")]), _view_of(many, subject=None)]
+    sent += [_view_of(many, owner_floor=False), _view_of(many, profile=SQLITE)]
+    sent += [_view_of(many, restated=lambda rights: rights.through("/docs/d03"))]
+    sent += [_view_of(many, restated=lambda rights: _sealed(rights, [f"/t{n}" for n in range(SENT_RANGES + 1)]))]
+    assert [view.grants_read for view in sent] == [None] * len(sent)
+    in_session = _view_of(many, restated=lambda rights: rights.sealed_at("/tmp").through("/tmp/ann/s1")).grants_read
+    assert in_session is not None and in_session.sealed == Pieces(("/tmp",), (("/tmp/", "/tmp0"),))
+    assert in_session.joined == Pieces(("/tmp/ann/s1",), (("/tmp/ann/s1/", "/tmp/ann/s10"),))
+    opened = [GrantRow(EVERYONE_NAME, "/", "none"), GrantRow(EVERYONE_NAME, "/open", "read")]
+    in_flight = _view_of([*many, *opened], pending=("/open",)).grants_read
+    assert in_flight is not None and in_flight.widened == Pieces(("/open",), (("/open/", "/open0"),))
+    view = _view_of(many)
+    visible, row_filter = view.entries("/docs"), view.row_predicate()
+    assert visible is not None and row_filter is not None
+    scoped = select(visible.c.entry_id).compile(dialect=postgresql.dialect())
+    assert "vfs_principal_closure" in str(scoped)
+    assert [value for value in scoped.params.values() if isinstance(value, list)] == [["/docs", "/"]]
+    assert {value for value in scoped.params.values() if not isinstance(value, list)} == {2, "ann", "/docs/", "/docs0"}
+    filtered = select(TABLES.entry.c.path).where(row_filter[0]).compile(dialect=postgresql.dialect())
+    assert "vfs_principal_closure" in str(filtered) and len(filtered.params) == row_filter[1]
+    assert set(filtered.params.values()) == {2, "ann"}
+
+
+def test_a_listing_settles_its_roads_for_one_named_caller_wherever_its_grants_leave_a_child_hidden() -> None:
+    """Guards the choice of the listing that settles its roads in the statement that reads the children.
+
+    One named caller who owns by the plain rule, on PostgreSQL, however few grants it holds and whatever
+    the rung of the view, is given the read for a directory its grants do not cover whole. It is told the
+    caller and every level a row is named at, and no piece: the listing judges the pieces afterwards. No
+    read where its grants cover the directory and all beneath it, for a caller that derives no road, of
+    every row, of no single name or without the owner rule, and on SQLite, which keeps the road check.
+    """
+    many = [GrantRow("ann", f"/docs/d{n:02d}", "read") for n in range(SENT_RANGES + 1)]
+    for view in (_view_of(many), _view_of(many[:1], rung="list"), _view_of(many, rung="read_write")):
+        for directory in ("/", "/docs", "/other", "/other/deep"):
+            read = view.listing_read(directory)
+            assert read is not None and (read.subject, read.levels) == ("ann", GRANTABLE_LEVELS), directory
+            assert (read.widened, read.sealed, read.joined) == (NO_PIECES, NO_PIECES, NO_PIECES)
+        assert [view.listing_read(directory) for directory in ("/docs/d00", "/docs/d00/deep")] == [None, None]
+    without = [
+        _view_of(many, road=False),
+        _view_of([*many, GrantRow("ann", "/", "list")]),
+        _view_of(many, subject=None),
+    ]
+    without += [_view_of(many, owner_floor=False), _view_of(many, profile=SQLITE)]
+    assert [view.listing_read("/") for view in without] == [None] * len(without)
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _view_of(
+    rows: Sequence[GrantRow],
+    *,
+    rung: GrantLevel = "read",
+    profile: DialectProfile = POSTGRESQL,
+    subject: str | None = "ann",
+    owner_floor: bool = True,
+    pending: Sequence[str] = (),
+    road: bool = True,
+    restated: Callable[[Resolution], Resolution] = lambda rights: rights,
+) -> Visibility:
+    """The view at *rung* of ann's rights compiled from *rows* with no storage, as *profile* views them."""
+    closures = {"ann": frozenset({"group:g"})}
+    compiled = Resolution.compile(closures, rows, owner_floor=owner_floor, pending=pending, subject=subject)
+    return Visibility(restated(compiled), rung, TABLES, profile, 900, 900, road=road, owner="ann")
+
+
+def _sealed(rights: Resolution, prefixes: Sequence[str]) -> Resolution:
+    """*rights* with each of *prefixes* sealed in turn."""
+    for prefix in prefixes:
+        rights = rights.sealed_at(prefix)
+    return rights
 
 
 @asynccontextmanager
@@ -972,7 +1243,7 @@ async def _check_postgres_plans(storage: DatabaseStorage, held: int) -> None:
             _read_once(everything, arms=1)
             _seeks_each_range(everything, ranges=2 * held)
             beneath = await _plan(session, _visible(view, "/org/t02"), generic=generic)
-            _read_once(beneath, arms=2)
+            _read_once(beneath, arms=2, points=3)
             _seeks_each_range(beneath, ranges=2 * PROJECTS)
         async with _viewed(storage, bob, "read") as (session, view):
             assert view.grants_read is not None
@@ -987,23 +1258,15 @@ async def _plan(session: AsyncSession, stmt: Any, *, generic: bool) -> dict[str,
     """The executed plan of *stmt* as the server prepared it: for its values, or *generic*, for none."""
     conn = await session.connection()
     compiled = stmt.compile(dialect=conn.dialect)
-    values = ", ".join(_literal(compiled.params[name]) for name in compiled.positiontup)
-    mode = "force_generic_plan" if generic else "force_custom_plan"
-    await conn.exec_driver_sql(f"SET LOCAL plan_cache_mode = {mode}")
-    await conn.exec_driver_sql(f"PREPARE vfs_plan_pin AS {compiled}")
-    try:
-        explained = await conn.exec_driver_sql(
-            f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE vfs_plan_pin({values})"
-        )
-        raw = explained.scalar_one()
-    finally:
-        await conn.exec_driver_sql("DEALLOCATE vfs_plan_pin")
-    return (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
+    values = [compiled.params[name] for name in compiled.positiontup]
+    return await _explained(conn, str(compiled), values, generic=generic)
 
 
 def _literal(value: Any) -> str:
-    if isinstance(value, str):
-        return "'" + value.replace("'", "''") + "'"
+    if value is None:
+        return "NULL"
+    if isinstance(value, str | UUID):
+        return "'" + str(value).replace("'", "''") + "'"
     if isinstance(value, list | tuple):
         return "ARRAY[" + ", ".join(_literal(item) for item in value) + "]::text[]"
     return str(value)
@@ -1020,18 +1283,21 @@ def _blocks(node: dict[str, Any]) -> int:
     return node.get("Shared Hit Blocks", 0) + node.get("Shared Read Blocks", 0)
 
 
-def _read_once(plan: dict[str, Any], *, arms: int, principals: int = PRINCIPALS) -> int:
+def _read_once(plan: dict[str, Any], *, arms: int, principals: int = PRINCIPALS, points: int = 0) -> int:
     """Assert *plan* reads the grants once per principal through their key; the blocks that read took.
 
     Every node on the grants or the closure sits in a part of the plan evaluated once, before any candidate.
-    The grants are never scanned whole and the closure is read once. Nothing is evaluated per row, and
-    nothing spills to disk.
+    The grants are never scanned whole and the closure is read once: each principal reads one range of the
+    key, and under a scope one point of it for each of the *points* the scope and its ancestors make.
+    Nothing is evaluated per candidate row, and nothing spills to disk.
     """
     found = list(_nodes(plan))
     once = [node for node, _ in found if node.get("Parent Relationship") == "InitPlan"]
-    assert not [node for node, _ in found if str(node.get("Subplan Name", "")).startswith("SubPlan")]
+    per_row = [node for node, above in found if str(node.get("Subplan Name", "")).startswith("SubPlan")]
+    assert all(any(up in once for up in above) for node, above in found if node in per_row)
     assert sum(node.get("Temp Written Blocks", 0) + node.get("Temp Read Blocks", 0) for node, _ in found) == 0
-    keyed = closure = 0
+    loops: list[int] = []
+    closure = 0
     for node, above in found:
         if node.get("Relation Name") not in ("vfs_grants", "vfs_principal_closure"):
             continue
@@ -1040,10 +1306,10 @@ def _read_once(plan: dict[str, Any], *, arms: int, principals: int = PRINCIPALS)
             closure += 1
             assert node["Actual Loops"] == 1
             continue
-        keyed += 1
         assert node["Node Type"] != "Seq Scan" and node.get("Index Name") == "uq_vfs_grants_key", node["Node Type"]
-        assert "principal_id" in node["Index Cond"] and node["Actual Loops"] == principals, node
-    assert (keyed, closure) == (arms, 1)
+        assert "principal_id" in node["Index Cond"], node
+        loops.append(node["Actual Loops"])
+    assert (sorted(loops), closure) == (sorted([principals, principals * points][:arms]), 1)
     assert all(node["Actual Loops"] == 1 for node in once)
     return sum(_blocks(node) for node in once)
 
@@ -1072,3 +1338,174 @@ def _reading_statements(storage: DatabaseStorage) -> list[str]:
             reading.append(statement)
 
     return reading
+
+
+# -- Listings --
+
+
+def _listing_of(
+    world: GrantWorld, subject: str, live: set[str], folders: set[str], directory: str
+) -> list[tuple[str, bool]] | None:
+    """What *subject* is shown listing *directory*: each child's path and whether it shows bare; ``None`` when refused.
+
+    A child shows when the subject holds ``list`` on it, bare below ``read``; a directory it does not hold
+    shows bare when a live row it holds ``list`` on lies beneath it. The mount's root lists for everyone.
+    """
+    need = LEVEL_RANK["list"]
+
+    def rank(path: str) -> int:
+        return set_rank(world, (subject,), path)
+
+    def road(path: str) -> bool:
+        return path in folders and any(rank(other) >= need for other in live if other != path and covers(path, other))
+
+    if directory != "/" and rank(directory) < need and not road(directory):
+        return None
+    children = sorted(path for path in live if path != "/" and (path.rsplit("/", 1)[0] or "/") == directory)
+    shown = [(path, rank(path) < LEVEL_RANK["read"]) for path in children if rank(path) >= need]
+    return sorted(shown + [(path, True) for path in children if rank(path) < need and road(path)])
+
+
+def _listing_statements(sent: Sequence[tuple[str, Any]]) -> list[tuple[str, Any]]:
+    """The statements among *sent* that read a directory's children and the caller's closure together."""
+    return [(sql, values) for sql, values in sent if "parent_id" in sql and "vfs_principal_closure" in sql]
+
+
+def _sent_after_the_children(sent: Sequence[tuple[str, Any]]) -> int:
+    """How many statements follow the last read of a directory's children: the road checks of a listing."""
+    reads = [number for number, (sql, _) in enumerate(sent) if "parent_id" in sql]
+    return len(sent) - 1 - reads[-1] if reads else 0
+
+
+# The hidden children of ``/d`` that are on the road to a row ann may name, and the children shown bare.
+ROADS = ("a", "b0", "both", "c0", "granted", "group", "later", "owned", *(f"lvl-{level}" for level in GRANTABLE_LEVELS))
+DEAD_ENDS = ("a!", "a-b", "a.c", "a0", "b", "c", "dangling", "direct0", "foreign", "lvl-none", "nobody", "plain")
+SHOWN_BARE = ("direct", "note.txt")
+SHOWN_WHOLE = ("mine.txt", "pub")
+
+# Children of ``/cap`` that hold a row both walks find, twelve against the four hidden.
+CAP_SHOWN = tuple(f"s{n:02d}" for n in range(12))
+
+# The directory whose walks stop before its five hidden children, two of them with a trashed row standing first.
+UNSETTLED = "/tomb"
+TOMB_SHOWN = tuple(f"t{n:02d}" for n in range(8))
+
+
+async def _seed_roads(storage: DatabaseStorage) -> dict[str, list[tuple[str, bool]]]:
+    """Three directories everyone may list, each child hidden unless named shown; what ann lists in each, by name.
+
+    ann is in ``group:g``, which is in ``group:h``. ``/d`` holds one child per kind of road and of dead end,
+    a trashed row of each kind, and in ``later`` a live row of ann's behind a trashed one. ``/cap`` holds
+    twelve shown children with a row of ann's beneath each, and four hidden ones: ``a`` sorts before them
+    and ``x``, ``y`` and ``z`` after. ``/tomb`` holds eight shown children and five hidden after them. A
+    trashed row of ann's stands first beneath ``x``, with a live one behind it, and beneath ``y`` and ``z``,
+    with none; a trashed row everyone could read stands alone beneath ``w``. ``z`` holds a row everyone may
+    read and ``zz`` a live row of ann's.
+    """
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    owned = {"/d/mine.txt": "ann", "/d/owned/deep/mine.txt": "ann", "/d/foreign/deep/theirs.txt": "bob"}
+    owned |= {"/d/a/x.txt": "ann", "/d/b0/x.txt": "ann", "/d/trash/was.txt": "ann", "/d/trash/sub/was.txt": "ann"}
+    owned |= {f"/cap/{name}/mine.txt": "ann" for name in (*CAP_SHOWN, "a")} | {"/cap/y/deep/mine.txt": "ann"}
+    owned |= {f"/tomb/{name}/mine.txt": "ann" for name in TOMB_SHOWN} | {"/tomb/zz/m.txt": "ann"}
+    owned |= {f"/tomb/{name}/a.txt": "ann" for name in "xyz"} | {"/tomb/x/b.txt": "ann"}
+    owned |= {"/d/later/a.txt": "ann", "/d/later/b.txt": "ann"}
+    plain = ["/d/pub/p.txt", "/d/note.txt", "/d/plain/f.txt", "/d/granted/in/f.txt", "/d/group/in/f.txt"]
+    plain += ["/d/dangling/gone/f.txt", "/d/both/gone/f.txt", "/d/both/here.txt", "/d/nobody/deep/f.txt"]
+    plain += ["/d/a0/f.txt", "/d/a-b/f.txt", "/d/a.c/f.txt", "/d/a!/f.txt", "/d/b/f.txt", "/d/c/f.txt"]
+    plain += ["/d/c0/in/f.txt", "/d/direct/f.txt", "/d/direct0/f.txt", "/d/trash/pub/f.txt", "/d/secret.txt"]
+    plain += [f"/d/lvl-{level}/pub/f.txt" for level in LEVEL_RANK]
+    plain += ["/cap/x/f.txt", "/cap/z/pub/f.txt", "/tomb/w/pub/f.txt", "/tomb/y/k.txt", "/tomb/z/pub/f.txt"]
+    await _write(storage, [*plain, *owned], owners=owned)
+    hidden = [f"/d/{name}" for name in (*ROADS, *DEAD_ENDS, "direct", "trash", "secret.txt")]
+    hidden += [f"/cap/{name}" for name in ("a", "x", "y", "z")] + [
+        f"/tomb/{name}" for name in ("w", "x", "y", "z", "zz")
+    ]
+    postures: list[tuple[str, GrantLevel]] = [("/d", "list"), ("/cap", "list"), ("/tomb", "list"), ("/d/pub", "read")]
+    postures += [(path, "none") for path in hidden]
+    postures += [(f"/d/lvl-{level}/pub", level) for level in LEVEL_RANK]
+    postures += [("/d/trash/pub", "read"), ("/cap/z/pub", "read"), ("/tomb/w/pub", "read"), ("/tomb/z/pub", "read")]
+    for path, level in postures:
+        assert (await storage.set_posture(path=Path(path), posture=level, authority=SYSTEM)).success is True
+    await _add(storage, "group:g", "ann")
+    await _add(storage, "group:h", "group:g")
+    await _grant(storage, "ann", "/d/granted/in", "read")
+    await _grant(storage, "group:h", "/d/group/in/f.txt", "list")
+    await _grant(storage, "ann", "/d/dangling/gone", "read")
+    await _grant(storage, "ann", "/d/both/gone", "read")
+    await _grant(storage, "group:g", "/d/both/here.txt", "read")
+    await _grant(storage, "ann", "/d/c0/in", "list")
+    await _grant(storage, "ann", "/d/direct", "list")
+    gone = ["/d/dangling/gone", "/d/both/gone", "/d/trash/was.txt", "/d/trash/sub", "/d/trash/pub"]
+    gone += ["/d/later/a.txt", "/tomb/w/pub", *(f"/tomb/{name}/a.txt" for name in "xyz")]
+    for path in gone:
+        assert (await storage.delete(path=Path(path), authority=SYSTEM)).success is True
+    d = dict.fromkeys((*ROADS, *SHOWN_BARE), True) | dict.fromkeys(SHOWN_WHOLE, False)
+    cap = dict.fromkeys(CAP_SHOWN, True) | {"a": True, "y": True, "z": True}
+    tomb = dict.fromkeys((*TOMB_SHOWN, "x", "z", "zz"), True)
+    listed = {"/d": sorted(d.items()), "/cap": sorted(cap.items()), UNSETTLED: sorted(tomb.items())}
+    return listed | {"/cap/s00": [("mine.txt", False)]}
+
+
+async def _check_listing_plans(storage: DatabaseStorage) -> list[list[tuple[str, str, int]]]:
+    """Assert the plan properties of ann's listings, for their values and for none; the seeks each one made.
+
+    The seeks are each index read of the entries and the grants with the times it ran: the work, whatever
+    blocks the pages' own state made it cost.
+    """
+    ann = Authority.of(Principal("ann"))
+    host = storage._host
+    entry, grants, closure = host.tables.entry.name, host.tables.grants.name, host.tables.principal_closure.name
+    walked = ("ix_vfs_entries_owner_id", "ix_vfs_entries_everyone_path")
+    seeks: list[list[tuple[str, str, int]]] = []
+    for directory, hidden in (("/d", len(ROADS) + len(DEAD_ENDS) + 2), ("/cap", 4), (UNSETTLED, 5), ("/cap/s00", 0)):
+        with _sent(storage) as sent:
+            assert (await storage.ls(path=Path(directory), authority=ann)).success is True
+        ((sql, values),) = _listing_statements(sent)
+        made: list[tuple[int, list[tuple[str, str, int]]]] = []
+        for generic in (False, True):
+            async with host.session_factory() as session:
+                plan = await _explained(await session.connection(), sql, values, generic=generic)
+            ran = [node for node, _ in _nodes(plan) if node.get("Relation Name") and node["Actual Loops"] > 0]
+            scans = [node["Relation Name"] for node in ran if node["Node Type"] == "Seq Scan"]
+            # The closure of a caller in two groups is a table of two rows: reading it whole, once, is its seek.
+            assert set(scans) <= {closure}, (directory, generic, scans)
+            assert all(node["Actual Loops"] == 1 for node in ran if node["Relation Name"] == closure)
+            entries = [node for node in ran if node["Relation Name"] == entry]
+            held = [node for node in ran if node["Relation Name"] == grants]
+            assert {node["Node Type"] for node in entries} <= {"Index Scan", "Index Only Scan"}, (directory, generic)
+            if hidden == 0:
+                assert [node["Index Name"] for node in entries] == [LIVE_CHILDREN_INDEX] and not held, directory
+                assert not [node for node in ran if node["Relation Name"] == closure]
+            else:
+                fitted = {LIVE_CHILDREN_INDEX, *walked, "uq_vfs_entries_path_generation"}
+                assert {node["Index Name"] for node in entries} <= fitted, (directory, generic)
+                assert [node["Index Name"] for node in held] == ["uq_vfs_grants_key"], (directory, generic)
+                assert held[0]["Actual Loops"] == PRINCIPALS, (directory, generic)
+                for index, walks in zip(walked, (1, len(GRANTABLE_LEVELS)), strict=True):
+                    steps = sum(node["Actual Loops"] for node in entries if node["Index Name"] == index)
+                    # A walk's steps and then its probes: each bounded by the hidden directories, not the children.
+                    assert 0 < steps <= walks * (2 * hidden + 1), (directory, generic, index, steps)
+            work = sorted((node["Relation Name"], node["Index Name"], node["Actual Loops"]) for node in entries + held)
+            made.append((_blocks(plan), work))
+        assert made[0] == made[1], directory
+        seeks.append(made[0][1])
+    return seeks
+
+
+async def _explained(conn: Any, sql: str, values: Sequence[Any], *, generic: bool) -> dict[str, Any]:
+    """The executed plan of the sent statement *sql* as the server prepared it: for *values*, or *generic*, for none.
+
+    The statement runs twice and the second run is the one returned, so its blocks are the statement's own
+    and not the catalog pages a connection reads the first time it meets a type or an operator.
+    """
+    mode = "force_generic_plan" if generic else "force_custom_plan"
+    await conn.exec_driver_sql(f"SET LOCAL plan_cache_mode = {mode}")
+    await conn.exec_driver_sql(f"PREPARE vfs_plan_pin AS {sql}")
+    try:
+        arguments = f"({', '.join(_literal(value) for value in values)})" if values else ""
+        explain = f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE vfs_plan_pin{arguments}"
+        await conn.exec_driver_sql(explain)
+        raw = (await conn.exec_driver_sql(explain)).scalar_one()
+    finally:
+        await conn.exec_driver_sql("DEALLOCATE vfs_plan_pin")
+    return (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
