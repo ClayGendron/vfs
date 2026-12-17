@@ -1371,12 +1371,12 @@ async def test_ls_root_lists_views_mounts_and_session_tmp() -> None:
 
     listed = await fs.ls("/", authority=system)
     assert listed.success
-    assert listed.paths == ("/bin", "/data", "/dev", "/mcp", "/trash")
+    assert listed.paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/trash")
     assert all(row.kind == "directory" for row in listed.rows)
     assert (await fs.stat("/proc", authority=system)).errors[0].kind is ErrorKind.not_found
 
     session = await fs.session("s1", principal="ann")
-    assert (await fs.ls("/", authority=system)).paths == ("/bin", "/data", "/dev", "/mcp", "/tmp", "/trash")
-    assert (await fs.ls("/", authority=ann)).paths == ("/bin", "/data", "/dev", "/mcp", "/trash")
-    assert (await session.ls("/")).paths == ("/bin", "/data", "/dev", "/mcp", "/tmp", "/trash")
+    assert (await fs.ls("/", authority=system)).paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/tmp", "/trash")
+    assert (await fs.ls("/", authority=ann)).paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/trash")
+    assert (await session.ls("/")).paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/tmp", "/trash")
     await fs.close()

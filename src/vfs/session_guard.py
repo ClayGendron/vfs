@@ -581,6 +581,10 @@ class SessionGuard:
         """The underlying file system's answer of which words vfs ships *authority* holds at ``contribute``."""
         return await self._fs._shell_words_held(authority=authority)
 
+    def keeps_homes(self) -> bool:
+        """The underlying file system's answer: a session's line has the home its caller has."""
+        return self._fs.keeps_homes()
+
     async def exec_takes_input(
         self,
         path: str,

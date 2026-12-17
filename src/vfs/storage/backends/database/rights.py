@@ -90,7 +90,7 @@ from vfs.authority import (
 )
 from vfs.deadline import Deadline
 from vfs.ops import VERB_RUNGS, Needs
-from vfs.paths import ROOT, TMP_ROOT, Path
+from vfs.paths import ROOT, TMP_ROOT, Path, home_path
 from vfs.results import ErrorKind, Grant, Grants, Membership, ResultError, Severity, classified, refused
 from vfs.storage.backends.database.descent import (
     ancestor_chain,
@@ -419,6 +419,7 @@ async def resolve_authority(
     cache: RightsCache | None,
     *,
     keeps_folders: bool = False,
+    keeps_homes: bool = False,
 ) -> Resolution | ResultError:
     """*authority*'s rights, from the cache or from the rows; a refusal when the walk breaks its bound.
 
@@ -426,6 +427,14 @@ async def resolve_authority(
     authority but the system's is sealed out of ``/tmp`` before its
     compile is cached, and an authority that carries a session's folder
     is then joined with that one folder, in memory.
+
+    With *keeps_homes*, the storage keeps homes: the compile of a named
+    authority holds, for each of its subjects, ``read_write`` at that
+    subject's home beneath ``/home``, a row made from the subjects alone
+    and stored nowhere, so it costs no statement and the cache's key
+    still says what the compile holds. A set of subjects holds each
+    member's home in that member's rights, and the meet across members
+    then holds beneath a home only what every member holds there.
 
     A held entry is revalidated by its own ids' stamps, read before the
     relabel marks so a write that lands between the two is one the next
@@ -448,7 +457,7 @@ async def resolve_authority(
     if authority.is_system:
         return Resolution.everything()
     found = await _sealed_resolution(
-        session, tables, profile, membership_budget, authority, cache, keeps_folders=keeps_folders
+        session, tables, profile, membership_budget, authority, cache, keeps_folders=keeps_folders, homes=keeps_homes
     )
     folder = authority.session_folder
     if isinstance(found, ResultError) or not keeps_folders or folder is None:
@@ -469,8 +478,9 @@ async def _sealed_resolution(
     cache: RightsCache | None,
     *,
     keeps_folders: bool,
+    homes: bool,
 ) -> Resolution | ResultError:
-    """A named or anonymous *authority*'s stored rights, sealed out of ``/tmp`` where the storage keeps folders."""
+    """A named or anonymous *authority*'s rights, with each subject's home where *homes*, sealed out of ``/tmp``."""
     subjects = authority.subject_names
     known = cache.ids(subjects) if cache is not None else None
     if cache is not None and known is not None:
@@ -493,6 +503,8 @@ async def _sealed_resolution(
     rows = await _grant_rows(session, tables, profile, membership_budget, ids)
     postures = await inflight_postures(session, tables, profile, membership_budget, marks)
     rows += [GrantRow(EVERYONE_NAME, prefix, level) for prefix, level in postures.items()]
+    if homes and not authority.is_anonymous:
+        rows += [GrantRow(subject, home_path(subject), "read_write") for subject in subjects]
     pending = [mark.path for mark in marks]
     resolution = Resolution.compile(closures, rows, owner_floor=not authority.is_anonymous, pending=pending)
     if keeps_folders:

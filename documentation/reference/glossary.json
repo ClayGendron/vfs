@@ -65,6 +65,11 @@
     "types": ["GrepHit", "SearchHit"]
   },
   {
+    "term": "Home",
+    "summary": "The directory beneath /home where a caller with exactly one subject may always write, and others see only what it shares.",
+    "types": ["paths.home_path"]
+  },
+  {
     "term": "Interrupt",
     "summary": "A question a stopped job asks its caller to answer, with a message, the form of the answer, and a preview of the change.",
     "types": []

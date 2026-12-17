@@ -170,6 +170,14 @@ Not every row of a verb that finds is a hit. `glob` finds entries by their names
 
 The hits of the two verbs do not join. `&` and `|` between an [answer](#answer) of `grep` and an answer of `search` raise `TypeError`, since the joined row would be the hit of neither verb. To find lines in what a search ranked, hand `grep` the paths: `fs.grep("30 days", paths=ranked.paths)`.
 
+## Home
+
+A home is the directory a caller has for its own files, `/home` and then a name made from the caller's one subject, such as `/home/alice`. A caller with exactly one subject has one. A set of subjects, the system and a caller with no name have none. A line's `HOME` names it, so `~` and a bare `cd` reach it.
+
+A caller may always write in its own home, and no grant is stored for it: the right comes from a rule the root [storage](#storage) applies to every caller it is told the name of. The home is made the first time its owner writes beneath it, and `/home` is closed to everyone the first time a home is made. Another caller sees nothing of a home until its owner shares a file or a directory from it by a grant. Then that caller sees what was shared, and the directories on the way to it, and nothing else.
+
+A file system has homes unless it is built with `homes=False`, and where its root storage keeps them. The SQLite, Postgres and in-memory storages do. [Give Each Caller a Home](../how-to/give-each-caller-a-home.md) shows how a home is used and shared.
+
 ## Interrupt
 
 An interrupt is a question that a stopped [job](#job) asks its caller to answer before VFS goes on. It comes up when an agent tries something that needs an external answer, such as an edit to a contract. VFS stops the job before anything is changed and hands the interrupt back to the caller.

@@ -21,12 +21,14 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
+from vfs.authority import Authority, home_of
 from vfs.chain import judge_in_hand
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.exceptions import raise_lone_or_group
 from vfs.models import EntryRow
 from vfs.offload import wall_truncation
 from vfs.paths import (
+    HOME_ROOT,
     ROOT,
     TRASH_ROOT,
     Path,
@@ -52,7 +54,6 @@ from vfs.views import LISTED_VIEW_ROWS, WALL_NARROW_HINT, bare_directory
 if TYPE_CHECKING:
     from collections.abc import Container, Coroutine, Iterable, Mapping, Sequence
 
-    from vfs.authority import Authority
     from vfs.mounts import AskStorage, Location, Mount
     from vfs.ops import Op
     from vfs.pattern_matching import GlobGates
@@ -135,9 +136,16 @@ class MountListing:
     order the mounts were added in. ``ordered`` is every mount path in path order, which
     :meth:`beneath` searches, and ``rank`` gives each mount path its place in the table. ``deepest``
     is the number of segments in the deepest mount path, so a walk up a path can start there.
+
+    ``homes`` says the root keeps a home for each named caller. Then ``/home`` and the caller's own
+    home are there for that caller, stored or not, as a directory above a mount point is for
+    everyone: a listing shows each bare where its storage gives no row, and ``default`` is the
+    authority a call that names none acts as.
     """
 
     mounts: Mapping[Path, Mount]
+    homes: bool = False
+    default: Authority | None = None
     above: frozenset[Path] = field(init=False)
     held: Mapping[Path, Mapping[Path, Path]] = field(init=False)
     inside: Mapping[Path, tuple[Mount, ...]] = field(init=False)
@@ -207,6 +215,28 @@ class MountListing:
         never the number of mounts. A table that holds only the root answers at once.
         """
         return self.mounts.get(self._owner(path))
+
+    def home_roads(self, authority: Authority | None) -> tuple[Path, ...]:
+        """Return the directories the homes make there for *authority*: ``/home`` and its home, in path order.
+
+        A caller with a home has both, the system has ``/home``, and every other caller has none.
+        """
+        if not self.homes:
+            return ()
+        who = authority or self.default or Authority.anonymous()
+        home = home_of(who)
+        if home is not None:
+            return (Path._brand(HOME_ROOT), Path._brand(home))
+        return (Path._brand(HOME_ROOT),) if who.is_system else ()
+
+    def home_rows(self, directory: Path, authority: Authority | None, depth: int | None = 1) -> list[EntryRow]:
+        """Return the bare rows of :meth:`home_roads` within *depth* levels beneath *directory*, in path order."""
+        rows: list[EntryRow] = []
+        for road in self.home_roads(authority):
+            below = road.without_mount(directory).depth if road.startswith(directory.rstrip("/") + "/") else 0
+            if below and (depth is None or below <= depth):
+                rows.append(bare_directory(road))
+        return rows
 
     def governing(self, path: Path) -> tuple[Mount, ...]:
         """Return the mounts at or above ``path``, the root's first, or none for an empty table.
@@ -357,16 +387,20 @@ class MountListing:
             return await self.tree(ask, mount, path, max_depth=max_depth, columns=columns, authority=authority)
         held = self.held.get(mount.path, {})
         trash_held = self.trash_held.get(mount.path, {})
+        homes = self.home_roads(authority) if mount.path == ROOT else ()
         targets = [path] if path is not None else list(paths or ())
         special = dict.fromkeys(
             target
             for target in targets
-            if target in held or target in trash_held or (op == "ls" and mount.path == ROOT and target == ROOT)
+            if target in held
+            or target in trash_held
+            or target in homes
+            or (op == "ls" and mount.path == ROOT and target == ROOT)
         )
         target: dict[str, Any] = {"path": path} if path is not None else {"paths": paths}
         if op == "stat" or not special:
             answer = await self.called(ask, mount, op, Rows[EntryRow], columns=columns, authority=authority, **target)
-            roads = [held[rel] if rel in held else trash_held[rel] for rel in targets if rel in special]
+            roads = [held.get(rel) or trash_held.get(rel) or rel for rel in targets if rel in special]
             return _with_roads(answer, roads, mount.path, len(set(targets)) == 1) if roads else answer
         if path is not None:
             if is_trash_path(path):
@@ -444,7 +478,8 @@ class MountListing:
         heads = None if trash else results[1]
         trees = results[1:] if trash else results[2:]
         if not own.success:
-            kept = _recovered(own) if anchor in self.above or anchor == ROOT else None
+            there = anchor in self.above or anchor == ROOT or (not trash and anchor in self.home_roads(authority))
+            kept = _recovered(own) if there else None
             if kept is None:
                 return own if trash else self._uncovered(own, mount)
             own = kept
@@ -473,6 +508,8 @@ class MountListing:
                 roads.setdefault(owner, []).append(bare_directory(Path(face_trash_path_of(node)) if trash else node))
         if not trash and anchor == ROOT and (max_depth is None or max_depth >= 1):
             roads.setdefault(ROOT, []).extend(LISTED_VIEW_ROWS)
+        if not trash and mount.path == ROOT:
+            roads.setdefault(ROOT, []).extend(self.home_rows(anchor, authority, max_depth))
         branches: list[Rows[EntryRow]] = []
         if heads is not None:
             records = [
@@ -491,7 +528,9 @@ class MountListing:
         skips = [skip_record("tree", deeper) for deeper, _left in entered if "tree" not in deeper.caps]
         return merged.model_copy(update={"errors": [*merged.errors, *skips]}) if skips else merged
 
-    async def matched(self, roots: tuple[Path, ...], filters: PathFilters, kind: str | None) -> Rows[EntryRow]:
+    async def matched(
+        self, roots: tuple[Path, ...], filters: PathFilters, kind: str | None, homes: Sequence[EntryRow] = ()
+    ) -> Rows[EntryRow]:
         """Return the mount points, and the directories above them, that a ``glob`` matches.
 
         The storage above a mount point holds a directory that is never shown, and the mounted
@@ -503,10 +542,12 @@ class MountListing:
         The rows come bare and in path order, and no storage is asked. No path is judged when none
         lies beneath a root. :meth:`shown` gives a mount point that is kept the row of its mounted
         root. A directory above one stays bare, and the merge fills it in when its own storage
-        returned the row too.
+        returned the row too. *homes* are the bare rows of the caller's :meth:`home_roads`, judged
+        the same way.
         """
-        if not self.points or kind not in (None, "directory"):
+        if not (self.points or homes) or kind not in (None, "directory"):
             return Rows[EntryRow]()
+        points = sorted((*self.points, *homes), key=lambda row: row.path)
         arms, exclusions, ext, ext_not, fold = filters
         trash_roots = tuple(root for root in roots if is_face_trash_path(root))
         live_roots = tuple(root for root in roots if not is_face_trash_path(root))
@@ -515,7 +556,7 @@ class MountListing:
         deadline = Deadline.after(WALL_TIME_BUDGET)
         if not roots or live_roots:
             whole, named = not roots or ROOT in live_roots, set(live_roots)
-            live_points = list(self.points) if whole else [row for row in self.points if self._beneath(row.path, named)]
+            live_points = points if whole else [row for row in points if self._beneath(row.path, named)]
             if live_points:
                 beneath = tuple(root for root in live_roots if root != ROOT)
                 scope = ScopeChannel(roots=beneath, arms=arms, arms_not=exclusions) if beneath else None
@@ -771,7 +812,8 @@ class MountListing:
         kept = _recovered(own)
         if kept is None:
             return own
-        extras = [*heads.rows, *self.roads.get(full, ()), *(LISTED_VIEW_ROWS if full == ROOT else ())]
+        homes = self.home_rows(full, authority) if mount.path == ROOT else []
+        extras = [*heads.rows, *self.roads.get(full, ()), *(LISTED_VIEW_ROWS if full == ROOT else ()), *homes]
         rows = _in_path_order(kept.rows, extras)
         return kept.model_copy(update={"rows": tuple(rows), "errors": [*kept.errors, *heads.errors]})
 

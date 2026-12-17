@@ -33,6 +33,7 @@ from vfs.shell.host_components import OpenFileCache, RefusalLog
 from vfs.shell.terminal import TerminalCapture, active_capture, capture_terminal_file
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.turns import ShellState
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1940,3 +1941,55 @@ async def test_a_line_with_no_session_has_no_tmpdir() -> None:
     told = await fs.cli('echo "[$TMPDIR]"', authority=ADA)
 
     assert told.stdout == "[]\n"
+
+
+# ---------------------------------------------------------------------------
+# A line's HOME is its caller's home
+# ---------------------------------------------------------------------------
+
+PAIR = Authority.on_behalf_of({Principal("ann"), Principal("ben")}, actor=Principal("bot", kind="service"))
+
+
+async def test_a_lines_home_is_its_callers_and_is_made_by_the_first_write_beneath_it() -> None:
+    fs = AsyncVirtualFileSystem()
+
+    told = await fs.cli('echo "$HOME"; cd ~ && pwd', authority=ADA)
+    assert (told.stdout, told.exit_code) == ("/home/ada\n/home/ada\n", 0), told.stderr
+    assert (await fs.stat("/home/ada", authority=SYSTEM)).success is False
+
+    wrote = await fs.cli("echo x > ~/notes.md; cat ~/notes.md", authority=ADA)
+    assert (wrote.stdout, wrote.exit_code) == ("x\n", 0), wrote.stderr
+    assert ok(await fs.stat("/home/ada", authority=SYSTEM)).one().kind == "directory"
+
+
+async def test_a_caller_with_no_home_and_a_file_system_that_keeps_none_have_home_at_the_root() -> None:
+    fs, plain = AsyncVirtualFileSystem(), AsyncVirtualFileSystem(homes=False)
+
+    assert (await fs.cli('echo "$HOME"', authority=PAIR)).stdout == "/\n"
+    assert (await plain.cli('echo "$HOME"', authority=ADA)).stdout == "/\n"
+
+
+async def test_a_home_an_env_names_is_replaced_by_the_callers() -> None:
+    fs = AsyncVirtualFileSystem()
+
+    handed = await run_line(fs, 'echo "$HOME"', ADA, env=[("HOME", "/x"), ("PATH", "/bin")])
+    tool = await fs._tool_cli('echo "$HOME"', env={"HOME": "/x"}, authority=ADA)
+
+    assert handed.stdout == "/home/ada\n"
+    assert tool.stdout == "/home/ada\n"
+    given = host_module._with_home([("HOME", "/x"), ("PATH", "/bin"), ("HOME", "/y")], fs, ADA)
+    assert given == [("PATH", "/bin"), ("HOME", "/home/ada")], "the machine is handed one HOME, the caller's"
+
+
+async def test_a_session_keeps_no_home_and_finds_the_callers_again_on_its_next_line() -> None:
+    fs = AsyncVirtualFileSystem()
+    session = await fs.session("c", principal="ada")
+
+    moved = await session.cli('export HOME=/x; echo "$HOME"')
+    again = await session.cli('echo "$HOME"')
+    stored = ShellState("/", (("HOME", "/"), ("PATH", "/bin")))
+    old, end = await host_module.run_session_cli(fs, 'echo "$HOME"', ADA, fs._lines, state=stored)
+
+    assert (moved.stdout, again.stdout) == ("/x\n", "/home/ada\n")
+    assert old.stdout == "/home/ada\n"
+    assert end is not None and "HOME" not in dict(end.env)

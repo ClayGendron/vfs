@@ -53,6 +53,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, TypeVar, cast
 
 from vfs import decisions
+from vfs.authority import home_of
 from vfs.deadline import Deadline, clock_millis, current_exec_depth, exec_depth
 from vfs.native import extension
 from vfs.offload import call_offloaded, shell_pool
@@ -171,12 +172,11 @@ DEFAULT_PATH: Final = "/bin"
 """Default ``PATH`` for a fresh shell line and for ``command -p``."""
 
 ENVIRONMENT: Final[tuple[tuple[str, str], ...]] = (
-    ("HOME", "/"),
     ("PATH", DEFAULT_PATH),
     ("LC_ALL", "C.UTF-8"),
     ("TZ", "UTC"),
 )
-"""The environment a line starts with."""
+"""The environment a line starts with, beside the ``HOME`` the host sets for each caller."""
 
 SHELL_ENV_BYTES: Final[int] = extension().SHELL_ENV_BYTES
 """The bytes of exported names and values a session keeps of a line's end; it is the machine's own count."""
@@ -353,7 +353,8 @@ async def run_cli(
     included, a value that is no count, a ``limits`` that is no mapping, or a value above the host's fails
     the call as ``invalid`` with exit status 2, before the line starts or asks anything. ``lines`` holds the
     router's budgets and its bound on its running lines, which :func:`run_line` takes as ``turns``. When
-    *env* is provided (for ``ctx.cli`` inside a tool), its non-``PWD`` entries overlay :data:`ENVIRONMENT`.
+    *env* is provided (for ``ctx.cli`` inside a tool), its non-``PWD`` entries overlay :data:`ENVIRONMENT`,
+    but for ``HOME``: every line's ``HOME`` is its caller's :term:`home`, whatever the env names.
     """
     start_env: Sequence[tuple[str, str]]
     if env:
@@ -476,7 +477,10 @@ async def run_session_cli(
 
     - the directory the line ended in, normalized, when a ``cd`` left the directory the line
       started in and the path is one a storage would take; else ``state``'s own directory;
-    - the scalar variables the line had exported at its end, the host's two left out.
+    - the scalar variables the line had exported at its end, the host's two and ``HOME`` left out.
+
+    ``HOME`` is set for every line from the caller, so a session never keeps one: an ``export HOME=``
+    or an ``unset HOME`` lasts the line, and a stored state that names a ``HOME`` has it replaced.
 
     More than ``SHELL_ENV_BYTES`` of exported names and values are not kept: the state holds the
     new directory with ``state``'s variables, and the run carries one warning of the kind
@@ -491,7 +495,7 @@ async def run_session_cli(
     moved = reached != normalize_path(start) and validate_path(reached)[0]
     directory = reached if moved else state.cwd
     if exported is not None:
-        return run, ShellState(directory, tuple(sorted(exported)))
+        return run, ShellState(directory, tuple(sorted((name, value) for name, value in exported if name != "HOME")))
     detail = (
         f"the line left {counted} bytes of exported variables and a session keeps {SHELL_ENV_BYTES}; "
         "the directory was kept and the variables are as the line found them"
@@ -598,7 +602,7 @@ async def _line_run(
         start = partial(
             extension().ShellMachine,
             line,
-            env=[*_with_tmpdir(env, authority), ("PWD", cwd)],
+            env=[*_with_tmpdir(_with_home(env, fs, authority), authority), ("PWD", cwd)],
             cwd=cwd,
             name=name,
             args=list(args),
@@ -818,6 +822,12 @@ def _with_tmpdir(env: Sequence[tuple[str, str]], authority: Authority) -> list[t
     if folder is None or any(name == "TMPDIR" for name, _ in env):
         return list(env)
     return [*env, ("TMPDIR", folder)]
+
+
+def _with_home(env: Sequence[tuple[str, str]], fs: Router, authority: Authority) -> list[tuple[str, str]]:
+    """``env`` with ``HOME`` the caller's home where *fs* keeps homes and the caller has one, else ``/``."""
+    home = home_of(authority) if fs.keeps_homes() else None
+    return [*((name, value) for name, value in env if name != "HOME"), ("HOME", home or "/")]
 
 
 async def _answered(host: _Host, requests: Sequence[Any], deadline: Deadline) -> list[tuple[str, str, object]]:

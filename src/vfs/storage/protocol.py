@@ -820,6 +820,23 @@ NO_LIFE: Final = ""
 
 
 @runtime_checkable
+class SupportsHomes(Protocol):
+    """Optional: a root storage that keeps a home beneath ``/home`` for each caller that has one.
+
+    The kernel calls ``keep_homes`` once, when it is built with homes on, and no caller's verb
+    reaches it. From then on the storage gives each named subject ``read_write`` at its own
+    home, ``/home/<owner's segment>``, by a rule its rights compile applies and that stores no
+    row. It makes a caller's home the first time that caller writes beneath it, sealing ``/home``
+    to everyone the first time a home is made, and a named caller's retention pass takes nothing
+    beneath ``/home``. A storage may keep homes and keep no session folders.
+    """
+
+    def keep_homes(self) -> None:
+        """Give each named subject its home from now on; called once, with no I/O."""
+        ...
+
+
+@runtime_checkable
 class SupportsSessionFolders(Protocol):
     """Optional: a root storage that keeps each session's folder under ``/tmp``.
 

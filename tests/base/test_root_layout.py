@@ -52,7 +52,7 @@ async def test_ls_root_shows_the_four_views_to_system_and_named_caller_under_non
     for who in (SYSTEM, ANN):
         listed = await fs.ls("/", authority=who)
         assert listed.success
-        assert listed.paths == VIEW_PATHS
+        assert listed.paths == ("/bin", "/dev", "/home", "/mcp", "/trash")
         assert all((row.kind, row.populated) == ("directory", BARE) for row in listed.rows)
 
     anon = await fs.ls("/", authority=ANON)
@@ -69,7 +69,7 @@ async def test_ls_root_pages_at_limit_one_with_each_view_once() -> None:
 
     whole = await fs.ls("/", authority=SYSTEM)
     assert whole.success
-    assert whole.paths == ("/a.txt", "/bin", "/dev", "/mcp", "/trash", "/z.txt")
+    assert whole.paths == ("/a.txt", "/bin", "/dev", "/home", "/mcp", "/trash", "/z.txt")
 
     drained: list[Path] = []
     after: str | None = None
@@ -92,7 +92,7 @@ async def test_tree_root_lists_each_view_once_and_never_walks_beneath_it() -> No
 
     treed = await fs.tree("/", authority=SYSTEM)
     assert treed.success
-    assert treed.paths == ("/bin", "/dev", "/docs", "/docs/a.md", "/mcp", "/trash")
+    assert treed.paths == ("/bin", "/dev", "/docs", "/docs/a.md", "/home", "/mcp", "/trash")
     for view in VIEW_PATHS:
         [row] = [r for r in treed.rows if r.path == view]
         assert (row.kind, row.populated) == ("directory", BARE)
@@ -535,7 +535,7 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
     ls_bin = await fs.ls("/bin", authority=SYSTEM)
     assert ls_bin.success and ls_bin.paths == SHIPPED_PATHS
     assert "/bin/x.md" not in (await fs.tree("/", authority=SYSTEM)).paths
-    assert (await fs.glob("**", authority=SYSTEM)).paths == ("/bin-foo.md", "/docs", "/docs/a.md")
+    assert (await fs.glob("**", authority=SYSTEM)).paths == ("/home", "/bin-foo.md", "/docs", "/docs/a.md")
     assert (await fs.grep("hidden", authority=SYSTEM)).paths == ()
     walk_from_visible = await fs.traverse("outbound", "/docs/a.md", authority=SYSTEM)
     assert walk_from_visible.success and walk_from_visible.paths == ("/docs/a.md",) and walk_from_visible.edges == ()
@@ -585,7 +585,7 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
         if page.next_after is None:
             break
         after = str(page.next_after)
-    assert tuple(drained_tree) == ("/bin", "/bin-foo.md", "/dev", "/docs", "/docs/a.md", "/mcp", "/trash")
+    assert tuple(drained_tree) == ("/bin", "/bin-foo.md", "/dev", "/docs", "/docs/a.md", "/home", "/mcp", "/trash")
     await transient.close()
     await fresh_fs.close()
     await fs.close()
@@ -643,7 +643,7 @@ async def test_unscoped_glob_and_grep_match_nothing_inside_a_view() -> None:
 
     globbed = await fs.glob("**", authority=SYSTEM)
     assert globbed.success
-    assert globbed.paths == ("/docs", "/docs/a.md")
+    assert globbed.paths == ("/home", "/docs", "/docs/a.md")
 
     grepped = await fs.grep("needle", authority=SYSTEM)
     assert grepped.success

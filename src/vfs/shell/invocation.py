@@ -271,6 +271,10 @@ class Router(Protocol):
         """
         ...
 
+    def keeps_homes(self) -> bool:
+        """Whether each named caller has a home beneath ``/home``, which a line's ``HOME`` names."""
+        ...
+
 
 class Caller(Protocol):
     """The line a program runs in: the router, the caller's authority, and where refusals are kept."""

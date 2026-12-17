@@ -33,7 +33,7 @@ from vfs.deadline import WALL_TIME_BUDGET
 from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.offload import offload_pool
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, VERB_RUNGS
-from vfs.paths import TMP_ROOT, TRASH_ROOT, Path, address_of
+from vfs.paths import HOME_ROOT, TMP_ROOT, TRASH_ROOT, Path, address_of
 from vfs.pattern_matching import PatternError, ScopeChannel, folds
 from vfs.rendering.registry import RendererRegistry
 from vfs.rendering.seam import RenderLimits
@@ -77,6 +77,7 @@ from vfs.storage.backends.database.embed import (
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.grep import grep_rows
 from vfs.storage.backends.database.history import version_rows
+from vfs.storage.backends.database.homes import UnsealedHomeError, WantedHome, home_wanted, make_home
 from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.judgements import (
     accept_body_prelude,
@@ -864,8 +865,11 @@ class DatabaseStorage:
             Rows[Change],
         )
         assert not isinstance(keyed, Rows), "a write's key was refused before its entries were measured"
+        wanted = home_wanted(host.keeps_homes, who, [entry.path for entry in entries])
 
         async def run(session: AsyncSession) -> Rows[Change]:
+            if (made := await make_home(session, host, wanted)) is not None and not made.success:
+                return made
             judged = await judge_write(
                 session,
                 host,
@@ -911,8 +915,10 @@ class DatabaseStorage:
             )
 
         if append:
-            return await self._execute_locked_write("write", run, keyed, filing)
-        return await self._execute_file_write("write", run, keyed, Rows[Change], filing)
+            return await self._homed("write", wanted, lambda: self._execute_locked_write("write", run, keyed, filing))
+        return await self._homed(
+            "write", wanted, lambda: self._execute_file_write("write", run, keyed, Rows[Change], filing)
+        )
 
     async def chmod(
         self,
@@ -1064,8 +1070,11 @@ class DatabaseStorage:
         )
         if isinstance(keyed, Rows):
             return keyed
+        wanted = home_wanted(self._host.keeps_homes, who, [str(to)] if to is not None else targets_of(path, paths))
 
         async def judge(session: AsyncSession) -> tuple[tuple[ResultError, ...], RestorePlan | None]:
+            if (made := await make_home(session, self._host, wanted)) is not None and not made.success:
+                return tuple(made.errors), None
             judged = await judge_restore(
                 session,
                 self._host,
@@ -1079,20 +1088,24 @@ class DatabaseStorage:
             )
             return judged.refusals, judged.plan
 
-        return await self._execute_topology(
+        return await self._homed(
             "restore",
-            lambda session: restore_rows(
-                session,
-                self._host.tables,
-                self._host.profile,
-                self._host.parameter_budget,
-                self._host.membership_budget,
-                judge=judge,
-                mint=self._host.mint,
-                keeps_folders=self._host.keeps_folders,
+            wanted,
+            lambda: self._execute_topology(
+                "restore",
+                lambda session: restore_rows(
+                    session,
+                    self._host.tables,
+                    self._host.profile,
+                    self._host.parameter_budget,
+                    self._host.membership_budget,
+                    judge=judge,
+                    mint=self._host.mint,
+                    keeps_folders=self._host.keeps_folders,
+                ),
+                keyed,
+                filing,
             ),
-            keyed,
-            filing,
         )
 
     async def destroy(
@@ -1146,7 +1159,7 @@ class DatabaseStorage:
             mint=self._host.mint,
             instant=datetime.now(UTC),
             path=path,
-            keeps_folders=self._host.keeps_folders,
+            kept=self._host.kept_apart,
         )
         result = self._host.take_advisories(outcome.result)
         # The retention pass at the trash's head also gives back the space of expired kept answers,
@@ -1190,8 +1203,12 @@ class DatabaseStorage:
         )
         if isinstance(keyed, Rows):
             return keyed
+        wanted = home_wanted(host.keeps_homes, who, [path], itself=True)
+        itself = wanted is not None and wanted.itself
 
         async def run(session: AsyncSession) -> Rows[Change]:
+            if (made := await make_home(session, host, wanted)) is not None and (not made.success or itself):
+                return made
             judged = await judge_mkdir(session, host, self._gate, who, path=path, parents=parents, exist_ok=exist_ok)
             if judged.refusals:
                 return refused("mkdir", *judged.refusals)
@@ -1208,7 +1225,9 @@ class DatabaseStorage:
                 mint=host.mint,
             )
 
-        return await self._execute_file_write("mkdir", run, keyed, Rows[Change], filing)
+        return await self._homed(
+            "mkdir", wanted, lambda: self._execute_file_write("mkdir", run, keyed, Rows[Change], filing)
+        )
 
     async def move(
         self,
@@ -1583,6 +1602,18 @@ class DatabaseStorage:
         self._host.keeps_folders = True
         self._rights = RightsCache()
 
+    # -------------------------------------------------------------------
+    # Homes
+    # -------------------------------------------------------------------
+
+    def keep_homes(self) -> None:
+        """Give each named subject ``read_write`` at its home beneath ``/home`` from now on; no I/O.
+
+        Rights resolved before the call are dropped, so every compile after it holds the homes.
+        """
+        self._host.keeps_homes = True
+        self._rights = RightsCache()
+
     async def session_folder_life(self, folder: str) -> str | ResultError | None:
         """The life of the live folder at *folder*, in one read; ``None`` when no live row stands there."""
         entry = self._host.tables.entry
@@ -1910,6 +1941,7 @@ class DatabaseStorage:
             self._named(authority),
             self._rights if cached else None,
             keeps_folders=self._host.keeps_folders,
+            keeps_homes=self._host.keeps_homes,
         )
 
     async def _viewed(
@@ -2102,6 +2134,35 @@ class DatabaseStorage:
         sealed = await self.set_posture(path=tmp, posture="none", authority=_SYSTEM)
         return None if sealed.success else sealed.errors[0]
 
+    async def _homed(
+        self, op: str, wanted: WantedHome | None, call: Callable[[], Awaitable[Rows[Change]]]
+    ) -> Rows[Change]:
+        """*call*, run again once ``/home`` is sealed where its try of a home's make found it unsealed.
+
+        The try that found no posture at ``/home`` rolled back whole, so
+        no claim of its key, no filing and no kept answer outlives it.
+        """
+        if wanted is None:
+            return await call()
+        try:
+            return await call()
+        except UnsealedHomeError:
+            refusal = await self._seal_home()
+        try:
+            return await call()
+        except UnsealedHomeError:
+            removed = classified(ErrorKind.unavailable, detail="the posture at /home was removed while a home was made")
+            return refused(op, refusal or removed, answer=Rows[Change])
+
+    async def _seal_home(self) -> ResultError | None:
+        """Make ``/home`` and set everyone's posture there to ``none``, each by the storage's own verb as the system."""
+        home = Path._brand(HOME_ROOT)
+        made = await self.mkdir(path=home, exist_ok=True, authority=_SYSTEM)
+        if not made.success:
+            return made.errors[0]
+        sealed = await self.set_posture(path=home, posture="none", authority=_SYSTEM)
+        return None if sealed.success else sealed.errors[0]
+
     async def _execute_as(self, op: str, fn: Body[A], answer: type[A]) -> A:
         """One op = one session under retry; failures come back classified, as the *answer* of its verb.
 
@@ -2213,8 +2274,11 @@ class DatabaseStorage:
             return keyed
         host = self._host
         who = self._named(authority)
+        wanted = home_wanted(host.keeps_homes, who, [pair.dest for pair in operations])
 
         async def gate(session: AsyncSession) -> list[ResultError]:
+            if (made := await make_home(session, host, wanted)) is not None and not made.success:
+                return list(made.errors)
             if op == "move":
                 judged = await judge_move(
                     session,
@@ -2239,26 +2303,30 @@ class DatabaseStorage:
                 )
             return list(judged.refusals)
 
-        return await self._execute_topology(
+        return await self._homed(
             op,
-            lambda session: transfer_rows(
-                session,
-                host.tables,
-                host.profile,
-                host.parameter_budget,
-                host.membership_budget,
-                op=op,
-                operations=operations,
-                replace=replace,
-                authority=who,
-                gate=gate,
-                if_vids=if_vids,
-                if_dest_vids=if_dest_vids,
-                mint=host.mint,
-                keeps_folders=host.keeps_folders,
+            wanted,
+            lambda: self._execute_topology(
+                op,
+                lambda session: transfer_rows(
+                    session,
+                    host.tables,
+                    host.profile,
+                    host.parameter_budget,
+                    host.membership_budget,
+                    op=op,
+                    operations=operations,
+                    replace=replace,
+                    authority=who,
+                    gate=gate,
+                    if_vids=if_vids,
+                    if_dest_vids=if_dest_vids,
+                    mint=host.mint,
+                    keeps_folders=host.keeps_folders,
+                ),
+                keyed,
+                filing,
             ),
-            keyed,
-            filing,
         )
 
     async def _execute_locked_write(

@@ -45,11 +45,12 @@ applies.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar, cast
 
 from sqlalchemy import and_, bindparam, column, not_, or_, select, true, values
 
 from vfs.paths import (
+    HOME_ROOT,
     MAX_PATH_LENGTH,
     METADATA_ROOT,
     ROOT,
@@ -87,6 +88,24 @@ LIKE_ESCAPE: Final = "\\"
 
 Side = Literal["live", "newest_deleted"]
 """The side of a lookup by path: the one live row at a path, or the newest deleted row there."""
+
+
+class KeptApart(NamedTuple):
+    """The directories of a root storage that a named caller's retention pass leaves to the system's."""
+
+    folders: bool = False
+    """Whether the storage keeps session folders, beneath ``/tmp``."""
+    homes: bool = False
+    """Whether the storage keeps homes, beneath ``/home``."""
+
+
+NOTHING_KEPT: Final = KeptApart()
+"""A storage that keeps neither, as every mount but a kernel's root is."""
+
+
+ASSUMED_KEY: Final = "vfs_assumed_rows"
+"""Where a proof's read session keeps the live rows it judges as though they stood: ``path → column → value``."""
+
 
 # The trash view's heads as the descent ladder sees them: synthesized
 # directories, never stored rows, so neither is ever the missing component.
@@ -241,21 +260,26 @@ async def rows_by_path(
     """The row on *side* at each of *paths*, merged into a ``path → row`` map.
 
     The live side is chunked ``path IN`` selects with the live term, so a
-    path yields its one live row by the key. The newest deleted side is
-    :func:`newest_deleted`. *columns* must include ``entry.c.path`` — it
-    keys the map. *source* replaces the implicit FROM when the projection
-    joins another table (the content join). Deduplicated and sorted, so
-    no statement grows with batch size and chunk boundaries are
-    deterministic.
+    path yields its one live row by the key, and a row a proof's session
+    assumes stands (:data:`ASSUMED_KEY`) answers where none is stored.
+    The newest deleted side is :func:`newest_deleted`. *columns* must
+    include ``entry.c.path`` — it keys the map. *source* replaces the
+    implicit FROM when the projection joins another table (the content
+    join). Deduplicated and sorted, so no statement grows with batch size
+    and chunk boundaries are deterministic.
     """
     if side == "newest_deleted":
         return await newest_deleted(session, entry, paths, columns, profile, membership_budget, source=source)
     found: dict[str, RowMapping] = {}
-    for chunk in chunked(sorted(set(paths)), membership_budget):
+    wanted = set(paths)
+    for chunk in chunked(sorted(wanted), membership_budget):
         stmt = select(*columns).where(membership(entry.c.path, chunk, profile), tombstone_side(entry, trashed=False))
         if source is not None:
             stmt = stmt.select_from(source)
         found.update({mapping["path"]: mapping for mapping in (await session.execute(stmt)).mappings()})
+    assumed: Mapping[str, Mapping[str, Any]] = session.info.get(ASSUMED_KEY, {})
+    for path in (path for path in assumed if path in wanted and path not in found):
+        found[path] = cast("RowMapping", {column.key: assumed[path].get(column.key) for column in columns})
     return found
 
 
@@ -349,6 +373,17 @@ def outside_tmp(entry: FromClause, profile: DialectProfile, *, keeps_folders: bo
     by a search whatever flags its row holds. The term compares a path each statement already reads.
     """
     return [not_(descendants(entry.c.path, TMP_ROOT, profile))] if keeps_folders else []
+
+
+def outside_kept(entry: FromClause, profile: DialectProfile, kept: KeptApart) -> list[ColumnElement[bool]]:
+    """The terms that leave out every row beneath ``/tmp`` and ``/home``, one for each the storage keeps.
+
+    A named caller's retention pass judges no right per row, so it carries them and destroys
+    nothing a session or a home holds; the system's pass carries none. Each term compares a path
+    the statement already reads.
+    """
+    roots = [root for root, held in ((TMP_ROOT, kept.folders), (HOME_ROOT, kept.homes)) if held]
+    return [not_(descendants(entry.c.path, root, profile)) for root in roots]
 
 
 def descendant_filter(entry: Table, root: str, profile: DialectProfile) -> ColumnElement[bool]:

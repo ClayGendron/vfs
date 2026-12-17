@@ -70,6 +70,7 @@ from vfs.models.vector import NativeEmbeddingConfig
 from vfs.results import ErrorKind, ResultError, Severity, classified
 from vfs.storage.backends.database.attempts import run_out_of_reach
 from vfs.storage.backends.database.core import BEGIN_TAG, EngineCore, advisory_key, begin_statement
+from vfs.storage.backends.database.descent import KeptApart
 from vfs.storage.backends.database.dialects import (
     PROFILES,
     StaleSnapshot,
@@ -190,6 +191,7 @@ class EngineHost(EngineCore):
             native_embedding = NativeEmbeddingConfig(dimension=embedder.dimension)
         self.tables: VFSTables = build_vfs_tables(schema=schema, native_embedding=native_embedding)
         self.keeps_folders = False
+        self.keeps_homes = False
         self.embedder = embedder
         self.native_embedding = native_embedding
         # What everyone holds at the root of a freshly provisioned mount;
@@ -275,6 +277,11 @@ class EngineHost(EngineCore):
         version = self._dialect.server_version_info
         listed = self._profile.statistics_listing is not None
         return listed and version is not None and tuple(version) >= STATISTICS_VERSION
+
+    @property
+    def kept_apart(self) -> KeptApart:
+        """The directories this root storage keeps, which a named caller's retention pass leaves alone."""
+        return KeptApart(folders=self.keeps_folders, homes=self.keeps_homes)
 
     @property
     def mint(self) -> VidMint:

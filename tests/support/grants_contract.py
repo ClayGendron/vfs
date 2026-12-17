@@ -19,6 +19,7 @@ and bob at once, so it holds only what both hold.
 
 from __future__ import annotations
 
+import asyncio
 import math
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -32,6 +33,7 @@ from sqlalchemy import and_, event, insert, select, text, update
 from tests.support.database_helpers import begin_as_writer
 from tests.support.pages import engine_tag, fences
 from tests.support.statements import is_statistics_statement
+from tests.support.statements import recorded as recorded_statements
 from tests.support.tokens import lawful_claims, sign, verifier
 from vfs.authority import (
     ATTEST_MEMBERS_SCOPE,
@@ -54,6 +56,7 @@ from vfs.storage import (
     MkdirCall,
     MoveCall,
     ResolvedPair,
+    RestoreCall,
     RmedgeCall,
     StorageBackend,
     SupportsAdmits,
@@ -72,6 +75,7 @@ from vfs.storage import (
 )
 from vfs.storage.backends.database import DatabaseStorage, rights
 from vfs.storage.backends.database import grep as grep_module
+from vfs.storage.backends.database import homes as homes_module
 from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database.labels import Relabeller, mark_relabel
 from vfs.storage.backends.database.revision import bump_revision
@@ -3062,10 +3066,326 @@ class GrantsContract:
             by_rev.setdefault(int(row["revision"]), []).append(str(row["principal_id"]))
         assert by_rev == {int(history[1]["revision"]): ["alice"], int(history[2]["revision"]): ["alice"]}
 
+    # ------------------------------------------------------------------
+    # A caller's home: made by its first write, beneath a sealed /home
+    # ------------------------------------------------------------------
+
+    @needs("write", "set_posture", "stat")
+    async def test_a_first_write_makes_the_home_and_seals_home_once(self, storage: GrantsBackend) -> None:
+        await _keeping_homes(storage)
+        made = await storage.write(entries=[Entry(path=Path("/home/ann/notes.md"), content="draft")], authority=ANN)
+        assert made.success is True, made.errors
+        assert await _standing(storage, "/home") == {
+            "/home": None,
+            "/home/ann": "ann",
+            "/home/ann/notes.md": "ann",
+        }
+        assert await _home_postures(storage) == ["none"]
+        second = await storage.write(entries=[Entry(path=Path("/home/bob/a.md"), content="b")], authority=BOB)
+        assert second.success is True, second.errors
+        assert await _home_postures(storage) == ["none"], "a second caller's first write writes no second posture"
+        host = cast("DatabaseStorage", storage)._host
+        statements = recorded_statements(cast("DatabaseStorage", storage))
+        assert (await storage.write(entries=[Entry(path=Path("/home/ann/b.md"), content="b")], authority=ANN)).success
+        with_check = len(statements)
+        host.keeps_homes = False
+        try:
+            unhomed = await storage.write(entries=[Entry(path=Path("/home/ann/c.md"), content="c")], authority=ANN)
+        finally:
+            host.keeps_homes = True
+        assert unhomed.success is True, unhomed.errors
+        assert with_check - (len(statements) - with_check) <= 1, "a write beneath a made home adds one point read"
+
+    @needs("write", "set_posture", "read")
+    async def test_a_keyed_first_write_on_an_unsealed_home_writes_once_and_replays(
+        self, storage: GrantsBackend
+    ) -> None:
+        await _keeping_homes(storage)
+        entries = [Entry(path=Path("/home/ann/notes.md"), content="draft")]
+        database = cast("DatabaseStorage", storage)
+        first = await database.write(entries=entries, request_key="k-1", authority=ANN)
+        assert first.success is True, first.errors
+        assert (await storage.read(path=Path("/home/ann/notes.md"), authority=ANN)).one().content == "draft"
+        assert await _home_postures(storage) == ["none"]
+        statements = recorded_statements(cast("DatabaseStorage", storage))
+        again = await database.write(entries=entries, request_key="k-1", authority=ANN)
+        assert again.success is True and [row.path for row in again.rows] == [row.path for row in first.rows]
+        assert any(error.kind == ErrorKind.replayed for error in again.errors)
+        assert not statements.mutations(), "the resend writes nothing more"
+
+    @needs("write", "set_posture", "mkdir")
+    async def test_first_writes_at_once_leave_one_home_and_one_posture(self, storage: GrantsBackend) -> None:
+        await _keeping_homes(storage)
+        writes = [
+            storage.write(entries=[Entry(path=Path(f"/home/ann/{name}.md"), content=name)], authority=ANN)
+            for name in ("a", "b")
+        ]
+        writes += [storage.write(entries=[Entry(path=Path("/home/bob/c.md"), content="c")], authority=BOB)]
+        answers = await asyncio.gather(*writes)
+        assert all(answer.success for answer in answers), [answer.errors for answer in answers]
+        standing = await _standing(storage, "/home")
+        assert standing["/home/ann"] == "ann" and standing["/home/bob"] == "bob"
+        assert len([path for path in standing if path.count("/") == 2]) == 2
+        assert await _home_postures(storage) == ["none"]
+
+    @needs("write", "set_posture", "mkdir")
+    async def test_a_home_made_by_the_system_first_is_sealed_and_a_host_posture_stands(
+        self, storage: GrantsBackend
+    ) -> None:
+        await _keeping_homes(storage)
+        assert (await storage.set_posture(path=Path("/"), posture="read_write", authority=SYSTEM)).success
+        planted = [Entry(path=Path("/home/readme.md"), content="r")]
+        assert (await storage.write(entries=planted, parents=True, authority=SYSTEM)).success
+        assert (await _labels(storage))["/home/readme.md"] == LEVEL_RANK["read_write"]
+        assert (await storage.write(entries=[Entry(path=Path("/home/ann/a.md"), content="a")], authority=ANN)).success
+        assert await _home_postures(storage) == ["none"]
+        assert (await _labels(storage))["/home/readme.md"] == LEVEL_RANK["none"], "the seal relabels what stood"
+        assert (await storage.set_posture(path=Path("/home"), posture="read", authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/home/bob/b.md"), content="b")], authority=BOB)).success
+        assert await _home_postures(storage) == ["read"], "a host's posture at /home is left as it is"
+
+    @needs("write", "set_posture", "mkdir", "move", "copy", "restore", "delete")
+    async def test_the_verbs_that_make_a_home(self, storage: GrantsBackend) -> None:
+        await _keeping_homes(storage)
+        assert (await storage.mkdir(path=Path("/drop"), authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/drop"), principal="ann", level="read_write", authority=SYSTEM)).success
+        for name in ("m", "c", "r"):
+            assert (
+                await storage.write(entries=[Entry(path=Path(f"/drop/{name}"), content=name)], authority=ANN)
+            ).success
+        made = {
+            "append": lambda: storage.write(
+                entries=[Entry(path=Path("/home/ann/log"), content="x")], append=True, authority=ANN
+            ),
+            "mkdir": lambda: storage.mkdir(path=Path("/home/ann/d"), authority=ANN),
+            "move": lambda: storage.move(
+                operations=[ResolvedPair(src=Path("/drop/m"), dest=Path("/home/ann/m"))], authority=ANN
+            ),
+            "copy": lambda: storage.copy(
+                operations=[ResolvedPair(src=Path("/drop/c"), dest=Path("/home/ann/c"))], authority=ANN
+            ),
+        }
+        for verb, call in made.items():
+            await _unmake_home(storage)
+            answer = await call()
+            assert answer.success is True, (verb, answer.errors)
+            assert (await _standing(storage, "/home/ann"))["/home/ann"] == "ann", verb
+        await _unmake_home(storage)
+        assert (await storage.delete(path=Path("/drop/r"), authority=ANN)).success
+        restored = await storage.restore(path=Path("/drop/r"), to=Path("/home/ann/r"), authority=ANN)
+        assert restored.success is True, restored.errors
+        assert (await _standing(storage, "/home/ann"))["/home/ann"] == "ann"
+
+    @needs("write", "set_posture", "mkdir")
+    async def test_a_mkdir_of_the_callers_own_home_is_the_make(self, storage: GrantsBackend) -> None:
+        await _keeping_homes(storage)
+        for exist_ok in (False, True):
+            await _unmake_home(storage)
+            made = await storage.mkdir(path=Path("/home/ann"), exist_ok=exist_ok, authority=ANN)
+            assert made.success is True, made.errors
+            assert [str(row.path) for row in made.rows] == ["/home/ann"]
+            assert await _standing(storage, "/home/ann") == {"/home/ann": "ann"}
+
+    @needs("write", "set_posture", "mkdir", "move", "copy", "restore", "delete", "edit", "grant", "revoke")
+    async def test_the_calls_that_make_no_home(self, storage: GrantsBackend) -> None:
+        await _keeping_homes(storage)
+        assert (await storage.write(entries=[Entry(path=Path("/home/zed/z"), content="z")], authority=ZED)).success
+        assert (await storage.mkdir(path=Path("/drop"), authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/drop"), principal="ann", level="read_write", authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/drop/f"), content="f")], authority=ANN)).success
+        own = Path("/home/ann")
+        refusals = {
+            "write": await storage.write(entries=[Entry(path=own, content="x")], authority=ANN),
+            "copy": await storage.copy(operations=[ResolvedPair(src=Path("/drop/f"), dest=own)], authority=ANN),
+            "move": await storage.move(operations=[ResolvedPair(src=Path("/drop/f"), dest=own)], authority=ANN),
+            "edit": await storage.edit(
+                path=Path("/home/ann/x"), edits=[EditOperation(old="a", new="b")], authority=ANN
+            ),
+            "delete": await storage.delete(path=Path("/home/ann/x"), authority=ANN),
+        }
+        for verb, answer in refusals.items():
+            assert _kind(answer) in {ErrorKind.permission_denied, ErrorKind.not_found}, (verb, answer.errors)
+        granted = await storage.grant(path=Path("/home/ann/q3"), principal="bob", level="read", authority=ANN)
+        assert granted.success is True, granted.errors
+        assert (await storage.revoke(path=Path("/home/ann/q3"), principal="bob", authority=ANN)).success
+        assert "/home/ann" not in await _standing(storage, "/home")
+
+    @needs("write", "set_posture", "mkdir", "restore", "delete")
+    async def test_an_owners_deleted_home_comes_back_by_what_was_beneath_it(
+        self, storage: GrantsBackend, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _keeping_homes(storage)
+        assert (await storage.write(entries=[Entry(path=Path("/home/ann/a.md"), content="a")], authority=ANN)).success
+        assert (await storage.delete(path=Path("/home/ann"), authority=SYSTEM)).success
+        child = await storage.restore(path=Path("/home/ann/a.md"), to=Path("/home/ann/a.md"), authority=ANN)
+        assert child.success is True, child.errors
+        assert await _standing(storage, "/home/ann") == {"/home/ann": "ann", "/home/ann/a.md": "ann"}
+        makes: list[str] = []
+        real = homes_module.mkdir_rows
+
+        async def counted(*args: Any, **kwargs: Any) -> Rows[Change]:
+            makes.append(str(kwargs["path"]))
+            return await real(*args, **kwargs)
+
+        assert (await storage.delete(path=Path("/home/ann"), authority=SYSTEM)).success
+        monkeypatch.setattr(homes_module, "mkdir_rows", counted)
+        itself = await storage.restore(path=Path("/home/ann"), authority=ANN)
+        assert itself.success is True, itself.errors
+        assert makes == [], "a restore of the home's own path makes no home: the owner's row comes back as itself"
+        assert (await _standing(storage, "/home/ann"))["/home/ann"] == "ann"
+
+    @needs("write", "set_posture", "mkdir")
+    async def test_a_seal_that_cannot_be_made_refuses_the_write_and_writes_nothing(
+        self, storage: GrantsBackend, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _keeping_homes(storage)
+        database = cast("DatabaseStorage", storage)
+        assert (await storage.write(entries=[Entry(path=Path("/home"), content="a file")], authority=SYSTEM)).success
+        blocked = await storage.write(entries=[Entry(path=Path("/home/ann/a.md"), content="a")], authority=ANN)
+        assert _kind(blocked) == ErrorKind.exists, "the seal's mkdir of /home failed, and its refusal is the answer"
+        assert (await storage.delete(path=Path("/home"), authority=SYSTEM)).success
+
+        async def unsealed(**_kwargs: Any) -> Grants:
+            return Grants(ops=("set_posture",), errors=[ResultError(kind=ErrorKind.conflict, message="held")])
+
+        monkeypatch.setattr(database, "set_posture", unsealed)
+        refused_posture = await storage.write(entries=[Entry(path=Path("/home/ann/a.md"), content="a")], authority=ANN)
+        assert _kind(refused_posture) == ErrorKind.conflict
+
+        async def nothing() -> None:
+            return None
+
+        monkeypatch.setattr(database, "_seal_home", nothing)
+        removed = await storage.write(entries=[Entry(path=Path("/home/ann/a.md"), content="a")], authority=ANN)
+        assert _kind(removed) == ErrorKind.unavailable
+        assert "/home/ann" not in await _standing(storage, "/home")
+
+    @needs("write", "set_posture", "mkdir", "move", "restore", "delete")
+    async def test_a_make_with_no_home_directory_is_refused_by_each_verb(self, storage: GrantsBackend) -> None:
+        await _keeping_homes(storage)
+        assert (await storage.write(entries=[Entry(path=Path("/home/bob/b"), content="b")], authority=BOB)).success
+        assert (await storage.mkdir(path=Path("/drop"), authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/drop"), principal="ann", level="read_write", authority=SYSTEM)).success
+        for name in ("m", "r"):
+            assert (
+                await storage.write(entries=[Entry(path=Path(f"/drop/{name}"), content=name)], authority=ANN)
+            ).success
+        assert (await storage.delete(path=Path("/drop/r"), authority=ANN)).success
+        assert (await storage.delete(path=Path("/home"), authority=SYSTEM)).success
+        answers = {
+            "write": await storage.write(entries=[Entry(path=Path("/home/ann/a"), content="a")], authority=ANN),
+            "mkdir": await storage.mkdir(path=Path("/home/ann/d"), authority=ANN),
+            "move": await storage.move(
+                operations=[ResolvedPair(src=Path("/drop/m"), dest=Path("/home/ann/m"))], authority=ANN
+            ),
+            "restore": await storage.restore(path=Path("/drop/r"), to=Path("/home/ann/r"), authority=ANN),
+        }
+        for verb, answer in answers.items():
+            assert _kind(answer) == ErrorKind.not_found, (verb, answer.errors)
+        proof = await storage.admits(WriteCall(entries=[Entry(path=Path("/home/ann/a"), content="a")]), authority=ANN)
+        assert _kind(proof) == ErrorKind.not_found, "a proof assumes no /home the make could not find"
+        assert await _standing(storage, "/home") == {}
+
+    @needs("write", "set_posture", "mkdir", "move", "copy", "restore", "delete")
+    async def test_a_proof_beneath_an_unmade_home_answers_as_the_make_and_writes_nothing(
+        self, storage: GrantsBackend
+    ) -> None:
+        await _keeping_homes(storage)
+        own = [Entry(path=Path("/home/ann/notes.md"), content="x")]
+        statements = recorded_statements(cast("DatabaseStorage", storage))
+        unsealed = await storage.admits(WriteCall(entries=own), authority=ANN)
+        assert unsealed.success is True, unsealed.errors
+        assert not statements.mutations(), "a proof before /home is made writes nothing"
+        assert (await storage.write(entries=[Entry(path=Path("/home/bob/b"), content="b")], authority=BOB)).success
+        assert (await storage.mkdir(path=Path("/drop"), authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/drop"), principal="ann", level="read_write", authority=SYSTEM)).success
+        for name in ("f", "r"):
+            assert (
+                await storage.write(entries=[Entry(path=Path(f"/drop/{name}"), content=name)], authority=ANN)
+            ).success
+        assert (await storage.delete(path=Path("/drop/r"), authority=ANN)).success
+        statements = recorded_statements(cast("DatabaseStorage", storage))
+        admitted = {
+            "write": WriteCall(entries=own),
+            "mkdir of the home": MkdirCall(path=Path("/home/ann")),
+            "mkdir beneath": MkdirCall(path=Path("/home/ann/d")),
+            "copy": CopyCall(operations=[ResolvedPair(src=Path("/drop/f"), dest=Path("/home/ann/c"))]),
+            "move": MoveCall(operations=[ResolvedPair(src=Path("/drop/f"), dest=Path("/home/ann/m"))]),
+            "restore": RestoreCall(path=Path("/drop/r"), to=Path("/home/ann/r")),
+        }
+        for name, call in admitted.items():
+            proof = await storage.admits(call, authority=ANN)
+            assert proof.success is True, (name, proof.errors)
+        deeper = await storage.admits(
+            WriteCall(entries=[Entry(path=Path("/home/ann/a/b.md"), content="x")]), authority=ANN
+        )
+        assert [error.kind for error in deeper.errors] == [ErrorKind.not_found], "the made home has no a/ in it"
+        others = await storage.admits(WriteCall(entries=[Entry(path=Path("/home/cat/x"), content="x")]), authority=ANN)
+        bobs = await storage.admits(WriteCall(entries=[Entry(path=Path("/home/bob/c"), content="c")]), authority=BOB)
+        assert bobs.success is True, bobs.errors
+        assert not statements.mutations(), "a proof writes nothing"
+        assert "/home/ann" not in await _standing(storage, "/home")
+        actual = await storage.write(entries=[Entry(path=Path("/home/cat/x"), content="x")], authority=ANN)
+        assert others.success is False and others.errors == actual.errors
+
+    @pytest.mark.slow
+    @needs("write", "set_posture")
+    async def test_ten_thousand_entries_beneath_an_unmade_home_make_one_home(
+        self, storage: GrantsBackend, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _keeping_homes(storage)
+        assert (await storage.write(entries=[Entry(path=Path("/home/bob/b"), content="b")], authority=BOB)).success
+        makes: list[str] = []
+        real = homes_module.mkdir_rows
+
+        async def counted(*args: Any, **kwargs: Any) -> Rows[Change]:
+            makes.append(str(kwargs["path"]))
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(homes_module, "mkdir_rows", counted)
+        entries = [Entry(path=Path(f"/home/ann/f{n:05d}.md"), content="x") for n in range(10_000)]
+        written = await storage.write(entries=entries, authority=ANN)
+        assert written.success is True, written.errors[:3]
+        assert makes == ["/home/ann"]
+        assert len(await _standing(storage, "/home/ann")) == 10_001
+
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+async def _keeping_homes(storage: GrantsBackend) -> None:
+    """Tell the root storage it keeps homes, and close its root to everyone."""
+    cast("DatabaseStorage", storage).keep_homes()
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+
+
+async def _standing(storage: GrantsBackend, path: str) -> dict[str, str | None]:
+    """Each live row at or beneath *path*, with its owner."""
+    host = cast("DatabaseStorage", storage)._host
+    entry = host.tables.entry
+    within = (entry.c.path == path) | ((entry.c.path > path + "/") & (entry.c.path < path + "0"))
+    read = select(entry.c.path, entry.c.owner_id).where(within, entry.c.deleted_at.is_(None))
+    async with host.session_factory() as session:
+        return {row.path: row.owner_id for row in await session.execute(read)}
+
+
+async def _home_postures(storage: GrantsBackend) -> list[str]:
+    """The level of every posture row stored at ``/home``."""
+    host = cast("DatabaseStorage", storage)._host
+    grants = host.tables.grants
+    read = select(grants.c.level).where(grants.c.path_prefix == "/home", grants.c.principal_id == EVERYONE_NAME)
+    async with host.session_factory() as session:
+        return [row.level for row in await session.execute(read)]
+
+
+async def _unmake_home(storage: GrantsBackend) -> None:
+    """Remove ann's home and everything beneath it for good, as the system."""
+    if "/home/ann" in await _standing(storage, "/home"):
+        assert (await storage.delete(path=Path("/home/ann"), authority=SYSTEM)).success
+        destroyed = await storage.destroy(path=Path("/.vfs/trash/home/ann"), authority=SYSTEM)
+        assert destroyed.success is True, destroyed.errors
 
 
 async def _admit_world(storage: GrantsBackend) -> None:

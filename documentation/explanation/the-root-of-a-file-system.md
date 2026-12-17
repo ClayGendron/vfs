@@ -18,7 +18,7 @@ Each [reserved name](../reference/glossary.md#reserved-name) is kept as the firs
 
 Five of the seven (`bin`, `dev`, `mcp`, `proc`, and `trash`) are **views**: the router answers reads there directly and no storage stores rows at those paths. `ls /` lists the four served views (`bin`, `dev`, `mcp`, `trash`) as bare directories at zero storage statement cost, alongside the root storage's entries and submounts. `/proc` is reserved now so a future release can serve it without colliding with host directories, and answers `not_found` until then.
 
-The remaining two (`home` and `tmp`) are directories held in the root storage under their own access rules. `/tmp` is created on the first session folder and is listed only to the system authority and to calls made through a session as the road to that session's folder.
+The remaining two (`home` and `tmp`) are directories held in the root storage under their own access rules. `/tmp` is created on the first session folder and is listed only to the system authority and to calls made through a session as the road to that session's folder. `/home` holds each caller's [home](../reference/glossary.md#home): it is listed to the system and to every caller that has a home, bare where nothing is stored, with that caller's own home beneath it, and it is closed to everyone the first time a home is made, so each caller sees its own home and only what others shared with it. [Give Each Caller a Home](../how-to/give-each-caller-a-home.md) shows it.
 
 ## Reserved at the Root Alone
 

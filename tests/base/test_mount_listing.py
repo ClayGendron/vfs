@@ -50,8 +50,11 @@ def non_views(rows: Sequence[E]) -> list[E]:
 
 
 async def world(*, mounted: bool) -> AsyncVirtualFileSystem:
-    """A closed root where ``/data`` holds two files. With ``mounted``, ``/data`` is a closed storage of its own."""
-    fs = AsyncVirtualFileSystem()
+    """A closed root where ``/data`` holds two files. With ``mounted``, ``/data`` is a closed storage of its own.
+
+    Homes are left out, so the root shows only the views and the mount.
+    """
+    fs = AsyncVirtualFileSystem(homes=False)
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
     if mounted:
         await fs.add_mount(InMemoryStorage(), "/data", authority=SYSTEM)
@@ -226,8 +229,8 @@ async def test_ls_puts_the_mount_in_name_order() -> None:
 
 
 async def deep_mount() -> AsyncVirtualFileSystem:
-    """A closed root with a closed storage mounted at ``/a/b``, which holds one file that ada may read."""
-    fs = AsyncVirtualFileSystem()
+    """A closed root with a closed storage mounted at ``/a/b``, which holds one file that ada may read; no homes."""
+    fs = AsyncVirtualFileSystem(homes=False)
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
     await fs.add_mount(InMemoryStorage(), "/a/b", parents=True, authority=SYSTEM)
     ok(await fs.set_posture("/a/b", "none", authority=SYSTEM))
