@@ -104,29 +104,29 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-M1:
+M1: Fixed: `test_a_hidden_tool_leaves_no_trace_among_the_words` takes the review's text (rows, errors and next key equal; equal counts of `ask_rungs` calls and storage statements by `recorded`; no word's seam asked), after re-running `review_whether_a_hidden_tool_changes_the_paths_of_the_rights_questions` (output identical: five seams against four) and reading `tests/base/test_tools.py:395-402`.
 
-M2:
+M2: Fixed: new test `test_no_face_of_a_word_touches_storage_or_a_program`, the review's text, pins decision 5 and the Cost's "A read never waits" line; `test_every_caller_sees_every_word_with_no_rights_question` keeps the rights count alone.
 
-L1:
+L1: Fixed: "Left as it is" takes the review's text (evidence: `man.rs:24-31` reads the crate's table), and Choice 4 is added, linking `../2026-12-17-man-and-help-print-the-manual-of-a-word-in-bin/spec.md`.
 
-L2:
+L2: Fixed: the outcome's first line says the manual describes the word in wasiverse's sandbox and points to `programs.md` for vfs; The problem no longer promises a vfs account; Builds on quotes 224 decisions 10 and 12; "What the docs must say" names `/examples`.
 
-L3:
+L3: Fixed: decision 2 adds `word_entry`, cached once a process, which `word_manuals` reads and copies none of, so the Cost's once-a-process figure holds.
 
-L4:
+L4: Fixed: decision 12 gives the printed text "bash: line 1: type: python3: not found" (faces probe, part F).
 
-L5:
+L5: Fixed: decision 15 names `vfs.invalid` and `EINVAL` by part 3's table, installed or not (re-ran `review_what_a_change_beneath_bin_answers_today`, output identical; part 3 line 130); the test asserts `EINVAL`.
 
-L6:
+L6: Fixed: decision 16 writes no decode; a `bytes` manual fails `test_every_word_has_its_manual_on_the_pinned_release`.
 
-L7:
+L7: Fixed: decision 13 states only that a word's counts are made once a process for each distinct text and not again on a swap; where they are held is part 15's.
 
-L8:
+L8: Fixed: decision 3 says every face asks `name in catalogue.words`, `manuals.entries` is read only to fetch an entry, and `word_manuals` is its one maker; decision 5 now tests `catalogue.words`.
 
-L9:
+L9: Fixed: `test_a_deeper_path_of_a_word_is_wrong_kind` gains the `traverse` case for a caller with no name.
 
-L10:
+L10: Fixed: decision 14's table starts on its own lines below the bold sentence, as decision 12's does.
 
 ## Verdict
 
