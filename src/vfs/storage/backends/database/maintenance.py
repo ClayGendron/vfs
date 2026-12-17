@@ -70,7 +70,6 @@ from vfs.storage.backends.database.render import (
     row_size,
     select_render_dirty,
 )
-from vfs.storage.backends.database.rights_materialization import sweep_stale_slice
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.segments import SegmentRebuildState, collect_segment_drift, repair_segment_drift
 from vfs.storage.backends.database.signals import (
@@ -748,9 +747,7 @@ async def _signal_phase(context: MaintenanceContext, tables: VFSTables, lost: as
     declared = [signal.name for signal in ranker.signals]
     sweep = partial(sweep_undeclared_signals, tables=tables, profile=context.host.profile, declared=declared)
     swept = await context.execute_maintenance("rebuild", sweep, Maintenance)
-    if not swept.success:
-        return swept
-    return await _sweep_stored_spans(context, tables, lost)
+    return None if swept.success else swept
 
 
 async def _embed_step(
@@ -938,23 +935,3 @@ def _pass_read(
 def _now_ms() -> int:
     """Wall-clock epoch milliseconds — the lease's cross-instance currency."""
     return int(time() * 1000)
-
-
-async def _sweep_stored_spans(
-    context: MaintenanceContext, tables: VFSTables, lost: asyncio.Event
-) -> Maintenance | None:
-    """Remove every stale stamp's stored spans, one slice per write transaction, the lease checked between them."""
-    budget = context.host.parameter_budget
-    removed = [1]
-
-    async def one(session: AsyncSession) -> Maintenance:
-        removed[0] = await sweep_stale_slice(session, tables, budget)
-        return Maintenance(ops=("rebuild",))
-
-    while removed[0]:
-        if lost.is_set():
-            return lease_lost_result()
-        swept = await context.execute_maintenance("rebuild", one, Maintenance)
-        if not swept.success:
-            return swept
-    return None

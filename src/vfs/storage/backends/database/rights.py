@@ -155,13 +155,6 @@ from vfs.storage.backends.database.revision import (
     stamp_principals,
 )
 from vfs.storage.backends.database.rights_history import RightsChange, prior_grant, record_change
-from vfs.storage.backends.database.rights_materialization import (
-    MaterializedSpans,
-    decode_stamped_rev,
-    materialized_handle,
-    should_materialize,
-    stamp_with_materialized_bit,
-)
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.grants import (
     FULL,
@@ -263,32 +256,11 @@ class Resolution:
     weighs them once.
     """
 
-    __slots__ = ("_by_rung", "_joined", "_materialized", "_stamp")
+    __slots__ = ("_by_rung", "_joined")
 
     def __init__(self, by_rung: Mapping[GrantLevel, Rights]) -> None:
         self._by_rung: dict[GrantLevel, Rights] = dict(by_rung)
         self._joined: OrderedDict[str, Resolution] = OrderedDict()
-        self._stamp: int | None = None
-        self._materialized: MaterializedSpans | None = None
-
-    @property
-    def stamp(self) -> int | None:
-        """Closure stamp this resolution was compiled at when eligible for server-side materialization."""
-        return self._stamp
-
-    @property
-    def materialized(self) -> MaterializedSpans | None:
-        """Committed server-side span/road projection handle, or ``None`` when unmaterialized."""
-        return self._materialized
-
-    def with_materialization(self, stamp: int | None, materialized: MaterializedSpans | None) -> Resolution:
-        """Return a shallow handle sharing this resolution's compiled rungs with snapshot-scoped materialization."""
-        handle = Resolution.__new__(Resolution)
-        handle._by_rung = self._by_rung
-        handle._joined = self._joined
-        handle._stamp = stamp
-        handle._materialized = materialized
-        return handle
 
     @classmethod
     def compile(
@@ -408,9 +380,6 @@ class RightsCache:
     touches the entries; the key stops matching and the next call
     replaces the entry. *entries* caps how many are held and *budget*
     how many bytes, by :func:`weight`; the newest entry always stays.
-    Cached resolutions stay immutable; server-side materialization in
-    ``vfs_rights_span_state`` is probed inside each transaction's own
-    snapshot on revalidation and cold resolution.
     """
 
     def __init__(self, entries: int = RIGHTS_CACHE, budget: int = RIGHTS_CACHE_BYTES) -> None:
@@ -423,11 +392,6 @@ class RightsCache:
     def held(self) -> int:
         """The bytes the entries weigh together."""
         return self._held
-
-    def peek_eligible(self, subjects: tuple[str, ...]) -> bool:
-        """Whether the cached entry for *subjects* exceeds the server-side materialization threshold."""
-        found = self._cached.get(subjects)
-        return found is not None and should_materialize(found.resolution)
 
     def ids(self, subjects: tuple[str, ...]) -> tuple[str, ...] | None:
         """The ids whose stamps decide whether *subjects*' entry still holds; ``None`` when none is held."""
@@ -569,19 +533,11 @@ async def _sealed_resolution(
 ) -> Resolution | ResultError:
     """A named or anonymous *authority*'s stored rights, sealed out of ``/tmp`` where the storage keeps folders."""
     subjects = authority.subject_names
-    single_sub = subjects[0] if (len(subjects) == 1 and not authority.is_anonymous) else None
-    kf = 1 if keeps_folders else 0
     known = cache.ids(subjects) if cache is not None else None
     if cache is not None and known is not None:
-        probe_pid = single_sub if (single_sub is not None and cache.peek_eligible(subjects)) else None
-        stamp, marks, mat_visible = await _revalidate(
-            session, tables, profile, membership_budget, known, state_principal=probe_pid, keeps_folders=kf
-        )
+        stamp, marks = await _revalidate(session, tables, profile, membership_budget, known)
         cached = cache.get(RightsKey(subjects, stamp, marks))
         if cached is not None:
-            if not marks and single_sub is not None and should_materialize(cached):
-                mat = materialized_handle(single_sub, stamp, kf, cached) if mat_visible else None
-                return cached.with_materialization(stamp, mat)
             return cached
     if authority.is_anonymous:
         opened = await read_revision(session, tables)
@@ -597,22 +553,12 @@ async def _sealed_resolution(
     closures = walked
     ids = sorted({*subjects, *(group for groups in closures.values() for group in groups)})
     stamped = [*ids, EVERYONE_NAME] if authority.is_anonymous else ids
-    mat_visible = False
-    probe_cold = single_sub if cache is not None else None
     if len(stamped) + len(ids) + 6 <= membership_budget:
-        stamp, marks, rows, closed, mat_visible = await _fetch_cold_rights(
-            session,
-            tables,
-            stamped,
-            grant_ids=ids,
-            include_closed=cache is not None,
-            state_principal=probe_cold,
-            keeps_folders=kf,
+        stamp, marks, rows, closed = await _fetch_cold_rights(
+            session, tables, stamped, grant_ids=ids, include_closed=cache is not None
         )
     else:
-        stamp, marks, mat_visible = await _revalidate(
-            session, tables, profile, membership_budget, stamped, state_principal=probe_cold, keeps_folders=kf
-        )
+        stamp, marks = await _revalidate(session, tables, profile, membership_budget, stamped)
         rows = await _grant_rows(session, tables, profile, membership_budget, ids)
         closed = await read_revision(session, tables) if cache is not None else opened
     postures = await inflight_postures(session, tables, profile, membership_budget, marks)
@@ -623,9 +569,6 @@ async def _sealed_resolution(
         resolution = resolution.sealed_at(TMP_ROOT)
     if cache is not None and closed == opened:
         cache.put(RightsKey(subjects, stamp, marks), stamped, resolution)
-    if not marks and single_sub is not None and should_materialize(resolution):
-        mat = materialized_handle(single_sub, stamp, kf, resolution) if mat_visible else None
-        return resolution.with_materialization(stamp, mat)
     return resolution
 
 
@@ -794,9 +737,6 @@ class Visibility:
         self._membership_budget = membership_budget
         self._parameter_budget = parameter_budget
         self._road = road
-        self.materialized: MaterializedSpans | None = (
-            resolution.materialized if (road and profile.range_source is not None and not self.rights.holes) else None
-        )
         self._root_exists: dict[bool, dict[str, bool]] = {}
         self._row_predicates: dict[bool, tuple[ColumnElement[bool], int]] = {}
         self._clauses: dict[Table, list[Clause] | None] = {}
@@ -853,16 +793,7 @@ class Visibility:
         """
         if self.rights.whole or self._profile.range_source is None or self.rights.empty:
             return None
-        return visible_entries(
-            self._tables.entry,
-            self.rights.ranges(),
-            self.rights.need,
-            self._profile,
-            scope,
-            caller_spans=self._tables.caller_spans,
-            materialized=self.materialized,
-            level=self.rights.level,
-        )
+        return visible_entries(self._tables.entry, self.rights.ranges(), self.rights.need, self._profile, scope)
 
     def narrow(self, stmt: Select[Any], scope: str | None = None) -> list[Select[Any]]:
         """*stmt*, which reads the entries table, as the statements that fetch only admitted rows.
@@ -889,9 +820,6 @@ class Visibility:
                 self.rights.need,
                 self._profile,
                 include_directories=fold_road,
-                caller_spans=self._tables.caller_spans,
-                materialized=self.materialized,
-                level=self.rights.level,
             )
             self._row_predicates[fold_road] = cached
         return cached
@@ -1887,37 +1815,22 @@ async def _fetch_cold_rights(
     *,
     grant_ids: Sequence[str],
     include_closed: bool,
-    state_principal: str | None,
-    keeps_folders: int,
-) -> tuple[int, tuple[Mark, ...], list[GrantRow], int, bool]:
-    """Read principal stamp, relabel marks, grants, closing revision, and in-snapshot materialization bit in 1 query."""
+) -> tuple[int, tuple[Mark, ...], list[GrantRow], int]:
+    """The principals' greatest stamp, every relabel mark, their grant rows and the closing revision: one statement."""
     grants = tables.grants
-    cache_key = (_COLD_RIGHTS_STMT_KEY, include_closed, state_principal is not None)
+    cache_key = (_COLD_RIGHTS_STMT_KEY, include_closed)
     stmt = grants.info.get(cache_key)
     if stmt is None:
         revisions = tables.principal_revisions
         relabels = tables.relabels
         null_str = sa_cast(null(), String)
         null_rev = sa_cast(null(), BigInteger)
-        if state_principal is not None:
-            rev_subq = (
-                select(func.coalesce(func.max(revisions.c.revision), 0).label("rev"))
-                .where(revisions.c.principal_id.in_(bindparam("stamps", expanding=True)))
-                .subquery("vfs_cold_rev")
-            )
-            stamp_leg = select(
-                null_str.label("principal_id"),
-                null_str.label("path_prefix"),
-                null_str.label("level"),
-                stamp_with_materialized_bit(tables, rev_subq).label("rev"),
-            ).select_from(rev_subq)
-        else:
-            stamp_leg = select(
-                null_str.label("principal_id"),
-                null_str.label("path_prefix"),
-                null_str.label("level"),
-                func.max(revisions.c.revision).label("rev"),
-            ).where(revisions.c.principal_id.in_(bindparam("stamps", expanding=True)))
+        stamp_leg = select(
+            null_str.label("principal_id"),
+            null_str.label("path_prefix"),
+            null_str.label("level"),
+            func.max(revisions.c.revision).label("rev"),
+        ).where(revisions.c.principal_id.in_(bindparam("stamps", expanding=True)))
         legs = [
             stamp_leg,
             select(null_str, relabels.c.path_prefix, null_str, relabels.c.revision),
@@ -1934,12 +1847,7 @@ async def _fetch_cold_rights(
         grants.info[cache_key] = stmt
 
     params: dict[str, object] = {"stamps": sorted(set(stamped)), "grants": sorted(set(grant_ids))}
-    if state_principal is not None:
-        params["st_pid"] = state_principal
-        params["st_kf"] = keeps_folders
-
     stamp = 0
-    mat_visible = False
     closed = 0
     marks: list[Mark] = []
     rows: list[GrantRow] = []
@@ -1951,9 +1859,9 @@ async def _fetch_cold_rights(
         elif row.principal_id is not None:
             closed = int(row.rev or 0)
         else:
-            stamp, mat_visible = decode_stamped_rev(int(row.rev or 0))
+            stamp = int(row.rev or 0)
     marks.sort(key=lambda mark: mark.path)
-    return stamp, tuple(marks), rows, closed, mat_visible
+    return stamp, tuple(marks), rows, closed
 
 
 async def _closures(
@@ -2019,55 +1927,32 @@ async def _revalidate(
     profile: DialectProfile,
     membership_budget: int,
     ids: Sequence[str],
-    *,
-    state_principal: str | None = None,
-    keeps_folders: int = 0,
-) -> tuple[int, tuple[Mark, ...], bool]:
-    """The greatest stamp over *ids*, every pending relabel mark, and optional in-snapshot materialization bit."""
+) -> tuple[int, tuple[Mark, ...]]:
+    """The greatest stamp over *ids* and every pending relabel mark — one statement within budget."""
     unique = sorted(set(ids))
-    extra_binds = 2 if state_principal is not None else 0
-    if not unique or len(unique) + extra_binds > membership_budget:
+    if not unique or len(unique) > membership_budget:
         stamp = await principal_revision(session, tables, profile, membership_budget, unique)
-        return stamp, await inflight_marks(session, tables), False
+        return stamp, await inflight_marks(session, tables)
     revisions = tables.principal_revisions
-    probed = state_principal is not None
-    cache_key = (_REVALIDATE_STMT_KEY, probed)
-    stmt = revisions.info.get(cache_key)
+    stmt = revisions.info.get(_REVALIDATE_STMT_KEY)
     if stmt is None:
         relabels = tables.relabels
-        null_str = sa_cast(null(), String)
-        if probed:
-            rev_subq = (
-                select(func.coalesce(func.max(revisions.c.revision), 0).label("rev"))
-                .where(revisions.c.principal_id.in_(bindparam("ids", expanding=True)))
-                .subquery("vfs_reval_rev")
-            )
-            stamp_leg = select(
-                null_str.label("path_prefix"),
-                stamp_with_materialized_bit(tables, rev_subq).label("revision"),
-            ).select_from(rev_subq)
-        else:
-            stamp_leg = select(
-                null_str.label("path_prefix"),
-                func.max(revisions.c.revision).label("revision"),
-            ).where(revisions.c.principal_id.in_(bindparam("ids", expanding=True)))
+        stamp_leg = select(
+            null().label("path_prefix"),
+            func.max(revisions.c.revision).label("revision"),
+        ).where(revisions.c.principal_id.in_(bindparam("ids", expanding=True)))
         marks_leg = select(relabels.c.path_prefix, relabels.c.revision)
         stmt = union_all(stamp_leg, marks_leg)
-        revisions.info[cache_key] = stmt
-    params: dict[str, object] = {"ids": unique}
-    if probed:
-        params["st_pid"] = state_principal
-        params["st_kf"] = keeps_folders
+        revisions.info[_REVALIDATE_STMT_KEY] = stmt
     stamp = 0
-    mat_visible = False
     marks: list[Mark] = []
-    for row in await session.execute(stmt, params):
+    for row in await session.execute(stmt, {"ids": unique}):
         if row.path_prefix is None:
-            stamp, mat_visible = decode_stamped_rev(int(row.revision or 0))
+            stamp = int(row.revision or 0)
         else:
             marks.append(Mark(row.path_prefix, int(row.revision)))
     marks.sort(key=lambda mark: mark.path)
-    return stamp, tuple(marks), mat_visible
+    return stamp, tuple(marks)
 
 
 def _spans_weight(spans: tuple[tuple[str, str], ...], seen: set[int]) -> int:

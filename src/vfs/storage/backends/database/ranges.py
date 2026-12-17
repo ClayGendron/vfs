@@ -70,8 +70,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql.compiler import SQLCompiler
 
     from vfs.storage.backends.database.dialects import DialectProfile, RangeSource
-    from vfs.storage.backends.database.rights_materialization import MaterializedSpans
-    from vfs.storage.grants import GrantLevel, Open, Pieces, Ranges, Rank
+    from vfs.storage.grants import Open, Pieces, Ranges, Rank
 
 VISIBLE_ALIAS = "visible"
 """The derived table's name in rendered SQL; its one column is ``entry_id``."""
@@ -87,15 +86,7 @@ _OPENS_ALIAS = "rng"
 
 
 def visible_entries(
-    entry: Table,
-    ranges: Ranges,
-    need: Rank,
-    profile: DialectProfile,
-    scope: str | None = None,
-    *,
-    caller_spans: Table | None = None,
-    materialized: MaterializedSpans | None = None,
-    level: GrantLevel | None = None,
+    entry: Table, ranges: Ranges, need: Rank, profile: DialectProfile, scope: str | None = None
 ) -> Subquery | CTE:
     """The ``entry_id`` of every row the caller may see at level *need*, as a derived table.
 
@@ -107,8 +98,7 @@ def visible_entries(
     every row everyone may see. Where the profile declares a fence, the
     union is a common table expression under that prefix, so the
     statement joining it computes it once instead of pushing its own
-    table into every branch. A *materialized* caller's own pieces are
-    read from its stored rows in *caller_spans* instead of bound values.
+    table into every branch.
     """
     source = profile.range_source
     assert source is not None, "the clause fan serves a dialect without a range source"
@@ -119,12 +109,7 @@ def visible_entries(
     below = [entry.c.everyone_level < need, *within]
     holed = [entry.c.everyone_level >= need, *within]
     branches = [everyone]
-    rank = _stored_rank(caller_spans, materialized, level)
-    if rank and caller_spans is not None and materialized is not None:
-        arms = _stored_arms(column, caller_spans, materialized, rank, ranges.arms, profile)
-        branches += [_range_select(entry, rows, and_(on, *below), profile, entry.c.entry_id) for rows, on in arms]
-    else:
-        branches += _branches(entry, column, ranges.arms, profile, below)
+    branches += _branches(entry, column, ranges.arms, profile, below)
     branches += _branches(entry, column, ranges.holed_arms, profile, holed)
     for owner, found in ranges.owners:
         branches += _branches(entry, column, found, profile, [entry.c.owner_id == owner, *below])
@@ -230,16 +215,13 @@ def row_visible(
     profile: DialectProfile,
     *,
     include_directories: bool = False,
-    caller_spans: Table | None = None,
-    materialized: MaterializedSpans | None = None,
-    level: GrantLevel | None = None,
 ) -> tuple[ColumnElement[bool], int]:
     """Row-level visibility predicate on *entry* and its exact bind count, without materializing ``visible_entries``.
 
     Evaluates the exact same law as :meth:`~vfs.storage.grants.Rights.admits`
     directly on already-selected rows, ordering scalar short-circuits before
-    table-function or materialized-span membership tests. When *include_directories*
-    is true, hidden directories are also admitted for the caller's road check.
+    table-function membership tests. When *include_directories* is true,
+    hidden directories are also admitted for the caller's road check.
     """
     has_holes = bool(holes.points or holes.opens)
     full_owners: list[str] = []
@@ -268,18 +250,7 @@ def row_visible(
         terms.append(and_(_owner_in(entry.c.owner_id, owners, profile), pred))
         binds += 1 + pred_binds
     if span_pieces.points or span_pieces.opens:
-        mat_rank = _stored_rank(caller_spans, materialized, level)
-        if mat_rank and caller_spans is not None and materialized is not None:
-            pred, pred_binds = _in_materialized_spans_counted(
-                entry.c.path,
-                caller_spans,
-                materialized,
-                mat_rank,
-                has_points=bool(span_pieces.points),
-                has_opens=bool(span_pieces.opens),
-            )
-        else:
-            pred, pred_binds = in_pieces_counted(entry.c.path, span_pieces, profile)
+        pred, pred_binds = in_pieces_counted(entry.c.path, span_pieces, profile)
         terms.append(pred)
         binds += pred_binds
     return or_(*terms), binds
@@ -471,88 +442,3 @@ def _scoped(entry: Table, scope: str | None) -> list[ColumnElement[bool]]:
         return []
     lo, hi = descendant_bounds(scope)
     return [entry.c.path > lo, entry.c.path < hi]
-
-
-def _in_materialized_spans_counted(
-    path: ColumnElement[Any],
-    caller_spans: Table,
-    materialized: MaterializedSpans,
-    rank: int,
-    *,
-    has_points: bool,
-    has_opens: bool,
-) -> tuple[ColumnElement[bool], int]:
-    """Server-side point/range membership against ``vfs_rights_spans`` — strictly 2-valued for ``NOT (...)``."""
-    terms: list[ColumnElement[bool]] = []
-    binds = 0
-    if has_points:
-        pt_hit = (
-            select(literal_column("1"))
-            .where(*_stored_where(caller_spans, materialized, rank, "pt"), caller_spans.c.lo == path)
-            .exists()
-        )
-        terms.append(pt_hit)
-        binds += 5
-    if has_opens:
-        # Normalized open ranges are disjoint and sorted by lo, so the largest lo < path decides membership.
-        rng_hi = (
-            select(caller_spans.c.hi)
-            .where(*_stored_where(caller_spans, materialized, rank, "rng"), caller_spans.c.lo < path)
-            .order_by(caller_spans.c.lo.desc())
-            .limit(1)
-            .scalar_subquery()
-        )
-        terms.append(func.coalesce(rng_hi > path, literal(False)))
-        binds += 7
-    return or_(*terms), binds
-
-
-def _stored_rank(caller_spans: Table | None, materialized: MaterializedSpans | None, level: GrantLevel | None) -> int:
-    """The stored rank of a materialized caller's pieces at *level*; ``0`` when none are stored to read."""
-    if caller_spans is None or materialized is None or level is None:
-        return 0
-    return materialized.rank_for(level)
-
-
-def _stored_where(
-    caller_spans: Table, materialized: MaterializedSpans, rank: int, kind: str
-) -> tuple[ColumnElement[bool], ...]:
-    """The key of one materialized caller's stored pieces of *kind* at *rank*: a prefix of the primary key."""
-    return (
-        caller_spans.c.principal_id == materialized.principal_id,
-        caller_spans.c.stamp == materialized.stamp,
-        caller_spans.c.keeps_folders == materialized.keeps_folders,
-        caller_spans.c.level_rank == rank,
-        caller_spans.c.kind == kind,
-    )
-
-
-def _stored_arms(
-    column: Column[Any],
-    caller_spans: Table,
-    materialized: MaterializedSpans,
-    rank: int,
-    found: Pieces,
-    profile: DialectProfile,
-) -> list[tuple[FromClause, ColumnElement[bool]]]:
-    """The stored rows of each piece kind *found* holds, with the join term that seeks *column* from them.
-
-    Bound pieces unpacked by ``unnest`` offer no index to seek from the
-    entries, so Postgres drives the join from them. ``OFFSET 0`` keeps the
-    stored rows a subquery Postgres plans alone, which offers none either,
-    so they drive the same way; SQLite's join keyword already holds them.
-    """
-    fenced = profile.range_source == "unnest"
-
-    def stored(kind: str, name: str, *columns: Column[Any]) -> Subquery:
-        rows = select(*columns).where(*_stored_where(caller_spans, materialized, rank, kind))
-        return (rows.offset(0) if fenced else rows).subquery(name)
-
-    arms: list[tuple[FromClause, ColumnElement[bool]]] = []
-    if found.points:
-        points = stored("pt", "m_pts", caller_spans.c.lo)
-        arms.append((points, column == points.c.lo))
-    if found.opens:
-        opens = stored("rng", "m_rng", caller_spans.c.lo, caller_spans.c.hi)
-        arms.append((opens, and_(column > opens.c.lo, column < opens.c.hi)))
-    return arms

@@ -63,7 +63,7 @@ from sqlalchemy.exc import DBAPIError, DisconnectionError, IntegrityError, Opera
 from sqlalchemy.util import greenlet_spawn
 from ulid import ULID
 
-from vfs.authority import EVERYONE_NAME, Authority, Principal
+from vfs.authority import EVERYONE_NAME
 from vfs.models import encoded_at_creation
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.models.vector import NativeEmbeddingConfig
@@ -77,21 +77,13 @@ from vfs.storage.backends.database.dialects import (
     driver_origin,
     is_insufficient_privilege,
     is_retryable,
-    op_execution_options,
     topology_execution_options,
-    write_execution_options,
 )
 from vfs.storage.backends.database.durability import probe_durability
 from vfs.storage.backends.database.failures import engine_error_data
 from vfs.storage.backends.database.retention import DEFAULT_TRASH_DAYS, checked_trash_days
-from vfs.storage.backends.database.rights import posture_row, resolve_authority
+from vfs.storage.backends.database.rights import posture_row
 from vfs.storage.backends.database.rights_history import first_touch_row
-from vfs.storage.backends.database.rights_materialization import (
-    RIGHTS_MATERIALIZATION_NAME,
-    is_materialized,
-    materialize_caller,
-    should_materialize,
-)
 from vfs.storage.backends.database.schemas import (
     SchemaStep,
     ensure_schema,
@@ -106,10 +98,10 @@ from vfs.storage.grants import LEVEL_RANK
 from vfs.vid import VidMint
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Mapping
 
     from sqlalchemy.engine import URL, Connection
-    from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncConnection
     from sqlalchemy.pool import Pool, PoolProxiedConnection
 
     from vfs.embedding import EmbeddingProvider
@@ -119,9 +111,6 @@ if TYPE_CHECKING:
     from vfs.storage.grants import Posture
 
 _log: Final = logging.getLogger(__name__)
-
-RIGHTS_QUEUE: Final = 256
-"""The callers the background writer holds queued; each entry is a name and a flag."""
 
 # The one warning a storage logs when it is built on a dialect no tuned profile serves.
 _UNSUPPORTED_DIALECT: Final = (
@@ -246,8 +235,6 @@ class EngineHost(EngineCore):
         # ``_again`` asks a running task for one more pass once it finishes.
         self._analysis: asyncio.Task[None] | None = None
         self._again = False
-        self._rights_mat_task: asyncio.Task[None] | None = None
-        self._rights_mat_queue: dict[tuple[str, bool], None] = {}
         # Facts about the store's health found by work that outlived the call
         # that started it, each carried once by the next public mutating verb.
         self._advisories: list[ResultError] = []
@@ -257,7 +244,6 @@ class EngineHost(EngineCore):
         self._replaces = self._profile.statistics_listing is not None
         if self._replaces:
             event.listen(self.engine.sync_engine, "checkout", self._replace_stale)
-        event.listen(self.engine.sync_engine, "before_cursor_execute", _name_background_statement, retval=True)
 
     @property
     def tuned(self) -> bool:
@@ -441,87 +427,6 @@ class EngineHost(EngineCore):
             if current is not None and current.cancelling():
                 raise
 
-    def request_rights_materialization(self, principal_id: str, *, keeps_folders: bool) -> None:
-        """Queue *principal_id* for its stored spans, resolved when the background writer reaches it.
-
-        The queue holds names alone, at most :data:`RIGHTS_QUEUE` of them,
-        the oldest dropped past it: a caller dropped is queued again by its
-        next read, which finds its spans still unstored.
-        """
-        key = (principal_id, keeps_folders)
-        if key in self._rights_mat_queue:
-            return
-        if len(self._rights_mat_queue) >= RIGHTS_QUEUE:
-            self._rights_mat_queue.pop(next(iter(self._rights_mat_queue)))
-        self._rights_mat_queue[key] = None
-        if self._rights_mat_task is None or self._rights_mat_task.done():
-            self._rights_mat_task = asyncio.create_task(
-                self._materialize_rights_loop(), name=RIGHTS_MATERIALIZATION_NAME
-            )
-
-    async def settle_rights_materialization(self) -> None:
-        """Wait for any queued background rights materialization pass to finish."""
-        while (task := self._rights_mat_task) is not None and not task.done():
-            await asyncio.wait({task})
-
-    async def stop_rights_materialization(self) -> None:
-        """Clear pending materializations and cancel any active background task before engine dispose."""
-        self._rights_mat_queue.clear()
-        task = self._rights_mat_task
-        if task is None or task.done():
-            return
-        if not task.cancelling():
-            task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
-
-    async def _materialize_rights_loop(self) -> None:
-        """Drain the queue: each caller resolved at its current stamp, then written slice by slice.
-
-        A failure drops that caller alone, logged once at ``WARNING``; its
-        reads go on through bound values until a later read queues it again.
-        """
-        while self._rights_mat_queue:
-            principal_id, keeps_folders = next(iter(self._rights_mat_queue))
-            del self._rights_mat_queue[(principal_id, keeps_folders)]
-            try:
-                await self._materialize_rights(principal_id, keeps_folders)
-            except (SQLAlchemyError, OSError) as exc:
-                _log.warning("stored spans for principal %r were not written: %s", principal_id, driver_origin(exc))
-
-    async def _materialize_rights(self, principal_id: str, keeps_folders: bool) -> None:
-        """Resolve *principal_id* in a read transaction; write its spans unless its stamp is stored or moved."""
-        async with self.session_factory() as session:
-            options = op_execution_options(self.profile, writer=False)
-            await session.connection(execution_options={**options, BEGIN_TAG: RIGHTS_MATERIALIZATION_NAME})
-            who = Authority.of(Principal(principal_id))
-            budget = self.membership_budget
-            found = await resolve_authority(
-                session, self.tables, self.profile, budget, who, None, keeps_folders=keeps_folders
-            )
-            if isinstance(found, ResultError) or found.stamp is None or not should_materialize(found):
-                return
-            if await is_materialized(session, self.tables, principal_id, found.stamp, keeps_folders):
-                return
-        await materialize_caller(
-            self._commit_rights_slice,
-            self.tables,
-            self.profile,
-            self.parameter_budget,
-            principal_id=principal_id,
-            stamp=found.stamp,
-            keeps_folders=keeps_folders,
-            resolution=found,
-        )
-
-    async def _commit_rights_slice(self, work: Callable[[AsyncSession], Awaitable[None]]) -> None:
-        """Run one slice of the background writer in a writer transaction of its own, and commit it."""
-        async with self.session_factory() as session:
-            options = write_execution_options(self.profile)
-            await session.connection(execution_options={**options, BEGIN_TAG: RIGHTS_MATERIALIZATION_NAME})
-            await work(session)
-            await session.commit()
-
     def take_advisories(self, result: A) -> A:
         """*result* with every held advisory appended, once, for a public mutating verb at its return.
 
@@ -574,10 +479,7 @@ class EngineHost(EngineCore):
         pass a close cut short leaves running closes its own connection.
         """
         try:
-            try:
-                await self.stop_analysis()
-            finally:
-                await self.stop_rights_materialization()
+            await self.stop_analysis()
         finally:
             # The ready latch falls with its connectivity: the next op re-runs
             # the idempotent first touch instead of serving off a stale latch.
@@ -1101,12 +1003,3 @@ def _dotted(version: tuple[int, ...]) -> str:
 def _version_tuple(raw: str) -> tuple[int, ...]:
     """A version string's numeric components: ``"0.8.1"`` and sqlite-vec's ``"v0.1.6"`` both parse."""
     return tuple(int(part) for part in raw.lstrip("v").split(".") if part.isdigit())
-
-
-def _name_background_statement(
-    conn: Connection, _cursor: object, statement: str, parameters: Any, _context: object, _many: bool
-) -> tuple[str, Any]:
-    """*statement*, closed by the background rights writer's name when its connection carries that tag."""
-    if conn.get_execution_options().get(BEGIN_TAG) == RIGHTS_MATERIALIZATION_NAME:
-        return f"{statement} /* {RIGHTS_MATERIALIZATION_NAME} */", parameters
-    return statement, parameters

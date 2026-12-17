@@ -231,9 +231,6 @@ class TestBuildVFSTables:
             "vfs_grants",
             "vfs_memberships",
             "vfs_principal_closure",
-            "vfs_rights_span_state",
-            "vfs_rights_spans",
-            "vfs_rights_roads",
             "vfs_rights_history",
             "vfs_rights_history_subjects",
             "vfs_trash_history",
@@ -266,7 +263,7 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_owner_id"] == ["owner_id", "path"]
 
     def test_the_schema_format_is_42(self) -> None:
-        # Adds vfs_principal_closure, vfs_rights_span_state, vfs_rights_spans, and vfs_rights_roads.
+        # Adds vfs_principal_closure, and on PostgreSQL the range of paths and the level in the grants key.
         assert SCHEMA_FORMAT_VERSION == 42
 
     def test_the_grants_key_carries_the_level_on_postgres_alone(self, tables: VFSTables) -> None:
@@ -284,7 +281,7 @@ class TestBuildVFSTables:
     def test_postgres_alone_makes_the_path_range_type_with_the_grants(self, schema: str | None, named: str) -> None:
         """Guards: a statement holding a caller's grants as ranges of paths with no type that orders by bytes."""
 
-        def created(url: str) -> list[str]:
+        def emitted(url: str) -> list[str]:
             statements: list[str] = []
 
             def record(sql: object, *args: object, **kwargs: object) -> None:
@@ -294,7 +291,7 @@ class TestBuildVFSTables:
             build_vfs_tables(schema=schema).metadata.create_all(engine, checkfirst=False)
             return statements
 
-        made = {url: created(url) for url in ("sqlite://", "postgresql://")}
+        made = {url: emitted(url) for url in ("sqlite://", "postgresql://")}
         assert [sql for sql in made["sqlite://"] if PATH_RANGE_TYPE in sql] == []
         [created] = [sql for sql in made["postgresql://"] if PATH_RANGE_TYPE in sql]
         assert f'CREATE TYPE {named} AS RANGE (subtype = text, collation = "C")' in created
