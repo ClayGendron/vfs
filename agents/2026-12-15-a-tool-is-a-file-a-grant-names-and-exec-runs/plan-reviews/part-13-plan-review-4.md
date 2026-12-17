@@ -96,7 +96,14 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-Awaits the part's author.
+Answered on 2026-12-17 in the part's section "Answers to the fourth review of 2026-12-17". Each finding was checked against the lane's tree at `7b404760` and held; none needed a ruling. The answers have not been reviewed.
+
+- H1: decision 28a answers a 401 whose starter was already answered, by its deadline or its cancellation, as one on a walk nobody waits on: no entry, no instant, no `rejected`, every joiner a lost connection, unsent; decisions 21, 22, 34 and 43 point at it. The test of decision 28a gains the case; choice 20.
+- H2: "What the code does today" says what `HttpObservation` records and that the SDK swallows a failed GET of the stream; decision 30 records a 401 on the stream's GET on the connection's owner, the carrier then stops the connection's requests, and a 401 on the closing request is not recorded; decision 34 reads the stream's 401 there. `test_a_token_that_expired_refuses_no_caller` gains the stream.
+- H3: decision 32 is replaced by the fix text's meaning: no connection goes through a proxy the environment names, as built, and no `trust_env` is added. "What the code does today", the Scope, the production page's line and the reversals follow; the two proxy tests are replaced by `test_no_client_reaches_the_environments_proxy`; choice 19.
+- M1: decision 25a proves a root at or beneath a per-caller server by its rung alone for a caller with no live connection and writes one record at the server's path with words of its own; part 15's decision 21 and its test are restated; `test_a_search_opens_nothing_at_any_root` is widened; choice 21.
+- L1: decision 10a hands each reader the caller's owner, or a mark that there is none carrying the server's pool; the Scope follows.
+- L2: decision 26a's reason is restated as the fix text gives it.
 
 ## Verdict
 
