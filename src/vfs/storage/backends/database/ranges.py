@@ -633,6 +633,11 @@ def _held_where(read: GrantsRead, narrowed: Sequence[ColumnElement[bool]], at: S
     holds one row at most: a list of prefixes in one term would leave
     the planner a read of the whole table wherever it believes the
     table small.
+
+    The read is index-only, so until a vacuum has marked the grants'
+    pages all-visible it costs about one heap block a grant row, and the
+    low figure holds once one has: 50,000 grants over 100 principals were
+    measured at 50,749 blocks before and 837 after.
     """
     grants, closure = read.grants, read.closure
     own = select(literal(read.subject, closure.c.ancestor_id.type).label("id"))
