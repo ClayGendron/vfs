@@ -512,7 +512,8 @@ def test_dest_entry_converts_validation_error_into_invalid_at_global_dest() -> N
 async def test_gate_cross_copy_refuses_a_destination_its_mount_reserves_in_the_face_words() -> None:
     """Mutant: drop the destination check, and a pair a direct caller built under ``/.vfs`` reaches the write gate.
 
-    A router call cannot reach this check: its own mutation grammar and meta guard refuse such a destination first.
+    It calls the module function directly: a direct caller can reach this guard, while the router's own
+    mutation grammar and meta guard refuse such a destination before it.
     """
     fs, _src, _dst = await _two_mounts()
     src_mount = fs._resolve_terminal(Path("/src/f.txt")).mount
@@ -532,7 +533,8 @@ async def test_gate_cross_copy_refuses_a_destination_its_mount_reserves_in_the_f
 async def test_cross_copy_refusal_answers_invalid_for_a_first_page_destination_no_file_can_take() -> None:
     """Mutant: drop the blank entry's refusal arm, and a destination at a mount's root reaches the write judgement.
 
-    A router call cannot send such a pair: a mount's root is busy to a copy before any proof runs.
+    It calls the module function directly with a pair it builds: a direct caller can reach this guard, while
+    the router never sends such a pair, refusing a copy onto a mount's root as busy before any proof runs.
     """
     fs, _src, _dst = await _two_mounts()
     assert (await fs.write(path="/src/f.txt", content="hi", authority=SYSTEM)).success
