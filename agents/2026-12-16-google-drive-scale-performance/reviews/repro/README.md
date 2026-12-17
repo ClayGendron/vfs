@@ -1,6 +1,6 @@
-# Reproduction scripts of the 2026-12-16 code review
+# Reproduction scripts of the code reviews
 
-Each folder is one lens of [the review](../2026-12-16-code-review.md). The scripts are kept as they were run. They are evidence and a starting point, not a suite: nothing runs them, and nothing lints them.
+Each folder is one lens of [the 2026-12-16 review](../2026-12-16-code-review.md), except `rev140`, which is the one lens of [the 2026-12-17 review](../2026-12-17-code-review-path-ordered-search.md). The scripts are kept as they were run. They are evidence and a starting point, not a suite: nothing runs them, and nothing lints them.
 
 They were run from a scratch tree with four checkouts built side by side (`dev`, and the three heads the review names), one virtual environment each, against PostgreSQL 16.16 with pgvector 0.8.1 on port 15416, role `vfs`. The absolute paths and database names inside them belong to that tree and must be changed before a script is run again. A script named in the review is the one closest to the finding; a finding's figure may come from a variant of it run with other arguments.
 
@@ -17,5 +17,6 @@ They were run from a scratch tree with four checkouts built side by side (`dev`,
 | `travscale139` | traversal: plans, limits, index cost | `fc2cb009` |
 | `remote-pg` | every verb through the latency proxy, poolers, timeouts, locks | all four |
 | `lead` | the latency proxy and the sweep statement printer | all four |
+| `rev140` | path-ordered search: stale numbers at scale, two-corpus exactness, owner rows, source mutants | `6f672981` |
 
 The latency proxy, `lead/latency_proxy.py`, stands between a client and a PostgreSQL server. It delays each direction by a set time and counts connections, round trips and bytes each way; a round trip is a client flight that follows a server flight. `python latency_proxy.py --listen 15500 --upstream 15416 --delay-ms 5 --stats-port 15501` starts it, and `python latency_proxy.py --query 15501 --reset` prints the counters as JSON and clears them.
