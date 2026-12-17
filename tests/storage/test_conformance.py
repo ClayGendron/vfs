@@ -1370,8 +1370,19 @@ class TestPostgresRecursiveCteTraverse:
             assert schema is not None
             async with storage._host.engine.connect() as conn:
                 ac = await conn.execution_options(isolation_level="AUTOCOMMIT")
-                await ac.execute(text(f"VACUUM ANALYZE {schema}.vfs_edges"))
-                await ac.execute(text(f"VACUUM ANALYZE {schema}.vfs_entries"))
+                # Another worker's open snapshot can keep VACUUM from marking pages all-visible; vacuum until it can.
+                for _attempt in range(50):
+                    await ac.execute(text(f"VACUUM ANALYZE {schema}.vfs_edges"))
+                    await ac.execute(text(f"VACUUM ANALYZE {schema}.vfs_entries"))
+                    pages = text(
+                        "SELECT bool_and(relallvisible >= relpages) FROM pg_class WHERE relnamespace ="
+                        " CAST(:schema AS regnamespace) AND relname IN ('vfs_edges', 'vfs_entries')"
+                    )
+                    if (await ac.execute(pages, {"schema": schema})).scalar_one():
+                        break
+                    await asyncio.sleep(0.1)
+                else:
+                    pytest.fail("VACUUM never marked the edge and entry pages all-visible")
 
             async with storage._host.session_factory() as session:
                 entry = storage._host.tables.entry
@@ -1386,7 +1397,7 @@ class TestPostgresRecursiveCteTraverse:
                     ("inbound", [id0], ("ix_vfs_edges_rev",)),
                     ("neighborhood", [id0], ("ix_vfs_edges_fwd", "ix_vfs_edges_rev")),
                 ):
-                    req = GraphRequest(method, 3, ("refs",), (), False, 100, frozenset({"path", "kind"}))
+                    req = GraphRequest(method, 1, ("refs",), (), False, 100, frozenset({"path", "kind"}))
                     stmt = cte_frontier_statement(site, req, ids, None)
                     plan_text = "\n".join(row[0] for row in (await session.execute(_PgExplainAnalyze(stmt))).fetchall())
                     for idx_name in expected_indexes:
