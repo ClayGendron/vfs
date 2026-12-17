@@ -97,7 +97,16 @@ Primitives: the part composes Namespace and Entry (an entry no storage stores, a
 
 ## Disposition
 
-Awaits the author.
+Answered by the author on 2026-12-17, in the part's section "Answers to the review of 2026-12-17"; the answers are not reviewed again.
+
+- H1: answered in the text. Decision 15 states the mechanism (one `rungs_at` before the machine is made, the machine handed only the words held at `contribute`, the host's `Start` answering `not_found` for an unheld host word, no crate change) and what every route answers for an unheld word, as a host's tool at the same rung, shown by a third probe; `man`, `which` and `--help` print a manual in a line only where the machine holds the word, and at `read` the manual is reached by `read` and by `exec` with `--help`. Decision 16, the Scope and the tests follow.
+- M1: answered in the text. A failed question refuses the line with the errors `ask_rungs` answered; new test; choice 10 holds the other side.
+- M2: answered in the text. "Builds on", "What the code does today", decisions 11, 14 and 17, the cost table and "Not checked" restated as the built tree has them; the capabilities test is dropped, since decision 17 already holds there.
+- L1: the cost row and decision 16 say one rights question for a caller with no name.
+- L2: the session test runs `/bin/cat` of a file of more than 32,768 characters.
+- L3: decision 14 says `exec` with `--help` alone asks `read` of a caller with no name and answers the manual.
+- L4: decision 9 refuses a grant and a revoke beneath a shipped path; decision 14 starts the machine on `"$@"`.
+- L5: the ruling stands and is built as ruled; choice 1 records the finding.
 
 ## Verdict
 
