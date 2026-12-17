@@ -632,3 +632,20 @@ async def test_which_prints_a_words_path_and_type_still_names_it_a_builtin(fs: A
     for line, answer in answers.items():
         ran = await fs.cli(line, authority=ANN)
         assert (ran.exit_code, ran.stdout) == answer, line
+
+
+async def test_a_short_spelling_is_held_at_its_own_path_by_a_caller_with_no_name() -> None:
+    for opened, shut in (("trav", "traverse"), ("traverse", "trav")):
+        kernel = AsyncVirtualFileSystem(storage=InMemoryStorage())
+        try:
+            assert (await kernel.write(path="/a.md", content="a\n", authority=SYSTEM)).success
+            assert (await kernel.set_posture("/", "read", authority=SYSTEM)).success
+            assert (await kernel.set_posture(f"/bin/{opened}", "contribute", authority=SYSTEM)).success
+            manual = (await kernel.read("/bin/traverse", authority=ANON)).rows[0].content
+            helped = await kernel.cli(f"{opened} --help", authority=ANON)
+            assert (helped.exit_code, helped.stdout) == (0, manual)
+            assert (await kernel.cli(f"{opened} outbound /a.md", authority=ANON)).exit_code == 0
+            refused = await kernel.cli(f"{shut} outbound /a.md", authority=ANON)
+            assert refused.exit_code == 126 and "Permission denied" in refused.stderr
+        finally:
+            await kernel.close()
