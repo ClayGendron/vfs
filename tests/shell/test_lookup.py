@@ -624,7 +624,7 @@ async def test_each_refusal_prints_bashs_line() -> None:
             await fs.write(path="/work/bin.exe", data=b"\x7fELF\x00\x01\x02", executable=True, authority=SYSTEM)
         ).success
         assert (await fs.write(path="/work/bad.sh", content="if then\n", executable=True, authority=SYSTEM)).success
-        assert (await fs.set_posture("/bin/deploy", "read", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin/deploy", "list", authority=SYSTEM)).success
         assert (await fs.grant("/bin/deploy", "bob", "contribute", authority=SYSTEM)).success
         assert (await fs.grant("/bin/fail_deadline", "bob", "contribute", authority=SYSTEM)).success
 
@@ -651,7 +651,7 @@ async def test_each_refusal_prints_bashs_line() -> None:
         assert r_dir.exit_code == 126 and "Is a directory" in r_dir.stderr
         assert [e.kind for e in r_dir.errors] == []
 
-        # 5. no bit, tool held at read, policy denial -> 126 Permission denied
+        # 5. no bit, tool held at list, policy denial -> 126 Permission denied
         r_nobit = await fs.cli("/work/nobit.sh", authority=ANN)
         assert r_nobit.exit_code == 126 and "Permission denied" in r_nobit.stderr
         assert [e.kind for e in r_nobit.errors] == []
@@ -924,7 +924,7 @@ async def test_the_nth_lookup_or_call_ends_a_line_and_a_feed_does_not() -> None:
 
 
 async def test_piped_input_tells_nothing_of_a_tool_the_caller_may_not_call(tmp_path: FsPath) -> None:
-    """echo x | name reveals nothing of a tool held below contribute vs an unregistered name."""
+    """echo x | name reveals nothing of a tool held below read vs an unregistered name."""
     storage = SQLiteStorage(path=tmp_path / "pipe.db")
     fs = AsyncVirtualFileSystem(storage=storage)
     try:
@@ -941,9 +941,10 @@ async def test_piped_input_tells_nothing_of_a_tool_the_caller_may_not_call(tmp_p
 
         fs.add_tool(takes_in)
         fs.add_tool(no_in)
-        assert (await fs.set_posture("/bin", "none", authority=SYSTEM)).success
-        assert (await fs.grant("/bin/takes_in", "bob", "read", authority=SYSTEM)).success
-        assert (await fs.grant("/bin/no_in", "bob", "read", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin/takes_in", "none", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin/no_in", "none", authority=SYSTEM)).success
+        assert (await fs.grant("/bin/takes_in", "bob", "list", authority=SYSTEM)).success
+        assert (await fs.grant("/bin/no_in", "bob", "list", authority=SYSTEM)).success
 
         # Warm grant caches.
         await fs.cli("echo x | unknown_warm", authority=ANN)
@@ -965,7 +966,7 @@ async def test_piped_input_tells_nothing_of_a_tool_the_caller_may_not_call(tmp_p
         assert [(e.kind, e.message) for e in r_reg.errors] == [(e.kind, e.message) for e in r_unreg.errors]
         assert reg_stmts == unreg_stmts
 
-        # Caller at read (below contribute): stdin-taking tool vs non-stdin tool -> identical 126, zero schema leak.
+        # Caller at list (below read): stdin-taking tool vs non-stdin tool -> identical 126, zero schema leak.
         stmts.clear()
         r_ro_in = await fs.cli("echo x | takes_in", authority=BOB)
         ro_in_stmts = len(stmts)
@@ -978,7 +979,7 @@ async def test_piped_input_tells_nothing_of_a_tool_the_caller_may_not_call(tmp_p
         assert r_ro_in.stderr.replace("takes_in", "X") == r_ro_no.stderr.replace("no_in", "X")
         assert ro_in_stmts == ro_no_stmts
 
-        # Direct exec_takes_input also refuses below contribute with identical statements.
+        # Direct exec_takes_input also refuses below read with identical statements.
         stmts.clear()
         t1 = await fs.exec_takes_input("/bin/takes_in", authority=BOB)
         s1 = len(stmts)
@@ -1167,7 +1168,7 @@ async def test_a_script_that_runs_itself_ends_at_the_depth_of_exec(monkeypatch: 
 
 
 async def test_a_tool_is_found_by_its_bare_name() -> None:
-    """Registered tool runs by bare name on default PATH, type reports /bin/<name>, read->126, none->127."""
+    """Registered tool runs by bare name on default PATH, type reports /bin/<name>, list->126, none->127."""
     fs = AsyncVirtualFileSystem()
     try:
 
@@ -1183,10 +1184,11 @@ async def test_a_tool_is_found_by_its_bare_name() -> None:
 
         fs.add_tool(publish)
         fs.add_tool(rawbytes)
-        assert (await fs.set_posture("/bin", "none", authority=SYSTEM)).success
-        assert (await fs.grant("/bin/publish", "ann", "contribute", authority=SYSTEM)).success
-        assert (await fs.grant("/bin/rawbytes", "ann", "contribute", authority=SYSTEM)).success
-        assert (await fs.grant("/bin/publish", "bob", "read", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin/publish", "none", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin/rawbytes", "none", authority=SYSTEM)).success
+        assert (await fs.grant("/bin/publish", "ann", "read", authority=SYSTEM)).success
+        assert (await fs.grant("/bin/rawbytes", "ann", "read", authority=SYSTEM)).success
+        assert (await fs.grant("/bin/publish", "bob", "list", authority=SYSTEM)).success
 
         r_run = await fs.cli("publish --target staging", authority=ANN)
         assert (r_run.success, r_run.exit_code, r_run.stdout) == (True, 0, "published to staging\n")
@@ -1203,7 +1205,7 @@ async def test_a_tool_is_found_by_its_bare_name() -> None:
         r_type = await fs.cli("type publish", authority=ANN)
         assert (r_type.exit_code, r_type.stdout) == (0, "publish is /bin/publish\n")
 
-        # Tool held at read answers 126.
+        # Tool held at list answers 126.
         r_ro = await fs.cli("publish --target staging", authority=BOB)
         assert r_ro.exit_code == 126 and "Permission denied" in r_ro.stderr
 
