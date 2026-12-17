@@ -213,6 +213,7 @@ async def _read_only_ro() -> AsyncVirtualFileSystem:
     ok(await fs.write(path="/w/keep.txt", content="kept", parents=True, authority=SYSTEM))
     ok(await fs.mkdir("/ro", authority=SYSTEM))
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     ok(await fs.grant("/w", "ada", "read_write", authority=SYSTEM))
     ok(await fs.grant("/ro", "ada", "read", authority=SYSTEM))
     return fs
@@ -248,6 +249,7 @@ async def test_a_command_never_runs_before_its_refused_redirection() -> None:
     ok(await fs.write(path="/w/keep.txt", content="kept", parents=True, authority=SYSTEM))
     ok(await fs.mkdir("/ro", authority=SYSTEM))
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     ok(await fs.grant("/w", "ada", "read_write", authority=SYSTEM))
     ok(await fs.grant("/ro", "ada", "read", authority=SYSTEM))
     result = await fs.cli("{ rm /w/keep.txt; echo done; } > /ro/out.txt; echo status=$?", authority=ADA)
@@ -266,6 +268,7 @@ async def test_a_folder_removed_is_made_again() -> None:
 async def test_two_authorities_see_different_listings() -> None:
     fs = AsyncVirtualFileSystem()
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     ok(await fs.write(path="/ada/notes.md", content="mine", parents=True, authority=SYSTEM))
     ok(await fs.write(path="/grace/plan.md", content="hers", parents=True, authority=SYSTEM))
     ok(await fs.grant("/ada", "ada", "read_write", authority=SYSTEM))
@@ -412,6 +415,7 @@ async def test_an_open_after_a_revoke_is_refused(monkeypatch: pytest.MonkeyPatch
     ok(await fs.mkdir("/w", authority=SYSTEM))
     ok(await fs.write(path="/w/f", content="secret\n", authority=SYSTEM))
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     ok(await fs.grant("/w", "ada", "read", authority=SYSTEM))
 
     async def revoke(n: int) -> None:
@@ -1175,6 +1179,7 @@ async def test_refusals_read_as_unix_errors() -> None:
 async def test_a_closed_storage_reads_as_permission_denied() -> None:
     fs = AsyncVirtualFileSystem()
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     ok(await fs.write(path="/f.txt", content="x", authority=SYSTEM))
     result = await fs.cli("echo y > /g.txt", authority=ADA)
     assert result.exit_code == 1

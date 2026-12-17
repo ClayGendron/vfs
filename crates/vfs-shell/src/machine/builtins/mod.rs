@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use super::exec::{
     self, Ctx, ExecOutcome, Expanded, Flow, Index, Runnable, Status, absolute, assign_array,
     assign_element, assign_scalar, call_function, execute_request, lookup_all_runnable,
-    lookup_first_runnable, resolve_nameref, run_program, run_program_with_path, set_value,
-    subscript, write_or_die,
+    lookup_first_runnable, resolve_nameref, run_program, run_program_with_path,
+    run_refused_builtin, set_value, subscript, write_or_die,
 };
 use super::expand::{self, Mode, expand_single, split_read};
 use super::files::FileReader;
@@ -104,7 +104,12 @@ pub fn builtin_names() -> &'static [&'static str] {
 /// A builtin of the shell: one of bash's own, or a name the line's table runs.
 /// Either is a command word the shell runs itself, at no path.
 pub(crate) fn is_shell_builtin(sh: &Shell, name: &str) -> bool {
-    is_builtin(name) || sh.programs.contains_key(name)
+    is_held_builtin(sh, name) || sh.programs.contains_key(name)
+}
+
+/// A builtin of bash this shell's caller may run: one its line was not handed as refused.
+pub(crate) fn is_held_builtin(sh: &Shell, name: &str) -> bool {
+    is_builtin(name) && !sh.refused_builtins.contains(name)
 }
 
 pub fn is_special(name: &str) -> bool {
@@ -264,6 +269,9 @@ pub async fn run(
             let Some(target) = rest.first().cloned() else {
                 return Ok(0);
             };
+            if sh.refused_builtins.contains(&target) {
+                return run_refused_builtin(ctx, sh, &target, rest.clone()).await;
+            }
             if !is_shell_builtin(sh, &target) {
                 err(sh, "builtin", &format!("{target}: not a shell builtin")).await?;
                 return Ok(1);

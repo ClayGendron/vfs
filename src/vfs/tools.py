@@ -39,7 +39,7 @@ from vfs.binding import INPUT_HINT_LINE, BindingTable
 from vfs.manual_search import ManualFacts, manual_facts
 from vfs.native import extension
 from vfs.paths import MAX_SEGMENT_LENGTH, Path, seam_address
-from vfs.shell.manuals import SPELLINGS
+from vfs.shell.manuals import DOT, SPELLINGS
 from vfs.shell.programs import PROGRAMS
 from vfs.shell.unavailable import REFUSED_PROGRAMS
 from vfs.tool_context import AsyncToolContext, ToolContext
@@ -229,12 +229,13 @@ def check_tool_name_available(name: str, existing: Collection[str]) -> None:
 
 
 def shipped_words() -> tuple[str, ...]:
-    """Every command word vfs ships in ``/bin``, in order: the shell's programs, the host's, and each short spelling.
+    """Every command word vfs ships in ``/bin``, in order: bash's builtins, the shell's and host's programs, spellings.
 
-    No builtin of bash is among them: each acts on the shell that runs it, so it has no path.
+    Every builtin of bash is among them but ``.``, a name no path can hold beneath ``/bin``: bash runs it as
+    ``source``, so it is held wherever ``source`` is.
     """
-    _builtins, _keywords, library = _native_shell_sets()
-    return tuple(sorted({*library, *PROGRAMS, *SPELLINGS}))
+    builtins, _keywords, library = _native_shell_sets()
+    return tuple(sorted({*(builtins - {DOT}), *library, *PROGRAMS, *SPELLINGS}))
 
 
 def compile_tool(descriptor: Tool) -> CompiledTool:

@@ -22,6 +22,12 @@ SHELL_BRAND: Final = "vfs shell"
 SPELLINGS: Final[dict[str, str]] = {"trav": "traverse"}
 """Short names for host programs; each runs the program it names and prints that program's manual."""
 
+DOT: Final = "."
+"""The builtin bash also spells ``source``; the path gate reads ``/bin/.`` as ``/bin``, so it is listed nowhere."""
+
+DOT_HELD_AT: Final = "source"
+"""The word whose path decides ``.``: bash runs the two as one builtin, so ``.`` is held exactly where it is."""
+
 VERB_MANUALS: Final[dict[str, str]] = {
     "edit": """\
 Usage: edit [-a] PATH OLD NEW

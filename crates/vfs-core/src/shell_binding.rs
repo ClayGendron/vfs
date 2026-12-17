@@ -118,7 +118,7 @@ impl ShellMachine {
     /// `host_programs` are the program names the host resolves at each start, as `programs`
     /// are the library's.
     #[new]
-    #[pyo3(signature = (source, *, env, cwd, name, args, stdin, programs, pid, host_programs=Vec::new(), limits=None, fuel=None, deadline=None, brand=None, host_manuals=Vec::new(), host_spellings=Vec::new(), default_path=None, refused_programs=Vec::new()))]
+    #[pyo3(signature = (source, *, env, cwd, name, args, stdin, programs, pid, host_programs=Vec::new(), limits=None, fuel=None, deadline=None, brand=None, host_manuals=Vec::new(), host_spellings=Vec::new(), default_path=None, refused_programs=Vec::new(), refused_builtins=Vec::new()))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -139,6 +139,7 @@ impl ShellMachine {
         host_spellings: Vec<(String, String)>,
         default_path: Option<String>,
         refused_programs: Vec<String>,
+        refused_builtins: Vec<String>,
     ) -> PyResult<Self> {
         let config = Config {
             env,
@@ -158,6 +159,7 @@ impl ShellMachine {
             host_spellings,
             default_path: default_path.unwrap_or_else(|| Config::default().default_path),
             refused_programs,
+            refused_builtins,
         };
         let start = wire::encode_start(source, &config);
         let cancelled = Arc::new(AtomicBool::new(false));

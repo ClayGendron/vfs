@@ -791,6 +791,7 @@ async def test_a_served_grep_leaves_out_a_file_the_caller_may_list_but_not_read(
     ok(await fs.write(path="/s/open.txt", content="alpha open\n", parents=True, authority=SYSTEM))
     ok(await fs.write(path="/s/secret.txt", content="alpha secret\n", authority=SYSTEM))
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     ok(await fs.grant("/s", "agent", "list", authority=SYSTEM))
     ok(await fs.grant("/s/open.txt", "agent", "read", authority=SYSTEM))
     served = await run_line(fs, "grep -r alpha /s", AGENT, cwd="/", env=ENVIRONMENT)
@@ -841,6 +842,7 @@ async def test_a_verb_answer_cut_short_prints_what_it_holds_and_says_so(
 async def test_grants_of_a_path_the_caller_cannot_see_reads_as_its_unix_error() -> None:
     fs = await _graph()
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     result = await fs.cli("grants /g/a.md; echo $?", authority=Authority.of(Principal("grace")))
     await fs.close()
     assert (result.stdout, result.stderr) == ("1\n", "grants: /g/a.md: No such file or directory\n")
@@ -1402,6 +1404,7 @@ async def test_a_refusal_names_the_list_as_the_line_wrote_it_and_a_hidden_direct
     ok(await fs.write(path="/secret/list", content="/d\n", parents=True, authority=SYSTEM))
     ok(await fs.write(path="/secret/s.md", content="refund\n", authority=SYSTEM))
     ok(await fs.set_posture("/", "none", authority=SYSTEM))
+    ok(await fs.set_posture("/bin", "read", authority=SYSTEM))
     ok(await fs.grant("/d", "agent", "read", authority=SYSTEM))
     absent = "No such file or directory\n"
     for name, words in (("glob", "'*'"), ("search", "refund"), ("traverse", "inbound"), ("grep", "-l refund")):

@@ -307,6 +307,7 @@ async def test_a_change_at_a_path_the_caller_may_not_change_is_refused_for_right
     """The leak test: a stale stamp never tells a caller with no right to change a file that it changed."""
     await rival(fs, "/d/a.md", "first")
     assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+    assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
     assert (await fs.grant("/d", "bob", "read", authority=SYSTEM)).success
     assert (await fs.grant("/d", "ann", "read_write", authority=SYSTEM)).success
     writer = await fs.session("room", audience=["ann", "bob"], actor="ann-bot")
@@ -426,6 +427,7 @@ async def test_a_read_refused_for_rights_leaves_a_stamp_that_holds_no_vid(fs: As
     """A read masked for rights is answered as a file that is not there, and is remembered as one."""
     await rival(fs, "/d/a.md", "first")
     assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+    assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
     session = await fs.session("thread-7", principal="ann")
 
     refused = await session.read("/d/a.md")
@@ -1215,8 +1217,11 @@ async def test_every_other_verb_of_a_line_is_the_file_systems_own(op: Op) -> Non
     direct = await getattr(fs, op)(**CALLS[op], authority=session.authority)
     through = await getattr(guard, op)(**CALLS[op], authority=session.authority)
 
-    assert through == direct and len(storage.calls) == 2
-    assert storage.calls[0] == storage.calls[1] and storage.authorities == [session.authority] * 2
+    # A search asks the rights of the shipped words too; whatever is sent, the guard sends the same.
+    half = len(storage.calls) // 2
+    assert through == direct and half in (1, 2) and len(storage.calls) == 2 * half
+    assert storage.calls[:half] == storage.calls[half:]
+    assert storage.authorities == [session.authority] * len(storage.calls)
     await fs.close()
 
 

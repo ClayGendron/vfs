@@ -42,8 +42,8 @@ fs.add_tool(word_count)
 Close `/bin` with a posture of `"none"`, then grant each caller the rung they need on each tool:
 
 - `"list"` lets a caller see the tool's name in `ls /bin` and `stat /bin/<name>` as a bare file row, without reading its manual.
-- `"read"` lets a caller read the tool's manual at `/bin/<name>`.
-- `"contribute"` marks the tool executable (`x`) for that caller and permits running it.
+- `"read"` lets a caller read the tool's manual at `/bin/<name>`, marks the tool executable (`x`) for that caller, and permits running it.
+- `"contribute"` adds linking from the tool with an edge.
 
 A caller who holds `"none"` sees the exact same result as if the tool were never registered.
 
@@ -66,7 +66,7 @@ assert "/bin/word_count" not in bob_ls.paths
 assert "/bin/grep" in bob_ls.paths
 ```
 
-`/bin` also lists every word the shell runs itself, such as `grep`, `sort` and `search`, each with its manual. A posture or a grant at `/bin` decides the host's tools for a named caller and leaves the words to it: every named caller is shown them and may run them, and a grant at a word's path is refused. A caller with no name is the other case. The posture decides the words for it as it decides the tools: a posture at `/bin` closes the host's tools and the shell's words together for it, and a posture at one word's path, such as `"contribute"` at `/bin/wc`, opens or closes that word alone. A short spelling is its own word: `trav` is held at `/bin/trav`, so close it beside `/bin/traverse`. Where no posture was set, a caller with no name holds every word. To keep a named caller from running a word through `exec`, register a [policy](../reference/glossary.md#policy) on `ExecStep` that denies the step at `/bin/<word>`.
+`/bin` also lists every word the shell runs itself, such as `grep`, `sort` and `search`, each with its manual. A word is held as a host's tool is, by every caller, named or not: `read` at its path runs it. A posture at `/bin` decides the host's tools and the shell's words together, and a posture or a grant at one word's path, such as `"read"` at `/bin/wc`, opens or closes that word alone. A grant or a revoke at a word's path is taken. A host that closes its root closes the shell too, and gives it back by a posture or a grant of `"read"` at `/bin`. A short spelling is its own word: `trav` is held at `/bin/trav`, so close it beside `/bin/traverse`. Where no posture was set, every caller holds every word.
 
 ## Step 4: Read the Manual
 
@@ -98,11 +98,11 @@ Output schema:
 
 ## Step 5: Call the Tool with `exec`
 
-Grant `contribute` at `/bin/word_count` to run the tool. You can call it with words (options and positional operands), with connected `stdin`, with `arguments=`, or with `--json` followed by the JSON object text (or `--json -` to read the JSON object from `stdin`). Pass `--help` as the first word at `read` to print the manual without running host code:
+Grant `read` at `/bin/word_count` to run the tool. You can call it with words (options and positional operands), with connected `stdin`, with `arguments=`, or with `--json` followed by the JSON object text (or `--json -` to read the JSON object from `stdin`). Pass `--help` as the first word at `read` to print the manual without running host code:
 
 ```python
 await fs.grant(
-    "/bin/word_count", "ada", "contribute", authority=system
+    "/bin/word_count", "ada", "read", authority=system
 )
 
 # Words, arguments=, and stdin bind through one table.
@@ -288,7 +288,7 @@ Where a mount answers too, the kernel's merge places every row by one BM25 over 
 
 ## Operational Notes
 
-- **Validators run before policies or approvals.** Any Pydantic validator (such as `AfterValidator`) on a tool's parameter runs for every caller who holds `contribute` before host policies or approvals are asked. Keep validators pure, side-effect-free, and non-blocking.
+- **Validators run before policies or approvals.** Any Pydantic validator (such as `AfterValidator`) on a tool's parameter runs for every caller who holds `read` before host policies or approvals are asked. Keep validators pure, side-effect-free, and non-blocking.
 - **Do not block the event loop.** An `async def` tool body or a validator that performs blocking work without awaiting holds the kernel's event loop — and every call on that file system — until it returns.
 - **Cancellation on the blocking face.** On `VirtualFileSystem`, `close()` waits for cancelled tasks on its background loop thread. An `async def` tool body that catches `asyncio.CancelledError` and never returns will hold `VirtualFileSystem.close()` open.
 - **Do not send secrets as tool arguments.** The [call log](../reference/call-log.md) keeps the arguments passed to `exec` (as given in `args` or `arguments=`) for the log's lifetime, including refused calls.

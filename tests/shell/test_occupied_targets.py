@@ -200,6 +200,7 @@ async def _guarded(engine: str, tmp_path: Path) -> AsyncGenerator[AsyncVirtualFi
             assert (await fs.write(path=path, content=body, parents=True, authority=SYSTEM)).success
         assert (await fs.revoke("/", "ada", authority=SYSTEM)).success
         assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
         assert (await fs.grant("/rw", "ada", "read_write", authority=SYSTEM)).success
         assert (await fs.grant("/ro", "ada", "read", authority=SYSTEM)).success
         yield fs
@@ -266,6 +267,7 @@ async def test_a_replacement_is_judged_as_the_caller_where_the_transfer_reaches_
         assert (await fs.write(path="/dst/b", content="dst-b\n", parents=True, authority=SYSTEM)).success
         assert (await fs.revoke("/", "ada", authority=SYSTEM)).success
         assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
         assert (await fs.grant("/src", "ada", source_right, authority=SYSTEM)).success
         assert (await fs.grant("/dst", "ada", "add", authority=SYSTEM)).success
         result = await fs.cli(f"{line}; echo st=$?", authority=ADA)

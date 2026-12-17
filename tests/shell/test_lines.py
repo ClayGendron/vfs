@@ -56,6 +56,21 @@ class _Hops:
         monkeypatch.setattr(host_module, "call_offloaded", counted)
 
 
+class _Asked:
+    """Each router a line asked its rights question of: the line's first act once it holds its turn."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.routers: list[Any] = []
+        original = AsyncVirtualFileSystem._shell_words_held
+        asked = self
+
+        async def counted(self: Any, *, authority: Authority) -> Any:
+            asked.routers.append(self)
+            return await original(self, authority=authority)
+
+        monkeypatch.setattr(AsyncVirtualFileSystem, "_shell_words_held", counted)
+
+
 class _Gate:
     """Every request a line's host answers waits here; ``inside`` counts the requests that arrived."""
 
@@ -169,19 +184,19 @@ async def _ends_and_hands_on(
 ) -> Run:
     """Start ``first`` on the only turn, queue a line behind it, and return that line's answer.
 
-    The line behind must make its machine within a counted number of loop turns of ``first`` ending,
-    so a turn that is never given back fails here and does not wait out the line's deadline.
+    The line behind must ask its rights question, its first act on the turn, within a counted number
+    of loop turns of ``first`` ending, so a turn never given back fails here and waits out no deadline.
     """
-    hops = _Hops(monkeypatch)
+    asked = _Asked(monkeypatch)
     turns = asyncio.Semaphore(1)
     holder = asyncio.ensure_future(first(turns))
     await asyncio.sleep(0)
-    behind = asyncio.create_task(run_line(AsyncVirtualFileSystem(), "echo after", ADA, turns=turns))
+    fs = AsyncVirtualFileSystem()
+    behind = asyncio.create_task(run_line(fs, "echo after", ADA, turns=turns))
     await asyncio.sleep(0)
     assert turns.locked(), "the first line holds the only turn"
     await asyncio.gather(holder, return_exceptions=True)
-    # The first line made one machine, or tried to; the line behind makes the second.
-    if not await _ticked(lambda: len(hops.made) == 2):
+    if not await _ticked(lambda: fs in asked.routers):
         behind.cancel()
         pytest.fail("the line behind never took the turn the first line ended with")
     return await behind
@@ -289,15 +304,15 @@ async def test_a_line_nested_in_a_line_runs_on_its_callers_turn(monkeypatch: pyt
     ok = await fs.write(path="/x", content="x", authority=SYSTEM)
     assert ok.success
     assert (await fs.grant("/", "ada", "read_write", authority=SYSTEM)).success
-    hops = _Hops(monkeypatch)
+    asked = _Asked(monkeypatch)
     nested: list[Run] = []
     stat = fs.stat
 
     async def nesting(*args: Any, **kwargs: Any) -> Any:
-        made = len(hops.made)
+        before = len(asked.routers)
         inner = asyncio.ensure_future(fs.cli("echo inner", authority=ADA))
-        # A nested line that waited for its caller's turn would make no machine here, ever.
-        if not await _ticked(lambda: len(hops.made) > made):
+        # A nested line that waited for its caller's turn would never ask its rights question here.
+        if not await _ticked(lambda: len(asked.routers) > before):
             inner.cancel()
             pytest.fail("the nested line waited for the turn its own caller holds")
         nested.append(await inner)

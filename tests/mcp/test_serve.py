@@ -1714,6 +1714,8 @@ async def attest_env(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_AttestEn
         for user in ("c", "d"):
             assert (await fs.grant("/room2.txt", user, "read", authority=SYSTEM)).success
         assert (await fs.grant("/bridge.txt", "bridge", "read", authority=SYSTEM)).success
+        for user in ("a", "b", "c", "d", "bridge"):
+            assert (await fs.grant("/bin", user, "read", authority=SYSTEM)).success
 
         real_verifier = verifier()
         verify_calls: list[str] = []
@@ -2044,6 +2046,8 @@ async def room_env() -> AsyncIterator[tuple[AsyncVirtualFileSystem, Any, str]]:
         ).success
         assert (await fs.grant("/shared.txt", "a", "read", authority=SYSTEM)).success
         assert (await fs.grant("/shared.txt", "b", "read", authority=SYSTEM)).success
+        for user in ("a", "b", "bridge"):
+            assert (await fs.grant("/bin", user, "read", authority=SYSTEM)).success
         tok = sign(lawful_claims(sub="bridge", kind="service", scope=ATTEST_MEMBERS_SCOPE))
         app = await http_app(fs, HttpTransport(token_verifier=verifier()))
         yield fs, app, tok
@@ -2722,6 +2726,7 @@ async def test_a_served_exec_runs_a_stored_script_as_the_request_authority() -> 
     try:
         assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
         assert (await fs.grant("/scripts", "alice", "read", authority=SYSTEM)).success
+        assert (await fs.grant("/bin", "alice", "read", authority=SYSTEM)).success
         script = "cat\necho warn >&2\nexit 7\n"
         assert (
             await fs.write(path="/scripts/echo.sh", content=script, parents=True, executable=True, authority=SYSTEM)
@@ -2754,14 +2759,14 @@ async def test_a_served_exec_runs_a_stored_script_as_the_request_authority() -> 
         await fs.close()
 
 
-async def test_a_served_exec_calls_a_tool_at_contribute() -> None:
-    """Over ``/mcp/verbs``, calling a registered tool refuses ``read`` with 126 and runs once at ``contribute``."""
+async def test_a_served_exec_calls_a_tool_at_read() -> None:
+    """Over ``/mcp/verbs``, calling a registered tool refuses ``list`` with 126 and runs once at ``read``."""
     calls: list[str] = []
     fs = _fs_with_tools(None, _part10_tool("run_job", calls))
     try:
         assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
-        assert (await fs.grant("/bin/run_job", "bob", "read", authority=SYSTEM)).success
-        assert (await fs.grant("/bin/run_job", "alice", "contribute", authority=SYSTEM)).success
+        assert (await fs.grant("/bin/run_job", "bob", "list", authority=SYSTEM)).success
+        assert (await fs.grant("/bin/run_job", "alice", "read", authority=SYSTEM)).success
 
         app = await http_app(fs, HttpTransport(token_verifier=verifier()))
         alice_tok = sign(lawful_claims(sub="alice"))
@@ -2792,16 +2797,18 @@ async def test_a_served_exec_calls_a_tool_at_contribute() -> None:
 async def test_serve_refuses_each_posture_that_lets_a_nameless_caller_call_a_tool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Across all eight posture shapes, ``serve`` refuses open rows and names the tool where anonymous >= contribute."""
+    """Across the posture shapes, ``serve`` refuses open rows and names the tool where anonymous >= read."""
     cases: tuple[tuple[str, tuple[tuple[str, str], ...], bool, bool], ...] = (
         ("default", (), True, True),
-        ("root read", (("/", "read"),), False, False),
+        ("root read", (("/", "read"),), True, True),
         ("root read, head contribute", (("/", "read"), ("/bin", "contribute")), True, True),
         ("root read, tool contribute", (("/", "read"), ("/bin/publish", "contribute")), True, True),
-        ("root read, tool add", (("/", "read"), ("/bin/publish", "add")), True, False),
+        ("root read, tool add", (("/", "read"), ("/bin/publish", "add")), True, True),
         ("root read, meta root read_write", (("/", "read"), ("/.vfs", "read_write")), True, True),
-        ("root contribute, head read", (("/", "contribute"), ("/bin", "read")), True, False),
-        ("root none, tool read", (("/", "none"), ("/bin/publish", "read")), False, False),
+        ("root contribute, head read", (("/", "contribute"), ("/bin", "read")), True, True),
+        ("root contribute, head list", (("/", "contribute"), ("/bin", "list")), True, False),
+        ("root none, tool read", (("/", "none"), ("/bin/publish", "read")), True, True),
+        ("root none, tool list", (("/", "none"), ("/bin/publish", "list")), False, False),
     )
 
     for label, postures, expects_refusal, expects_named in cases:
@@ -2888,7 +2895,7 @@ async def test_the_refusal_and_the_warning_read_to_the_letter(
     fs_none = _fs_with_tools(None, _part10_tool("alpha"))
     try:
         assert (await fs_none.set_posture("/", "contribute", authority=SYSTEM)).success
-        assert (await fs_none.set_posture("/bin", "read", authority=SYSTEM)).success
+        assert (await fs_none.set_posture("/bin", "list", authority=SYSTEM)).success
         with pytest.raises(ValueError) as exc_none:
             await serve(fs_none, transport="http", token_verifier=verifier(), allow_open=False)
         assert (
@@ -2945,12 +2952,12 @@ async def test_allow_open_logs_every_callable_tool(
         assert len(captured) == 1
         assert "serving tools" not in captured[0].getMessage()
 
-        # Open posture below contribute at every tool -> mount warning only, 0 tool warnings
+        # Open posture below read at every tool -> mount warning only, 0 tool warnings
         captured.clear()
         fs_add = _fs_with_tools(None, _part10_tool("alpha"))
         try:
-            assert (await fs_add.set_posture("/", "read", authority=SYSTEM)).success
-            assert (await fs_add.set_posture("/bin/alpha", "add", authority=SYSTEM)).success
+            assert (await fs_add.set_posture("/", "contribute", authority=SYSTEM)).success
+            assert (await fs_add.set_posture("/bin/alpha", "list", authority=SYSTEM)).success
             await serve(fs_add, transport="http", token_verifier=verifier(), allow_open=True)
         finally:
             await fs_add.close()
@@ -2958,6 +2965,25 @@ async def test_allow_open_logs_every_callable_tool(
         assert "serving tools" not in captured[0].getMessage()
     finally:
         parent_logger.removeHandler(handler)
+
+
+async def test_the_serve_check_names_a_tool_readable_by_a_caller_with_no_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``read`` at ``/`` with one host's tool and no writable mount refuses ``serve`` and names the tool."""
+    started = _stub_transports(monkeypatch)
+    fs = _fs_with_tools(None, _part10_tool("alpha"))
+    try:
+        assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+        assert tuple(await fs.open_mounts()) == ()
+        with pytest.raises(ValueError) as refused:
+            await serve(fs, transport="http", token_verifier=verifier(), allow_open=False)
+        assert str(refused.value) == (
+            "refusing to serve; a caller with no name could call: /bin/alpha; pass allow_open=True to override"
+        )
+        assert started == []
+    finally:
+        await fs.close()
 
 
 async def test_the_refusal_holds_twenty_names_and_a_count() -> None:
@@ -3182,14 +3208,14 @@ async def test_a_root_with_grants_and_no_rungs_at_names_nothing_and_starts(
 
 
 async def test_no_rights_are_read_where_the_check_has_nothing_to_say(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Zero ``rungs_at`` calls when no posture is open or when a posture is open with no tools registered."""
+    """One ``rungs_at`` call on a closed root with tools, since reading a tool runs it; none with no tools."""
     _stub_transports(monkeypatch)
 
-    # Closed posture with tools registered
+    # Closed posture with tools registered: the one question that finds no tool a caller with no name could run
     storage_closed = InMemoryStorage()
     fs_closed = _fs_with_tools(storage_closed, _part10_tool("alpha"))
     try:
-        assert (await fs_closed.set_posture("/", "read", authority=SYSTEM)).success
+        assert (await fs_closed.set_posture("/", "none", authority=SYSTEM)).success
         calls_closed: list[Any] = []
         orig = storage_closed.rungs_at
 
@@ -3199,7 +3225,7 @@ async def test_no_rights_are_read_where_the_check_has_nothing_to_say(monkeypatch
 
         monkeypatch.setattr(storage_closed, "rungs_at", spy_closed)
         await serve(fs_closed, transport="http", token_verifier=verifier(), allow_open=False)
-        assert calls_closed == []
+        assert len(calls_closed) == 1
     finally:
         await fs_closed.close()
 
@@ -3428,7 +3454,7 @@ async def test_serve_names_a_servers_tools_a_nameless_caller_could_call(
         assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
         assert (await fs.set_posture("/bin/alpha", "contribute", authority=SYSTEM)).success
         assert (await fs.set_posture("/mcp/maps/tools/geocode", "contribute", authority=SYSTEM)).success
-        assert (await fs.set_posture("/mcp/maps/tools/hidden", "read", authority=SYSTEM)).success
+        assert (await fs.set_posture("/mcp/maps/tools/hidden", "list", authority=SYSTEM)).success
 
         with pytest.raises(ValueError) as exc:
             await serve(fs, transport="http", token_verifier=verifier(), allow_open=False)

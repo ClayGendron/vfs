@@ -579,10 +579,32 @@ pub(super) async fn dispatch(
     {
         return call_function(ctx, sh, &def, words).await;
     }
+    if sh.refused_builtins.contains(name) {
+        return run_refused_builtin(ctx, sh, name, words).await;
+    }
     if builtins::is_builtin(name) {
         return builtins::run(ctx, sh, name, words, args).await;
     }
     run_program(ctx, sh, name, words).await
+}
+
+/// The status a refused special builtin ends its shell with, whatever its lookup answered.
+pub const REFUSED_SPECIAL_STATUS: i32 = 126;
+
+/// A builtin its caller may not run: looked up on `PATH` as a word the caller lacks, `.` as `source`.
+/// A special builtin then ends the shell that runs it, so no check it steers is passed.
+pub async fn run_refused_builtin(
+    ctx: &Ctx<'_>,
+    sh: &mut Shell,
+    name: &str,
+    words: Vec<String>,
+) -> Status {
+    let looked_up = if name == "." { "source" } else { name };
+    let status = run_program(ctx, sh, looked_up, words).await?;
+    if builtins::is_special(name) {
+        return Err(Flow::Exit(REFUSED_SPECIAL_STATUS));
+    }
+    Ok(status)
 }
 
 /// Dispatch to the injected library program runner, if one was configured.

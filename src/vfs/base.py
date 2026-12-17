@@ -83,9 +83,7 @@ from vfs.catalogue import (
     dispatch_view_batch,
     dispatch_view_fanout,
     dispatch_view_single,
-    is_shipped_path,
     shipped_catalogue,
-    shipped_seams,
     words_held,
 )
 from vfs.cursor import Cursor
@@ -326,7 +324,6 @@ from vfs.tool_edges import (
     anchor_entries,
     at_face,
     end_in_view,
-    held_seams,
     prove_seeds,
     prove_tool_ends,
     shown_walk,
@@ -407,9 +404,6 @@ _NO_RIGHT_AT_TMP: Final = "no right is stored at or beneath /tmp: a session's fo
 
 # A write that states the executable bit, to a mount whose storage keeps none, is refused with these words.
 _KEEPS_NO_BIT: Final = "the storage mounted here keeps no executable bit"
-
-# Refusal detail when a grant or revoke names a path of a program vfs ships.
-_SHIPPED_GRANT_DETAIL: Final = "a program vfs ships is held by every named caller"
 
 # The text a word vfs ships is run on by exec: its name and words arrive as positional words, never parsed.
 _WORD_LINE: Final = '"$@"'
@@ -1792,7 +1786,7 @@ class AsyncVirtualFileSystem(Kernel):
         return self._mcp.names()
 
     async def _shell_words_held(self, *, authority: Authority) -> frozenset[str] | list[ResultError]:
-        """The words vfs ships that *authority* holds at ``contribute``, by one rights question, or its errors."""
+        """The words vfs ships that *authority* holds at ``read``, by one rights question, or its errors."""
         root = self._mounts.get(ROOT)
         if root is None:
             return [closed_error()]
@@ -3713,8 +3707,9 @@ class AsyncVirtualFileSystem(Kernel):
         called.
 
         A registered :term:`tool` at ``/bin/<name>`` is run by the kernel for any caller who holds
-        ``contribute`` at that path. Words are bound to the tool's schema by one table of options,
-        operands, and ``@path`` file reads (read as the caller from ``cwd``), or bypassed via
+        ``read`` at that path, the rung ``exec`` asks of everything it runs. Words are bound to the tool's
+        schema by one table of options, operands, and ``@path`` file reads (read as the caller from
+        ``cwd``), or bypassed via
         ``arguments=``, ``["--json", text]``, or ``["--json", "-"]`` reading UTF-8 JSON from
         ``stdin``. Connected ``stdin`` on a word call is bound to the host-named ``stdin=``
         argument or the sole unset required argument whose type accepts input (text, base64, array,
@@ -3728,9 +3723,9 @@ class AsyncVirtualFileSystem(Kernel):
         A word the shell runs itself is listed at ``/bin/<word>`` (``/bin/grep``, ``/bin/sort``) and
         run by ``exec`` in one new shell as the caller: the word, then each of ``args`` as one word,
         never parsed, expanded or split, with ``stdin``, ``cwd`` and ``env`` as for a stored file. Every
-        named caller may run it; a caller with no name needs ``contribute`` at its path and is answered
-        ``unauthenticated`` (126) below it. ``--help`` as the first word prints its manual at ``read``
-        with no shell started, and the words after it and ``stdin`` are ignored. ``arguments`` is
+        caller, named or not, needs ``read`` at its path, by the posture and the grants there; a caller
+        with no name is answered ``unauthenticated`` (126) below it. ``--help`` as the first word prints its
+        manual at ``read`` with no shell started, and the words after it and ``stdin`` are ignored. ``arguments`` is
         refused ``invalid`` (2), since a word has no schema; matching policies judge the
         ``ExecStep``; the system actor is refused ``invalid`` (2); and the input budget and the
         ``exec`` depth are held as for a stored file. The run counts one in the depth of ``exec``,
@@ -4178,7 +4173,7 @@ class AsyncVirtualFileSystem(Kernel):
         The call returns a :class:`Grants` whose ``grants`` holds the grant written. The caller must hold
         ``read_write`` at ``path`` and everywhere beneath it, for every subject it acts for, so nobody
         grants more than it holds. A grant at the path of a word the shell runs itself, such as
-        ``/bin/grep``, or beneath one, is refused ``invalid``: every named caller holds such a word.
+        ``/bin/grep``, is taken as one at a host's tool is: ``read`` there lets the grantee run the word.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
@@ -4244,8 +4239,8 @@ class AsyncVirtualFileSystem(Kernel):
         :meth:`add_mount` set another. Grants still add access on top. The deepest posture that covers a
         path decides what everyone holds there. Only a developer calls this verb, because it changes the
         policy of a whole mount. At ``/bin``, or at the path of a word the shell runs itself such as
-        ``/bin/grep``, a posture decides what a caller with no name is shown and may run of the shell's
-        words, and changes nothing a named caller is shown of them.
+        ``/bin/grep``, a posture decides what every caller, named or not, is shown and may run of the
+        shell's words: ``list`` shows a word, and ``read`` reads its manual and runs it.
 
         The call returns a :class:`Grants`. Its ``grants`` holds the grant written for everyone, and its ``relabel``
         what the relabel of the entries beneath did, once that has run. The caller must hold ``read_write`` at ``path``.
@@ -4771,8 +4766,6 @@ class AsyncVirtualFileSystem(Kernel):
                 f"rights on deleted files follow the live path '{live_trash}'"
             )
             return refused(op, classified(ErrorKind.invalid, full, detail=detail))
-        if op in ("grant", "revoke") and is_shipped_path(self._catalogue, full):
-            return refused(op, classified(ErrorKind.invalid, full, detail=_SHIPPED_GRANT_DETAIL))
         gated_path = ROOT if op in _MEMBERSHIP_OPS else terminal.rel
         subtree = reaches_beneath(op, terminal.rel, kwargs)
         if (err := self._gate_entry(terminal.mount, op, write_rels=(gated_path,), subtree=subtree)) is not None:
@@ -5764,10 +5757,7 @@ class AsyncVirtualFileSystem(Kernel):
             made = await self._make_anchors(self._mounts[ROOT], seams)
             if made is not None:
                 return refused(op, made)
-        plan = tuple(
-            _PlanSlot(mount, {"edges": group, **extra, **self._held_ends(mount, group, seams, who)})
-            for mount, group in groups.values()
-        )
+        plan = tuple(_PlanSlot(mount, {"edges": group, **extra}) for mount, group in groups.values())
         return await self._admit_and_dispatch(
             op,
             Rows[EdgeChange],
@@ -5797,12 +5787,6 @@ class AsyncVirtualFileSystem(Kernel):
         """
         with self._mcp.view(who) as servers:
             yield Tools(self._catalogue, servers, self.shell_deadline_ms())
-
-    def _held_ends(self, mount: Mount, group: Sequence[Edge], seams: set[Path], who: Authority) -> dict[str, object]:
-        """The ``held`` keyword for one mount's edges: the words vfs ships among their tool ends, or nothing."""
-        named = {end for edge in group for end in (edge.source, edge.target) if end in seams}
-        held = held_seams(self._catalogue, mount, named, who) if named else frozenset()
-        return {"held": held} if held else {}
 
     async def _make_anchors(self, mount: Mount, seams: set[Path]) -> ResultError | None:
         """Write, as the system and outside any session, the anchor of each of *seams* the root storage lacks."""
@@ -6141,15 +6125,13 @@ class AsyncVirtualFileSystem(Kernel):
         return await listing.called(ask, mount, op, answer, **kwargs)
 
     def _walk_arguments(self, mount: Mount, kwargs: dict[str, Any]) -> dict[str, Any]:
-        """A walk's keywords for the root storage: a seed at a tool at its seam, and the words vfs ships as held."""
+        """A walk's keywords for the root storage: a seed at a tool at its seam."""
         walked = dict(kwargs)
         if (seed := walked.get("path")) is not None:
             walked["path"] = tool_seam(seed) or seed
         if (seeds := walked.get("paths")) is not None:
             walked["paths"] = [tool_seam(seed) or seed for seed in seeds]
-        who = caller_for(walked.get("authority"), self._default_authority, op="traverse")
-        held = held_seams(self._catalogue, mount, shipped_seams(), who)
-        return {**walked, "held": held} if held else walked
+        return walked
 
     async def _dispatch_view_single(
         self,

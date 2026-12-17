@@ -574,6 +574,9 @@ pub(super) async fn command(ctx: &Ctx<'_>, sh: &mut Shell, args: &[String]) -> S
     let Some(name) = rest.first().cloned() else {
         return Ok(0);
     };
+    if sh.refused_builtins.contains(&name) {
+        return run_refused_builtin(ctx, sh, &name, rest).await;
+    }
     if is_builtin(&name) {
         let args = rest.iter().map(|w| Expanded::Field(w.clone())).collect();
         return Box::pin(run(ctx, sh, &name, rest, args)).await;

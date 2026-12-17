@@ -34,13 +34,12 @@ if TYPE_CHECKING:
     from vfs.storage.backends.database.engine import EngineHost
     from vfs.storage.backends.database.rights import Resolution, WriteGate
     from vfs.storage.grants import PostureRows
-    from vfs.storage.protocol import Held
 
     class GateFor(Protocol):
-        """The storage's write gate for one call: its session, its caller and the verb's rungs, and any held paths."""
+        """The storage's write gate for one call: its session, its caller and the verb's rungs."""
 
         def __call__(
-            self, session: AsyncSession, who: Authority, needs: Needs, /, *, held: Held = ...
+            self, session: AsyncSession, who: Authority, needs: Needs, /
         ) -> Awaitable[WriteGate | ResultError]: ...
 
     ResolveFor = Callable[[AsyncSession, Authority], Awaitable[Resolution | ResultError]]

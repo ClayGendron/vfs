@@ -54,7 +54,7 @@ pub async fn run(
         child.vars.entry(variable).attrs |= vars::EXPORT;
     }
     let ran = Box::pin(async {
-        let outcome = if builtins::is_builtin(&name) {
+        let outcome = if builtins::is_held_builtin(&child, &name) {
             let args = words.iter().cloned().map(Expanded::Field).collect();
             builtins::run(ctx, &mut child, &name, words, args)
                 .await

@@ -1246,7 +1246,7 @@ fn type_command_which_and_hash_report_what_a_command_would_run() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("/first/tool\nw1=0\nw2=1\nw3=1\n"),
+        stdout.contains("/first/tool\nw1=0\n/first/echo\nw2=0\nw3=1\n"),
         "{stdout}"
     );
     assert!(stdout.contains("nb=1\n"), "{stdout}");
@@ -1699,7 +1699,7 @@ fn which_finds_a_shell_word_and_type_names_it_a_builtin() {
             "/bin/grep\nt4=0\n",
             "grep\nc1=0\n",
             "/bin/grep\nw1=0\n",
-            "w2=1\n",
+            "/bin/cd\nw2=0\n",
             "w3=1\n",
         )
     );
@@ -1736,4 +1736,66 @@ fn which_finds_a_shell_word_and_type_names_it_a_builtin() {
         .count();
     assert_eq!(lookups, 1, "{:?}", looked.requests);
     assert_eq!(String::from_utf8(looked.stdout).unwrap(), "from-file\n");
+}
+
+#[test]
+fn a_refused_special_builtin_ends_the_shell_that_runs_it() {
+    let special = [
+        "break", ":", ".", "continue", "eval", "exec", "exit", "export", "readonly", "return",
+        "set", "shift", "times", "trap", "unset",
+    ];
+    // A refused construct (`.`, `eval`, `exec`, `trap`) is refused when the line is parsed, before any word runs.
+    let parsed = |word: &&str| !shell::syntax::REFUSED.iter().any(|(name, _)| name == word);
+    for word in special.into_iter().filter(parsed) {
+        let mut host = world();
+        let make = |host: &MemoryHost| {
+            let mut cfg = config(host, Limits::default());
+            cfg.refused_builtins = vec![word.to_owned()];
+            cfg
+        };
+        for script in [
+            format!("{word}; echo after"),
+            format!("f() {{ {word}; echo inner; }}; f; echo after"),
+        ] {
+            let cfg = make(&host);
+            let out = host.run(&script, cfg);
+            assert_eq!(
+                (out.status, out.stdout.as_slice()),
+                (126, &b""[..]),
+                "{script}"
+            );
+        }
+        let cfg = make(&host);
+        let out = host.run(&format!("( {word} ); echo \"sub $?\""), cfg);
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            "sub 126\n",
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_builtin_is_a_file_on_path() {
+    let mut host = world();
+    let mut cfg = config(&host, Limits::default());
+    cfg.env.push(("PATH".to_owned(), "/bin".to_owned()));
+    cfg.refused_builtins = vec!["cd".to_owned()];
+    let out = host.run("cd /; echo after", cfg);
+    assert_eq!(
+        (out.status, String::from_utf8(out.stdout).unwrap().as_str()),
+        (0, "after\n")
+    );
+    let lookups = |name: &str| {
+        out.requests
+            .iter()
+            .filter(|r| r.contains("Lookup") && r.contains(&format!("/bin/{name}\"")))
+            .count()
+    };
+    assert_eq!(
+        (lookups("cd"), lookups("echo")),
+        (1, 0),
+        "{:?}",
+        out.requests
+    );
 }

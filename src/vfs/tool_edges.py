@@ -22,7 +22,7 @@ from __future__ import annotations
 from collections import deque
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
-from vfs.catalogue import ShippedWord, tool_rungs, tool_stat_row
+from vfs.catalogue import tool_rungs, tool_stat_row
 from vfs.mcp_servers.directory import effective_mcp_deadline, parse_mcp_path, server_tool, tool_leaf_row
 from vfs.mcp_servers.pool import OPEN_TIMEOUT_DETAIL, PoolRefusal
 from vfs.models import EdgeRow, Entry, Node
@@ -131,18 +131,6 @@ async def prove_tool_ends(
         if refusal is not None:
             refusals.append(refusal)
     return refusals
-
-
-def held_seams(catalogue: Catalogue, mount: Mount, seams: Iterable[Path], who: Authority) -> frozenset[Path]:
-    """The *seams* of words vfs ships, which a named caller holds by the catalogue, for a root that serves ``rungs_at``.
-
-    Empty for a caller with no name, the system, and a root that keeps
-    no grants or cannot read them: there the storage's own judgement
-    reads what the kernel's question read.
-    """
-    if who.is_anonymous or who.is_system or root_rights_mode(mount.storage, mount.declared_caps) != "rungs_at":
-        return frozenset()
-    return frozenset(seam for seam in seams if _shipped(catalogue, seam))
 
 
 # ---------------------------------------------------------------------------
@@ -314,12 +302,6 @@ async def _open_servers(tools: Tools, ends: Sequence[ToolEnd], rungs: Mapping[Pa
         if isinstance(opened, PoolRefusal):
             refusals |= {end.face: classified(opened.kind, end.face, detail=opened.detail) for end in named[server]}
     return refusals
-
-
-def _shipped(catalogue: Catalogue, seam: Path) -> bool:
-    """Whether *seam* is the seam address of a word vfs ships in *catalogue*."""
-    entry = catalogue.entries.get(seam.rsplit("/", 1)[-1])
-    return isinstance(entry, ShippedWord) and entry.seam == seam
 
 
 def _judged(

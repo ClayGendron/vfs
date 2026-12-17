@@ -676,19 +676,3 @@ def test_a_join_shares_the_owned_sets_and_computes_its_own_pieces() -> None:
     assert joined.ranges() is not before
     assert sealed.ranges() is before
     assert joined.ranges().owners == before.owners
-
-
-def test_a_held_point_is_that_path_alone_and_a_root() -> None:
-    rights = _held({"/docs": "contribute"}, "contribute")
-
-    held = rights.with_points(["/.vfs/bin/x", "/.vfs/bin/x"])
-
-    assert held.admits("/.vfs/bin/x", None, 0)
-    assert not held.admits("/.vfs/bin/x/y", None, 0) and not held.admits("/.vfs/bin", None, 0)
-    assert held.admits("/docs/a.md", None, 0)
-    assert "/.vfs/bin/x" in held.roots and "/docs" in held.roots
-    assert "/.vfs/bin/x" in held.ranges().arms.points
-    assert held._owned is rights._owned
-    assert rights.with_points([]) is rights
-    whole = Rights.everything("contribute")
-    assert whole.with_points(["/.vfs/bin/x"]) is whole

@@ -180,30 +180,35 @@ async def test_rmedge_to_a_tool_the_caller_cannot_list_is_an_absent_edge() -> No
     assert (await fs.rmedge(**edge, authority=ANN)).rows[0].status == "deleted"
 
 
-async def test_a_named_caller_links_a_shipped_word_on_a_closed_root() -> None:
+async def test_an_edge_at_a_word_is_judged_by_the_callers_rung() -> None:
     fs, storage = await _closed()
     made = _spy(storage, "mkedge")
     edge: dict[str, Any] = {"source": "/docs/a.md", "target": "/bin/grep", "edge_type": "uses"}
+    # Under none at the root a named caller holds no word: the word is absent and the storage never called.
+    assert _failure(await fs.mkedge(**edge, authority=ANN)) == (ErrorKind.not_found, "/bin/grep")
+    assert made == [] and await _anchors(storage) == []
+    assert (await fs.grant("/bin/grep", "ann", "read", authority=SYSTEM)).success
     linked = await fs.mkedge(**edge, authority=ANN)
     assert linked.success, linked.errors
     assert str(linked.rows[0].target) == "/bin/grep"
-    assert made[-1]["held"] == frozenset({Path("/.vfs/bin/grep")})
-    from_word = await fs.mkedge(source="/bin/grep", target="/docs/b.md", edge_type="uses", authority=ANN)
-    assert from_word.success, from_word.errors
+    assert all("held" not in call for call in made)
+    # A source needs contribute at the word, as at a host's tool.
+    from_word: dict[str, Any] = {"source": "/bin/grep", "target": "/docs/b.md", "edge_type": "uses"}
+    assert _failure(await fs.mkedge(**from_word, authority=ANN)) == (ErrorKind.permission_denied, "/bin/grep")
+    assert (await fs.grant("/bin/grep", "ann", "contribute", authority=SYSTEM)).success
+    assert (await fs.mkedge(**from_word, authority=ANN)).success
     home = await fs.write(path="/home/ann/x.md", content="x", parents=True, authority=ANN)
     assert home.success, home.errors
     assert (await fs.mkedge(source="/home/ann/x.md", target="/bin/grep", edge_type="uses", authority=ANN)).success
     # Her walk from either file reaches the word, dressed as its manual's row.
-    walked = _spy(storage, "traverse")
     for start in ("/docs/a.md", "/home/ann/x.md"):
         reached = await fs.traverse("outbound", start, authority=ANN)
         word = next(node for node in reached.nodes if node.path == "/bin/grep")
         assert word.depth == 1 and word.mime_type == "text/plain" and word.executable is True
-    assert all(Path("/.vfs/bin/grep") in call["held"] for call in walked)
     back = await fs.traverse("inbound", "/bin/grep", authority=ANN)
     assert _walked(back)[0] == {"/bin/grep": 0, "/docs/a.md": 1, "/home/ann/x.md": 1}
     assert (await fs.rmedge(**edge, authority=ANN)).rows[0].status == "deleted"
-    # The word is held by the catalogue, and a host's tool beside it is not.
+    # A grant at the word gives no other tool.
     assert _failure(await fs.mkedge(source="/docs/a.md", target="/bin/publish", edge_type="uses", authority=ANN)) == (
         ErrorKind.not_found,
         "/bin/publish",
@@ -213,6 +218,7 @@ async def test_a_named_caller_links_a_shipped_word_on_a_closed_root() -> None:
 
 async def test_a_short_spelling_is_its_own_end() -> None:
     fs, storage = await _closed()
+    assert (await fs.grant("/bin/trav", "ann", "list", authority=SYSTEM)).success
     assert (await fs.mkedge(source="/docs/a.md", target="/bin/trav", edge_type="uses", authority=ANN)).success
     assert {row["path"] for row in await _anchors(storage)} == {"/.vfs/bin/trav"}
 
@@ -254,6 +260,7 @@ async def test_two_tools_are_linked() -> None:
 async def test_an_anchor_is_made_once_and_owned_by_nobody() -> None:
     fs, storage = await _closed()
     assert (await fs.grant("/bin/publish", "ann", "list", authority=SYSTEM)).success
+    assert (await fs.grant("/bin/grep", "ann", "list", authority=SYSTEM)).success
     assert (await fs.mkedge(source="/docs/a.md", target="/bin/publish", edge_type="uses", authority=ANN)).success
     assert (await fs.mkedge(source="/docs/b.md", target="/bin/publish", edge_type="uses", authority=ANN)).success
     together = await asyncio.gather(
@@ -319,6 +326,7 @@ async def test_a_policy_is_shown_the_tools_path_as_an_end() -> None:
         return Decision.allow()
 
     fs, _storage = await _closed()
+    assert (await fs.grant("/bin/grep", "ann", "list", authority=SYSTEM)).success
     fs.add_policy(watch)
     assert (await fs.mkedge(source="/docs/a.md", target="/bin/grep", edge_type="uses", authority=ANN)).success
     assert seen == [("/docs/a.md", "/bin/grep")]
@@ -420,6 +428,7 @@ async def test_a_root_whose_grants_cannot_be_read_refuses_a_tool_end() -> None:
 
 async def test_an_anchor_the_root_cannot_write_refuses_the_batch(monkeypatch: MonkeyPatch) -> None:
     fs, storage = await _closed()
+    assert (await fs.grant("/bin/grep", "ann", "list", authority=SYSTEM)).success
     made = _spy(storage, "mkedge")
 
     async def unwritable(**kwargs: Any) -> Rows[Change]:
@@ -651,6 +660,7 @@ async def test_an_edge_to_a_bare_tool_loses_a_measure_the_storage_answered() -> 
 async def test_a_seed_at_a_tool() -> None:
     fs, _storage = await _closed()
     assert (await fs.grant("/bin/publish", "ann", "list", authority=SYSTEM)).success
+    assert (await fs.grant("/bin/grep", "ann", "list", authority=SYSTEM)).success
     lone = await fs.traverse("outbound", "/bin/publish", authority=ANN)
     assert _walked(lone) == ({"/bin/publish": 0}, [])
     nowhere = await fs.traverse("outbound", "/bin/nope", authority=ANN)
@@ -764,7 +774,7 @@ async def test_a_batch_of_ten_thousand_edges_to_tools_asks_one_rights_question(e
         assert (await fs.write(entries=files, parents=True, authority=SYSTEM)).success
         assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
         assert (await fs.grant("/docs", "ann", "contribute", authority=SYSTEM)).success
-        assert (await fs.grant("/bin/publish", "ann", "list", authority=SYSTEM)).success
+        assert (await fs.grant("/bin", "ann", "list", authority=SYSTEM)).success
         asked, writes = _spy(storage, "rungs_at"), _spy(storage, "write")
         batch = [
             Edge(source=f.path, target=Path("/bin/publish" if n % 2 else "/bin/grep"), edge_type="uses")

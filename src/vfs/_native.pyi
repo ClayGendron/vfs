@@ -125,6 +125,7 @@ class ShellMachine:
         host_spellings: list[tuple[str, str]] = ...,
         default_path: str | None = None,
         refused_programs: list[str] = ...,
+        refused_builtins: list[str] = ...,
     ) -> None: ...
     def step(
         self, replies: list[tuple[str, str, object]]

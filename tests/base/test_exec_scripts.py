@@ -120,6 +120,7 @@ async def test_a_script_lends_its_caller_nothing() -> None:
     fs = AsyncVirtualFileSystem()
     try:
         assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
         assert (await fs.grant("/", "ann", "read_write", authority=SYSTEM)).success
         assert (await fs.write(path="/secret.txt", content="top-secret\n", authority=ANN)).success
         assert (
@@ -341,6 +342,7 @@ async def test_the_refusals_of_a_stored_file(monkeypatch: pytest.MonkeyPatch) ->
     fs = AsyncVirtualFileSystem(shell_budgets={"source_bytes": 1024})
     try:
         assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
         assert (await fs.grant("/pub", "ann", "read", authority=SYSTEM)).success
         assert (await fs.grant("/listed", "ann", "list", authority=SYSTEM)).success
         assert (await fs.mkdir("/pub/dir", parents=True, authority=SYSTEM)).success
@@ -1245,7 +1247,7 @@ async def test_a_script_of_a_bare_line_takes_no_place_of_lines(monkeypatch: pyte
 
 
 async def test_a_script_run_counts_the_statements_of_one_read() -> None:
-    """For a named caller on a warm storage, exec issues exactly the three SQL statements of one read before running."""
+    """For a named caller on a warm storage, exec issues one read's three statements and the line's three."""
     storage = InMemoryStorage()
     fs = AsyncVirtualFileSystem(storage=storage, log=False)
     try:
@@ -1259,7 +1261,8 @@ async def test_a_script_run_counts_the_statements_of_one_read() -> None:
         stmts = recorded_statements(storage)
         ran = await fs.exec("/noop.sh", authority=ANN)
         assert (ran.success, ran.exit_code) == (True, 0)
-        assert len(stmts.verbs()) == 3, stmts.verbs()
+        # The script's line asks the rights of every word once, as every named caller's line does.
+        assert len(stmts.verbs()) == 6, stmts.verbs()
     finally:
         await fs.close()
 

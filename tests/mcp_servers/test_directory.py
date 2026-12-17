@@ -207,7 +207,7 @@ async def test_the_rows_at_each_rung(engine: str, tmp_path: FsPath) -> None:
             st = await fs.stat(d, authority=ALICE)
             assert st.success and st.one().kind == "directory" and st.one().populated == frozenset({"path", "kind"})
 
-        # 4. Named caller at read -> full metadata (executable=False, can_write=False) and readable.
+        # 4. Named caller at read -> full metadata, a tool executable, and readable.
         await fs.grant("/mcp/maps", "alice", "read", authority=SYSTEM)
         for p in (tool_path, prompt_path, index_path, res_path):
             st = await fs.stat(
@@ -217,7 +217,7 @@ async def test_the_rows_at_each_rung(engine: str, tmp_path: FsPath) -> None:
             )
             assert st.success
             row = st.one()
-            assert row.executable is False and row.can_read is True and row.can_write is False
+            assert row.executable is (p == tool_path) and row.can_read is True and row.can_write is False
             rd = await fs.read(p, authority=ALICE)
             assert rd.success and rd.one().content is not None
 

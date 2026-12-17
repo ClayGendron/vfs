@@ -345,6 +345,8 @@ pub struct ShellState {
     pub default_path: Rc<str>,
     /// Bare command names refused outright before `PATH` lookup.
     pub refused_programs: Rc<BTreeSet<String>>,
+    /// Builtins of bash the caller may not run.
+    pub refused_builtins: Rc<BTreeSet<String>>,
     pub hub: HubRef,
     pub dir_stack: Vec<String>,
     /// The mask `umask` sets and prints; the file system, not the shell, gives files their modes.

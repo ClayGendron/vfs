@@ -155,9 +155,6 @@ BIN_SEAM_HEAD: Final = seam_address(BIN_HEAD)
 # Minimum slice width for the first rights question of a paged /bin listing.
 CATALOGUE_SLICE: Final = 256
 
-# Rung required to invoke a registered tool through exec.
-TOOL_CALL_RUNG: Final[Rung] = "contribute"
-
 _tools_log: Final = TOOLS_LOGGER
 
 # Read-rung manual metadata fields (never content, data, or stored history fields).
@@ -188,9 +185,8 @@ class _BinTarget(NamedTuple):
 class ShippedWord:
     """A command word vfs ships in ``/bin``: its name, its face and seam addresses, and its manual.
 
-    It is listed and read as a host's tool is, and ``exec`` of its path runs the shell's own word. A named
-    caller holds ``contribute`` at it with no rights question; a caller with no name holds the rung the
-    root storage answers at its seam, as for a host's tool.
+    It is listed and read as a host's tool is, and ``exec`` of its path runs the shell's own word. Every
+    caller but the system holds the rung the root storage answers at its seam, as for a host's tool.
     """
 
     name: str
@@ -268,19 +264,6 @@ def shipped_catalogue() -> Catalogue:
     names = tuple(entries)
     paths = tuple(entries[name].face for name in names)
     return Catalogue(entries=MappingProxyType(entries), names=names, paths=paths)
-
-
-def is_shipped_path(catalogue: Catalogue, path: Path) -> bool:
-    """Whether *path* is a word vfs ships in ``/bin``, or a path beneath one."""
-    if view_name(path) != "bin" or path == BIN_HEAD:
-        return False
-    return isinstance(catalogue.entries.get(_split_bin_target(path).name), ShippedWord)
-
-
-@functools.cache
-def shipped_seams() -> frozenset[Path]:
-    """The seam addresses of every word vfs ships, the paths a named caller is never asked a rights question at."""
-    return frozenset(entry.seam for entry in shipped_catalogue().entries.values())
 
 
 def catalogue_pending(catalogue: Catalogue) -> dict[str, str]:
@@ -717,7 +700,7 @@ async def answer_bin_search(
             chosen = [name for name in chosen if name != target.name or above or head_named]
     index = await term_index(catalogue.search_index, partial(_catalogue_manuals, catalogue))
     readable = {
-        index.positions[entry.face]: LEVEL_RANK[rung] >= LEVEL_RANK["contribute"]
+        index.positions[entry.face]: LEVEL_RANK[rung] >= LEVEL_RANK[VERB_RUNGS["exec"].primary]
         for name in chosen
         if LEVEL_RANK[rung := rungs[(entry := catalogue.entries[name]).seam]] >= LEVEL_RANK["read"]
     }
@@ -812,7 +795,7 @@ async def answer_bin_takes_stdin(
     places: ToolPlaces | None = None,
     default_deadline_ms: int = 30_000,
 ) -> bool:
-    """Prove mask and ``contribute`` at ``/bin/<name>`` first and return whether *words* accept connected stdin."""
+    """Prove mask and ``read`` at ``/bin/<name>`` first and return whether *words* accept connected stdin."""
     if full == BIN_HEAD or "exec" in mount.deny_ops:
         return False
     parsed = _split_bin_target(full)
@@ -821,7 +804,7 @@ async def answer_bin_takes_stdin(
     rungs = await tool_rungs(mount, (parsed.seam,), who)
     if isinstance(rungs, list):
         return False
-    if LEVEL_RANK[rungs[parsed.seam]] < LEVEL_RANK[TOOL_CALL_RUNG]:
+    if LEVEL_RANK[rungs[parsed.seam]] < LEVEL_RANK[VERB_RUNGS["exec"].primary]:
         return False
     entry = catalogue.entries.get(parsed.name)
     if entry is None:
@@ -857,7 +840,7 @@ async def answer_bin_exec(
     """Execute a registered host tool or a word vfs ships at ``/bin/<name>`` (or print its manual on ``--help``)."""
     parsed = _split_bin_target(full)
     is_help = bool(words) and words[0] == "--help" and arguments is None
-    required_rung: Rung = "read" if is_help else TOOL_CALL_RUNG
+    required_rung = VERB_RUNGS["exec"].primary
 
     rungs = await tool_rungs(mount, (parsed.seam,), who)
     if isinstance(rungs, list):
@@ -1102,7 +1085,7 @@ async def callable_by(
     if mode == "no_grants" or authority.is_system:
         return (*(entry.face for entry in tools), *(entry.face for entry in mcp_tools))
     who_label = "a caller with no name" if authority.is_anonymous else "the caller"
-    need = LEVEL_RANK[TOOL_CALL_RUNG]
+    need = LEVEL_RANK[VERB_RUNGS["exec"].primary]
     callable_paths: list[Path] = []
     groups: list[list[tuple[Path, Path]]] = []
     if tools:
@@ -1122,39 +1105,26 @@ async def callable_by(
 
 
 async def words_held(mount: Mount, who: Authority) -> frozenset[str] | list[ResultError]:
-    """The words vfs ships that *who* holds at ``contribute`` on *mount*, by one rights question of them all.
+    """The words vfs ships that *who* holds at ``read`` on *mount*, by one rights question of them all.
 
-    A named caller holds every word and is asked nothing. A caller with no name is asked one ``rungs_at``
-    of every shipped path, each word judged at its own path, and a question that fails answers its errors.
+    Every caller, named or not, is asked one ``rungs_at`` of every shipped path, each word judged at its
+    own path, and a question that fails answers its errors. A root that keeps no grants asks nothing.
     """
     shipped = shipped_catalogue()
     words = [shipped.entries[name] for name in shipped.names]
     rungs = await tool_rungs(mount, [word.seam for word in words], who)
     if isinstance(rungs, list):
         return rungs
-    need = LEVEL_RANK[TOOL_CALL_RUNG]
+    need = LEVEL_RANK[VERB_RUNGS["exec"].primary]
     return frozenset(word.name for word in words if LEVEL_RANK[rungs[word.seam]] >= need)
 
 
 async def tool_rungs(mount: Mount, seam_paths: Sequence[Path], who: Authority) -> dict[Path, Rung] | list[ResultError]:
     """The rung *who* holds at each seam path on the root *mount*, via ``rungs_at``, or classified errors.
 
-    A named caller holds ``contribute`` at every word vfs ships, so its seams are answered here and left
-    out of the question; a question left with no path is not asked. A caller with no name is asked of all.
+    Every caller is asked of every path, a word vfs ships judged as a host's tool is.
     """
-    if who.is_anonymous:
-        return await ask_rungs(mount.storage, mount.path, mount.declared_caps, seam_paths, who)
-    shipped = shipped_seams()
-    held = [seam for seam in seam_paths if seam in shipped]
-    if not held:
-        return await ask_rungs(mount.storage, mount.path, mount.declared_caps, seam_paths, who)
-    asked = [seam for seam in seam_paths if seam not in shipped]
-    rungs: dict[Path, Rung] | list[ResultError] = {}
-    if asked:
-        rungs = await ask_rungs(mount.storage, mount.path, mount.declared_caps, asked, who)
-        if isinstance(rungs, list):
-            return rungs
-    return {**rungs, **dict.fromkeys(held, TOOL_CALL_RUNG)}
+    return await ask_rungs(mount.storage, mount.path, mount.declared_caps, seam_paths, who)
 
 
 def tool_stat_row(catalogue: Catalogue, seam: Path, rung: Rung, columns: Collection[str] | None) -> EntryRow | None:
@@ -1589,7 +1559,7 @@ def _manual_fields(
         "source": "text",
         "mime_type": "text/plain",
         "size_bytes": len(entry.manual_bytes),
-        "executable": LEVEL_RANK[rung] >= LEVEL_RANK["contribute"],
+        "executable": LEVEL_RANK[rung] >= LEVEL_RANK[VERB_RUNGS["exec"].primary],
     }
     fields: dict[str, Any] = {"path": entry.face, "kind": "file"}
     populated = set(BARE_FIELDS)

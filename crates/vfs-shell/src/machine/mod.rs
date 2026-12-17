@@ -134,6 +134,8 @@ pub struct Config {
     pub default_path: String,
     /// Bare command names refused outright before `PATH` lookup (never reported by `type`/`which`/`hash`).
     pub refused_programs: Vec<String>,
+    /// Builtins of bash the caller may not run: each answers as a file on `PATH` the caller lacks.
+    pub refused_builtins: Vec<String>,
 }
 
 impl Default for Config {
@@ -152,6 +154,7 @@ impl Default for Config {
             host_spellings: Vec::new(),
             default_path: "/bin".to_owned(),
             refused_programs: Vec::new(),
+            refused_builtins: Vec::new(),
         }
     }
 }

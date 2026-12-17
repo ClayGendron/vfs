@@ -62,7 +62,6 @@ from vfs import tool_input as tool_input_module
 from vfs.call_ids import current_call
 from vfs.catalogue import (
     CATALOGUE_SLICE,
-    TOOL_CALL_RUNG,
     TOOL_CHECK_OFFLOAD_BYTES,
     TOOL_CHECK_OFFLOAD_VALUES,
     TOOL_INPUT_BYTES,
@@ -76,6 +75,7 @@ from vfs.mcp_servers import owner as owner_module
 from vfs.mcp_servers import transport as mcp_transport_module
 from vfs.mcp_servers.snapshot import build_snapshot
 from vfs.offload import MEASURE_OFFLOAD_ITEMS
+from vfs.ops import VERB_RUNGS
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind, Outcome, Rows, Run, Rungs, Severity, classified
 from vfs.session import _SESSION_METHODS
@@ -265,7 +265,7 @@ async def test_rung_table_across_verbs_whole_paged_own_path_and_read_head() -> N
         "text/plain",
     )
     assert row_read.size_bytes is not None and row_read.size_bytes > 0
-    assert row_read.executable is False
+    assert row_read.executable is True
     assert row_read.content is None
     for forbidden in ("version", "vid", "created_at", "updated_at", "content_hash", "render_status", "data"):
         assert getattr(row_read, forbidden) is None
@@ -705,10 +705,10 @@ async def test_grant_between_pages_modes_shadowed_rows_mutations_and_storage_cap
     p2 = await fs.ls("/bin", after=str(p1.next_after), limit=1, authority=ANN)
     assert p2.success and p2.paths == ("/bin/b_tool",)
 
-    # Mode fields at read vs contribute.
+    # Mode fields at read and at contribute: read runs a tool.
     mode_cols = frozenset({"can_read", "can_write", "executable"})
     at_read = (await fs.stat("/bin/a_tool", columns=mode_cols, authority=ANN)).one()
-    assert (at_read.can_read, at_read.can_write, at_read.executable) == (True, False, False)
+    assert (at_read.can_read, at_read.can_write, at_read.executable) == (True, False, True)
     assert (await fs.grant("/bin/a_tool", "ann", "contribute", authority=SYSTEM)).success
     at_contrib = (await fs.stat("/bin/a_tool", columns=mode_cols, authority=ANN)).one()
     assert (at_contrib.can_read, at_contrib.can_write, at_contrib.executable) == (True, False, True)
@@ -1160,10 +1160,8 @@ async def test_ten_thousand_tools_rights_and_page_counts(engine: str, tmp_path: 
         asked_widths.clear()
         first_page = await fs.ls("/bin", limit=50, authority=ANN)
         assert first_page.success and len(first_page.rows) == 50
-        # A named caller is asked of no word vfs ships, so the words in the first slice leave it narrower.
-        first_slice = sorted([*shipped_words(), *(f"t{i:05d}" for i in range(10_000))])[:CATALOGUE_SLICE]
-        tools_in_slice = sum(1 for name in first_slice if name.startswith("t0"))
-        assert rungs_calls == 2 and asked_widths[0] == tools_in_slice + 1
+        # A named caller is asked of every name in the first slice, the words vfs ships among them.
+        assert rungs_calls == 2 and asked_widths[0] == CATALOGUE_SLICE + 1
 
         drained, _ = await _drain_ls(fs, "/bin", limit=50, authority=ANN)
         assert _tools_of(tuple(r.path for r in drained)) == expected_visible
@@ -1172,7 +1170,7 @@ async def test_ten_thousand_tools_rights_and_page_counts(engine: str, tmp_path: 
         bob = Authority.of(Principal("bob"))
         rungs_calls = 0
         empty_page = await fs.ls("/bin", limit=50, authority=bob)
-        assert empty_page.success and empty_page.paths == SHIPPED_PATHS and empty_page.next_after is None
+        assert empty_page.success and empty_page.paths == () and empty_page.next_after is None
         assert rungs_calls == 2
 
         # Dense: grant /bin list to carol -> page of 50 finishes in 1 slice call of 256 + head.
@@ -1182,7 +1180,7 @@ async def test_ten_thousand_tools_rights_and_page_counts(engine: str, tmp_path: 
         asked_widths.clear()
         dense_page = await fs.ls("/bin", limit=50, authority=carol)
         assert dense_page.success and len(dense_page.rows) == 50 and dense_page.next_after is not None
-        assert rungs_calls == 1 and asked_widths == [tools_in_slice + 1]
+        assert rungs_calls == 1 and asked_widths == [CATALOGUE_SLICE + 1]
 
 
 # ---------------------------------------------------------------------------
@@ -1262,8 +1260,8 @@ async def test_exec_rung_table_capabilities_mask_head_closed_and_storage_support
     levels: tuple[tuple[str, str, ErrorKind | None, int], ...] = (
         ("none", "u_none", ErrorKind.not_found, 127),
         ("list", "u_list", ErrorKind.permission_denied, 126),
-        ("read", "u_read", ErrorKind.permission_denied, 126),
-        ("add", "u_add", ErrorKind.permission_denied, 126),
+        ("read", "u_read", None, 0),
+        ("add", "u_add", None, 0),
         ("contribute", "u_contrib", None, 0),
         ("read_write", "u_rw", None, 0),
     )
@@ -1282,7 +1280,7 @@ async def test_exec_rung_table_capabilities_mask_head_closed_and_storage_support
             assert not reg_res.success and reg_res.exit_code == expected_code
             assert [e.kind for e in reg_res.errors] == [expected_kind]
             if expected_kind == ErrorKind.permission_denied:
-                assert "contribute" in reg_res.errors[0].message
+                assert "requires read" in reg_res.errors[0].message
             assert body_calls == [] and validator_calls == []
 
         abs_res = await fs.exec("/bin/absent_tool", arguments={"text": "hi"}, authority=who)
@@ -1407,14 +1405,14 @@ async def test_exec_non_leakage_anonymous_and_policy_consultation(tmp_path: FsPa
         assert [(e.kind, e.path, e.message) for e in rw.errors] == [(e.kind, e.path, e.message) for e in rwo.errors]
         assert len(sql_w) == len(sql_wo)
 
-    # Anonymous beneath none, list, read, add -> vfs.unauthenticated (126) for registered and absent alike.
-    for posture in ("none", "list", "read", "add"):
+    # Anonymous beneath none and list -> vfs.unauthenticated (126) for registered and absent alike.
+    for posture in ("none", "list"):
         assert (await f_with.set_posture("/bin", posture, authority=SYSTEM)).success  # type: ignore[arg-type]
         for target in ("/bin/hidden_tool", "/bin/no_such"):
             ans = await f_with.exec(target, arguments={"x": 1}, authority=ANON)
             assert not ans.success and ans.exit_code == 126
             assert [e.kind for e in ans.errors] == [ErrorKind.unauthenticated]
-    assert (await f_with.set_posture("/bin", "contribute", authority=SYSTEM)).success
+    assert (await f_with.set_posture("/bin", "read", authority=SYSTEM)).success
     assert (await f_with.exec("/bin/hidden_tool", arguments={"x": 7}, authority=ANON)).stdout == "7\n"
     await f_with.close()
     await f_without.close()
@@ -3211,8 +3209,8 @@ async def test_words_and_their_object_are_one_call() -> None:
     await fs.close()
 
 
-async def test_a_caller_below_contribute_sees_no_usage() -> None:
-    """Mutant: bind words or reveal Usage/schema before proving contribute."""
+async def test_a_caller_below_read_sees_no_usage() -> None:
+    """Mutant: bind words or reveal Usage/schema before proving read."""
 
     @tool
     def secret_op(target: str, dry_run: bool = False) -> str:
@@ -3227,16 +3225,15 @@ async def test_a_caller_below_contribute_sees_no_usage() -> None:
     for who, expected_kind, expected_code in (
         (ANN, ErrorKind.not_found, 127),
         (Authority.of(Principal("bob")), ErrorKind.permission_denied, 126),
-        (Authority.of(Principal("carol")), ErrorKind.permission_denied, 126),
         (Authority.anonymous(), ErrorKind.unauthenticated, 126),
     ):
         r = await fs.exec("/bin/secret_op", ["--wrong-option", "x"], authority=who)
         assert not r.success and r.exit_code == expected_code and r.errors[0].kind == expected_kind
         assert "Usage:" not in r.stderr and "--target" not in r.stderr
 
-    # Seam check (answer_bin_takes_stdin) also proves contribute first and returns False below contribute.
+    # Seam check (answer_bin_takes_stdin) also proves read first and returns False below read.
     root_mount = fs._mounts[Path("/")]
-    for who in (ANN, Authority.of(Principal("bob")), Authority.of(Principal("carol")), Authority.anonymous()):
+    for who in (ANN, Authority.of(Principal("bob")), Authority.anonymous()):
         assert not await catalogue_module.answer_bin_takes_stdin(
             fs._catalogue, root_mount, Path("/bin/secret_op"), who=who, words=()
         )
@@ -5877,10 +5874,10 @@ async def test_part7_review_regressions(
 
 
 async def test_callable_by_reads_one_rule_of_who_is_asked_and_one_rung() -> None:
-    """``callable_by`` applies the root rights rule and ``TOOL_CALL_RUNG`` across all three root storage kinds."""
-    assert TOOL_CALL_RUNG == "contribute"
+    """``callable_by`` applies the root rights rule and the rung of ``exec`` across all three root storage kinds."""
+    assert VERB_RUNGS["exec"].primary == "read"
 
-    # 1. SupportsRungsAt root: only tools at >= TOOL_CALL_RUNG (contribute/read_write) are returned in name order.
+    # 1. SupportsRungsAt root: only tools at ``read`` or above are returned in name order.
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     try:
         assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
@@ -5898,15 +5895,22 @@ async def test_callable_by_reads_one_rule_of_who_is_asked_and_one_rung() -> None
         assert (await fs.set_posture("/bin/m_contrib", "contribute", authority=SYSTEM)).success
         assert (await fs.set_posture("/bin/z_rw", "read_write", authority=SYSTEM)).success
 
-        assert await callable_by(fs._catalogue, root, ANON) == (Path("/bin/m_contrib"), Path("/bin/z_rw"))
+        assert await callable_by(fs._catalogue, root, ANON) == (
+            Path("/bin/c_read"),
+            Path("/bin/d_add"),
+            Path("/bin/m_contrib"),
+            Path("/bin/z_rw"),
+        )
         assert await callable_by(fs._catalogue, root, SYSTEM) == _tools_of(fs._catalogue.paths)
 
         # Named caller with per-tool grants above the everyone posture.
         assert (await fs.grant("/bin/a_none", "ann", "contribute", authority=SYSTEM)).success
-        assert (await fs.grant("/bin/c_read", "ann", "add", authority=SYSTEM)).success
+        assert (await fs.grant("/bin/b_list", "ann", "read", authority=SYSTEM)).success
         assert (await fs.grant("/bin/d_add", "ann", "read_write", authority=SYSTEM)).success
         assert await callable_by(fs._catalogue, root, ANN) == (
             Path("/bin/a_none"),
+            Path("/bin/b_list"),
+            Path("/bin/c_read"),
             Path("/bin/d_add"),
             Path("/bin/m_contrib"),
             Path("/bin/z_rw"),
@@ -5964,7 +5968,7 @@ async def test_callable_by_reads_one_rule_of_who_is_asked_and_one_rung() -> None
     finally:
         await fs_opaque.close()
 
-    # 4. Connected MCP server tools follow the same root rights rule and TOOL_CALL_RUNG.
+    # 4. Connected MCP server tools follow the same root rights rule and rung.
     snap = build_snapshot(
         server="maps",
         tools=[
@@ -5981,7 +5985,7 @@ async def test_callable_by_reads_one_rule_of_who_is_asked_and_one_rung() -> None
     try:
         assert (await fs_mcp.set_posture("/", "none", authority=SYSTEM)).success
         assert (await fs_mcp.set_posture("/mcp/maps/tools/geo", "contribute", authority=SYSTEM)).success
-        assert (await fs_mcp.set_posture("/mcp/maps/tools/route", "read", authority=SYSTEM)).success
+        assert (await fs_mcp.set_posture("/mcp/maps/tools/route", "list", authority=SYSTEM)).success
         root_mcp = fs_mcp.mounts()[0]
         assert await callable_by(fs_mcp._catalogue, root_mcp, ANON, mcp_snapshots=(snap,)) == (
             Path("/mcp/maps/tools/geo"),
@@ -6125,5 +6129,56 @@ async def test_callable_by_names_no_tool_of_a_per_caller_server_for_no_name(monk
         assert not [p for p in await fs._callable_tools(ANON) if str(p).startswith("/mcp/mail")]
         assert not [p for p in await fs._callable_tools(SYSTEM) if str(p).startswith("/mcp/mail")]
         assert len(server.rpc_seen("initialize")) == 1, "naming the callable tools opens nothing"
+    finally:
+        await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# A tool runs at read
+# ---------------------------------------------------------------------------
+
+
+def _shout_tool() -> Any:
+    @tool(name="shout")
+    def shout(text: str) -> str:
+        """Shout the text back."""
+        return text.upper()
+
+    return shout
+
+
+async def test_a_named_caller_runs_a_tool_it_may_read() -> None:
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        fs.add_tool(_shout_tool())
+        assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+        ran = await fs.exec("/bin/shout", ["--text", "x"], authority=ANN)
+        assert (ran.exit_code, ran.stdout.strip()) == (0, "X"), ran
+        typed = await fs.cli("shout --text y", authority=ANN)
+        assert (typed.exit_code, typed.stdout.strip()) == (0, "Y"), typed
+        assert (await fs.set_posture("/bin/shout", "list", authority=SYSTEM)).success
+        shown = await fs.exec("/bin/shout", ["--text", "x"], authority=ANN)
+        assert shown.exit_code == 126 and [e.kind for e in shown.errors] == [ErrorKind.permission_denied]
+        assert "requires read" in shown.errors[0].message
+        assert (await fs.set_posture("/bin/shout", "none", authority=SYSTEM)).success
+        hidden = await fs.exec("/bin/shout", ["--text", "x"], authority=ANN)
+        assert [e.kind for e in hidden.errors] == [ErrorKind.not_found]
+    finally:
+        await fs.close()
+
+
+async def test_a_caller_with_no_name_runs_a_tool_it_may_read() -> None:
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        fs.add_tool(_shout_tool())
+        assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+        ran = await fs.exec("/bin/shout", ["--text", "x"], authority=ANON)
+        assert (ran.exit_code, ran.stdout.strip()) == (0, "X"), ran
+        typed = await fs.cli("shout --text y", authority=ANON)
+        assert (typed.exit_code, typed.stdout.strip()) == (0, "Y"), typed
+        for level in ("list", "none"):
+            assert (await fs.set_posture("/bin/shout", level, authority=SYSTEM)).success
+            below = await fs.exec("/bin/shout", ["--text", "x"], authority=ANON)
+            assert below.exit_code == 126 and [e.kind for e in below.errors] == [ErrorKind.unauthenticated]
     finally:
         await fs.close()
