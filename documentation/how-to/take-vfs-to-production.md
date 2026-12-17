@@ -109,7 +109,20 @@ A connected server's tool acts outside VFS — it may send messages, mutate exte
 
 Over Streamable HTTP and stdio, the MCP Python SDK reads a plain JSON HTTP reply or a child-process line whole into memory before VFS's descriptor or resource byte bounds apply. Connecting a server is therefore also an act of trust in the size of replies it sends.
 
-Finally, two loggers write a server's URL, query string included. The SDK logs the URL at `DEBUG` and the MCP session id at `INFO` on its own logger, `mcp.client.streamable_http`. The HTTP library the SDK uses logs every request's full URL at `INFO` on the `httpx2` logger. Keep both loggers configured above `INFO` (for example `WARNING`) in production, so session identifiers and query strings are not written to application logs. VFS leaves both loggers as your logging configuration sets them, because that configuration is yours. A URL in `add_mcp` may carry a query, and a key in that query is still a secret in a string: VFS takes no credential for a server yet, so prefer a server that needs none in its URL.
+Finally, two loggers write a server's URL, query string included. The SDK logs the URL at `DEBUG` and the MCP session id at `INFO` on its own logger, `mcp.client.streamable_http`. The HTTP library the SDK uses logs every request's full URL at `INFO` on the `httpx2` logger. Keep both loggers configured above `INFO` (for example `WARNING`) in production, so session identifiers and query strings are not written to application logs. VFS leaves both loggers as your logging configuration sets them, because that configuration is yours. A URL in `add_mcp` may carry a query, and a key in that query is still a secret in a string, so pass a server's secret as `credentials=` and keep it out of the URL.
+
+### A Server That Needs a Credential
+
+A [credential](../reference/glossary.md#credential) is written in one header of a request to the one origin you registered, and in no path, row, reply, error or log record. Six facts bound what that promises.
+
+- **The echo search finds the exact text only.** A reply that holds a credential its connection carried is withheld. A server that returns the credential encoded, in base64 or split across fields, is not caught.
+- **Python cannot wipe a string.** A credential lives in memory until the connection that carries it is dropped.
+- **A withdrawn caller keeps its lists for a while.** When your store stops answering for a caller, that caller keeps reading the lists it holds until its next call or the next refused walk.
+- **`caller_connections` is a count of sockets.** A [per-caller server](../reference/glossary.md#per-caller-server) holds one connection for each actor and set of subjects, and a connection with a session holds a standing stream, and so a socket, while it lives. Where an issuer signs a new actor for each session, a person's connections are bounded only by `caller_connections` and by the hour after which an idle one is closed. A host short of descriptors lowers `caller_connections` and pays an open more often.
+- **A server's walks in progress are bounded by `caller_connections` times `catalogue_bytes`,** 16 GiB at the defaults. That is a bound and not the expected figure; a host that connects a server with long lists lowers one of the two.
+- **No connection goes through a proxy the environment names.** A server reachable only through a proxy is not served.
+
+Inside a credentialed connection the records of `httpx2`, `httpcore2` and the MCP SDK's client are dropped, since a response header or a reply may echo the secret; they pass everywhere else.
 
 ## Step 9: Rebuild After You Upgrade
 

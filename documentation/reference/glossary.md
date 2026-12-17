@@ -268,6 +268,12 @@ Each page is a new read. VFS keeps no snapshot between pages. A file added or re
 
 Some calls take no page. `ls` of a batch of `paths` is refused with `invalid` when it passes `after` or `limit`. So is `glob` with `max_count`. `grep` takes no `after`. The `limit` of `search` is how many [hits](#hit) it returns, not a page.
 
+## Per-caller server
+
+A per-caller server is a [connected server](#connected-server) registered with a [credential store](#credential-store), so that it is called as its caller. It holds one connection for each caller, keyed by the actor and the subjects it acts for, each by name and kind, and each connection carries the [credential](#credential) the store returns for that caller. Each caller is shown the lists the server gave that caller.
+
+A server holds at most `caller_connections` such connections, 1,024 by default, and one no operation has used for an hour is closed by the next operation that looks. A caller with no name is refused before the store is asked. A listing from above and a `search` open no connection. See [Connect an MCP server](../how-to/connect-an-mcp-server.md#a-server-that-needs-a-credential).
+
 ## Policy
 
 A policy is a rule that the host writes as an `async` Python function marked with `@policy`. VFS calls the function just before each matching [step](#step) runs, and the function returns `Decision.allow()` or `Decision.deny(reason)` (or, once asking ships, awaits an [interrupt](#interrupt) asking its caller).
