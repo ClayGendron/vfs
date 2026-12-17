@@ -10,7 +10,7 @@ use super::command::{run_host_outcome, run_library};
 use super::{Ctx, Flow, HostOutcome, absolute};
 use crate::machine::io;
 use crate::machine::shell::Shell;
-use crate::machine::{EntryKind, LookupEntry, ProgramKind, Reply, Request, ValueKind};
+use crate::machine::{EntryKind, Fatal, LookupEntry, ProgramKind, Reply, Request, ValueKind};
 
 /// Why an existing path could not be executed (status 126).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,12 +67,24 @@ pub enum Runnable<T> {
 /// A word with a slash names one candidate resolved against `sh.cwd`. A bare word searches each
 /// colon-separated component of `PATH` (or `sh.default_path` when `use_default_path` is true); an
 /// empty component, or an empty/unset `PATH`, means `sh.cwd`.
-pub fn candidates_for(sh: &Shell, name: &str, use_default_path: bool) -> Vec<String> {
+///
+/// The candidates' bytes are held against the line's memory budget as each one is formed, twice
+/// over since each is held twice until the lookup is answered (in the list, and in the set that
+/// drops repeats or the request that carries them), so a long `PATH` and a long name end the
+/// line at that budget rather than build every candidate. The caller gives back their
+/// `candidate_bytes` once the lookup is answered.
+pub fn candidates_for(
+    sh: &Shell,
+    name: &str,
+    use_default_path: bool,
+) -> Result<Vec<String>, Fatal> {
     if name.is_empty() || name == "." || name == ".." {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     if name.contains('/') {
-        return vec![absolute(sh, name)];
+        let candidate = absolute(sh, name);
+        sh.hub.borrow_mut().charge(candidate_cost(&candidate))?;
+        return Ok(vec![candidate]);
     }
     let path_str = if use_default_path {
         sh.default_path.to_string()
@@ -89,11 +101,18 @@ pub fn candidates_for(sh: &Shell, name: &str, use_default_path: bool) -> Vec<Str
         } else {
             absolute(sh, &format!("{component}/{name}"))
         };
-        if seen.insert(candidate.clone()) {
-            out.push(candidate);
+        if seen.contains(&candidate) {
+            continue;
         }
+        let charged = sh.hub.borrow_mut().charge(candidate_cost(&candidate));
+        if let Err(fatal) = charged {
+            sh.hub.borrow_mut().release(candidate_bytes(&out));
+            return Err(fatal);
+        }
+        seen.insert(candidate.clone());
+        out.push(candidate);
     }
-    out
+    Ok(out)
 }
 
 /// Send one `Lookup` request for `candidates`.
@@ -149,8 +168,11 @@ pub async fn lookup_all_runnable(
     if name.len() > 1 && name.ends_with('/') {
         return Ok(Runnable::Found(Vec::new()));
     }
-    let candidates = candidates_for(sh, name, use_default_path);
-    match lookup_candidates(sh, candidates, None).await? {
+    let candidates = candidates_for(sh, name, use_default_path)?;
+    let held = candidate_bytes(&candidates);
+    let looked = lookup_candidates(sh, candidates, None).await;
+    sh.hub.borrow_mut().release(held);
+    match looked? {
         LookupOutcome::Found {
             candidates,
             entries,
@@ -283,9 +305,12 @@ pub async fn resolve_and_execute(
         }
     }
 
-    let candidates = candidates_for(sh, name, use_default_path);
+    let candidates = candidates_for(sh, name, use_default_path)?;
+    let held = candidate_bytes(&candidates);
     let command = (!has_slash).then(|| name.to_owned());
-    let (candidates, entries) = match lookup_candidates(sh, candidates, command).await? {
+    let looked = lookup_candidates(sh, candidates, command).await;
+    sh.hub.borrow_mut().release(held);
+    let (candidates, entries) = match looked? {
         LookupOutcome::Found {
             candidates,
             entries,
@@ -341,6 +366,19 @@ pub async fn resolve_and_execute(
     Ok(ExecOutcome::NotFound)
 }
 
+/// The bytes [`candidates_for`] held against the memory budget for `candidates`.
+fn candidate_bytes(candidates: &[String]) -> usize {
+    candidates
+        .iter()
+        .map(|candidate| candidate_cost(candidate))
+        .sum()
+}
+
+/// The bytes one candidate is held against the memory budget: its two copies.
+fn candidate_cost(candidate: &str) -> usize {
+    candidate.len().saturating_mul(2)
+}
+
 /// A call the host ended at its bound: the whole allowance it was handed is spent.
 fn timed_out(sh: &Shell, timeout_ms: Option<u64>) -> ExecOutcome {
     if let Some(ms) = timeout_ms {
@@ -364,4 +402,49 @@ async fn host_clock(sh: &mut Shell) -> Result<Option<u64>, Flow> {
         Reply::Text(text) => text.trim().parse().ok(),
         _ => None,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::machine::io::Hub;
+    use crate::machine::{BudgetKey, Config};
+
+    fn shell(memory_limit: usize) -> Shell {
+        let hub = Rc::new(RefCell::new(Hub::new(memory_limit, 1000, 1000)));
+        let config = Config {
+            cwd: "/w".to_owned(),
+            default_path: "/a:/bb:/a:".to_owned(),
+            ..Config::default()
+        };
+        super::super::new_shell(hub, Rc::from(""), &config).unwrap()
+    }
+
+    #[test]
+    fn the_candidates_are_charged_their_bytes_and_given_back_whole_when_one_does_not_fit() {
+        let sh = shell(1000);
+        let before = sh.hub.borrow().memory_used();
+        let candidates = candidates_for(&sh, "tool", true).unwrap();
+        assert_eq!(candidates, ["/a/tool", "/bb/tool", "/w/tool"]);
+        assert_eq!(sh.hub.borrow().memory_used() - before, 44);
+        assert_eq!(candidate_bytes(&candidates), 44);
+        assert!(candidates_for(&sh, "./tool", true).is_ok());
+        assert_eq!(sh.hub.borrow().memory_used() - before, 58);
+
+        let limit = before + 43;
+        let tight = shell(limit);
+        assert_eq!(tight.hub.borrow().memory_used(), before);
+        match candidates_for(&tight, "tool", true) {
+            Err(Fatal::Budget(BudgetKey::MemoryBytes, bound)) => {
+                assert_eq!(bound, limit as u64);
+            }
+            _ => panic!("expected the memory budget to end the lookup"),
+        }
+        assert_eq!(tight.hub.borrow().memory_used(), before);
+        assert!(candidates_for(&shell(before + 13), "./tool", true).is_err());
+    }
 }

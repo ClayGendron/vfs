@@ -1117,6 +1117,57 @@ fn a_command_word_is_looked_up_after_a_function_and_a_builtin() {
 }
 
 #[test]
+fn the_candidates_of_a_lookup_are_held_against_the_memory_budget() {
+    // 1,000 distinct components and a 200-byte name form about 207 KB of candidates from a
+    // line of about 8 KB, so the candidates alone pass a 64 KiB budget.
+    let path: Vec<String> = (0..1000).map(|i| format!("/d{i:04}")).collect();
+    let path = path.join(":");
+    let name = "t".repeat(200);
+    let small = Limits {
+        memory_bytes: 64 << 10,
+        ..Limits::default()
+    };
+    for line in [
+        format!("PATH={path}; {name}"),
+        format!("PATH={path}; type {name}"),
+    ] {
+        let outcome = run(&line, small, |_| {});
+        assert_eq!(
+            outcome.ended,
+            Some(Fatal::Budget(BudgetKey::MemoryBytes, 64 << 10)),
+            "status {}",
+            outcome.status
+        );
+        assert!(
+            !outcome.requests.iter().any(|r| r.contains("Lookup {")),
+            "the candidates are refused before they are sent"
+        );
+    }
+
+    // Under a budget that holds one lookup's candidates but not ten, ten lookups run: each
+    // lookup's candidates are given back once it is answered.
+    let one = Limits {
+        memory_bytes: 512 << 10,
+        ..Limits::default()
+    };
+    let outcome = run(
+        &format!("PATH={path}; for i in 1 2 3 4 5 6 7 8 9 10; do {name}; done; echo $?"),
+        one,
+        |_| {},
+    );
+    assert_eq!(outcome.ended, None, "status {}", outcome.status);
+    assert_eq!(String::from_utf8(outcome.stdout).unwrap(), "127\n");
+    assert_eq!(
+        outcome
+            .requests
+            .iter()
+            .filter(|r| r.contains("Lookup {"))
+            .count(),
+        10
+    );
+}
+
+#[test]
 fn type_command_which_and_hash_report_what_a_command_would_run() {
     let mut host = MemoryHost::new();
     host.add_dir("/work");
