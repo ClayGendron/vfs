@@ -100,7 +100,14 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-Awaits the author.
+Answered on 2026-12-17 in the part's section "Answers to the third review of 2026-12-17". Each finding was checked against the lane's tree at `018683f8` and held; none needed a ruling. The answers have not been reviewed.
+
+- H1: decision 28a, new, and decisions 15, 28, 30, 34 and 43 restated: a walk or an open carries the credential of the operation that started it, a 401 is the starter's alone with `rejected` called once, and a joiner is answered as a lost connection, unsent. One test; choice 17.
+- H2: decisions 10a, 25a, 26a and 26b, new: a reader is handed the caller's snapshot or none; a `search` opens nothing; a batched read opens each per-caller server once, one at a time under its one deadline; `exec_takes_input` opens and gathers where it cannot learn. Four tests; the Scope names `registry.py`, `call.py`, `fanout.py` and `batch.py`; choices 16 and 18.
+- H3: decision 22 gives the caller's instant the owner's built backoff, 250 ms doubling to 30 s, reset on a successful open or a removed entry. One test.
+- M1: "Builds on", "What the code does today" and the Scope restated against `018683f8`, the client given to `open_mcp_client`, and the moved citations restated.
+- M2: decision 30 keeps `HttpObservation` as the one record of status and the new variable as the credential's alone; decisions 31, 34 and 37 read that record; decision 31's reversal of the built `vfs.in_doubt` for a 3xx is written, and listed among the reversals.
+- L1: the Cost's memory line multiplies the walks in progress, 16 GiB at the defaults, and the production page says it.
 
 ## Verdict
 
