@@ -1797,11 +1797,10 @@ async def _rebuild_member_closures(
 ) -> None:
     """Recompute ``vfs_principal_closure`` for *member* and every descendant currently reaching it."""
     closure = tables.principal_closure
-    desc_stmt = select(closure.c.member_id).where(closure.c.ancestor_id == member)
-    descendants = [str(mid) for mid in (await session.execute(desc_stmt)).scalars()]
-    affected = sorted({member, *descendants})
-    for chunk in chunked(affected, budget):
-        await session.execute(delete(closure).where(membership(closure.c.member_id, chunk, profile)))
+    reaching = select(closure.c.member_id).where(closure.c.ancestor_id == member)
+    cleared = delete(closure).where(or_(closure.c.member_id == member, closure.c.member_id.in_(reaching)))
+    gone = await session.execute(cleared.returning(closure.c.member_id))
+    affected = sorted({member, *map(str, gone.scalars())})
     recomputed = await _closures(session, tables, profile, budget, affected)
     if isinstance(recomputed, ResultError):
         return

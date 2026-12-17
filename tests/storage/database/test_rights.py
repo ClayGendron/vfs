@@ -1936,6 +1936,40 @@ async def test_a_lookup_by_subject_reads_the_index(tmp_path: pathlib.Path) -> No
         await storage.close()
 
 
+async def test_the_closure_holds_exactly_what_the_memberships_reach_after_each_removal(
+    storage: InMemoryStorage,
+) -> None:
+    """Guards a removal that leaves a closure row naming a group the member no longer reaches.
+
+    Reads trust every closure row, so an extra one would keep a group's
+    grants on a member it lost; the table is compared whole after each edit.
+    """
+    edges = [
+        ("carol", "group:left"),
+        ("group:left", "group:top"),
+        ("group:right", "group:top"),
+        ("dave", "group:right"),
+        ("carol", "group:right"),
+        ("group:top", "group:all"),
+    ]
+    for member, group in edges:
+        assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
+    for member, group in [("group:top", "group:all"), ("group:left", "group:top"), ("carol", "group:right")]:
+        assert (await storage.remove_member(group=group, member=member, authority=SYSTEM)).success is True
+        edges.remove((member, group))
+        reach: dict[str, set[str]] = {}
+        for principal in {m for m, _ in edges}:
+            frontier = {g for m, g in edges if m == principal}
+            while frontier - reach.setdefault(principal, set()):
+                reach[principal] |= frontier
+                frontier = {g for m, g in edges if m in frontier}
+        host = storage._host
+        async with host.session_factory() as session:
+            closure = host.tables.principal_closure
+            stored = {tuple(row) for row in await session.execute(select(closure.c.member_id, closure.c.ancestor_id))}
+        assert stored == {(m, g) for m, groups in reach.items() for g in groups}, (member, group)
+
+
 async def test_a_rights_change_adds_a_counted_number_of_statements(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2032,6 +2066,9 @@ async def test_a_rights_change_adds_a_counted_number_of_statements(
         assert _count_matching(sent, "DELETE FROM", "vfs_memberships") == 1
         assert _count_matching(sent, "INSERT INTO", "vfs_rights_history (") == 1
         assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 0
+        # The closure rows it rebuilds are found by the one delete that clears them.
+        assert _count_matching(sent, "DELETE FROM", "vfs_principal_closure") == 1
+        assert _count_matching(sent, "SELECT", "vfs_principal_closure") == 0
     finally:
         await storage.close()
 
