@@ -1,0 +1,8 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+print            memory_bytes   48 MiB: exit 0 trapped None fuel_used 37908436 stdout b'ok\n' stderr b''
+numpy            memory_bytes   48 MiB: exit 0 trapped None fuel_used 808692658 stdout b'499500\n' stderr b''
+pandas read_csv  memory_bytes   48 MiB: exit 1 trapped None fuel_used 2266292478 stdout b'' stderr b': 0x1a11680\nobject type name: MemoryError\nobject repr     : MemoryError()\nlost sys.stderr\n'
+pandas read_csv  memory_bytes   64 MiB: exit 1 trapped None fuel_used 4265834264 stdout b'' stderr b"yError\nobject repr     : MemoryError('Unable to allocate output buffer.')\nlost sys.stderr\n"
+pandas read_csv  memory_bytes   96 MiB: exit 0 trapped None fuel_used 4795786905 stdout b'499500\n' stderr b''
+on_output chunks (stream, bytes, cut): [('stdout', 65536, False), ('stdout', 65536, False), ('stdout', 65536, False), ('stdout', 65536, False), ('stdout', 65536, False), ('stdout', 65536, False), ('stdout', 65536, False), ('stdout', 65536, False), ('stdout', 65536, False), ('stdout', 65536, False), ('stdout', 65536, False), ('stdout', 65536, False), ('stdout', 65536, False), ('stdout', 65536, False), ('stdout', 65536, False), ('stdout', 65536, False), ('stdout', 0, True), ('stderr', 4, False)]
+with on_output: stdout 1048576 bytes, stderr b'err\n', truncated ('stdout',)
