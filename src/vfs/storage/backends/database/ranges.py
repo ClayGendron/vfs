@@ -121,7 +121,7 @@ def visible_entries(
     branches = [everyone]
     rank = _stored_rank(caller_spans, materialized, level)
     if rank and caller_spans is not None and materialized is not None:
-        arms = _stored_arms(column, caller_spans, materialized, rank, ranges.arms)
+        arms = _stored_arms(column, caller_spans, materialized, rank, ranges.arms, profile)
         branches += [_range_select(entry, rows, and_(on, *below), profile, entry.c.entry_id) for rows, on in arms]
     else:
         branches += _branches(entry, column, ranges.arms, profile, below)
@@ -528,18 +528,31 @@ def _stored_where(
 
 
 def _stored_arms(
-    column: Column[Any], caller_spans: Table, materialized: MaterializedSpans, rank: int, found: Pieces
+    column: Column[Any],
+    caller_spans: Table,
+    materialized: MaterializedSpans,
+    rank: int,
+    found: Pieces,
+    profile: DialectProfile,
 ) -> list[tuple[FromClause, ColumnElement[bool]]]:
-    """The stored rows of each piece kind *found* holds, with the join term that seeks *column* from them."""
+    """The stored rows of each piece kind *found* holds, with the join term that seeks *column* from them.
+
+    Bound pieces unpacked by ``unnest`` offer no index to seek from the
+    entries, so Postgres drives the join from them. ``OFFSET 0`` keeps the
+    stored rows a subquery Postgres plans alone, which offers none either,
+    so they drive the same way; SQLite's join keyword already holds them.
+    """
+    fenced = profile.range_source == "unnest"
+
+    def stored(kind: str, name: str, *columns: Column[Any]) -> Subquery:
+        rows = select(*columns).where(*_stored_where(caller_spans, materialized, rank, kind))
+        return (rows.offset(0) if fenced else rows).subquery(name)
+
     arms: list[tuple[FromClause, ColumnElement[bool]]] = []
     if found.points:
-        rows = select(caller_spans.c.lo).where(*_stored_where(caller_spans, materialized, rank, "pt")).subquery("m_pts")
-        arms.append((rows, column == rows.c.lo))
+        points = stored("pt", "m_pts", caller_spans.c.lo)
+        arms.append((points, column == points.c.lo))
     if found.opens:
-        rows = (
-            select(caller_spans.c.lo, caller_spans.c.hi)
-            .where(*_stored_where(caller_spans, materialized, rank, "rng"))
-            .subquery("m_rng")
-        )
-        arms.append((rows, and_(column > rows.c.lo, column < rows.c.hi)))
+        opens = stored("rng", "m_rng", caller_spans.c.lo, caller_spans.c.hi)
+        arms.append((opens, and_(column > opens.c.lo, column < opens.c.hi)))
     return arms

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -29,8 +30,15 @@ from vfs.paths import Path
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import engine as engine_module
 from vfs.storage.backends.database.dialects import upsert_constructor
-from vfs.storage.backends.database.rights_materialization import ROAD_HINT_COL, SPAN_MATERIALIZE_THRESHOLD
+from vfs.storage.backends.database.ranges import visible_entries
+from vfs.storage.backends.database.rights import Resolution
+from vfs.storage.backends.database.rights_materialization import (
+    ROAD_HINT_COL,
+    SPAN_MATERIALIZE_THRESHOLD,
+    materialize_caller,
+)
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.grants import GrantRow
 
 if TYPE_CHECKING:
     import pathlib
@@ -47,6 +55,9 @@ SHARED = SPAN_MATERIALIZE_THRESHOLD + 8
 
 # The grants of the two listing callers: past the threshold, and ten times that.
 FEW, MANY = SHARED, 10 * SHARED
+
+# Directory grants enough that a planner holding statistics prices the stored ranges as the inner side.
+RANGED = 1_000
 
 
 # ---------------------------------------------------------------------------
@@ -335,6 +346,66 @@ async def test_a_materialized_callers_visible_corpus_seeks_the_docs_from_the_vis
         [docs] = [line for line in plan if "vfs_lex_docs" in line]
         assert docs == "SEARCH vfs_lex_docs USING INDEX ix_vfs_lex_docs_entry (epoch=? AND entry_id=?)", plan
         assert plan.index(docs) > plan.index("SCAN visible"), plan
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("costs", ["default", "probe-favoured"])
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+async def test_a_materialized_callers_visible_set_drives_the_entries_from_its_stored_ranges(
+    env_var: str, costs: str
+) -> None:
+    """Guards the stored range arm planned from the entries: every entry read, the stored ranges probed per row.
+
+    A caller holds a thousand directory grants and statistics are taken. With row handling priced high, as a
+    larger corpus's statistics priced it, the planner prefers probing the stored ranges once per entry where it
+    may. The stored ranges offer no such probe: every read of them is keyed by the caller alone, and the entries
+    are sought by range from them, whatever the costs.
+    """
+    async with _engine_leg(env_var) as storage:
+        files = [Entry(path=Path(f"/r/d{n:04d}/f.txt"), content="r") for n in range(RANGED)]
+        files += [Entry(path=Path(f"/fill/f{n:05d}.txt"), content="f") for n in range(4 * RANGED)]
+        assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        rows = [GrantRow("alice", f"/r/d{n:04d}", "read") for n in range(RANGED)]
+        resolution = Resolution.compile({"alice": frozenset()}, rows, owner_floor=True, pending=())
+        host = storage._host
+        mat = await materialize_caller(
+            host._commit_rights_slice,
+            host.tables,
+            host.profile,
+            host.parameter_budget,
+            principal_id="alice",
+            stamp=7,
+            keeps_folders=False,
+            resolution=resolution,
+        )
+        await _analyze(storage)
+        rights = resolution.at("read")
+        visible = visible_entries(
+            host.tables.entry,
+            rights.ranges(),
+            rights.need,
+            host.profile,
+            caller_spans=host.tables.caller_spans,
+            materialized=mat,
+            level="read",
+        )
+        stmt = select(func.count()).select_from(visible)
+        sql = str(stmt.compile(dialect=host.engine.dialect, compile_kwargs={"literal_binds": True}))
+        async with host.engine.connect() as connection:
+            assert (await connection.exec_driver_sql(sql)).scalar_one() == 2 * RANGED
+            if costs == "probe-favoured":
+                await connection.exec_driver_sql("SET LOCAL cpu_tuple_cost = 1")
+            document = (await connection.exec_driver_sql("EXPLAIN (FORMAT JSON) " + sql)).scalar_one()
+        nodes = [(json.loads(document) if isinstance(document, str) else document)[0]["Plan"]]
+        reads: dict[str, list[str]] = {"vfs_entries": [], "vfs_rights_spans": []}
+        while nodes:
+            node = nodes.pop()
+            nodes.extend(node.get("Plans", []))
+            if node.get("Relation Name") in reads:
+                reads[node["Relation Name"]].append(node.get("Index Cond", ""))
+        assert [cond for cond in reads["vfs_rights_spans"] if "path" in cond] == [], reads
+        assert [cond for cond in reads["vfs_entries"] if re.search(r"path\)::text > \(\w+\.lo\)", cond)], reads
 
 
 # ---------------------------------------------------------------------------
