@@ -97,22 +97,22 @@ Each cell is the measured ratio (or value) and its verdict against the head belo
 | `ladder_grep_1000_vs_100` | bytes_sent | 2 | 9.50 red | 8.11 standing | 1.00 | 1.00 | 8.06 red | 1.00 | 9.73 red | 9.48 standing | 1.00 | 1.00 | 9.48 red | 9.48 standing |
 | `ladder_grep_1000_vs_100` | engine_work | 2 | 2.03 red | 1.00 | 1.14 | 1.14 | 1.00 | 1.14 | 10.21 red | 2.61 standing | 1.00 | 1.02 | 2.61 red | 2.62 standing |
 | `ladder_grep_10000_vs_1000` | bytes_sent | 2 | 9.95 red | 9.77 standing | 1.00 | 1.00 | 9.76 red | 1.00 | 9.97 red | 9.95 standing | 1.00 | 1.00 | 9.95 red | 9.95 standing |
-| `ladder_grep_10000_vs_1000` | engine_work | 2 | 3.03 red | 1.00 | 2.29 red | 2.30 standing | 1.00 | 2.28 red | 9.28 red | 7.16 standing | 0.99 | 0.97 | 7.16 red | 7.14 standing |
+| `ladder_grep_10000_vs_1000` | engine_work | 2 | 3.03 red | 1.00 | 2.29 accepted | 2.30 standing | 1.00 | 2.28 accepted | 9.28 red | 7.16 standing | 0.99 | 0.97 | 7.16 red | 7.14 standing |
 | `ladder_search_vector_10_vs_1` | bytes_sent | 2 | 2.50 red | 1.37 | 1.37 | 1.40 | 2.08 red | 1.45 | absent | 2.52 red | 2.52 standing | 2.47 standing | 3.07 standing | 3.07 standing |
 | `ladder_search_vector_10_vs_1` | engine_work | 2 | 1.38 | 3.86 red | 1.93 | 1.45 | 1.44 | 0.46 | absent | 1.03 | 1.03 | 1.05 | 1.01 | 1.04 |
 | `ladder_search_vector_100_vs_10` | bytes_sent | 2 | 7.06 red | 3.97 standing | 0.74 | 0.73 | 6.31 red | 4.74 standing | absent | 7.13 red | 0.42 | 0.42 | 7.76 red | 7.76 standing |
 | `ladder_search_vector_1000_vs_100` | bytes_sent | 2 | 9.58 red | 8.48 standing | 1.00 | 1.00 | 9.40 red | 8.87 standing | absent | 9.60 red | 1.00 | 1.00 | 9.71 red | 9.71 standing |
 | `ladder_search_vector_1000_vs_100` | engine_work | 2 | 1.67 | 1.39 | 1.37 | 1.39 | 2.84 red | 3.09 standing | absent | 1.64 | 1.54 | 2.03 red | 1.24 | 1.97 |
 | `ladder_search_vector_10000_vs_1000` | bytes_sent | 2 | 3.17 red | 9.82 red | 1.00 | 1.00 | 9.94 red | 9.88 standing | absent | 9.96 red | 1.00 | 1.00 | 9.97 red | 9.97 standing |
-| `ladder_search_vector_10000_vs_1000` | engine_work | 2 | 1.72 | 2.36 red | 3.73 red | 3.84 standing | 5.72 red | 7.51 red | absent | 4.90 red | 4.53 standing | 6.07 red | 2.97 standing | 5.92 red |
+| `ladder_search_vector_10000_vs_1000` | engine_work | 2 | 1.72 | 2.36 accepted | 3.73 accepted | 3.84 standing | 5.72 accepted | 7.51 accepted | absent | 4.90 red | 4.53 standing | 6.07 accepted | 2.97 standing | 5.92 accepted |
 | `ladder_search_lexical_10_vs_1` | bytes_sent | 2 | 2.18 red | 1.38 | 1.38 | 1.42 | 1.66 | 0.90 | 3.13 red | 2.12 standing | 2.12 standing | 2.08 standing | 2.48 standing | 2.48 standing |
 | `ladder_search_lexical_10_vs_1` | engine_work | 2 | 1.79 | 5.18 red | 5.25 standing | 1.10 | 1.69 | 0.38 | 1.00 | 1.08 | 1.07 | 1.85 | 1.02 | 1.09 |
 | `ladder_search_lexical_100_vs_10` | bytes_sent | 2 | 6.42 red | 3.96 standing | 0.74 | 0.72 | 5.05 red | 1.00 | 7.81 red | 6.39 standing | 0.50 | 0.50 | 7.01 red | 7.01 standing |
 | `ladder_search_lexical_100_vs_10` | engine_work | 2 | 1.67 | 0.29 | 0.31 | 2.96 red | 0.43 | 1.36 | 1.04 | 1.09 | 1.03 | 1.42 | 1.03 | 1.14 |
 | `ladder_search_lexical_1000_vs_100` | bytes_sent | 2 | 9.45 red | 8.47 standing | 1.00 | 1.00 | 9.02 red | 1.00 | 9.72 red | 9.43 standing | 1.00 | 1.00 | 9.57 red | 9.57 standing |
-| `ladder_search_lexical_1000_vs_100` | engine_work | 2 | 1.28 | 3.90 red | 3.99 standing | 6.44 red | 2.76 standing | 3.66 red | 1.47 | 1.76 | 1.59 | 5.36 red | 1.24 | 2.22 red |
+| `ladder_search_lexical_1000_vs_100` | engine_work | 2 | 1.28 | 3.90 accepted | 3.99 standing | 6.44 red | 2.76 standing | 3.66 accepted | 1.47 | 1.76 | 1.59 | 5.36 red | 1.24 | 2.22 accepted |
 | `ladder_search_lexical_10000_vs_1000` | bytes_sent | 2 | 4.81 red | 9.82 red | 1.00 | 1.00 | 9.89 red | 1.00 | 9.97 red | 9.94 standing | 1.00 | 1.00 | 9.96 red | 9.96 standing |
-| `ladder_search_lexical_10000_vs_1000` | engine_work | 2 | 3.06 red | 4.70 red | 8.50 red | 9.45 standing | 4.13 standing | 8.27 red | 3.96 red | 5.34 red | 4.70 standing | 9.09 red | 2.94 standing | 6.51 red |
+| `ladder_search_lexical_10000_vs_1000` | engine_work | 2 | 3.06 red | 4.70 accepted | 8.50 accepted | 9.45 standing | 4.13 standing | 8.27 accepted | 3.96 red | 5.34 accepted | 4.70 standing | 9.09 accepted | 2.94 standing | 6.51 accepted |
 | `ladder_traverse_10_vs_1` | bytes_sent | 2 | 3.83 red | 1.59 | 1.40 | 1.40 | 1.55 | 0.84 | 6.91 red | 4.51 standing | 3.02 standing | 3.02 standing | 4.51 red | 4.51 standing |
 | `ladder_traverse_10_vs_1` | engine_work | 2 | 14.02 red | 1.00 | 1.00 | 1.00 | 1.00 | 1.48 | 1.00 | 1.38 | 1.19 | 1.12 | 1.38 | 1.33 |
 | `ladder_traverse_100_vs_10` | bytes_sent | 2 | 8.39 red | 5.56 standing | 0.87 | 0.87 | 5.38 red | 1.00 | 9.55 red | 9.04 standing | 0.46 | 0.46 | 9.04 red | 9.04 standing |
@@ -120,7 +120,7 @@ Each cell is the measured ratio (or value) and its verdict against the head belo
 | `ladder_traverse_1000_vs_100` | bytes_sent | 2 | 9.81 red | 9.20 standing | 1.00 | 1.00 | 9.14 red | 1.00 | 9.95 red | 9.89 standing | 1.00 | 1.00 | 9.89 red | 9.89 standing |
 | `ladder_traverse_1000_vs_100` | engine_work | 2 | 1.32 | 1.00 | 1.35 | 1.35 | 1.00 | 1.73 | 1.21 | 7.24 red | 1.07 | 1.00 | 7.24 red | 6.97 standing |
 | `ladder_traverse_10000_vs_1000` | bytes_sent | 2 | not comparable | 9.91 red | 1.00 | 1.00 | 9.91 red | 1.00 | 10.00 red | 9.99 standing | 1.00 | 1.00 | 9.99 red | 9.99 standing |
-| `ladder_traverse_10000_vs_1000` | engine_work | 2 | not comparable | 1.00 | 3.52 red | 3.54 standing | 1.00 | 5.28 red | 2.71 red | 9.57 red | 0.93 | 1.00 | 9.57 red | 9.61 standing |
+| `ladder_traverse_10000_vs_1000` | engine_work | 2 | not comparable | 1.00 | 3.52 accepted | 3.54 standing | 1.00 | 5.28 accepted | 2.71 red | 9.57 red | 0.93 | 1.00 | 9.57 red | 9.61 standing |
 | `search_vector_spills_nothing_g00010` | temp_blocks_written | 0 | 0.00 | 2109.00 red | 2109.00 standing | 2109.00 standing | 0.00 | 0.00 | absent | absent | absent | absent | absent | absent |
 | `search_vector_spills_nothing_g00100` | temp_blocks_written | 0 | 0.00 | 2118.00 red | 2110.00 standing | 2109.00 standing | 0.00 | 0.00 | absent | absent | absent | absent | absent | absent |
 | `search_vector_spills_nothing_g01000` | temp_blocks_written | 0 | 0.00 | 2202.00 red | 2109.00 standing | 2109.00 standing | 0.00 | 0.00 | absent | absent | absent | absent | absent | absent |
@@ -241,10 +241,10 @@ Each cell is regressions / improvements.
 | `grep` |  |  | 1 / 4 |  | 0 / 5 |  |  |  |  |
 | `group` | 1 / 0 | 1 / 0 | 1 / 0 |  | 1 / 0 | 1 / 0 | 1 / 0 | 1 / 0 | 1 / 0 |
 | `index` |  |  |  |  |  |  | 1 / 0 | 1 / 0 |  |
-| `ladder` | 10 / 0 |  | 0 / 40 |  | 0 / 40 | 0 / 18 | 0 / 54 | 0 / 54 |  |
+| `ladder` | 8 / 0 |  | 0 / 40 |  | 0 / 40 | 0 / 18 | 0 / 54 | 0 / 54 |  |
 | `rights` | 0 / 3 | 0 / 3 | 0 / 3 | 0 / 3 | 0 / 3 | 0 / 3 | 0 / 6 | 0 / 6 |  |
 | `search` |  |  | 0 / 5 |  | 0 / 5 | 0 / 4 |  |  |  |
-| `traverse` | 5 / 0 | 4 / 1 | 0 / 5 | 5 / 0 | 1 / 4 | 0 / 1 | 0 / 5 | 0 / 5 |  |
+| `traverse` | 4 / 0 | 4 / 1 | 0 / 5 | 5 / 0 | 1 / 4 | 0 / 1 | 0 / 5 | 0 / 5 |  |
 | `wide` |  |  | 1 / 0 |  |  |  |  |  |  |
 
 ```
@@ -350,18 +350,14 @@ Each cell is regressions / improvements.
 | `graph` | 0 / 4 |  |  |  |  |  |
 | `grep` |  | 0 / 5 | 0 / 5 |  |  |  |
 | `group` |  | 0 / 1 |  |  | 0 / 1 | 0 / 1 |
-| `ladder` | 2 / 6 | 0 / 36 | 0 / 34 | 0 / 16 | 0 / 48 | 0 / 48 |
+| `ladder` | 0 / 6 | 0 / 36 | 0 / 34 | 0 / 16 | 0 / 48 | 0 / 48 |
 | `rights` | 0 / 3 | 0 / 3 | 0 / 3 |  | 0 / 6 | 0 / 6 |
 | `search` | 0 / 1 | 0 / 6 | 0 / 4 | 0 / 2 |  |  |
-| `traverse` | 2 / 0 | 0 / 5 | 0 / 5 | 0 / 3 |  |  |
+| `traverse` |  | 0 / 5 | 0 / 5 | 0 / 3 |  |  |
 
 ```
-ladder_traverse_g10000_warm                      blocks                   25 -> 375 15.00x
 glob_team_scoped_gdrive_1000                     blocks                   883 -> 4129 4.68x
 glob_all_headers_paged_gdrive_1000               blocks                   1777 -> 5085 2.86x
-ladder_traverse_g10000_cold                      blocks                   313 -> 559 1.79x
-traverse_outbound_d3_gdrive_1000                 blocks                   356 -> 575 1.62x
-traverse_neighborhood_d2_gdrive_1000             blocks                   492 -> 711 1.45x
 fresh_stat                                       bytes_sent               4738 -> 5901 1.25x
 fresh_read                                       bytes_sent               4834 -> 5997 1.24x
 fresh_glob                                       bytes_sent               5106 -> 6269 1.23x
