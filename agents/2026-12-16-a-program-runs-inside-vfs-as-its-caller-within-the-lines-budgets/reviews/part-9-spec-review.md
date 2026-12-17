@@ -96,18 +96,18 @@ The outcome, Builds on, What it asks of wasiverse and Terms; every cited `path:l
 
 ## Disposition
 
-M1:
-M2:
-M3:
-M4:
-M5:
-L1:
-L2:
-L3:
-L4:
-L5:
-L6:
-L7:
+M1: Fixed: the attack probe re-run gave the same output (A: `/work/proj/numpy.py` imported as `numpy`; B: the zip's bytecode ran), and 223 decisions 2 and 7 say the same; new decision 11 says a folder or zip named as the script comes first and vfs runs it as CPython does, decision 12 says a zip is read bytecode first, decision 5's table gains the row, Security and the docs say both, choice 3 names the refusal; `test_a_folder_or_zip_script_comes_first` added and `test_a_planted_bytecode_file_never_runs` covers 223 criterion 5's four places.
+M2: Fixed: the attack probe's case C re-run as saved, 223 decision 6's second sentence and decision 12 read; decision 10 now says a name the runtime lacks is looked for whenever code asks, at import or later, with examples and no fixed list; decision 13 covers `-c`, `-m` and standard input in a shared folder and names the departure from 223 decision 12's advice, which decision 2 also names; Security and the docs say vfs cannot prevent it; the import test and the rights test gain an `fsspec` case and a `-c` case in `/shared`.
+M3: Fixed: the attack probe's D1 to D4 re-run as saved, and part 6 decision 15 read (`HOME=/` under `env=None`); new decision 15 makes a library's files the caller's writes, names no cache folder, and says where `HOME` and `TMPDIR` point and what is shared under `HOME=/`; decision 14 narrowed to memory, with files outliving the run; Security, the docs and choice 4 (`MPLCONFIGDIR` as the session's `TMPDIR`, which would change part 6 decision 15) added; `test_a_library_writes_its_cache_as_the_caller` added.
+M4: Fixed: 222 decision 7 read ("one `stat` of the directory, counted", none at `/`); decisions 5 and 17 and the Cost give 6 verb calls at `/` and 7 elsewhere, `-c` 0 and 1; the test is renamed `test_a_scripts_start_costs_a_counted_number_of_verb_calls` and runs at both.
+M5: Fixed: `test_the_import_path_is_the_runtimes_and_the_folder_alone` (decision 9) and `test_a_program_read_from_standard_input_runs` (decision 8) added with the review's text.
+L1: Not taken in this part: the fix text is for the plan's row, which this part does not edit; decision 6 says it adds one row to part 6 decision 9 and changes no other, and the plan's row is reported for amendment.
+L2: Fixed: the memory arm of `test_a_run_is_ended_by_its_budget` is `python3 -c 'b = bytearray(64 << 20)'` under 48 MiB, which a scratch run on the built wheel answered exit 1 with `MemoryError`.
+L3: Fixed: the Tests section states the fifteen run about 35 programs, 15 importing pandas at about 1.5 s of one core each, all `slow`.
+L4: Fixed: `reactor_main.c:602-605` read (`hash_seed = 0` for an image); Security's "Between runs" carries the fix text.
+L5: Fixed: decision 17 says the 16 paths are `/usr`, `/etc` and zoneinfo paths asked as the caller, read as data where stored.
+L6: Fixed: decision 18 says a folder script's `__pycache__` and a folder a program adds are read with bytecode until the pin holds 223, and the docs say so.
+L7: Fixed: choice 1 gains the 1,000,000-row figures from the defaults probe, the 1.65 million rows, the two ways to meet a `memory_bytes` below the image, and why part 6's table cannot hold it.
 
 ## Verdict
 
