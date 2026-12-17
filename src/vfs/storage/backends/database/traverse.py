@@ -62,7 +62,7 @@ if TYPE_CHECKING:
     from sqlalchemy import Column
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
-    from sqlalchemy.sql import ColumnElement, Executable, Select
+    from sqlalchemy.sql import ColumnElement, CompoundSelect, Select
 
     from vfs.models.rows import VFSTables
     from vfs.storage.backends.database.dialects import DialectProfile
@@ -580,7 +580,7 @@ async def induced_edges(
     columns = (edges.c.source_id, edges.c.target_id, edges.c.edge_type, edges.c.weight, edges.c.distance)
     near_ids, profile = sorted(unexpanded), site.profile
     types = len(request.edge_types) + len(request.edge_types_not)
-    statements: list[Executable]
+    statements: list[Select[Any] | CompoundSelect]
     if len(request.directions) * (types + len(near_ids) + len(kept)) <= site.membership_budget:
         far_ids = sorted(kept)
         arms = [
@@ -682,7 +682,7 @@ def _hop_statements(
     chunk: Sequence[str],
     columns: Sequence[ColumnElement[object]],
     view: Visibility | None,
-) -> tuple[list[Executable], bool]:
+) -> tuple[list[Select[Any] | CompoundSelect], bool]:
     """One chunk's hop over *directions*, each arm filtered by *view* and naming its direction; two arms as one.
 
     Returns the view's ``road_folded`` flag beside the statements; two
