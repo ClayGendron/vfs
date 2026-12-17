@@ -240,7 +240,7 @@ assert hidden.paths == ("/skills/count/SKILL.md",)
 A tool's node is the tool's own row, by the caller's rung, as `stat` of its path answers it: its manual's facts at `read`, a bare row at `list`. A tool the caller may not list is in no walk, and neither is anything reached only through it. An edge outlives a tool that is removed: no walk shows it while no tool has the name, and it returns when a tool of that name is registered again. `rmedge` removes such an edge for a caller who holds `contribute` at the tool's path, whether or not a tool has the name now:
 
 ```python
-fs.remove_tool("word_count")
+await fs.remove_tool("word_count")
 gone = await fs.traverse(
     "outbound", "/skills/count/SKILL.md", authority=ada
 )
@@ -293,4 +293,4 @@ Where a mount answers too, the kernel's merge places every row by one BM25 over 
 - **Cancellation on the blocking face.** On `VirtualFileSystem`, `close()` waits for cancelled tasks on its background loop thread. An `async def` tool body that catches `asyncio.CancelledError` and never returns will hold `VirtualFileSystem.close()` open.
 - **Do not send secrets as tool arguments.** The [call log](../reference/call-log.md) keeps the arguments passed to `exec` (as given in `args` or `arguments=`) for the log's lifetime, including refused calls.
 
-When you no longer want a tool exposed, remove it with `fs.remove_tool("word_count")`, and close the file system with `await fs.close()`.
+When you no longer want a tool exposed, remove it with `await fs.remove_tool("word_count")`, which moves its entry at `/bin/word_count` to the trash, and close the file system with `await fs.close()`.

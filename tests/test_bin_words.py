@@ -287,13 +287,13 @@ async def test_a_shipped_name_is_neither_added_nor_removed(fs: AsyncVirtualFileS
     with pytest.raises(ValueError, match="clashes with"):
         fs.add_tool(grep)
     with pytest.raises(ValueError, match="'grep' is shipped with vfs"):
-        fs.remove_tool("grep")
+        await fs.remove_tool("grep")
     with pytest.raises(ValueError, match="'trav' is shipped with vfs"):
-        fs.remove_tool("trav")
+        await fs.remove_tool("trav")
     assert fs.tools() == ()
     fs.add_tool(_shout())
     assert [t.name for t in fs.tools()] == ["shout"]
-    fs.remove_tool("shout")
+    await fs.remove_tool("shout")
     assert fs.tools() == ()
 
 

@@ -469,12 +469,12 @@ async def test_a_manual_is_embedded_once_by_its_text() -> None:
     traverse = fs._catalogue.entries["traverse"].facts.region
     assert embedder.documents.count(traverse) == 1
     held = len(_vectors(fs))
-    fs.remove_tool("send_email")
+    await fs.remove_tool("send_email")
     fs.add_tool(_tool("send_email", "Send an email."))
     sent = len(embedder.documents)
     await _embedded(fs)
     assert len(embedder.documents) == sent
-    fs.remove_tool("send_email")
+    await fs.remove_tool("send_email")
     await _embedded(fs)
     assert len(_vectors(fs)) == held - 1
     fs.add_tool(_tool("send_fax", "Send a fax."))

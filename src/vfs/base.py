@@ -358,6 +358,9 @@ if TYPE_CHECKING:
 _log: Final = logging.getLogger(__name__)
 _tools_log: Final = TOOLS_LOGGER
 
+# The kinds that say a storage failed rather than refused, for which a retry may succeed; unavailable's children too.
+_STORAGE_FAILURES: Final = frozenset({ErrorKind.timeout, ErrorKind.cancelled, ErrorKind.internal})
+
 TOOLS_START_WAIT_MS: Final = 1000
 """How long a call that can see ``/bin`` waits on its process's start before it is answered from what is stored."""
 
@@ -1677,18 +1680,36 @@ class AsyncVirtualFileSystem(Kernel):
             self._catalogue = self._catalogue.with_added(tool)
         self._catalogue_swapped()
 
-    def remove_tool(self, name: str) -> None:
-        """Remove the :term:`tool` named *name* from this kernel's catalogue.
+    async def remove_tool(self, name: str) -> None:
+        """Remove the :term:`tool` named *name*: its entry at ``/bin/<name>`` goes to the trash, then the catalogue.
 
-        Raises ``ValueError`` when the kernel is closed or no tool with *name* is registered.
-        A removed name may be registered again.
+        The entry is deleted as the system, so it leaves every process's view of the root storage at once;
+        an entry never written counts as removed. A root that keeps no tool entries, or whose permission map
+        or masked operations refuse a write at ``/bin``, is sent nothing and the catalogue alone is swapped.
+        A delete that fails leaves the catalogue as it was: ``ConnectionError`` where the storage failed
+        (unavailable, a timeout, a cancel or an internal failure), since a retry may succeed, and
+        ``ValueError`` with the storage's words for a refusal. Raises ``TypeError`` for a name that is not
+        a ``str``, and ``ValueError`` when the kernel is closed, the name is shipped with vfs, or no tool
+        with *name* is registered, before anything is sent. A removed name may be registered again.
         """
         with self._tool_lock:
             if not self._mounts:
                 msg = "Cannot remove tool: filesystem is closed"
                 raise ValueError(msg)
+            self._catalogue.with_removed(name)
+            root = self._mounts[ROOT]
+        if isinstance(root.storage, SupportsToolEntries) and not self._root_refuses_tools(root):
+            asked = {"path": Path(f"/bin/{name}"), "cascade": False}
+            _raise_unless_removed(await dispatch_storage(root.storage, "delete", _ADMIN_AUTHORITY, asked))
+        with self._tool_lock:
             self._catalogue = self._catalogue.with_removed(name)
         self._catalogue_swapped()
+
+    def _root_refuses_tools(self, root: Mount) -> bool:
+        """Whether *root*'s permission map or its masked operations refuse a write at ``/bin``, for every caller."""
+        return (
+            "write" in root.deny_ops or check_writable_composed(self._permission_layers(BIN_HEAD), "write") is not None
+        )
 
     def _catalogue_swapped(self) -> None:
         """Start the embedding of the manuals of the catalogue swapped in, where it has run before."""
@@ -6435,9 +6456,7 @@ class AsyncVirtualFileSystem(Kernel):
                 self._tools_not_stored(catalogue, stored.message, len(catalogue.names))
                 return
             plan = differing(catalogue, stored)
-            if plan.texts and (
-                "write" in root.deny_ops or check_writable_composed(self._permission_layers(BIN_HEAD), "write")
-            ):
+            if plan.texts and self._root_refuses_tools(root):
                 _tools_log.warning(
                     "the root storage is not written by this file system: %d entries of /bin differ from its tools "
                     "and are answered as stored",
@@ -6908,3 +6927,23 @@ def _script_input_bytes(words: Sequence[str], environment: Mapping[str, str] | N
     named = environment or {}
     texts = (*words, *named.keys(), *named.values())
     return sum(len(text) if text.isascii() else len(text.encode("utf-8", "surrogatepass")) for text in texts)
+
+
+def _raise_unless_removed(deleted: Outcome | ResultError) -> None:
+    """Raise for a delete of a tool's entry that failed; an entry that was never written counts as removed."""
+    if isinstance(deleted, Outcome) and deleted.success:
+        return
+    found = [deleted] if isinstance(deleted, ResultError) else deleted.errors
+    errors = [error for error in found if kind_family(error.kind) is not ErrorKind.not_found]
+    if not errors:
+        return
+    words = "; ".join(error.message for error in errors)
+    if any(_storage_failed(error.kind) for error in errors):
+        raise ConnectionError(words)
+    raise ValueError(words)
+
+
+def _storage_failed(kind: ErrorKind | str) -> bool:
+    """Whether *kind* says a storage failed: unavailable or beneath it, a timeout, a cancel, an internal failure."""
+    family = kind_family(kind) or kind
+    return family in _STORAGE_FAILURES or str(family).startswith(ErrorKind.unavailable)

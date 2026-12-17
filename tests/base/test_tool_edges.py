@@ -157,7 +157,7 @@ async def test_the_table_of_a_tool_end() -> None:
     fs.add_tool(deploy)
     left: dict[str, Any] = {"source": "/bin/deploy", "target": "/docs/a.md", "edge_type": "uses"}
     assert (await fs.mkedge(**left, authority=SYSTEM)).success
-    fs.remove_tool("deploy")
+    await fs.remove_tool("deploy")
     assert _failure(await fs.mkedge(**left, authority=BEN)) == (ErrorKind.not_found, "/bin/deploy")
     assert (await fs.grant("/docs", "ben", "list", authority=SYSTEM)).success
     assert [row.status for row in (await fs.rmedge(**left, authority=BEN)).rows] == ["deleted"]
@@ -588,7 +588,7 @@ async def test_a_node_reached_only_through_a_removed_tool_is_removed() -> None:
         assert (await fs.mkedge(source=source, target=target, edge_type="uses", authority=SYSTEM)).success
     through = await fs.traverse("outbound", "/docs/a.md", depth=3, authority=ANN)
     assert _walked(through)[0] == {"/docs/a.md": 0, "/bin/deploy": 1, "/docs/c.md": 2}
-    fs.remove_tool("deploy")
+    await fs.remove_tool("deploy")
     assert _walked(await fs.traverse("outbound", "/docs/a.md", depth=3, authority=ANN)) == ({"/docs/a.md": 0}, [])
     assert _walked(await fs.traverse("meet", paths=("/docs/a.md", "/docs/c.md"), authority=ANN)) == ({}, [])
     # A second route that passes no tool keeps the far file, at that route's distance.
@@ -617,7 +617,7 @@ async def test_a_meeting_only_through_a_removed_tool_is_none() -> None:
         assert (await fs.mkedge(source=source, target=target, edge_type="uses", authority=SYSTEM)).success
     seeds = ("/docs/a.md", "/docs/c.md", "/docs/e.md")
     assert "/docs/e.md" in _walked(await fs.traverse("meet", paths=seeds, depth=3, authority=ANN))[0]
-    fs.remove_tool("deploy")
+    await fs.remove_tool("deploy")
     met = await fs.traverse("meet", paths=seeds, depth=3, authority=ANN)
     assert _walked(met) == (
         {"/docs/a.md": 0, "/docs/b.md": 1, "/docs/c.md": 0},
@@ -718,7 +718,7 @@ async def test_an_edge_outlives_its_tool_and_returns_with_the_name() -> None:
     edge: dict[str, Any] = {"source": "/bin/deploy", "target": "/docs/a.md", "edge_type": "uses"}
     assert (await fs.mkedge(**edge, authority=ANN)).success
     assert (await fs.mkedge(source="/docs/b.md", target="/bin/deploy", edge_type="uses", authority=ANN)).success
-    fs.remove_tool("deploy")
+    await fs.remove_tool("deploy")
     assert _walked(await fs.traverse("inbound", "/docs/a.md", authority=ANN)) == ({"/docs/a.md": 0}, [])
     assert _failure(await fs.mkedge(**edge, authority=ANN)) == (ErrorKind.not_found, "/bin/deploy")
     assert [row.status for row in (await fs.rmedge(**edge, authority=ANN)).rows] == ["deleted"]

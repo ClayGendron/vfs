@@ -9,13 +9,13 @@ import pytest
 
 import vfs.base as base_module
 from tests.support.base_doubles import RecorderStorage
-from vfs import AsyncVirtualFileSystem, InMemoryStorage, StoredTool, ToolText, tool
+from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, StoredTool, ToolText, VirtualFileSystem, tool
 from vfs.base import TOOLS_RETRY_SECONDS
 from vfs.catalogue import differing, shipped_catalogue
 from vfs.models.version import measure_text
 from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, classified, refused
-from vfs.storage import SupportsToolEntries
+from vfs.storage import SupportsToolEntries, TransportError
 from vfs.tools import TOOLS_LOGGER
 
 BIN = Path("/bin")
@@ -327,3 +327,104 @@ async def test_a_closed_file_system_starts_nothing_and_ends_a_start_running(monk
     assert fs._tools_start[1].cancelled()
     await fs._tools_ready()
     assert spied.reads == 1
+
+
+# ---------------------------------------------------------------------------
+# remove_tool: awaited, and the entry goes to the trash first
+# ---------------------------------------------------------------------------
+
+
+def _counting_deletes(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch, answer: ResultError | None = None
+) -> list[Path]:
+    deleted: list[Path] = []
+    real = storage.delete
+
+    async def delete(**kwargs):
+        deleted.append(kwargs["path"])
+        if answer is not None:
+            return refused("delete", answer)
+        return await real(**kwargs)
+
+    monkeypatch.setattr(storage, "delete", delete)
+    return deleted
+
+
+async def test_remove_tool_moves_the_entry_to_the_trash(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    await fs._tools_ready()
+    await fs.remove_tool("shout")
+    assert "shout" not in fs._catalogue.entries
+    assert await spied.read_tools(["/bin/shout"]) == {}
+    restored = await spied.storage.restore(path=Path("/bin/shout"), authority=Authority.system())
+    assert restored.success
+    await fs.close()
+
+
+async def test_remove_tool_of_an_entry_never_written_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    deleted = _counting_deletes(spied.storage, monkeypatch)
+    await fs.remove_tool("shout")
+    assert deleted == [Path("/bin/shout")]
+    assert "shout" not in fs._catalogue.entries
+    await fs.close()
+
+
+async def test_remove_tool_on_a_read_only_root_swaps_the_catalogue_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch, permissions="read")
+    deleted = _counting_deletes(spied.storage, monkeypatch)
+    await fs.remove_tool("shout")
+    assert deleted == []
+    assert "shout" not in fs._catalogue.entries
+    await fs.close()
+
+
+async def test_remove_tool_on_a_root_that_keeps_no_tools_deletes_nothing() -> None:
+    storage = RecorderStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    fs.add_tool(shout)
+    await fs.remove_tool("shout")
+    assert [call for call in storage.calls if call[0] == "delete"] == []
+    assert fs.tools() == ()
+    await fs.close()
+
+
+async def test_remove_tool_raises_by_what_the_storage_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    refusal = classified(ErrorKind.permission_denied, Path("/bin/shout"), detail="not yours to remove")
+    _counting_deletes(spied.storage, monkeypatch, refusal)
+    with pytest.raises(ValueError, match="not yours to remove"):
+        await fs.remove_tool("shout")
+    assert "shout" in fs._catalogue.entries
+    failure = classified(ErrorKind.unavailable, Path("/bin/shout"), detail="the disk is gone")
+    _counting_deletes(spied.storage, monkeypatch, failure)
+    with pytest.raises(ConnectionError, match="the disk is gone"):
+        await fs.remove_tool("shout")
+    assert "shout" in fs._catalogue.entries
+
+    async def broken(**kwargs):
+        raise TransportError("the socket closed")
+
+    monkeypatch.setattr(spied.storage, "delete", broken)
+    with pytest.raises(ConnectionError, match="the socket closed"):
+        await fs.remove_tool("shout")
+    assert "shout" in fs._catalogue.entries
+    await fs.close()
+
+
+async def test_remove_tool_refuses_a_shipped_name_before_anything_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    deleted = _counting_deletes(spied.storage, monkeypatch)
+    with pytest.raises(ValueError, match="shipped"):
+        await fs.remove_tool("grep")
+    assert deleted == []
+    await fs.close()
+    with pytest.raises(ValueError, match="closed"):
+        await fs.remove_tool("shout")
+
+
+def test_the_sync_class_removes_a_tool_on_its_loop() -> None:
+    with VirtualFileSystem() as fs:
+        fs.add_tool(shout)
+        fs.remove_tool("shout")
+        assert fs.tools() == ()

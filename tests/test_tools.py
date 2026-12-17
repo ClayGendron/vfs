@@ -231,7 +231,7 @@ def test_sync_virtual_file_system_tool_registration_closed_and_session() -> None
     vfs.close()
     with pytest.raises(ValueError, match="closed"):
         vfs.add_tool(beta)
-    with pytest.raises(ValueError, match="closed"):
+    with pytest.raises(RuntimeError, match="closed"):
         vfs.remove_tool("alpha")
 
 
@@ -480,7 +480,7 @@ async def test_direct_tool_invariants_self_hint_unwrap_and_no_future_annotations
     # remove_tool refuses non-string arguments with TypeError.
     bad_remove: Any = tool(good)
     with pytest.raises(TypeError):
-        fs.remove_tool(bad_remove)
+        await fs.remove_tool(bad_remove)
     await fs.close()
 
 
@@ -627,8 +627,8 @@ async def test_registry_atomicity_threads_remove_independence_closed_and_session
 
     # remove_tool of absent name raises; removed name can be registered again.
     with pytest.raises(ValueError, match="missing"):
-        fs1.remove_tool("missing")
-    fs1.remove_tool("one")
+        await fs1.remove_tool("missing")
+    await fs1.remove_tool("one")
     assert fs1.tools() == ()
     fs1.add_tool(duplicate)
     assert fs1.tools() == (duplicate,)
@@ -673,7 +673,7 @@ async def test_registry_atomicity_threads_remove_independence_closed_and_session
     with pytest.raises(ValueError, match="closed"):
         fs1.add_tool(two)
     with pytest.raises(ValueError, match="closed"):
-        fs1.remove_tool("one")
+        await fs1.remove_tool("one")
 
 
 def test_add_tool_refuses_non_tool_objects_including_langchain_shape() -> None:
