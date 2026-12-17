@@ -162,6 +162,7 @@ Restated, not new:
 - `tests/test_paths.py`: `bin` out of `VIEW_ROOT_NAMES`, `LISTED_VIEW_NAMES` and the seam names.
 - `tests/support/storage_contract.py`: the walk contract at `/.vfs/bin/x` (`:305-307`, `:2969-2987`) restated at `/.vfs/mcp/x`, which part 5 removes.
 - `tests/mcp/test_serve.py`, `tests/mcp/test_schemas.py`, `tests/test_sync.py`, `tests/results/test_render.py`, `tests/base/test_homes.py`: each expectation of a bare or router-shaped `/bin` row restated to the stored row.
+- `tests/storage/database/test_rights.py`, `tests/storage/database/test_replays.py`, `tests/storage/test_named_storages.py`, `tests/storage/test_grants.py`, `tests/results/test_grants.py`, `tests/support/grants_contract.py`, `tests/base/test_grant_routing.py`, `tests/base/test_exec.py`, `tests/shell/test_lookup.py`: every row at `/.vfs/bin` that stands for a tool's rights restated at `/bin`; a row there that tests only the meta root's grammar stands.
 
 ## Scope
 
