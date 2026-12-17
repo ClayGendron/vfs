@@ -1,0 +1,7 @@
+A. public names about a catalogue or a manual: none
+   manuals folder in the manifest crate: False
+   programs 9 aliases 22 words 31
+   keys of a program entry: ['aliases', 'description', 'exec_model', 'files', 'has_host_door', 'licence', 'name', 'release_tag', 'supports_sessions', 'supports_snapshots', 'tier', 'version']
+   longest description, bytes: 129
+B. perl --help: exit 0, stdout 2126 bytes, stderr 0 bytes; first line 'Usage: perl [switches] [--] [programfile] [arguments]'
+B. python3 --help: exit 2, stdout 0 bytes, stderr 22 bytes; first line 'unknown option --help'
