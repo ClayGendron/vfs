@@ -221,6 +221,7 @@ async def test_homes_off_gives_no_home_and_judges_home_by_stored_grants() -> Non
     kernel = AsyncVirtualFileSystem(storage=InMemoryStorage(), log=False, homes=False)
     try:
         assert not kernel.keeps_homes()
+        assert (await kernel.cli('echo "$HOME"', authority=ANN)).stdout == "/\n"
         assert (await kernel.set_posture("/", "none", authority=SYSTEM)).success
         statements = recorded(root_of(kernel))
         assert kind(await kernel.write(path="/home/ann/a.md", content="a", authority=ANN)) == ErrorKind.not_found
@@ -239,6 +240,7 @@ async def test_a_root_that_keeps_no_homes_behaves_as_homes_off() -> None:
     kernel = AsyncVirtualFileSystem(storage=RecorderStorage(), log=False)
     try:
         assert not kernel.keeps_homes()
+        assert (await kernel.cli('echo "$HOME"', authority=ANN)).stdout == "/\n"
     finally:
         await kernel.close()
 

@@ -60,6 +60,10 @@ Moving a file creates it at a new path, so an owner needs `add` at the destinati
 
 A file written by the system, or by a caller with no name, has no owner.
 
+## A Caller's Home
+
+A caller with exactly one subject also holds `read_write` at and beneath its [home](glossary.md#home), `/home` and then a name made from that subject, such as `/home/ann`. No grant row is stored for it: VFS adds the rule each time it compiles the caller's rights. With the owner rule above, it is one of the two rights no stored row gives. A caller holds nothing at another's home but what was granted to it there, and a posture at or beneath `/home` is set by the system alone, so a caller shares from its home by a grant. A set of subjects, the system and a caller with no name have no home. [Give Each Caller a Home](../how-to/give-each-caller-a-home.md) shows it in use.
+
 ## Who Holds a Level
 
 A level is given to a person, to a group, or to everyone.

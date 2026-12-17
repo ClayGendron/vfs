@@ -405,7 +405,8 @@ class Authority:
         A single subject owns what it makes. A set owns nothing: the row's
         container governs it, so ``None``. The system actor owns nothing,
         and so does anonymous — else every anonymous caller would own
-        every anonymous row.
+        every anonymous row. The subject named here is also the one that
+        has a :term:`home`, at :func:`home_of`.
         """
         if len(self.subjects) != 1 or self.is_anonymous:
             return None

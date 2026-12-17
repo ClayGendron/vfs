@@ -1,0 +1,140 @@
+# Give Each Caller a Home
+
+This guide shows the home VFS gives each caller: one directory, `/home/<name>`, where that caller may always write, with no grant written by the host. It shows how a caller shares a file from its home, what the others then see, and how a host turns homes off. Use it when many people and their agents share one file system and each needs a place of its own.
+
+**A home is the one place a caller may always write.** A caller with exactly one subject has one, at `/home` and then a name made from that subject, such as `/home/ann`. A set of subjects acting together, the system and a caller with no name have none. The rule is built into how VFS compiles a caller's rights: no grant row is stored for it, so a thousand callers cost no thousand grants.
+
+**A caller sees its own home, and of everyone else's only what was shared with it.** The tree is one tree, and every caller uses the same paths. Each caller is shown its own part of it, as a shared drive shows each person their own folder and the files others shared with them.
+
+## Before You Begin
+
+You need Python 3.11 or later with `vfs-py` installed, and you should have finished [Give an AI Agent the File System](../tutorials/give-an-ai-agent-the-file-system.md).
+
+The examples use three people, Ann, Ben and Cat. Each Python block is one notebook cell, and the block after it shows what the cell prints. The calls use the synchronous file system, `VirtualFileSystem`. On `AsyncVirtualFileSystem` every call is the same, with `await` in front.
+
+## Step 1: Close the Root
+
+Create the file system and close its root, so that nobody may read or write anything the host has not granted. This is the posture a deployment that holds real data wants.
+
+```python
+from vfs import Authority, Principal, VirtualFileSystem
+
+fs = VirtualFileSystem()
+system = Authority.system()
+fs.set_posture("/", "none", authority=system)
+
+ann = Authority.of(Principal("ann"))
+ben = Authority.of(Principal("ben"))
+cat = Authority.of(Principal("cat"))
+line = fs.cli("echo $HOME", authority=ann)
+print(line.stdout, end="")
+```
+
+```text
+/home/ann
+```
+
+Ann has not written anything yet, and her home is not stored yet. A line of the shell still names it in `HOME`, so `~` and a bare `cd` reach it. `ls /` shows Ann `/home` beside the four directories VFS keeps at the root.
+
+```python
+print(fs.ls("/", authority=ann))
+```
+
+```text
+/bin/
+/dev/
+/home/
+/mcp/
+/trash/
+```
+
+## Step 2: Write in the Home
+
+Ann writes two files in her home. The first write beneath it makes the home, owned by Ann. No read makes it.
+
+```python
+print(fs.write(
+    path="/home/ann/q3/plan.md",
+    content="We launch in May.\n",
+    parents=True,
+    authority=ann,
+))
+fs.write(
+    path="/home/ann/diary.md",
+    content="Private.\n",
+    authority=ann,
+)
+print(fs.ls("/home/ann", authority=ann))
+```
+
+```text
+write success: 1 file
+
+  created /home/ann/q3/plan.md
+/home/ann/diary.md
+/home/ann/q3/
+```
+
+The first time any caller makes a home, VFS also closes `/home` to everyone with one posture row, written as the system. That row is what keeps each home private. A host may replace it, and a host sets any posture beneath `/home` as the system: a caller who tries is refused, and shares by a grant instead.
+
+## Step 3: Share One Folder
+
+Ann grants Ben `read` on her `q3` folder. She may, because she owns it.
+
+```python
+shared = fs.grant("/home/ann/q3", "ben", "read", authority=ann)
+print(shared.success)
+print(fs.ls("/home", authority=ben))
+print(fs.ls("/home/ann", authority=ben))
+print(fs.grep("launch", authority=ben).paths)
+```
+
+```text
+True
+/home/ann/
+/home/ben/
+/home/ann/q3/
+('/home/ann/q3/plan.md',)
+```
+
+Ben sees his own home, and of Ann's only the way to the folder she shared. `grep` over the whole tree finds the shared plan and none of Ann's other files. To Ben, Ann's diary does not exist.
+
+```python
+print(fs.read("/home/ann/diary.md", authority=ben))
+print(fs.ls("/home", authority=cat))
+```
+
+```text
+ERROR /home/ann/diary.md: Not found — Check the path with ls or glob, or create the entry first. (retry: never)
+/home/cat/
+```
+
+Cat was shown nothing, so Cat sees neither Ann's home nor Ben's.
+
+## Deleted Files in a Home
+
+A file deleted in a home goes to the trash, as any deleted file does. Its owner may restore it. A named caller's retention pass leaves everything beneath `/home`, as it leaves `/tmp`: the system's pass is the one that removes a home's expired trash.
+
+## A Place for a Group
+
+A home belongs to one caller. A team that needs a shared place gets a directory the host makes and grants to the team's group, outside `/home`. See [Control Who Can Access Files](../tutorials/control-who-can-access-files.md).
+
+## Turn Homes Off
+
+A host that already maps its users to directories of its own passes `homes=False`. No home is made or compiled, `/home` is not closed, and every line's `HOME` is `/`.
+
+```python
+plain = VirtualFileSystem(homes=False)
+line = plain.cli("echo $HOME", authority=ann)
+print(line.stdout, end="")
+```
+
+```text
+/
+```
+
+`/home` stays a name the host may use. With homes off, directories there are governed by the host's grants alone, as any directory is. A root storage that cannot keep homes, such as a custom storage, behaves the same way.
+
+## Summary
+
+Each caller with one subject has a home at `/home/<name>`, made by its first write and named by `HOME`. A caller sees its own home and only what others shared with it.
