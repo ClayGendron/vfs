@@ -57,7 +57,8 @@ await fs.grant(
     "/bin/word_count", "ada", "read", authority=system
 )
 
-# Ada sees and reads the tool; Bob sees the shell's own words alone.
+# Ada sees and reads the tool.
+# Bob sees the shell's own words alone.
 ada_ls = await fs.ls("/bin", authority=ada)
 bob_ls = await fs.ls("/bin", authority=bob)
 assert "/bin/word_count" in ada_ls.paths
