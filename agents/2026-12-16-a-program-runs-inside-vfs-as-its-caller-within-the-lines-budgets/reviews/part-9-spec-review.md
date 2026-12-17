@@ -164,3 +164,5 @@ Findings of Round 2:
 Not reached in this round: matplotlib through parts 4's and 6's real provider and with 222's `cwd`. Each is read from the probe's stand-ins, the prototype's verbs and the guest's directory `/`.
 
 2026-12-17, after the re-read: R2-1 to R2-4 are written into the spec as their fix text gives them. L1's fix text is in the plan's row for part 9, so its Disposition line is out of date on that point alone. No further review of this part is made.
+
+2026-12-17, from a fact part 11 found: decision 6's row now also refuses, for every other program, the two exact words wasiverse refuses for every program, so that a caller's `-Xhost-results` before `node` or `perl` is the caller's error and not `vfs.internal`. Part 11's review reads the change.
