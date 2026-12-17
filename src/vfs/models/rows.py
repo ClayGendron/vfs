@@ -302,7 +302,11 @@ class ULIDKey(TypeDecorator[str]):
     def process_result_value(self, value: Any, dialect: Dialect) -> str | None:
         if value is None:
             return None
-        return _int_to_ulid(value.int if _uuid_native(dialect) else int.from_bytes(value, "big"))
+        if _uuid_native(dialect):
+            return _int_to_ulid(value.int)
+        if len(value) != 16:
+            raise ValueError(f"a stored ULID is 16 bytes, not {len(value)}")
+        return _int_to_ulid(int.from_bytes(value, "big"))
 
 
 class ULIDBytes(TypeDecorator[bytes]):

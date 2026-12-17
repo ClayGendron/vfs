@@ -65,7 +65,7 @@ from vfs.storage.backends.database.cutoffs import as_utc
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.labels import Mark, Relabeller, mark_relabel
-from vfs.storage.backends.database.ranges import row_visible, visible_entries, visible_span_entries
+from vfs.storage.backends.database.ranges import row_visible, visible_entries
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
     JOINED_FOLDERS,
@@ -285,17 +285,6 @@ async def test_the_range_join_admits_exactly_what_the_rights_admit(layout: Layou
                         stmt = select(entry.c.path).join(visible, visible.c.entry_id == entry.c.entry_id)
                         got = list((await session.execute(stmt)).scalars())
                         assert sorted(got) == sorted(wanted), (world, subjects, level)
-                        span_vis = visible_span_entries(
-                            entry,
-                            rights.span_pieces(),
-                            rights.owner_road_pieces(),
-                            rights.hole_pieces(),
-                            rights.need,
-                            host.profile,
-                        )
-                        span_stmt = select(entry.c.path).join(span_vis, span_vis.c.entry_id == entry.c.entry_id)
-                        got_span = list((await session.execute(span_stmt)).scalars())
-                        assert sorted(got_span) == sorted(wanted), (world, subjects, level)
         finally:
             await storage.close()
 
@@ -2741,7 +2730,7 @@ class TestGrantMaterialization:
         assert mat.rank_for("read") == LEVEL_RANK["read"]
         assert span_rows and road_rows
 
-        # Compile Postgres SQL branches for visible_children_select, visible_span_entries, and row_visible.
+        # Compile Postgres SQL branches for visible_children_select, visible_entries, and row_visible.
         pg_dialect = postgresql.dialect()
         vc_pg = visible_children_select(
             tables.entry,
@@ -2761,11 +2750,9 @@ class TestGrantMaterialization:
         assert "strpos(" in compiled_vc and 'COLLATE "C"' in compiled_vc
 
         list_rights = list_only.at("list")
-        vse_pg = visible_span_entries(
+        vse_pg = visible_entries(
             tables.entry,
-            list_rights.span_pieces(),
-            list_rights.owner_road_pieces(),
-            list_rights.hole_pieces(),
+            list_rights.ranges(),
             list_rights.need,
             POSTGRESQL,
             caller_spans=tables.caller_spans,

@@ -4,15 +4,18 @@ cannot run, the tier inference, the query-vector cache, and the Rust referee's v
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from sqlalchemy import Column, Float, Integer, MetaData, Table, event, select
 from sqlalchemy.dialects import postgresql, sqlite
 
 from tests.support.database_helpers import _url
 from tests.support.embedding_doubles import ScriptedProvider
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.authority import Authority, Principal
 from vfs.embedding import Embedded, HashEmbeddingProvider, estimate_tokens
 from vfs.models import Entry, SearchHit
@@ -25,12 +28,11 @@ from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database.dialects import PGVECTOR_ITERATIVE_SCAN, POSTGRESQL
 from vfs.storage.backends.database.distance import cosine_distance, nearest
 from vfs.storage.backends.database.embed import ann_indexed
+from vfs.storage.backends.database.rights import Resolution, RightsCache, resolve_authority, visibility_clauses
 from vfs.storage.ranking import RRF, Convex, Ranker
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
-    import pytest
+    from collections.abc import AsyncGenerator, Sequence
 
     from vfs.results import Ranking
 
@@ -373,15 +375,6 @@ class TestTheStatement:
         assert "ORDER BY distance NULLS LAST, vfs_chunks.id LIMIT" in sql
         assert "FETCH" not in sql and "nearest" not in sql
 
-    def test_vector_prelude_stmt_sizes_ef_search_for_filtered_ann(self) -> None:
-        filtered = search_module._vector_prelude_stmt(PGVECTOR_ITERATIVE_SCAN, 100, filtered_ann=True)
-        compiled = filtered.compile(dialect=postgresql.asyncpg.dialect())
-        sql = str(compiled)
-        assert "set_config" in sql and "hnsw.iterative_scan" in compiled.params.values()
-        assert "hnsw.ef_search" in compiled.params.values() and "100" in compiled.params.values()
-        plain = search_module._vector_prelude_stmt(PGVECTOR_ITERATIVE_SCAN, 100, filtered_ann=False)
-        assert str(plain) == PGVECTOR_ITERATIVE_SCAN
-
 
 class TestReferee:
     async def test_the_engines_order_is_the_rust_kernels_order(self, tmp_path: Any) -> None:
@@ -412,10 +405,10 @@ class TestReferee:
         await storage.close()
         await vector_only.close()
 
-    async def test_partial_view_vector_leg_uses_single_statement_and_matches_model_validate(
+    async def test_partial_view_vector_leg_judges_by_clause_or_fenced_visible_set_and_matches_model_validate(
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Partial views execute one vector query across narrow, wide exact, and wide native_ann, with valid hits."""
+        """A narrow partial read carries the clause inline; a wide one on SQLite joins the fenced visible set once."""
         system = Authority.system()
         bob = Authority.of(Principal("bob"))
         files = {
@@ -437,21 +430,21 @@ class TestReferee:
 
             event.listen(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
             try:
-                # 1. Narrow scope pushes row_predicate into a single vector statement.
+                # 1. A narrow scope: the clause rides beside the allow-list.
                 executed.clear()
                 narrow = await storage.search(query="alpha lantern", globs=("/f00/**",), limit=5, authority=bob)
                 assert narrow.success is True and _paths(narrow) == ["/f00/doc.md"]
                 vec_sql = [s for s in executed if "vec_distance_cosine" in s]
-                assert len(vec_sql) == 1 and "json_each" in vec_sql[0]
+                assert len(vec_sql) == 1 and "WITH visible" not in vec_sql[0]
 
-                # 2. Wide native_exact joins the materialized visible CTE in one statement.
+                # 2. A wide exact read: SQLite fences the visible set, so the statement joins it once.
                 executed.clear()
                 wide = await storage.search(query="alpha lantern", limit=5, authority=bob)
                 assert wide.success is True and all(p.startswith("/f") for p in _paths(wide))
                 vec_sql = [s for s in executed if "vec_distance_cosine" in s]
-                assert len(vec_sql) == 1 and "WITH visible AS MATERIALIZED" in vec_sql[0]
+                assert len(vec_sql) == 1 and vec_sql[0].startswith("WITH visible AS MATERIALIZED")
 
-                # 3. Wide native_ann pushes row_predicate directly onto the single vector statement.
+                # 3. A wide native_ann read: the visible set keeps it off the index's order, with a bounded sort.
                 real_leg = storage._vector_leg_for
 
                 async def as_ann(query: str, *, scoped: bool):
@@ -464,11 +457,7 @@ class TestReferee:
                 ann = await storage.search(query="alpha lantern", limit=5, authority=bob)
                 assert ann.success is True and _paths(ann) == _paths(wide)
                 vec_sql = [s for s in executed if "vec_distance_cosine" in s]
-                assert (
-                    len(vec_sql) == 1
-                    and ("json_each" in vec_sql[0] or "vfs_rights_spans" in vec_sql[0])
-                    and "WITH visible AS MATERIALIZED" not in vec_sql[0]
-                )
+                assert len(vec_sql) == 1 and vec_sql[0].startswith("WITH visible") and "LIMIT" in vec_sql[0]
 
                 # 4. model_construct SearchHit and SearchRegion match full model_validate parity.
                 for hit in wide.rows:
@@ -480,3 +469,62 @@ class TestReferee:
                 event.remove(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
         finally:
             await storage.close()
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+@pytest.mark.parametrize("granted", [10, 100])
+async def test_a_partial_callers_wide_vector_read_takes_its_engines_shape_without_an_ancestor_walk(
+    tmp_path: Any, granted: int, env_var: str | None
+) -> None:
+    """Guards: the grant predicate as a recursive walk of each row's ancestors, opaque to the planner's estimate;
+    a statement per packed clause, each scanning every chunk on SQLite, where the fenced visible set serves; and
+    the visible set joined on Postgres, which misestimates it and sorts every chunk before the join."""
+    system, carol = Authority.system(), Authority.of(Principal("carol"))
+    files = {f"/d{n % 10}/f{n:03d}.md": f"alpha lantern topic {n}\n" for n in range(200)}
+    async with _embedded_leg(env_var, tmp_path, files) as storage:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=system)).success is True
+        for path in list(files)[:: 200 // granted]:
+            assert (await storage.grant(path=Path(path), principal="carol", level="read", authority=system)).success
+        executed: list[str] = []
+
+        def on_exec(_conn: Any, _cur: Any, stmt: str, _params: Any, _ctx: Any, _em: Any) -> None:
+            executed.append(stmt)
+
+        event.listen(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+        try:
+            result = await storage.search(query="alpha lantern", limit=5, authority=carol)
+        finally:
+            event.remove(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+        assert result.success is True and len(result.rows) == 5
+        host = storage._host
+        distance = "<=>" if host.profile.range_fence is None else "vec_distance_cosine"
+        vectors = [statement for statement in executed if distance in statement]
+        assert vectors and not any("WITH RECURSIVE" in statement for statement in vectors), vectors
+        if host.profile.range_fence is not None:
+            assert len(vectors) == 1 and vectors[0].startswith(f"WITH visible AS {host.profile.range_fence}"), vectors
+        else:
+            async with host.session_factory() as session:
+                resolved = await resolve_authority(
+                    session, host.tables, host.profile, host.membership_budget, carol, RightsCache()
+                )
+            assert isinstance(resolved, Resolution), resolved
+            clauses = visibility_clauses(host.tables.entry, resolved.at("read"), host.profile, host.parameter_budget)
+            assert clauses is not None
+            assert len(vectors) == len(clauses) and not any("visible" in statement for statement in vectors), vectors
+
+
+@asynccontextmanager
+async def _embedded_leg(env_var: str | None, tmp_path: Any, files: dict[str, str]) -> AsyncGenerator[DatabaseStorage]:
+    """*files* written and indexed with a hashing embedder, on SQLite or on the server *env_var* names."""
+    if env_var is None:
+        storage = await _indexed(tmp_path, files, embedder=HashEmbeddingProvider(16))
+        try:
+            yield storage
+        finally:
+            await storage.close()
+        return
+    async with server_storage(env_var, embedder=HashEmbeddingProvider(16)) as storage:
+        entries = [Entry(path=Path(path), content=body) for path, body in files.items()]
+        assert (await storage.write(entries=entries, parents=True)).success is True
+        assert (await storage.rebuild()).success is True
+        yield storage

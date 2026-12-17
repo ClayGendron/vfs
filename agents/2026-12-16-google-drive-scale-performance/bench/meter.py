@@ -1,508 +1,554 @@
-"""Deterministic SQL, byte-transfer, timing, and parity instrumentation for vfs benchmarks."""
+"""The counted pass and the timed pass of a workload, and the instruments the counted pass carries.
+
+A workload runs once with every instrument attached, for its counts, and separately on a storage
+with none attached, for its clock; an instrument never perturbs a time. The counted pass is read
+twice: when the verb returns (``counts``), and again once the storage's background work has
+settled (``background``, the difference). On PostgreSQL the counted storage reaches the server
+through the latency proxy, and the work inside the server is read from ``pg_stat_statements`` over
+a direct control connection. On SQLite a progress handler counts virtual-machine steps.
+"""
 
 from __future__ import annotations
 
 import asyncio
-import cProfile
+import contextlib
 import datetime as dt
 import hashlib
-import io
 import json
-import pstats
-import sqlite3
+import math
+import pathlib
 import statistics
 import time
 import uuid
-from contextlib import closing, contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from pydantic import BaseModel
 from sqlalchemy import event, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.util import await_only
+
+from vfs.storage.backends.database.engine import STATISTICS_NAME
+
+from .corpus import EMBED_DIM, clone_database, drop_database, open_storage, pg_url_for_db
+from .latency_proxy import query as proxy_query
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator, Sequence
+    from collections.abc import Awaitable, Callable
+
+    from sqlalchemy.ext.asyncio import AsyncEngine
 
     from vfs.storage.backends.database import DatabaseStorage
 
-_CONTROL_PREFIXES = ("BEGIN", "COMMIT", "PRAGMA", "SAVEPOINT", "RELEASE", "ROLLBACK", "SET ")
-_STATISTICS_NAME = "vfs_statistics"
+    from .corpus import EngineKind, ScaleKind
+    from .latency_proxy import RunningProxy
+
+COUNTED_STEP_GRANULARITY = 100
+"""The progress handler of a counted SQLite storage fires every 100 virtual-machine steps."""
+TIMED_STEP_GRANULARITY = 10_000
+"""A timed SQLite storage carries the handler only to enforce the deadline, so it fires rarely."""
+VOLATILE_FIELDS = frozenset({"created_at", "updated_at", "deleted_at", "granted_at", "ran_at", "vid", "entry_id", "id"})
+"""Wall-clock fields and generated identifiers, left out of a fingerprint by name."""
+FLOAT_DIGITS = 6
+TOP_STATEMENTS = 5
+TOP_STATEMENT_BLOCKS = 10_000
+"""The top statements are kept only for a call of at least this many blocks, about 80 MB of pages."""
+STATEMENT_CHARS = 200
+SETTLE_SECONDS = 120.0
+ADDITIVE = (
+    "statements",
+    "bytes_sent",
+    "bytes_received",
+    "connections",
+    "round_trips",
+    "ramp_round_trips",
+    "blocks",
+    "temp_blocks_written",
+    "wal_bytes",
+    "engine_rows",
+    "engine_calls",
+    "vm_steps",
+)
+"""Counts that add up over time, so the background share is the difference of two reads."""
 
 
-def _is_statistics_statement(sql: str) -> bool:
-    """Return whether *sql* belongs to SQLite planner-statistics maintenance rather than the verb."""
-    stripped = sql.lstrip()
-    upper = stripped.upper()
-    if upper.startswith("ANALYZE "):
-        return True
-    if upper.startswith("PRAGMA") and ("OPTIMIZE" in upper or "INDEX_LIST" in upper):
-        return True
-    return "sqlite_stat1" in stripped or _STATISTICS_NAME in stripped
+@dataclass(frozen=True)
+class Workload:
+    """One call to measure, the deployment row that justifies it, and how to prepare each call."""
+
+    name: str
+    front: str
+    caller: str
+    row: str
+    call: Callable[[DatabaseStorage], Awaitable[Any]]
+    ordered: bool = True
+    before: Callable[[DatabaseStorage], Awaitable[None]] | None = None
+    cold: bool = False
+    embedder: bool = True
+    fresh: bool = False
+    warmup: int = 1
+    iterations: int = 3
+    deadline_s: float = 20.0
 
 
-def _is_control_statement(sql: str) -> bool:
-    """Return whether *sql* is transaction or session control rather than a data statement."""
-    upper = sql.lstrip().upper()
-    return upper.startswith(_CONTROL_PREFIXES)
+class SlowError(Exception):
+    """A call ran past its workload's deadline; the workload is recorded as slow."""
 
 
-def cell_bytes(value: Any) -> int:
-    """Deterministic payload byte estimate for one database result cell or bound parameter."""
+# ---------------------------------------------------------------------------
+# Measuring one workload
+# ---------------------------------------------------------------------------
+
+
+async def measure(workload: Workload, front: Front) -> dict[str, Any]:
+    """Run *workload*'s counted pass and timed pass on *front*; a failure is recorded, never raised."""
+    record: dict[str, Any] = {
+        "name": workload.name,
+        "front": workload.front,
+        "caller": workload.caller,
+        "row": workload.row,
+        "status": "ok",
+    }
+    try:
+        if not workload.fresh:
+            for counted in (True, False):
+                opened = await front.storage(counted=counted, embedder=workload.embedder)
+                for _ in range(workload.warmup):
+                    await _prepare(workload, opened)
+                    await _call(workload, opened)
+        record.update(await _counted_pass(workload, front))
+        record["ms"] = await _timed_pass(workload, front)
+    except SlowError:
+        record["status"] = "slow"
+        await front.discard_storages()
+    except Exception as exc:
+        record["status"] = "error"
+        record["error"] = f"{type(exc).__name__}: {exc}"[:STATEMENT_CHARS]
+        await front.discard_storages()
+    return record
+
+
+async def settle(storage: DatabaseStorage) -> None:
+    """Wait for the storage's background work: planner statistics, and rights materialization on heads with it."""
+    host = storage._host
+    waits = [host.settle_statistics()]
+    materialization = getattr(host, "settle_rights_materialization", None)
+    if materialization is not None:
+        waits.append(materialization())
+    await asyncio.wait_for(asyncio.gather(*waits), SETTLE_SECONDS)
+
+
+def forget_rights(storage: DatabaseStorage) -> None:
+    """Empty the storage's rights cache, so the next call resolves its caller cold."""
+    storage._rights = type(storage._rights)()
+
+
+# ---------------------------------------------------------------------------
+# The fingerprint of an answer
+# ---------------------------------------------------------------------------
+
+
+def fingerprint(answer: Any, *, ordered: bool) -> str:
+    """SHA-256 of every row and field of *answer*; lists are sorted when the verb defines no order."""
+    data = _canonical(answer)
+    if not ordered:
+        data = _sorted_lists(data)
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def answer_summary(answer: Any) -> dict[str, Any]:
+    """What a person reads beside the fingerprint: success, row count, first and last path."""
+    rows = list(getattr(answer, "nodes", None) or getattr(answer, "rows", None) or ())
+    paths = [str(getattr(row, "path", "")) for row in rows]
+    errors = [str(getattr(e, "kind", e)) for e in getattr(answer, "errors", ())]
+    return {
+        "success": bool(getattr(answer, "success", True)),
+        "rows": len(rows),
+        "first": paths[0] if paths else None,
+        "last": paths[-1] if paths else None,
+        "errors": errors[:5],
+    }
+
+
+# ---------------------------------------------------------------------------
+# The databases and storages of one front
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Opened:
+    """One storage and the instruments attached to it."""
+
+    storage: DatabaseStorage
+    statements: Statements | None
+    steps: VmSteps | None
+
+
+class Front:
+    """One disposable database for a front's workloads, and the storages opened on it.
+
+    Counted storages carry the instruments and, on PostgreSQL, reach the server through the proxy;
+    timed storages carry none and connect directly. Both are cached per embedder setting.
+    """
+
+    def __init__(
+        self,
+        engine: EngineKind,
+        scale: ScaleKind,
+        tag: str,
+        *,
+        snapshot_dir: pathlib.Path,
+        work_dir: pathlib.Path,
+        admin_url: str,
+        proxy: RunningProxy | None,
+        embed_dim: int = EMBED_DIM,
+        empty: bool = False,
+    ) -> None:
+        self.engine, self.scale, self.tag = engine, scale, tag
+        self.snapshot_dir, self.work_dir, self.admin_url = snapshot_dir, work_dir, admin_url
+        self.proxy, self.embed_dim, self.empty = proxy, embed_dim, empty
+        self.where = ""
+        self._opened: dict[tuple[bool, bool], Opened] = {}
+        self._control: AsyncEngine | None = None
+
+    async def open(self) -> None:
+        """Clone the snapshot, or make an empty database, and open the control connection on PostgreSQL."""
+        self.where = await clone_database(
+            self.engine,
+            self.scale,
+            self.tag,
+            snapshot_dir=self.snapshot_dir,
+            work_dir=self.work_dir,
+            admin_url=self.admin_url,
+            empty=self.empty,
+        )
+        if self.engine == "postgres":
+            self._control = create_async_engine(self.admin_url, isolation_level="AUTOCOMMIT")
+
+    async def close(self) -> None:
+        """Close every storage, the control connection, and drop the database."""
+        await self.discard_storages()
+        if self._control is not None:
+            await self._control.dispose()
+        await drop_database(self.engine, self.where, self.admin_url)
+
+    async def storage(self, *, counted: bool, embedder: bool) -> Opened:
+        """The cached storage of this kind, opened and first-touched on first use."""
+        key = (counted, embedder)
+        if key not in self._opened:
+            opened = self.fresh(counted=counted, embedder=embedder)
+            outcome = await opened.storage.first_touch()
+            if not outcome.success:
+                raise RuntimeError(f"first touch failed: {outcome.errors}")
+            self._opened[key] = opened
+        return self._opened[key]
+
+    def fresh(self, *, counted: bool, embedder: bool) -> Opened:
+        """A new storage that has opened no connection yet; the caller closes it."""
+        if self.engine == "sqlite":
+            storage = open_storage("sqlite", sqlite_path=pathlib.Path(self.where), embed_dim=self._dim(embedder))
+        else:
+            url = make_url(pg_url_for_db(self.where, self.admin_url))
+            if counted and self.proxy is not None:
+                url = url.set(host="127.0.0.1", port=self.proxy.listen)
+            storage = open_storage(
+                "postgres", pg_url=url.render_as_string(hide_password=False), embed_dim=self._dim(embedder)
+            )
+        statements = Statements(storage) if counted else None
+        steps = None
+        if self.engine == "sqlite":
+            steps = VmSteps(storage, COUNTED_STEP_GRANULARITY if counted else TIMED_STEP_GRANULARITY)
+        return Opened(storage, statements, steps)
+
+    async def discard_storages(self) -> None:
+        """Close every cached storage, after a slow or failed call left one in an unknown state."""
+        opened, self._opened = list(self._opened.values()), {}
+        for item in opened:
+            await _close(item)
+
+    def instruments(self, opened: Opened) -> Instruments:
+        """The instruments of one counted call on *opened*."""
+        return Instruments(opened, self.proxy, self._control, self.where if self.engine == "postgres" else None)
+
+    def _dim(self, embedder: bool) -> int | None:
+        return self.embed_dim if embedder else None
+
+
+# ---------------------------------------------------------------------------
+# Instruments
+# ---------------------------------------------------------------------------
+
+
+class Statements:
+    """Statements one storage issues, transaction control included, and the bytes bound and buffered.
+
+    ``statistics_statements`` counts, within ``statements``, those the storage's planner-statistics task
+    issued: the task and its inner pass task carry vfs's ``STATISTICS_NAME``, and the hooks run inside them.
+    """
+
+    def __init__(self, storage: DatabaseStorage) -> None:
+        self.counts = dict.fromkeys(("statements", "bind_bytes", "fetched_bytes", "statistics_statements"), 0)
+        engine = storage.engine.sync_engine
+        event.listen(engine, "before_cursor_execute", self._before)
+        event.listen(engine, "after_cursor_execute", self._after)
+        for name in ("begin", "commit", "rollback", "savepoint", "release_savepoint", "rollback_savepoint"):
+            event.listen(engine, name, self._control)
+
+    def reset(self) -> None:
+        """Zero the counts."""
+        self.counts = dict.fromkeys(self.counts, 0)
+
+    def _before(self, conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+        self._count()
+        self.counts["bind_bytes"] += _value_bytes(parameters)
+
+    def _after(self, conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+        # Buffered rows only; a server-side cursor's rows are fetched later and not counted.
+        self.counts["fetched_bytes"] += _value_bytes(list(getattr(cursor, "_rows", None) or ()))
+
+    def _control(self, *_: Any) -> None:
+        self._count()
+
+    def _count(self) -> None:
+        self.counts["statements"] += 1
+        if _in_statistics_task():
+            self.counts["statistics_statements"] += 1
+
+
+class VmSteps:
+    """A progress handler on every SQLite connection of one storage: it counts steps, and ends a late call.
+
+    It is installed from the pool's connect event, as the storage installs its vector extension, so it
+    must be attached before the storage opens its first connection.
+    """
+
+    def __init__(self, storage: DatabaseStorage, granularity: int) -> None:
+        self.granularity = granularity
+        self.ticks = 0
+        self.deadline = math.inf
+        event.listen(storage.engine.sync_engine, "connect", self._install)
+
+    @property
+    def steps(self) -> int:
+        """Virtual-machine steps since the last reset, to the granularity."""
+        return self.ticks * self.granularity
+
+    def _install(self, dbapi_connection: Any, _record: Any) -> None:
+        inner = dbapi_connection._connection
+        await_only(inner.set_progress_handler(self._tick, self.granularity))
+
+    def _tick(self) -> int:
+        self.ticks += 1
+        return 1 if time.monotonic() > self.deadline else 0
+
+
+class Instruments:
+    """Every count of one counted call: statements, the wire, and the work inside the engine."""
+
+    def __init__(self, opened: Opened, proxy: RunningProxy | None, control: AsyncEngine | None, db: str | None) -> None:
+        self.opened, self.proxy, self.control, self.db = opened, proxy, control, db
+
+    async def reset(self) -> None:
+        """Zero every instrument."""
+        if self.opened.statements is not None:
+            self.opened.statements.reset()
+        if self.opened.steps is not None:
+            self.opened.steps.ticks = 0
+        if self.proxy is not None:
+            proxy_query(self.proxy.stats, reset=True)
+        if self.control is not None:
+            await self._pg("SELECT pg_stat_statements_reset(0, (SELECT oid FROM pg_database WHERE datname = :db), 0)")
+
+    async def read(self) -> dict[str, int]:
+        """Every count since the last reset."""
+        counts: dict[str, int] = {}
+        statements = self.opened.statements
+        if statements is not None:
+            counts["statements"] = statements.counts["statements"]
+            if self.proxy is None:
+                counts["bytes_sent"] = statements.counts["bind_bytes"]
+                counts["bytes_received"] = statements.counts["fetched_bytes"]
+        if self.opened.steps is not None:
+            counts["vm_steps"] = self.opened.steps.steps
+        if self.proxy is not None:
+            counts.update(proxy_query(self.proxy.stats))
+        if self.control is not None:
+            found = await self._pg(_PG_SUMS)
+            row = found.one()
+            counts.update({key: int(value or 0) for key, value in row._mapping.items()})
+        return counts
+
+    async def evictions(self) -> int:
+        """Statements ``pg_stat_statements`` has evicted since the server started; a move voids the engine counts."""
+        if self.control is None:
+            return 0
+        return int((await self._pg("SELECT dealloc FROM pg_stat_statements_info")).scalar_one())
+
+    async def top_statements(self) -> list[dict[str, Any]]:
+        """The statements of the call with the most blocks, five at most, their text cut to 200 characters."""
+        if self.control is None:
+            return []
+        found = await self._pg(_PG_TOP)
+        return [
+            {"blocks": int(r.blocks), "calls": int(r.calls), "query": " ".join(r.query.split())[:STATEMENT_CHARS]}
+            for r in found
+        ]
+
+    async def _pg(self, sql: str) -> Any:
+        assert self.control is not None
+        async with self.control.connect() as conn:
+            return await conn.execute(text(sql), {"db": self.db, "limit": TOP_STATEMENTS})
+
+
+_PG_FILTER = "FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = :db)"
+_PG_SUMS = (
+    "SELECT sum(shared_blks_hit + shared_blks_read) AS blocks, sum(temp_blks_written) AS temp_blocks_written,"
+    " sum(wal_bytes) AS wal_bytes, sum(rows) AS engine_rows, sum(calls) AS engine_calls " + _PG_FILTER
+)
+_PG_TOP = (
+    "SELECT query, calls, shared_blks_hit + shared_blks_read AS blocks "
+    + _PG_FILTER
+    + " ORDER BY blocks DESC, calls DESC LIMIT :limit"
+)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+async def _counted_pass(workload: Workload, front: Front) -> dict[str, Any]:
+    if workload.fresh:
+        opened = front.fresh(counted=True, embedder=workload.embedder)
+    else:
+        opened = await front.storage(counted=True, embedder=workload.embedder)
+        await settle((await front.storage(counted=False, embedder=workload.embedder)).storage)
+    try:
+        await _prepare(workload, opened)
+        instruments = front.instruments(opened)
+        evictions = await instruments.evictions()
+        await instruments.reset()
+        answer = await _call(workload, opened)
+        counts = await instruments.read()
+        top = await instruments.top_statements() if counts.get("blocks", 0) >= TOP_STATEMENT_BLOCKS else []
+        await settle(opened.storage)
+        total = await instruments.read()
+        statistics_statements = opened.statements.counts["statistics_statements"] if opened.statements else 0
+        evicted = await instruments.evictions() != evictions
+    finally:
+        if workload.fresh:
+            await _close(opened)
+    summary = answer_summary(answer)
+    counts["rows"] = summary["rows"]
+    background = {key: total[key] - counts[key] for key in ADDITIVE if key in counts}
+    record = {
+        "counts": counts,
+        "background": {key: value for key, value in background.items() if value},
+        "fingerprint": fingerprint(answer, ordered=workload.ordered),
+        "summary": summary,
+        "statistics_statements": statistics_statements,
+    }
+    if top:
+        record["top_statements"] = top
+    if evicted:
+        record["evicted"] = True
+    return record
+
+
+async def _timed_pass(workload: Workload, front: Front) -> dict[str, Any]:
+    runs: list[float] = []
+    for _ in range(workload.iterations):
+        if workload.fresh:
+            opened = front.fresh(counted=False, embedder=workload.embedder)
+        else:
+            opened = await front.storage(counted=False, embedder=workload.embedder)
+        try:
+            await _prepare(workload, opened)
+            started = time.perf_counter()
+            await _call(workload, opened)
+            runs.append(round((time.perf_counter() - started) * 1000.0, 3))
+        finally:
+            if workload.fresh:
+                await _close(opened)
+    return {"median": statistics.median(runs), "min": min(runs), "runs": runs}
+
+
+async def _prepare(workload: Workload, opened: Opened) -> None:
+    if workload.before is not None:
+        await workload.before(opened.storage)
+    if workload.cold:
+        forget_rights(opened.storage)
+    await settle(opened.storage)
+
+
+async def _call(workload: Workload, opened: Opened) -> Any:
+    steps = opened.steps
+    started = time.monotonic()
+    if steps is not None:
+        steps.deadline = started + workload.deadline_s
+    try:
+        answer = await asyncio.wait_for(workload.call(opened.storage), workload.deadline_s)
+    except TimeoutError as exc:
+        raise SlowError(workload.name) from exc
+    finally:
+        if steps is not None:
+            steps.deadline = math.inf
+    if time.monotonic() - started >= workload.deadline_s:
+        raise SlowError(workload.name)
+    return answer
+
+
+async def _close(opened: Opened) -> None:
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(opened.storage.close(), SETTLE_SECONDS)
+
+
+def _in_statistics_task() -> bool:
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        return False
+    name = task.get_name() if task is not None else ""
+    return name == STATISTICS_NAME or name.startswith(f"{STATISTICS_NAME}-")
+
+
+def _canonical(value: Any) -> Any:
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="json")
+    if isinstance(value, dict):
+        return {str(k): _canonical(v) for k, v in value.items() if k not in VOLATILE_FIELDS}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_canonical(item) for item in value]
+    if isinstance(value, float):
+        return round(value, FLOAT_DIGITS)
+    if value is None or isinstance(value, (str, int, bool)):
+        return value
+    return str(value)
+
+
+def _sorted_lists(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _sorted_lists(v) for k, v in value.items()}
+    if isinstance(value, list):
+        items = [_sorted_lists(item) for item in value]
+        return sorted(items, key=lambda item: json.dumps(item, sort_keys=True))
+    return value
+
+
+def _value_bytes(value: Any) -> int:
     if value is None:
         return 0
-    if isinstance(value, bool):
-        return 1
-    if isinstance(value, (int, float)):
-        return 8
     if isinstance(value, (bytes, bytearray, memoryview)):
         return len(value)
     if isinstance(value, str):
         return len(value.encode("utf-8"))
-    if isinstance(value, (dt.datetime, dt.date)):
+    if isinstance(value, (bool, int, float, dt.date, dt.datetime)):
         return 8
     if isinstance(value, uuid.UUID):
         return 16
-    if hasattr(value, "nbytes") and isinstance(value.nbytes, int):
-        return int(value.nbytes)
-    if isinstance(value, (list, tuple)):
-        return sum(cell_bytes(item) for item in value)
     if isinstance(value, dict):
-        return sum(cell_bytes(k) + cell_bytes(v) for k, v in value.items())
+        return sum(_value_bytes(v) for v in value.values())
+    if isinstance(value, (list, tuple)) or hasattr(value, "__iter__"):
+        return sum(_value_bytes(v) for v in value)
     return len(str(value).encode("utf-8"))
-
-
-def row_bytes(row: Any) -> int:
-    """Payload bytes across all columns of one fetched database row."""
-    if row is None:
-        return 0
-    if isinstance(row, (tuple, list)):
-        return sum(cell_bytes(v) for v in row)
-    try:
-        return sum(cell_bytes(v) for v in tuple(row))
-    except TypeError:
-        return cell_bytes(row)
-
-
-def params_bytes(parameters: Any) -> int:
-    """Total bound parameter payload bytes sent with one statement."""
-    if parameters is None:
-        return 0
-    if isinstance(parameters, dict):
-        return sum(cell_bytes(v) for v in parameters.values())
-    if isinstance(parameters, (list, tuple)):
-        return sum(params_bytes(item) if isinstance(item, (dict, list, tuple)) else cell_bytes(item) for item in parameters)
-    return cell_bytes(parameters)
-
-
-@dataclass
-class StatementRecord:
-    """One executed SQL statement with its fetched row and byte totals."""
-
-    sql: str
-    is_control: bool
-    bind_bytes: int
-    rows_retrieved: int = 0
-    bytes_retrieved: int = 0
-    duration_ms: float = 0.0
-    parameters_preview: str = ""
-
-
-@dataclass
-class CallCapture:
-    """Aggregated database activity for one measured operation."""
-
-    sql_statements: int = 0
-    control_statements: int = 0
-    rows_retrieved: int = 0
-    bytes_retrieved: int = 0
-    bind_bytes_sent: int = 0
-    records: list[StatementRecord] = field(default_factory=list)
-
-    def add_record(self, rec: StatementRecord) -> None:
-        self.records.append(rec)
-        if rec.is_control:
-            self.control_statements += 1
-        else:
-            self.sql_statements += 1
-        self.bind_bytes_sent += rec.bind_bytes
-
-    def add_fetched(self, rec: StatementRecord, rows: int, nbytes: int) -> None:
-        rec.rows_retrieved += rows
-        rec.bytes_retrieved += nbytes
-        self.rows_retrieved += rows
-        self.bytes_retrieved += nbytes
-
-
-class StorageMeter:
-    """SQLAlchemy engine listener that counts exact statements, rows, and payload bytes retrieved."""
-
-    def __init__(self, storage: DatabaseStorage) -> None:
-        self._storage = storage
-        self._engine = storage.engine.sync_engine
-        self._active: CallCapture | None = None
-        self._pending: dict[int, tuple[StatementRecord, float]] = {}
-        self._installed = False
-
-    async def settle(self) -> None:
-        """Drain any background rights materialization scheduled during warmup before metered runs."""
-        settle_fn = getattr(self._storage._host, "settle_rights_materialization", None)
-        if callable(settle_fn):
-            await settle_fn()
-
-    def install(self) -> None:
-        if self._installed:
-            return
-        event.listen(self._engine, "before_cursor_execute", self._before)
-        event.listen(self._engine, "after_cursor_execute", self._after)
-        self._installed = True
-
-    def uninstall(self) -> None:
-        if not self._installed:
-            return
-        event.remove(self._engine, "before_cursor_execute", self._before)
-        event.remove(self._engine, "after_cursor_execute", self._after)
-        self._installed = False
-
-    @contextmanager
-    def capture(self) -> Iterator[CallCapture]:
-        self.install()
-        cap = CallCapture()
-        prev = self._active
-        self._active = cap
-        try:
-            yield cap
-        finally:
-            self._active = prev
-
-    def _before(
-        self,
-        conn: Any,
-        cursor: Any,
-        statement: str,
-        parameters: Any,
-        context: Any,
-        executemany: bool,
-    ) -> None:
-        cap = self._active
-        if cap is None or _is_statistics_statement(statement):
-            return
-        rec = StatementRecord(
-            sql=" ".join(statement.split()),
-            is_control=_is_control_statement(statement),
-            bind_bytes=params_bytes(parameters),
-        )
-        cap.add_record(rec)
-        self._pending[id(cursor)] = (rec, time.perf_counter())
-
-    def _after(
-        self,
-        conn: Any,
-        cursor: Any,
-        statement: str,
-        parameters: Any,
-        context: Any,
-        executemany: bool,
-    ) -> None:
-        cap = self._active
-        entry = self._pending.pop(id(cursor), None)
-        if cap is None or entry is None:
-            return
-        rec, started = entry
-        rec.duration_ms = (time.perf_counter() - started) * 1000.0
-
-        # Async drivers (aiosqlite, asyncpg) materialize non-streaming results into cursor._rows.
-        # Streaming cursors (yield_per / server_side) fetch incrementally via fetchmany/fetchone/fetchall.
-        is_streaming = bool(
-            context is not None
-            and (context.execution_options.get("stream_results") or context.execution_options.get("yield_per"))
-        )
-        prefetched = getattr(cursor, "_rows", None)
-        if prefetched is not None and not is_streaming:
-            rows = list(prefetched)
-            if rows:
-                cap.add_fetched(rec, len(rows), sum(row_bytes(r) for r in rows))
-            return
-
-        # Track streaming cursor by id via class-level fetch wrapper (handles __slots__ cursors).
-        self._register_streaming_cursor(cursor, cap, rec)
-
-    _PATCHED_CLASSES: set[type] = set()
-    _STREAM_TARGETS: dict[int, tuple[CallCapture, StatementRecord]] = {}
-
-    @classmethod
-    def _ensure_class_patched(cls, cursor_cls: type) -> None:
-        if cursor_cls in cls._PATCHED_CLASSES:
-            return
-        cls._PATCHED_CLASSES.add(cursor_cls)
-
-        orig_fetchone = getattr(cursor_cls, "fetchone", None)
-        orig_fetchmany = getattr(cursor_cls, "fetchmany", None)
-        orig_fetchall = getattr(cursor_cls, "fetchall", None)
-        orig_close = getattr(cursor_cls, "close", None)
-
-        if callable(orig_fetchone):
-            def wrapped_fetchone(self_cur: Any, *args: Any, **kwargs: Any) -> Any:
-                row = orig_fetchone(self_cur, *args, **kwargs)
-                target = StorageMeter._STREAM_TARGETS.get(id(self_cur))
-                if row is not None and target is not None:
-                    t_cap, t_rec = target
-                    t_cap.add_fetched(t_rec, 1, row_bytes(row))
-                return row
-
-            cursor_cls.fetchone = wrapped_fetchone
-
-        if callable(orig_fetchmany):
-            def wrapped_fetchmany(self_cur: Any, *args: Any, **kwargs: Any) -> Any:
-                rows = orig_fetchmany(self_cur, *args, **kwargs)
-                target = StorageMeter._STREAM_TARGETS.get(id(self_cur))
-                if rows and target is not None:
-                    t_cap, t_rec = target
-                    t_cap.add_fetched(t_rec, len(rows), sum(row_bytes(r) for r in rows))
-                return rows
-
-            cursor_cls.fetchmany = wrapped_fetchmany
-
-        if callable(orig_fetchall):
-            def wrapped_fetchall(self_cur: Any, *args: Any, **kwargs: Any) -> Any:
-                rows = orig_fetchall(self_cur, *args, **kwargs)
-                target = StorageMeter._STREAM_TARGETS.get(id(self_cur))
-                if rows and target is not None:
-                    t_cap, t_rec = target
-                    t_cap.add_fetched(t_rec, len(rows), sum(row_bytes(r) for r in rows))
-                return rows
-
-            cursor_cls.fetchall = wrapped_fetchall
-
-        if callable(orig_close):
-            def wrapped_close(self_cur: Any, *args: Any, **kwargs: Any) -> Any:
-                StorageMeter._STREAM_TARGETS.pop(id(self_cur), None)
-                return orig_close(self_cur, *args, **kwargs)
-
-            cursor_cls.close = wrapped_close
-
-    def _register_streaming_cursor(self, cursor: Any, cap: CallCapture, rec: StatementRecord) -> None:
-        self._ensure_class_patched(type(cursor))
-        StorageMeter._STREAM_TARGETS[id(cursor)] = (cap, rec)
-
-
-@dataclass
-class WorkloadResult:
-    """Recorded metrics for one benchmark workload."""
-
-    name: str
-    front: str
-    engine: str
-    scale: str
-    caller: str
-    iterations: int
-    wall_ms_median: float
-    wall_ms_p95: float
-    wall_ms_min: float
-    wall_ms_runs: list[float]
-    sql_statements: int
-    control_statements: int
-    rows_retrieved: int
-    bytes_retrieved: int
-    bind_bytes_sent: int
-    fingerprint: str
-    top_sql: list[dict[str, Any]] = field(default_factory=list)
-    profile_top: list[str] = field(default_factory=list)
-    notes: dict[str, Any] = field(default_factory=dict)
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-def digest_payload(payload: Any) -> str:
-    """Stable SHA-256 fingerprint over a JSON-serializable canonical output summary."""
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()[:16]
-
-
-def summarize_top_sql(records: Sequence[StatementRecord], limit: int = 8) -> list[dict[str, Any]]:
-    """Aggregate executed SQL shapes by normalized prefix and sort by cumulative time."""
-    grouped: dict[str, dict[str, Any]] = {}
-    for rec in records:
-        key = rec.sql[:200]
-        slot = grouped.get(key)
-        if slot is None:
-            slot = {
-                "sql": key,
-                "is_control": rec.is_control,
-                "count": 0,
-                "total_ms": 0.0,
-                "rows": 0,
-                "bytes": 0,
-                "bind_bytes": 0,
-            }
-            grouped[key] = slot
-        slot["count"] += 1
-        slot["total_ms"] += rec.duration_ms
-        slot["rows"] += rec.rows_retrieved
-        slot["bytes"] += rec.bytes_retrieved
-        slot["bind_bytes"] += rec.bind_bytes
-    ranked = sorted(grouped.values(), key=lambda item: item["total_ms"], reverse=True)
-    for item in ranked:
-        item["total_ms"] = round(item["total_ms"], 3)
-    return ranked[:limit]
-
-
-async def measure_workload(
-    *,
-    name: str,
-    front: str,
-    engine: str,
-    scale: str,
-    caller: str,
-    meter: StorageMeter,
-    fn: Callable[[], Awaitable[Any]],
-    summarize: Callable[[Any], Any],
-    warmup: int = 1,
-    iterations: int = 5,
-    reset_between: Callable[[], Awaitable[None]] | None = None,
-    profile: bool = False,
-) -> WorkloadResult:
-    """Execute *fn* serially with warmup, metering, parity fingerprinting, and optional cProfile."""
-    for _ in range(warmup):
-        if reset_between is not None:
-            await reset_between()
-        await fn()
-    await meter.settle()
-
-    timings: list[float] = []
-    last_capture: CallCapture | None = None
-    last_fingerprint = ""
-    extra_notes: dict[str, Any] = {}
-
-    for idx in range(iterations):
-        if reset_between is not None:
-            await reset_between()
-        with meter.capture() as cap:
-            t0 = time.perf_counter()
-            out = await fn()
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        timings.append(elapsed_ms)
-        summary = summarize(out)
-        fp = digest_payload(summary)
-        if idx == 0:
-            last_fingerprint = fp
-            extra_notes["summary"] = summary
-        elif fp != last_fingerprint:
-            extra_notes["fingerprint_drift"] = True
-        last_capture = cap
-
-    profile_lines: list[str] = []
-    if profile:
-        if reset_between is not None:
-            await reset_between()
-        pr = cProfile.Profile()
-        pr.enable()
-        await fn()
-        pr.disable()
-        buf = io.StringIO()
-        stats = pstats.Stats(pr, stream=buf).sort_stats("cumtime")
-        stats.print_stats(20)
-        profile_lines = [line for line in buf.getvalue().splitlines() if line.strip()][:24]
-
-    assert last_capture is not None
-    ordered = sorted(timings)
-    p95_idx = min(len(ordered) - 1, int(round(0.95 * (len(ordered) - 1))))
-
-    return WorkloadResult(
-        name=name,
-        front=front,
-        engine=engine,
-        scale=scale,
-        caller=caller,
-        iterations=iterations,
-        wall_ms_median=round(statistics.median(ordered), 3),
-        wall_ms_p95=round(ordered[p95_idx], 3),
-        wall_ms_min=round(ordered[0], 3),
-        wall_ms_runs=[round(t, 3) for t in timings],
-        sql_statements=last_capture.sql_statements,
-        control_statements=last_capture.control_statements,
-        rows_retrieved=last_capture.rows_retrieved,
-        bytes_retrieved=last_capture.bytes_retrieved,
-        bind_bytes_sent=last_capture.bind_bytes_sent,
-        fingerprint=last_fingerprint,
-        top_sql=summarize_top_sql(last_capture.records),
-        profile_top=profile_lines,
-        notes=extra_notes,
-    )
-
-
-def sqlite_vm_steps(db_path: str, sql: str, params: tuple[Any, ...] = ()) -> int:
-    """Count hundreds of SQLite virtual-machine steps for *sql* on *db_path*."""
-    ticks = [0]
-
-    def tick() -> int:
-        ticks[0] += 1
-        return 0
-
-    with closing(sqlite3.connect(db_path, timeout=30)) as conn:
-        conn.set_progress_handler(tick, 100)
-        conn.execute(sql, params).fetchall()
-    return ticks[0]
-
-
-async def pg_explain_buffers(storage: DatabaseStorage, sql: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Run EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) on Postgres for diagnostic inspection."""
-    engine = create_async_engine(storage.engine.url)
-    try:
-        async with engine.connect() as conn:
-            res = await conn.execute(text(f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}"), params or {})
-            plan = res.scalar_one()
-            if isinstance(plan, str):
-                plan = json.loads(plan)
-            top = plan[0]
-            return {
-                "planning_ms": top.get("Planning Time"),
-                "execution_ms": top.get("Execution Time"),
-                "shared_hit_blocks": top.get("Plan", {}).get("Shared Hit Blocks"),
-                "shared_read_blocks": top.get("Plan", {}).get("Shared Read Blocks"),
-                "node_type": top.get("Plan", {}).get("Node Type"),
-                "actual_rows": top.get("Plan", {}).get("Actual Rows"),
-            }
-    finally:
-        await engine.dispose()
-
-
-def compare_results(baseline: Sequence[dict[str, Any]], current: Sequence[dict[str, Any]]) -> tuple[str, bool]:
-    """Render a before/after comparison table and return whether every gate passed."""
-    base_map = {(r["engine"], r["scale"], r["name"]): r for r in baseline}
-    lines = [
-        f"{'Workload':<38} {'Eng':<4} {'Base ms':>9} {'Curr ms':>9} {'Speedup':>8} "
-        f"{'SQL b->c':>11} {'Bytes b->c':>19} {'Gate':<8}",
-        "-" * 116,
-    ]
-    all_ok = True
-    for cur in current:
-        key = (cur["engine"], cur["scale"], cur["name"])
-        base = base_map.get(key)
-        if base is None:
-            lines.append(
-                f"{cur['name']:<38} {cur['engine'][:4]:<4} {'-':>9} {cur['wall_ms_median']:>9.2f} {'NEW':>8} "
-                f"{'-':>11} {'-':>19} {'NEW':<8}"
-            )
-            continue
-        speedup = base["wall_ms_median"] / cur["wall_ms_median"] if cur["wall_ms_median"] > 0 else float("inf")
-        sql_ok = cur["sql_statements"] <= base["sql_statements"]
-        bytes_ok = cur["bytes_retrieved"] <= base["bytes_retrieved"]
-        parity_ok = cur["fingerprint"] == base["fingerprint"]
-        gate_parts: list[str] = []
-        if not sql_ok:
-            gate_parts.append("SQL+")
-        if not bytes_ok:
-            gate_parts.append("BYTES+")
-        if not parity_ok:
-            gate_parts.append("PARITY!")
-        gate = "PASS" if not gate_parts else ",".join(gate_parts)
-        if gate != "PASS":
-            all_ok = False
-        sql_str = f"{base['sql_statements']}->{cur['sql_statements']}"
-        bytes_str = f"{base['bytes_retrieved']}->{cur['bytes_retrieved']}"
-        lines.append(
-            f"{cur['name']:<38} {cur['engine'][:4]:<4} {base['wall_ms_median']:>9.2f} "
-            f"{cur['wall_ms_median']:>9.2f} {speedup:>7.2f}x {sql_str:>11} {bytes_str:>19} {gate:<8}"
-        )
-    return "\n".join(lines), all_ok

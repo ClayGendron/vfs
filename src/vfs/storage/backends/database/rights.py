@@ -146,7 +146,7 @@ from vfs.storage.backends.database.ranges import (
     in_pieces_counted,
     point_rows,
     row_visible,
-    visible_span_entries,
+    visible_entries,
 )
 from vfs.storage.backends.database.revision import (
     bump_revision,
@@ -801,6 +801,7 @@ class Visibility:
         )
         self._root_exists: dict[bool, dict[str, bool]] = {}
         self._row_predicates: dict[bool, tuple[ColumnElement[bool], int]] = {}
+        self._clauses: dict[Table, list[Clause] | None] = {}
 
     @property
     def derives_road(self) -> bool:
@@ -837,9 +838,11 @@ class Visibility:
             await session.execute(text(statement))
 
     def clauses(self, entry: Table | None = None) -> list[Clause] | None:
-        """This view's predicate on *entry* (the entries table by default), at the view's rung."""
+        """This view's predicate on *entry* (the entries table by default), at the view's rung, built once per table."""
         target = self._tables.entry if entry is None else entry
-        return visibility_clauses(target, self.rights, self._profile, self._parameter_budget)
+        if target not in self._clauses:
+            self._clauses[target] = visibility_clauses(target, self.rights, self._profile, self._parameter_budget)
+        return self._clauses[target]
 
     def entries(self, scope: str | None = None) -> Subquery | CTE | None:
         """The admitted entries as a derived table of ``entry_id``, one statement for any rights.
@@ -852,11 +855,9 @@ class Visibility:
         """
         if self.rights.whole or self._profile.range_source is None or self.rights.empty:
             return None
-        return visible_span_entries(
+        return visible_entries(
             self._tables.entry,
-            self.rights.span_pieces(),
-            self.rights.owner_road_pieces(),
-            self.rights.hole_pieces(),
+            self.rights.ranges(),
             self.rights.need,
             self._profile,
             scope,

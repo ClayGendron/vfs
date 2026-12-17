@@ -790,6 +790,12 @@ class TestULIDKey:
         assert key.process_bind_param(None, dialect) is None
         assert key.process_result_value(None, dialect) is None
 
+    @pytest.mark.parametrize("width", [0, 15, 17, 32])
+    def test_the_bytes_arm_refuses_a_value_that_is_not_sixteen_bytes(self, width: int) -> None:
+        """Guards: a stored id of the wrong width decoded as some other id rather than refused."""
+        with pytest.raises(ValueError, match="16 bytes"):
+            ULIDKey().process_result_value(b"\x01" * width, sqlite.dialect())
+
     def test_uuid_arm_round_trips_and_sorts_like_the_string(self) -> None:
         key = ULIDKey()
         dialect = postgresql.dialect()

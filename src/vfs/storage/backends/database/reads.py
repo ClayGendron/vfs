@@ -486,13 +486,11 @@ async def glob_rows(
     LIKE`` would wrongly exclude, the forbidden false negative — so
     ``globs_not`` and ``ext_not`` gate candidates beside the compiled
     authority; ``kind`` is an exact fact and rides inside every arm. Under
-    a partial *view*, dialects with a range source push
-    :meth:`~vfs.storage.backends.database.rights.Visibility.row_predicate`
-    onto each statement (admitting hidden directories when directories can
-    match, while keeping SQLite's multi-index OR plan intact), and every
-    candidate still passes the view in app code — bare where the caller
-    holds only ``list``, and a hidden directory matches as a bare name
-    only when it is on the road.
+    a partial *view* each candidate passes the view in app code — a clause
+    beside the fan would demote its plan, and would bind the caller's
+    grants into every statement — bare where the caller holds only
+    ``list``, and a hidden directory matches as a bare name only when it
+    is on the road.
 
     The candidates of each side of the tombstone are judged in one hop
     on *executor*, under a wall of *wall_seconds* read when the call
@@ -536,14 +534,6 @@ async def glob_rows(
     fetched = effective_columns(columns, content=False)
     entry = tables.entry
     wanted = normalize_ext_channel(ext)
-    include_dirs = kind is None or kind == "directory"
-    vis_filter = None if view is None else view.row_predicate(include_directories=include_dirs)
-    vis_cap = max(0, parameter_budget - ARM_FIXED_BINDS - PAGE_KEY_BINDS - TRASH_NEWEST_BINDS) // 2
-    if vis_filter is not None and vis_filter[1] > vis_cap:
-        vis_filter = None
-    vis_pred, vis_binds = vis_filter if vis_filter is not None else (None, 0)
-    effective_budget = parameter_budget - vis_binds
-    effective_membership = min(membership_budget, dialects.membership_budget(profile, effective_budget))
     # A pattern under the trash head gates the tombstoned rows at the paths
     # beneath it, every other the live rows; exclusions side the same way.
     sides = {
@@ -554,8 +544,8 @@ async def glob_rows(
     }
     facts = NO_SCOPE_FACTS
     if scope is not None and (scope.live or scope.trashed) and not fold:
-        facts = scope_facts(entry, profile, effective_budget, effective_membership, scope.channel.arms)
-    ride = ext_membership(entry, wanted, effective_membership)
+        facts = scope_facts(entry, profile, parameter_budget, membership_budget, scope.channel.arms)
+    ride = ext_membership(entry, wanted, membership_budget)
     keyed_binds = PAGE_KEY_BINDS if streaming else 0
 
     # One builder per statement of the fan, so a stream rebuilds its own arms alone at each position it reads from.
@@ -569,39 +559,37 @@ async def glob_rows(
         elif scope is not None:
             roots = scope.roots(trashed=trashed)
             side_facts = _fitting_facts(
-                entry, profile, effective_budget, effective_membership, facts, wanted, trashed=trashed, keyed=streaming
+                entry, profile, parameter_budget, membership_budget, facts, wanted, trashed=trashed, keyed=streaming
             )
             per_statement = scope_chunk(
                 entry,
                 profile,
-                effective_budget,
-                effective_membership,
+                parameter_budget,
+                membership_budget,
                 side_facts,
                 wanted,
                 trashed=trashed,
                 keyed=streaming,
             )
-            budgets = (effective_budget, effective_membership)
+            budgets = (parameter_budget, membership_budget)
             builders += [
                 partial(_scope_where, entry, profile, budgets, part, side_facts, wanted, kind, trashed, streaming)
                 for part in chunked(list(roots), per_statement)
             ]
         for glob in prefilter:
-            arm = pattern_arm(entry, glob, wanted, profile, effective_membership, kind=kind, trashed=trashed, fold=fold)
+            arm = pattern_arm(entry, glob, wanted, profile, membership_budget, kind=kind, trashed=trashed, fold=fold)
             if arm is not None:
                 live_arms.append((glob, trashed, arm))
     trash_binds = TRASH_NEWEST_BINDS if any(t for _glob, t, _arm in live_arms) else 0
-    chunk = arm_budget(profile, effective_budget, ARM_FIXED_BINDS + ride.binds + keyed_binds + trash_binds)
+    chunk = arm_budget(profile, parameter_budget, ARM_FIXED_BINDS + ride.binds + keyed_binds + trash_binds)
     arm_parts = list(chunked(live_arms, chunk))
     arm_builders = [
-        partial(_arms_where, entry, part, wanted, profile, effective_membership, kind, fold) for part in arm_parts
+        partial(_arms_where, entry, part, wanted, profile, membership_budget, kind, fold) for part in arm_parts
     ]
     # A statement whose arms span both sides can return a live row and its trash twin; the generation orders them.
     twinned = [len({trashed for _glob, trashed, _arm in part}) == 2 for part in arm_parts]
     twinned += [False] * len(builders)
     builders = [*arm_builders, *builders]
-    if vis_pred is not None:
-        builders = [partial(_with_visibility, build, vis_pred) for build in builders]
 
     # name and ext ride for the row-fact gate; the row's mask stays
     # the caller's `fetched`, so a narrow columns= never leaks the ride.
@@ -1169,27 +1157,22 @@ def _parent_alias(entry: Table) -> Any:
 
 
 def _direct_child_parent(glob: GlobFilter, *, fold: bool, trashed: bool) -> str | None:
-    """The literal parent directory of a live, case-sensitive single-segment path glob, or ``None``."""
+    """The literal parent directory of a live, case-sensitive single-segment path glob, or ``None``.
+
+    ``None`` too where the segment opens with a literal: its prefix bounds a range seek to the matches, where
+    the parent's children are every child of a directory that may hold thousands.
+    """
     if fold or trashed or not glob.by_path or meta_scoped(glob.pattern):
         return None
     sep = glob.pattern.rfind("/")
     tail = glob.pattern[sep + 1 :]
     # Character classes ([!x], [.-0], [z-a!]) can match "/", so only class-free single segments stay beneath head.
-    if sep < 0 or not tail or "**" in tail or "[" in tail:
+    if sep < 0 or not tail or tail[0] not in _GLOB_META or "**" in tail or "[" in tail:
         return None
     head = glob.pattern[:sep] or "/"
     if not head.startswith("/") or any(ch in _GLOB_META for ch in head):
         return None
     return head
-
-
-def _with_visibility(
-    build: Callable[[str | None], ColumnElement[bool]],
-    vis_pred: ColumnElement[bool],
-    position: str | None,
-) -> ColumnElement[bool]:
-    """Attach *vis_pred* alongside a glob statement builder without altering its arm structure."""
-    return and_(build(position), vis_pred)
 
 
 def _root_binds(ext_binds: int, *, trashed: bool, keyed: bool) -> int:

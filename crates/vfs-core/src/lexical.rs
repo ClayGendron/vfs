@@ -65,8 +65,6 @@
 //! maximum weight as a little-endian `f64`.
 
 use std::collections::HashMap;
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
 
 use rayon::prelude::*;
 
@@ -585,57 +583,6 @@ pub fn term_weight(tf: f64, dl: f64, avg_dl: f64, term_idf: f64) -> f64 {
 // Builder
 // ---------------------------------------------------------------------------
 
-/// Fast non-cryptographic hasher for internal term interning (drain order is sorted).
-#[derive(Default)]
-struct FxHasher(u64);
-
-impl Hasher for FxHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        const K: u64 = 0x517c_c1b7_2722_0a95;
-        let mut h = self.0;
-        let mut chunks = bytes.chunks_exact(8);
-        for chunk in &mut chunks {
-            let word = u64::from_le_bytes(chunk.try_into().expect("8 bytes"));
-            h = (h.rotate_left(5) ^ word).wrapping_mul(K);
-        }
-        let rem = chunks.remainder();
-        if !rem.is_empty() {
-            let mut tail = 0u64;
-            for (i, &b) in rem.iter().enumerate() {
-                tail |= u64::from(b) << (i * 8);
-            }
-            h = (h.rotate_left(5) ^ tail).wrapping_mul(K);
-        }
-        self.0 = h;
-    }
-}
-
-#[derive(Clone)]
-struct FxBuildHasher(u64);
-
-impl FxBuildHasher {
-    fn seeded() -> Self {
-        Self(RandomState::new().hash_one(0u64))
-    }
-}
-
-impl BuildHasher for FxBuildHasher {
-    type Hasher = FxHasher;
-
-    #[inline]
-    fn build_hasher(&self) -> Self::Hasher {
-        FxHasher(self.0)
-    }
-}
-
-type FxMap<K, V> = HashMap<K, V, FxBuildHasher>;
-
 #[inline]
 fn encode_varint_buf(mut value: u64, buf: &mut [u8; 10]) -> usize {
     let mut i = 0;
@@ -766,7 +713,7 @@ impl TermList {
 /// document being counted reached; `chars` and `scratch` are the scanner's
 /// buffers. The three buffers are reused, so they allocate only to grow.
 pub struct LexicalAccumulator {
-    interner: FxMap<String, u32>,
+    interner: HashMap<String, u32>,
     lists: Vec<TermList>,
     touched: Vec<u32>,
     chars: Vec<char>,
@@ -779,7 +726,7 @@ pub struct LexicalAccumulator {
 impl LexicalAccumulator {
     pub fn new() -> Self {
         Self {
-            interner: HashMap::with_hasher(FxBuildHasher::seeded()),
+            interner: HashMap::new(),
             lists: Vec::new(),
             touched: Vec::new(),
             chars: Vec::new(),
@@ -1115,6 +1062,8 @@ pub fn score(blocks: &[ScoreBlock<'_>], idfs: &[f64], avg_dl: f64, k: usize, can
 
 #[cfg(test)]
 mod tests {
+    use std::hash::BuildHasher;
+
     use super::*;
 
     fn drain(acc: LexicalAccumulator) -> (DrainedLexical, Vec<SummaryRow>, Vec<BlockRow>) {
@@ -1428,5 +1377,28 @@ mod tests {
             let unicode_tokens = tokenize(&unicode_sample);
             assert_eq!(ascii_tokens, unicode_tokens, "sample {sample:?}");
         }
+    }
+
+    /// Tokens an input can choose to share a fixed prefix and differ only above it: the shape that
+    /// steered an unmixed multiply into one probe chain. Counted as the buckets a table of 2^16 uses.
+    #[test]
+    fn chosen_tokens_spread_across_the_interners_buckets() {
+        let alphabet = b"abcdefghijklmnopqrst";
+        let mut tokens = Vec::new();
+        for a in alphabet {
+            for b in alphabet {
+                for c in &alphabet[..10] {
+                    for d in &alphabet[..5] {
+                        tokens.push(format!("qzx{}{}{}{}a", *a as char, *b as char, *c as char, *d as char));
+                    }
+                }
+            }
+        }
+        let interner = LexicalAccumulator::new().interner;
+        let mask = (1u64 << 16) - 1;
+        let buckets: std::collections::HashSet<u64> =
+            tokens.iter().map(|token| interner.hasher().hash_one(token.as_str()) & mask).collect();
+        assert_eq!(tokens.len(), 20_000);
+        assert!(buckets.len() > tokens.len() / 2, "{} buckets for {} tokens", buckets.len(), tokens.len());
     }
 }
