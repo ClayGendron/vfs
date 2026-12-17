@@ -66,7 +66,7 @@ LAYERS: Ladder = (
     ("vfs.deadline", "vfs.batching", "vfs.binding", "vfs.ops", "vfs.paths", "vfs.vid", "vfs.call_ids", "vfs.turns"),
     ("vfs.result_errors",),
     ("vfs.authority",),
-    ("vfs.models",),
+    ("vfs.models", "vfs.credentials"),
     ("vfs.results",),
     ("vfs.pattern_matching",),
     ("vfs.offload",),

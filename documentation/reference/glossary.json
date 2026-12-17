@@ -30,6 +30,16 @@
     "types": ["ToolContext", "AsyncToolContext"]
   },
   {
+    "term": "Credential",
+    "summary": "The secret a connected server asks of whoever calls it, with the one header it is sent in.",
+    "types": ["Credential"]
+  },
+  {
+    "term": "Credential store",
+    "summary": "A host's own object whose coroutine get answers the credential for one caller on one connected server.",
+    "types": ["CredentialStore", "CredentialRequest"]
+  },
+  {
     "term": "Deleted row",
     "summary": "A file or directory that was deleted and is kept, so it can be restored, while its name is free at once.",
     "types": []
@@ -153,6 +163,11 @@
     "term": "Storage",
     "summary": "An object that keeps entries and answers the calls on them, attached to the file tree as a mount.",
     "types": ["StorageBackend"]
+  },
+  {
+    "term": "Token audience",
+    "summary": "The service a token names as the one it is for: a connected server's resource.",
+    "types": []
   },
   {
     "term": "Tool",

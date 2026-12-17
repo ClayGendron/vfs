@@ -35,6 +35,12 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`ToolContext`](tools.md#vfs.ToolContext): per-call synchronous context handed to a plain `def` tool, carrying the file system's verbs as its caller.
 - [`AsyncToolContext`](tools.md#vfs.AsyncToolContext): per-call asynchronous context handed to an `async def` tool, carrying the file system's verbs as its caller.
 
+## Credentials
+
+- [`Credential`](credentials.md#vfs.Credential): a secret a connected server is called with, in one header, which shows nothing of itself.
+- [`CredentialRequest`](credentials.md#vfs.CredentialRequest): what a credential store is asked with: the server, its resource and the caller's authority.
+- [`CredentialStore`](credentials.md#vfs.CredentialStore): the protocol of a host's own store, asked for the credential of one caller on one server.
+
 ## Entries and Paths
 
 - [`Entry`](entry.md#vfs.Entry): the full record of one file or directory.
