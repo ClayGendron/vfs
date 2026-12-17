@@ -262,6 +262,10 @@ class Router(Protocol):
         """How deeply nested ``exec`` calls may run, the ceiling a line's ``bash FILE`` is held to."""
         ...
 
+    async def _shell_words_held(self, *, authority: Authority) -> frozenset[str] | list[ResultError]:
+        """The words vfs ships that *authority* holds at ``contribute``, by one rights question, or its errors."""
+        ...
+
 
 class Caller(Protocol):
     """The line a program runs in: the router, the caller's authority, and where refusals are kept."""

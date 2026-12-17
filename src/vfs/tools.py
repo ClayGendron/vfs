@@ -44,7 +44,7 @@ from vfs.shell.unavailable import REFUSED_PROGRAMS
 from vfs.tool_context import AsyncToolContext, ToolContext
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Collection, Mapping
 
     from pydantic_core import core_schema
 
@@ -215,8 +215,8 @@ class CompiledTool:
     context_param: str | None = None
 
 
-def check_tool_name_available(name: str, existing: Mapping[str, CompiledTool]) -> None:
-    """Raise ``ValueError`` if *name* is already registered or clashes with a shell command word."""
+def check_tool_name_available(name: str, existing: Collection[str]) -> None:
+    """Raise ``ValueError`` if *name* is in *existing*, the registered names, or clashes with a shell command word."""
     if name in existing:
         msg = f"cannot register tool {name!r}: clashes with another registered tool"
         raise ValueError(msg)
@@ -224,6 +224,15 @@ def check_tool_name_available(name: str, existing: Mapping[str, CompiledTool]) -
     if clash is not None:
         msg = f"cannot register tool {name!r}: clashes with {clash}"
         raise ValueError(msg)
+
+
+def shipped_words() -> tuple[str, ...]:
+    """Every command word vfs ships in ``/bin``, in order: the shell's programs, the host's, and each short spelling.
+
+    No builtin of bash is among them: each acts on the shell that runs it, so it has no path.
+    """
+    _builtins, _keywords, library = _native_shell_sets()
+    return tuple(sorted({*library, *PROGRAMS, *SPELLINGS}))
 
 
 def compile_tool(descriptor: Tool) -> CompiledTool:

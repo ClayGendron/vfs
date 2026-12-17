@@ -20,9 +20,15 @@ of :data:`LISTING_PAGE` rows at a time, each page an ``ls`` judged afresh.
 A command word is resolved in order: a keyword, a function, a builtin of
 bash, a builtin of the shell's library, a builtin the host resolves, and
 then a runnable file on ``PATH`` (or at the path directly when the word
-holds a slash), started by one call of ``exec``. ``type grep`` prints
-``grep is a shell builtin`` and ``which grep`` prints nothing; for a
-runnable file ``deploy`` on ``PATH``, ``which deploy`` prints its path.
+holds a slash), started by one call of ``exec``. Every builtin of the
+library and of the host is a builtin, listed in ``/bin``: ``type grep``
+prints ``grep is a shell builtin`` and ``which grep`` prints ``/bin/grep``;
+for a runnable file ``deploy`` on ``PATH``, ``which deploy`` prints its path.
+
+A line of a caller with no name asks one rights question of every word
+vfs ships before its machine is made, and the machine is handed only the
+words that caller holds at ``contribute``; any other word is, to it, the
+file at ``/bin/<word>``, answered as a host's tool at the same rung is.
 
 A builtin the host resolves (:data:`vfs.shell.programs.PROGRAMS`) is asked
 of the host at each start: ``grep -r`` and ``find`` are served from the
@@ -576,29 +582,35 @@ async def _line_run(
         return refused_line(classified(ErrorKind.invalid, detail=_SYSTEM_ACTOR_DETAIL)), (), None
     if fuel is not None and not is_budget_count(fuel):
         return refused_line(classified(ErrorKind.invalid, detail="fuel is a count from 0 to 2**64 - 1")), (), None
-    start = partial(
-        extension().ShellMachine,
-        line,
-        env=[*_with_tmpdir(env, authority), ("PWD", cwd)],
-        cwd=cwd,
-        name=name,
-        args=list(args),
-        stdin=stdin,
-        programs=library_programs(),
-        host_programs=[*PROGRAMS, *SPELLINGS],
-        pid=PID,
-        limits=dict(limits),
-        fuel=fuel,
-        brand=SHELL_BRAND,
-        host_manuals=list(HOST_MANUALS),
-        host_spellings=list(HOST_SPELLINGS),
-        default_path=DEFAULT_PATH,
-        refused_programs=sorted(REFUSED_PROGRAMS),
-    )
     held = _HELD.get()
     via = Line(text=line, cwd=cwd)
 
     async def _run_bound() -> tuple[Run, _Writes, _End | None]:
+        words: frozenset[str] | None = None
+        if authority.is_anonymous:
+            try:
+                answered = await _within(deadline, partial(fs._shell_words_held, authority=authority))
+            except _DeadlinePassedError:
+                return _timed_out(), (), None
+            if isinstance(answered, list):
+                return Run(ops=LINE_OPS, errors=answered, exit_code=2), (), None
+            words = answered
+        start = partial(
+            extension().ShellMachine,
+            line,
+            env=[*_with_tmpdir(env, authority), ("PWD", cwd)],
+            cwd=cwd,
+            name=name,
+            args=list(args),
+            stdin=stdin,
+            pid=PID,
+            limits=dict(limits),
+            fuel=fuel,
+            brand=SHELL_BRAND,
+            default_path=DEFAULT_PATH,
+            refused_programs=sorted(REFUSED_PROGRAMS),
+            **_word_tables(words),
+        )
         active = ActiveLineBudget(limits=MappingProxyType(dict(limits)), fuel=fuel, deadline=deadline)
         budget_token = _LINE_CEILINGS.set(active)
         try:
@@ -612,6 +624,7 @@ async def _line_run(
                     deadline,
                     name=name,
                     lines=lines,
+                    words=words,
                 )
         finally:
             _LINE_CEILINGS.reset(budget_token)
@@ -628,6 +641,28 @@ async def _line_run(
     finally:
         _HELD.reset(token)
         turns.release()
+
+
+def _word_tables(words: frozenset[str] | None) -> dict[str, Any]:
+    """The shell's tables a machine is handed: whole for a named caller, else only the words *words* holds.
+
+    A word left out is, to that machine, a file at ``/bin/<word>`` found by the lookup on ``PATH``. A short
+    spelling held keeps the manual of the word it spells.
+    """
+    if words is None:
+        return {
+            "programs": library_programs(),
+            "host_programs": [*PROGRAMS, *SPELLINGS],
+            "host_manuals": list(HOST_MANUALS),
+            "host_spellings": list(HOST_SPELLINGS),
+        }
+    spelled = {canonical for alias, canonical in HOST_SPELLINGS if alias in words}
+    return {
+        "programs": [name for name in library_programs() if name in words],
+        "host_programs": [name for name in (*PROGRAMS, *SPELLINGS) if name in words],
+        "host_manuals": [(name, text) for name, text in HOST_MANUALS if name in words or name in spelled],
+        "host_spellings": [(alias, canonical) for alias, canonical in HOST_SPELLINGS if alias in words],
+    }
 
 
 def _timed_out() -> Run:
@@ -676,6 +711,7 @@ async def _driven(
     *,
     name: str = SHELL_NAME,
     lines: RouterLines | None = None,
+    words: frozenset[str] | None = None,
 ) -> tuple[Run, _Writes, _End | None]:
     """Make the machine on a worker of the shell's pool and drive it to its end, under ``deadline``.
 
@@ -710,7 +746,7 @@ async def _driven(
                 None,
             )
         verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
-        host = _Host(fs, authority, verb_calls, deadline, capture=capture, lines=lines)
+        host = _Host(fs, authority, verb_calls, deadline, capture=capture, lines=lines, words=words)
         stdout = bytearray()
         stderr = bytearray()
         writes: list[tuple[int, bytes]] = []
@@ -871,6 +907,7 @@ class _Host:
         *,
         capture: TerminalCapture | None = None,
         lines: RouterLines | None = None,
+        words: frozenset[str] | None = None,
     ) -> None:
         self._fs = fs
         self._authority = authority
@@ -880,7 +917,7 @@ class _Host:
         self._lines = lines
         self._log = RefusalLog(limit=LINE_FACTS)
         self._files = OpenFileCache(fs, authority, self._log, max_bytes=READING_BYTES, capture=capture)
-        self._programs = ProgramRunner(self._log)
+        self._programs = ProgramRunner(self._log, words=words)
         self._lookup = CommandLookup(fs, authority, self._log, draw=self.draw)
         self._executor = ExecRunner(fs, authority, self._log, run_interpreter=self._run_interpreter)
 

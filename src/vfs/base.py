@@ -70,9 +70,9 @@ from vfs.call_log import LOG_LIFETIME, CallLog, logged_as, logs_calls, validate_
 from vfs.caller_rights import shown_rights
 from vfs.catalogue import (
     BIN_HEAD,
-    EMPTY_CATALOGUE,
     Catalogue,
     LeftToolTasks,
+    ShippedWord,
     ToolExecRuntime,
     answer_bin_exec,
     answer_bin_takes_stdin,
@@ -80,6 +80,9 @@ from vfs.catalogue import (
     dispatch_view_batch,
     dispatch_view_fanout,
     dispatch_view_single,
+    is_shipped_path,
+    shipped_catalogue,
+    words_held,
 )
 from vfs.cursor import Cursor
 from vfs.deadline import (
@@ -281,11 +284,13 @@ from vfs.session_records import (
     use_window,
 )
 from vfs.shell.host import (
+    SHELL_NAME,
     START_STATE,
     line_refusal,
     refused_line,
     router_lines,
     run_cli,
+    run_script_streams,
     run_session_cli,
     run_stored_script_streams,
 )
@@ -376,6 +381,11 @@ _NO_RIGHT_AT_TMP: Final = "no right is stored at or beneath /tmp: a session's fo
 _KEEPS_NO_BIT: Final = "the storage mounted here keeps no executable bit"
 
 # Refusal detail when a running policy re-enters its own kernel as a non-system authority.
+_SHIPPED_GRANT_DETAIL: Final = "a program vfs ships is held by every named caller"
+
+_WORD_LINE: Final = '"$@"'
+"""The text a word vfs ships is run on by ``exec``: its name and words arrive as positional words, never parsed."""
+
 _CONSULTING_DETAIL: Final = "a policy calls its file system as the system authority; this call named another"
 _SHELL_STATE_DETAIL: Final = (
     "the shell's stored directory and variables could not be read; vfs wrote them, so report this"
@@ -604,7 +614,7 @@ class AsyncVirtualFileSystem(Kernel):
         self._policy_lock = threading.Lock()
         self._policies = PolicySet.from_policies(policies)
         self._tool_lock = threading.Lock()
-        self._catalogue: Catalogue = EMPTY_CATALOGUE
+        self._catalogue: Catalogue = shipped_catalogue()
         self._tool_places = ToolPlaces()
         self._left_tool_tasks = LeftToolTasks()
         self.name = name
@@ -1690,6 +1700,13 @@ class AsyncVirtualFileSystem(Kernel):
     def mcp_servers(self) -> tuple[str, ...]:
         """Return the names of this kernel's :term:`connected server` instances in name order."""
         return self._mcp.names()
+
+    async def _shell_words_held(self, *, authority: Authority) -> frozenset[str] | list[ResultError]:
+        """The words vfs ships that *authority* holds at ``contribute``, by one rights question, or its errors."""
+        root = self._mounts.get(ROOT)
+        if root is None:
+            return [closed_error()]
+        return await words_held(root, authority)
 
     async def _callable_tools(self, authority: Authority) -> tuple[Path, ...]:
         """Return face paths of registered and connected-server tools *authority* may call."""
@@ -3515,6 +3532,16 @@ class AsyncVirtualFileSystem(Kernel):
         true rather than a kernel refusal. A storage that declares ``exec`` runs paths on its mount
         and judges the caller's rights at the path itself, so the permission maps are not asked.
 
+        A word the shell runs itself is listed at ``/bin/<word>`` (``/bin/grep``, ``/bin/sort``) and
+        run by ``exec`` in one new shell as the caller: the word, then each of ``args`` as one word,
+        never parsed, expanded or split, with ``stdin``, ``cwd`` and ``env`` as for a stored file. Every
+        named caller may run it; a caller with no name needs ``contribute`` at its path and is answered
+        ``unauthenticated`` (126) below it. ``--help`` as the first word prints its manual at ``read``
+        with no shell started. ``arguments`` is refused ``invalid`` (2), since a word has no schema;
+        matching policies judge the ``ExecStep``; the system actor is refused ``invalid`` (2); and the
+        input budget and the ``exec`` depth are held as for a stored file. The run counts one in the
+        depth of ``exec``, and through a session its verbs pass the session's guard.
+
         On any other mount that serves ``read`` and does not mask ``exec``, the kernel runs a stored
         file in a new shell as the caller. Proofs run in order: the system actor is refused
         ``invalid`` (2); ``arguments`` is refused ``invalid`` (2); words and an environment whose
@@ -3811,6 +3838,34 @@ class AsyncVirtualFileSystem(Kernel):
                     runtime=mcp_runtime,
                 )
 
+            async def _run_word(
+                word: ShippedWord,
+                word_args: tuple[str, ...],
+                word_stdin: bytes | None,
+                word_cwd: Path,
+                word_env: Mapping[str, str] | None,
+            ) -> ExecStreams:
+                if (line_refused := line_refusal(who, self._lines, None)) is not None:
+                    return ExecStreams((), line_refused.model_copy(update={"ops": ("exec",)}))
+                if _script_input_bytes(word_args, word_env) > TOOL_INPUT_BYTES:
+                    return ExecStreams((), input_budget_run(word.name, word.face, TOOL_INPUT_BYTES))
+                if current_exec_depth() >= self._hop_budget_default:
+                    detail = f"exec depth exceeded the budget of {self._hop_budget_default}"
+                    depth_error = classified(ErrorKind.budget_exhausted, word.face, detail=detail)
+                    return ExecStreams((), run_of(refused("exec", depth_error)))
+                with exec_depth():
+                    return await run_script_streams(
+                        self if guard is None else guard,
+                        _WORD_LINE,
+                        who,
+                        self._lines,
+                        name=SHELL_NAME,
+                        args=(word.name, *word_args),
+                        cwd=str(word_cwd),
+                        stdin=word_stdin,
+                        env=word_env,
+                    )
+
             runtime = ToolExecRuntime(
                 fs=self,
                 places=self._tool_places,
@@ -3821,6 +3876,7 @@ class AsyncVirtualFileSystem(Kernel):
                 admit_exec=_admit_exec,
                 stat_file=_stat_file,
                 read_file=_read_file,
+                run_word=_run_word,
             )
             return await answer_bin_exec(
                 self._catalogue,
@@ -3925,7 +3981,8 @@ class AsyncVirtualFileSystem(Kernel):
 
         The call returns a :class:`Grants` whose ``grants`` holds the grant written. The caller must hold
         ``read_write`` at ``path`` and everywhere beneath it, for every subject it acts for, so nobody
-        grants more than it holds.
+        grants more than it holds. A grant at the path of a word the shell runs itself, such as
+        ``/bin/grep``, or beneath one, is refused ``invalid``: every named caller holds such a word.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
@@ -3953,6 +4010,7 @@ class AsyncVirtualFileSystem(Kernel):
         The call returns a :class:`Grants` whose ``grants`` names the grant removed, with no level. The
         caller must hold ``read_write`` at ``path`` and everywhere beneath it, as for :meth:`grant`,
         because the grant reaches that far. A grant that is not there is a warning and not a failure.
+        A revoke at the path of a word the shell runs itself, or beneath one, is refused ``invalid``.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
@@ -3989,7 +4047,9 @@ class AsyncVirtualFileSystem(Kernel):
         of others, and ``read_write`` everything. A fresh :term:`mount` starts at ``read_write``, unless
         :meth:`add_mount` set another. Grants still add access on top. The deepest posture that covers a
         path decides what everyone holds there. Only a developer calls this verb, because it changes the
-        policy of a whole mount.
+        policy of a whole mount. At ``/bin``, or at the path of a word the shell runs itself such as
+        ``/bin/grep``, a posture decides what a caller with no name is shown and may run of the shell's
+        words, and changes nothing a named caller is shown of them.
 
         The call returns a :class:`Grants`. Its ``grants`` holds the grant written for everyone, and its ``relabel``
         what the relabel of the entries beneath did, once that has run. The caller must hold ``read_write`` at ``path``.
@@ -4504,6 +4564,8 @@ class AsyncVirtualFileSystem(Kernel):
                 f"rights on deleted files follow the live path '{live_trash}'"
             )
             return refused(op, classified(ErrorKind.invalid, full, detail=detail))
+        if op in ("grant", "revoke") and is_shipped_path(self._catalogue, full):
+            return refused(op, classified(ErrorKind.invalid, full, detail=_SHIPPED_GRANT_DETAIL))
         gated_path = ROOT if op in _MEMBERSHIP_OPS else terminal.rel
         subtree = reaches_beneath(op, terminal.rel, kwargs)
         if (err := self._gate_entry(terminal.mount, op, write_rels=(gated_path,), subtree=subtree)) is not None:

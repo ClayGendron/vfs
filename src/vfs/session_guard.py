@@ -577,6 +577,10 @@ class SessionGuard:
         """The underlying file system's ``hop_budget``: a session's line nests scripts as deep as its file system."""
         return self._fs.hop_budget()
 
+    async def _shell_words_held(self, *, authority: Authority) -> frozenset[str] | list[ResultError]:
+        """The underlying file system's answer of which words vfs ships *authority* holds at ``contribute``."""
+        return await self._fs._shell_words_held(authority=authority)
+
     async def exec_takes_input(
         self,
         path: str,

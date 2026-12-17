@@ -698,6 +698,30 @@ async def test_serve_logs_one_warning_per_open_binding_when_allow_open(
     assert not any("/closed" in w for w in warnings)
 
 
+async def test_the_check_names_no_shipped_word(
+    read_fs: AsyncVirtualFileSystem,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The words vfs ships are never named by the check, which names a host's tools alone."""
+
+    async def noop_http(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(serve_mod, "_serve_http", noop_http)
+    assert "/bin/grep" in (await read_fs.ls("/bin", authority=Authority.anonymous())).paths
+    with caplog.at_level(logging.DEBUG, logger="vfs"):
+        await serve(read_fs, transport="http", token_verifier=verifier(), allow_open=False)
+    assert [rec.getMessage() for rec in caplog.records if rec.levelno >= logging.WARNING] == []
+    assert (await read_fs.set_posture("/", "contribute", authority=SYSTEM)).success
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="vfs.mcp"):
+        await serve(read_fs, transport="http", token_verifier=verifier(), allow_open=True)
+    warnings = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "/bin" not in warnings[0]
+
+
 async def test_serve_raises_runtime_error_when_posture_inspector_fails(read_fs: AsyncVirtualFileSystem) -> None:
     await read_fs.add_mount(_BrokenOpenPosturesStorage(), "/broken", authority=SYSTEM)
     with pytest.raises(RuntimeError, match="/broken"):

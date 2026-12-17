@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import inspect
 import json
 import threading
@@ -72,6 +73,7 @@ from vfs.results import (
     refused,
 )
 from vfs.results.execution import ExecStreams, run_of, writes_from_run
+from vfs.shell.manuals import manual as shell_word_manual
 from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.slicing import cut_row
 from vfs.tool_context import build_tool_context
@@ -88,7 +90,15 @@ from vfs.tool_input import (
     walk_arguments,
     words_take_stdin_checked,
 )
-from vfs.tools import TOOLS_LOGGER, CompiledTool, Tool, ToolError, check_tool_name_available, compile_tool
+from vfs.tools import (
+    TOOLS_LOGGER,
+    CompiledTool,
+    Tool,
+    ToolError,
+    check_tool_name_available,
+    compile_tool,
+    shipped_words,
+)
 from vfs.views import (
     BARE_FIELDS,
     WALL_NARROW_HINT,
@@ -121,6 +131,10 @@ if TYPE_CHECKING:
 
     AnonCheck: TypeAlias = Callable[[Sequence[Path]], Coroutine[Any, Any, list[ResultError] | None]]
     ExecAdmit: TypeAlias = Callable[[Mapping[str, object]], Coroutine[Any, Any, Run | None]]
+    WordRun: TypeAlias = Callable[
+        ["ShippedWord", tuple[str, ...], bytes | None, Path, Mapping[str, str] | None],
+        Coroutine[Any, Any, ExecStreams],
+    ]
 
 # Face and seam addresses of the /bin view head.
 BIN_HEAD: Final = Path("/bin")
@@ -159,32 +173,54 @@ class _BinTarget(NamedTuple):
 
 
 @dataclass(frozen=True, slots=True)
-class Catalogue:
-    """Immutable snapshot of registered tools, indexed by name and ordered by path."""
+class ShippedWord:
+    """A command word vfs ships in ``/bin``: its name, its face and seam addresses, and its manual.
 
-    entries: Mapping[str, CompiledTool]
+    It is listed and read as a host's tool is, and ``exec`` of its path runs the shell's own word. A named
+    caller holds ``contribute`` at it with no rights question; a caller with no name holds the rung the
+    root storage answers at its seam, as for a host's tool.
+    """
+
+    name: str
+    face: Path
+    seam: Path
+    manual: str
+    manual_bytes: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class Catalogue:
+    """Immutable snapshot of the entries of ``/bin``, the words vfs ships and the host's tools, ordered by path."""
+
+    entries: Mapping[str, CompiledTool | ShippedWord]
     names: tuple[str, ...]
     paths: tuple[Path, ...]
+    tool_names: tuple[str, ...] = ()
 
     def with_added(self, descriptor: Tool) -> Catalogue:
         """Return a new snapshot with *descriptor* validated, compiled, and added."""
         if not isinstance(descriptor, Tool):
             msg = f"add_tool expects a Tool created with @tool, got {type(descriptor).__name__}"
             raise TypeError(msg)
-        check_tool_name_available(descriptor.name, self.entries)
+        check_tool_name_available(descriptor.name, self.tool_names)
         compiled = compile_tool(descriptor)
         entries = dict(self.entries)
         entries[compiled.name] = compiled
         pos = bisect_left(self.names, compiled.name)
         names = (*self.names[:pos], compiled.name, *self.names[pos:])
         paths = (*self.paths[:pos], compiled.face, *self.paths[pos:])
-        return Catalogue(entries=MappingProxyType(entries), names=names, paths=paths)
+        tool_pos = bisect_left(self.tool_names, compiled.name)
+        tool_names = (*self.tool_names[:tool_pos], compiled.name, *self.tool_names[tool_pos:])
+        return Catalogue(entries=MappingProxyType(entries), names=names, paths=paths, tool_names=tool_names)
 
     def with_removed(self, name: str) -> Catalogue:
-        """Return a new snapshot without *name*, raising ``TypeError``/``ValueError`` when invalid or absent."""
+        """Return a new snapshot without *name*; ``TypeError``/``ValueError`` when invalid, shipped, or absent."""
         if not isinstance(name, str):
             msg = f"remove_tool expects a tool name str, got {type(name).__name__}"
             raise TypeError(msg)
+        if isinstance(self.entries.get(name), ShippedWord):
+            msg = f"{name!r} is shipped with vfs"
+            raise ValueError(msg)
         if name not in self.entries:
             msg = f"tool {name!r} is not registered"
             raise ValueError(msg)
@@ -193,14 +229,44 @@ class Catalogue:
         pos = bisect_left(self.names, name)
         names = (*self.names[:pos], *self.names[pos + 1 :])
         paths = (*self.paths[:pos], *self.paths[pos + 1 :])
-        return Catalogue(entries=MappingProxyType(entries), names=names, paths=paths)
+        tool_names = tuple(tool_name for tool_name in self.tool_names if tool_name != name)
+        return Catalogue(entries=MappingProxyType(entries), names=names, paths=paths, tool_names=tool_names)
+
+    def tool(self, name: str) -> CompiledTool:
+        """Return the host's tool registered under *name*, one of :attr:`tool_names`."""
+        entry = self.entries[name]
+        assert isinstance(entry, CompiledTool)
+        return entry
 
     def descriptors(self) -> tuple[Tool, ...]:
-        """Return the registered :class:`~vfs.Tool` descriptors in name order."""
-        return tuple(self.entries[name].descriptor for name in self.names)
+        """Return the registered :class:`~vfs.Tool` descriptors in name order, no word vfs ships among them."""
+        return tuple(self.tool(name).descriptor for name in self.tool_names)
 
 
-EMPTY_CATALOGUE: Final = Catalogue(entries=MappingProxyType({}), names=(), paths=())
+@functools.cache
+def shipped_catalogue() -> Catalogue:
+    """The catalogue of a file system no host added a tool to: every word vfs ships, read from the shell's tables."""
+    entries: dict[str, CompiledTool | ShippedWord] = {}
+    for name in shipped_words():
+        face = Path(f"/bin/{name}")
+        text = shell_word_manual(name) or ""
+        entries[name] = ShippedWord(name, face, seam_address(face), text, text.encode("utf-8"))
+    names = tuple(entries)
+    paths = tuple(entries[name].face for name in names)
+    return Catalogue(entries=MappingProxyType(entries), names=names, paths=paths)
+
+
+def is_shipped_path(catalogue: Catalogue, path: Path) -> bool:
+    """Whether *path* is a word vfs ships in ``/bin``, or a path beneath one."""
+    if view_name(path) != "bin" or path == BIN_HEAD:
+        return False
+    return isinstance(catalogue.entries.get(_split_bin_target(path).name), ShippedWord)
+
+
+@functools.cache
+def shipped_seams() -> frozenset[Path]:
+    """The seam addresses of every word vfs ships, the paths a named caller is never asked a rights question at."""
+    return frozenset(entry.seam for entry in shipped_catalogue().entries.values())
 
 
 # ---------------------------------------------------------------------------
@@ -445,7 +511,7 @@ async def answer_bin_batch(
     def _batch_seams() -> Iterable[Path]:
         for target in paths:
             if target == BIN_HEAD:
-                if who.is_anonymous or op in ("ls", "tree"):
+                if who.is_anonymous or (op in ("ls", "tree") and catalogue.tool_names):
                     yield BIN_SEAM_HEAD
                 if op in ("ls", "tree"):
                     for name in catalogue.names:
@@ -615,6 +681,7 @@ class ToolExecRuntime:
     admit_exec: ExecAdmit
     stat_file: StatFile
     read_file: ReadFile
+    run_word: WordRun
 
 
 class LeftToolTasks:
@@ -694,6 +761,8 @@ async def answer_bin_takes_stdin(
     entry = catalogue.entries.get(parsed.name)
     if entry is None:
         return False
+    if isinstance(entry, ShippedWord):
+        return True
     return await words_take_stdin_checked(
         entry.binding,
         words,
@@ -720,7 +789,7 @@ async def answer_bin_exec(
     call_template: Mapping[str, object],
     runtime: ToolExecRuntime,
 ) -> ExecStreams:
-    """Execute a registered host tool at ``/bin/<name>`` (or print its manual on ``--help``)."""
+    """Execute a registered host tool or a word vfs ships at ``/bin/<name>`` (or print its manual on ``--help``)."""
     parsed = _split_bin_target(full)
     is_help = bool(words) and words[0] == "--help" and arguments is None
     required_rung: Rung = "read" if is_help else TOOL_CALL_RUNG
@@ -739,7 +808,20 @@ async def answer_bin_exec(
         detail = f"requires {required_rung}"
         return _streams_of(run_of(refused("exec", classified(ErrorKind.permission_denied, parsed.face, detail=detail))))
 
-    entry = catalogue.entries[parsed.name]
+    found = catalogue.entries[parsed.name]
+    if isinstance(found, ShippedWord):
+        return await _exec_shipped(
+            found,
+            words=tuple(words),
+            arguments=arguments,
+            stdin=stdin,
+            cwd=cwd,
+            env=env,
+            is_help=is_help,
+            call_template=call_template,
+            runtime=runtime,
+        )
+    entry = found
 
     if is_help:
         if stdin is not None:
@@ -946,19 +1028,20 @@ async def callable_by(
         (snap.tools[name] for snap in mcp_snapshots for name in snap.tool_names),
         key=lambda entry: entry.face,
     )
-    if not catalogue.names and not mcp_tools:
+    if not catalogue.tool_names and not mcp_tools:
         return ()
+    tools = [catalogue.tool(name) for name in catalogue.tool_names]
     mode = _root_rights_mode(mount)
     if mode == "unreadable_grants":
         return ()
     if mode == "no_grants" or authority.is_system:
-        return (*catalogue.paths, *(entry.face for entry in mcp_tools))
+        return (*(entry.face for entry in tools), *(entry.face for entry in mcp_tools))
     who_label = "a caller with no name" if authority.is_anonymous else "the caller"
     need = LEVEL_RANK[TOOL_CALL_RUNG]
     callable_paths: list[Path] = []
     groups: list[list[tuple[Path, Path]]] = []
-    if catalogue.names:
-        groups.append([(catalogue.entries[name].seam, catalogue.entries[name].face) for name in catalogue.names])
+    if tools:
+        groups.append([(entry.seam, entry.face) for entry in tools])
     if mcp_tools:
         groups.append([(entry.seam, entry.face) for entry in mcp_tools])
     failed = f"failed to inspect the tools {who_label} could call on mount {mount.path}"
@@ -973,6 +1056,21 @@ async def callable_by(
     return tuple(callable_paths)
 
 
+async def words_held(mount: Mount, who: Authority) -> frozenset[str] | list[ResultError]:
+    """The words vfs ships that *who* holds at ``contribute`` on *mount*, by one rights question of them all.
+
+    A named caller holds every word and is asked nothing. A caller with no name is asked one ``rungs_at``
+    of every shipped path, each word judged at its own path, and a question that fails answers its errors.
+    """
+    shipped = shipped_catalogue()
+    words = [shipped.entries[name] for name in shipped.names]
+    rungs = await _ask_rungs(mount, [word.seam for word in words], who)
+    if isinstance(rungs, list):
+        return rungs
+    need = LEVEL_RANK[TOOL_CALL_RUNG]
+    return frozenset(word.name for word in words if LEVEL_RANK[rungs[word.seam]] >= need)
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers — rights, listings, glob, grep, row projection, and exec
 # ---------------------------------------------------------------------------
@@ -984,8 +1082,24 @@ def _root_rights_mode(mount: Mount) -> Literal["rungs_at", "no_grants", "unreada
 
 
 async def _ask_rungs(mount: Mount, seam_paths: Sequence[Path], who: Authority) -> dict[Path, Rung] | list[ResultError]:
-    """Resolve the caller's rung at each seam path via ``rungs_at``, or return classified errors."""
-    return await ask_rungs(mount.storage, mount.path, mount.declared_caps, seam_paths, who)
+    """Resolve the caller's rung at each seam path via ``rungs_at``, or return classified errors.
+
+    A named caller holds ``contribute`` at every word vfs ships, so its seams are answered here and left
+    out of the question; a question left with no path is not asked. A caller with no name is asked of all.
+    """
+    if who.is_anonymous:
+        return await ask_rungs(mount.storage, mount.path, mount.declared_caps, seam_paths, who)
+    shipped = shipped_seams()
+    held = [seam for seam in seam_paths if seam in shipped]
+    if not held:
+        return await ask_rungs(mount.storage, mount.path, mount.declared_caps, seam_paths, who)
+    asked = [seam for seam in seam_paths if seam not in shipped]
+    rungs: dict[Path, Rung] | list[ResultError] = {}
+    if asked:
+        rungs = await ask_rungs(mount.storage, mount.path, mount.declared_caps, asked, who)
+        if isinstance(rungs, list):
+            return rungs
+    return {**rungs, **dict.fromkeys(held, TOOL_CALL_RUNG)}
 
 
 async def _answer_traverse(mount: Mount, paths: Sequence[Path], who: Authority) -> Graph:
@@ -1034,7 +1148,7 @@ async def _list_head(
         slice1, rest = remaining, ()
 
     # Ask /.vfs/bin whenever tools exist so seeking past the last visible tool asks the same question.
-    need_head = who.is_anonymous or bool(catalogue.names)
+    need_head = who.is_anonymous or bool(catalogue.tool_names)
     seams1 = ([BIN_SEAM_HEAD] if need_head else []) + [catalogue.entries[name].seam for name in slice1]
     rungs1 = await _ask_rungs(mount, seams1, who)
     if isinstance(rungs1, list):
@@ -1042,7 +1156,7 @@ async def _list_head(
     if who.is_anonymous and LEVEL_RANK[rungs1[BIN_SEAM_HEAD]] < LEVEL_RANK["list"]:
         return refused(op, classified(ErrorKind.unauthenticated, BIN_HEAD))
 
-    visible: list[tuple[CompiledTool, Rung]] = [
+    visible: list[tuple[CompiledTool | ShippedWord, Rung]] = [
         (entry, rung)
         for name in slice1
         if LEVEL_RANK[(rung := rungs1[(entry := catalogue.entries[name]).seam])] >= LEVEL_RANK["list"]
@@ -1106,7 +1220,7 @@ async def _answer_glob(
         slice1, rest = remaining, ()
 
     def _glob_seams() -> Iterable[Path]:
-        if has_head and (who.is_anonymous or bool(catalogue.names)):
+        if has_head and (who.is_anonymous or bool(catalogue.tool_names)):
             yield BIN_SEAM_HEAD
         for target in point_targets:
             yield target.seam
@@ -1253,7 +1367,7 @@ async def _answer_grep(
         return refused("grep", *rungs)
 
     errors: list[ResultError] = []
-    candidates: dict[Path, tuple[CompiledTool, Rung]] = {}
+    candidates: dict[Path, tuple[CompiledTool | ShippedWord, Rung]] = {}
     head_admitted = False
     if has_head:
         if who.is_anonymous and LEVEL_RANK[rungs[BIN_SEAM_HEAD]] < LEVEL_RANK["read"]:
@@ -1386,7 +1500,7 @@ def _point_root_error(
 
 
 def _manual_fields(
-    entry: CompiledTool,
+    entry: CompiledTool | ShippedWord,
     rung: Rung,
     columns: Collection[str] | None,
     *,
@@ -1421,7 +1535,7 @@ def _manual_fields(
 
 
 def _tool_row(
-    entry: CompiledTool,
+    entry: CompiledTool | ShippedWord,
     rung: Rung,
     *,
     op: Op,
@@ -1454,7 +1568,7 @@ def _tool_row(
 
 
 def _grep_hit(
-    entry: CompiledTool,
+    entry: CompiledTool | ShippedWord,
     rung: Rung,
     *,
     lines: tuple[Any, ...] | None,
@@ -1483,6 +1597,33 @@ def _split_bin_target(path: Path) -> _BinTarget:
     name = parts[1]
     face = Path(f"/bin/{name}")
     return _BinTarget(name=name, face=face, seam=seam_address(face), deeper=len(parts) > 2)
+
+
+async def _exec_shipped(
+    word: ShippedWord,
+    *,
+    words: tuple[str, ...],
+    arguments: dict[str, Any] | None,
+    stdin: bytes | None,
+    cwd: Path,
+    env: Mapping[str, str] | None,
+    is_help: bool,
+    call_template: Mapping[str, object],
+    runtime: ToolExecRuntime,
+) -> ExecStreams:
+    """Print a shipped word's manual on ``--help``, or run the word with *words* in one machine, after the policies."""
+    if arguments is not None:
+        detail = "a shell word takes words"
+        error = classified(ErrorKind.invalid, word.face, detail=detail)
+        printed = f"{word.name}: {detail}\n"
+        return _streams_of(Run(ops=("exec",), errors=[error], stdout="", stderr=printed, exit_code=2))
+    if runtime.has_exec_policy():
+        policy_call = {**call_template, "path": str(word.face), "args": words, "arguments": None}
+        if (denied := await runtime.admit_exec(policy_call)) is not None:
+            return _streams_of(run_of(denied))
+    if is_help:
+        return _streams_of(Run(ops=("exec",), stdout=word.manual, stderr="", exit_code=0))
+    return await runtime.run_word(word, words, stdin, cwd, env)
 
 
 class _CheckedArgs(NamedTuple):
