@@ -79,6 +79,7 @@ from vfs.storage.backends.database.dialects import (
     is_retryable,
     op_execution_options,
     topology_execution_options,
+    write_execution_options,
 )
 from vfs.storage.backends.database.durability import probe_durability
 from vfs.storage.backends.database.failures import engine_error_data
@@ -516,7 +517,7 @@ class EngineHost(EngineCore):
     async def _commit_rights_slice(self, work: Callable[[AsyncSession], Awaitable[None]]) -> None:
         """Run one slice of the background writer in a writer transaction of its own, and commit it."""
         async with self.session_factory() as session:
-            options = op_execution_options(self.profile, writer=True)
+            options = write_execution_options(self.profile)
             await session.connection(execution_options={**options, BEGIN_TAG: RIGHTS_MATERIALIZATION_NAME})
             await work(session)
             await session.commit()

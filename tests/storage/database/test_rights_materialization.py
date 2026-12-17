@@ -13,10 +13,11 @@ import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, insert, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from tests.support.database_helpers import _url
@@ -27,12 +28,15 @@ from vfs.models import Entry
 from vfs.paths import Path
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import engine as engine_module
+from vfs.storage.backends.database.dialects import upsert_constructor
 from vfs.storage.backends.database.rights_materialization import SPAN_MATERIALIZE_THRESHOLD
 from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
     import pathlib
     from collections.abc import AsyncGenerator
+
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 SYSTEM = Authority.system()
 
@@ -157,6 +161,29 @@ async def test_the_queue_holds_names_and_a_failed_caller_is_logged_and_passed(
         dropped = [record for record in caplog.records if "mallory" in record.getMessage()]
         assert [record.levelno for record in dropped] == [logging.WARNING]
         assert {key[0] for key in await _stored(storage)} == {"alice"}
+
+
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+async def test_a_slice_meeting_a_row_another_writer_committed_skips_that_row(env_var: str) -> None:
+    """Guards slices run at the read pin: a row another writer committed after the slice began failed the caller.
+
+    Two writers of one caller write the same rows; the later one skips what the earlier stored.
+    """
+    async with _engine_leg(env_var) as storage:
+        assert (await storage.first_touch()).success is True
+        host = storage._host
+        state = host.tables.caller_span_state
+        ranks = dict.fromkeys(("list_rank", "read_rank", "add_rank", "contribute_rank", "read_write_rank"), 0)
+        row = {"principal_id": "alice", "stamp": 1, "keeps_folders": 0, **ranks, "materialized_at": datetime.now(UTC)}
+
+        async def slice_after_another(session: AsyncSession) -> None:
+            await session.execute(select(func.count()).select_from(state))
+            async with host.session_factory() as other, other.begin():
+                await other.execute(insert(state).values(**row))
+            await session.execute(upsert_constructor(host.profile)(state).on_conflict_do_nothing(), [row])
+
+        await host._commit_rights_slice(slice_after_another)
+        assert await _stored(storage) == {("alice", 1): (1, 0, 0)}
 
 
 @pytest.mark.parametrize("env_var", EITHER_ENGINE)
