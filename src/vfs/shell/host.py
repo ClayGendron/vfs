@@ -135,7 +135,7 @@ from vfs.shell.host_components import (
     ProgramRunner,
     RefusalLog,
 )
-from vfs.shell.manuals import HOST_MANUALS, HOST_SPELLINGS, SHELL_BRAND
+from vfs.shell.manuals import DOT, DOT_HELD_AT, HOST_MANUALS, HOST_SPELLINGS, SHELL_BRAND
 from vfs.shell.programs import PROGRAMS
 from vfs.shell.scripts import read_stored_script
 from vfs.shell.terminal import (
@@ -515,9 +515,6 @@ _Writes = tuple[tuple[int, bytes], ...]
 
 _NOT_UNICODE: Final = "the line, directory, arguments, and environment are Unicode text, and one holds a lone surrogate"
 _SYSTEM_ACTOR_DETAIL: Final = "a line never runs as the system actor; name the caller's authority"
-# bash runs ``.`` and ``source`` as one builtin, so ``.`` is held exactly where ``source`` is.
-_DOT: Final = "."
-_SOURCE: Final = "source"
 
 
 async def _cli_run(
@@ -662,7 +659,7 @@ def _word_tables(words: frozenset[str]) -> dict[str, Any]:
         "host_manuals": [(name, text) for name, text in HOST_MANUALS if name in words or name in spelled],
         "host_spellings": [(alias, canonical) for alias, canonical in HOST_SPELLINGS if alias in words],
         "refused_builtins": [
-            name for name in extension().SHELL_BUILTINS if (_SOURCE if name == _DOT else name) not in words
+            name for name in extension().SHELL_BUILTINS if (DOT_HELD_AT if name == DOT else name) not in words
         ],
     }
 

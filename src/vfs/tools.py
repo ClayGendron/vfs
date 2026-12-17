@@ -39,7 +39,7 @@ from vfs.binding import INPUT_HINT_LINE, BindingTable
 from vfs.manual_search import ManualFacts, manual_facts
 from vfs.native import extension
 from vfs.paths import MAX_SEGMENT_LENGTH, Path, seam_address
-from vfs.shell.manuals import SPELLINGS
+from vfs.shell.manuals import DOT, SPELLINGS
 from vfs.shell.programs import PROGRAMS
 from vfs.shell.unavailable import REFUSED_PROGRAMS
 from vfs.tool_context import AsyncToolContext, ToolContext
@@ -77,9 +77,6 @@ _DEFAULT_WARNING_RE: Final = r"Default value .* is not JSON serializable"
 
 # Shared logger for host tool execution and background tool threads/tasks ("vfs.tools").
 TOOLS_LOGGER: Final = logging.getLogger(__name__)
-
-_DOT: Final = "."
-"""The builtin bash also spells ``source``; the path gate reads ``/bin/.`` as ``/bin``, so it is listed nowhere."""
 
 
 # ---------------------------------------------------------------------------
@@ -238,7 +235,7 @@ def shipped_words() -> tuple[str, ...]:
     ``source``, so it is held wherever ``source`` is.
     """
     builtins, _keywords, library = _native_shell_sets()
-    return tuple(sorted({*(builtins - {_DOT}), *library, *PROGRAMS, *SPELLINGS}))
+    return tuple(sorted({*(builtins - {DOT}), *library, *PROGRAMS, *SPELLINGS}))
 
 
 def compile_tool(descriptor: Tool) -> CompiledTool:
