@@ -1350,7 +1350,8 @@ def _read_once(plan: dict[str, Any], *, arms: int, principals: int = PRINCIPALS,
     Every node on the grants or the closure sits in a part of the plan evaluated once, before any candidate.
     The grants are never scanned whole and the closure is read once: each principal reads one range of the
     key, and under a scope one point of it for each of the *points* the scope and its ancestors make.
-    Nothing is evaluated per candidate row, and nothing spills to disk.
+    Nothing is evaluated per candidate row, and nothing spills to disk. Which scan of the key the planner
+    picks is its own: an index scan, or a bitmap heap scan over a bitmap index scan of it.
     """
     found = list(_nodes(plan))
     once = [node for node, _ in found if node.get("Parent Relationship") == "InitPlan"]
@@ -1367,12 +1368,26 @@ def _read_once(plan: dict[str, Any], *, arms: int, principals: int = PRINCIPALS,
             closure += 1
             assert node["Actual Loops"] == 1
             continue
-        assert node["Node Type"] != "Seq Scan" and node.get("Index Name") == "uq_vfs_grants_key", node["Node Type"]
-        assert "principal_id" in node["Index Cond"], node
+        for seek in _key_reads(node):
+            assert seek.get("Index Name") == "uq_vfs_grants_key", (node["Node Type"], seek["Node Type"])
+            assert "principal_id" in seek["Index Cond"] and seek["Actual Loops"] == node["Actual Loops"], seek
         loops.append(node["Actual Loops"])
     assert (sorted(loops), closure) == (sorted([principals, principals * points][:arms]), 1)
     assert all(node["Actual Loops"] == 1 for node in once)
     return sum(_blocks(node) for node in once)
+
+
+def _key_reads(node: dict[str, Any]) -> list[dict[str, Any]]:
+    """The index reads of a plan node on a table: the node itself, or the bitmap index scans a bitmap heap scan reads.
+
+    A sequential scan, or a bitmap heap scan over anything but bitmap index scans, reads no index here.
+    """
+    assert node["Node Type"] != "Seq Scan", node["Node Type"]
+    if node["Node Type"] != "Bitmap Heap Scan":
+        return [node]
+    beneath = [inner for inner, _ in _nodes(node) if inner is not node]
+    assert beneath and all(inner["Node Type"] == "Bitmap Index Scan" for inner in beneath), node
+    return beneath
 
 
 def _seeks_each_range(plan: dict[str, Any], *, ranges: int) -> None:
