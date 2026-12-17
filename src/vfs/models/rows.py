@@ -163,6 +163,7 @@ SCHEMA_FORMAT_VERSION: Final = 42
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
 LIVE_PATH_INDEX: Final = "ix_vfs_entries_live_path"
 LEX_DOCS_ENTRY_INDEX: Final = "ix_vfs_lex_docs_entry"
+ROADS_CHILD_INDEX: Final = "ix_vfs_rights_roads_child"
 
 # ULIDs render as 26 Crockford-base32 characters.
 ULID_LENGTH: Final = 26
@@ -1062,7 +1063,7 @@ def build_vfs_tables(
         Column("child_name", BytewiseString(MAX_SEGMENT_LENGTH), primary_key=True),
         Column("child_path", BytewiseString(MAX_PATH_LENGTH), nullable=False),
         Column("sample_root", BytewiseString(MAX_PATH_LENGTH), nullable=False),
-        Index("ix_vfs_rights_roads_child", "principal_id", "stamp", "keeps_folders", "child_path"),
+        Index(ROADS_CHILD_INDEX, "principal_id", "stamp", "keeps_folders", "child_path"),
         schema=schema,
         sqlite_with_rowid=False,
     )

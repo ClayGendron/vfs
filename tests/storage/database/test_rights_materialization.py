@@ -29,7 +29,7 @@ from vfs.paths import Path
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import engine as engine_module
 from vfs.storage.backends.database.dialects import upsert_constructor
-from vfs.storage.backends.database.rights_materialization import SPAN_MATERIALIZE_THRESHOLD
+from vfs.storage.backends.database.rights_materialization import ROAD_HINT_COL, SPAN_MATERIALIZE_THRESHOLD
 from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
@@ -249,6 +249,37 @@ async def test_a_materialized_ls_reads_the_same_rows_whatever_the_grants_held_el
             assert len(listed.rows) == 10 and sent
             work[name] = sum([await _work(storage, sql, parameters) for sql, parameters in sent])
         assert work["many"] < 2 * work["few"], work
+
+
+async def test_a_listing_seeks_the_listed_targets_road_by_its_child_path_on_sqlite(tmp_path: pathlib.Path) -> None:
+    """Guards the road hint planned on the roads' key prefix: every road of the caller read for each target.
+
+    Statistics are taken before the roads are written, so the planner holds none for them.
+    """
+    async with _file_leg(None, tmp_path) as storage:
+        files = [Entry(path=Path(f"/o/d{n % 50:02d}/e/f{n:04d}.txt"), content="o") for n in range(MANY)]
+        assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        for n in range(MANY):
+            path = Path(f"/o/d{n % 50:02d}/e/f{n:04d}.txt")
+            assert (await storage.grant(path=path, principal="alice", level="read", authority=SYSTEM)).success
+        await _analyze(storage)
+        await _materialize(storage, "alice", at="/o")
+        hinted: list[tuple[str, Any]] = []
+
+        def record(_conn: Any, _cursor: Any, sql: str, parameters: Any, _context: Any, _many: bool) -> None:
+            if ROAD_HINT_COL in sql:
+                hinted.append((sql, parameters))
+
+        event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
+        listed = await storage.ls(path=Path("/o"), authority=Authority.of(Principal("alice")))
+        event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
+        assert len(listed.rows) == 50
+        [(sql, parameters)] = hinted
+        async with storage._host.engine.connect() as connection:
+            plan = [str(row[-1]) for row in await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {sql}", parameters)]
+        [roads] = [line for line in plan if "vfs_rights_roads" in line]
+        assert roads.startswith("SEARCH vfs_rights_roads USING INDEX ix_vfs_rights_roads_child"), plan
 
 
 # ---------------------------------------------------------------------------

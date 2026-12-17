@@ -240,7 +240,7 @@ async def mappings_by_path(
     live_columns = columns
     live_budget = budget
     if road_hint and view is not None and view.materialized is not None and view.derives_road:
-        live_columns = [*columns, road_hint_column(entry, tables, view.materialized)]
+        live_columns = [*columns, road_hint_column(entry, tables, profile, view.materialized)]
         live_budget = max(1, budget - 3)
     rows = await rows_by_path(session, entry, stored, live_columns, profile, live_budget, side="live", source=source)
     newest = partial(rows_by_path, session, entry, trashed, columns, profile, budget, side="newest_deleted")
