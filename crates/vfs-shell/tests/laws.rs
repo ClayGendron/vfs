@@ -1165,6 +1165,22 @@ fn the_candidates_of_a_lookup_are_held_against_the_memory_budget() {
             .count(),
         10
     );
+
+    // The same holds for `type`, which looks up every runnable candidate.
+    let outcome = run(
+        &format!("PATH={path}; for i in 1 2 3 4 5 6 7 8 9 10; do type {name}; done"),
+        one,
+        |_| {},
+    );
+    assert_eq!(outcome.ended, None, "status {}", outcome.status);
+    assert_eq!(
+        outcome
+            .requests
+            .iter()
+            .filter(|r| r.contains("Lookup {"))
+            .count(),
+        10
+    );
 }
 
 #[test]
