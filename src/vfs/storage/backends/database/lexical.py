@@ -572,7 +572,8 @@ async def _visible_corpus(
     """``(chunk count, total length)`` over the live set's chunks whose entry the view admits.
 
     One aggregate over the chunks joined to the visible entries where the
-    dialect joins a range list; otherwise one aggregate when the
+    dialect joins a range list, driven from the visible set so the docs are
+    sought in proportion to what the caller sees; otherwise one aggregate when the
     predicate fits one statement, or each clause's rows read and
     deduplicated here, since clauses overlap and a per-clause count
     would double one. Each runs once per slice of the live set, summed.
@@ -587,7 +588,7 @@ async def _visible_corpus(
     for epochs in chunked(list(live), membership_budget):
         in_live = membership(docs.c.epoch, epochs, profile)
         if visible is not None:
-            on_visible = docs.join(visible, visible.c.entry_id == docs.c.entry_id)
+            on_visible = pinned_join(visible, docs, docs.c.entry_id == visible.c.entry_id, profile)
             stmt = select(*aggregate).select_from(on_visible).where(in_live)
         elif len(clauses) == 1:
             stmt = select(*aggregate).select_from(joined).where(in_live, clauses[0].predicate)
