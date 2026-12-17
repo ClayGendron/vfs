@@ -1625,8 +1625,9 @@ async def _check_listing_plans(storage: DatabaseStorage) -> list[list[tuple[str,
             else:
                 fitted = {LIVE_CHILDREN_INDEX, *walked, "uq_vfs_entries_path_generation"}
                 assert {node["Index Name"] for node in entries} <= fitted, (directory, generic)
-                assert [node["Index Name"] for node in held] == ["uq_vfs_grants_key"], (directory, generic)
-                assert held[0]["Actual Loops"] == PRINCIPALS, (directory, generic)
+                keyed = [read for node in held for read in _key_reads(node)]
+                assert [read["Index Name"] for read in keyed] == ["uq_vfs_grants_key"], (directory, generic)
+                assert keyed[0]["Actual Loops"] == PRINCIPALS, (directory, generic)
                 for index, walks in zip(walked, (1, len(GRANTABLE_LEVELS)), strict=True):
                     steps = sum(node["Actual Loops"] for node in entries if node["Index Name"] == index)
                     # A walk's steps and then its probes: each bounded by the hidden directories, not the children.
