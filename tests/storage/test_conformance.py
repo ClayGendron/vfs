@@ -22,8 +22,10 @@ residue on an ephemeral-data stack, cleared by ``compose down``.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import os
+import random
 import shutil
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -63,12 +65,13 @@ from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
+from vfs.storage.backends.database import traverse as traverse_module
 from vfs.storage.backends.database.bulk import bulk_insert, bulk_insert_mode
 from vfs.storage.backends.database.dialects import PGVECTOR_ITERATIVE_SCAN
 from vfs.storage.backends.database.embed import unit_vector
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.segments import path_segments
-from vfs.storage.backends.database.traverse import GraphRequest, Site, cte_frontier_statement, cte_meet_statement
+from vfs.storage.backends.database.traverse import GraphRequest, Site, cte_frontier_statement
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
 
@@ -1339,7 +1342,6 @@ class TestPostgresRecursiveCteTraverse:
                     for method, paths in (
                         ("outbound", [Path("/g/seed.md")]),
                         ("neighborhood", [Path("/g/seed.md")]),
-                        ("meet", [Path("/g/seed.md"), Path("/g/target.md")]),
                     ):
                         statements.clear()
                         res = await storage.traverse(method=method, paths=paths, depth=depth, authority=BOB)
@@ -1377,9 +1379,6 @@ class TestPostgresRecursiveCteTraverse:
                 id0 = (
                     await session.execute(select(entry.c.entry_id).where(entry.c.path == "/e/n0000.md"))
                 ).scalar_one()
-                id1 = (
-                    await session.execute(select(entry.c.entry_id).where(entry.c.path == "/e/n0004.md"))
-                ).scalar_one()
                 site = Site(
                     storage._host.tables, storage._host.profile, storage._host.membership_budget, storage._host.mint
                 )
@@ -1387,14 +1386,9 @@ class TestPostgresRecursiveCteTraverse:
                     ("outbound", [id0], ("ix_vfs_edges_fwd",)),
                     ("inbound", [id0], ("ix_vfs_edges_rev",)),
                     ("neighborhood", [id0], ("ix_vfs_edges_fwd", "ix_vfs_edges_rev")),
-                    ("meet", [id0, id1], ("ix_vfs_edges_fwd", "ix_vfs_edges_rev")),
                 ):
                     req = GraphRequest(method, 3, ("refs",), (), False, 100, frozenset({"path", "kind"}))
-                    stmt = (
-                        cte_meet_statement(site, req, ids, None, 2048)
-                        if method == "meet"
-                        else cte_frontier_statement(site, req, ids, None, 2048)
-                    )
+                    stmt = cte_frontier_statement(site, req, ids, None, 2048)
                     plan_text = "\n".join(row[0] for row in (await session.execute(_PgExplainAnalyze(stmt))).fetchall())
                     for idx_name in expected_indexes:
                         assert f"Index Only Scan using {idx_name}" in plan_text, (method, idx_name, plan_text)
@@ -1403,7 +1397,7 @@ class TestPostgresRecursiveCteTraverse:
     async def test_postgres_large_edge_type_meet_stays_within_limits(self) -> None:
         """A 6,450-type meet stays within the binds."""
         async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
-            # A meet with 6,450 edge_types falls back to chunked iterative walk instead of overflowing binds.
+            # A meet with 6,450 edge_types is the walk's, its hops chunked inside the binds.
             assert (
                 await storage.write(
                     entries=[Entry(path=Path("/m/a.md"), content="a"), Entry(path=Path("/m/b.md"), content="b")],
@@ -1428,3 +1422,157 @@ class TestPostgresRecursiveCteTraverse:
             assert met.success is True
             assert {str(n.path): n.depth for n in met.nodes} == {"/m/a.md": 0, "/m/b.md": 0}
             assert len(met.edges) == 1
+
+
+_TRAVERSE_LEGS = [
+    pytest.param("sqlite", id="sqlite"),
+    pytest.param("VFS_TEST_POSTGRES_URL", id="postgres", marks=pytest.mark.postgres),
+]
+
+
+def _traverse_storage(leg: str) -> AbstractAsyncContextManager[DatabaseStorage]:
+    return _closing(InMemoryStorage()) if leg == "sqlite" else _server_storage(leg)
+
+
+class _Shipped:
+    """The statements one storage issues and the rows each returns, recorded while open."""
+
+    def __init__(self, storage: DatabaseStorage) -> None:
+        self.statements: list[tuple[str, int]] = []
+        self._engine = storage._host.engine.sync_engine
+        event.listen(self._engine, "after_cursor_execute", self._after)
+
+    def _after(self, conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+        if not is_statistics_statement(statement):
+            self.statements.append((statement, len(getattr(cursor, "_rows", None) or ())))
+
+    def close(self) -> None:
+        event.remove(self._engine, "after_cursor_execute", self._after)
+
+    @property
+    def rows(self) -> int:
+        return sum(rows for _statement, rows in self.statements)
+
+    def recursive(self) -> list[int]:
+        return [rows for statement, rows in self.statements if "RECURSIVE" in statement]
+
+
+async def _shipped(storage: DatabaseStorage, **call: Any) -> tuple[Any, _Shipped]:
+    shipped = _Shipped(storage)
+    try:
+        return await storage.traverse(**call), shipped
+    finally:
+        shipped.close()
+
+
+async def _dense_graph(storage: DatabaseStorage, size: int, fan: int) -> list[str]:
+    """*size* files under ``/d``, each importing *fan* others drawn by a fixed seed."""
+    rng = random.Random(size)
+    paths = [f"/d/n{i:04d}.md" for i in range(size)]
+    assert (await storage.write(entries=[Entry(path=Path(p), content="x") for p in paths], parents=True)).success
+    pairs = {(i, j) for i in range(size) for j in rng.sample(range(size), fan) if j != i}
+    edges = [Edge(source=Path(paths[i]), target=Path(paths[j]), edge_type="imports") for i, j in sorted(pairs)]
+    assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+    return paths
+
+
+def _answer(graph: Any) -> tuple[object, ...]:
+    return (
+        [(str(node.path), node.depth) for node in graph.nodes],
+        sorted((str(edge.source), str(edge.target), edge.type) for edge in graph.edges),
+        [(error.kind, error.data) for error in graph.errors],
+    )
+
+
+class TestTraverseCosts:
+    """What a traversal ships and issues, against the walk that answers it one depth per statement."""
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_a_meeting_on_a_dense_graph_is_the_walks(self, leg: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Guards: a meeting nesting its seeds' recursions in a loop, which runs past the wall on a dense graph."""
+        async with _traverse_storage(leg) as storage:
+            paths = await _dense_graph(storage, 120, 12)
+            for depth in (1, 2, 3):
+                call = {"method": "meet", "paths": [Path(paths[0]), Path(paths[1])], "depth": depth, "limit": None}
+                met, shipped = await _shipped(storage, **call)
+                assert shipped.recursive() == [], depth
+                monkeypatch.setattr(traverse_module, "_can_use_recursive_cte", lambda *_: False)
+                walked, by_walk = await _shipped(storage, **call)
+                monkeypatch.undo()
+                assert _answer(met) == _answer(walked)
+                assert shipped.rows == by_walk.rows
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_a_walk_past_one_hop_ships_what_the_walk_ships(
+        self, leg: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: one statement building the whole reachable graph however small the limit, and shipping it."""
+        async with _traverse_storage(leg) as storage:
+            paths = await _dense_graph(storage, 120, 12)
+            for method, depth, limit in itertools.product(("outbound", "neighborhood"), (2, 3, 6), (10, None)):
+                call = {"method": method, "path": Path(paths[0]), "depth": depth, "limit": limit}
+                answer, shipped = await _shipped(storage, **call)
+                monkeypatch.setattr(traverse_module, "_can_use_recursive_cte", lambda *_: False)
+                walked, by_walk = await _shipped(storage, **call)
+                monkeypatch.undo()
+                assert _answer(answer) == _answer(walked)
+                assert (shipped.recursive(), shipped.rows) == ([], by_walk.rows), (method, depth, limit)
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_one_hop_ships_its_nodes_and_the_edges_among_the_nodes_shown(self, leg: str) -> None:
+        """Guards: a cut at the limit shipping every edge among the neighbours it leaves out."""
+        async with _traverse_storage(leg) as storage:
+            seed, ring = "/k/seed.md", [f"/k/n{i:02d}.md" for i in range(40)]
+            assert (
+                await storage.write(entries=[Entry(path=Path(p), content="x") for p in (seed, *ring)], parents=True)
+            ).success
+            edges = [Edge(source=Path(seed), target=Path(p), edge_type="imports") for p in ring]
+            edges += [Edge(source=Path(a), target=Path(b), edge_type="refs") for a in ring for b in ring if a != b]
+            assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+            answer, shipped = await _shipped(storage, method="outbound", path=Path(seed), depth=1, limit=10)
+            assert len(answer.nodes) == 10 and answer.errors[0].data["nodes_found"] == 41
+            # The neighbours, for the count the truncation reports, and the edges among the ten shown.
+            assert shipped.recursive() == [40 + len(answer.edges)]
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_one_hop_of_any_size_is_one_statement(self, leg: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Guards: a level past a row cap shipping the statement's rows and then running the walk as well."""
+        async with _traverse_storage(leg) as storage:
+            seed, fan = "/h/seed.md", [f"/h/n{i:04d}.md" for i in range(2_100)]
+            assert (
+                await storage.write(entries=[Entry(path=Path(p), content="x") for p in (seed, *fan)], parents=True)
+            ).success
+            edges = [Edge(source=Path(seed), target=Path(p), edge_type="imports") for p in fan]
+            assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+            call = {"method": "outbound", "path": Path(seed), "depth": 1, "limit": 10}
+            answer, shipped = await _shipped(storage, **call)
+            monkeypatch.setattr(traverse_module, "_can_use_recursive_cte", lambda *_: False)
+            walked, by_walk = await _shipped(storage, **call)
+            monkeypatch.undo()
+            assert _answer(answer) == _answer(walked)
+            assert len([s for s, _ in shipped.statements if "vfs_edges" in s]) == 1
+            # The neighbours once each, for the count the truncation reports, and the edges among the ten shown.
+            assert shipped.recursive() == [2_100 + len(answer.edges)]
+            assert len(by_walk.statements) > len(shipped.statements)
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_a_row_the_statement_admits_and_the_caller_may_not_name_never_leaves(
+        self, leg: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: the per-row check as an ``assert``, which ``python -O`` removes, the statement then its only gate."""
+        async with _traverse_storage(leg) as storage:
+            paths = ("/v/seed.md", "/v/shown.md", "/v/secret.md")
+            assert (
+                await storage.write(entries=[Entry(path=Path(p), content="x") for p in paths], parents=True)
+            ).success
+            edges = [Edge(source=Path(paths[0]), target=Path(p), edge_type="imports") for p in paths[1:]]
+            assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            for path in paths[:2]:
+                assert (await storage.grant(path=Path(path), principal="bob", level="read", authority=SYSTEM)).success
+            # The statement as if its predicate admitted every row: the check on each row is what remains.
+            monkeypatch.setattr(traverse_module, "_cte_view_filter", lambda *_: (None, 0))
+            answer, shipped = await _shipped(storage, method="outbound", path=Path(paths[0]), depth=1, authority=BOB)
+            assert len(shipped.recursive()) == 1
+            assert {str(node.path) for node in answer.nodes} == {"/v/seed.md", "/v/shown.md"}
+            assert {str(edge.target) for edge in answer.edges} == {"/v/shown.md"}
