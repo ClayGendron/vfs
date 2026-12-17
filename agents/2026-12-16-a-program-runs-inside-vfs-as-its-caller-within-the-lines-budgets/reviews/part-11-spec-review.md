@@ -94,27 +94,27 @@ Every `path:line` the spec cites in wasiverse was opened and says what the spec 
 
 ## Disposition
 
-Awaits the answers.
+2026-12-17, the spec amended, 5,974 words; each finding's evidence was checked in wasiverse at `b79f2eb` and the walk probe re-run, and every finding held.
 
-- M1:
-- M2:
-- M3:
-- M4:
-- M5:
-- M6:
-- M7:
-- M8:
-- L1:
-- L2:
-- L3:
-- L4:
-- L5:
-- L6:
-- L7:
-- L8:
-- L9:
-- L10:
-- L11:
+- M1: Fixed: the wasiverse bullet of "What the code does today" now says part 9 decision 6, widened on 2026-12-17, refuses the two words for every program with `vfs.invalid`, 2; decision 3's last row excepts them; "Builds on" cites part 9 decision 6 as widened; Scope "Out" names part 9 decision 6; `test_each_word_and_status_is_the_programs` gains `node -Xhost-results x.js` answering 2. Evidence re-read: part 9 decision 6 and its review's last dated line.
+- M2: Fixed: decision 12 writes `test_a_stored_file_imports_the_file_beside_it` on every pin with the cases `b79f2eb` and 226 agree on, and only the extensionless, `.json` and refusal cases wait for 226 (READ, `bootstrap.js:1039-1057`, `:1063`, `:1093`, `:1124`); the Tests line and choice 2 follow.
+- M3: Fixed: decision 10 states what 226 decision 4 refuses and what it keeps (an exact name before every candidate, a file before a folder's index, so a writer of the folder can plant either); Security splits "Prevented with 226" from "Not prevented, by vfs or by 226"; the docs section says the same (READ, 226 decision 4 and criterion 2).
+- M4: Fixed: decision 16 now says every test file the walk finds runs as the caller, another caller's in a shared folder and at `/` deleted ones under `/trash`, that vfs does not prevent it and why, and what the page tells a caller; decision 10 excepts it; Security and the docs state it; new choice 1 names the other side; `test_bun_test_with_no_files_runs_every_test_file_under_cwd_as_the_caller` runs `bob`'s file at `/shared` and `/trash/gone.spec.js` at `/`. Evidence: the walk probe re-run, output equal; `bootstrap.js:919-929`, `:1139-1150` READ.
+- M5: Fixed: decision 2 states the codecs are JavaScript loops costing fuel and memory in proportion to the bytes (READ, `bootstrap.js:30-78`), drops the "few tens of MiB" figure, and defers the size to P5 and P6; P5 and P6 take the review's cases and both overturn decision 2; the Cost's memory row becomes memory and fuel.
+- M6: Fixed: ask 2's evidence is READ for the `new Function` wrapping and INFERRED for the `SyntaxError`; decision 20 says part 10's test is an ES module by `bootstrap.js:1129` and what follows if P11 shows a `#!` line is not skipped in one (ask 2 widens, the test is not written, the plan's `./summarise.mjs` line is to be struck, part 10 unchanged); P11 adds `#!/usr/bin/node -e`; decision 19 orders P4, P11, P1, P5, P6 first; the docs carry the `#!`-argument sentence.
+- M7: Fixed: Tests gain `test_a_refusals_code_names_eight_errnos_and_eio_for_the_rest` (decision 13), `test_tmpdir_and_the_door` (decisions 14, 18), `test_bun_sqlite_writes_a_stored_database_through_the_guard` (decision 15) and the walk's counts in the `bun test` test (decision 16); the `EIO` case runs by `node -e` at `/` so the start spends no verb call.
+- M8: Fixed: decision 11 counts one `stat` for each absent candidate and two for each present one (READ, `bootstrap.js:1053-1054`), at most 18, 11 for a folder's `index.js`; the amendment trigger is "more than its candidates allow"; decision 3's last row and the Cost row follow.
+- L1: Fixed: the table of "What the JavaScript program provides" gains the review's items under Language, Globals and `fs` (READ, `bootstrap.js:804`, `:810`, `:557`, `:1079-1108`).
+- L2: Fixed: decision 3's first row carries the module rule of `bootstrap.js:1129` and that an imported file is always an ES module; the text after the table gives `bun run`'s argv.
+- L3: Fixed: decision 4 says `os` is Node's `os` (READ, `bootstrap.js:1027`).
+- L4: Fixed: the outcome's error line reads `node:child_process` and "its stack" (READ, `bootstrap.js:1090`).
+- L5: Fixed: decision 1 makes `PROGRAM_KEYWORDS["js"]` an empty `MappingProxyType`, for part 6 decision 12 and the plan's seam; the test is `test_the_js_row_is_empty`; Scope names one line of `src/vfs/programs/words.py`; the old choice on the row is dropped.
+- L6: Fixed: decision 11 says each of the two caches reads a file once and the command-line file is in neither.
+- L7: Fixed: the table's Time row carries the deadline-capped sleep and the day cap (READ, `_runner.py:730-739`, `fs_io.c:382`), and that item left "Not checked"; "Not checked" gains the Rust half and the unwritten 224 manuals.
+- L8: Fixed: decision 19 gives the review's order after its table.
+- L9: Fixed: "The order" in "Builds on" carries the review's sentence (READ, 222 decision 8).
+- L10: Fixed: decision 12's hazards gain the absent built-in read as a bare name (the walk probe, C, re-run); decision 7 gives its error with and without 226; decision 9 says no `package.json` is read (READ, `bootstrap.js:1039-1065`, `:1059-1065`).
+- L11: Fixed: decision 1's reason says `results` and `figures` send values to the host, which the plan leaves out, and that wasiverse takes `results=True` for `node`.
 
 ## Verdict
 
