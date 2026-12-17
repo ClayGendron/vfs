@@ -65,7 +65,7 @@ from vfs.authority import (
     runs_anonymous,
     warn_if_system_default,
 )
-from vfs.call_ids import current_session, note_current_mount
+from vfs.call_ids import current_session, no_session_scope, note_current_mount
 from vfs.call_log import LOG_LIFETIME, CallLog, logged_as, logs_calls, validate_log_options
 from vfs.caller_rights import shown_rights
 from vfs.catalogue import (
@@ -82,6 +82,7 @@ from vfs.catalogue import (
     dispatch_view_single,
     is_shipped_path,
     shipped_catalogue,
+    shipped_seams,
     words_held,
 )
 from vfs.cursor import Cursor
@@ -312,6 +313,18 @@ from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.dispatch import dispatch_storage
 from vfs.storage.replace import EditOperation
 from vfs.storage.session_changes import CONFIRM_DEADLINE, REWIND_UNDOES, Filing, records_changes
+from vfs.tool_edges import (
+    ToolEnd,
+    Tools,
+    anchor_entries,
+    at_face,
+    end_in_view,
+    held_seams,
+    prove_seeds,
+    prove_tool_ends,
+    shown_walk,
+    tool_seam,
+)
 from vfs.tool_input import TOOL_INPUT_BYTES, input_budget_run
 from vfs.turns import decode_shell_state, encode_shell_state
 from vfs.views import GrepViewOptions, row_ceiling_warning
@@ -325,7 +338,7 @@ if TYPE_CHECKING:
     from vfs.kernel_store import Transaction
     from vfs.kernel_store.behind import BehindKind
     from vfs.mounts import AskStorage
-    from vfs.ops import Op
+    from vfs.ops import Op, Rung
     from vfs.paths import ObjectKind
     from vfs.session_records import Rewind, SessionScope
     from vfs.storage import FolderLeft
@@ -2719,6 +2732,14 @@ class AsyncVirtualFileSystem(Kernel):
         ``cross_mount``. The same edge given twice in one call is refused with ``invalid``. The gate
         must allow a write at the path of each end.
 
+        Either end may be a tool's path: ``/bin/<name>``, a host's tool or a word vfs ships, or
+        ``/mcp/<server>/tools/<name>``, a tool a connected server lists. A tool is the root mount's,
+        so it is linked to a file of the root mount or to another tool. A tool end needs what a file
+        end needs in its place: ``contribute`` at the tool's path as the source, and ``list`` as the
+        target. A name the caller may not list, or one no tool has, is refused with ``not_found`` as a
+        file that is not there is, and no other path inside ``/bin``, ``/dev``, ``/mcp`` or ``/proc``
+        is an end. An edge to a tool outlives the tool, and returns with a tool of its name.
+
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
         call: dict[str, object] = {
@@ -2764,6 +2785,10 @@ class AsyncVirtualFileSystem(Kernel):
         own row and never fails the call, because the end state is the same. The two ends must lie in
         one :term:`mount`, or the edge is refused with ``cross_mount``. The gate must allow a write at
         the path of each end.
+
+        An end may be a tool's path, as for :meth:`mkedge`. The source needs ``contribute`` there,
+        whether or not a tool has the name now, so an edge that outlived its tool can be removed. A
+        target the caller may not list is answered as an edge that is not there.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
@@ -3296,6 +3321,13 @@ class AsyncVirtualFileSystem(Kernel):
         names types to leave out. ``limit`` is the most nodes from each storage, nearest first. If
         ``minimal`` is true, a ``meet`` keeps only the nodes that hold the starts together.
 
+        A start may be a tool's path, ``/bin/<name>`` or ``/mcp/<server>/tools/<name>``, and a walk
+        passes through a tool as through a file. A tool's node is the tool's own row by the caller's
+        rung: its manual's facts at ``read``, a bare row at ``list``. A tool the caller may not list,
+        or one a server no longer lists, is in no walk, and neither is anything reached only through
+        it, so such a walk can hold fewer nodes than ``limit``. A start the caller may not list, or
+        one no tool has, is refused with ``not_found``.
+
         The call returns a :class:`Graph`. Its ``nodes`` are the entries reached, each with its
         ``depth``, and its ``edges`` are the chosen edges among them, each named by its ``source``,
         ``type`` and ``target``. It names one operation, ``traverse``, whatever the method. A walk
@@ -3330,7 +3362,70 @@ class AsyncVirtualFileSystem(Kernel):
                 else f"traverse.limit: must be <= {ceilings.traverse_limit}"
             )
             return refused("traverse", classified(ErrorKind.invalid, detail=detail))
-        return await self._route_single("traverse", Graph, path, paths, call=call, authority=authority, **kwargs)
+        return await self._walk(path, paths, call=call, authority=authority, **kwargs)
+
+    async def _walk(
+        self,
+        path: str | None,
+        paths: Sequence[str] | None,
+        *,
+        call: dict[str, object],
+        authority: Authority | None,
+        **kwargs: Any,
+    ) -> Graph:
+        """Route a walk, a seed at a tool proven first, and show each tool it reached by the caller's rung."""
+        if not self._mounts:
+            return refused("traverse", closed_error(), answer=Graph)
+        who = caller_for(authority, self._default_authority, op="traverse")
+        root = self._mounts[ROOT]
+        starts: list[Path] = []
+        seeds: list[ToolEnd] = []
+        for named in (path,) if path is not None else tuple(paths or ()):
+            full = self._resolve_face_path(named, verb="traverse")
+            if isinstance(full, ResultError):
+                # The face's own refusal names the path sent, so nothing of it is put at a face address.
+                return await self._route_single(
+                    "traverse", Graph, path, paths, call=call, authority=authority, **kwargs
+                )
+            starts.append(full)
+            if (seam := tool_seam(full)) is not None:
+                seeds.append(ToolEnd(full, seam, "source"))
+        proven: dict[Path, Rung] = {}
+        if seeds:
+            rungs = await prove_seeds(self._tools(), root, seeds, who)
+            if isinstance(rungs, list):
+                return await self._refused_seeds(rungs, starts, call=call, authority=authority, **kwargs)
+            proven = rungs
+        graph = await self._route_single("traverse", Graph, path, paths, call=call, authority=authority, **kwargs)
+        return await shown_walk(
+            self._tools(),
+            root,
+            graph,
+            seeds=starts,
+            proven=proven,
+            method=kwargs["method"],
+            columns=kwargs.get("columns"),
+            who=who,
+        )
+
+    async def _refused_seeds(
+        self,
+        refusals: list[ResultError],
+        starts: Sequence[Path],
+        *,
+        call: dict[str, object],
+        authority: Authority | None,
+        **kwargs: Any,
+    ) -> Graph:
+        """The refusal of a walk with a seed at a tool it may not name, beside a view's own refusal of another seed."""
+        views = [str(full) for full in starts if tool_seam(full) is None and _is_router_view(full)]
+        if views:
+            other = await self._route_single("traverse", Graph, None, views, call=call, authority=authority, **kwargs)
+            refusals = [*refusals, *(error for error in other.errors if error.is_fatal)]
+        once = list({(error.kind, error.path): error for error in refusals}.values())
+        order = {full: index for index, full in enumerate(starts)}
+        once.sort(key=lambda error: order.get(Path(error.path or ROOT), len(order)))
+        return refused("traverse", *once, answer=Graph)
 
     # -------------------------------------------------------------------
     # public methods — execution
@@ -4414,7 +4509,7 @@ class AsyncVirtualFileSystem(Kernel):
         admitted = await self._admit(op, answer, call, plan=(slot,))
         if admitted.answer is not None:
             return admitted.answer
-        if op in _VIEW_READ_OPS and _is_router_view(full):
+        if op in _VIEW_READ_OPS and _is_router_view(full) and not _walks_from_anchor(op, full):
             return await self._dispatch_view_single(
                 terminal.mount,
                 op,
@@ -4527,7 +4622,7 @@ class AsyncVirtualFileSystem(Kernel):
         if split_views or split_trash:
             for index, p in enumerate(batch):
                 full = rebase_face_path(p, slot.mount.path)
-                is_view = split_views and _is_router_view(full)
+                is_view = split_views and _is_router_view(full) and not _walks_from_anchor(op, full)
                 is_trash = split_trash and _is_shadowed_root_trash(full)
                 if is_view:
                     view_paths.append(full)
@@ -5428,6 +5523,8 @@ class AsyncVirtualFileSystem(Kernel):
         groups: dict[Path, tuple[Mount, list[Edge]]] = {}
         seen: set[tuple[Path, Path, str]] = set()
         item_mounts: list[Path] = []
+        tool_ends: list[ToolEnd] = []
+        proven: list[ToolEnd] = []
         for raw_source, raw_target, raw_type, weight, distance in rows:
             src_full = self._resolve_face_path(raw_source)
             if isinstance(src_full, ResultError):
@@ -5439,6 +5536,12 @@ class AsyncVirtualFileSystem(Kernel):
                 if is_face_trash_path(endpoint):
                     detail = f"{label} must not be a trash path beneath '{TRASH_VIEW}': {endpoint}"
                     return refused(op, classified(ErrorKind.invalid, endpoint, detail=detail))
+            src_seam = end_in_view(src_full)
+            if isinstance(src_seam, ResultError):
+                return refused(op, src_seam)
+            tgt_seam = end_in_view(tgt_full)
+            if isinstance(tgt_seam, ResultError):
+                return refused(op, tgt_seam)
             identity = (src_full, tgt_full, raw_type)
             if identity in seen:
                 detail = f"duplicate {raw_type} edge in batch"
@@ -5446,10 +5549,17 @@ class AsyncVirtualFileSystem(Kernel):
             seen.add(identity)
             src_terminal = self._resolve_terminal(src_full)
             tgt_terminal = self._resolve_terminal(tgt_full)
+            named = [
+                ToolEnd(full, seam, position)
+                for full, seam, position in ((src_full, src_seam, "source"), (tgt_full, tgt_seam, "target"))
+                if seam is not None
+            ]
+            tool_ends += named
+            proven += [end for end in named if op == "mkedge" or end.position == "source"]
             try:
                 edge = Edge(
-                    source=src_terminal.rel,
-                    target=tgt_terminal.rel,
+                    source=src_terminal.rel if src_seam is None else src_seam,
+                    target=tgt_terminal.rel if tgt_seam is None else tgt_seam,
                     edge_type=raw_type,
                     weight=weight,
                     distance=distance,
@@ -5459,9 +5569,13 @@ class AsyncVirtualFileSystem(Kernel):
             if src_terminal.mount.path != tgt_terminal.mount.path:
                 detail = "the edge's endpoints resolve to different mounts"
                 return refused(op, classified(ErrorKind.cross_mount, src_full, target=tgt_full, detail=detail))
-            # An edge write mutates both endpoints' metadata sets, so
-            # both endpoint paths must be writable.
-            err = self._gate_entry(src_terminal.mount, op, write_rels=(src_terminal.rel, tgt_terminal.rel))
+            # An edge write mutates both endpoints' metadata sets, so both must be writable; a tool's by its maps.
+            pairs = ((src_terminal.rel, src_seam), (tgt_terminal.rel, tgt_seam))
+            file_rels = tuple(rel for rel, seam in pairs if seam is None)
+            err = self._gate_entry(src_terminal.mount, op, write_rels=file_rels)
+            for end in named:
+                if err is None:
+                    err = check_writable_composed(self._permission_layers(end.face), op)
             if err is not None:
                 return refused(op, err)
             _b, group = groups.setdefault(src_terminal.mount.path, (src_terminal.mount, []))
@@ -5471,20 +5585,74 @@ class AsyncVirtualFileSystem(Kernel):
         mounts = [mount for mount, _ in groups.values()]
         if request_key is not None and (unkept := replay_refusal(mounts)) is not None:
             return refused(op, unkept)
+        who = caller_for(authority, self._default_authority, op=op)
+        if proven:
+            root = self._mounts[ROOT]
+            refusals = await prove_tool_ends(self._tools(), root, op, proven, who)
+            if refusals:
+                return refused(op, *refusals)
         extra: dict[str, Any] = {"provenance": provenance} if provenance is not None else {}
         if request_key is not None:
             extra["request_key"] = request_key
-        plan = tuple(_PlanSlot(mount, {"edges": group, **extra}) for mount, group in groups.values())
+        seams = {end.seam for end in tool_ends}
+        if op == "mkedge" and seams:
+            made = await self._make_anchors(self._mounts[ROOT], seams)
+            if made is not None:
+                return refused(op, made)
+        plan = tuple(
+            _PlanSlot(mount, {"edges": group, **extra, **self._held_ends(mount, group, seams, who)})
+            for mount, group in groups.values()
+        )
         return await self._admit_and_dispatch(
             op,
             Rows[EdgeChange],
             call,
             plan=plan,
             narrow=(None if listed is None else partial(_narrow_batch_call, call, "edges", listed, item_mounts)),
-            dispatch=lambda slot: self._dispatch_entry(
-                slot.mount, op, Rows[EdgeChange], authority=authority, **slot.arguments
-            ),
+            dispatch=lambda slot: self._dispatch_edges(slot, op, tool_ends, authority=authority),
         )
+
+    async def _dispatch_edges(
+        self,
+        slot: _PlanSlot,
+        op: Literal["mkedge", "rmedge"],
+        tool_ends: Sequence[ToolEnd],
+        *,
+        authority: Authority | None,
+    ) -> Rows[EdgeChange]:
+        """Send one mount's edges to its storage; a tool's seam address in the answer is put back at the face."""
+        result = await self._dispatch_entry(slot.mount, op, Rows[EdgeChange], authority=authority, **slot.arguments)
+        return at_face(result, tool_ends) if tool_ends and slot.mount.path == ROOT else result
+
+    def _tools(self) -> Tools:
+        """Where an edge's tool end or a walk's tool node is found: the catalogue and the connected servers."""
+        return Tools(self._catalogue, self._mcp.servers)
+
+    def _held_ends(self, mount: Mount, group: Sequence[Edge], seams: set[Path], who: Authority) -> dict[str, object]:
+        """The ``held`` keyword for one mount's edges: the words vfs ships among their tool ends, or nothing."""
+        named = {end for edge in group for end in (edge.source, edge.target) if end in seams}
+        held = held_seams(self._catalogue, mount, named, who) if named else frozenset()
+        return {"held": held} if held else {}
+
+    async def _make_anchors(self, mount: Mount, seams: set[Path]) -> ResultError | None:
+        """Write, as the system and outside any session, the anchor of each of *seams* the root storage lacks."""
+        system = Authority.system()
+        with no_session_scope():
+            found = await self._call_storage(mount, "stat", Rows[EntryRow], authority=system, paths=sorted(seams))
+            missing = seams - {row.path for row in found.rows}
+            if not missing:
+                return None
+            written = await self._call_storage(
+                mount,
+                "write",
+                Rows[Change],
+                authority=system,
+                entries=anchor_entries(missing),
+                if_absent=True,
+                parents=True,
+            )
+        # A rival call that wrote the same anchor first leaves it made.
+        return next((e for e in written.errors if e.is_fatal and e.kind != ErrorKind.exists), None)
 
     # -------------------------------------------------------------------
     # hop budget — loops survived, not detected
@@ -5790,6 +5958,8 @@ class AsyncVirtualFileSystem(Kernel):
         """
         listing = self._listing if listing is None else listing
         ask = self._call_storage if ask is None else ask
+        if op == "traverse" and mount.path == ROOT:
+            kwargs = self._walk_arguments(mount, kwargs)
         if op == "ls" or op == "stat" or op == "tree":
             grant = self._enter_hop(op=op)
             if grant.refusal is not None:
@@ -5799,6 +5969,17 @@ class AsyncVirtualFileSystem(Kernel):
             finally:
                 self._exit_hop(grant.token)
         return await listing.called(ask, mount, op, answer, **kwargs)
+
+    def _walk_arguments(self, mount: Mount, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """A walk's keywords for the root storage: a seed at a tool at its seam, and the words vfs ships as held."""
+        walked = dict(kwargs)
+        if (seed := walked.get("path")) is not None:
+            walked["path"] = tool_seam(seed) or seed
+        if (seeds := walked.get("paths")) is not None:
+            walked["paths"] = [tool_seam(seed) or seed for seed in seeds]
+        who = caller_for(walked.get("authority"), self._default_authority, op="traverse")
+        held = held_seams(self._catalogue, mount, shipped_seams(), who)
+        return {**walked, "held": held} if held else walked
 
     async def _dispatch_view_single(
         self,
@@ -6256,6 +6437,11 @@ def _addressed_values(value: object) -> tuple[object, ...]:
     if isinstance(value, str):
         return (value,)
     return tuple(value) if isinstance(value, (list, tuple)) else ()
+
+
+def _walks_from_anchor(op: Op, full: Path) -> bool:
+    """Whether *full* is a walk's seed at a tool, which the root storage walks from the tool's anchor."""
+    return op == "traverse" and tool_seam(full) is not None
 
 
 def _is_router_view(full: Path) -> bool:

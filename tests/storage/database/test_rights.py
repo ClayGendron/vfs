@@ -2245,3 +2245,17 @@ async def test_rungs_at_hops_at_the_item_threshold(tmp_path: pathlib.Path, monke
         event.remove(eng, "checkout", on_checkout)
         event.remove(eng, "checkin", on_checkin)
         await storage.close()
+
+
+def test_a_held_path_joins_the_rungs_up_to_contribute_alone() -> None:
+    resolution = Resolution.compile(
+        {"ann": frozenset()}, [GrantRow("ann", "/docs", "read")], owner_floor=True, pending=[]
+    )
+
+    held = resolution.holding(["/.vfs/bin/x"])
+
+    for level in ("list", "read", "add", "contribute"):
+        assert held.at(level).admits("/.vfs/bin/x", None, 0), level
+    assert not held.at("read_write").admits("/.vfs/bin/x", None, 0)
+    assert held.at("read").admits("/docs/a.md", None, 0) and not held.at("add").admits("/docs/a.md", None, 0)
+    assert resolution.holding([]) is resolution

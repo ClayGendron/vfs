@@ -38,15 +38,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.models import EdgeRow, Node
 from vfs.models.edge import RESERVED_EDGE_TYPE
 from vfs.offload import MEASURE_OFFLOAD_ITEMS, call_offloaded, offload_pool, wall_truncation
-from vfs.paths import Path, is_meta_path
+from vfs.paths import METADATA_ROOT, Path, is_trash_path
 from vfs.results import ErrorKind, Graph, ResultError, Severity, classified, refused
-from vfs.storage.backends.database.descent import liveness_filters, rows_by_path
+from vfs.storage.backends.database.descent import descendant_filter, rows_by_path, tombstone_side
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.ranges import pinned_join
@@ -84,6 +84,9 @@ DIRECTIONS: Final[dict[str, tuple[Direction, ...]]] = {
 BARE_FIELDS: Final[frozenset[str]] = LIST_FIELDS | {"depth"}
 
 TRAVERSE_OPS: Final = ("traverse",)
+
+# Why a seed at the meta root itself or in the trash view starts no walk.
+SEED_DETAIL: Final = "traverse seeds must be live paths, never the meta root /.vfs or the trash view beneath it"
 
 
 class Site(NamedTuple):
@@ -177,9 +180,9 @@ async def traverse_rows(
 ) -> Graph:
     """The ``traverse`` answer for *seeds* under *view*: the nodes nearest first, and every edge among them."""
     invalid = [
-        classified(ErrorKind.invalid, seed, detail="traverse seeds must be live paths outside /.vfs")
+        classified(ErrorKind.invalid, seed, detail=SEED_DETAIL)
         for seed in seeds
-        if is_meta_path(seed)
+        if seed == METADATA_ROOT or is_trash_path(seed)
     ]
     if invalid:
         return refused("traverse", *invalid)
@@ -297,7 +300,13 @@ def hop_statement(
     chunk: Sequence[str],
     columns: Iterable[ColumnElement[object]],
 ) -> Select[Any]:
-    """The edges leaving one frontier *chunk* in *direction*, joined to their live far endpoint in the pinned join."""
+    """The edges leaving one frontier *chunk* in *direction*, joined to their live far endpoint in the pinned join.
+
+    A far endpoint beneath the meta root is reached by an authored edge
+    and never by an ``fs`` edge, and the meta root itself never: an ``fs``
+    walk keeps out of ``/.vfs`` as every scan does, and an edge the
+    kernel made to a tool's anchor is followed as any edge is.
+    """
     edges, entry = site.tables.edges, site.tables.entry
     near, far = _endpoints(site, direction)
     return (
@@ -305,7 +314,9 @@ def hop_statement(
         .select_from(pinned_join(edges, entry, entry.c.entry_id == far, site.profile))
         .where(
             membership(near, chunk, site.profile),
-            *liveness_filters(entry, site.profile, include_meta=False),
+            tombstone_side(entry, trashed=False),
+            entry.c.path != METADATA_ROOT,
+            or_(edges.c.edge_type != RESERVED_EDGE_TYPE, ~descendant_filter(entry, METADATA_ROOT, site.profile)),
             *type_filter(site, request),
         )
     )

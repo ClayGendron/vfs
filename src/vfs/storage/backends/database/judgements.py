@@ -57,7 +57,7 @@ from vfs.storage.calls import (
     SetPostureCall,
     WriteCall,
 )
-from vfs.storage.protocol import targets_of
+from vfs.storage.protocol import Held, targets_of
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -255,8 +255,9 @@ async def judge_mkedge(
     *,
     edges: list[Edge],
     provenance: str = "system",
+    held: Held = frozenset(),
 ) -> Judged[None]:
-    """Judge ``mkedge`` sources as modify and targets as read."""
+    """Judge ``mkedge`` sources as modify and targets as read, a named caller holding ``contribute`` at *held*."""
     del host, provenance
 
     async def check(gate: WriteGate) -> Judged[None]:
@@ -264,7 +265,7 @@ async def judge_mkedge(
         refusals += await gate.targets(session, [edge.target for edge in edges], "read")
         return Judged(gate, tuple(refusals))
 
-    return await _with_gate(session, gate_for, who, VERB_RUNGS["mkedge"], check)
+    return await _with_gate(session, gate_for, who, VERB_RUNGS["mkedge"], check, held=held)
 
 
 async def judge_rmedge(
@@ -274,14 +275,15 @@ async def judge_rmedge(
     who: Authority,
     *,
     edges: list[Edge],
+    held: Held = frozenset(),
 ) -> Judged[None]:
-    """Judge ``rmedge`` sources as modify; unnamed targets become per-row warnings in the verb."""
+    """Judge ``rmedge`` sources as modify, *held* as for ``mkedge``; unnamed targets become per-row warnings."""
     del host
 
     async def check(gate: WriteGate) -> Judged[None]:
         return Judged(gate, tuple(await gate.targets(session, [edge.source for edge in edges], "modify")))
 
-    return await _with_gate(session, gate_for, who, VERB_RUNGS["rmedge"], check)
+    return await _with_gate(session, gate_for, who, VERB_RUNGS["rmedge"], check, held=held)
 
 
 async def judge_delete(
@@ -551,9 +553,11 @@ async def _with_gate(
     who: Authority,
     needs: Needs,
     body: Callable[[WriteGate], Awaitable[Judged[P]]],
+    *,
+    held: Held = frozenset(),
 ) -> Judged[P]:
-    """Resolve the caller's write gate at *needs* and run *body*, or return the gate's refusal."""
-    gate = await gate_for(session, who, needs)
+    """Resolve the caller's write gate at *needs*, *held* among its paths, and run *body*, or return its refusal."""
+    gate = await gate_for(session, who, needs, held=held)
     if isinstance(gate, ResultError):
         return Judged(None, (gate,))
     return await body(gate)
@@ -703,9 +707,11 @@ async def _judge_in_session(
                 session, host, gate_for, who, path=call.path, parents=call.parents, exist_ok=call.exist_ok
             )
         case MkedgeCall():
-            return await judge_mkedge(session, host, gate_for, who, edges=call.edges, provenance=call.provenance)
+            return await judge_mkedge(
+                session, host, gate_for, who, edges=call.edges, provenance=call.provenance, held=call.held
+            )
         case RmedgeCall():
-            return await judge_rmedge(session, host, gate_for, who, edges=call.edges)
+            return await judge_rmedge(session, host, gate_for, who, edges=call.edges, held=call.held)
         case DeleteCall():
             return await judge_delete(
                 session,

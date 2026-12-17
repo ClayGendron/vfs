@@ -44,7 +44,7 @@ from vfs.deadline import (
     exec_depth,
 )
 from vfs.listing import gather_settled
-from vfs.models import EntryRow, GrepHit
+from vfs.models import EntryRow, GrepHit, Node
 from vfs.models.entry import CALLER_FIELDS
 from vfs.offload import (
     MEASURE_OFFLOAD_ITEMS,
@@ -1069,6 +1069,25 @@ async def words_held(mount: Mount, who: Authority) -> frozenset[str] | list[Resu
         return rungs
     need = LEVEL_RANK[TOOL_CALL_RUNG]
     return frozenset(word.name for word in words if LEVEL_RANK[rungs[word.seam]] >= need)
+
+
+async def tool_rungs(mount: Mount, seam_paths: Sequence[Path], who: Authority) -> dict[Path, Rung] | list[ResultError]:
+    """The rung *who* holds at each seam path on the root *mount*; a word vfs ships is answered by the catalogue."""
+    return await _ask_rungs(mount, seam_paths, who)
+
+
+def tool_node(catalogue: Catalogue, seam: Path, rung: Rung, columns: Collection[str] | None, depth: int) -> Node | None:
+    """The walk's node for the tool at *seam* by *rung*, or ``None`` where no tool stands there or it is hidden.
+
+    At ``read`` or above the node is the manual's row, with the *columns*
+    a ``stat`` of the tool's path answers; at ``list`` it is a bare row.
+    """
+    entry = catalogue.entries.get(seam.rsplit("/", 1)[-1])
+    if entry is None or entry.seam != seam or LEVEL_RANK[rung] < LEVEL_RANK["list"]:
+        return None
+    row = _tool_row(entry, rung, op="stat", columns=columns)
+    values = {name: getattr(row, name) for name in row.populated}
+    return Node.model_validate({**values, "populated": row.populated | {"depth"}, "depth": depth})
 
 
 # ---------------------------------------------------------------------------

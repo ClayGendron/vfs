@@ -738,6 +738,13 @@ class TestEdge:
         with pytest.raises(ValidationError, match="target must not be a reserved metadata path"):
             Edge(source=Path("/a.md"), target=Path("/.vfs/trash/x"), edge_type="imports")
 
+    def test_an_end_beneath_the_meta_root_is_admitted_outside_the_trash(self) -> None:
+        for refused in ("/.vfs", "/.vfs/trash", "/.vfs/trash/x"):
+            with pytest.raises(ValidationError, match="must not be a reserved metadata path"):
+                Edge(source=Path(refused), target=Path("/a.md"), edge_type="uses")
+        edge = Edge(source=Path("/a.md"), target=Path("/.vfs/bin/x"), edge_type="uses")
+        assert edge.target == "/.vfs/bin/x"
+
     def test_unlawful_edge_type_rejected(self) -> None:
         for bad in ("im/ports", "", ".."):
             with pytest.raises(ValidationError, match="edge_type"):

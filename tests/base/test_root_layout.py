@@ -540,7 +540,8 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
     walk_from_visible = await fs.traverse("outbound", "/docs/a.md", authority=SYSTEM)
     assert walk_from_visible.success and walk_from_visible.paths == ("/docs/a.md",) and walk_from_visible.edges == ()
     walk_from_shadow = await fs.traverse("outbound", "/bin/x.md", authority=SYSTEM)
-    assert walk_from_shadow.success and walk_from_shadow.nodes == () and walk_from_shadow.edges == ()
+    assert walk_from_shadow.nodes == () and walk_from_shadow.edges == ()
+    assert [(e.kind, e.path) for e in walk_from_shadow.errors] == [(ErrorKind.not_found, "/bin/x.md")]
 
     # Neither old seam restore nor restore targeting a root view mutates shadowed rows in root storage.
     assert [e.kind for e in (await fs.restore("/.vfs/trash/bin/gone.md", authority=SYSTEM)).errors] == [
