@@ -15,9 +15,12 @@ from sqlalchemy import func, select
 
 from tests.support.base_doubles import RecorderStorage
 from tests.support.statements import recorded
+from vfs import Decision, MkdirStep, WriteStep, policy
 from vfs.authority import EVERYONE_NAME, Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
+from vfs.paths import TRASH_ROOT, Path
 from vfs.results import ErrorKind
+from vfs.storage import DestroyCall
 from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
@@ -183,6 +186,25 @@ async def test_a_first_write_through_a_session_files_one_change(fs: AsyncVirtual
     assert await posture_rows(fs) == 1
 
 
+async def test_a_first_write_under_a_write_policy_makes_the_home(fs: AsyncVirtualFileSystem) -> None:
+    @policy
+    async def allow_writes(step: WriteStep) -> Decision:
+        return Decision.allow()
+
+    @policy
+    async def allow_mkdirs(step: MkdirStep) -> Decision:
+        return Decision.allow()
+
+    fs.add_policy(allow_writes)
+    fs.add_policy(allow_mkdirs)
+    written = await fs.write(path="/home/ann/notes.md", content="draft", authority=ANN)
+    assert written.success, written.errors
+    assert await stored(fs, "/home/ann")
+    made = await fs.mkdir("/home/ben", authority=BEN)
+    assert made.success, made.errors
+    assert await stored(fs, "/home/ben")
+
+
 async def deleted_file(fs: AsyncVirtualFileSystem, path: str, who: Authority = SYSTEM) -> None:
     assert (await fs.write(path=path, content="x", parents=who.is_system, authority=who)).success
     assert (await fs.delete(path, authority=who)).success
@@ -198,6 +220,8 @@ async def test_a_named_callers_retention_leaves_homes_and_the_systems_takes_them
         await deleted_file(kernel, "/home/ben/old.txt", BEN)
         assert await posture_rows(kernel) == 1, "the first home sealed /home"
         await deleted_file(kernel, "/docs/b.txt")
+        proof = await root_of(kernel).admits(DestroyCall(path=Path(TRASH_ROOT)), authority=ANN)
+        assert proof.success, "the proof of a named pass reads no expired row beneath /home"
 
         named = await kernel.destroy(authority=ANN)
 

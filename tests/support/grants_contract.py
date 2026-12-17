@@ -56,6 +56,7 @@ from vfs.storage import (
     MkdirCall,
     MoveCall,
     ResolvedPair,
+    RestoreCall,
     RmedgeCall,
     StorageBackend,
     SupportsAdmits,
@@ -3088,8 +3089,11 @@ class GrantsContract:
         assert (await storage.write(entries=[Entry(path=Path("/home/ann/b.md"), content="b")], authority=ANN)).success
         with_check = len(statements)
         host.keeps_homes = False
-        assert (await storage.write(entries=[Entry(path=Path("/home/ann/c.md"), content="c")], authority=ANN)).success
-        host.keeps_homes = True
+        try:
+            unhomed = await storage.write(entries=[Entry(path=Path("/home/ann/c.md"), content="c")], authority=ANN)
+        finally:
+            host.keeps_homes = True
+        assert unhomed.success is True, unhomed.errors
         assert with_check - (len(statements) - with_check) <= 1, "a write beneath a made home adds one point read"
 
     @needs("write", "set_posture", "read")
@@ -3278,7 +3282,51 @@ class GrantsContract:
         }
         for verb, answer in answers.items():
             assert _kind(answer) == ErrorKind.not_found, (verb, answer.errors)
+        proof = await storage.admits(WriteCall(entries=[Entry(path=Path("/home/ann/a"), content="a")]), authority=ANN)
+        assert _kind(proof) == ErrorKind.not_found, "a proof assumes no /home the make could not find"
         assert await _standing(storage, "/home") == {}
+
+    @needs("write", "set_posture", "mkdir", "move", "copy", "restore", "delete")
+    async def test_a_proof_beneath_an_unmade_home_answers_as_the_make_and_writes_nothing(
+        self, storage: GrantsBackend
+    ) -> None:
+        await _keeping_homes(storage)
+        own = [Entry(path=Path("/home/ann/notes.md"), content="x")]
+        statements = recorded_statements(cast("DatabaseStorage", storage))
+        unsealed = await storage.admits(WriteCall(entries=own), authority=ANN)
+        assert unsealed.success is True, unsealed.errors
+        assert not statements.mutations(), "a proof before /home is made writes nothing"
+        assert (await storage.write(entries=[Entry(path=Path("/home/bob/b"), content="b")], authority=BOB)).success
+        assert (await storage.mkdir(path=Path("/drop"), authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/drop"), principal="ann", level="read_write", authority=SYSTEM)).success
+        for name in ("f", "r"):
+            assert (
+                await storage.write(entries=[Entry(path=Path(f"/drop/{name}"), content=name)], authority=ANN)
+            ).success
+        assert (await storage.delete(path=Path("/drop/r"), authority=ANN)).success
+        statements = recorded_statements(cast("DatabaseStorage", storage))
+        admitted = {
+            "write": WriteCall(entries=own),
+            "mkdir of the home": MkdirCall(path=Path("/home/ann")),
+            "mkdir beneath": MkdirCall(path=Path("/home/ann/d")),
+            "copy": CopyCall(operations=[ResolvedPair(src=Path("/drop/f"), dest=Path("/home/ann/c"))]),
+            "move": MoveCall(operations=[ResolvedPair(src=Path("/drop/f"), dest=Path("/home/ann/m"))]),
+            "restore": RestoreCall(path=Path("/drop/r"), to=Path("/home/ann/r")),
+        }
+        for name, call in admitted.items():
+            proof = await storage.admits(call, authority=ANN)
+            assert proof.success is True, (name, proof.errors)
+        deeper = await storage.admits(
+            WriteCall(entries=[Entry(path=Path("/home/ann/a/b.md"), content="x")]), authority=ANN
+        )
+        assert [error.kind for error in deeper.errors] == [ErrorKind.not_found], "the made home has no a/ in it"
+        others = await storage.admits(WriteCall(entries=[Entry(path=Path("/home/cat/x"), content="x")]), authority=ANN)
+        bobs = await storage.admits(WriteCall(entries=[Entry(path=Path("/home/bob/c"), content="c")]), authority=BOB)
+        assert bobs.success is True, bobs.errors
+        assert not statements.mutations(), "a proof writes nothing"
+        assert "/home/ann" not in await _standing(storage, "/home")
+        actual = await storage.write(entries=[Entry(path=Path("/home/cat/x"), content="x")], authority=ANN)
+        assert others.success is False and others.errors == actual.errors
 
     @pytest.mark.slow
     @needs("write", "set_posture")

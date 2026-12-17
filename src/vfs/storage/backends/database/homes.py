@@ -10,7 +10,8 @@ transaction, before the write is judged:
 
 ``UnsealedHomeError`` rolls the whole transaction back, claim and filing
 with it; the storage then seals ``/home`` in transactions of its own and
-runs the call again.
+runs the call again. A proof of the call (``admits``) makes nothing: its
+read session judges as though the home stood, by :func:`assume_home`.
 """
 
 from __future__ import annotations
@@ -18,16 +19,21 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple
 
 from sqlalchemy import select
+from ulid import ULID
 
 from vfs.authority import EVERYONE_NAME, home_of
 from vfs.paths import HOME_ROOT, Path, address_of
+from vfs.storage.backends.database.descent import ASSUMED_KEY, rows_by_path
+from vfs.storage.backends.database.labels import label_of, posture_rows
 from vfs.storage.backends.database.serialized import point_row
 from vfs.storage.backends.database.session_changes import NOTES_KEY
 from vfs.storage.backends.database.writes import mkdir_rows
+from vfs.storage.grants import ancestors_and_self
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from sqlalchemy import Table
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.authority import Authority
@@ -123,3 +129,58 @@ async def make_home(session: AsyncSession, host: EngineHost, wanted: WantedHome 
     finally:
         if notes is not None:
             session.info[NOTES_KEY] = notes
+
+
+# ---------------------------------------------------------------------------
+# The proof
+# ---------------------------------------------------------------------------
+
+
+async def assume_home(session: AsyncSession, host: EngineHost, wanted: WantedHome | None) -> WantedHome | None:
+    """Let a proof's read session judge as though *wanted*'s home stood: *wanted* where none stands, else ``None``.
+
+    Nothing is written. Where no live row stands at the home, the session
+    holds one there, owned by the caller and labelled as the make would
+    label it, and one at ``/home`` owned by no one where that is missing
+    too and unsealed, as the seal makes it; every live read by path in
+    the session answers them (:data:`ASSUMED_KEY`). Where ``/home`` is
+    sealed and missing the make fails, so nothing is assumed and the
+    call is judged as it stands. One read of the two rows and one
+    of the postures on the home's chain, whatever the call's size.
+    """
+    if wanted is None:
+        return None
+    entry, tables, profile, budget = host.tables.entry, host.tables, host.profile, host.membership_budget
+    standing = await rows_by_path(
+        session, entry, [HOME_ROOT, wanted.path], [entry.c.path], profile, budget, side="live"
+    )
+    if wanted.path in standing:
+        return None
+    postures = await posture_rows(session, tables, profile, budget, ancestors_and_self(wanted.path))
+    if HOME_ROOT not in standing and HOME_ROOT in postures:
+        return None
+    postures.setdefault(HOME_ROOT, "none")
+    assumed = {
+        wanted.path: _assumed(entry, wanted.path, wanted.authority.owner_subject, label_of(postures, wanted.path))
+    }
+    if HOME_ROOT not in standing:
+        assumed[HOME_ROOT] = _assumed(entry, HOME_ROOT, None, label_of(postures, HOME_ROOT))
+    session.info[ASSUMED_KEY] = assumed
+    return wanted
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _assumed(entry: Table, path: str, owner: str | None, level: int) -> dict[str, object]:
+    """A live directory row at *path*, every column of *entry* present, as a proof assumes it stands."""
+    return {column.key: None for column in entry.c} | {
+        "entry_id": str(ULID()),
+        "path": path,
+        "name": Path._brand(path).name,
+        "kind": "directory",
+        "owner_id": owner,
+        "everyone_level": level,
+    }

@@ -1977,6 +1977,8 @@ async def test_a_home_an_env_names_is_replaced_by_the_callers() -> None:
 
     assert handed.stdout == "/home/ada\n"
     assert tool.stdout == "/home/ada\n"
+    given = host_module._with_home([("HOME", "/x"), ("PATH", "/bin"), ("HOME", "/y")], fs, ADA)
+    assert given == [("PATH", "/bin"), ("HOME", "/home/ada")], "the machine is handed one HOME, the caller's"
 
 
 async def test_a_session_keeps_no_home_and_finds_the_callers_again_on_its_next_line() -> None:
