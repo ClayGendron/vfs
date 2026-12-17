@@ -46,7 +46,7 @@ so no copy of them is kept per caller.
 
 ``vfs_edges`` carries covering forward and reverse adjacency indexes
 (``ix_vfs_edges_fwd`` and ``ix_vfs_edges_rev``) over both endpoints and
-``edge_type``, with ``INCLUDE (id, weight, distance, provenance)`` on
+``edge_type``, with ``INCLUDE (weight, distance)`` on
 Postgres so graph traversals resolve adjacency through index-only scans.
 """
 
@@ -748,14 +748,14 @@ def build_vfs_tables(
             "source_id",
             "edge_type",
             "target_id",
-            postgresql_include=["id", "weight", "distance", "provenance"],
+            postgresql_include=["weight", "distance"],
         ),
         Index(
             "ix_vfs_edges_rev",
             "target_id",
             "edge_type",
             "source_id",
-            postgresql_include=["id", "weight", "distance", "provenance"],
+            postgresql_include=["weight", "distance"],
         ),
         # Single-parent hardening: at most one fs in-edge per entry, emitted
         # only where the engine has partial/filtered indexes; elsewhere the

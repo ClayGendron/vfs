@@ -595,13 +595,9 @@ class TestBuildVFSTables:
         by_name = {str(index.name): index for index in tables.edges.indexes}
         assert [c.name for c in by_name["ix_vfs_edges_fwd"].columns] == ["source_id", "edge_type", "target_id"]
         assert [c.name for c in by_name["ix_vfs_edges_rev"].columns] == ["target_id", "edge_type", "source_id"]
+        # A walk reads the measures; nothing reads id or provenance through these, and a change to either stays HOT.
         for name in ("ix_vfs_edges_fwd", "ix_vfs_edges_rev"):
-            assert list(by_name[name].dialect_options["postgresql"]["include"]) == [
-                "id",
-                "weight",
-                "distance",
-                "provenance",
-            ]
+            assert list(by_name[name].dialect_options["postgresql"]["include"]) == ["weight", "distance"]
 
     def test_single_parent_index_is_filtered_and_gated_by_dialect(self, tables: VFSTables) -> None:
         # Emitted only where the engine has partial/filtered indexes; a plain
