@@ -130,7 +130,8 @@ Every verb returns an answer on one envelope, `Outcome`: a verb that finds or ch
 Files and directories live in one namespace. The root keeps seven Unix names for what vfs serves itself; every other name at the root, and every name inside a mount, is the host's:
 
 ```
-/bin/                                    tools the caller may see, served by the router
+/bin/                                    the shell's words and the tools the caller may see, served by the router
+/bin/grep                                a word of the shell: its manual, and what `exec` runs
 /bin/word_count                          a tool the host registered: its manual, and what `exec` runs
 /dev/                                    the four streams of a line (null, stderr, stdin, stdout)
 /home/                                   each caller's own files, held by the root storage

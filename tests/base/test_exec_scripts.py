@@ -1348,7 +1348,7 @@ async def test_a_storage_that_declares_exec_is_still_handed_the_call() -> None:
 
 
 async def test_capabilities_hold_exec_where_a_mount_serves_read() -> None:
-    """capabilities() includes exec whenever any mount serves read and does not mask exec."""
+    """capabilities() holds exec where a mount serves read and does not mask it, and where the root does not."""
     default_fs = AsyncVirtualFileSystem()
     assert "exec" in default_fs.capabilities()
     await default_fs.close()
@@ -1359,8 +1359,9 @@ async def test_capabilities_hold_exec_where_a_mount_serves_read() -> None:
     assert "exec" in masked_root.capabilities()
     await masked_root.close()
 
+    # A root that serves no read still holds exec, for the words vfs ships in /bin.
     no_read = AsyncVirtualFileSystem(storage=BindableStorage(caps=frozenset({"search"})))
-    assert "exec" not in no_read.capabilities()
+    assert "exec" in no_read.capabilities()
     await no_read.close()
 
 

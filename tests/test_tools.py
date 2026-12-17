@@ -39,10 +39,11 @@ from vfs.offload import (
     held_tool_place,
     run_in_tool_thread,
 )
-from vfs.paths import MAX_SEGMENT_LENGTH
+from vfs.paths import MAX_SEGMENT_LENGTH, Path
 from vfs.shell.manuals import SPELLINGS
 from vfs.shell.programs import PROGRAMS
 from vfs.shell.unavailable import REFUSED_PROGRAMS, UNKNOWN_PROGRAMS
+from vfs.tools import shipped_words
 
 SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
@@ -196,7 +197,7 @@ async def test_decorator_descriptor_explicit_add_tool_and_sync_async_parity() ->
     # Decorating publishes nothing to any file system until add_tool is called.
     afs = AsyncVirtualFileSystem()
     assert afs.tools() == ()
-    assert (await afs.ls("/bin", authority=SYSTEM)).paths == ()
+    assert (await afs.ls("/bin", authority=SYSTEM)).paths == tuple(Path(f"/bin/{word}") for word in shipped_words())
 
     afs.add_tool(beta)
     afs.add_tool(something_else)
@@ -218,7 +219,7 @@ def test_sync_virtual_file_system_tool_registration_closed_and_session() -> None
 
     vfs = VirtualFileSystem()
     assert vfs.tools() == ()
-    assert vfs.ls("/bin", authority=SYSTEM).paths == ()
+    assert vfs.ls("/bin", authority=SYSTEM).paths == tuple(Path(f"/bin/{word}") for word in shipped_words())
     vfs.add_tool(beta)
     vfs.add_tool(something_else)
     assert [t.name for t in vfs.tools()] == ["alpha", "beta"]
@@ -1205,7 +1206,7 @@ async def test_context_parameter_positions_exclusion_and_refusals() -> None:
         ("ctx_last", "env_ctx"),
         ("ctx_only", "only_ctx"),
     ):
-        compiled = fs._catalogue.entries[name]
+        compiled = fs._catalogue.tool(name)
         assert compiled.context_param == ctx_name
         assert ctx_name not in compiled.input_schema.get("properties", {})
         assert ctx_name not in compiled.binding.properties
@@ -1351,7 +1352,7 @@ async def test_context_parameter_positions_exclusion_and_refusals() -> None:
         ns_postponed,
     )
     fs.add_tool(ns_postponed["postponed_ok"])
-    assert fs._catalogue.entries["postponed_ok"].context_param == "c"
+    assert fs._catalogue.tool("postponed_ok").context_param == "c"
 
     ns_tc: dict[str, Any] = {"tool": tool}
     exec(

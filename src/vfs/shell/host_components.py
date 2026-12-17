@@ -250,17 +250,24 @@ class _Reading(NamedTuple):
 class ProgramRunner:
     """Resolves host-served programs, gathers requested stdin, and streams output replies."""
 
-    def __init__(self, log: RefusalLog) -> None:
+    def __init__(self, log: RefusalLog, *, words: frozenset[str] | None = None) -> None:
         self._log = log
+        self._words = words
         self._running: dict[str, list[tuple[bytes, bytes, int | None]]] = {}
         self._reading: dict[str, _Reading] = {}
 
     async def start(self, caller: Caller, args: dict[str, Any]) -> tuple[str, object]:
-        """Resolve a program name: vfs's own program, run now, the library's, a refusal, or not found."""
+        """Resolve a program name: vfs's own program, run now, the library's, a refusal, or not found.
+
+        Where the line holds only some of the words vfs ships, the name typed is judged before a short
+        spelling is mapped, and a word it does not hold is not found, so the machine looks it up on ``PATH``.
+        """
         name = SPELLINGS.get(args["name"], args["name"])
         if name in REFUSED_PROGRAMS:
             self._log.keep(classified(ErrorKind.unsupported, detail=f"{name}: {REFUSED_PROGRAMS[name]}"))
             return "refused", (126, REFUSED_PROGRAMS[name])
+        if self._words is not None and args["name"] not in self._words:
+            return "error", "not_found"
         program = PROGRAMS.get(name)
         if program is None:
             return "error", "not_found"

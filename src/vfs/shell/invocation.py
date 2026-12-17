@@ -264,6 +264,13 @@ class Router(Protocol):
         """How deeply nested ``exec`` calls may run, the ceiling a line's ``bash FILE`` is held to."""
         ...
 
+    async def _shell_words_held(self, *, authority: Authority) -> frozenset[str] | list[ResultError]:
+        """The words vfs ships that *authority* holds at ``contribute``, by one rights question, or its errors.
+
+        Private on purpose: the shell host alone asks it, once a machine, and it is no verb of the public file system.
+        """
+        ...
+
 
 class Caller(Protocol):
     """The line a program runs in: the router, the caller's authority, and where refusals are kept."""

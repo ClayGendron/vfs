@@ -78,6 +78,7 @@ from vfs.steps import ExecStep, LsStep, MkedgeStep, ReadStep, StatStep, WriteSte
 from vfs.storage import TransportError
 from vfs.storage.protocol import RUNGS_AT
 from vfs.tool_context import build_tool_context
+from vfs.tools import shipped_words
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
@@ -93,6 +94,13 @@ SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
 ANON = Authority.anonymous()
 BARE = frozenset({"path", "kind"})
+SHIPPED_PATHS = tuple(Path(f"/bin/{word}") for word in shipped_words())
+
+
+def _tools_of(paths: tuple[Path, ...]) -> tuple[Path, ...]:
+    """The paths of a listing less the words vfs ships, which every named caller is shown."""
+    return tuple(path for path in paths if path not in SHIPPED_PATHS)
+
 
 ENGINES = [pytest.param("sqlite", id="sqlite"), pytest.param("postgres", marks=pytest.mark.postgres, id="postgres")]
 
@@ -197,7 +205,7 @@ async def test_empty_bin_head_and_mount_local_bin_directory() -> None:
     assert "/bin" in root_ls.paths
 
     bin_ls = await fs.ls("/bin", authority=ANN)
-    assert bin_ls.success and bin_ls.rows == () and bin_ls.errors == []
+    assert bin_ls.success and bin_ls.paths == SHIPPED_PATHS and bin_ls.errors == []
 
     data_bin = await fs.ls("/data/bin", authority=SYSTEM)
     assert data_bin.success and data_bin.paths == ("/data/bin/helper",)
@@ -280,28 +288,29 @@ async def test_rung_table_across_verbs_whole_paged_own_path_and_read_head() -> N
 
     # ls /bin whole and limit=1.
     ls_whole = await fs.ls("/bin", authority=ANN)
-    assert ls_whole.success and ls_whole.paths == ("/bin/t_list", "/bin/t_read")
-    assert ls_whole.rows[0].populated == BARE
-    assert ls_whole.rows[1].source == "text"
+    assert ls_whole.success and _tools_of(ls_whole.paths) == ("/bin/t_list", "/bin/t_read")
+    by_path = {row.path: row for row in ls_whole.rows}
+    assert by_path[Path("/bin/t_list")].populated == BARE
+    assert by_path[Path("/bin/t_read")].source == "text"
     ls_paged, _ = await _drain_ls(fs, "/bin", limit=1, authority=ANN)
     assert tuple(ls_paged) == ls_whole.rows
 
     # tree /bin whole and limit=1.
     tree_whole = await fs.tree("/bin", authority=ANN)
-    assert tree_whole.success and tree_whole.paths == ("/bin/t_list", "/bin/t_read")
+    assert tree_whole.success and _tools_of(tree_whole.paths) == ("/bin/t_list", "/bin/t_read")
     tree_paged = await _drain_tree(fs, "/bin", limit=1, authority=ANN)
     assert tuple(tree_paged) == tree_whole.rows
 
     # scoped glob /bin whole and limit=1.
     glob_whole = await fs.glob("*", paths=["/bin"], kind="file", authority=ANN)
-    assert glob_whole.success and glob_whole.paths == ("/bin/t_list", "/bin/t_read")
+    assert glob_whole.success and _tools_of(glob_whole.paths) == ("/bin/t_list", "/bin/t_read")
     glob_paged = await _drain_glob(fs, "*", paths=["/bin"], limit=1, authority=ANN)
-    assert [r.path for r in glob_paged] == [Path("/bin"), Path("/bin/t_list"), Path("/bin/t_read")]
+    assert _tools_of(tuple(r.path for r in glob_paged)) == (Path("/bin"), Path("/bin/t_list"), Path("/bin/t_read"))
 
     # scoped grep /bin matches only t_read (never t_list or t_none).
     grep_all = await fs.grep("tool", paths=["/bin"], authority=ANN)
-    assert grep_all.success and grep_all.paths == ("/bin/t_read",)
-    assert grep_all.one().lines is not None
+    assert grep_all.success and _tools_of(grep_all.paths) == ("/bin/t_read",)
+    assert next(hit for hit in grep_all.rows if hit.path == Path("/bin/t_read")).lines is not None
 
     # Own-path ls, tree, scoped glob, scoped grep for each tool.
     assert [e.kind for e in (await fs.ls("/bin/t_none", authority=ANN)).errors] == [ErrorKind.not_found]
@@ -537,7 +546,7 @@ async def test_anonymous_caller_at_none_and_list_postures() -> None:
 
     assert (await fs.set_posture("/bin", "list", authority=SYSTEM)).success
     assert (await fs.stat("/bin/alpha", authority=ANON)).one().populated == BARE
-    assert (await fs.ls("/bin", authority=ANON)).paths == ("/bin/alpha",)
+    assert _tools_of((await fs.ls("/bin", authority=ANON)).paths) == ("/bin/alpha",)
     assert [(e.kind, e.path) for e in (await fs.stat("/bin/absent", authority=ANON)).errors] == [
         (ErrorKind.not_found, Path("/bin/absent"))
     ]
@@ -727,7 +736,7 @@ async def test_grant_between_pages_modes_shadowed_rows_mutations_and_storage_cap
     rooted = AsyncVirtualFileSystem(storage=reused)
     rooted.add_tool(_make_tool("real_tool", "Real tool."))
     assert [e.kind for e in (await rooted.read("/bin/a", authority=SYSTEM)).errors] == [ErrorKind.not_found]
-    assert (await rooted.ls("/bin", authority=SYSTEM)).paths == ("/bin/real_tool",)
+    assert _tools_of((await rooted.ls("/bin", authority=SYSTEM)).paths) == ("/bin/real_tool",)
     whole_tree = await rooted.tree("/", authority=SYSTEM)
     drained_tree = await _drain_tree(rooted, "/", limit=1, authority=SYSTEM)
     assert tuple(drained_tree) == whole_tree.rows
@@ -762,7 +771,7 @@ async def test_grant_between_pages_modes_shadowed_rows_mutations_and_storage_cap
 
     fs_open = AsyncVirtualFileSystem(storage=_NoGrantStorage())
     fs_open.add_tool(_make_tool("open_tool", "Open."))
-    assert (await fs_open.ls("/bin", authority=ANN)).paths == ("/bin/open_tool",)
+    assert _tools_of((await fs_open.ls("/bin", authority=ANN)).paths) == ("/bin/open_tool",)
     assert "Open." in ((await fs_open.read("/bin/open_tool", authority=ANN)).one().content or "")
     await fs_open.close()
 
@@ -799,7 +808,7 @@ async def test_grant_between_pages_modes_shadowed_rows_mutations_and_storage_cap
     # RecorderStorage answers rungs_at with read_write so kernel double tests see every tool.
     rec_fs = AsyncVirtualFileSystem(storage=RecorderStorage())
     rec_fs.add_tool(_make_tool("rec_tool", "Recorder tool."))
-    assert (await rec_fs.ls("/bin", authority=ANN)).paths == ("/bin/rec_tool",)
+    assert _tools_of((await rec_fs.ls("/bin", authority=ANN)).paths) == ("/bin/rec_tool",)
     await rec_fs.close()
 
 
@@ -819,7 +828,7 @@ async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_error
     content_only = await fs.read("/bin/alpha", columns=frozenset({"content"}), authority=ANN)
     assert content_only.success and "Alpha needle manual." in (content_only.one().content or "")
     single_ls = await fs.ls("/bin/alpha", limit=1, authority=ANN)
-    assert single_ls.success and single_ls.paths == ("/bin/alpha",) and single_ls.next_after is None
+    assert single_ls.success and _tools_of(single_ls.paths) == ("/bin/alpha",) and single_ls.next_after is None
 
     # Anonymous read/versions on /bin under list posture refuse with unauthenticated.
     assert (await fs.set_posture("/bin", "list", authority=SYSTEM)).success
@@ -833,7 +842,7 @@ async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_error
     b_stat_anon = await fs.stat(paths=["/bin", "/bin/alpha"], authority=ANON)
     assert [e.kind for e in b_stat_anon.errors] == [ErrorKind.unauthenticated, ErrorKind.unauthenticated]
     b_ls = await fs.ls(paths=["/bin", "/bin/alpha"], authority=ANN)
-    assert b_ls.success and b_ls.paths == ("/bin/alpha", "/bin/beta", "/bin/alpha")
+    assert b_ls.success and _tools_of(b_ls.paths) == ("/bin/alpha", "/bin/beta", "/bin/alpha")
     b_read = await fs.read(paths=["/bin", "/bin/alpha"], authority=ANN)
     assert [e.kind for e in b_read.errors] == [ErrorKind.wrong_kind] and b_read.paths == ("/bin/alpha",)
     b_ver = await fs.versions(paths=["/bin", "/bin/alpha"], authority=ANN)
@@ -905,20 +914,21 @@ async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_error
 
     await fs.close()
 
-    # Fast Slice-2 test (CATALOGUE_SLICE + 4 tools, only last 2 visible) plus Slice-2 failure and TransportError.
+    # Slice-2 test: CATALOGUE_SLICE + 4 tools sorting before every shipped word, only the last 2 visible,
+    # plus a Slice-2 failure and a TransportError.
     slice_storage = InMemoryStorage()
     sfs = AsyncVirtualFileSystem(storage=slice_storage)
     total = CATALOGUE_SLICE + 4
     for i in range(total):
-        sfs.add_tool(_make_tool(f"s{i:04d}", f"Slice tool {i}."))
+        sfs.add_tool(_make_tool(f"a{i:04d}", f"Slice tool {i}."))
     assert (await sfs.set_posture("/bin", "none", authority=SYSTEM)).success
-    assert (await sfs.grant(f"/bin/s{total - 2:04d}", "ann", "list", authority=SYSTEM)).success
-    assert (await sfs.grant(f"/bin/s{total - 1:04d}", "ann", "list", authority=SYSTEM)).success
+    assert (await sfs.grant(f"/bin/a{total - 2:04d}", "ann", "list", authority=SYSTEM)).success
+    assert (await sfs.grant(f"/bin/a{total - 1:04d}", "ann", "list", authority=SYSTEM)).success
 
     page_ls = await sfs.ls("/bin", limit=2, authority=ANN)
-    assert page_ls.success and page_ls.paths == (f"/bin/s{total - 2:04d}", f"/bin/s{total - 1:04d}")
+    assert page_ls.success and page_ls.paths == (f"/bin/a{total - 2:04d}", f"/bin/a{total - 1:04d}")
     page_glob = await sfs.glob("*", paths=["/bin"], kind="file", limit=2, authority=ANN)
-    assert page_glob.success and page_glob.paths == (f"/bin/s{total - 2:04d}", f"/bin/s{total - 1:04d}")
+    assert page_glob.success and page_glob.paths == (f"/bin/a{total - 2:04d}", f"/bin/a{total - 1:04d}")
 
     real_rungs_at = slice_storage.rungs_at
     calls = 0
@@ -943,7 +953,7 @@ async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_error
         raise TransportError(msg)
 
     slice_storage.rungs_at = _boom_rungs_at  # type: ignore[method-assign]
-    boom = await sfs.stat("/bin/s0000", authority=ANN)
+    boom = await sfs.stat("/bin/a0000", authority=ANN)
     assert not boom.success and [e.kind for e in boom.errors] == [ErrorKind.backend_unavailable]
     await sfs.close()
 
@@ -1051,8 +1061,8 @@ async def test_wire_ceilings_glob_point_roots_locate_posture_and_columns(tmp_pat
     whole_mix = await gfs.glob("*", paths=["/bin", "/bin/z1", "/bin/z2"], authority=ANN)
     drained_mix = await _drain_glob(gfs, "*", paths=["/bin", "/bin/z1", "/bin/z2"], limit=1, authority=ANN)
     assert (
-        tuple(r.path for r in drained_mix)
-        == whole_mix.paths
+        _tools_of(tuple(r.path for r in drained_mix))
+        == _tools_of(whole_mix.paths)
         == (
             Path("/bin"),
             Path(f"/bin/t{CATALOGUE_SLICE + 4:04d}"),
@@ -1125,7 +1135,7 @@ async def test_ten_thousand_tools_rights_and_page_counts(engine: str, tmp_path: 
         # Unlimited ls /bin: 1 rungs_at and 1 posture read.
         sql = recorded(storage)
         whole = await fs.ls("/bin", authority=ANN)
-        assert whole.success and whole.paths == expected_visible
+        assert whole.success and _tools_of(whole.paths) == expected_visible
         assert rungs_calls == 1
         posture_reads = [
             s
@@ -1141,16 +1151,19 @@ async def test_ten_thousand_tools_rights_and_page_counts(engine: str, tmp_path: 
         asked_widths.clear()
         first_page = await fs.ls("/bin", limit=50, authority=ANN)
         assert first_page.success and len(first_page.rows) == 50
-        assert rungs_calls == 2 and asked_widths[0] == CATALOGUE_SLICE + 1
+        # A named caller is asked of no word vfs ships, so the words in the first slice leave it narrower.
+        first_slice = sorted([*shipped_words(), *(f"t{i:05d}" for i in range(10_000))])[:CATALOGUE_SLICE]
+        tools_in_slice = sum(1 for name in first_slice if name.startswith("t0"))
+        assert rungs_calls == 2 and asked_widths[0] == tools_in_slice + 1
 
         drained, _ = await _drain_ls(fs, "/bin", limit=50, authority=ANN)
-        assert tuple(r.path for r in drained) == expected_visible
+        assert _tools_of(tuple(r.path for r in drained)) == expected_visible
 
         # None granted: page of 50 asks Slice 1 then rest -> exactly 2 calls.
         bob = Authority.of(Principal("bob"))
         rungs_calls = 0
         empty_page = await fs.ls("/bin", limit=50, authority=bob)
-        assert empty_page.success and empty_page.rows == () and empty_page.next_after is None
+        assert empty_page.success and empty_page.paths == SHIPPED_PATHS and empty_page.next_after is None
         assert rungs_calls == 2
 
         # Dense: grant /bin list to carol -> page of 50 finishes in 1 slice call of 256 + head.
@@ -1160,7 +1173,7 @@ async def test_ten_thousand_tools_rights_and_page_counts(engine: str, tmp_path: 
         asked_widths.clear()
         dense_page = await fs.ls("/bin", limit=50, authority=carol)
         assert dense_page.success and len(dense_page.rows) == 50 and dense_page.next_after is not None
-        assert rungs_calls == 1 and asked_widths == [CATALOGUE_SLICE + 1]
+        assert rungs_calls == 1 and asked_widths == [tools_in_slice + 1]
 
 
 # ---------------------------------------------------------------------------
@@ -1216,8 +1229,8 @@ async def test_exec_rung_table_capabilities_mask_head_closed_and_storage_support
             return frozenset({"stat"})
 
     stat_only_fs = AsyncVirtualFileSystem(storage=_StatOnly())
-    # Without read or tools, capabilities() omits exec; once registered, capabilities() holds exec.
-    assert "exec" not in stat_only_fs.capabilities()
+    # Without read, capabilities() holds exec for the words vfs ships, and still with a tool registered.
+    assert "exec" in stat_only_fs.capabilities()
     stat_only_fs.add_tool(echo_tool)
     assert "exec" in stat_only_fs.capabilities()
     await stat_only_fs.close()
@@ -1655,7 +1668,7 @@ async def test_exec_strict_validation_secrets_arguments_walk_budgets_and_words(
 
     # One byte past TOOL_INPUT_BYTES answers 137 before parser; other words and connected stdin answer 2.
     parser_calls = 0
-    model_cls = fs._catalogue.entries["strict_tool"].input_model
+    model_cls = fs._catalogue.tool("strict_tool").input_model
     real_validate = model_cls.model_validate_json
 
     def _spy_validate(*a: Any, **kw: Any) -> Any:
@@ -2701,7 +2714,7 @@ async def test_exec_edge_cases_help_denial_validator_failures_self_cancel_and_co
         return "late"
 
     coro = _never_run()
-    entry = fs._catalogue.entries["async_tool_err"]
+    entry = fs._catalogue.tool("async_tool_err")
     r_exp = await catalogue_module._run_async_and_convert(
         entry,
         Path("/bin/async_tool_err"),
@@ -5593,7 +5606,7 @@ async def test_callable_by_reads_one_rule_of_who_is_asked_and_one_rung() -> None
         assert (await fs.set_posture("/bin/z_rw", "read_write", authority=SYSTEM)).success
 
         assert await callable_by(fs._catalogue, root, ANON) == (Path("/bin/m_contrib"), Path("/bin/z_rw"))
-        assert await callable_by(fs._catalogue, root, SYSTEM) == fs._catalogue.paths
+        assert await callable_by(fs._catalogue, root, SYSTEM) == _tools_of(fs._catalogue.paths)
 
         # Named caller with per-tool grants above the everyone posture.
         assert (await fs.grant("/bin/a_none", "ann", "contribute", authority=SYSTEM)).success
@@ -5772,11 +5785,11 @@ async def test_capabilities_holds_exec_while_a_server_is_connected(monkeypatch: 
 
     fs = AsyncVirtualFileSystem(storage=_StatOnlyRoot())
     try:
-        assert "exec" not in fs.capabilities()
+        assert "exec" in fs.capabilities()
         await fs.add_mcp("srv", "https://srv.example/mcp")
         assert "exec" in fs.capabilities()
         await fs.remove_mcp("srv")
-        assert "exec" not in fs.capabilities()
+        assert "exec" in fs.capabilities()
     finally:
         await fs.close()
 

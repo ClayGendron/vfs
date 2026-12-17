@@ -57,12 +57,15 @@ await fs.grant(
     "/bin/word_count", "ada", "read", authority=system
 )
 
-# Ada sees and reads the tool; Bob sees nothing.
+# Ada sees and reads the tool; Bob sees the shell's own words alone.
 ada_ls = await fs.ls("/bin", authority=ada)
 bob_ls = await fs.ls("/bin", authority=bob)
-assert ada_ls.paths == ("/bin/word_count",)
-assert bob_ls.paths == ()
+assert "/bin/word_count" in ada_ls.paths
+assert "/bin/word_count" not in bob_ls.paths
+assert "/bin/grep" in bob_ls.paths
 ```
+
+`/bin` also lists every word the shell runs itself, such as `grep`, `sort` and `search`, each with its manual. A posture or a grant at `/bin` decides the host's tools for a named caller and leaves the words to it: every named caller is shown them and may run them, and a grant at a word's path is refused. A caller with no name is the other case. The posture decides the words for it as it decides the tools: a posture at `/bin` closes the host's tools and the shell's words together for it, and a posture at one word's path, such as `"contribute"` at `/bin/wc`, opens or closes that word alone. A short spelling is its own word: `trav` is held at `/bin/trav`, so close it beside `/bin/traverse`. Where no posture was set, a caller with no name holds every word. To keep a named caller from running a word through `exec`, register a [policy](../reference/glossary.md#policy) on `ExecStep` that denies the step at `/bin/<word>`.
 
 ## Step 4: Read the Manual
 

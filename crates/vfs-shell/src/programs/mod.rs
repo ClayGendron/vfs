@@ -437,7 +437,7 @@ impl Prog<'_> {
     pub async fn lookup_which(&mut self, name: &str) -> Result<Runnable<Option<String>>, Flow> {
         if crate::syntax::KEYWORDS.contains(&name)
             || self.sh.functions.contains_key(name)
-            || crate::machine::builtins::is_shell_builtin(self.sh, name)
+            || crate::machine::builtins::is_builtin(name)
         {
             return Ok(Runnable::Found(None));
         }

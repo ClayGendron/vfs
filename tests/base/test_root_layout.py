@@ -23,6 +23,7 @@ from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import TransportError
 from vfs.storage.backends.database import DatabaseStorage
+from vfs.tools import shipped_words
 
 if TYPE_CHECKING:
     import pathlib
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
 
 SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
+SHIPPED_PATHS = tuple(Path(f"/bin/{word}") for word in shipped_words())
 ANON = Authority.anonymous()
 
 BARE = frozenset({"path", "kind"})
@@ -273,7 +275,7 @@ async def test_proc_and_empty_views_answer_single_batch_and_fanout_reads(monkeyp
 
     # Empty listed views answer as empty directories.
     assert (await fs.stat("/bin", authority=ANN)).one().kind == "directory"
-    assert (await fs.ls("/bin", authority=ANN)).paths == ()
+    assert (await fs.ls("/bin", authority=ANN)).paths == SHIPPED_PATHS
     assert (await fs.tree("/mcp", authority=ANN)).paths == ()
     assert [e.kind for e in (await fs.read("/bin", authority=ANN)).errors] == [ErrorKind.wrong_kind]
     assert [e.kind for e in (await fs.versions("/bin", authority=ANN)).errors] == [ErrorKind.wrong_kind]
@@ -339,7 +341,7 @@ async def test_proc_and_empty_views_answer_single_batch_and_fanout_reads(monkeyp
         paths=["/dev", "/dev/null", "/dev/null/sub", "/dev/missing", "/proc", "/bin", "/bin/missing"],
         authority=ANN,
     )
-    assert glob_multi.paths == ("/bin", "/dev", *DEV_STREAMS)
+    assert glob_multi.paths == ("/bin", *SHIPPED_PATHS, "/dev", *DEV_STREAMS)
     assert [e.kind for e in glob_multi.errors] == [
         ErrorKind.wrong_kind,
         ErrorKind.not_found,
@@ -531,7 +533,7 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
 
     # Shadowed row is never shown through ls, tree, glob, grep, or traverse (nodes or edges).
     ls_bin = await fs.ls("/bin", authority=SYSTEM)
-    assert ls_bin.success and ls_bin.paths == ()
+    assert ls_bin.success and ls_bin.paths == SHIPPED_PATHS
     assert "/bin/x.md" not in (await fs.tree("/", authority=SYSTEM)).paths
     assert (await fs.glob("**", authority=SYSTEM)).paths == ("/bin-foo.md", "/docs", "/docs/a.md")
     assert (await fs.grep("hidden", authority=SYSTEM)).paths == ()
