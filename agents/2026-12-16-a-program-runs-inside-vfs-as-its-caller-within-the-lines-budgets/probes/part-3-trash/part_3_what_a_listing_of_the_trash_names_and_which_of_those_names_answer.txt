@@ -1,0 +1,13 @@
+A. listings
+    ls /trash -> [('/trash/shared/deep', 'directory'), ('/trash/shared/gone.spec.js', 'file'), ('/trash/top.spec.js', 'file')] []
+    ls /trash/shared -> [] ['vfs.not_found']
+    ls /trash/shared/deep -> [('/trash/shared/deep/a', 'directory')] []
+    ls /trash/shared/deep/a -> [('/trash/shared/deep/a/one.txt', 'file')] []
+B. a row by its own path, and by the listed folder joined to its last name
+    /trash/top.spec.js stat -> ['file'] read -> ['t\n']
+    /trash/shared/gone.spec.js stat -> ['file'] read -> ['g\n']
+    /trash/gone.spec.js stat -> ['vfs.not_found'] read -> ['vfs.not_found']
+    /trash/shared/deep stat -> ['directory'] read -> ['vfs.wrong_kind']
+    /trash/deep stat -> ['vfs.not_found'] read -> ['vfs.not_found']
+    /trash/shared stat -> ['vfs.not_found'] read -> ['vfs.not_found']
+    /trash/shared/deep/a/one.txt stat -> ['file'] read -> ['1\n']
