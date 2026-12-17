@@ -1,0 +1,5 @@
+set_posture on the file: True []
+alice lists /work: []
+/work/h.txt -> stat False ['vfs.not_found']; write if_absent False ['vfs.permission_denied']; move absent False ['vfs.permission_denied']; copy False ['vfs.permission_denied']; move False ['vfs.permission_denied']
+/work/free.txt -> stat False ['vfs.not_found']; write if_absent True []; move absent True []; copy True []; move True []
+bob's body after: 'secret\n'

@@ -83,7 +83,7 @@ A program writes in chunks, at offsets, through several handles, and sometimes d
 
 ### Each file call
 
-8. **Each call of the write half maps to at most three verb calls:**
+8. **Each call of the write half maps to at most four verb calls:**
 
     | wasiverse calls | vfs does |
     |---|---|
@@ -93,7 +93,7 @@ A program writes in chunks, at offsets, through several handles, and sometimes d
     | `close` with `commit` false | nothing |
     | `mkdir` | one `mkdir(path, parents=False, exist_ok=False)` |
     | `unlink`, `rmdir` | one `stat` with `{"kind", "version"}` and one `delete(path, cascade=False, if_vid=)` (decision 17) |
-    | `rename` | one `move(old, new, replace=True, if_vid=, if_dest_vid=)`; or, from a file the run made, one `copy(old, new, replace=True, if_vid=, if_dest_vid=)` and one `delete(old, if_vid=)` (decision 16) |
+    | `rename` | one `move(old, new, replace=True, if_vid=, if_dest_vid=)`; or, from a file the run made, one `copy(old, new, replace=True, if_vid=, if_dest_vid=)` and one `delete(old, if_vid=)` where the record holds `new`'s vid, or first one `move` under `if_dest_vid="absent"` where it holds nothing, then the `copy` and the `delete` if that is refused `exists`; a pending `old` is committed first (decision 16) |
     | `set_times` | a handle, nothing; a path, one `stat` (decision 15) |
     | `symlink`, `link` | no method: wasiverse answers `ENOTSUP` with no provider call (EXECUTED) |
 
@@ -124,7 +124,7 @@ A program writes in chunks, at offsets, through several handles, and sometimes d
 
 19. **Part 3's `WRITE_KINDS` moves into `ERRNO_OF`, and `WRITE_KINDS` is removed.** `exists` `EEXIST`; `not_empty` `ENOTEMPTY`; `read_only` `EROFS`; `busy` `EBUSY`; `cross_mount` `EXDEV`; `unavailable.in_doubt` `EIO`. The table then holds all 31 kinds. Three rules read the call: a refusal of a guard this provider sent, `conflict`, `conflict.changed`, or an `exists` answering `if_absent`, is `ESTALE`, except at the commit of an `exclusive` open, where `exists` is `EEXIST`; a `not_found` answering a commit or `move` that carried a vid is `ESTALE`, since the file the run saw is gone, while a missing parent under an `absent` guard stays `ENOENT`; an `in_doubt` commit leaves the record unchanged, so a later commit is refused `ESTALE` if the first landed, and never erases. Reason: one table, as part 3's decision 19 asks; a program told `EEXIST` for a file it opened with plain `'w'` would read it as its own mistake.
 20. **Each verb of the write half draws one charge before it is called; a write into memory draws none.** Reason: part 3's decision 7. wasiverse still counts each provider call, so 100 MiB in calls of 64 KiB is 1,600 of its file calls and one verb call (EXECUTED); part 5 sets both figures.
-21. **`evidence` also keeps every refused change**: a refused commit, `mkdir`, `delete`, `move` or `copy`. Reason: a refusal at a run's end reaches no program (decision 14), and a line keeps its write refusals (`src/vfs/shell/host.py:1093`). Part 6 decides whether a `Run` carries it.
+21. **`evidence` also keeps every refused change**: a refused commit, `mkdir`, `delete`, `move` or `copy`. A `move` under `if_dest_vid="absent"` refused `exists`, which decision 16 follows with a `copy`, is not kept: it is the provider's own test of the destination, not a change the program was refused. Reason: a refusal at a run's end reaches no program (decision 14), and a line keeps its write refusals (`src/vfs/shell/host.py:1093`). Part 6 decides whether a `Run` carries it.
 
 ### Text, bytes and the bit
 
@@ -175,7 +175,7 @@ The multipliers are the verb call, about 150,000 a day, and the file write, abou
 A program is code a caller wrote, run as that caller.
 
 - **What it reaches, as whom**: `write`, `mkdir`, `delete` and `move`, and `copy`, only for decision 16's rename, as the authority fixed when the provider was made (part 3 decision 2), judged by the verb's rights, every policy and, through a session, its guard. It cannot set the bit, grant, make an edge or reach a reserved name. It sends paths and bytes, never an authority.
-- **What stops it**: the rung (`read` creates nothing; `add` overwrites only its own; `read_write` moves and deletes; EXECUTED); the guard, so it replaces no version it did not see, whatever another caller or another call of its session does (decision 13); `hold_bytes`; part 5's counts. It learns only an errno; a hidden path answers `ENOENT` under every guard, as an absent one does (EXECUTED, the review's part D).
+- **What stops it**: the rung (`read` creates nothing; `add` overwrites only its own; `read_write` moves and deletes; EXECUTED); the guard, so it replaces no version it did not see, whatever another caller or another call of its session does (decision 13); `hold_bytes`; part 5's counts. It learns only an errno. A path under a prefix the caller holds nothing at answers `ENOENT` under every guard, as an absent one does (EXECUTED, the review's part D); a file the caller may not see in a directory it may write answers a create, a `move` or a `copy` onto it `EACCES` where a free name would land (EXECUTED, `probes/part-8/review_what_a_rename_onto_a_hidden_file_in_a_visible_directory_tells.py`), the kernel's answer to every caller that writes there, which a program neither widens nor hides.
 - **A pending body**, up to `hold_bytes`, holds only bytes the program wrote or fetched as its caller; a second open of it is answered from memory with no policy step, so after a revoke those bytes stay readable through the run until the path's last handle closes, as an open file outlives a change of its mode on POSIX.
 
 ## Left as it is
@@ -208,7 +208,7 @@ Each is written and seen failing before its code, counts and never reads a clock
 - `test_unlink_and_rmdir_read_the_kind`: `unlink` of a directory `EISDIR`, `rmdir` of a file `ENOTDIR`, each one `stat` and no `delete`; `rmdir` of a full directory `ENOTEMPTY`; `rmdir` of a directory the run made and emptied succeeds.
 - `test_unlink_of_a_pending_path_detaches_its_body`: the close after the unlink writes nothing.
 - `test_rename_replaces_and_carries_both_guards`: of a file the run did not make, one `move` with `replace=True`; a destination changed since the run read it, `ESTALE`; across mounts `EXDEV`.
-- `test_rename_of_a_file_the_run_made_over_a_file_keeps_the_files_entry`: one `copy` with `replace=True` and one `delete`, counted; the file's `versions` grow by one, its executable bit and owner stand, and `/trash` holds the temporary alone; a destination changed since the run read it, `ESTALE`, and both files stand; onto a path recorded `absent`, one `move` and no `copy`; onto a path the record does not hold and nothing occupies, one `move` and no `copy`, and `/trash` empty; onto such a path a file occupies, one refused `move`, one `copy` and one `delete`; onto such a path under a prefix the caller holds nothing at, `ENOENT`, as for an absent one; a directory moved with a file the run made beneath it, then that file renamed over a file, is the `copy` and the `delete`; a refused `delete` after a landed `copy` answers 0 and is kept in `evidence`; across mounts `EXDEV` with nothing copied.
+- `test_rename_of_a_file_the_run_made_over_a_file_keeps_the_files_entry`: one `copy` with `replace=True` and one `delete`, counted; the file's `versions` grow by one, its executable bit and owner stand, and `/trash` holds the temporary alone; a destination changed since the run read it, `ESTALE`, and both files stand; onto a path recorded `absent`, one `move` and no `copy`; onto a path the record does not hold and nothing occupies, one `move` and no `copy`, and `/trash` empty; onto such a path a file occupies, one refused `move`, one `copy` and one `delete`, and `evidence` holds no fact of the refused `move`; onto a file the caller may not see in a directory it may write, `EACCES`, no `copy` after it, and that file unchanged; onto such a path under a prefix the caller holds nothing at, `ENOENT`, as for an absent one; a directory moved with a file the run made beneath it, then that file renamed over a file, is the `copy` and the `delete`; a refused `delete` after a landed `copy` answers 0 and is kept in `evidence`; across mounts `EXDEV` with nothing copied.
 - `test_rename_commits_a_pending_source_first`: one `write` then the rename's calls; a refused commit moves and copies nothing.
 - `test_set_times_succeeds_and_changes_nothing`: one `stat` for a path, none for a handle; `updated_at` unchanged; a hidden path `ENOENT`.
 - `test_text_and_bytes`: UTF-8 sent as `content`; non-UTF-8 and UTF-8 with a NUL as `data`; no write states `executable`.

@@ -240,7 +240,7 @@ The multiplier is the verb call: about 150,000 a day, about 20 a second at peak.
 | Runs | 150,000 × 1% | 1,500 a day; 0.2 a second at peak |
 | File calls added | 1,500 × 50 | 75,000 verb calls, policy steps and rows a day, half again the day's 150,000 |
 | File calls at peak | 0.2 × 50 | 10 a second beside the 20 of every other caller |
-| `sed` runs, part 8 | 150,000 × 0.65, at most: a measured log's count of `sed` a line, were every verb call a line | 97,500 a day; 13 a second at peak; about 6 file calls each for a 4 KB file |
+| `sed` runs, part 8 | 150,000 × 0.65, at most: a measured log's count of `sed` a line, were every verb call a line | 97,500 a day; 13 a second at peak; about 6 file calls each for a 4 KB file, 78 a second at peak beside the 10 of other runs |
 | Memory, worst case | 4 places of `lines` a core (`src/vfs/shell/budgets.py:28`) × 16 cores, an *assumption* × 1 GiB, wasiverse's default | 64 GiB, if every place holds a run at its ceiling |
 
 The second row is why a run's start is counted and pinned. The `sed` row, added on 2026-12-17 from [part 8](part-8-each-name-has-one-home-and-sed-leaves-the-shell.md)'s measurement, is an upper bound on one word and is 65 times the Runs row: once `sed` leaves the shell each `sed` is a run, and part 8 prices it. The last row is why part 5 states its count and its memory budget as a product. Every part states its own cost against these rules, and a part that breaks one is not fit to build.
