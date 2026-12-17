@@ -39,6 +39,8 @@ from typing import Annotated, Any, Final, Literal, Self
 from pydantic import (
     BaseModel,
     ConfigDict,
+    ModelWrapValidatorHandler,
+    PrivateAttr,
     ValidationInfo,
     computed_field,
     field_serializer,
@@ -86,6 +88,19 @@ file, so it may not set or clear that file's bit."""
 MEASURED_BODY: Final = "measured_body"
 
 
+def relative_spelling(raw: object) -> str | None:
+    """*raw* when it is a relative path a caller spelt as a plain string, else ``None``.
+
+    A plain ``str`` with no leading slash, the empty string included. A
+    :class:`~vfs.paths.Path` is absolute wherever it is used, so it is never
+    a relative spelling, whatever text it was built from: every ``Path`` starts
+    with ``/``, so the ``startswith`` check already answers it.
+    """
+    if isinstance(raw, str) and not raw.startswith("/"):
+        return raw
+    return None
+
+
 class Entry(BaseModel):
     """The full record of one :term:`entry` in the VFS namespace: a file or directory.
 
@@ -93,6 +108,15 @@ class Entry(BaseModel):
     touches a database. Both kinds share one row shape — a directory simply
     carries no content — so one model covers them; the genuinely different
     things (chunks, versions, edges) are their own models.
+
+    ``path`` is ``/``-rooted when the model is built: ``Entry(path="x").path``
+    is ``/x``. A relative spelling given as a plain string (no leading slash,
+    the empty string included; never a :class:`~vfs.paths.Path`) is also kept,
+    privately, beside it, for the tool :term:`context` that receives the
+    entry: inside a tool it is read from the tool's working directory, as a
+    relative path string is. The kept spelling is no field: it is in no dump
+    and no JSON, but it is compared by ``==``, so ``Entry(path="x")`` never
+    equals ``Entry(path="/x")``.
 
     An ``Entry`` is always the whole truth about its object. It exists in two
     ways only: a caller authors one (validators run, recording intent), or the
@@ -155,6 +179,9 @@ class Entry(BaseModel):
     updated_at: datetime | None = None
     deleted_at: datetime | None = None
 
+    # The caller's relative spelling of ``path``, kept for a tool's context; None when absolute.
+    _relative_path: str | None = PrivateAttr(default=None)
+
     # --- Derived relationship paths -----------------------------------------
 
     @computed_field
@@ -175,6 +202,16 @@ class Entry(BaseModel):
             msg = f"content contains null bytes (path={info.data.get('path')!r})"
             raise ValueError(msg)
         return value
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _keep_relative_spelling(cls, data: Any, handler: ModelWrapValidatorHandler[Entry]) -> Entry:
+        """Keep the caller's relative spelling of ``path`` beside the ``/``-rooted path it built."""
+        entry = handler(data)
+        spelling = relative_spelling(data.get("path")) if isinstance(data, dict) else None
+        if spelling is not None:
+            entry._relative_path = spelling
+        return entry
 
     @model_validator(mode="before")
     @classmethod

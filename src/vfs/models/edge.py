@@ -18,15 +18,22 @@ finite floats. Edges are caller-authored *except* the filesystem
 hierarchy family: the reserved ``"fs"`` type is refused here because storage
 mints those rows directly at the row layer, mirroring ``parent_id`` — no
 caller, and no domain model, ever holds one.
+
+``source`` and ``target`` are ``/``-rooted when the model is built. A relative
+spelling of either end given as a plain string is also kept, privately, for
+the tool context that receives the edge, which reads it from the tool's
+working directory, each end on its own; it is in no dump and no JSON, and is
+compared by ``==``.
 """
 
 from __future__ import annotations
 
 import math
-from typing import Final
+from typing import Any, Final
 
-from pydantic import BaseModel, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ModelWrapValidatorHandler, PrivateAttr, ValidationInfo, field_validator, model_validator
 
+from vfs.models.entry import relative_spelling
 from vfs.paths import METADATA_ROOT, Path, is_trash_path, validate_segment
 
 # The storage-minted hierarchy-mirror edge type. Refused at the model and at
@@ -46,6 +53,22 @@ class Edge(BaseModel):
     edge_type: str
     weight: float | None = None
     distance: float | None = None
+
+    # The caller's relative spelling of each end, kept for a tool's context; None when absolute.
+    _relative_source: str | None = PrivateAttr(default=None)
+    _relative_target: str | None = PrivateAttr(default=None)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _keep_relative_spelling(cls, data: Any, handler: ModelWrapValidatorHandler[Edge]) -> Edge:
+        """Keep the caller's relative spelling of each end beside the ``/``-rooted end it built."""
+        edge = handler(data)
+        if isinstance(data, dict):
+            if (source := relative_spelling(data.get("source"))) is not None:
+                edge._relative_source = source
+            if (target := relative_spelling(data.get("target"))) is not None:
+                edge._relative_target = target
+        return edge
 
     @field_validator("weight", "distance")
     @classmethod

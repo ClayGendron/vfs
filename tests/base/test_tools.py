@@ -19,6 +19,7 @@ import sys
 import threading
 import uuid
 import warnings
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
@@ -56,6 +57,7 @@ from vfs import (
 )
 from vfs import catalogue as catalogue_module
 from vfs import offload as offload_module
+from vfs import tool_context as tool_context_module
 from vfs import tool_input as tool_input_module
 from vfs.call_ids import current_call
 from vfs.catalogue import (
@@ -4386,28 +4388,21 @@ async def test_a_relative_path_is_joined_to_the_directory() -> None:
     await fs.close()
 
 
-async def test_an_entry_or_edge_built_by_its_constructor_names_an_absolute_path() -> None:
-    """Mutant: rejoin a constructed Entry or Edge to ctx.cwd, or fail to place ``ctx.cwd / name`` under it."""
+async def test_a_relative_entry_lands_where_a_relative_string_does() -> None:
+    """Mutant: root a constructed relative Entry at ``/`` inside a tool, or misplace ``ctx.cwd / name``."""
 
     @tool
-    async def place_async(ctx: AsyncToolContext) -> dict[str, Any]:
-        bare = Entry(path="bare.txt", content="bare")
-        here = Entry(path=ctx.cwd / "here.txt", content="here")
-        wrote = await ctx.write([bare, here])
-        linked = await ctx.mkedge([Edge(source=ctx.cwd / "here.txt", target="/bare.txt", edge_type="links")])
-        bare_edge = await ctx.mkedge([Edge(source="here.txt", target="bare.txt", edge_type="links")])
-        return {
-            "bare_path": str(bare.path),
-            "wrote": sorted(str(row.path) for row in wrote.rows),
-            "linked": linked.success,
-            "bare_edge": [str(e.kind) for e in bare_edge.errors],
-        }
+    async def place_async(ctx: AsyncToolContext) -> list[str]:
+        assert (await ctx.write(path="x.md", content="by string")).success
+        wrote = await ctx.write([Entry(path="y.md", content="by entry"), Entry(path=ctx.cwd / "z.md", content="z")])
+        assert wrote.success
+        return sorted(str(row.path) for row in wrote.rows)
 
     @tool
-    def place_plain(ctx: ToolContext) -> dict[str, Any]:
-        wrote = ctx.write([Entry(path="plain.txt", content="p"), Entry(path=ctx.cwd / "plain.txt", content="p")])
-        linked = ctx.mkedge([Edge(source=ctx.cwd / "plain.txt", target="/plain.txt", edge_type="links")])
-        return {"wrote": sorted(str(row.path) for row in wrote.rows), "linked": linked.success}
+    def place_plain(ctx: ToolContext) -> list[str]:
+        wrote = ctx.write([Entry(path="p.md", content="p")])
+        assert wrote.success
+        return [str(row.path) for row in wrote.rows]
 
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     fs.add_tool(place_async)
@@ -4416,16 +4411,307 @@ async def test_an_entry_or_edge_built_by_its_constructor_names_an_absolute_path(
 
     r = await fs.exec("/bin/place_async", cwd="/work", authority=SYSTEM)
     assert r.success, r.stderr
-    data = json.loads(r.stdout)
-    assert data["bare_path"] == "/bare.txt"
-    assert data["wrote"] == ["/bare.txt", "/work/here.txt"]
-    assert data["linked"] is True
-    # The constructor rooted both endpoints at /, where /here.txt does not exist.
-    assert data["bare_edge"] == [str(ErrorKind.not_found)]
-
+    assert json.loads(r.stdout) == ["/work/y.md", "/work/z.md"]
     r = await fs.exec("/bin/place_plain", cwd="/work", authority=SYSTEM)
     assert r.success, r.stderr
-    assert json.loads(r.stdout) == {"wrote": ["/plain.txt", "/work/plain.txt"], "linked": True}
+    assert json.loads(r.stdout) == ["/work/p.md"]
+    for written in ("/work/x.md", "/work/y.md", "/work/z.md", "/work/p.md"):
+        assert (await fs.stat(written, authority=SYSTEM)).success
+    for absent in ("/y.md", "/p.md"):
+        assert not (await fs.stat(absent, authority=SYSTEM)).success
+    await fs.close()
+
+
+async def test_a_relative_edge_end_follows_the_working_directory() -> None:
+    """Mutant: root a relative edge end at ``/``, join both ends only together, or join an absolute end."""
+
+    @tool
+    async def link_async(ctx: AsyncToolContext) -> dict[str, Any]:
+        made = await ctx.mkedge([Edge(source="a.md", target="b.md", edge_type="links")])
+        mixed = await ctx.mkedge([Edge(source="a.md", target="/top.md", edge_type="up")])
+        removed = await ctx.rmedge([Edge(source="a.md", target="b.md", edge_type="links")])
+        return {
+            "made": [(str(row.source), str(row.target)) for row in made.rows],
+            "mixed": [(str(row.source), str(row.target)) for row in mixed.rows],
+            "removed": [(str(row.source), str(row.target)) for row in removed.rows],
+        }
+
+    @tool
+    def link_plain(ctx: ToolContext) -> list[bool]:
+        made = ctx.mkedge([Edge(source="a.md", target="b.md", edge_type="plain")])
+        removed = ctx.rmedge([Edge(source="a.md", target="b.md", edge_type="plain")])
+        return [made.success, removed.success]
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(link_async)
+    fs.add_tool(link_plain)
+    for path in ("/work/a.md", "/work/b.md", "/top.md"):
+        assert (await fs.write(path=path, content="x", parents=True, authority=SYSTEM)).success
+
+    r = await fs.exec("/bin/link_async", cwd="/work", authority=SYSTEM)
+    assert r.success, r.stderr
+    assert json.loads(r.stdout) == {
+        "made": [["/work/a.md", "/work/b.md"]],
+        "mixed": [["/work/a.md", "/top.md"]],
+        "removed": [["/work/a.md", "/work/b.md"]],
+    }
+    r = await fs.exec("/bin/link_plain", cwd="/work", authority=SYSTEM)
+    assert r.success, r.stderr
+    assert json.loads(r.stdout) == [True, True]
+    await fs.close()
+
+
+async def test_a_relative_entry_that_climbs_by_dot_dot_lands_where_a_string_does() -> None:
+    """Mutant: rejoin the built path's text in place of the spelling, or refuse a climb above the root."""
+
+    @tool
+    async def climb(ctx: AsyncToolContext) -> list[str]:
+        results = [
+            await ctx.write([Entry(path="../x.md", content="x")]),
+            await ctx.write(path="../y.md", content="y"),
+            await ctx.write([Entry(path="../../../c.md", content="c")]),
+            await ctx.write(path="../../../d.md", content="d"),
+        ]
+        assert all(res.success for res in results)
+        return [str(res.rows[0].path) for res in results]
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(climb)
+    assert (await fs.mkdir("/work/a/b", parents=True, authority=SYSTEM)).success
+    r = await fs.exec("/bin/climb", cwd="/work/a/b", authority=SYSTEM)
+    assert r.success, r.stderr
+    assert json.loads(r.stdout) == ["/work/a/x.md", "/work/a/y.md", "/c.md", "/d.md"]
+    await fs.close()
+
+
+async def test_an_if_vids_key_names_the_relative_entry_of_its_spelling() -> None:
+    """Mutant: join the key of ``if_vids`` and leave the entry of the same spelling at ``/``."""
+
+    @tool
+    async def guarded(ctx: AsyncToolContext) -> list[str]:
+        wrote = await ctx.write([Entry(path="k.md", content="k")], if_vids={"k.md": "absent"})
+        return [str(row.path) for row in wrote.rows] + [str(e.kind) for e in wrote.errors]
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(guarded)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+    r = await fs.exec("/bin/guarded", cwd="/work", authority=SYSTEM)
+    assert r.success, r.stderr
+    assert json.loads(r.stdout) == ["/work/k.md"]
+    await fs.close()
+
+
+async def test_an_entry_built_outside_the_tool_follows_the_tools_working_directory() -> None:
+    """Mutant: resolve a held Entry's spelling where it was built, or once for every later call."""
+    held = Entry(path="held.md", content="held")
+
+    @tool
+    async def write_held(ctx: AsyncToolContext) -> list[str]:
+        return [str(row.path) for row in (await ctx.write([held])).rows]
+
+    @tool
+    def write_held_plain(ctx: ToolContext) -> list[str]:
+        return [str(row.path) for row in ctx.write([held]).rows]
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(write_held)
+    fs.add_tool(write_held_plain)
+    for directory in ("/work", "/other", "/third"):
+        assert (await fs.mkdir(directory, authority=SYSTEM)).success
+    for name, cwd in (("write_held", "/work"), ("write_held", "/other"), ("write_held_plain", "/third")):
+        r = await fs.exec(f"/bin/{name}", cwd=cwd, authority=SYSTEM)
+        assert r.success, r.stderr
+        assert json.loads(r.stdout) == [f"{cwd}/held.md"]
+    assert held.path == "/held.md"
+    assert not (await fs.stat("/held.md", authority=SYSTEM)).success
+    await fs.close()
+
+
+async def test_a_relative_entry_takes_its_name_and_extension_from_the_place_it_lands() -> None:
+    """Mutant: keep the name or extension of the place the spelling names from ``/``, or change the kind."""
+    seen: list[tuple[str, str, str | None, str]] = []
+
+    @policy
+    async def record_writes(step: WriteStep) -> Decision:
+        seen.extend((str(e.path), e.name, e.ext, e.kind) for e in step.entries or ())
+        return Decision.allow()
+
+    @tool
+    async def write_here(ctx: AsyncToolContext) -> bool:
+        return (await ctx.write([Entry(path="."), Entry(path="n.txt", content="n")])).success
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(write_here)
+    fs.add_policy(record_writes)
+    assert (await fs.mkdir("/work/a.d", parents=True, authority=SYSTEM)).success
+    r = await fs.exec("/bin/write_here", cwd="/work/a.d", authority=ANN)
+    assert r.success, r.stderr
+    assert seen == [("/work/a.d", "a.d", "d", "directory"), ("/work/a.d/n.txt", "n.txt", "txt", "file")]
+    await fs.close()
+
+
+async def test_an_entry_whose_path_was_replaced_after_it_was_built_is_absolute() -> None:
+    """Mutant: join a kept spelling that no longer names the path the model holds."""
+
+    @tool
+    async def replaced(ctx: AsyncToolContext) -> list[str]:
+        copied = Entry(path="x.md", content="c").model_copy(update={"path": Path("/else/x.md")})
+        assigned = Entry(path="x.md", content="a")
+        assigned.path = Path("/else/y.md")
+        return sorted(str(row.path) for row in (await ctx.write([copied, assigned])).rows)
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(replaced)
+    for directory in ("/work", "/else"):
+        assert (await fs.mkdir(directory, authority=SYSTEM)).success
+    r = await fs.exec("/bin/replaced", cwd="/work", authority=SYSTEM)
+    assert r.success, r.stderr
+    assert json.loads(r.stdout) == ["/else/x.md", "/else/y.md"]
+    await fs.close()
+
+
+async def test_a_path_value_names_an_absolute_place_in_a_tool() -> None:
+    """Mutant: rejoin every ``Path`` value to the tool's working directory."""
+
+    @tool
+    async def by_path(ctx: AsyncToolContext) -> dict[str, Any]:
+        wrote = await ctx.write([Entry(path=Path("p.md"), content="p")])
+        linked = await ctx.mkedge([Edge(source=Path("p.md"), target=Path("q.md"), edge_type="links")])
+        return {
+            "wrote": [str(row.path) for row in wrote.rows],
+            "linked": [(str(row.source), str(row.target)) for row in linked.rows],
+        }
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(by_path)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+    assert (await fs.write(path="/q.md", content="q", authority=SYSTEM)).success
+    r = await fs.exec("/bin/by_path", cwd="/work", authority=SYSTEM)
+    assert r.success, r.stderr
+    assert json.loads(r.stdout) == {"wrote": ["/p.md"], "linked": [["/p.md", "/q.md"]]}
+    await fs.close()
+
+
+async def test_a_joined_entry_path_too_long_for_the_gate_is_invalid_as_a_strings_is() -> None:
+    """Mutant: raise from the context on a joined path the gate refuses, or write the spelling at ``/``."""
+    deep = "/" + "/".join(["d" * 99] * 9)
+    name = "x" * 200 + ".md"
+
+    @tool
+    async def too_long(ctx: AsyncToolContext) -> list[list[str]]:
+        by_entry = await ctx.write([Entry(path=name, content="e")])
+        by_string = await ctx.write(path=name, content="s")
+        linked = await ctx.mkedge([Edge(source=name, target="/t.md", edge_type="links")])
+        return [[str(e.kind) for e in res.errors] for res in (by_entry, by_string, linked)]
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(too_long)
+    assert (await fs.mkdir(deep, parents=True, authority=SYSTEM)).success
+    r = await fs.exec("/bin/too_long", cwd=deep, authority=SYSTEM)
+    assert r.success, r.stderr
+    assert json.loads(r.stdout) == [[str(ErrorKind.invalid)]] * 3
+    assert not (await fs.stat(f"/{name}", authority=SYSTEM)).success
+    await fs.close()
+
+
+async def test_outside_a_tool_a_relative_entry_and_edge_name_the_root() -> None:
+    """Mutant: join a kept spelling in the kernel, where no working directory exists."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    wrote = await fs.write([Entry(path="o.md", content="o"), Entry(path="p.md", content="p")], authority=SYSTEM)
+    assert sorted(str(row.path) for row in wrote.rows) == ["/o.md", "/p.md"]
+    linked = await fs.mkedge([Edge(source="o.md", target="p.md", edge_type="links")], authority=SYSTEM)
+    assert [(str(row.source), str(row.target)) for row in linked.rows] == [("/o.md", "/p.md")]
+    await fs.close()
+
+
+async def test_a_relative_entry_costs_the_statements_of_its_absolute_spelling() -> None:
+    """Mutant: resolve a relative Entry against storage before the write."""
+
+    @tool
+    async def write_one(relative: bool, name: str, ctx: AsyncToolContext) -> bool:
+        entry = Entry(path=name, content="r") if relative else Entry(path=ctx.cwd / name, content="s")
+        return (await ctx.write([entry])).success
+
+    store = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=store)
+    fs.add_tool(write_one)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+    stmts = recorded(store)
+    counts: list[int] = []
+    for round_number, relative in enumerate((True, False, True, False)):
+        before = len(stmts)
+        args = {"relative": relative, "name": f"f{round_number}.md"}
+        r = await fs.exec("/bin/write_one", arguments=args, cwd="/work", authority=SYSTEM)
+        assert r.success and r.stdout == "true\n", r.stderr
+        counts.append(len(stmts) - before)
+    assert counts[2] == counts[3]
+    assert (await fs.stat("/work/f2.md", authority=SYSTEM)).success
+    await fs.close()
+
+
+async def test_a_relative_batch_of_256_models_is_joined_in_one_hop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: join a batch of 256 or more relative models inline on the loop, or hop for a smaller one."""
+    hops: list[int] = []
+    real_pool = offload_module.offload_pool
+
+    class CountingPool:
+        def submit(self, work: Any) -> Any:
+            hops.append(1)
+            return real_pool().submit(work)
+
+    # Only the join's hop is counted: the write kernel's own measurement hops go through vfs.offload's name.
+    monkeypatch.setattr(tool_context_module, "offload_pool", CountingPool)
+
+    @tool
+    async def batch(size: int, edges: bool, ctx: AsyncToolContext) -> int:
+        if edges:
+            made = await ctx.mkedge([Edge(source=f"f{i}.md", target="f0.md", edge_type="t") for i in range(size)])
+            return len(made.rows)
+        wrote = await ctx.write([Entry(path=f"f{i}.md", content="x") for i in range(size)])
+        assert all(str(row.path).startswith("/work/") for row in wrote.rows)
+        return len(wrote.rows)
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(batch)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+    cases = ((MEASURE_OFFLOAD_ITEMS - 1, False, 0), (MEASURE_OFFLOAD_ITEMS, False, 1), (MEASURE_OFFLOAD_ITEMS, True, 1))
+    for size, edges, hopped in cases:
+        hops.clear()
+        r = await fs.exec("/bin/batch", arguments={"size": size, "edges": edges}, cwd="/work", authority=SYSTEM)
+        assert r.success and r.stdout == f"{size}\n", r.stderr
+        assert len(hops) == hopped
+    await fs.close()
+
+
+async def test_a_sync_tools_relative_batch_reads_its_mappings_on_the_tools_thread() -> None:
+    """Mutant: join a sync tool's ``if_vids`` after the batch's hop, on the kernel loop thread."""
+    seen: list[threading.Thread] = []
+    tool_threads: list[threading.Thread] = []
+
+    class ThreadRecordingVids(Mapping[str, Literal["absent"]]):
+        def __getitem__(self, key: str) -> Literal["absent"]:
+            return {"f0.md": "absent"}[key]
+
+        def __iter__(self) -> Iterator[str]:
+            seen.append(threading.current_thread())
+            return iter(("f0.md",))
+
+        def __len__(self) -> int:
+            return 1
+
+    @tool
+    def plain_batch(ctx: ToolContext) -> int:
+        tool_threads.append(threading.current_thread())
+        entries = [Entry(path=f"f{i}.md", content="x") for i in range(MEASURE_OFFLOAD_ITEMS)]
+        return len(ctx.write(entries, if_vids=ThreadRecordingVids()).rows)
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(plain_batch)
+    assert (await fs.mkdir("/work", authority=SYSTEM)).success
+    r = await fs.exec("/bin/plain_batch", cwd="/work", authority=SYSTEM)
+    assert r.success and r.stdout == f"{MEASURE_OFFLOAD_ITEMS}\n", r.stderr
+    assert seen and set(seen) == set(tool_threads)
+    assert threading.current_thread() not in seen
     await fs.close()
 
 

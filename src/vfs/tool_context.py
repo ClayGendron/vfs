@@ -5,10 +5,12 @@ one parameter annotated as :class:`ToolContext` (for a plain ``def`` function)
 or :class:`AsyncToolContext` (for an ``async def`` function). The parameter is
 omitted from the tool's schema, manual, and options. For each call, VFS hands
 the function a fresh :term:`context` carrying the 29 verbs of the file system
-as the caller of that call, with relative path strings joined to ``ctx.cwd``.
-An :class:`Entry` or :class:`Edge` is rooted at ``/`` when it is built, so
-``Entry(path="x")`` names ``/x`` wherever the tool runs; a tool places one under
-its directory with ``Entry(path=ctx.cwd / "x")``.
+as the caller of that call. A relative path is joined to ``ctx.cwd`` however
+it is spelt: as a string argument, as the path of an :class:`Entry` or as an
+end of an :class:`Edge`, so ``Entry(path="x")`` names ``x`` beneath the tool's
+working directory, as ``path="x"`` does, and ``..`` stops at ``/`` by both. A
+:class:`~vfs.paths.Path` value is absolute. Outside a tool a relative path
+names a place beneath ``/``.
 
 Every nested call made through a context is a verb call of its own: it passes
 the path and parameter gate, is judged by matching policies, leaves a call-log
@@ -31,9 +33,10 @@ import logging
 import threading
 from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple, NoReturn, Protocol, TypeVar, overload
 
 from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
+from vfs.offload import MEASURE_OFFLOAD_ITEMS, call_offloaded, offload_pool
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TwoPathOperation
 from vfs.paths import Path, absolute_from_cwd, resolve_path
 from vfs.results import (
@@ -61,6 +64,15 @@ if TYPE_CHECKING:
     from vfs.vid import Vid
 
 A = TypeVar("A", bound=Outcome)
+J = TypeVar("J")
+
+
+class _Join(NamedTuple, Generic[J]):
+    """A batch handed to a verb: joined already, or with the *work* that joins it on the offload pool."""
+
+    batch: J
+    work: Callable[[], J] | None = None
+
 
 _log: Final = logging.getLogger(__name__)
 _UNPICKLABLE_DETAIL: Final = "a tool context cannot be pickled; it belongs to one running call"
@@ -594,19 +606,24 @@ class ToolContextLifecycle:
         request_key: str | None,
     ) -> Coroutine[Any, Any, Rows[Change]]:
         cwd = str(self._cwd)
-        return self._fs.write(
+        # Joined here, on the caller's thread: the batch's hop may run the verb's lambda on the loop.
+        joined_path, joined_vids = _join_opt_path(cwd, path), _join_vid_map(cwd, if_vids)
+        return _joined_then(
             _join_entries(cwd, entries),
-            path=_join_opt_path(cwd, path),
-            content=content,
-            data=data,
-            if_vid=if_vid,
-            if_vids=_join_vid_map(cwd, if_vids),
-            if_absent=if_absent,
-            append=append,
-            parents=parents,
-            executable=executable,
-            request_key=request_key,
-            authority=self._authority,
+            lambda joined: self._fs.write(
+                joined,
+                path=joined_path,
+                content=content,
+                data=data,
+                if_vid=if_vid,
+                if_vids=joined_vids,
+                if_absent=if_absent,
+                append=append,
+                parents=parents,
+                executable=executable,
+                request_key=request_key,
+                authority=self._authority,
+            ),
         )
 
     def _build_edit(
@@ -708,14 +725,18 @@ class ToolContextLifecycle:
         request_key: str | None,
     ) -> Coroutine[Any, Any, Rows[EdgeChange]]:
         cwd = str(self._cwd)
-        return self._fs.mkedge(
+        joined_source, joined_target = _join_opt_path(cwd, source), _join_opt_path(cwd, target)
+        return _joined_then(
             _join_edges(cwd, edges),
-            source=_join_opt_path(cwd, source),
-            target=_join_opt_path(cwd, target),
-            edge_type=edge_type,
-            provenance=provenance,
-            request_key=request_key,
-            authority=self._authority,
+            lambda joined: self._fs.mkedge(
+                joined,
+                source=joined_source,
+                target=joined_target,
+                edge_type=edge_type,
+                provenance=provenance,
+                request_key=request_key,
+                authority=self._authority,
+            ),
         )
 
     def _build_rmedge(
@@ -727,13 +748,17 @@ class ToolContextLifecycle:
         request_key: str | None,
     ) -> Coroutine[Any, Any, Rows[EdgeChange]]:
         cwd = str(self._cwd)
-        return self._fs.rmedge(
+        joined_source, joined_target = _join_opt_path(cwd, source), _join_opt_path(cwd, target)
+        return _joined_then(
             _join_edges(cwd, edges),
-            source=_join_opt_path(cwd, source),
-            target=_join_opt_path(cwd, target),
-            edge_type=edge_type,
-            request_key=request_key,
-            authority=self._authority,
+            lambda joined: self._fs.rmedge(
+                joined,
+                source=joined_source,
+                target=joined_target,
+                edge_type=edge_type,
+                request_key=request_key,
+                authority=self._authority,
+            ),
         )
 
     def _build_move(
@@ -1016,8 +1041,9 @@ class AsyncToolContext:
 
     Verbs (29, matching the file system less ``authority``, with relative path
     strings resolved against ``cwd`` and ``glob``/``grep``/``search`` defaulting
-    to ``cwd``; an ``Entry`` or ``Edge`` already names an absolute path, so build
-    it from ``ctx.cwd`` to place it there): ``read``, ``stat``, ``versions``, ``ls``, ``tree``, ``write``,
+    to ``cwd``; the relative path of an ``Entry`` or an end of an ``Edge`` is
+    joined to ``cwd`` as a string is, and a ``Path`` value is absolute):
+    ``read``, ``stat``, ``versions``, ``ls``, ``tree``, ``write``,
     ``edit``, ``delete``, ``restore``, ``destroy``, ``accept_body``, ``mkdir``,
     ``mkedge``, ``rmedge``, ``move``, ``copy``, ``chmod``, ``glob``, ``grep``,
     ``search``, ``traverse``, ``cli``, ``exec``, ``grant``, ``revoke``,
@@ -1542,8 +1568,9 @@ class ToolContext:
 
     Verbs (29, matching the file system less ``authority``, with relative path
     strings resolved against ``cwd`` and ``glob``/``grep``/``search`` defaulting
-    to ``cwd``; an ``Entry`` or ``Edge`` already names an absolute path, so build
-    it from ``ctx.cwd`` to place it there): ``read``, ``stat``, ``versions``, ``ls``, ``tree``, ``write``,
+    to ``cwd``; the relative path of an ``Entry`` or an end of an ``Edge`` is
+    joined to ``cwd`` as a string is, and a ``Path`` value is absolute):
+    ``read``, ``stat``, ``versions``, ``ls``, ``tree``, ``write``,
     ``edit``, ``delete``, ``restore``, ``destroy``, ``accept_body``, ``mkdir``,
     ``mkedge``, ``rmedge``, ``move``, ``copy``, ``chmod``, ``glob``, ``grep``,
     ``search``, ``traverse``, ``cli``, ``exec``, ``grant``, ``revoke``,
@@ -2247,71 +2274,125 @@ def _join_path_seq(cwd: str, raw: Sequence[str] | None) -> Sequence[str] | None:
     return [_join_path(cwd, item) for item in raw]
 
 
-def _join_entries(cwd: str, entries: Iterable[Entry] | None) -> Iterable[Entry] | None:
-    """Join relative ``Entry.path`` fields against *cwd* in one pass without copying all-absolute batches.
+def _join_entries(cwd: str, entries: Iterable[Entry] | None) -> _Join[Iterable[Entry] | None]:
+    """Join relative ``Entry`` paths against *cwd* without copying a batch that holds none.
 
-    An entry built by its constructor is already rooted at ``/`` and passes unchanged; only one
-    made by ``model_construct`` with a relative path is joined.
+    A relative spelling is the one an entry kept at construction, while it still names the path the
+    entry holds, or the plain relative string a ``model_construct`` entry holds. A batch of
+    ``MEASURE_OFFLOAD_ITEMS`` or more that holds one is joined later, in one hop to the offload pool.
     """
     if entries is None or isinstance(entries, (str, bytes)) or not isinstance(entries, Iterable):
-        return entries
-    if isinstance(entries, Sequence):
-        needs_copy = any(
-            isinstance(item, Entry) and isinstance(item.path, str) and not item.path.startswith("/") for item in entries
-        )
-        if not needs_copy:
-            return entries
-    out: list[Entry] = []
-    for item in entries:
-        if isinstance(item, Entry) and isinstance(item.path, str) and not item.path.startswith("/"):
-            joined = absolute_from_cwd(cwd, item.path)
-            resolved = resolve_path(joined)
-            if resolved.path is not None:
-                out.append(item.model_copy(update={"path": resolved.path, "name": resolved.path.name}))
-            else:
-                out.append(item.model_copy(update={"path": joined}))
-        else:
-            out.append(item)
-    return out
+        return _Join(entries)
+    batch = entries if isinstance(entries, Sequence) else list(entries)
+    if not any(isinstance(item, Entry) and _may_be_relative_entry(item) for item in batch):
+        return _Join(batch)
+    return _join_batch(batch, lambda item: _joined_entry(cwd, item))
 
 
-def _join_edges(cwd: str, edges: Sequence[Edge] | None) -> Sequence[Edge] | None:
-    """Join relative ``Edge.source`` and ``Edge.target`` fields against *cwd* in one pass, branding valid paths.
+def _join_edges(cwd: str, edges: Sequence[Edge] | None) -> _Join[Sequence[Edge] | None]:
+    """Join relative ``Edge`` ends against *cwd*, each on its own, without copying a batch that holds none.
 
-    An edge built by its constructor is already rooted at ``/`` and passes unchanged; only one
-    made by ``model_construct`` with a relative endpoint is joined.
+    An end is relative as an entry's path is (see :func:`_join_entries`), and a batch is joined in
+    one hop to the offload pool at the same size.
     """
     if edges is None or isinstance(edges, (str, bytes)) or not isinstance(edges, Sequence):
-        return edges
-    needs_copy = any(
-        isinstance(item, Edge)
-        and (
-            (isinstance(item.source, str) and not item.source.startswith("/"))
-            or (isinstance(item.target, str) and not item.target.startswith("/"))
-        )
-        for item in edges
+        return _Join(edges)
+    if not any(isinstance(item, Edge) and _may_be_relative_edge(item) for item in edges):
+        return _Join(edges)
+    return _join_batch(edges, lambda item: _joined_edge(cwd, item))
+
+
+def _join_batch(batch: Sequence[Any], join_one: Callable[[Any], Any]) -> _Join[Any]:
+    """*join_one* over *batch* now, on the calling thread, or as one hop's work at ``MEASURE_OFFLOAD_ITEMS``."""
+    if len(batch) < MEASURE_OFFLOAD_ITEMS:
+        return _Join([join_one(item) for item in batch])
+    return _Join(batch, lambda: [join_one(item) for item in batch])
+
+
+def _joined_then(join: _Join[J], verb: Callable[[J], Coroutine[Any, Any, A]]) -> Coroutine[Any, Any, A]:
+    """*verb* of the joined batch: called now when it is joined, else after the join's hop to the pool."""
+    if join.work is None:
+        return verb(join.batch)
+    return _verb_after_hop(join.work, verb)
+
+
+async def _verb_after_hop(work: Callable[[], J], verb: Callable[[J], Coroutine[Any, Any, A]]) -> A:
+    """Join on the offload pool, so the loop never holds a large batch's join, then run *verb*."""
+    return await verb(await call_offloaded(offload_pool(), work))
+
+
+def _may_be_relative_entry(entry: Entry) -> bool:
+    """Whether *entry* kept a relative spelling or holds a relative ``model_construct`` path: one read each."""
+    return entry._relative_path is not None or _constructed_relative(entry.path)
+
+
+def _may_be_relative_edge(edge: Edge) -> bool:
+    """Whether either end of *edge* kept a relative spelling or holds a relative ``model_construct`` string."""
+    return (
+        edge._relative_source is not None
+        or edge._relative_target is not None
+        or _constructed_relative(edge.source)
+        or _constructed_relative(edge.target)
     )
-    if not needs_copy:
-        return edges
-    out: list[Any] = []
-    for item in edges:
-        if isinstance(item, Edge):
-            ns = _join_and_brand(cwd, item.source)
-            nt = _join_and_brand(cwd, item.target)
-            if ns != item.source or nt != item.target:
-                out.append(item.model_copy(update={"source": ns, "target": nt}))
-            else:
-                out.append(item)
-        else:
-            out.append(item)
-    return out
 
 
-def _join_and_brand(cwd: str, raw: str) -> Path | str:
-    """Join a relative path string and brand it to :class:`Path` when valid; leave invalid strings for the gate."""
-    if not isinstance(raw, str) or raw.startswith("/"):
-        return raw
-    joined = absolute_from_cwd(cwd, raw)
+def _constructed_relative(held: object) -> bool:
+    """Whether *held* is a relative string, which only a ``model_construct`` model can hold."""
+    return isinstance(held, str) and not held.startswith("/")
+
+
+def _spelling_to_join(held: object, kept: str | None) -> str | None:
+    """The spelling of one path to join: a relative string held, else *kept* while it still names *held*.
+
+    A kept spelling whose resolution from ``/`` is no longer the path held was replaced after the model
+    was built (``model_copy``, a mount rebase, an assignment), and the model is taken as absolute.
+    """
+    if _constructed_relative(held):
+        assert isinstance(held, str)
+        return held
+    if kept is None or resolve_path(kept).path != held:
+        return None
+    return kept
+
+
+def _joined_entry(cwd: str, item: Any) -> Any:
+    """*item* joined against *cwd*: ``path``, ``name`` and ``ext`` from the place it lands; ``kind`` as built."""
+    if not isinstance(item, Entry):
+        return item
+    spelling = _spelling_to_join(item.path, item._relative_path)
+    if spelling is None:
+        return item
+    joined = absolute_from_cwd(cwd, spelling)
+    resolved = resolve_path(joined).path
+    if resolved is None:
+        copy = item.model_copy(update={"path": joined})
+    else:
+        copy = item.model_copy(update={"path": resolved, "name": resolved.name, "ext": resolved.ext})
+    copy._relative_path = None
+    return copy
+
+
+def _joined_edge(cwd: str, item: Any) -> Any:
+    """*item* with each relative end joined against *cwd* on its own, branded where valid."""
+    if not isinstance(item, Edge):
+        return item
+    source = _spelling_to_join(item.source, item._relative_source)
+    target = _spelling_to_join(item.target, item._relative_target)
+    if source is None and target is None:
+        return item
+    update = {
+        "source": item.source if source is None else _join_and_brand(cwd, source),
+        "target": item.target if target is None else _join_and_brand(cwd, target),
+    }
+    copy = item.model_copy(update=update)
+    copy._relative_source = None
+    copy._relative_target = None
+    return copy
+
+
+def _join_and_brand(cwd: str, spelling: str) -> Path | str:
+    """Join a relative *spelling* and brand it to :class:`Path` when valid; leave invalid strings for the gate."""
+    joined = absolute_from_cwd(cwd, spelling)
     resolved = resolve_path(joined)
     return resolved.path if resolved.path is not None else joined
 
