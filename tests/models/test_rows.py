@@ -262,9 +262,9 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
         assert keys["ix_vfs_entries_owner_id"] == ["owner_id", "path"]
 
-    def test_the_schema_format_is_43(self) -> None:
-        # Extends ix_vfs_edges_fwd and ix_vfs_edges_rev to covering adjacency indexes.
-        assert SCHEMA_FORMAT_VERSION == 43
+    def test_the_schema_format_is_42(self) -> None:
+        # Adds vfs_principal_closure, and on PostgreSQL the range of paths and the level in the grants key.
+        assert SCHEMA_FORMAT_VERSION == 42
 
     def test_the_grants_key_carries_the_level_on_postgres_alone(self, tables: VFSTables) -> None:
         """Guards: a statement reading a caller's grants at a level visiting the table for each row's level."""
@@ -593,11 +593,8 @@ class TestBuildVFSTables:
         assert cast("String", tables.edges.c.context.type).length == MAX_LINK_CONTEXT_LENGTH
         assert tables.edges.c.provenance.default is None
         by_name = {str(index.name): index for index in tables.edges.indexes}
-        assert [c.name for c in by_name["ix_vfs_edges_fwd"].columns] == ["source_id", "edge_type", "target_id"]
-        assert [c.name for c in by_name["ix_vfs_edges_rev"].columns] == ["target_id", "edge_type", "source_id"]
-        # A walk reads the measures; nothing reads id or provenance through these, and a change to either stays HOT.
-        for name in ("ix_vfs_edges_fwd", "ix_vfs_edges_rev"):
-            assert list(by_name[name].dialect_options["postgresql"]["include"]) == ["weight", "distance"]
+        assert [c.name for c in by_name["ix_vfs_edges_fwd"].columns] == ["source_id", "edge_type"]
+        assert [c.name for c in by_name["ix_vfs_edges_rev"].columns] == ["target_id", "edge_type"]
 
     def test_single_parent_index_is_filtered_and_gated_by_dialect(self, tables: VFSTables) -> None:
         # Emitted only where the engine has partial/filtered indexes; a plain

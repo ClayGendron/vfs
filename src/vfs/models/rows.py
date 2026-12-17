@@ -43,11 +43,6 @@ written in the transaction of the membership change that moves them. Cold
 rights resolution reads a caller's groups from it in one statement, and a
 read statement joins it to ``vfs_grants`` to read a caller's grants itself,
 so no copy of them is kept per caller.
-
-``vfs_edges`` carries covering forward and reverse adjacency indexes
-(``ix_vfs_edges_fwd`` and ``ix_vfs_edges_rev``) over both endpoints and
-``edge_type``, with ``INCLUDE (weight, distance)`` on
-Postgres so graph traversals resolve adjacency through index-only scans.
 """
 
 from __future__ import annotations
@@ -159,7 +154,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 43
+SCHEMA_FORMAT_VERSION: Final = 42
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -741,22 +736,8 @@ def build_vfs_tables(
         # on every authored row.
         Column("context", String(MAX_LINK_CONTEXT_LENGTH)),
         UniqueConstraint("source_id", "target_id", "edge_type", name="uq_vfs_edges_src_tgt_type"),
-        # Covering adjacency indexes: both engines cover the far endpoint;
-        # Postgres INCLUDEs edge payload columns for index-only scans.
-        Index(
-            "ix_vfs_edges_fwd",
-            "source_id",
-            "edge_type",
-            "target_id",
-            postgresql_include=["weight", "distance"],
-        ),
-        Index(
-            "ix_vfs_edges_rev",
-            "target_id",
-            "edge_type",
-            "source_id",
-            postgresql_include=["weight", "distance"],
-        ),
+        Index("ix_vfs_edges_fwd", "source_id", "edge_type"),
+        Index("ix_vfs_edges_rev", "target_id", "edge_type"),
         # Single-parent hardening: at most one fs in-edge per entry, emitted
         # only where the engine has partial/filtered indexes; elsewhere the
         # conformance invariant is the declared floor.
