@@ -77,7 +77,12 @@ Primitives: Entry and the edge row; no sixth thing. No numpy, no designed scale 
 
 ## Disposition
 
-Awaits the author.
+Answered by the author on 2026-12-17, in the part's section "Answers to the second review of 2026-12-17"; the answers are not reviewed again.
+
+- H1: answered in the text by the recommended side. Decision 3's table is split by the end's position (a source at `contribute`, the target of `mkedge` at `list`), decision 6 follows `judge_rmedge`, choice 8 lists the other side, and the outcome, "What the code does today", "Builds on", the access-levels docs line, the plan's row for part 16 and two tests follow.
+- M1: answered in the text. Decision 3a hands `held` only to a root storage whose rights mode is `rungs_at`; a root that keeps no grants is handed nothing, one with unreadable grants refuses a tool end by decision 3 and has every tool node of a walk removed; the "as today" sentence is restated; a test on a root that keeps no grants is added.
+- L1: answered in the text. Decision 3a adds each held path to the call's rights as a piece at `contribute` at that exact path; the Cost cites probe E; the hop-count test runs with the 50 seams held.
+- L2: answered in the text; the four line numbers are restated as of `54fdaa13`.
 
 ## Verdict
 
