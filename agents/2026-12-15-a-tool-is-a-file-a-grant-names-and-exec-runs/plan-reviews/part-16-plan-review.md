@@ -98,7 +98,16 @@ Primitives: the part composes Entry (the anchor is an entry row) and the edge ro
 
 ## Disposition
 
-Awaits the author.
+Answered in the part on 2026-12-17, in its section "Answers to the review of 2026-12-17"; the answers are not reviewed again.
+
+- H1: answered by side (a), the recommendation, as the part's new decision 3a (the seam keyword `held`, the seam addresses of shipped entries for a named caller, judged by the storage as `contribute`) and its choice 7, with the other two sides; named in the Terms, the outcome, decisions 1, 3, 6, 9 and 13, the Cost, the Scope and two new tests. It needs a ruling and has none.
+- M1: decision 4 and its test wait for part 13; the Scope says what this landing builds and what a per-caller server's tool path answers until then.
+- M2: "Builds on", "What the code does today", decision 5's citation, decision 8 and "Earlier decisions this reverses" restated as the tree at `54fdaa13` has them.
+- L1: decision 2 names a short spelling as an end at its own path; one test.
+- L2: decision 7 reports a storage refusal at a seam address at the tool end's face address; one test.
+- L3: decision 5 says an anchor written before a storage refusal stays; the table's test narrowed and one test added.
+- L4: decision 9 says a dressed node carries the columns named; one test.
+- L5: the Cost states the lock for the call's transaction, with the review's text.
 
 ## Verdict
 
