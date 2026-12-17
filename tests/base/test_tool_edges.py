@@ -349,6 +349,12 @@ async def test_an_anchor_made_through_a_session_is_no_change_of_the_session() ->
     async with storage._host.session_factory() as reader:
         noted = (await reader.execute(select(table.c.path))).scalars().all()
     assert ANCHOR not in noted and "/.vfs/bin" not in noted
+    # A rewind of the turn is not blocked by the anchor, and leaves the anchor and the edge.
+    rewound = await session.rewind(before_turn="msg_1", files=True)
+    assert rewound.edges == 1 and rewound.files is not None and rewound.files.success, rewound.files
+    assert (await storage.stat(path=Path(ANCHOR), authority=SYSTEM)).rows != ()
+    walked = await fs.traverse("outbound", "/a.md", authority=SYSTEM)
+    assert _walked(walked)[0] == {"/a.md": 0, "/bin/publish": 1}
     await fs.close()
 
 
