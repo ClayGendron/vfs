@@ -577,6 +577,10 @@ class SessionGuard:
         """The underlying file system's ``hop_budget``: a session's line nests scripts as deep as its file system."""
         return self._fs.hop_budget()
 
+    def keeps_homes(self) -> bool:
+        """The underlying file system's answer: a session's line has the home its caller has."""
+        return self._fs.keeps_homes()
+
     async def exec_takes_input(
         self,
         path: str,

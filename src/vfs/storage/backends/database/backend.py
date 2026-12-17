@@ -1159,7 +1159,7 @@ class DatabaseStorage:
             mint=self._host.mint,
             instant=datetime.now(UTC),
             path=path,
-            keeps_folders=self._host.keeps_folders,
+            kept=self._host.kept_apart,
         )
         result = self._host.take_advisories(outcome.result)
         # The retention pass at the trash's head also gives back the space of expired kept answers,

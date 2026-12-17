@@ -192,6 +192,7 @@ from vfs.paths import (
     TRASH_VIEW,
     VIEW_ROOT_NAMES,
     Path,
+    beneath_home,
     byte_length,
     check_mount_target_path,
     is_face_trash_path,
@@ -294,6 +295,7 @@ from vfs.storage import (
     StorageBackend,
     SupportsClose,
     SupportsHolds,
+    SupportsHomes,
     SupportsInstallExtensions,
     SupportsRecordPlace,
     SupportsSessionChanges,
@@ -370,6 +372,7 @@ _RECORD_NOT_ENDED: Final = (
 )
 _WRITE_GUARD_DETAIL: Final = "write_guard is True or False"
 _NO_MOUNT_AT_TMP: Final = "no storage is mounted at or beneath /tmp: every session's folder is kept in the root storage"
+_NO_POSTURE_AT_HOME: Final = "a posture at or beneath /home is set by the system alone: a caller shares by a grant"
 _NO_RIGHT_AT_TMP: Final = "no right is stored at or beneath /tmp: a session's folder is reached through its session"
 
 # A write that states the executable bit, to a mount whose storage keeps none, is refused with these words.
@@ -520,6 +523,13 @@ class AsyncVirtualFileSystem(Kernel):
     ``log_lifetime`` does not change any mount's ``history_days``. A host that shortens one sets the other with
     ``set_history_days``.
 
+    ``homes`` gives each named caller a :term:`home`, ``/home/<owner's segment>`` in the root storage, where it may
+    always write without a grant: the root storage makes it at the caller's first write beneath it, ``/home`` is
+    closed to everyone the first time a home is made unless a host set a posture there, each caller is shown of
+    another's home only what was shared with it by a grant, and a line's ``HOME`` names it. A set of subjects, the
+    system and a caller with no name have none. It is on by default; ``homes=False``, or a root storage that keeps no
+    homes, gives no caller a home, and ``/home`` is then an ordinary directory a host governs by its own grants.
+
     ``session_lifetime`` is how long a :term:`session` lives after its last use, one year by default, or ``None``
     for a session that never expires for its age. It is this process's value and is stored nowhere, so of two
     processes on one database the shorter wins. It is a floor too: only ``destroy`` of the root's trash ends a
@@ -585,6 +595,7 @@ class AsyncVirtualFileSystem(Kernel):
         log_text: bool = True,
         log_lifetime: timedelta | None = LOG_LIFETIME,
         session_lifetime: timedelta | None = SESSION_LIFETIME,
+        homes: bool = True,
     ) -> None:
         self._session_lifetime = checked_lifetime(session_lifetime)
         validated_log, validated_text, validated_lifetime = validate_log_options(
@@ -656,6 +667,11 @@ class AsyncVirtualFileSystem(Kernel):
             self._folder_keeper = storage
             self._endings_by_name.append(self._end_session_folders)
         self._endings_by_life.append(self._end_session_changes)
+        # A root that keeps homes gives each named caller its own directory beneath /home from now on.
+        self._homes = False
+        if homes and isinstance(storage, SupportsHomes):
+            storage.keep_homes()
+            self._homes = True
         self._class_name = self.__class__.__name__
         warn_if_system_default(default_authority)
 
@@ -3467,6 +3483,10 @@ class AsyncVirtualFileSystem(Kernel):
         """
         return self._hop_budget_default
 
+    def keeps_homes(self) -> bool:
+        """Whether this file system gives each named caller a home beneath ``/home``, as ``homes`` says."""
+        return self._homes
+
     def default_authority(self) -> Authority | None:
         """The ``default_authority`` this file system was built with, or ``None`` when it was built without one.
 
@@ -3993,6 +4013,9 @@ class AsyncVirtualFileSystem(Kernel):
 
         The call returns a :class:`Grants`. Its ``grants`` holds the grant written for everyone, and its ``relabel``
         what the relabel of the entries beneath did, once that has run. The caller must hold ``read_write`` at ``path``.
+        Where the file system keeps homes, a posture at or beneath ``/home`` is set by the system alone, and every
+        other caller is refused ``permission_denied`` there with nothing written: an owner shares from its home by
+        :meth:`grant`.
         """
         call: dict[str, object] = {"path": path, "posture": posture, "authority": authority}
         wrong = self._gate_params("set_posture", **call)
@@ -4498,6 +4521,14 @@ class AsyncVirtualFileSystem(Kernel):
             and beneath_tmp(terminal.rel if terminal.mount.path == ROOT else full)
         ):
             return refused(op, classified(ErrorKind.invalid, full, detail=_NO_RIGHT_AT_TMP))
+        if (
+            op == "set_posture"
+            and self._homes
+            and terminal.mount.path == ROOT
+            and beneath_home(terminal.rel)
+            and not caller_for(authority, self._default_authority, op=op).is_system
+        ):
+            return refused(op, classified(ErrorKind.permission_denied, full, detail=_NO_POSTURE_AT_HOME))
         if op not in _MEMBERSHIP_OPS and (live_trash := strip_face_trash_head(full)) is not None:
             detail = (
                 f"no right is stored beneath '{TRASH_VIEW}': "

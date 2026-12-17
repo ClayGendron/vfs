@@ -45,11 +45,12 @@ applies.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar
 
 from sqlalchemy import and_, bindparam, column, not_, or_, select, true, values
 
 from vfs.paths import (
+    HOME_ROOT,
     MAX_PATH_LENGTH,
     METADATA_ROOT,
     ROOT,
@@ -349,6 +350,30 @@ def outside_tmp(entry: FromClause, profile: DialectProfile, *, keeps_folders: bo
     by a search whatever flags its row holds. The term compares a path each statement already reads.
     """
     return [not_(descendants(entry.c.path, TMP_ROOT, profile))] if keeps_folders else []
+
+
+class KeptApart(NamedTuple):
+    """The directories of a root storage that a named caller's retention pass leaves to the system's."""
+
+    folders: bool = False
+    """Whether the storage keeps session folders, beneath ``/tmp``."""
+    homes: bool = False
+    """Whether the storage keeps homes, beneath ``/home``."""
+
+
+NOTHING_KEPT: Final = KeptApart()
+"""A storage that keeps neither, as every mount but a kernel's root is."""
+
+
+def outside_kept(entry: FromClause, profile: DialectProfile, kept: KeptApart) -> list[ColumnElement[bool]]:
+    """The terms that leave out every row beneath ``/tmp`` and ``/home``, one for each the storage keeps.
+
+    A named caller's retention pass judges no right per row, so it carries them and destroys
+    nothing a session or a home holds; the system's pass carries none. Each term compares a path
+    the statement already reads.
+    """
+    roots = [root for root, held in ((TMP_ROOT, kept.folders), (HOME_ROOT, kept.homes)) if held]
+    return [not_(descendants(entry.c.path, root, profile)) for root in roots]
 
 
 def descendant_filter(entry: Table, root: str, profile: DialectProfile) -> ColumnElement[bool]:

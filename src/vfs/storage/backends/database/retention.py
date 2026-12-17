@@ -38,6 +38,7 @@ from sqlalchemy import case, delete, func, select
 from vfs.paths import TRASH_ROOT, Path
 from vfs.results import Change, ErrorKind, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.cutoffs import EARLIEST_UTC, as_utc, retention_cutoff
+from vfs.storage.backends.database.descent import NOTHING_KEPT, KeptApart
 from vfs.storage.backends.database.dialects import StaleSnapshot
 from vfs.storage.backends.database.labels import watch_postures
 from vfs.storage.backends.database.membership import membership
@@ -118,7 +119,7 @@ async def reclaim_orphans(
     limit: int,
     open_only: bool,
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
-    keeps_folders: bool = False,
+    kept: KeptApart = NOTHING_KEPT,
 ) -> tuple[Rows[Change], str | None, int]:
     """Reclaim one key-ordered window of aged orphans from *phase*'s table inside one serialized transaction.
 
@@ -140,7 +141,7 @@ async def reclaim_orphans(
     await serialize(session, tables.lock)
     if gate is not None and (refusals := await gate(session)):
         return refused("destroy", *refusals), None, 0
-    if open_only and await posture_below_open(session, tables, keeps_folders=keeps_folders):
+    if open_only and await posture_below_open(session, tables, kept=kept):
         return refused("destroy", classified(ErrorKind.permission_denied, path)), None, 0
 
     table = _orphan_table(tables, phase)
@@ -227,7 +228,7 @@ async def reclaim_history(
     resume: str | None = None,
     open_only: bool,
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
-    keeps_folders: bool = False,
+    kept: KeptApart = NOTHING_KEPT,
 ) -> tuple[Rows[Change], ExpiredHistory]:
     """Remove one bounded slice of aged trash-history rows inside one serialized transaction.
 
@@ -239,7 +240,7 @@ async def reclaim_history(
         return refused("destroy", *refusals), ExpiredHistory(0, False)
     if open_only:
         await watch_postures(session, tables)
-        if await posture_below_open(session, tables, keeps_folders=keeps_folders):
+        if await posture_below_open(session, tables, kept=kept):
             return refused("destroy", classified(ErrorKind.permission_denied, path)), ExpiredHistory(0, False)
     cutoff_at = cutoff if isinstance(cutoff, datetime) else await cutoff(session)
     if isinstance(cutoff_at, ResultError):
@@ -265,7 +266,7 @@ async def run_retention(
     instant: datetime,
     path: Path = _TRASH_ROOT_PATH,
     stop: Callable[[], bool] | None = None,
-    keeps_folders: bool = False,
+    kept: KeptApart = NOTHING_KEPT,
 ) -> RetentionOutcome:
     """Run all retention phases in short committed slices; knows nothing of its caller and takes no advisories.
 
@@ -275,8 +276,9 @@ async def run_retention(
     On refusal, engine failure, or in-doubt commit, committed slices remain
     committed and their rows, warnings, orphan counts, and history counts are
     returned beside the failing slice's error (with zero counts from the
-    failing slice). With *keeps_folders* a named caller's pass reads no
-    posture row at ``/tmp`` and destroys no root beneath it.
+    failing slice). With *kept* a named caller's pass reads no posture
+    row the storage wrote for ``/tmp`` or ``/home`` and destroys no root
+    beneath either it keeps.
     """
     utc = as_utc(instant)
     fence = EARLIEST_UTC if (utc - EARLIEST_UTC) < ORPHAN_AGE_FENCE else utc - ORPHAN_AGE_FENCE
@@ -299,15 +301,13 @@ async def run_retention(
                     return _report(committed_rows, committed_warnings, orphans_reclaimed, history_removed)
 
             if phase == "roots":
-                roots_runner = _RootsSlice(
-                    tables, profile, membership_budget, path, utc, authority, gate, mint, keeps_folders
-                )
+                roots_runner = _RootsSlice(tables, profile, membership_budget, path, utc, authority, gate, mint, kept)
                 slice_result = await commit(roots_runner)
                 slice_reclaimed = 0
                 slice_history = 0
                 more_in_phase = roots_runner.has_more
             elif phase == "history":
-                history_runner = _HistorySlice(tables, path, utc, open_only, gate, after, keeps_folders)
+                history_runner = _HistorySlice(tables, path, utc, open_only, gate, after, kept)
                 slice_result = await commit(history_runner)
                 slice_reclaimed = 0
                 slice_history = history_runner.removed
@@ -315,7 +315,7 @@ async def run_retention(
                 after = history_runner.next_after
             else:
                 orphan_runner = _OrphanSlice(
-                    tables, profile, membership_budget, phase, path, fence, after, open_only, gate, keeps_folders
+                    tables, profile, membership_budget, phase, path, fence, after, open_only, gate, kept
                 )
                 slice_result = await commit(orphan_runner)
                 slice_reclaimed = orphan_runner.reclaimed
@@ -355,7 +355,7 @@ class _RootsSlice:
     authority: Authority
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None
     mint: VidMint
-    keeps_folders: bool = False
+    kept: KeptApart = NOTHING_KEPT
     has_more: bool = False
 
     async def __call__(self, session: AsyncSession) -> Rows[Change]:
@@ -372,7 +372,7 @@ class _RootsSlice:
             mint=self.mint,
             limit=self.membership_budget,
             now=self.utc,
-            keeps_folders=self.keeps_folders,
+            kept=self.kept,
         )
         return result
 
@@ -390,7 +390,7 @@ class _OrphanSlice:
     after: str | None
     open_only: bool
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None
-    keeps_folders: bool = False
+    kept: KeptApart = NOTHING_KEPT
     next_after: str | None = None
     reclaimed: int = 0
 
@@ -409,7 +409,7 @@ class _OrphanSlice:
             limit=self.membership_budget,
             open_only=self.open_only,
             gate=self.gate,
-            keeps_folders=self.keeps_folders,
+            kept=self.kept,
         )
         return result
 
@@ -424,7 +424,7 @@ class _HistorySlice:
     open_only: bool
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None
     after: str | None
-    keeps_folders: bool = False
+    kept: KeptApart = NOTHING_KEPT
     removed: int = 0
     has_more: bool = False
     next_after: str | None = None
@@ -442,7 +442,7 @@ class _HistorySlice:
             resume=self.after,
             open_only=self.open_only,
             gate=self.gate,
-            keeps_folders=self.keeps_folders,
+            kept=self.kept,
         )
         self.removed = expired.removed
         self.has_more = expired.has_more

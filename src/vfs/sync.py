@@ -126,6 +126,9 @@ class VirtualFileSystem(Kernel):
     ``session_lifetime`` is how long a session lives after its last use, as on
     :class:`~vfs.base.AsyncVirtualFileSystem`: one year by default, ``None`` for no expiry, and a floor that only
     ``destroy`` of the root's trash enforces.
+
+    ``homes`` gives each named caller a home beneath ``/home``, as on :class:`~vfs.base.AsyncVirtualFileSystem`: on
+    by default, and off with ``homes=False``.
     """
 
     __slots__ = ("_calls", "_closed", "_fs", "_loop", "_thread", "_warned")
@@ -150,6 +153,7 @@ class VirtualFileSystem(Kernel):
         log_text: bool = True,
         log_lifetime: timedelta | None = LOG_LIFETIME,
         session_lifetime: timedelta | None = SESSION_LIFETIME,
+        homes: bool = True,
     ) -> None:
         # Construction binds nothing to a loop, so it runs here and a refused
         # argument raises the router's own error with no thread left behind.
@@ -171,6 +175,7 @@ class VirtualFileSystem(Kernel):
             log_text=log_text,
             log_lifetime=log_lifetime,
             session_lifetime=session_lifetime,
+            homes=homes,
         )
         self._attach(router)
 
