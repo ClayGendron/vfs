@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from pydantic_core import PydanticUndefined
-from sqlalchemy import literal_column, select, union_all
+from sqlalchemy import select, union_all
 
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.models import CONTENT_KINDS, EdgeRow, Node
@@ -349,11 +349,11 @@ async def hop(
     The statement filters reached far rows directly through the view's row
     predicate (folding hidden directories into the same query under a
     partial named view) and every row passes ``holds`` at ``list``. Both
-    directions of a chunk go as one statement, each arm naming its
-    direction, so a level is one round trip. Hidden directories reached
-    across the hop are checked in one batched road probe; dialects without
-    a range source fall back to one statement per direction, the clause
-    fan and the separate directories-only probe.
+    directions of a chunk go as one statement, so a level is one round
+    trip. Hidden directories reached across the hop are checked in one
+    batched road probe; dialects without a range source fall back to one
+    statement per direction, the clause fan and the separate
+    directories-only probe.
     """
     entry = site.tables.entry
     fields = sorted((request.fetched - BODY_FIELDS - DERIVED_FIELDS) | RIGHTS_FIELDS)
@@ -363,7 +363,7 @@ async def hop(
     chunk_size = frontier_budget(site, request, extra_binds=extra_binds, arms=arms)
     groups = [request.directions] if arms > 1 else [(direction,) for direction in request.directions]
     rows: list[HopRow] = []
-    hidden_dirs: list[tuple[Direction, RowMapping]] = []
+    hidden_dirs: list[RowMapping] = []
     for directions in groups:
         for chunk in chunked(frontier, chunk_size):
             if deadline is not None and deadline.expired():
@@ -373,11 +373,10 @@ async def hop(
                 if deadline is not None and deadline.expired():
                     return rows
                 for mapping in (await session.execute(statement)).mappings():
-                    direction = directions[mapping["arm"]] if len(directions) > 1 else directions[0]
                     if view is None or view.holds(mapping, "list"):
-                        rows.append(_hop_row(mapping, direction, _node_of(mapping, view, 0)))
+                        rows.append(_hop_row(mapping, _node_of(mapping, view, 0)))
                     elif road_folded and view.derives_road and mapping["kind"] == "directory":
-                        hidden_dirs.append((direction, mapping))
+                        hidden_dirs.append(mapping)
             if not road_folded and view is not None and view.derives_road:
                 if deadline is not None and deadline.expired():
                     return rows
@@ -386,12 +385,8 @@ async def hop(
     if hidden_dirs and view is not None:
         if deadline is not None and deadline.expired():
             return rows
-        road = await view.road(session, {mapping["path"] for _, mapping in hidden_dirs})
-        rows.extend(
-            _hop_row(mapping, direction, _bare_node(mapping, 0))
-            for direction, mapping in hidden_dirs
-            if mapping["path"] in road
-        )
+        road = await view.road(session, {mapping["path"] for mapping in hidden_dirs})
+        rows.extend(_hop_row(mapping, _bare_node(mapping, 0)) for mapping in hidden_dirs if mapping["path"] in road)
     return rows
 
 
@@ -681,18 +676,17 @@ def _hop_statements(
     columns: Sequence[ColumnElement[object]],
     view: Visibility | None,
 ) -> tuple[list[Select[Any] | CompoundSelect], bool]:
-    """One chunk's hop over *directions*, each arm filtered by *view*; two arms as one, each naming its ``arm``.
+    """One chunk's hop over *directions*, each arm filtered by *view*; two arms go as one statement.
 
-    The ``arm`` column is the index of the arm's direction in *directions*,
-    sent only where there are two. Returns the view's ``road_folded`` flag
-    beside the statements; two arms are only ever asked of a view that
-    folds into one predicate.
+    A row names its arm without a column: the far node it joined is the
+    edge's target on the outbound arm and its source on the inbound one.
+    Returns the view's ``road_folded`` flag beside the statements; two arms
+    are only ever asked of a view that folds into one predicate.
     """
     arms: list[Select[Any]] = []
     road_folded = True
-    for index, direction in enumerate(directions):
-        named = [*columns, literal_column(str(index)).label("arm")] if len(directions) > 1 else columns
-        stmt = hop_statement(site, request, direction, chunk, named)
+    for direction in directions:
+        stmt = hop_statement(site, request, direction, chunk, columns)
         statements, road_folded = (
             view.filter_rows(stmt, include_directories=True) if view is not None else ([stmt], True)
         )
@@ -700,8 +694,9 @@ def _hop_statements(
     return ([union_all(*arms)] if len(directions) > 1 else list(arms)), road_folded
 
 
-def _hop_row(mapping: RowMapping, direction: Direction, far: WalkNode) -> HopRow:
-    near_id = mapping["source_id"] if direction == "outbound" else mapping["target_id"]
+def _hop_row(mapping: RowMapping, far: WalkNode) -> HopRow:
+    """The hop row of *mapping*: its near end is the edge's other end from the far node it joined."""
+    near_id = mapping["source_id"] if mapping["entry_id"] == mapping["target_id"] else mapping["target_id"]
     return HopRow(near_id, far, _edge_of(mapping))
 
 
@@ -738,7 +733,7 @@ async def _road_rows(
     if not hidden:
         return []
     road = await view.road(session, {mapping["path"] for mapping in hidden})
-    return [_hop_row(mapping, direction, _bare_node(mapping, 0)) for mapping in hidden if mapping["path"] in road]
+    return [_hop_row(mapping, _bare_node(mapping, 0)) for mapping in hidden if mapping["path"] in road]
 
 
 def _node_row(node: WalkNode, fetched: frozenset[str], mint: VidMint) -> Node:
