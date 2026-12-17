@@ -57,7 +57,7 @@ def tool_refusals(texts: Sequence[ToolText], *, keeps_tools: bool) -> list[Resul
 
 
 def tool_entries(texts: Sequence[ToolText]) -> tuple[list[Entry], list[ResultError]]:
-    """Each text as the executable file entry the write builder writes, and why each text ``Entry`` refuses is refused.
+    """Each text as the executable file entry the write builder writes, and why ``Entry`` refuses a text.
 
     Called once the paths are judged, before any statement: a text with a NUL or a lone surrogate,
     which a connected server's reply can carry, refuses the write whole, ``vfs.invalid``.

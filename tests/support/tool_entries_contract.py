@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from tests.support.integrity_contract import plant_rewrite
 from tests.support.statements import recorded
@@ -88,10 +88,16 @@ class ToolEntriesContract:
         rights = await store._record_read("rights", read)
         assert isinstance(rights, list), rights
         assert [path for path in rights if path.startswith(("/bin", "/mcp"))] == [], rights
-        statements = recorded(store)
+        changed: list[int] = []
+
+        @event.listens_for(store._host.engine.sync_engine, "after_cursor_execute")
+        def count(conn, cursor, statement, parameters, context, executemany) -> None:
+            if statement.startswith(("INSERT", "UPDATE", "DELETE")):
+                changed.append(cursor.rowcount)
+
         assert (await store.write_tools([ToolText("/bin/a", "a\n")])).success
-        marking = [sql for sql in statements.mutations() if sql.startswith("UPDATE") and " SET tool" in sql]
-        assert len(marking) == 1 and "tool IS " in marking[0].split("WHERE", 1)[1], marking
+        event.remove(store._host.engine.sync_engine, "after_cursor_execute", count)
+        assert changed and set(changed) == {0}, changed
 
     async def test_no_ordinary_verb_sets_clears_or_carries_the_mark(self, storage: StorageBackend) -> None:
         store = await _open_world(storage, tools=True)
@@ -119,6 +125,16 @@ class ToolEntriesContract:
         ]
         assert all(step.success for step in steps), [step.errors for step in steps]
         assert await _marks(store, "/bin/a", "/data/d", "/bin/c", "/data/s/tools/n") == [True, False, False, False]
+        assert (await store.write_tools([ToolText("/bin/e", "e\n"), ToolText("/bin/f/g", "g\n")])).success
+        for gone in ("/bin/a", "/bin/e", "/bin/f"):
+            assert (await store.delete(path=Path(gone), authority=SYSTEM)).success
+        steps = [
+            await store.restore(path=Path("/.vfs/trash/bin/a"), to=Path("/data/a"), authority=SYSTEM),
+            await store.restore(path=Path("/.vfs/trash/bin/e"), to=Path("/bin/h"), authority=SYSTEM),
+            await store.restore(path=Path("/.vfs/trash/bin/f"), to=Path("/data/f"), authority=SYSTEM),
+        ]
+        assert all(step.success for step in steps), [step.errors for step in steps]
+        assert await _marks(store, "/data/a", "/bin/h", "/data/f/g") == [False, False, False]
 
     async def test_the_mark_is_in_no_answer(self, storage: StorageBackend) -> None:
         store = await _open_world(storage, tools=True)

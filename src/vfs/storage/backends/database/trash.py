@@ -1521,7 +1521,7 @@ async def _restore_moved_entry(
     *,
     now: datetime,
 ) -> ResultError | None:
-    """Restore *plan.row* (and its delete-set descendants) at *plan.dest*, updating labels and parent."""
+    """Restore *plan.row* (and its delete-set descendants) at *plan.dest*, updating labels and parent, mark cleared."""
     stmt = (
         update(entry)
         .where(
@@ -1535,6 +1535,7 @@ async def _restore_moved_entry(
             name=plan.dest.name,
             ext=plan.dest.ext,
             everyone_level=label_of(plan.postures, str(plan.dest)),
+            tool=False,
             **_LIVE_AGAIN,
             version=entry.c.version + 1,
             updated_at=now,
@@ -1552,6 +1553,7 @@ async def _restore_moved_entry(
             .values(
                 path=bindparam("b_path"),
                 everyone_level=bindparam("b_level"),
+                tool=False,
                 **_LIVE_AGAIN,
             )
         )
