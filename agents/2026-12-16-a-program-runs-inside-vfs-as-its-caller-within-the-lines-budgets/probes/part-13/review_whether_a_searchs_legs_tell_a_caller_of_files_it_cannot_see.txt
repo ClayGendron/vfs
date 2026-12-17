@@ -1,0 +1,6 @@
+hidden=0: success=True rows=['/work/a.md'] scores=[1.0]
+  legs={"lexical": {"hits": 1, "terms": []}, "vector": {"tier": "native_exact", "model": "hash/blake2b-tokens-bigrams@64", "depth": 100, "hits": 0}, "fusion": "Convex({'vector': 0.5, 'lexical': 0.5})", "fused": "client", "signals": {}}
+hidden=50: success=True rows=['/work/a.md'] scores=[1.0]
+  legs={"lexical": {"hits": 1, "terms": []}, "vector": {"tier": "native_exact", "model": "hash/blake2b-tokens-bigrams@64", "depth": 100, "hits": 0}, "fusion": "Convex({'vector': 0.5, 'lexical': 0.5})", "fused": "client", "signals": {}}
+legs equal: True
+rows equal: True
