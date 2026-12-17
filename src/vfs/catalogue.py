@@ -45,7 +45,16 @@ from vfs.deadline import (
     exec_depth,
 )
 from vfs.listing import gather_settled
-from vfs.manual_search import HeadSearch, IndexCell, ManualFacts, ManualVectors, manual_facts, rank_manuals, term_index
+from vfs.manual_search import (
+    SEARCH_WALL_HINT,
+    HeadSearch,
+    IndexCell,
+    ManualFacts,
+    ManualVectors,
+    manual_facts,
+    rank_manuals,
+    term_index,
+)
 from vfs.models import EntryRow, GrepHit
 from vfs.models.entry import CALLER_FIELDS
 from vfs.offload import (
@@ -156,9 +165,6 @@ _MANUAL_META_FIELDS: Final[frozenset[str]] = frozenset({"source", "mime_type", "
 
 # Guidance on grep wall-time truncation over manuals.
 _GREP_WALL_HINT: Final = "narrow the pattern or add globs to match fewer tool manuals"
-
-# Guidance on a search whose filters the wall cut short over the paths of /bin.
-_SEARCH_WALL_HINT: Final = "narrow the globs to judge fewer tool paths"
 
 # Return kinds an async tool's conversion writes in a bounded number of characters, counted as one value each.
 _FIXED_SIZE_RETURNS: Final = (date, time, timedelta, UUID)
@@ -685,7 +691,7 @@ async def answer_bin_search(
         bare = [bare_file(catalogue.entries[name].face) for name in chosen]
         kept, completed = await judge_in_hand(gates, bare, Deadline.after(WALL_TIME_BUDGET))
         if not completed:
-            errors.append(wall_truncation(_SEARCH_WALL_HINT))
+            errors.append(wall_truncation(SEARCH_WALL_HINT))
         names_kept = {row.path.name for row in kept}
         chosen = [name for name in chosen if name in names_kept]
     seams = [

@@ -64,6 +64,7 @@ class Scripted:
         self.query_hold: asyncio.Event | None = None
         self.fail = False
         self.query_fails = False
+        self.queries_cancelled = 0
 
     def estimate_tokens(self, text: str) -> int:
         return max(1, len(text) // 4)
@@ -71,7 +72,11 @@ class Scripted:
     async def embed_query(self, text: str) -> list[float]:
         self.queries.append(text)
         if self.query_hold is not None:
-            await self.query_hold.wait()
+            try:
+                await self.query_hold.wait()
+            except asyncio.CancelledError:
+                self.queries_cancelled += 1
+                raise
         if self.query_fails:
             raise RuntimeError("the query embedder is down")
         return self._vector(text)
@@ -523,6 +528,29 @@ async def test_a_query_the_embedder_does_not_answer_is_ranked_by_words(
     silent = [error for error in result.errors if EMBEDDER_SILENT in error.message]
     assert len(silent) == 1
     assert (silent[0].kind, silent[0].severity) == (ErrorKind.unavailable, Severity.warning)
+    await fs.close()
+
+
+async def test_a_cancelled_search_leaves_no_query_embedding_running() -> None:
+    embedder = Scripted()
+    fs = AsyncVirtualFileSystem(tool_embedder=embedder)
+    fs.add_tool(_tool("send_email", "Send an email."))
+    await _embedded(fs)
+    embedder.query_hold = asyncio.Event()
+    search = asyncio.create_task(fs.search("send an email", authority=ANN))
+    for _turn in range(500):
+        if embedder.queries:
+            break
+        await asyncio.sleep(0.01)
+    assert embedder.queries == ["send an email"]
+    search.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await search
+    for _turn in range(500):
+        if embedder.queries_cancelled:
+            break
+        await asyncio.sleep(0.01)
+    assert embedder.queries_cancelled == 1
     await fs.close()
 
 

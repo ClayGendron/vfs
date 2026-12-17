@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 from typing import TYPE_CHECKING, Any
@@ -13,6 +14,7 @@ from vfs.embedding.provider import Embedded
 from vfs.manual_search import (
     TOOL_REGION_BYTES,
     ManualVectors,
+    QueryVector,
     build_term_index,
     fuse_legs,
     manual_facts,
@@ -216,15 +218,26 @@ class _Capped:
     def __init__(self, shape: str = "right") -> None:
         self.shape = shape
         self.batches: list[list[str]] = []
+        self.query_hold: asyncio.Event | None = None
+        self.queries = 0
+        self.fail_batches: set[int] = set()
+        self.estimate_fails = False
 
     def estimate_tokens(self, text: str) -> int:
+        if self.estimate_fails:
+            raise RuntimeError("no estimate")
         return len(text)
 
     async def embed_query(self, text: str) -> list[float]:
+        self.queries += 1
+        if self.query_hold is not None:
+            await self.query_hold.wait()
         return [1.0, 0.0]
 
     async def embed_documents(self, texts: Sequence[str]) -> Embedded:
         self.batches.append(list(texts))
+        if len(self.batches) in self.fail_batches:
+            raise RuntimeError("down")
         if self.shape == "short":
             return Embedded([[1.0, 0.0]] * (len(texts) - 1), 0)
         if self.shape == "wide":
@@ -267,3 +280,60 @@ def test_a_swap_outside_a_running_loop_starts_nothing() -> None:
 
 def test_no_vector_held_scores_nothing() -> None:
     assert score_vectors([1.0, 0.0], [], b"", {}, depth=10) == {}
+
+
+async def test_a_query_vector_is_cancelled_once_no_head_waits_on_it() -> None:
+    provider = _Capped()
+    provider.query_hold = asyncio.Event()
+    query = QueryVector(provider, "count")
+    first = asyncio.create_task(query.get())
+    second = asyncio.create_task(query.get())
+    await asyncio.sleep(0)
+    first.cancel()
+    await asyncio.sleep(0)
+    provider.query_hold.set()
+    assert await second == [1.0, 0.0]
+    assert provider.queries == 1
+    provider.query_hold = asyncio.Event()
+    alone = QueryVector(provider, "count")
+    waiter = asyncio.create_task(alone.get())
+    await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    provider.query_hold.set()
+    assert await alone.get() == [1.0, 0.0]
+    assert provider.queries == 3
+
+
+async def test_a_batch_that_succeeds_resets_the_providers_wait(caplog: pytest.LogCaptureFixture) -> None:
+    now = [0.0]
+    provider = _Capped()
+    provider.fail_batches = {1, 3}
+    vectors = ManualVectors(provider, clock=lambda: now[0])
+    texts = {"k1": "ab", "k2": "cd", "k3": "e"}
+    with caplog.at_level(logging.WARNING, logger="vfs.manual_search"):
+        vectors.want(lambda: texts)
+        await vectors.settled()
+        now[0] = manual_search.EMBED_RETRY_FIRST_S
+        vectors.want(lambda: texts)
+        await vectors.settled()
+    assert len(vectors) == 2
+    assert len(caplog.records) == 2
+    now[0] += manual_search.EMBED_RETRY_FIRST_S
+    vectors.want(lambda: texts)
+    await vectors.settled()
+    assert len(vectors) == 3
+
+
+async def test_a_provider_whose_estimate_raises_waits_as_a_failed_batch(caplog: pytest.LogCaptureFixture) -> None:
+    provider = _Capped()
+    provider.estimate_fails = True
+    vectors = ManualVectors(provider, clock=lambda: 0.0)
+    with caplog.at_level(logging.WARNING, logger="vfs.manual_search"):
+        vectors.want(lambda: {"k1": "ab"})
+        await vectors.settled()
+    assert (len(vectors), provider.batches) == (0, [])
+    assert [record.getMessage() for record in caplog.records] == [
+        "the tool embedder failed (RuntimeError); manuals are ranked by their words until it answers"
+    ]

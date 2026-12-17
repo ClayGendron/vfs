@@ -7,17 +7,20 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from tests.base.test_tool_search import Scripted
 from tests.mcp_servers.test_directory import FakeOwner, _install_fake, _maps_snapshot
-from tests.support.mcp_http import RecordingServer
+from tests.support.mcp_http import RecordingServer, json_reply, ok
 from tests.support.per_caller import CountingStore
-from vfs import AsyncVirtualFileSystem, Authority, Principal
+from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal
 from vfs.embedding import HashEmbeddingProvider
-from vfs.manual_search import MCP_EMBED_FLOOR_MS, ServerBudget, manual_facts
+from vfs.manual_search import MCP_EMBED_FLOOR_MS, IndexCell, ServerBudget, manual_facts
 from vfs.mcp_servers import fanout as fanout_module
 from vfs.mcp_servers import transport as transport_module
 from vfs.results import ErrorKind, Ranking, Severity
 
 if TYPE_CHECKING:
+    import httpx2
+
     from vfs.paths import Path
 
 SYSTEM = Authority.system()
@@ -66,22 +69,27 @@ async def test_a_peers_manual_is_bounded_in_what_is_embedded(caplog: pytest.LogC
     budget = ServerBudget("maps", HashEmbeddingProvider(8), limit=2, clock=lambda: now[0])
     secret = "a manual the peer wrote"
     tools = [(f"tool{n}", manual_facts(f"{secret} {n}")) for n in range(3)]
+    other = [*tools, ("tool3", manual_facts(f"{secret} 3"))]
+    ann_walk, ben_walk = IndexCell(), IndexCell()
     with caplog.at_level(logging.WARNING, logger="vfs.manual_search"):
-        first = budget.pending(tools)
+        first = budget.pending(tools, ann_walk)
         assert len(first) == 2
         budget.vectors.want(lambda: first)
         await budget.vectors.settled()
         assert len(budget.vectors) == 2
-        assert budget.pending(tools) == {}
+        for _turn in range(2):
+            assert budget.pending(tools, ann_walk) == {}
+            assert budget.pending(other, ben_walk) == {}
     assert [record.getMessage() for record in caplog.records] == [
-        "1 tool manuals of the server maps were not embedded; they are ranked by words"
+        "1 tool manuals of the server maps were not embedded; they are ranked by words",
+        "2 tool manuals of the server maps were not embedded; they are ranked by words",
     ]
     assert all(secret not in record.getMessage() for record in caplog.records)
     budget.vectors.keep({tools[1][1].key})
     changed = [("tool0", manual_facts(f"{secret} again")), tools[1], tools[2]]
-    assert list(budget.pending(changed)) == [tools[2][1].key]
+    assert list(budget.pending(changed, IndexCell())) == [tools[2][1].key]
     now[0] = MCP_EMBED_FLOOR_MS / 1000.0
-    assert list(budget.pending(changed)) == [changed[0][1].key]
+    assert list(budget.pending(changed, IndexCell())) == [changed[0][1].key]
 
 
 async def test_a_search_starts_a_due_walk_and_does_not_wait() -> None:
@@ -142,9 +150,13 @@ async def test_an_anonymous_caller_is_shown_a_servers_tools_by_its_directories()
     try:
         assert "/mcp/maps/tools/geocode" in _paths(await fs.search("coordinates", authority=anonymous))
         assert (await fs.set_posture("/mcp/maps/tools", "list", authority=SYSTEM)).success
-        assert (await fs.grant("/mcp/maps/tools/geocode", "anyone", "read", authority=SYSTEM)).success
+        assert (await fs.set_posture("/mcp/maps/tools/geocode", "read", authority=SYSTEM)).success
+        assert (await fs.read("/mcp/maps/tools/geocode", authority=anonymous)).success
         hidden = await fs.search("coordinates", authority=anonymous)
         assert "/mcp/maps/tools/geocode" not in _paths(hidden)
+        assert "/mcp/maps/tools/geocode" not in _paths(
+            await fs.search("coordinates", paths=["/mcp"], authority=anonymous)
+        )
         assert "/mcp/maps/tools/geocode" in _paths(await fs.search("coordinates", authority=SYSTEM))
     finally:
         await fs.close()
@@ -175,5 +187,101 @@ async def test_a_server_connected_without_vectors_is_ranked_beside_one_with_them
         found = await fs.search("coordinates for a place", paths=["/mcp"], authority=SYSTEM)
         assert {"/mcp/maps/tools/geocode", "/mcp/roads/tools/geocode"} <= set(_paths(found))
         assert found.legs is not None and found.legs["vector"]["hits"] is not None
+    finally:
+        await fs.close()
+
+
+async def test_a_failed_rights_question_is_the_heads_failure_at_mcp(monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage, tool_vectors=False)
+    assert (await fs.write(path="/coordinates.md", content="coordinates of a place")).success
+    _install_fake(fs, FakeOwner(_maps_snapshot()))
+
+    async def broken(**_kwargs: Any) -> Any:
+        raise RuntimeError("the grants table is gone")
+
+    monkeypatch.setattr(storage, "rungs_at", broken)
+    try:
+        for roots in (["/mcp"], ["/mcp/maps"], ["/mcp/maps/tools/geocode"]):
+            scoped = await fs.search("coordinates", paths=roots, authority=ANN)
+            assert scoped.success is False, roots
+            assert [(error.kind, error.severity) for error in scoped.errors] == [
+                (ErrorKind.unavailable, Severity.error)
+            ], roots
+        unscoped = await fs.search("coordinates", authority=ANN)
+        assert unscoped.success is True
+        assert _paths(unscoped) == ["/coordinates.md"]
+        assert [(error.kind, error.severity) for error in unscoped.errors] == [
+            (ErrorKind.unavailable, Severity.warning)
+        ]
+    finally:
+        await fs.close()
+
+
+async def test_a_search_that_ranks_no_tool_of_a_server_starts_no_walk() -> None:
+    fs = AsyncVirtualFileSystem(tool_vectors=False)
+    owner = FakeOwner(_maps_snapshot())
+    _install_fake(fs, owner)
+    try:
+        assert (await fs.set_posture("/mcp/maps", "none", authority=SYSTEM)).success
+        hidden = await fs.search("coordinates", authority=Authority.anonymous())
+        assert "/mcp/maps/tools/geocode" not in _paths(hidden)
+        missed = await fs.search("zzzz", paths=["/mcp"], authority=SYSTEM)
+        assert missed.rows == ()
+        assert owner.refresh_calls == 0
+        await fs.search("coordinates", paths=["/mcp"], authority=SYSTEM)
+        assert owner.refresh_calls == 1
+    finally:
+        await fs.close()
+
+
+def _tools_by_caller(server: RecordingServer) -> None:
+    """Have *server* list, for each caller's token, ``act`` described for that caller, ``share``, and two of its own."""
+
+    def _tools(request: httpx2.Request, body: Any) -> httpx2.Response:
+        token = request.headers.get("authorization", "Bearer none").removeprefix("Bearer ")
+        actor = token.split("-")[1] if token.startswith("tok-") else "none"
+        host = request.url.host
+        described = [
+            ("act", f"Act for {actor} at {host}."),
+            ("share", f"Share a note at {host}."),
+            (f"{actor}1", f"First of {actor} at {host}."),
+            (f"{actor}2", f"Second of {actor} at {host}."),
+        ]
+        tools = [{"name": name, "description": text, "inputSchema": {"type": "object"}} for name, text in described]
+        return json_reply(request, ok(body.get("id"), {"tools": tools}))
+
+    server.override["tools/list"] = _tools
+
+
+async def test_a_per_caller_servers_vectors_are_bounded_across_its_callers(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _recording(monkeypatch)
+    _tools_by_caller(server)
+    provider = Scripted()
+    fs = AsyncVirtualFileSystem(tool_embedder=provider)
+    try:
+        await fs.add_mcp("mail", URL, credentials=CountingStore())
+        await fs.add_mcp("quiet", URL.replace("mail", "quiet"), credentials=CountingStore(), embed=False)
+        budget = fs._mcp_budgets["mail"]
+        monkeypatch.setattr(budget, "_limit", 5)
+        for name in ("mail", "quiet"):
+            await fs.grant(f"/mcp/{name}", "anyone", "contribute", authority=SYSTEM)
+        for who in (ANN, BEN):
+            for name in ("mail", "quiet"):
+                assert (await fs.exec(f"/mcp/{name}/tools/act", authority=who)).success
+        await fs.search("act", paths=["/mcp"], authority=ANN)
+        await budget.vectors.settled()
+        assert len(budget.vectors) == 4
+        await fs.search("act", paths=["/mcp"], authority=BEN)
+        await budget.vectors.settled()
+        assert len(budget.vectors) == 5
+        await fs.search("act", paths=["/mcp"], authority=ANN)
+        await budget.vectors.settled()
+        assert len(budget.vectors) == 5
+        sent = provider.documents
+        assert len(sent) == 5
+        assert sum("Act for" in text for text in sent) == 1
+        assert sum("Share a note" in text for text in sent) == 1
+        assert not [text for text in sent if "quiet.example" in text]
     finally:
         await fs.close()

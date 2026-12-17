@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from vfs import deadline as vfs_deadline
 from vfs.chain import judge_in_hand
-from vfs.manual_search import HeadSearch, ManualPart, ServerBudget, rank_parts
+from vfs.manual_search import SEARCH_WALL_HINT, HeadSearch, ManualPart, ServerBudget, rank_parts
 from vfs.mcp_servers.directory import (
     ABOVE_DETAIL,
     MCP_HEAD,
@@ -79,8 +79,6 @@ _GREP_WALL_HINT: Final = "narrow the pattern or add globs to match fewer server 
 _LIST_RANK: Final = LEVEL_RANK["list"]
 _READ_RANK: Final = LEVEL_RANK["read"]
 _RUN_RANK: Final = LEVEL_RANK["contribute"]
-# Guidance on a search's wall-time truncation while its filters are judged at the servers' tools.
-_SEARCH_WALL_HINT: Final = "narrow the globs to judge fewer tool paths"
 
 
 # ---------------------------------------------------------------------------
@@ -200,7 +198,7 @@ async def answer_mcp_search(
                 vfs_deadline.Deadline.after(vfs_deadline.WALL_TIME_BUDGET),
             )
             if not completed:
-                errors.append(wall_truncation(_SEARCH_WALL_HINT))
+                errors.append(wall_truncation(SEARCH_WALL_HINT))
             faces = {row.path for row in kept}
             chosen = [(name, leaf) for name, leaf in chosen if leaf.face in faces]
         if not chosen:
@@ -214,11 +212,13 @@ async def answer_mcp_search(
         rungs = await ask_mcp_rungs(mount, dedup_seams(seams), who)
     except RungsRefusalError as exc:
         return refused("search", *exc.errors)
+    except Exception as exc:
+        failed = classified(ErrorKind.unavailable, MCP_HEAD, detail=f"the rights question failed: {type(exc).__name__}")
+        return refused("search", failed)
     parts: list[ManualPart] = []
     searched: list[tuple[ServerSource, ServerSnapshot]] = []
     for name in dict.fromkeys(name for name, _leaf in chosen):
         owner, snap = snaps[name]
-        owner.maybe_refresh()
         index = snap.search_index.index
         assert index is not None
         readable = {
@@ -232,16 +232,17 @@ async def answer_mcp_search(
         if budget is not None and not (isinstance(servers, CallerServers) and servers.acts_as_caller(name)):
             budget.vectors.keep_for(index)
         tools = tuple((tool, snap.tools[tool].facts) for tool in snap.tool_names)
-        pending = partial(budget.pending, tools) if budget is not None else dict
+        pending = partial(budget.pending, tools, snap.search_index) if budget is not None else dict
         parts.append(ManualPart(index, readable, None if budget is None else budget.vectors, pending))
         searched.append((owner, snap))
     found = await rank_parts(parts, search, errors=errors)
     hit = {row.path for row in found.rows}
-    stale = [
-        stale_warning(snap)
-        for owner, snap in searched
-        if owner.is_stale and any(snap.tools[tool].face in hit for tool in snap.tool_names)
+    ranked = [
+        (owner, snap) for owner, snap in searched if any(snap.tools[tool].face in hit for tool in snap.tool_names)
     ]
+    for owner, _snap in ranked:
+        owner.maybe_refresh()
+    stale = [stale_warning(snap) for owner, snap in ranked if owner.is_stale]
     return found.model_copy(update={"errors": [*found.errors, *stale]}) if stale else found
 
 

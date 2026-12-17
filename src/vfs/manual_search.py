@@ -57,6 +57,9 @@ EMBED_RETRY_FIRST_S: Final = 0.25
 EMBED_RETRY_LAST_S: Final = 30.0
 """The longest wait between two tries of a provider that keeps failing, in seconds."""
 
+SEARCH_WALL_HINT: Final = "narrow the globs to judge fewer tool paths"
+"""The hint of the truncation a search carries when the wall cut short the judging of its filters at a head's tools."""
+
 EMBEDDER_SILENT: Final = "the tools were ranked by their words alone; the embedder did not answer"
 """The detail of the record a search carries when the query's vector could not be had."""
 
@@ -155,9 +158,10 @@ class TermIndex:
 
 @dataclass(slots=True)
 class IndexCell:
-    """Where a snapshot keeps its term index once a search has built it."""
+    """Where a snapshot keeps its term index once a search has built it, and the count of its texts held back."""
 
     index: TermIndex | None = None
+    held_back: int = 0
 
 
 def build_term_index(paths: Sequence[Path], facts: Sequence[ManualFacts]) -> TermIndex:
@@ -282,9 +286,9 @@ class ManualVectors:
 
     A text with no vector is embedded by one task, started by a search, in batches inside the provider's
     caps. A batch that raises leaves its texts with none, logs one ``WARNING`` for a run of failures, and
-    sets an instant before which no batch is sent, 250 ms doubling to 30 s; no timer runs, and the next
-    search at or after the instant starts the task again. *clock* reads seconds, by default on the clock
-    the deadlines read; *on_held* is told each key a vector is held under.
+    sets an instant before which no batch is sent, 250 ms doubling to 30 s until a batch succeeds; no
+    timer runs, and the next search at or after the instant starts the task again. *clock* reads seconds,
+    by default on the clock the deadlines read; *on_held* is told each key a vector is held under.
     """
 
     def __init__(
@@ -357,7 +361,12 @@ class ManualVectors:
 
     async def _embed(self, pending: Callable[[], Mapping[str, str]]) -> None:
         texts = {key: text for key, text in pending().items() if key not in self._held}
-        for batch in _batches(self.provider, texts):
+        try:
+            batches = _batches(self.provider, texts)
+        except Exception as exc:
+            self._failed(exc)
+            return
+        for batch in batches:
             try:
                 embedded = await self.provider.embed_documents([text for _key, text in batch])
                 if len(embedded.vectors) != len(batch):
@@ -372,7 +381,7 @@ class ManualVectors:
                 if self._on_held is not None:
                     self._on_held(key)
             self.generation += 1
-        self._backoff = 0.0
+            self._backoff = 0.0
 
     def _failed(self, exc: Exception) -> None:
         if self._backoff == 0.0:
@@ -390,7 +399,8 @@ class ServerBudget:
     and a tool whose text changed embedded again no sooner than ``MCP_EMBED_FLOOR_MS`` after its name was.
 
     A text held back is counted, and a ``WARNING`` that names the server and the count is logged each time
-    the count changes to one that is not zero; it carries no text the server sent.
+    the count of one snapshot's texts held back changes to one that is not zero; it carries no text the
+    server sent.
     """
 
     def __init__(
@@ -408,11 +418,13 @@ class ServerBudget:
         self._clock = _now if clock is None else clock
         self._sent: dict[str, str] = {}
         self._embedded_at: dict[str, float] = {}
-        self.skipped = 0
         self.vectors = ManualVectors(provider, clock=clock, on_held=self._held)
 
-    def pending(self, tools: Sequence[tuple[str, ManualFacts]]) -> dict[str, str]:
-        """The region texts of *tools*, each a name and its facts, that may be embedded now."""
+    def pending(self, tools: Sequence[tuple[str, ManualFacts]], cell: IndexCell) -> dict[str, str]:
+        """The region texts of *tools*, each a name and its facts, that may be embedded now.
+
+        *cell* is the snapshot's, which keeps the count of its texts held back last.
+        """
         out: dict[str, str] = {}
         skipped = 0
         held = len(self.vectors)
@@ -426,11 +438,11 @@ class ServerBudget:
                 continue
             out[facts.key] = facts.region
             self._sent[facts.key] = name
-        if skipped != self.skipped and skipped:
+        if skipped != cell.held_back and skipped:
             _log.warning(
                 "%d tool manuals of the server %s were not embedded; they are ranked by words", skipped, self.server
             )
-        self.skipped = skipped
+        cell.held_back = skipped
         return out
 
     def _held(self, key: str) -> None:
@@ -440,18 +452,30 @@ class ServerBudget:
 
 
 class QueryVector:
-    """The query's one vector for every head a search reaches, embedded once, under the wall a search's stage has."""
+    """The query's one vector for every head a search reaches, embedded once, under the wall a search's stage has.
+
+    The embedding is cancelled once every head that waits on it is cancelled, so a cancelled search
+    leaves no request to the provider open behind it.
+    """
 
     def __init__(self, provider: EmbeddingProvider, query: str) -> None:
         self._provider = provider
         self._query = query
         self._task: asyncio.Task[list[float] | None] | None = None
+        self._waiting = 0
 
     async def get(self) -> list[float] | None:
         """The query's unit vector, or ``None`` where the embedding raised or the wall passed."""
-        if self._task is None:
+        if self._task is None or self._task.cancelled():
             self._task = asyncio.get_running_loop().create_task(self._embed())
-        return await asyncio.shield(self._task)
+        task = self._task
+        self._waiting += 1
+        try:
+            return await asyncio.shield(task)
+        finally:
+            self._waiting -= 1
+            if not self._waiting and not task.done():
+                task.cancel()
 
     async def _embed(self) -> list[float] | None:
         try:
