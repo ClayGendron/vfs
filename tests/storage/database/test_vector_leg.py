@@ -402,10 +402,10 @@ class TestReferee:
         await storage.close()
         await vector_only.close()
 
-    async def test_partial_view_vector_leg_runs_one_statement_per_clause_and_matches_model_validate(
+    async def test_partial_view_vector_leg_judges_by_clause_or_fenced_visible_set_and_matches_model_validate(
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A partial view runs the vector statement once per clause, its predicate inline, on every rung and tier."""
+        """A narrow partial read carries the clause inline; a wide one on SQLite joins the fenced visible set once."""
         system = Authority.system()
         bob = Authority.of(Principal("bob"))
         files = {
@@ -434,14 +434,14 @@ class TestReferee:
                 vec_sql = [s for s in executed if "vec_distance_cosine" in s]
                 assert len(vec_sql) == 1 and "WITH visible" not in vec_sql[0]
 
-                # 2. A wide exact read: the same clause, no visible set joined.
+                # 2. A wide exact read: SQLite fences the visible set, so the statement joins it once.
                 executed.clear()
                 wide = await storage.search(query="alpha lantern", limit=5, authority=bob)
                 assert wide.success is True and all(p.startswith("/f") for p in _paths(wide))
                 vec_sql = [s for s in executed if "vec_distance_cosine" in s]
-                assert len(vec_sql) == 1 and "WITH visible" not in vec_sql[0]
+                assert len(vec_sql) == 1 and vec_sql[0].startswith("WITH visible AS MATERIALIZED")
 
-                # 3. A wide native_ann read: the clause keeps it off the index's order, with a bounded sort.
+                # 3. A wide native_ann read: the visible set keeps it off the index's order, with a bounded sort.
                 real_leg = storage._vector_leg_for
 
                 async def as_ann(query: str, *, scoped: bool):
@@ -454,7 +454,7 @@ class TestReferee:
                 ann = await storage.search(query="alpha lantern", limit=5, authority=bob)
                 assert ann.success is True and _paths(ann) == _paths(wide)
                 vec_sql = [s for s in executed if "vec_distance_cosine" in s]
-                assert len(vec_sql) == 1 and "WITH visible" not in vec_sql[0] and "LIMIT" in vec_sql[0]
+                assert len(vec_sql) == 1 and vec_sql[0].startswith("WITH visible") and "LIMIT" in vec_sql[0]
 
                 # 4. model_construct SearchHit and SearchRegion match full model_validate parity.
                 for hit in wide.rows:
@@ -469,8 +469,11 @@ class TestReferee:
 
 
 @pytest.mark.parametrize("granted", [10, 100])
-async def test_a_partial_callers_vector_statements_carry_the_clauses_predicates(tmp_path: Any, granted: int) -> None:
-    """Guards: the grant predicate as a recursive walk of each row's ancestors, opaque to the planner's estimate."""
+async def test_a_partial_callers_wide_vector_read_is_one_statement_without_an_ancestor_walk(
+    tmp_path: Any, granted: int
+) -> None:
+    """Guards: the grant predicate as a recursive walk of each row's ancestors, opaque to the planner's estimate,
+    and a statement per packed clause, each scanning every chunk on SQLite, where the fenced visible set serves."""
     system, carol = Authority.system(), Authority.of(Principal("carol"))
     files = {f"/d{n % 10}/f{n:03d}.md": f"alpha lantern topic {n}\n" for n in range(200)}
     storage = await _indexed(tmp_path, files, embedder=HashEmbeddingProvider(16))
@@ -490,6 +493,6 @@ async def test_a_partial_callers_vector_statements_carry_the_clauses_predicates(
             event.remove(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
         assert result.success is True and len(result.rows) == 5
         vectors = [statement for statement in executed if "vec_distance_cosine" in statement]
-        assert vectors and [statement for statement in vectors if "WITH RECURSIVE" in statement] == []
+        assert len(vectors) == 1 and "WITH RECURSIVE" not in vectors[0]
     finally:
         await storage.close()
