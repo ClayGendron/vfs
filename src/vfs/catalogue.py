@@ -57,6 +57,7 @@ from vfs.manual_search import (
 )
 from vfs.models import EntryRow, GrepHit
 from vfs.models.entry import CALLER_FIELDS
+from vfs.models.version import measure_text
 from vfs.offload import (
     MEASURE_OFFLOAD_ITEMS,
     ToolPlaces,
@@ -87,6 +88,7 @@ from vfs.results import (
 from vfs.results.execution import ExecStreams, run_of, writes_from_run
 from vfs.shell.manuals import manual as shell_word_manual
 from vfs.storage.grants import LEVEL_RANK
+from vfs.storage.protocol import StoredTool, ToolText
 from vfs.storage.slicing import cut_row
 from vfs.tool_context import build_tool_context
 from vfs.tool_input import (
@@ -195,6 +197,7 @@ class ShippedWord:
     manual: str
     manual_bytes: bytes
     facts: ManualFacts
+    content_hash: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,10 +263,45 @@ def shipped_catalogue() -> Catalogue:
     for name in shipped_words():
         face = Path(f"/bin/{name}")
         text = shell_word_manual(name) or ""
-        entries[name] = ShippedWord(name, face, seam_address(face), text, text.encode("utf-8"), manual_facts(text))
+        encoded = text.encode("utf-8")
+        digest = measure_text(text).content_hash
+        entries[name] = ShippedWord(name, face, seam_address(face), text, encoded, manual_facts(text), digest)
     names = tuple(entries)
     paths = tuple(entries[name].face for name in names)
     return Catalogue(entries=MappingProxyType(entries), names=names, paths=paths)
+
+
+class StartPlan(NamedTuple):
+    """What a start writes, and the paths its warning names: unmarked files it writes over, directories it skips."""
+
+    texts: tuple[ToolText, ...]
+    over_scripts: tuple[str, ...]
+    directories: tuple[str, ...]
+
+
+def differing(catalogue: Catalogue, stored: Mapping[str, StoredTool]) -> StartPlan:
+    """The entries of *catalogue* that differ from what *stored* holds at their paths, in path order.
+
+    An entry differs where no live row stands at its path, or where the row's hash, executable bit
+    or mark is not the entry's. A directory at an entry's path is skipped and named; an unmarked
+    file there is written over and named. A stored path the catalogue does not hold is left.
+    """
+    texts: list[ToolText] = []
+    over_scripts: list[str] = []
+    directories: list[str] = []
+    for name in catalogue.names:
+        entry = catalogue.entries[name]
+        path = str(entry.face)
+        row = stored.get(path)
+        if row is not None and row.kind == "directory":
+            directories.append(path)
+            continue
+        if row is not None and row.tool and row.executable and row.content_hash == entry.content_hash:
+            continue
+        if row is not None and not row.tool:
+            over_scripts.append(path)
+        texts.append(ToolText(path, entry.manual))
+    return StartPlan(tuple(texts), tuple(over_scripts), tuple(directories))
 
 
 def catalogue_pending(catalogue: Catalogue) -> dict[str, str]:
