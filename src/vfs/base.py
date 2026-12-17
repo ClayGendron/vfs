@@ -80,6 +80,7 @@ from vfs.catalogue import (
     answer_bin_takes_stdin,
     callable_by,
     catalogue_pending,
+    differing,
     dispatch_view_batch,
     dispatch_view_fanout,
     dispatch_view_single,
@@ -91,6 +92,7 @@ from vfs.deadline import (
     WALL_TIME_BUDGET,
     Deadline,
     ReadBudget,
+    clock_millis,
     current_exec_depth,
     current_read_budget,
     current_row_ceiling,
@@ -312,6 +314,7 @@ from vfs.storage import (
     SupportsRecordPlace,
     SupportsSessionChanges,
     SupportsSessionFolders,
+    SupportsToolEntries,
     TransportError,
 )
 from vfs.storage.backends.memory import InMemoryStorage
@@ -330,6 +333,7 @@ from vfs.tool_edges import (
     tool_seam,
 )
 from vfs.tool_input import TOOL_INPUT_BYTES, input_budget_run
+from vfs.tools import TOOLS_LOGGER
 from vfs.turns import decode_shell_state, encode_shell_state
 from vfs.views import GrepViewOptions, row_ceiling_warning
 
@@ -352,6 +356,13 @@ if TYPE_CHECKING:
     from vfs.vid import Vid, VidOrAbsent
 
 _log: Final = logging.getLogger(__name__)
+_tools_log: Final = TOOLS_LOGGER
+
+TOOLS_START_WAIT_MS: Final = 1000
+"""How long a call that can see ``/bin`` waits on its process's start before it is answered from what is stored."""
+
+TOOLS_RETRY_SECONDS: Final = 60
+"""How long a start that failed waits before the next call that can see ``/bin`` tries it again."""
 
 # How many more kernels the current request may enter. One is spent per
 # kernel entered and never per mount.
@@ -662,6 +673,11 @@ class AsyncVirtualFileSystem(Kernel):
         self._default_authority = default_authority
         self._mount_lock = asyncio.Lock()
         self._shadowed_lock = asyncio.Lock()
+        # The catalogue last stored, the start running and the catalogue whose start failed, with its instant.
+        self._tools_stored: Catalogue | None = None
+        self._tools_start: tuple[Catalogue, asyncio.Task[None]] | None = None
+        self._tools_failed: tuple[Catalogue, int] | None = None
+        self._tools_clock: Callable[[], int] = clock_millis
         self._shadowed_attempts = 0
         self._posture_writes: set[int] = set()
         self._removals = Removals()
@@ -979,6 +995,8 @@ class AsyncVirtualFileSystem(Kernel):
             self._rebuild_sorted_mounts()
             mcp_targets = self._mcp.drain_for_close()
         self._left_tool_tasks.cancel_all()
+        if self._tools_start is not None:
+            self._tools_start[1].cancel()
         if self._tool_vectors is not None:
             self._tool_vectors.cancel()
         for budget in self._mcp_budgets.values():
@@ -6379,6 +6397,75 @@ class AsyncVirtualFileSystem(Kernel):
             for err in held.errors
             for target in (dict.fromkeys(targets) if err.kind is ErrorKind.unauthenticated else (err.path,))
         ]
+
+    async def _tools_ready(self) -> None:
+        """Await this process's start of its catalogue for at most ``TOOLS_START_WAIT_MS``, then return.
+
+        A start is one task for each catalogue, made by the first caller that finds the catalogue unstored
+        and shared by every caller after it; a caller that leaves, by its deadline or a cancel, leaves the
+        start running. A start that failed is tried again for a new catalogue or after ``TOOLS_RETRY_SECONDS``.
+        A root that keeps no tool entries, and a closed file system, start nothing.
+        """
+        root = self._mounts.get(ROOT)
+        catalogue = self._catalogue
+        if root is None or not isinstance(root.storage, SupportsToolEntries) or catalogue is self._tools_stored:
+            return
+        failed = self._tools_failed
+        if (
+            failed is not None
+            and failed[0] is catalogue
+            and self._tools_clock() - failed[1] < TOOLS_RETRY_SECONDS * 1000
+        ):
+            return
+        start = self._tools_start
+        if start is None or start[0] is not catalogue or start[1].done():
+            start = (catalogue, asyncio.create_task(self._store_tools(root, root.storage, catalogue)))
+            self._tools_start = start
+        await asyncio.wait({start[1]}, timeout=TOOLS_START_WAIT_MS / 1000)
+
+    async def _store_tools(self, root: Mount, storage: SupportsToolEntries, catalogue: Catalogue) -> None:
+        """Write, as the system, the entries of *catalogue* that differ from what the root storage holds.
+
+        Nothing is written where the root's permission map or its masked operations refuse a write at
+        ``/bin``. Any failure is logged once on the tools logger and recorded with its instant; no caller sees it.
+        """
+        try:
+            stored = await storage.stored_tools([str(path) for path in catalogue.paths])
+            if isinstance(stored, ResultError):
+                self._tools_not_stored(catalogue, stored.message, len(catalogue.names))
+                return
+            plan = differing(catalogue, stored)
+            if plan.texts and (
+                "write" in root.deny_ops or check_writable_composed(self._permission_layers(BIN_HEAD), "write")
+            ):
+                _tools_log.warning(
+                    "the root storage is not written by this file system: %d entries of /bin differ from its tools "
+                    "and are answered as stored",
+                    len(plan.texts),
+                )
+                self._tools_stored = catalogue
+                return
+            if plan.texts:
+                written = await storage.write_tools(plan.texts)
+                if not written.success:
+                    cause = "; ".join(error.message for error in written.errors)
+                    self._tools_not_stored(catalogue, cause, len(plan.texts))
+                    return
+        except Exception as exc:
+            self._tools_not_stored(catalogue, f"{type(exc).__name__}: {exc}", len(catalogue.names))
+            return
+        if plan.over_scripts or plan.directories:
+            _tools_log.warning(
+                "the tools of /bin were stored over the unmarked files at %s and not at the directories at %s",
+                ", ".join(plan.over_scripts) or "no path",
+                ", ".join(plan.directories) or "no path",
+            )
+        self._tools_stored = catalogue
+
+    def _tools_not_stored(self, catalogue: Catalogue, cause: str, count: int) -> None:
+        """Record *catalogue*'s start as failed now, and log its cause and the count of entries not written."""
+        self._tools_failed = (catalogue, self._tools_clock())
+        _tools_log.warning("the tools of /bin were not stored, %d entries not written: %s", count, cause)
 
     async def _check_shadowed_views(self, mount: Mount) -> None:
         """Warn once per database root storage for each live row stored at a root view's name.
