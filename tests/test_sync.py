@@ -1340,3 +1340,26 @@ def test_sync_exec_with_plain_and_async_tool_contexts() -> None:
         r2 = fs.exec("/bin/async_copy", ["upper.txt", "lower.txt"], cwd="/work", authority=ann)
         assert r2.success and r2.stdout == "async:True"
         assert fs.read("/work/lower.txt", authority=ann).one().content == "mixed"
+
+
+def test_the_blocking_add_mcp_takes_credentials_and_caller_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The blocking twin hands both keywords on: a plain http endpoint and a lone pool size are each refused."""
+    seen: list[dict[str, Any]] = []
+    real_add = AsyncVirtualFileSystem.add_mcp
+
+    async def _spy(self: AsyncVirtualFileSystem, *args: Any, **kwargs: Any) -> None:
+        seen.append(kwargs)
+        await real_add(self, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncVirtualFileSystem, "add_mcp", _spy)
+    token = vfs.Credential.bearer("blocking-token")
+    fs = vfs.VirtualFileSystem()
+    try:
+        with pytest.raises(ValueError, match="https"):
+            fs.add_mcp("maps", "http://maps.example/mcp", credentials=token)
+        with pytest.raises(ValueError, match="store alone"):
+            fs.add_mcp("maps", "https://maps.example/mcp", caller_connections=4)
+    finally:
+        fs.close()
+    assert [kwargs["credentials"] for kwargs in seen] == [token, None]
+    assert [kwargs["caller_connections"] for kwargs in seen] == [None, 4]

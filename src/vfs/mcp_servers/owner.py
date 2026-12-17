@@ -50,6 +50,7 @@ from vfs.mcp_servers.transport import (
     build_http_transport,
     classify_call_error,
     classify_connect_error,
+    classify_credentialed_refusal,
     decode_resource_reply,
     extract_raw_tool_reply,
     frame_bytes_for,
@@ -65,6 +66,7 @@ from vfs.results import ErrorKind
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
 
+    from vfs.mcp_servers.carrier import Carrier
     from vfs.mcp_servers.reply import RawToolReply
 
 _log: Final = logging.getLogger(__name__)
@@ -158,6 +160,7 @@ class ServerOwner:
         self._in_flight = in_flight
         self._frame_bytes = frame_bytes_for(catalogue_bytes, resource_bytes)
         self._uri_namer = uri_namer
+        self._carrier: Carrier | None = target.carrier if isinstance(target, HttpTarget) else None
 
         self._snapshot: ServerSnapshot | None = None
         self._connected = False
@@ -603,7 +606,8 @@ class ServerOwner:
                     raise
                 return None
             if initial:
-                err = classify_connect_error(self._name, self._target, phase, exc)
+                refused = self._carrier is not None and obs.status_code == 401
+                err = classify_connect_error(self._name, self._target, phase, exc, credential_refused=refused)
                 if self._initial_ready is not None and not self._initial_ready.done():
                     self._initial_ready.set_exception(err)
                 return None
@@ -712,7 +716,8 @@ class ServerOwner:
             if not self._walk_failed_logged:
                 self._walk_failed_logged = True
                 _log.warning("mcp server %s: snapshot walk failed", self._name)
-            if breaks_connection(exc, obs):
+            refused = classify_credentialed_refusal(obs) if self._carrier is not None else None
+            if breaks_connection(exc, obs) or (refused is not None and refused.breaks_connection):
                 self._request_break(generation)
         finally:
             obs.clear_body()
@@ -740,7 +745,12 @@ class ServerOwner:
         except TimeoutError:
             result = ResourceReadResult(error_kind=ErrorKind.timeout, detail="the resource read timed out")
         except Exception as exc:
-            if isinstance(exc, sdk.InputRequiredRoundsExceededError):
+            refused = classify_credentialed_refusal(obs) if self._carrier is not None else None
+            if refused is not None:
+                result = ResourceReadResult(error_kind=refused.error_kind, detail=refused.detail)
+                if refused.breaks_connection:
+                    self._request_break(generation)
+            elif isinstance(exc, sdk.InputRequiredRoundsExceededError):
                 result = ResourceReadResult(error_kind=ErrorKind.unsupported, detail="the server asked for input")
             elif isinstance(exc, sdk.MCPError) and not breaks_connection_exc(exc) and not obs.is_session_expired():
                 # Whole connection, server JSON-RPC error reply: mark the snapshot due, at most one walk a floor.
@@ -799,16 +809,18 @@ class ServerOwner:
                 outcome = CallOutcome(reply=extract_raw_tool_reply(sdk, raw), settled=True, claim_committed=True)
         except asyncio.CancelledError:
             if not cmd.caller_cancelled and not cmd.timed_out and not cmd.reply.done():
+                # A redirect the carrier stopped ended the transport, and so this task; the server answered it.
+                refused = classify_credentialed_refusal(obs) if self._carrier is not None else None
                 outcome = CallOutcome(
-                    error_kind=ErrorKind.in_doubt,
+                    error_kind=ErrorKind.in_doubt if refused is None else refused.error_kind,
                     exit_code=1,
-                    detail=IN_DOUBT_DETAIL,
-                    settled=False,
+                    detail=IN_DOUBT_DETAIL if refused is None else refused.detail,
+                    settled=refused is not None,
                     claim_committed=True,
                 )
             return
         except Exception as exc:
-            classified_err = classify_call_error(sdk, exc, obs)
+            classified_err = classify_call_error(sdk, exc, obs, credentialed=self._carrier is not None)
             if classified_err.breaks_connection:
                 self._request_break(generation)
             outcome = CallOutcome(

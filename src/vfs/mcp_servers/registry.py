@@ -10,10 +10,13 @@ This module is not public.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from typing import TYPE_CHECKING, Any
 
 from vfs.mcp_servers import owner as owner_module
+from vfs.mcp_servers.carrier import Carrier
 from vfs.mcp_servers.transport import (
+    HttpTarget,
     require_mcp_sdk,
     resolve_server_target,
     validate_add_mcp_args,
@@ -60,6 +63,8 @@ class McpRegistry:
         catalogue_bytes: int | None = None,
         resource_bytes: int | None = None,
         in_flight: int | None = None,
+        credentials: Any = None,
+        caller_connections: int | None = None,
     ) -> None:
         """Reserve *name*, connect and walk outside *lock*, and publish into :attr:`servers`.
 
@@ -76,9 +81,16 @@ class McpRegistry:
             catalogue_bytes=catalogue_bytes,
             resource_bytes=resource_bytes,
             in_flight=in_flight,
+            credentials=credentials,
+            caller_connections=caller_connections,
         )
+        if validated.store is not None:
+            msg = "a server that acts as its caller, connected with a credential store, is not served yet"
+            raise NotImplementedError(msg)
         require_mcp_sdk()
         target = resolve_server_target(validated)
+        if validated.credential is not None and isinstance(target, HttpTarget):
+            target = dataclasses.replace(target, carrier=Carrier(target.url, validated.credential))
 
         async with lock:
             if not is_open():

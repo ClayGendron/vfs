@@ -313,6 +313,7 @@ if TYPE_CHECKING:
     from datetime import timedelta
 
     from vfs.call_ids import SessionLabel
+    from vfs.credentials import Credential, CredentialStore
     from vfs.kernel_store import Transaction
     from vfs.kernel_store.behind import BehindKind
     from vfs.mounts import AskStorage
@@ -1627,6 +1628,8 @@ class AsyncVirtualFileSystem(Kernel):
         catalogue_bytes: int | None = None,
         resource_bytes: int | None = None,
         in_flight: int | None = None,
+        credentials: Credential | CredentialStore | None = None,
+        caller_connections: int | None = None,
     ) -> None:
         """Connect an external MCP server under ``/mcp/<name>`` as a :term:`connected server`.
 
@@ -1643,17 +1646,28 @@ class AsyncVirtualFileSystem(Kernel):
         The four optional bounds default to ``MCP_LIST_FLOOR_MS`` (30,000 ms), ``MCP_CATALOGUE_BYTES``
         (16 MiB), ``MCP_RESOURCE_BYTES`` (16 MiB), and ``MCP_IN_FLIGHT`` (16).
 
+        ``credentials`` is ``None``, a :class:`~vfs.Credential` sent on every request to the server, or
+        a :class:`~vfs.CredentialStore` asked for each caller's own; a store is not served yet and
+        raises ``NotImplementedError``. A credential is sent only to an ``https`` URL or to ``http`` on
+        ``localhost``, ``127.0.0.0/8`` or ``::1``, never to a command, and only to the origin of the
+        URL: a request anywhere else, a redirect the SDK would follow to ``https`` included, is stopped
+        before a byte. A server that answers 401 to it raises ``ConnectionError`` here, and answers a
+        later call or read ``vfs.unavailable.backend`` with its connection broken; a redirect not
+        followed answers ``vfs.unavailable.backend``, settled. ``caller_connections`` is given with a
+        store alone.
+
         Connects and completes the initial snapshot walk before returning; no mount is created and
         nothing is awaited while holding the mount lock. The wait, leaving the client of a failed
         attempt included, is bounded by ``MCP_CONNECT_MS`` (30,000 ms).
 
-        Raises ``TypeError`` when ``name``, ``server``, or any bound has an invalid type (including a
-        ``bool`` bound); ``ValueError`` when the kernel is closed, ``name`` is invalid or already
-        connected or in transition, ``server`` has a disallowed URL or unresolvable command, or a bound
-        is out of range; ``ImportError`` when the ``mcp`` extra is not installed; and
+        Raises ``TypeError`` when ``name``, ``server``, ``credentials`` or any bound has an invalid type
+        (including a ``bool`` bound, and a bare ``str`` credential); ``ValueError`` when the kernel is
+        closed, ``name`` is invalid or already connected or in transition, ``server`` has a disallowed
+        URL or unresolvable command, a credential would be sent where it may not, or a bound is out of
+        range; ``ImportError`` when the ``mcp`` extra is not installed; and
         ``ConnectionError`` (with a fixed phrase and suppressed cause) when the server cannot be
-        started, cannot be reached, does not answer in time, speaks no supported protocol, or sends a
-        list that is rejected.
+        started, cannot be reached, does not answer in time, speaks no supported protocol, sends a
+        list that is rejected, or refuses the credential it was connected with.
         """
         await self._mcp.add(
             lock=self._mount_lock,
@@ -1665,6 +1679,8 @@ class AsyncVirtualFileSystem(Kernel):
             catalogue_bytes=catalogue_bytes,
             resource_bytes=resource_bytes,
             in_flight=in_flight,
+            credentials=credentials,
+            caller_connections=caller_connections,
         )
 
     async def remove_mcp(self, name: str) -> None:
