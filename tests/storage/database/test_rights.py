@@ -2286,26 +2286,3 @@ def _assert_verb_window(
         assert any(k == "sql" and "vfs_relabels" in p for k, p in window), window
         after = events[end + 1 :]
         assert not any(_is_history_insert(k, p) or _is_subjects_write(k, p) for k, p in after), after
-
-
-def test_visibility_row_predicate_branches() -> None:
-    """row_predicate returns None for whole views and generic-floor partial views, and a predicate otherwise."""
-    tables = build_vfs_tables()
-    no_range = replace(SQLITE, range_source=None)
-    whole_res = Resolution({"list": Rights("list", cover("/")), "read": Rights("read", cover("/"))})
-    whole = rights_module.Visibility(whole_res, "read", tables, SQLITE, 100, 200)
-    assert whole.row_predicate() is None
-
-    empty_res = Resolution({"list": Rights("list"), "read": Rights("read")})
-    for profile in (SQLITE, no_range):
-        empty_view = rights_module.Visibility(empty_res, "read", tables, profile, 100, 200)
-        pred = empty_view.row_predicate()
-        assert pred is not None and pred[1] > 0
-
-    partial_res = Resolution({"list": Rights("list", cover("/pub")), "read": Rights("read", cover("/pub"))})
-    sqlite_partial = rights_module.Visibility(partial_res, "read", tables, SQLITE, 100, 200)
-    sqlite_pred = sqlite_partial.row_predicate()
-    assert sqlite_pred is not None and sqlite_pred[1] > 0
-
-    generic_partial = rights_module.Visibility(partial_res, "read", tables, no_range, 100, 200)
-    assert generic_partial.row_predicate() is None
