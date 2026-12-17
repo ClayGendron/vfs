@@ -110,6 +110,11 @@
     "types": []
   },
   {
+    "term": "Per-caller server",
+    "summary": "A connected server registered with a credential store, holding one connection for each caller.",
+    "types": []
+  },
+  {
     "term": "Policy",
     "summary": "A host async function that sees each matching step before it runs and allows it, denies it, or asks its caller.",
     "types": ["Policy", "Decision"]
