@@ -391,11 +391,12 @@ class VirtualFileSystem(Kernel):
         in_flight: int | None = None,
         credentials: Credential | CredentialStore | None = None,
         caller_connections: int | None = None,
+        embed: bool | None = None,
     ) -> None:
         """Connect an external MCP server under ``/mcp/<name>`` on the wrapped kernel.
 
         See :meth:`AsyncVirtualFileSystem.add_mcp` for the accepted ``server`` shapes, optional bounds,
-        ``credentials`` and ``caller_connections``, and the ``TypeError``, ``ValueError``, ``ImportError``,
+        ``credentials``, ``caller_connections`` and ``embed``, and the ``TypeError``, ``ValueError``, ``ImportError``,
         and ``ConnectionError`` exceptions it raises.
         """
         return self._await(
@@ -409,6 +410,7 @@ class VirtualFileSystem(Kernel):
             in_flight=in_flight,
             credentials=credentials,
             caller_connections=caller_connections,
+            embed=embed,
         )
 
     def remove_mcp(self, name: str) -> None:

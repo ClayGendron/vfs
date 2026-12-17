@@ -9,10 +9,12 @@ This module is not public.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final
 
 from vfs import deadline as vfs_deadline
 from vfs.chain import judge_in_hand
+from vfs.manual_search import HeadSearch, ManualPart, ServerBudget, rank_parts
 from vfs.mcp_servers.directory import (
     ABOVE_DETAIL,
     MCP_HEAD,
@@ -49,13 +51,14 @@ from vfs.offload import MEASURE_OFFLOAD_ITEMS, call_offloaded, offload_pool, wal
 from vfs.ops import VERB_RUNGS, GrepOutputMode, Op, Rung
 from vfs.paths import ObjectKind, Path, seam_address
 from vfs.pattern_matching import PatternError, ScopeChannel, compile_gates, compile_verifier, match_texts
-from vfs.results import ErrorKind, ResultError, Rows, as_answer, classified, refused
+from vfs.results import ErrorKind, Ranking, ResultError, Rows, as_answer, classified, refused
 from vfs.storage.grants import LEVEL_RANK
 from vfs.views import (
     BARE_FIELDS,
     WALL_NARROW_HINT,
     GrepViewOptions,
     bare_directory,
+    bare_file,
     dedup_seams,
     row_ceiling_warning,
 )
@@ -65,6 +68,7 @@ if TYPE_CHECKING:
 
     from vfs.authority import Authority
     from vfs.cursor import Cursor
+    from vfs.listing import PathFilters
     from vfs.mcp_servers.directory import UnopenedServer
     from vfs.mcp_servers.owner import ServerSource
     from vfs.mounts import Mount
@@ -74,6 +78,9 @@ if TYPE_CHECKING:
 _GREP_WALL_HINT: Final = "narrow the pattern or add globs to match fewer server manuals"
 _LIST_RANK: Final = LEVEL_RANK["list"]
 _READ_RANK: Final = LEVEL_RANK["read"]
+_RUN_RANK: Final = LEVEL_RANK["contribute"]
+# Guidance on a search's wall-time truncation while its filters are judged at the servers' tools.
+_SEARCH_WALL_HINT: Final = "narrow the globs to judge fewer tool paths"
 
 
 # ---------------------------------------------------------------------------
@@ -101,13 +108,13 @@ async def answer_mcp_fanout(
     grep_options: GrepViewOptions | None = None,
     default_deadline_ms: int = 30_000,
 ) -> A:
-    """Answer a scoped ``glob``, ``grep``, or ``search`` aimed at ``/mcp`` or beneath it.
+    """Answer a scoped ``glob`` or ``grep`` aimed at ``/mcp`` or beneath it, as :func:`answer_mcp_search` a search.
 
     A ``glob`` or ``grep`` rooted at or beneath a server that acts as its caller opens the caller's
-    connection first, as a first read does; one rooted at ``/mcp`` and a ``search`` open nothing.
+    connection first, as a first read does; one rooted at ``/mcp`` opens nothing.
     """
     try:
-        if op != "search" and isinstance(servers, CallerServers):
+        if isinstance(servers, CallerServers):
             refusals, roots = await _open_beneath(servers, mount, roots, who, default_deadline_ms)
             if not roots:
                 return refused(op, *refusals, answer=answer)
@@ -133,34 +140,148 @@ async def answer_mcp_fanout(
                 ),
                 answer,
             )
-        if op == "grep":
-            assert grep_options is not None
-            return as_answer(
-                await _answer_grep(
-                    servers,
-                    mount,
-                    roots,
-                    who=who,
-                    options=grep_options,
-                    admissions=admissions,
-                    exclusions=exclusions,
-                    ext=ext,
-                    ext_not=ext_not,
-                    columns=columns,
-                    refusals=refusals,
-                ),
-                answer,
-            )
-        # Scoped search over /mcp returns an empty Ranking after root checks until ranked tool search lands.
-        errors = await _validate_search_roots(servers, mount, roots, who)
-        return answer(ops=(op,), errors=errors)
+        assert op == "grep" and grep_options is not None
+        return as_answer(
+            await _answer_grep(
+                servers,
+                mount,
+                roots,
+                who=who,
+                options=grep_options,
+                admissions=admissions,
+                exclusions=exclusions,
+                ext=ext,
+                ext_not=ext_not,
+                columns=columns,
+                refusals=refusals,
+            ),
+            answer,
+        )
     except RungsRefusalError as exc:
         return refused(op, *exc.errors, answer=answer)
 
 
 # ---------------------------------------------------------------------------
+# Ranked search over the servers' tool manuals
+# ---------------------------------------------------------------------------
+
+
+async def answer_mcp_search(
+    servers: Mapping[str, ServerSource],
+    mount: Mount,
+    roots: Sequence[Path],
+    *,
+    above: bool,
+    who: Authority,
+    filters: PathFilters,
+    search: HeadSearch,
+    budgets: Mapping[str, ServerBudget],
+) -> Ranking:
+    """Rank the manuals of the servers' tools the caller may read, for a search rooted at *roots* or above.
+
+    Only the snapshots held are read: no connection is opened, and a server that acts as its caller is
+    read through the caller's own live connection alone. The filters are judged at each tool's whole
+    path first; then one ``rungs_at`` asks the caller's rung at every tool left. A tool below ``read`` is
+    no document of the ranking. A server whose walk is due is asked to walk, and not waited for; a
+    server that answered with a stale list carries its warning.
+    """
+    admissions, exclusions, ext, ext_not, _fold = filters
+    try:
+        errors = await _validate_search_roots(servers, mount, roots, who) if roots else []
+        if any(error.is_fatal for error in errors):
+            return Ranking(ops=("search",), errors=errors)
+        snaps = {name: (owner, owner.snapshot) for name, owner in sorted(servers.items())}
+        chosen = _search_candidates(snaps, roots, whole=above or MCP_HEAD in roots)
+        if chosen and (admissions or exclusions or ext or ext_not):
+            gates = compile_gates(admissions or ("**",), exclusions, ext=ext, ext_not=ext_not)
+            kept, completed = await judge_in_hand(
+                gates,
+                [bare_file(leaf.face) for _name, leaf in chosen],
+                vfs_deadline.Deadline.after(vfs_deadline.WALL_TIME_BUDGET),
+            )
+            if not completed:
+                errors.append(wall_truncation(_SEARCH_WALL_HINT))
+            faces = {row.path for row in kept}
+            chosen = [(name, leaf) for name, leaf in chosen if leaf.face in faces]
+        if not chosen:
+            return Ranking(ops=("search",), errors=errors)
+        seams = [leaf.seam for _name, leaf in chosen]
+        if who.is_anonymous:
+            seams += [
+                MCP_SEAM_HEAD,
+                *(seam for name in {n for n, _ in chosen} for seam in _anonymous_seams(snaps, name)),
+            ]
+        rungs = await ask_mcp_rungs(mount, dedup_seams(seams), who)
+    except RungsRefusalError as exc:
+        return refused("search", *exc.errors)
+    parts: list[ManualPart] = []
+    searched: list[tuple[ServerSource, ServerSnapshot]] = []
+    for name in dict.fromkeys(name for name, _leaf in chosen):
+        owner, snap = snaps[name]
+        owner.maybe_refresh()
+        index = snap.search_index.index
+        assert index is not None
+        readable = {
+            index.positions[leaf.face]: LEVEL_RANK[rungs[leaf.seam]] >= _RUN_RANK
+            for leaf_name, leaf in chosen
+            if leaf_name == name and LEVEL_RANK[rungs[leaf.seam]] >= _READ_RANK and _shown(snap, rungs, who)
+        }
+        if not readable:
+            continue
+        budget = budgets.get(name)
+        if budget is not None and not (isinstance(servers, CallerServers) and servers.acts_as_caller(name)):
+            budget.vectors.keep_for(index)
+        tools = tuple((tool, snap.tools[tool].facts) for tool in snap.tool_names)
+        pending = partial(budget.pending, tools) if budget is not None else dict
+        parts.append(ManualPart(index, readable, None if budget is None else budget.vectors, pending))
+        searched.append((owner, snap))
+    found = await rank_parts(parts, search, errors=errors)
+    hit = {row.path for row in found.rows}
+    stale = [
+        stale_warning(snap)
+        for owner, snap in searched
+        if owner.is_stale and any(snap.tools[tool].face in hit for tool in snap.tool_names)
+    ]
+    return found.model_copy(update={"errors": [*found.errors, *stale]}) if stale else found
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _search_candidates(
+    snaps: Mapping[str, tuple[ServerSource, ServerSnapshot]], roots: Sequence[Path], *, whole: bool
+) -> list[tuple[str, LeafRef]]:
+    """The tools a search at *roots* may rank, each with its server's name; every tool where *whole*."""
+    chosen: dict[Path, tuple[str, LeafRef]] = {}
+    for name, (_owner, snap) in snaps.items():
+        leaves = subdir_leaves(snap, "tools")
+        if whole:
+            chosen.update((leaf.face, (name, leaf)) for leaf in leaves)
+            continue
+        for root in roots:
+            parsed = parse_mcp_path(root)
+            if parsed.server != name or parsed.deeper or (parsed.level != "server" and parsed.subdir != "tools"):
+                continue
+            picked = leaves if parsed.level != "leaf" else [leaf for leaf in leaves if leaf.face == parsed.face]
+            chosen.update((leaf.face, (name, leaf)) for leaf in picked)
+    return list(chosen.values())
+
+
+def _anonymous_seams(snaps: Mapping[str, tuple[ServerSource, ServerSnapshot]], name: str) -> tuple[Path, Path]:
+    """The two directories an anonymous caller must read to be shown a server's tools."""
+    snap = snaps[name][1]
+    return (snap.server_seam, snap.subdir_seam("tools"))
+
+
+def _shown(snap: ServerSnapshot, rungs: Mapping[Path, Rung], who: Authority) -> bool:
+    """Whether *who* may be shown *snap*'s tools at all: always for a named caller, by the directories otherwise."""
+    if not who.is_anonymous:
+        return True
+    return all(
+        LEVEL_RANK[rungs[seam]] >= _READ_RANK for seam in (MCP_SEAM_HEAD, snap.server_seam, snap.subdir_seam("tools"))
+    )
 
 
 def _record_cursor(cursor: Cursor | None, key: Path | None) -> None:

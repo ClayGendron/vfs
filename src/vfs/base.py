@@ -131,8 +131,9 @@ from vfs.kernel_store.stamps import STAMP_TRIMS, STAMPS, StampMeter
 from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
 from vfs.kernel_store.turns import SESSION_NOT_STORED, keep_line_state, line_state, start_turn, turns_page
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
-from vfs.manual_search import HeadSearch, ManualVectors, QueryVector
+from vfs.manual_search import HeadSearch, ManualVectors, QueryVector, ServerBudget
 from vfs.mcp_servers import (
+    MCP_HEAD,
     CallerPool,
     McpExecRuntime,
     McpRegistry,
@@ -142,6 +143,7 @@ from vfs.mcp_servers import (
     answer_mcp_exec,
     answer_mcp_fanout,
     answer_mcp_read,
+    answer_mcp_search,
     answer_mcp_takes_stdin,
 )
 from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
@@ -359,7 +361,7 @@ _SHADOWED_VIEW_PATHS: Final[tuple[Path, ...]] = tuple(Path(f"/{name}") for name 
 _ADMIN_AUTHORITY: Final = Authority.system()
 
 # The heads of the root a search reaches from above, in the order their answers are merged.
-_SEARCH_HEADS: Final[tuple[Path, ...]] = (BIN_HEAD,)
+_SEARCH_HEADS: Final[tuple[Path, ...]] = (BIN_HEAD, MCP_HEAD)
 
 # The grant verbs that change membership rows: mount-wide, so they carry no path.
 _MEMBERSHIP_OPS: frozenset[Op] = frozenset({"add_member", "remove_member"})
@@ -632,6 +634,7 @@ class AsyncVirtualFileSystem(Kernel):
             storage = InMemoryStorage()
         require_storage(storage)
         self._tool_vectors = _tool_vectors_of(storage, tool_embedder, tool_vectors)
+        self._mcp_budgets: dict[str, ServerBudget] = {}
         self._rerankers = tuple(rerankers)
         for stage in self._rerankers:
             if not isinstance(stage, Reranker):
@@ -970,6 +973,8 @@ class AsyncVirtualFileSystem(Kernel):
         self._left_tool_tasks.cancel_all()
         if self._tool_vectors is not None:
             self._tool_vectors.cancel()
+        for budget in self._mcp_budgets.values():
+            budget.vectors.cancel()
         for owner in mcp_targets.values():
             owner.signal_stop()
 
@@ -1679,6 +1684,7 @@ class AsyncVirtualFileSystem(Kernel):
         in_flight: int | None = None,
         credentials: Credential | CredentialStore | None = None,
         caller_connections: int | None = None,
+        embed: bool | None = None,
     ) -> None:
         """Connect an external MCP server under ``/mcp/<name>`` as a :term:`connected server`.
 
@@ -1707,11 +1713,16 @@ class AsyncVirtualFileSystem(Kernel):
         followed answers ``vfs.unavailable.backend``, settled. ``caller_connections`` is given with a
         store alone.
 
+        ``embed`` says whether the server's tool manuals are sent to the file system's tool embedder, so
+        ``search`` ranks them by their vectors as well as their words: ``None`` or ``True`` sends each
+        tool's first 4,096 bytes, at most ``MCP_EMBED_MANUALS`` (4,096) distinct texts held for the
+        server and a tool whose text changed sent again no sooner than ``MCP_EMBED_FLOOR_MS`` (one hour)
+        after its name was; ``False`` sends nothing, and the tools are ranked by their words alone.
         Otherwise connects and completes the initial snapshot walk before returning; no mount is created and
         nothing is awaited while holding the mount lock. The wait, leaving the client of a failed
         attempt included, is bounded by ``MCP_CONNECT_MS`` (30,000 ms).
 
-        Raises ``TypeError`` when ``name``, ``server``, ``credentials`` or any bound has an invalid type
+        Raises ``TypeError`` when ``name``, ``server``, ``credentials``, ``embed`` or any bound has an invalid type
         (including a ``bool`` bound, and a bare ``str`` credential); ``ValueError`` when the kernel is
         closed, ``name`` is invalid or already connected or in transition, ``server`` has a disallowed
         URL or unresolvable command, a credential would be sent where it may not, or a bound is out of
@@ -1720,6 +1731,9 @@ class AsyncVirtualFileSystem(Kernel):
         started, cannot be reached, does not answer in time, speaks no supported protocol, sends a
         list that is rejected, or refuses the credential it was connected with.
         """
+        if embed is not None and not isinstance(embed, bool):
+            msg = f"embed must be a bool or None, not {type(embed).__name__}"
+            raise TypeError(msg)
         await self._mcp.add(
             lock=self._mount_lock,
             is_open=lambda: bool(self._mounts),
@@ -1733,6 +1747,8 @@ class AsyncVirtualFileSystem(Kernel):
             credentials=credentials,
             caller_connections=caller_connections,
         )
+        if embed is not False and self._tool_vectors is not None:
+            self._mcp_budgets[name] = ServerBudget(name, self._tool_vectors.provider)
 
     async def remove_mcp(self, name: str) -> None:
         """Withdraw the :term:`connected server` named *name* from ``/mcp`` and close its connection.
@@ -1753,6 +1769,9 @@ class AsyncVirtualFileSystem(Kernel):
             close_timeout=self._close_timeout,
             name=name,
         )
+        budget = self._mcp_budgets.pop(name, None)
+        if budget is not None:
+            budget.vectors.cancel()
 
     def mcp_servers(self) -> tuple[str, ...]:
         """Return the names of this kernel's :term:`connected server` instances in name order."""
@@ -5178,6 +5197,8 @@ class AsyncVirtualFileSystem(Kernel):
         assert isinstance(query, str) and isinstance(limit, int)
         search = HeadSearch(query, limit, answerers > 1, columns, query_vector)
         roots = tuple(root for root in plan.views if _head_of(root) == head)
+        if head == MCP_HEAD:
+            return self._search_mcp(mount, roots, head in plan.above, filters, search, answer, authority)
         return self._search_bin(mount, roots, head in plan.above, filters, search, answer, authority)
 
     async def _search_bin(
@@ -5203,6 +5224,31 @@ class AsyncVirtualFileSystem(Kernel):
             search=search,
             vectors=self._tool_vectors,
         )
+        return as_answer(found, answer)
+
+    async def _search_mcp(
+        self,
+        mount: Mount,
+        roots: tuple[Path, ...],
+        above: bool,
+        filters: PathFilters,
+        search: HeadSearch,
+        answer: type[A],
+        authority: Authority | None,
+    ) -> A:
+        """Rank the manuals of the connected servers' tools for one search, as the caller, from their snapshots."""
+        who = caller_for(authority, self._default_authority, op="search")
+        with self._mcp.view(who) as servers:
+            found = await answer_mcp_search(
+                servers,
+                mount,
+                roots,
+                above=above,
+                who=who,
+                filters=filters,
+                search=search,
+                budgets=self._mcp_budgets,
+            )
         return as_answer(found, answer)
 
     @staticmethod

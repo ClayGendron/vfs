@@ -23,7 +23,7 @@ import hashlib
 import logging
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeVar
 
 from vfs import deadline as vfs_deadline
 from vfs.models import SearchHit, SearchRegion
@@ -60,6 +60,7 @@ EMBED_RETRY_LAST_S: Final = 30.0
 EMBEDDER_SILENT: Final = "the tools were ranked by their words alone; the embedder did not answer"
 """The detail of the record a search carries when the query's vector could not be had."""
 
+K = TypeVar("K")
 _FUSION: Final = Convex()
 _log: Final = logging.getLogger(__name__)
 _META_FIELDS: Final[frozenset[str]] = frozenset({"source", "mime_type", "size_bytes", "executable"})
@@ -81,6 +82,19 @@ class WordsLeg(NamedTuple):
     """The words leg over the readable manuals: each scored manual's BM25, and the statistics it was scored on."""
 
     scores: dict[int, float]
+    n_docs: int
+    avg_dl: float
+    df: dict[str, int]
+
+
+Doc = tuple[int, int]
+"""A manual of a ranking over several snapshots: the snapshot's place among them, and the manual's place in it."""
+
+
+class _DocsWords(NamedTuple):
+    """The words leg over the readable manuals of several snapshots, keyed by :data:`Doc`."""
+
+    scores: dict[Doc, float]
     n_docs: int
     avg_dl: float
     df: dict[str, int]
@@ -180,23 +194,8 @@ async def term_index(cell: IndexCell, manuals: Callable[[], tuple[Sequence[Path]
 
 def score_words(index: TermIndex, readable: Iterable[int], terms: Sequence[str]) -> WordsLeg:
     """BM25 of the query's distinct *terms* over the *readable* manuals, by the formula the lexical index uses."""
-    kept = set(readable)
-    n_docs = len(kept)
-    avg_dl = sum(index.facts[position].length for position in kept) / n_docs if n_docs else 0.0
-    df: dict[str, int] = {}
-    held: dict[str, list[int]] = {}
-    for term in dict.fromkeys(terms):
-        positions = [position for position in index.postings.get(term, ()) if position in kept]
-        df[term] = len(positions)
-        held[term] = positions
-    scores: dict[int, float] = {}
-    for term, positions in held.items():
-        weight = idf(df[term], n_docs)
-        for position in positions:
-            fact = index.facts[position]
-            gained = term_weight(fact.counts[term], fact.length, avg_dl, weight)
-            scores[position] = scores.get(position, 0.0) + gained
-    return WordsLeg(scores, n_docs, avg_dl, df)
+    over = _words_over([(index, set(readable))], terms)
+    return WordsLeg({position: score for (_part, position), score in over.scores.items()}, *over[1:])
 
 
 def score_vectors(
@@ -218,9 +217,9 @@ def score_vectors(
     return scores
 
 
-def fuse_legs(words: Mapping[int, float], vectors: Mapping[int, float] | None) -> dict[int, float]:
+def fuse_legs(words: Mapping[K, float], vectors: Mapping[K, float] | None) -> dict[K, float]:
     """The words leg scaled by its range, fused with the vector leg by the even split, scaled and rounded."""
-    legs: dict[str, Mapping[int, float]] = {"lexical": min_max(words)}
+    legs: dict[str, Mapping[K, float]] = {"lexical": min_max(words)}
     if vectors is not None:
         legs["vector"] = vectors
     return {key: round(score, SCORE_DECIMALS) for key, score in min_max(_FUSION.fuse(legs)).items()}
@@ -285,11 +284,18 @@ class ManualVectors:
     caps. A batch that raises leaves its texts with none, logs one ``WARNING`` for a run of failures, and
     sets an instant before which no batch is sent, 250 ms doubling to 30 s; no timer runs, and the next
     search at or after the instant starts the task again. *clock* reads seconds, by default on the clock
-    the deadlines read.
+    the deadlines read; *on_held* is told each key a vector is held under.
     """
 
-    def __init__(self, provider: EmbeddingProvider, *, clock: Callable[[], float] | None = None) -> None:
+    def __init__(
+        self,
+        provider: EmbeddingProvider,
+        *,
+        clock: Callable[[], float] | None = None,
+        on_held: Callable[[str], None] | None = None,
+    ) -> None:
         self.provider = provider
+        self._on_held = on_held
         self.generation = 0
         self._held: dict[str, bytes] = {}
         self._clock = _now if clock is None else clock
@@ -363,6 +369,8 @@ class ManualVectors:
                 return
             for (key, _text), vector in zip(batch, packed, strict=True):
                 self._held[key] = vector
+                if self._on_held is not None:
+                    self._on_held(key)
             self.generation += 1
         self._backoff = 0.0
 
@@ -375,6 +383,60 @@ class ManualVectors:
         else:
             self._backoff = min(self._backoff * 2, EMBED_RETRY_LAST_S)
         self._retry_at = self._clock() + self._backoff
+
+
+class ServerBudget:
+    """What one connected server's manuals may cost the embedder: at most ``MCP_EMBED_MANUALS`` texts held,
+    and a tool whose text changed embedded again no sooner than ``MCP_EMBED_FLOOR_MS`` after its name was.
+
+    A text held back is counted, and a ``WARNING`` that names the server and the count is logged each time
+    the count changes to one that is not zero; it carries no text the server sent.
+    """
+
+    def __init__(
+        self,
+        server: str,
+        provider: EmbeddingProvider,
+        *,
+        limit: int = MCP_EMBED_MANUALS,
+        floor_ms: int = MCP_EMBED_FLOOR_MS,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self.server = server
+        self._limit = limit
+        self._floor_s = floor_ms / 1000.0
+        self._clock = _now if clock is None else clock
+        self._sent: dict[str, str] = {}
+        self._embedded_at: dict[str, float] = {}
+        self.skipped = 0
+        self.vectors = ManualVectors(provider, clock=clock, on_held=self._held)
+
+    def pending(self, tools: Sequence[tuple[str, ManualFacts]]) -> dict[str, str]:
+        """The region texts of *tools*, each a name and its facts, that may be embedded now."""
+        out: dict[str, str] = {}
+        skipped = 0
+        held = len(self.vectors)
+        now = self._clock()
+        for name, facts in tools:
+            if facts.key in out or self.vectors.held(facts.key) is not None:
+                continue
+            last = self._embedded_at.get(name)
+            if (last is not None and now < last + self._floor_s) or held + len(out) >= self._limit:
+                skipped += 1
+                continue
+            out[facts.key] = facts.region
+            self._sent[facts.key] = name
+        if skipped != self.skipped and skipped:
+            _log.warning(
+                "%d tool manuals of the server %s were not embedded; they are ranked by words", skipped, self.server
+            )
+        self.skipped = skipped
+        return out
+
+    def _held(self, key: str) -> None:
+        name = self._sent.pop(key, None)
+        if name is not None:
+            self._embedded_at[name] = self._clock()
 
 
 class QueryVector:
@@ -407,10 +469,10 @@ class QueryVector:
 class _Scored(NamedTuple):
     """The two legs of one head's search, the fused scores, and the order the head answers in."""
 
-    words: WordsLeg
-    near: dict[int, float] | None
-    fused: dict[int, float]
-    order: list[int]
+    words: _DocsWords
+    near: dict[Doc, float] | None
+    fused: dict[Doc, float]
+    order: list[Doc]
 
 
 class HeadSearch(NamedTuple):
@@ -423,6 +485,16 @@ class HeadSearch(NamedTuple):
     query_vector: QueryVector | None
 
 
+class ManualPart(NamedTuple):
+    """One snapshot a search ranks: its index, its readable manuals each mapped to whether the caller may run
+    it, the vectors held for its texts, and the texts it would have embedded."""
+
+    index: TermIndex
+    readable: Mapping[int, bool]
+    vectors: ManualVectors | None
+    pending: Callable[[], Mapping[str, str]]
+
+
 async def rank_manuals(
     index: TermIndex,
     readable: Mapping[int, bool],
@@ -432,47 +504,63 @@ async def rank_manuals(
     pending: Callable[[], Mapping[str, str]],
     errors: Sequence[ResultError] = (),
 ) -> Ranking:
-    """Rank the *readable* manuals of *index*, each mapped to whether its caller may run it, for *search*.
+    """Rank the *readable* manuals of *index*, each mapped to whether its caller may run it, for *search*."""
+    return await rank_parts([ManualPart(index, readable, vectors, pending)], search, errors=errors)
 
-    Where *vectors* is given, a readable manual with no vector starts the task that embeds *pending*, and
-    the query is embedded once where a readable manual holds one. The legs are scored in one hop to the
-    pool where the readable manuals number ``MEASURE_OFFLOAD_ITEMS`` or more.
+
+async def rank_parts(parts: Sequence[ManualPart], search: HeadSearch, *, errors: Sequence[ResultError] = ()) -> Ranking:
+    """Rank the readable manuals of every snapshot of *parts* as one corpus, for *search*.
+
+    The words leg's statistics are of every readable manual of every part. A part whose readable manual
+    holds no vector starts the task that embeds its pending texts, and the query is embedded once where a
+    readable manual holds one. Each part's vectors are scored by the kernel and the nearest kept across
+    the parts. The legs are scored in one hop to the pool where the readable manuals number
+    ``MEASURE_OFFLOAD_ITEMS`` or more.
     """
     terms = list(dict.fromkeys(tokenize(search.query)))
     records = list(errors)
     query_vector: list[float] | None = None
     unembedded = 0
-    if vectors is not None:
-        unembedded = sum(1 for position in readable if vectors.held(index.facts[position].key) is None)
-        if unembedded:
-            vectors.want(pending)
-        if unembedded < len(readable) and search.query_vector is not None:
-            query_vector = await search.query_vector.get()
-            if query_vector is None:
-                records.append(_embedder_silent())
+    held_any = False
+    stores = [part.vectors for part in parts if part.vectors is not None]
+    for part in parts:
+        if part.vectors is None:
+            continue
+        missing = sum(1 for position in part.readable if part.vectors.held(part.index.facts[position].key) is None)
+        unembedded += missing
+        held_any = held_any or missing < len(part.readable)
+        if missing:
+            part.vectors.want(part.pending)
+    if held_any and search.query_vector is not None:
+        query_vector = await search.query_vector.get()
+        if query_vector is None:
+            records.append(_embedder_silent())
+    total = sum(len(part.readable) for part in parts)
+
+    def path_of(doc: Doc) -> Path:
+        return parts[doc[0]].index.paths[doc[1]]
 
     def _score() -> _Scored:
-        words = score_words(index, readable, terms)
-        best = dict(sorted(words.scores.items(), key=lambda item: (-item[1], index.paths[item[0]]))[: search.depth])
+        words = _words_over([(part.index, part.readable) for part in parts], terms)
+        best = dict(sorted(words.scores.items(), key=lambda item: (-item[1], path_of(item[0])))[: search.depth])
         near = None
-        if query_vector is not None and vectors is not None:
-            packed = _packed(index, vectors)
-            near = score_vectors(query_vector, packed.ids, packed.buffer, readable, depth=search.depth)
+        if query_vector is not None:
+            near = _nearest(parts, query_vector, search.depth, path_of)
         fused = fuse_legs(best, near)
-        return _Scored(words, near, fused, _ordered(index, fused, terms, merged=search.merged)[: search.depth])
+        return _Scored(words, near, fused, _ordered(parts, fused, terms, merged=search.merged)[: search.depth])
 
-    scored = await call_offloaded(offload_pool(), _score) if len(readable) >= MEASURE_OFFLOAD_ITEMS else _score()
+    scored = await call_offloaded(offload_pool(), _score) if total >= MEASURE_OFFLOAD_ITEMS else _score()
     words, near = scored.words, scored.near
     rows = tuple(
         manual_hit(
-            index.paths[position],
-            index.facts[position],
-            scored.fused[position],
+            path_of(doc),
+            parts[doc[0]].index.facts[doc[1]],
+            scored.fused[doc],
             terms,
-            executable=readable[position],
+            executable=parts[doc[0]].readable[doc[1]],
             columns=search.columns,
         )
-        for position in scored.order
+        for doc in scored.order
     )
     present = [term for term in terms if words.df.get(term)]
     stats = {
@@ -483,9 +571,9 @@ async def rank_manuals(
     legs: dict[str, Any] = {
         "lexical": {"hits": len(words.scores), "terms": present},
         "vector": None
-        if vectors is None
+        if not stores
         else {
-            "model": vectors.provider.model_id,
+            "model": stores[0].provider.model_id,
             "hits": None if near is None else len(near),
             "unembedded": unembedded,
         },
@@ -511,15 +599,57 @@ def _embedder_silent() -> ResultError:
     return classified(ErrorKind.unavailable, severity=Severity.warning, detail=EMBEDDER_SILENT)
 
 
-def _ordered(index: TermIndex, fused: Mapping[int, float], terms: Sequence[str], *, merged: bool) -> list[int]:
+def _ordered(
+    parts: Sequence[ManualPart], fused: Mapping[Doc, float], terms: Sequence[str], *, merged: bool
+) -> list[Doc]:
     """The fused manuals best first and then by path; for a merge, those whose region holds a query term first."""
     wanted = frozenset(terms)
 
-    def key(position: int) -> tuple[bool, float, Path]:
-        shares = bool(index.facts[position].region_terms & wanted)
-        return (merged and not shares, -fused[position], index.paths[position])
+    def key(doc: Doc) -> tuple[bool, float, Path]:
+        index = parts[doc[0]].index
+        shares = bool(index.facts[doc[1]].region_terms & wanted)
+        return (merged and not shares, -fused[doc], index.paths[doc[1]])
 
     return sorted(fused, key=key)
+
+
+def _words_over(parts: Sequence[tuple[TermIndex, Collection[int]]], terms: Sequence[str]) -> _DocsWords:
+    """BM25 of *terms* over the readable manuals of every part, with one set of statistics for them all."""
+    n_docs = sum(len(readable) for _index, readable in parts)
+    lengths = sum(index.facts[position].length for index, readable in parts for position in readable)
+    avg_dl = lengths / n_docs if n_docs else 0.0
+    df: dict[str, int] = {}
+    held: dict[str, list[Doc]] = {}
+    for term in dict.fromkeys(terms):
+        docs = [
+            (part, position)
+            for part, (index, readable) in enumerate(parts)
+            for position in index.postings.get(term, ())
+            if position in readable
+        ]
+        df[term] = len(docs)
+        held[term] = docs
+    scores: dict[Doc, float] = {}
+    for term, docs in held.items():
+        weight = idf(df[term], n_docs)
+        for doc in docs:
+            fact = parts[doc[0]][0].facts[doc[1]]
+            scores[doc] = scores.get(doc, 0.0) + term_weight(fact.counts[term], fact.length, avg_dl, weight)
+    return _DocsWords(scores, n_docs, avg_dl, df)
+
+
+def _nearest(
+    parts: Sequence[ManualPart], query: Sequence[float], depth: int, path_of: Callable[[Doc], Path]
+) -> dict[Doc, float]:
+    """The readable manuals nearest *query* across *parts*, each part scored by the kernel, the best *depth* kept."""
+    near: dict[Doc, float] = {}
+    for number, part in enumerate(parts):
+        if part.vectors is None:
+            continue
+        packed = _packed(part.index, part.vectors)
+        scored = score_vectors(query, packed.ids, packed.buffer, part.readable, depth=depth)
+        near.update({(number, position): score for position, score in scored.items()})
+    return dict(sorted(near.items(), key=lambda item: (-item[1], path_of(item[0])))[:depth])
 
 
 def _packed(index: TermIndex, vectors: ManualVectors) -> PackedVectors:
