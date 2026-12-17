@@ -6,11 +6,7 @@ A draft, written on 2026-12-17 against the branch `claude/dreamy-clarke-8bngqn`,
 
 A policy asks about an `exec` of a stored script. A person approves it. The script then runs, and every verb it makes, and every `exec` it makes of another script, is judged by the policies exactly as it would be had the first `exec` been allowed outright.
 
-```
-$ vfs exec /w/outer.sh            # a policy asks; the job is stored
-$ vfs job resume <id> --answer yes
-outer.sh: line 2: /w/inner.sh: Refused by a policy: inner.sh may not run (policy no_inner_script)
-```
+`await fs.exec("/w/outer.sh", authority=alice)` returns an interrupted result; `await fs.resume(job_id, True, authority=alice)` returns the run, whose standard error holds `outer.sh: line 2: /w/inner.sh: Refused by a policy: inner.sh may not run (policy no_inner_script)`.
 
 The approval covers the one step that was asked about, the `exec` of `/w/outer.sh`. It covers nothing the script goes on to do.
 
@@ -35,7 +31,7 @@ Built as the job spec is written, an approved `exec` runs with every policy off 
 2. **`decisions.outside(fs)` is the inverse of `within`.** A context manager in `src/vfs/decisions.py`, beside `within` and with its shape: it sets the call context with `fs` removed from `inner`, keeps `via` and `consulting`, and resets its token in `finally`. It is not exported from `vfs`. Reason: one named place takes the mark off, as one named place puts it on.
 3. **`_exec_core` enters `outside(self)` after the `exec` step is admitted and before any arm runs.** `src/vfs/base.py:3702`. Every arm is covered by the one call: a host tool, a stored shell script, and the arms spec 6 adds (a word, a `#!` script, a stored module, the door). A nested `exec` is admitted in a context without the mark, so it is judged, and enters `outside` in its turn. Reason: the arms are where a caller's code runs; placing the call in each arm, or in spec 6's provider and door alone, leaves the next arm unjudged (finding H2 names the stored shell script).
 4. **A host tool's calls through its context are judged as they are today.** Spec 5 part 7 hands a tool the verbs as the caller; outside `within` those calls ask the policies, and decision 3 makes the same true inside it. Reason: a tool is host code, but its calls are made as the caller and are steps of their own.
-5. **This lands with the job spec's third landing, which brings the dispatch inside `within`.** Before that landing no `exec` runs inside `within`, and `outside` would have no caller but a test. Where spec 6's part 14 is built first, its first commit carries decisions 2 and 3, as that part says. Reason: the fix belongs beside the code that opens the hole.
+5. **This lands with the job spec's third landing, which brings the dispatch inside `within`.** Before that landing no `exec` runs inside `within`, and `outside` would have no caller but a test. Where the job spec's third landing does not carry them, the first commit of spec 6's part 14, which is built after that landing, carries decisions 2 and 3, as that part says. Reason: the fix belongs beside the code that opens the hole.
 6. **The job spec's sentence at its line 548 is amended** to read: "inside `decisions.within(fs)`, so the policies the run has just asked are not asked a second time about that step; an `exec` leaves `within` before its script or program runs, so every call beneath it is judged". The policy spec's list of uses of `within` gains the same clause. Reason: the two specs are where a builder reads the rule.
 
 ## Cost
