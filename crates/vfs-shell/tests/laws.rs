@@ -1665,3 +1665,75 @@ fn timeout_charges_the_time_each_started_call_spent() {
     assert_eq!((rc, started, finished), (0, 4, 4));
     assert!(!asked.iter().any(|r| r.contains("Clock")), "{asked:?}");
 }
+
+#[test]
+fn which_finds_a_shell_word_and_type_names_it_a_builtin() {
+    let mut host = MemoryHost::new();
+    host.add_dir("/work");
+    host.add_executable("/bin/grep", b"echo from-file\n");
+    host.add_executable("/bin/cd", b"echo from-file\n");
+    let make = |host: &MemoryHost| {
+        let mut cfg = config(host, Limits::default());
+        cfg.env.push(("PATH".to_owned(), "/bin".to_owned()));
+        cfg
+    };
+
+    let script = concat!(
+        "type grep; echo t1=$?\n",
+        "type -t grep; echo t2=$?\n",
+        "type -a grep; echo t3=$?\n",
+        "type -P grep; echo t4=$?\n",
+        "command -v grep; echo c1=$?\n",
+        "which grep; echo w1=$?\n",
+        "which cd; echo w2=$?\n",
+        "PATH=/nowhere which grep; echo w3=$?\n",
+    );
+    let out = host.run(script, make(&host));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        stdout,
+        concat!(
+            "grep is a shell builtin\nt1=0\n",
+            "builtin\nt2=0\n",
+            "grep is a shell builtin\ngrep is /bin/grep\nt3=0\n",
+            "/bin/grep\nt4=0\n",
+            "grep\nc1=0\n",
+            "/bin/grep\nw1=0\n",
+            "w2=1\n",
+            "w3=1\n",
+        )
+    );
+
+    // A bare word of the shell is the shell's own: no Lookup and no Execute.
+    let bare = host.run("echo a | grep a", make(&host));
+    assert_eq!(String::from_utf8(bare.stdout).unwrap(), "a\n");
+    assert!(
+        !bare
+            .requests
+            .iter()
+            .any(|r| r.contains("Lookup") || r.contains("Execute")),
+        "{:?}",
+        bare.requests
+    );
+
+    // With its slash the word is the file at that path, started by one Execute.
+    let slashed = host.run("/bin/grep a", make(&host));
+    let executes = slashed
+        .requests
+        .iter()
+        .filter(|r| r.contains("Execute { path: \"/bin/grep\""))
+        .count();
+    assert_eq!(executes, 1, "{:?}", slashed.requests);
+
+    // A machine handed tables without the word looks it up once and runs the file on PATH.
+    let mut trimmed = make(&host);
+    trimmed.programs.retain(|(name, _)| name != "grep");
+    let looked = host.run("grep a", trimmed);
+    let lookups = looked
+        .requests
+        .iter()
+        .filter(|r| r.contains("Lookup {"))
+        .count();
+    assert_eq!(lookups, 1, "{:?}", looked.requests);
+    assert_eq!(String::from_utf8(looked.stdout).unwrap(), "from-file\n");
+}

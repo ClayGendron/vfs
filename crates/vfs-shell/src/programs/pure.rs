@@ -544,7 +544,8 @@ pub(super) async fn print_exported(prog: &mut Prog<'_>, names: &[String]) -> Res
 }
 
 /// `which NAME...` prints the runnable file each NAME resolves to on `PATH` (or at a slash path).
-/// Keywords, functions and builtins have no file path here and print nothing. Exits 0 when every
+/// Keywords, functions and builtins of bash have no file path here and print nothing; a program of
+/// the shell is found where a runnable file of its name stands on `PATH`, as on a Unix machine. Exits 0 when every
 /// given NAME resolved to a runnable file, 1 when any did not or no NAME was given. A lookup the
 /// host refused prints `which: NAME: WORDS` on standard error and counts as a NAME not resolved.
 pub async fn which(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {

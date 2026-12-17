@@ -616,3 +616,19 @@ async def test_a_word_takes_what_it_is_handed_on_its_input(fs: AsyncVirtualFileS
     assert await fs.exec_takes_input("/bin/cat", [], authority=ANON)
     assert (await fs.set_posture("/bin/cat", "none", authority=SYSTEM)).success
     assert not await fs.exec_takes_input("/bin/cat", [], authority=ANON)
+
+
+async def test_which_prints_a_words_path_and_type_still_names_it_a_builtin(fs: AsyncVirtualFileSystem) -> None:
+    answers = {
+        "which grep sort": (0, "/bin/grep\n/bin/sort\n"),
+        "which cd": (1, ""),
+        "type grep": (0, "grep is a shell builtin\n"),
+        "type -t grep": (0, "builtin\n"),
+        "type -a grep": (0, "grep is a shell builtin\ngrep is /bin/grep\n"),
+        "type -P grep": (0, "/bin/grep\n"),
+        "command -v grep": (0, "grep\n"),
+        "PATH=/nowhere; which grep": (1, ""),
+    }
+    for line, answer in answers.items():
+        ran = await fs.cli(line, authority=ANN)
+        assert (ran.exit_code, ran.stdout) == answer, line
