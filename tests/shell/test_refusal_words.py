@@ -241,6 +241,7 @@ REPORTING = [
     ("edit", "edit", "edit /g/a.md alpha ALPHA"),
     ("mkedge", "mkedge", "mkedge -t links /g/b.md /g/a.md"),
     ("rmedge", "rmedge", "rmedge -t links /g/a.md /g/b.md"),
+    ("skills", "glob", "skills /g"),
 ]
 """Each program whose verb answer passes through ``report``, its verb, and a line that runs it."""
 

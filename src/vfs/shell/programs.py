@@ -6,12 +6,13 @@ Each is a builtin of the shell, at no path: ``type grep`` prints ``grep is a she
 Two families share one table, :data:`PROGRAMS`. ``grep`` and ``find`` keep GNU's names and
 GNU's output, and are served from the indexed verbs (:mod:`vfs.shell.served`). The verbs with no
 Unix name are builtins in the shape of a GNU tool, and live here: ``glob``, ``search``,
-``traverse``, ``grant``, ``revoke``, ``grants``, ``edit``, ``mkedge`` and ``rmedge``. Each takes
-its options as getopt takes them, prints its manual for ``--help`` and the shell's version for
-``--version``, answers a misuse with its reason, a usage line and status 2, prints a refusal as
-``name: path: reason`` with status 1, and is one call of its verb. The query programs print
-absolute paths one a line and exit 0 when they found something, 1 when they found nothing and 2
-on trouble, as ``grep`` does.
+``traverse``, ``grant``, ``revoke``, ``grants``, ``versions``, ``edit``, ``mkedge``, ``rmedge`` and
+``skills``. Each takes its options as getopt takes them, prints its manual for ``--help`` and the
+shell's version for ``--version``, answers a misuse with its reason, a usage line and status 2,
+prints a refusal as ``name: path: reason`` with status 1, and is one call of its verb, but for
+``skills``, which lists the skills its caller may read in pages of one ``glob`` and one ``read``.
+The query programs print absolute paths one a line and exit 0 when they found something, 1 when
+they found nothing and 2 on trouble, as ``grep`` does.
 
 A line finds things in steps: each finding program prints paths one a line, and the next is told
 to read them with ``--files-from=FILE``, where ``-`` is standard input. ``glob``, ``search``,
@@ -28,23 +29,41 @@ right and be wrong.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from vfs.authority import authored_provenance
 from vfs.native import extension
+from vfs.offload import call_offloaded, shell_pool
 from vfs.ops import RUNGS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_METHODS
 from vfs.params import INT_CEILING
+from vfs.paths import Path, beneath_tmp, view_name
+from vfs.results import ErrorKind
 from vfs.results.versions import format_diff_stats, format_iso_utc
-from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, cut_short, named_paths, quoted, report
+from vfs.shell.invocation import (
+    FILES_FROM,
+    Out,
+    Ran,
+    Reads,
+    absolute,
+    cut_short,
+    named_paths,
+    quoted,
+    reason,
+    report,
+    report_facts,
+)
 from vfs.shell.manuals import manual, version
 from vfs.shell.served import find, grep
+from vfs.skills import SKILL_FRONTMATTER_BYTES, SKILL_MANIFEST, ManifestFault, manifest_faults, manifest_head
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
+    from vfs.models import EntryRow
     from vfs.ops import Rung
     from vfs.paths import ObjectKind
-    from vfs.results import Outcome
+    from vfs.results import Outcome, ResultError
     from vfs.shell.invocation import Caller, Invocation
 
 _VERB_PROGRAMS: Final = (
@@ -58,6 +77,7 @@ _VERB_PROGRAMS: Final = (
     "edit",
     "mkedge",
     "rmedge",
+    "skills",
 )
 
 USAGE: Final[dict[str, str]] = {name: (manual(name) or "").splitlines(keepends=True)[0] for name in _VERB_PROGRAMS}
@@ -70,6 +90,12 @@ _LEVELS: Final = frozenset(rung for rung in RUNGS if rung != "none")
 
 _CEILING_DIGITS: Final = len(str(INT_CEILING))
 """Digits of the largest count a verb takes; a count option with more significant digits is past it."""
+
+SKILL_PAGE: Final = 100
+"""The candidates ``skills`` asks ``glob`` for at once, and the manifests one of its ``read`` calls names."""
+
+SKILL_HEAD_BYTES: Final = 8_192
+"""The first bytes of a manifest ``skills`` reads; a frontmatter that runs past them is read to its bound."""
 
 
 # ---------------------------------------------------------------------------
@@ -307,6 +333,250 @@ async def rmedge(caller: Caller, asked: Invocation) -> Ran:
 
 
 # ---------------------------------------------------------------------------
+# Skills
+# ---------------------------------------------------------------------------
+
+_SKILL_COLUMNS: Final = frozenset({"path", "kind", "source", "size_bytes"})
+_TEXT_COLUMNS: Final = frozenset({"path", "content"})
+
+# A read refused for these is a manifest the caller may list and not read, or one deleted since its listing.
+_UNSEEN: Final = (ErrorKind.permission_denied, ErrorKind.not_found)
+
+# A description is one line: each control character is a space before the runs of white space are joined.
+_CONTROLS: Final = dict.fromkeys((*range(32), *range(127, 160)), " ")
+
+
+async def skills(caller: Caller, asked: Invocation) -> Ran | Reads:
+    """``skills [-n MAX] [--files-from=FILE] [PATH]...``: each skill the caller may read, a page of two calls.
+
+    A skill is a directory that holds a well-formed ``SKILL.md`` whose name is the directory's. Each
+    page is one ``glob`` beneath one root and one ``read`` of the candidates' heads, both as the
+    caller, and the heads are parsed in one hop to the shell's pool. With ``--check``, each path
+    is judged instead, and each rule its manifest breaks is a line (:func:`_check_skills`).
+    """
+    parsed = _getopt("skills", asked.words, values="n", longs={"max-count": "n", "check": "check"}, named=(FILES_FROM,))
+    if isinstance(parsed, Ran):
+        return parsed
+    options, operands = parsed
+    if "check" in options:
+        return await _check_skills(caller, asked, options, operands)
+    count = _count(_last(options, "n"))
+    if not count.valid:
+        return _misuse("skills", f"invalid count: {quoted(_last(options, 'n') or '')}")
+    out = Out("skills")
+    roots = await _roots(caller, out, asked, options, operands)
+    if not isinstance(roots, _Roots):
+        return roots
+    listing = _Listing(caller, out, roots.named, count.value)
+    for root in [*roots.named] or [None]:
+        if root is not None and _kept_out(root):
+            continue
+        if not await listing.root(root):
+            break
+    return out.done(2 if listing.trouble or roots.refused else 0 if listing.printed else 1)
+
+
+class _Listing:
+    """One line's listing of skills: what it has printed, and whether it met trouble."""
+
+    def __init__(self, caller: Caller, out: Out, typed: dict[str, str], most: int | None) -> None:
+        self.caller, self.out, self.typed, self.most = caller, out, typed, most
+        self.printed = 0
+        self.trouble = False
+
+    async def root(self, root: str | None) -> bool:
+        """List the skills beneath *root*, or every mount; whether the listing goes on to the next root."""
+        after: str | None = None
+        while True:
+            page = await self.caller.fs.glob(
+                SKILL_MANIFEST,
+                paths=None if root is None else (root,),
+                kind="file",
+                after=after,
+                limit=SKILL_PAGE,
+                columns=_SKILL_COLUMNS,
+                authority=self.caller.authority,
+            )
+            after = None if page.next_after is None else str(page.next_after)
+            facts = [fact for fact in page.errors if after is None or not cut_short(fact)]
+            if report_facts(self.caller, self.out, "skills", facts, self.typed):
+                self.trouble = True
+            if not await self._page(page.rows):
+                return False
+            if any(cut_short(fact) for fact in facts):
+                return False
+            if after is None:
+                return True
+
+    async def _page(self, rows: tuple[EntryRow, ...]) -> bool:
+        """Print the skills of one page of candidates; whether the listing goes on."""
+        candidates = {str(row.path): row for row in rows if row.source == "text" and not _kept_out(str(row.path))}
+        if not candidates:
+            return True
+        heads = await _read_texts(self.caller, self.out, list(candidates), SKILL_HEAD_BYTES)
+        if heads.cut:
+            self.trouble = True
+        self.trouble = self.trouble or heads.trouble
+        longer = [path for path, text in heads.texts.items() if _unclosed_head(text, candidates[path].size_bytes)]
+        if longer:
+            more = await _read_texts(self.caller, self.out, longer, SKILL_FRONTMATTER_BYTES)
+            self.trouble = self.trouble or more.trouble or more.cut
+            heads.texts.update(more.texts)
+            for path in set(longer) - set(more.texts):
+                del heads.texts[path]
+        listed = await call_offloaded(shell_pool(), partial(_listed, sorted(heads.texts.items())))
+        for directory, description in listed:
+            self.out.out(f"{directory}\t{description}\n")
+            self.printed += 1
+            if self.most is not None and self.printed >= self.most:
+                return False
+        return not heads.cut
+
+
+class _Texts(NamedTuple):
+    """What a ranged ``read`` of manifests answered: each text by path, whether trouble was printed, and
+    the paths cut short when read alone or refused as trouble, whose words were printed."""
+
+    texts: dict[str, str]
+    trouble: bool
+    cut: frozenset[str]
+    refused: frozenset[str]
+
+
+async def _read_texts(
+    caller: Caller, out: Out, paths: list[str], bound: int, *, quiet: tuple[ErrorKind, ...] = _UNSEEN
+) -> _Texts:
+    """The first *bound* bytes of each of *paths*, each hundred one ``read`` as the caller.
+
+    A path refused for a kind of *quiet* is left out with no word. A ``read`` that a
+    budget cut short left paths out: those with no row and no error are read again, and a path cut
+    short when read alone is printed as the verb's words. Any other error is printed as trouble.
+    """
+    texts: dict[str, str] = {}
+    trouble = False
+    cut: set[str] = set()
+    refused: set[str] = set()
+    pending, width = list(paths), SKILL_PAGE
+    while pending:
+        asked, pending, width = pending[:width], pending[width:], SKILL_PAGE
+        result = await caller.fs.read(paths=asked, columns=_TEXT_COLUMNS, range=(0, bound), authority=caller.authority)
+        texts.update({str(row.path): row.content for row in result.rows if row.content is not None})
+        errors = [fact for fact in result.errors if fact.severity == "error"]
+        loud = [fact for fact in errors if not _of_kind(fact, quiet)]
+        trouble = report_facts(caller, out, "skills", loud, {}) or trouble
+        refused.update(str(fact.path) for fact in loud)
+        cuts = [fact for fact in result.errors if cut_short(fact)]
+        failed = {str(fact.path) for fact in errors}
+        left = [path for path in asked if path not in texts and path not in failed]
+        if not cuts or not left:
+            continue
+        if len(asked) == 1:
+            out.err(f"skills: {asked[0]}: {reason(cuts[0])}\n")
+            cut.add(asked[0])
+            continue
+        # A read that answered nothing is asked again one path at a time, so every round ends a path.
+        pending, width = left + pending, 1 if len(left) == len(asked) else SKILL_PAGE
+    return _Texts(texts, trouble, frozenset(cut), frozenset(refused))
+
+
+async def _check_skills(
+    caller: Caller, asked: Invocation, options: dict[str, list[str]], operands: list[str]
+) -> Ran | Reads:
+    """``skills --check [--files-from=FILE] PATH...``: ``MANIFEST: ok``, or one line a rule it breaks.
+
+    Two ``stat`` calls tell a directory from a manifest and find each directory's ``SKILL.md``, and
+    each hundred manifests stored as text are one ``read`` of their frontmatter's bound, all as the
+    caller; the texts are judged in one hop to the shell's pool.
+    """
+    if "n" in options:
+        return _misuse("skills", "--check takes no count")
+    out = Out("skills")
+    roots = await _roots(caller, out, asked, options, operands)
+    if not isinstance(roots, _Roots):
+        return roots
+    if not roots.named:
+        return _misuse("skills", "missing path to check")
+    check = _Check(caller, out, roots.named)
+    await check.run()
+    for path, written in roots.named.items():
+        for line in check.lines.get(path, ()):
+            out.out(f"{line}\n")
+        if path not in check.lines and path not in check.troubled:
+            check.trouble = True
+            out.err(f"skills: {written}: No such file or directory\n")
+    faulted = any(not line.endswith(": ok") for lines in check.lines.values() for line in lines)
+    return out.done(2 if check.trouble or roots.refused else 1 if faulted else 0)
+
+
+class _Check:
+    """One line's check of the paths it named: the lines of each path, and the paths that met trouble."""
+
+    def __init__(self, caller: Caller, out: Out, named: dict[str, str]) -> None:
+        self.caller, self.out, self.named = caller, out, named
+        self.lines: dict[str, list[str]] = {}
+        self.troubled: set[str] = set()
+        self.trouble = False
+
+    async def run(self) -> None:
+        asked: list[str] = []
+        for path, written in self.named.items():
+            if beneath_tmp(path):
+                self.lines[path] = [f"{written}: file: is beneath /tmp, where no skill is kept"]
+            elif view_name(Path(path)) is not None:
+                self.lines[path] = [f"{written}: file: is not where a skill is kept"]
+            else:
+                asked.append(path)
+        given = await self._stat({path: path for path in asked})
+        manifests = {path: path for path, row in given.items() if row.kind == "file"}
+        inside = {_joined(path, SKILL_MANIFEST): path for path, row in given.items() if row.kind == "directory"}
+        found = await self._stat(inside, quiet=(ErrorKind.not_found,))
+        for manifest, path in inside.items():
+            row = found.get(manifest)
+            if row is not None and row.kind == "file":
+                manifests[manifest] = path
+            elif path not in self.troubled:
+                self.lines[path] = [f"{path}: file: holds no {SKILL_MANIFEST}"]
+        rows = {**given, **found}
+        text = [manifest for manifest in manifests if rows[manifest].source == "text"]
+        for manifest, path in manifests.items():
+            if not manifest.endswith("/" + SKILL_MANIFEST):
+                self.lines.setdefault(path, []).append(f"{manifest}: file: is not named {SKILL_MANIFEST}")
+            if manifest not in text:
+                self.lines.setdefault(path, []).append(f"{manifest}: file: is not text; write it as text")
+        read = await _read_texts(self.caller, self.out, text, SKILL_FRONTMATTER_BYTES, quiet=(ErrorKind.not_found,))
+        self.trouble = self.trouble or read.trouble or bool(read.cut)
+        judged = [(manifest, read.texts[manifest], rows[manifest].size_bytes) for manifest in read.texts]
+        faults = await call_offloaded(shell_pool(), partial(_judged, judged))
+        for (manifest, _text, _size), found_faults in zip(judged, faults, strict=True):
+            lines = self.lines.setdefault(manifests[manifest], [])
+            lines += [f"{manifest}: {fault.field}: {fault.message}" for fault in found_faults]
+            if not lines:
+                lines.append(f"{manifest}: ok")
+        for manifest in set(text) - set(read.texts):
+            path = manifests[manifest]
+            if manifest in read.cut or manifest in read.refused:
+                self.troubled.add(path)
+            elif path != manifest:
+                self.lines[path] = [f"{path}: file: holds no {SKILL_MANIFEST}"]
+
+    async def _stat(self, paths: dict[str, str], *, quiet: tuple[ErrorKind, ...] = ()) -> dict[str, EntryRow]:
+        """One ``stat`` of each of *paths*, which maps it to the path given, as the caller: each row by path.
+
+        An error of a kind not *quiet* is trouble, printed once, and the path given it stands for has no line.
+        """
+        if not paths:
+            return {}
+        result = await self.caller.fs.stat(paths=list(paths), columns=_SKILL_COLUMNS, authority=self.caller.authority)
+        rows = {str(row.path): row for row in result.rows}
+        loud = [fact for fact in result.errors if fact.severity == "error" and not _of_kind(fact, quiet)]
+        if loud:
+            typed = {path: self.named[given] for path, given in paths.items()}
+            self.trouble = report_facts(self.caller, self.out, "skills", loud, typed) or self.trouble
+            self.troubled.update(given for path, given in paths.items() if path not in rows)
+        return rows
+
+
+# ---------------------------------------------------------------------------
 # The table
 # ---------------------------------------------------------------------------
 
@@ -323,6 +593,7 @@ PROGRAMS: Final[dict[str, Callable[[Caller, Invocation], Awaitable[Ran | Reads |
     "edit": edit,
     "mkedge": mkedge,
     "rmedge": rmedge,
+    "skills": skills,
 }
 """The programs vfs runs itself, by name. A program that answers ``None`` hands its line to the library,
 and one that answers :data:`~vfs.shell.invocation.READS` is called again with its standard input."""
@@ -498,3 +769,51 @@ async def _roots(
     if not admitted and (named or source is not None):
         return out.done(2 if refused else 1)
     return _Roots(admitted, refused)
+
+
+def _kept_out(path: str) -> bool:
+    """Whether *path* is where no skill is kept: at or beneath a view of the root, or beneath ``/tmp``."""
+    return beneath_tmp(path) or view_name(Path(path)) is not None
+
+
+def _of_kind(fact: ResultError, kinds: tuple[ErrorKind, ...]) -> bool:
+    """Whether *fact* is of one of *kinds* or of a kind beneath one."""
+    kind = str(fact.kind)
+    return any(kind == str(each) or kind.startswith(f"{each}.") for each in kinds)
+
+
+def _joined(directory: str, name: str) -> str:
+    return f"{directory.rstrip('/')}/{name}"
+
+
+def _parent(path: str) -> tuple[str, str]:
+    """The directory that holds *path* and that directory's name, which is empty at ``/``."""
+    directory = path.rsplit("/", 1)[0] or "/"
+    return directory, directory.rsplit("/", 1)[-1]
+
+
+def _unclosed_head(text: str, size: int | None) -> bool:
+    """Whether a head opens a frontmatter it holds no closing line of, and the body runs on past it."""
+    if not text.startswith("---") or size is None or size <= len(text.encode()):
+        return False
+    first = text.find("\n")
+    return first < 0 or ("\n---\n" not in text[first:] and "\n---\r\n" not in text[first:])
+
+
+def _listed(heads: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Each manifest that makes its directory a skill, as the directory and its description on one line."""
+    listed: list[tuple[str, str]] = []
+    for path, text in heads:
+        head = manifest_head(text)
+        directory, name = _parent(path)
+        if head is not None and name and head.name == name:
+            listed.append((directory, " ".join(head.description.translate(_CONTROLS).split())))
+    return listed
+
+
+def _judged(texts: list[tuple[str, str, int | None]]) -> list[tuple[ManifestFault, ...]]:
+    """Every fault of each manifest's text, judged against its directory and the size of its whole body."""
+    judged: list[tuple[ManifestFault, ...]] = []
+    for path, text, size in texts:
+        judged.append(manifest_faults(text, directory=_parent(path)[1], size_bytes=size))
+    return judged

@@ -270,11 +270,13 @@ def manifest_head(text: str) -> ManifestHead | None:
     is not part of a line, a byte-order mark is refused, of a repeated key
     the last is read, and no other key is read. It raises nothing.
     """
-    head, faults = _read_manifest(text, directory=None)
+    head, faults = _read_manifest(text, directory=None, size_bytes=None)
     return head if not faults else None
 
 
-def manifest_faults(text: str, *, directory: str | None = None) -> tuple[ManifestFault, ...]:
+def manifest_faults(
+    text: str, *, directory: str | None = None, size_bytes: int | None = None
+) -> tuple[ManifestFault, ...]:
     """Every rule *text* breaks as a manifest, in a fixed order; empty exactly where :func:`manifest_head` answers.
 
     *directory* is the name of the directory that holds the manifest, and
@@ -282,9 +284,12 @@ def manifest_faults(text: str, *, directory: str | None = None) -> tuple[Manifes
     no name, and ``None`` judges no directory. A fault of the file or of
     the frontmatter ends the reading and is the one answered, but for the
     root's, which stands beside the faults of the fields; the faults of
-    ``name`` and of ``description`` are answered together.
+    ``name`` and of ``description`` are answered together. *size_bytes*
+    is the size of the whole body where *text* is its first bytes: a
+    frontmatter that does not close in a text cut from a body longer
+    than :data:`SKILL_FRONTMATTER_BYTES` is too long, not unclosed.
     """
-    _head, faults = _read_manifest(text, directory=directory)
+    _head, faults = _read_manifest(text, directory=directory, size_bytes=size_bytes)
     return faults
 
 
@@ -300,11 +305,13 @@ def _reject_angle_brackets(value: str, label: str) -> None:
         raise ValueError(msg)
 
 
-def _read_manifest(text: str, *, directory: str | None) -> tuple[ManifestHead | None, tuple[ManifestFault, ...]]:
+def _read_manifest(
+    text: str, *, directory: str | None, size_bytes: int | None
+) -> tuple[ManifestHead | None, tuple[ManifestFault, ...]]:
     """One reading of *text*: the head where no field is at fault, and every fault found."""
     if text.startswith("\ufeff"):
         return None, (ManifestFault("file", "byte_order_mark", "begins with a byte-order mark; remove it"),)
-    located = _frontmatter(text)
+    located = _frontmatter(text, max(len(text.encode()), size_bytes or 0))
     if isinstance(located, ManifestFault):
         return None, (located,)
     try:
@@ -320,7 +327,7 @@ def _read_manifest(text: str, *, directory: str | None) -> tuple[ManifestHead | 
     return ManifestHead(name=front["name"], description=front["description"]), tuple(faults)
 
 
-def _frontmatter(text: str) -> str | ManifestFault:
+def _frontmatter(text: str, size: int) -> str | ManifestFault:
     """The frontmatter's lines with their carriage returns cut, or the fault that it is not there."""
     lines = text.split("\n")
     if lines[0].removesuffix("\r") != _FENCE:
@@ -333,7 +340,7 @@ def _frontmatter(text: str) -> str | ManifestFault:
             return _TOO_LONG
         if line.removesuffix("\r") == _FENCE:
             return "\n".join(part.removesuffix("\r") for part in lines[1:index])
-    if len(text.encode()) > SKILL_FRONTMATTER_BYTES:
+    if size > SKILL_FRONTMATTER_BYTES:
         return _TOO_LONG
     return ManifestFault("frontmatter", "not_closed", "no line `---` closes it")
 
