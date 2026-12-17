@@ -266,4 +266,6 @@ A `search` opens no connection either. It ranks a per-caller server's tools only
 
 A caller granted one tool and nothing above it is shown nothing of the server until it has named the tool's path, by `stat`, `read` or `exec`; from then on the directories above it are shown, and again not once its connection is closed.
 
+An edge at a per-caller server's tool is proven against the calling caller's own list. Naming the tool as an end of `mkedge`, or as the start of a `traverse`, is a read of its path: it opens the caller's connection where there is none, as `stat` does, and a name that caller's list does not hold is `vfs.not_found`, whoever else's list holds it. A node a walk reaches opens nothing: it is shown only from a connection the caller already holds, so a caller with none, and a caller with no name, are shown no tool of the server and nothing reached only through one. `rmedge` opens nothing.
+
 A reply that holds a credential its connection carried is withheld, `vfs.unavailable.backend`. For a call the words say the tool ran, so a retry runs the tool again.
