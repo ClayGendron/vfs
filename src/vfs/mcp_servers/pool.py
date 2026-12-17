@@ -339,10 +339,15 @@ class CallerPool(Generic[_O]):
             self._release(entry)
 
     async def credential(self, who: Authority, deadline: Deadline) -> Credential | PoolRefusal:
-        """Ask the host's store for *who*'s credential and compare it with the caller's own token."""
+        """Ask the host's store for *who*'s credential and compare it with the caller's own token.
+
+        Before the caller's instant after a refused credential, it is refused with nothing asked.
+        """
         key = caller_key(who)
         if key is None:
             return PoolRefusal(ErrorKind.unauthenticated, 126, NAMELESS_DETAIL)
+        if self._held_off(key):
+            return PoolRefusal(ErrorKind.permission_denied, 126, CALLER_REFUSED_DETAIL)
         answer = await self._ask(who, deadline)
         if isinstance(answer, PoolRefusal):
             if answer.kind is ErrorKind.permission_denied:
@@ -377,8 +382,7 @@ class CallerPool(Generic[_O]):
         now = self._clock()
         if entry is not None and entry.owner is not None and not entry.is_live() and entry.opening is None:
             self._drop(key, entry, closing_request=False)
-            entry = None
-        if entry is not None and entry.owner is None and now < entry.instant:
+        if self._held_off(key):
             return PoolRefusal(ErrorKind.permission_denied, 126, CALLER_REFUSED_DETAIL)
         if now < self._server_at or (self._server_failed and self._any_opening(other_than=key)):
             return PoolRefusal(ErrorKind.backend_unavailable, 126, UNREACHABLE_DETAIL)
@@ -599,6 +603,11 @@ class CallerPool(Generic[_O]):
             return PoolRefusal(ErrorKind.backend_unavailable, 126, TOO_LARGE_DETAIL)
         return PoolRefusal(ErrorKind.backend_unavailable, 126, LOST_DETAIL)
 
+    def _held_off(self, key: CallerKey) -> bool:
+        """Whether *key*'s caller was refused and its instant is still ahead."""
+        entry = self._entries.get(key)
+        return entry is not None and entry.owner is None and entry.opening is None and self._clock() < entry.instant
+
     def _hold_off(self, entry: _Entry[_O]) -> None:
         """Set the caller's instant after a refused credential, and double its backoff to the owner's bound."""
         entry.instant = self._clock() + entry.backoff_ms / 1000.0
@@ -643,8 +652,12 @@ class CallerPool(Generic[_O]):
     def _end_owner(
         self, key: CallerKey, owner: _O, opening: asyncio.Task[str] | None, *, closing_request: bool
     ) -> None:
-        """End *owner*'s connection in a close task that holds the caller's place until it has left."""
+        """End *owner*'s connection in a close task that holds the caller's place until it has left.
+
+        The owner is told to stop at once, so a walk of it that ends later publishes nothing on the shelf.
+        """
         self.shelf.release(owner)
+        owner.signal_stop()
         if not closing_request and owner.carrier is not None:
             owner.carrier.stop()
         # An open in progress is cancelled; its waiters are then answered a lost connection.

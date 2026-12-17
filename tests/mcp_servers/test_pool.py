@@ -474,7 +474,7 @@ async def test_a_request_whose_credential_finds_no_room_at_its_send_is_not_sent(
     finally:
         await fs.close()
 
-    # A walk the call starts finds no room for the call's credential at its send: it fails, and nothing is called.
+    # A walk the call starts finds no room for the call's credential at its send: nothing is called, and no walk failed.
     monkeypatch.undo()
     fs, server = await _mail(monkeypatch, CountingStore(), list_floor_ms=0)
     try:
@@ -487,6 +487,7 @@ async def test_a_request_whose_credential_finds_no_room_at_its_send_is_not_sent(
         monkeypatch.setattr(Carrier, "begin", lambda _self, _credential: None)
         freshness = await owner.ensure_fresh_snapshot(_soon(), credential=Credential.bearer("tok-ann-2"))
         assert freshness == "walk_failed" and len(server.rpc_seen("tools/list")) == walks
+        assert not owner.last_walk_failed, "a walk that sent nothing marks no walk failed"
 
         async def _no_room(_self: Carrier, _credential: Credential, _deadline: Deadline) -> bool:
             return False
@@ -964,6 +965,42 @@ async def test_only_a_last_holder_is_closed_for_bytes(monkeypatch: pytest.Monkey
     shelf.release("a")
     assert shelf.holds_alone("b") and shelf.held_bytes == 6
     assert shelf.held_bytes == 6
+
+
+async def test_a_walk_that_ends_after_its_connection_was_dropped_holds_no_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = RecordingServer()
+    fs, _ = await _mail(monkeypatch, CountingStore(), server, list_floor_ms=0)
+    ann = _who("ann")
+    try:
+        assert (await fs.stat(TOOL, authority=ann)).success
+        pool = fs._mcp.pools["mail"]
+        owner = pool.live_owner(ann)
+        assert owner is not None
+        await _settled(lambda: not owner.is_walking)
+        building, gate = asyncio.Event(), asyncio.Event()
+
+        async def _held_build(work: Any, _deadline: Deadline) -> Any:
+            if getattr(work, "func", None) is owner_module.build_snapshot:
+                building.set()
+                await gate.wait()
+            return work()
+
+        # A walk nobody waits on is held at its build, which runs off the loop.
+        monkeypatch.setattr(owner_module, "MCP_SNAPSHOT_OFFLOAD_BYTES", 0)
+        monkeypatch.setattr(owner, "_offloaded", _held_build)
+        list_by_caller(server)
+        owner.maybe_refresh()
+        await asyncio.wait_for(building.wait(), 5)
+        # The build ends, and the connection is dropped before anything else of the owner runs.
+        gate.set()
+        pool._drop(_key(ann), pool._entries[_key(ann)], closing_request=True)
+        await _settled(lambda: pool.held() == 0)
+        assert owner.is_done
+        assert pool.shelf.held_bytes == 0 and not pool.shelf.holds_alone(owner)
+    finally:
+        await fs.close()
 
 
 def _empty_snapshot() -> ServerSnapshot:

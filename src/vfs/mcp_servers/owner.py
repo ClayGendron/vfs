@@ -846,8 +846,9 @@ class ServerOwner:
             self._forced_due = False
             self._last_forced_walk_at = _now()
         try:
+            # A credential with no room in the carrier sends nothing, so no walk failed.
             if carried is None:
-                raise TimeoutError
+                return
             walked = await self._walk_client(client, deadline)
             try:
                 snap = self._shelve(walked)
@@ -858,6 +859,8 @@ class ServerOwner:
             succeeded = True
         except asyncio.CancelledError:
             raise
+        except _OwnerStoppedError:
+            return
         except Exception as exc:
             self._last_walk_failed = True
             self._last_walk_attempt_at = _now()
@@ -1091,7 +1094,12 @@ class ServerOwner:
             return await call_offloaded(offload_pool(), work)
 
     def _shelve(self, walked: _Walked) -> ServerSnapshot:
-        """The snapshot a walk publishes: its own, or the equal one the server's shelf holds; raises where none fits."""
+        """The snapshot a walk publishes: its own, or the equal one the server's shelf holds; raises where none fits.
+
+        An owner told to stop publishes nothing: its pool has let it go and released what it held.
+        """
+        if self._stopped:
+            raise _OwnerStoppedError
         if self._shelf is None:
             return walked.snapshot
         shelved = self._shelf.publish(self, walked.digest, walked.snapshot, walked.size)
@@ -1378,6 +1386,10 @@ class _WalkRejectedError(Exception):
 
 class _ListsTooLargeError(Exception):
     """Raised internally when a walk's snapshot does not fit beside the server's other connections' snapshots."""
+
+
+class _OwnerStoppedError(Exception):
+    """Raised internally when a walk ends after its owner was told to stop, so it publishes nothing."""
 
 
 class _Walked(NamedTuple):

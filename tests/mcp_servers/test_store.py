@@ -247,6 +247,26 @@ async def test_a_refused_credential_is_reported_to_the_store_once(
         await fs.close()
 
 
+async def test_a_batch_after_a_refused_credential_asks_the_store_no_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Every body of the batch after the 401 is answered the caller's refusal, and the store is asked once.
+    store = CountingStore()
+    fs, server = await _mail(monkeypatch, store)
+    try:
+        assert (await fs.exec(TOOL, authority=ANN)).success
+        server.override["resources/read"] = status(401)
+        asked = len(store.asked)
+        result = await fs.read(paths=[BODY] * 5, authority=ANN)
+        assert len(store.asked) - asked == 1
+        assert len(server.rpc_seen("resources/read")) == 1
+        assert len(store.rejected_with) == 1
+        # Equal errors of one path are one; a lost connection would be a second.
+        assert {(error.kind, error.message.endswith(CALLER_REFUSED_DETAIL)) for error in result.errors} == {
+            (ErrorKind.permission_denied, True)
+        }
+    finally:
+        await fs.close()
+
+
 async def test_a_store_that_forgets_a_refused_token_answers_the_next(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = [1_000.0]
     monkeypatch.setattr(pool_module, "_now", lambda: clock[0])
