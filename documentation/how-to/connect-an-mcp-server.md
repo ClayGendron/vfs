@@ -1,6 +1,6 @@
 # Connect an MCP Server
 
-This guide shows how to connect an external Model Context Protocol (MCP) server as a [connected server](../reference/glossary.md#connected-server) under `/mcp/<server>`, control who can see, read, and run its tools, read its generated manuals and resources, run its tools through `exec` and the shell, and understand how claims, binary blocks, and snapshots work.
+This guide shows how to connect an external Model Context Protocol (MCP) server as a [connected server](../reference/glossary.md#connected-server) under `/mcp`, control who can see, read, and run its tools, read its generated manuals and resources, run its tools through `exec` and the shell, and understand how claims, binary blocks, and snapshots work.
 
 ## Before You Begin
 
@@ -169,7 +169,7 @@ Every tool call commits a claim row in `vfs_call_claims` **before** sending one 
 
 Caller cancellation propagates `asyncio.CancelledError` out of `exec` (a shell line interrupted by cancel exits `130`).
 
-Whenever an error detail says **`"the tool may have run"`** (for example `vfs.unavailable.in_doubt` on a lost connection, HTTP 5xx, truncated JSON, or `vfs.timeout` after send), the call left the host and no complete reply was read. Do not blindly retry: inspect the external system or query unsettled rows in `vfs_call_claims` (`WHERE answered_at IS NULL`) before deciding whether to run the tool again. See [Call Log](../reference/call-log.md#vfs_call_claims) for the claim table and query.
+Whenever an error detail says **`"the tool may have run"`** (for example `vfs.unavailable.in_doubt` on a lost connection, HTTP 5xx, truncated JSON, or `vfs.timeout` after send), the call left the host and no complete reply was read. Do not blindly retry: inspect the external system or query unsettled rows in `vfs_call_claims` (`WHERE answered_at IS NULL`) before deciding whether to run the tool again. See [Call Log](../reference/call-log.md#vfs-call-claims) for the claim table and query.
 
 Note that if an OpenTelemetry span is active when the MCP SDK sends the request, the SDK attaches that span's trace context to the outgoing request metadata.
 
