@@ -1,8 +1,7 @@
-"""The shell's own words in ``/bin``: listed, read as their manuals, run by ``exec``, and held by the posture.
+"""The shell's own words and bash's builtins in ``/bin``: listed, read as their manuals, run by ``exec``, and held.
 
-A word vfs ships is shown to every named caller and run by every named caller with no rights
-question; a caller with no name holds one by the rung the posture gives it at the word's path,
-as it holds a host's tool.
+Every caller but the system, named or not, holds a word vfs ships by the rung the posture and the
+grants give it at the word's path, as it holds a host's tool, and runs it at ``read``.
 """
 
 from __future__ import annotations
@@ -47,6 +46,8 @@ BOB = Authority.of(Principal("bob"))
 ANON = Authority.anonymous()
 
 WORDS = sorted({*library_programs(), *PROGRAMS, *SPELLINGS})
+BUILTINS = sorted(set(extension().SHELL_BUILTINS) - {"."})
+LISTED = sorted({*WORDS, *BUILTINS})
 
 
 def _shout() -> Any:
@@ -130,22 +131,25 @@ def _names(rows: Sequence[Any]) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-async def test_every_shell_word_is_listed_where_no_tool_was_added(fs: AsyncVirtualFileSystem) -> None:
-    builtins = set(extension().SHELL_BUILTINS)
-    assert "trav" in WORDS
-    assert "cd" in builtins
+async def test_every_builtin_of_bash_is_listed_with_its_help(fs: AsyncVirtualFileSystem) -> None:
+    builtins, listing = BUILTINS, LISTED
+    assert "trav" in WORDS and "cd" in builtins and len(listing) == len(WORDS) + len(builtins)
     listed = await fs.ls("/bin", authority=ANN)
     assert listed.success, listed.errors
-    assert _names(listed.rows) == WORDS
-    assert not builtins & set(_names(listed.rows))
+    assert _names(listed.rows) == listing and "." not in _names(listed.rows)
     line = await fs.cli("ls /bin", authority=ANN)
-    assert line.stdout.split() == WORDS
+    assert line.stdout.split() == listing
 
     def _sync_listing() -> list[str]:
         with VirtualFileSystem() as sync_fs:
             return _names(sync_fs.ls("/bin", authority=ANN).rows)
 
-    assert await asyncio.to_thread(_sync_listing) == WORDS
+    assert await asyncio.to_thread(_sync_listing) == listing
+    for name in builtins:
+        printed = await fs.cli(f"help {name}", authority=ANN)
+        read = await fs.read(f"/bin/{name}", authority=ANN)
+        assert read.success, (name, read.errors)
+        assert read.rows[0].content == printed.stdout != "", name
 
 
 async def test_a_words_manual_is_what_help_prints(fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -204,10 +208,10 @@ async def test_a_named_caller_holds_a_word_by_the_posture_and_the_grants(
     assert (await fs.cli("echo a b | wc -w", authority=BOB)).exit_code == 127
     assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
     for who in (ANN, BOB, ANON):
-        assert _names((await fs.ls("/bin", authority=who)).rows) == sorted([*WORDS, "shout"])
+        assert _names((await fs.ls("/bin", authority=who)).rows) == sorted([*LISTED, "shout"])
         assert (await fs.cli("echo a b | wc -w", authority=who)).stdout.strip() == "2"
     counted = _Counted(monkeypatch, fs.mounts()[0].storage)
-    assert _names((await fs.ls("/bin", authority=BOB)).rows) == sorted([*WORDS, "shout"])
+    assert _names((await fs.ls("/bin", authority=BOB)).rows) == sorted([*LISTED, "shout"])
     assert 1 <= len(counted.asked) <= 2
 
 
@@ -215,10 +219,10 @@ async def test_a_named_callers_listing_asks_at_most_two_questions(
     fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     counted = _Counted(monkeypatch, fs.mounts()[0].storage)
-    assert _names((await fs.ls("/bin", authority=ANN)).rows) == WORDS
+    assert _names((await fs.ls("/bin", authority=ANN)).rows) == LISTED
     assert 1 <= len(counted.asked) <= 2
     asked = {str(path) for paths in counted.asked for path in paths}
-    assert {f"/.vfs/bin/{name}" for name in WORDS} <= asked
+    assert {f"/.vfs/bin/{name}" for name in LISTED} <= asked
 
 
 async def test_a_named_callers_line_asks_one_question(
@@ -228,7 +232,7 @@ async def test_a_named_callers_line_asks_one_question(
     counted = _Counted(monkeypatch, fs.mounts()[0].storage)
     twenty = " | ".join(["wc -c"] * 20)
     assert (await fs.cli(f"echo x | {twenty}", authority=ANN)).exit_code == 0
-    assert len(counted.asked) == 1 and len(counted.asked[0]) == len(WORDS)
+    assert len(counted.asked) == 1 and len(counted.asked[0]) == len(LISTED)
     counted.asked.clear()
     refused = await fs.cli("echo x", authority=SYSTEM)
     assert refused.exit_code != 0 and counted.asked == []
@@ -268,7 +272,7 @@ async def test_a_hidden_tool_leaves_no_trace_among_the_words() -> None:
         finally:
             await kernel.close()
 
-    index = WORDS.index("grep")
+    index = LISTED.index("grep")
     for limit in (1, 2, 3, index, index + 1):
         assert await answers(True, limit) == await answers(False, limit)
 
@@ -333,6 +337,16 @@ async def test_exec_of_a_word_runs_it_as_the_caller(fs: AsyncVirtualFileSystem) 
         assert [error.kind for error in refused.errors] == [ErrorKind.unsupported]
     finally:
         await masked.close()
+
+
+async def test_exec_of_a_builtins_path_runs_it(fs: AsyncVirtualFileSystem) -> None:
+    assert (await fs.mkdir("/x", authority=ANN)).success
+    echoed = await fs.exec("/bin/echo", ["a"], authority=ANN)
+    assert (echoed.stdout, echoed.exit_code) == ("a\n", 0)
+    assert (await fs.exec("/bin/exit", ["3"], authority=ANN)).exit_code == 3
+    moved = await fs.exec("/bin/cd", ["/x"], authority=ANN)
+    assert (moved.exit_code, moved.errors) == (0, [])
+    assert (await fs.exec("/bin/pwd", authority=ANN)).stdout == "/\n"
 
 
 async def test_exec_of_a_word_counts_in_the_depth_of_exec(fs: AsyncVirtualFileSystem) -> None:
@@ -438,7 +452,7 @@ async def test_a_caller_with_no_name_holds_a_word_by_the_posture(monkeypatch: py
 
     unset = await kernel()
     try:
-        assert _names((await unset.ls("/bin", authority=ANON)).rows) == sorted([*WORDS, "shout"])
+        assert _names((await unset.ls("/bin", authority=ANON)).rows) == sorted([*LISTED, "shout"])
         assert (await unset.read("/bin/wc", authority=ANON)).success
         assert (await unset.exec("/bin/wc", ["-w"], stdin=b"a b\n", authority=ANON)).stdout.strip() == "2"
         assert (await unset.cli("wc -w /a.md", authority=ANON)).stdout.strip() == "2 /a.md"
@@ -462,7 +476,7 @@ async def test_a_caller_with_no_name_holds_a_word_by_the_posture(monkeypatch: py
 
     public = await kernel(("/", "read"))
     try:
-        assert _names((await public.ls("/bin", authority=ANON)).rows) == sorted([*WORDS, "shout"])
+        assert _names((await public.ls("/bin", authority=ANON)).rows) == sorted([*LISTED, "shout"])
         manual = (await public.read("/bin/wc", authority=ANON)).rows[0].content
         assert manual is not None and manual.startswith("Usage: wc")
         helped = await public.exec("/bin/wc", ["--help"], authority=ANON)
@@ -487,7 +501,7 @@ async def test_a_caller_with_no_name_holds_a_word_by_the_posture(monkeypatch: py
         counted = _Counted(monkeypatch, one.mounts()[0].storage)
         twenty = " | ".join(["wc -c"] * 20)
         assert (await one.cli(f"echo x | {twenty}", authority=ANON)).exit_code == 0
-        assert len(counted.asked) == 1 and len(counted.asked[0]) == len(WORDS)
+        assert len(counted.asked) == 1 and len(counted.asked[0]) == len(LISTED)
         counted.asked.clear()
         assert (await one.cli("echo alone", authority=ANON)).stdout == "alone\n"
         assert len(counted.asked) == 1
@@ -617,7 +631,7 @@ async def test_a_session_guard_answers_the_words_held_as_its_file_system(fs: Asy
     guard = fs._guarded(session._ref, write_guard=True, turn_number=NO_TURN)
     assert (await fs.set_posture("/bin/grep", "none", authority=SYSTEM)).success
     held = await guard._shell_words_held(authority=ANON)
-    assert held == await fs._shell_words_held(authority=ANON) == frozenset(WORDS) - {"grep"}
+    assert held == await fs._shell_words_held(authority=ANON) == frozenset(LISTED) - {"grep"}
 
 
 async def test_a_word_takes_what_it_is_handed_on_its_input(fs: AsyncVirtualFileSystem) -> None:

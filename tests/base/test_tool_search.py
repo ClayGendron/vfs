@@ -44,6 +44,8 @@ SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
 ANON = Authority.anonymous()
 HEADS_OUT = ("/bin/**", "/mcp/**")
+MANUALS = len(shipped_words()) - 1
+"""The shipped words' manuals, each sent to the embedder once: ``trav`` and ``traverse`` share one."""
 ENGINES = [pytest.param("sqlite", id="sqlite"), pytest.param("postgres", marks=pytest.mark.postgres, id="postgres")]
 
 
@@ -366,7 +368,7 @@ async def test_an_unscoped_search_beside_the_shipped_words_is_a_merge(monkeypatc
     first = await fs.search("count words", limit=5)
     assert len(embedder.queries) == 1
     await _vectors(fs).settled()
-    assert len(set(embedder.documents)) == len(embedder.documents) == 49
+    assert len(set(embedder.documents)) == len(embedder.documents) == MANUALS
     second = await fs.search("words count", limit=5)
     assert second.legs is not None and "merge" in second.legs
     assert limits[-1] == fanout_depth(5)
@@ -448,9 +450,9 @@ async def test_no_search_awaits_an_embedding_of_a_manual() -> None:
     first = await fs.search("send an email", paths=["/bin"])
     assert "/bin/send_email" in _paths(first)
     assert first.legs is not None and first.legs["vector"]["hits"] is None
-    assert first.legs["vector"]["unembedded"] == 51
+    assert first.legs["vector"]["unembedded"] == len(shipped_words()) + 1
     again = await fs.search("send an email", paths=["/bin"])
-    assert again.legs is not None and again.legs["vector"]["unembedded"] == 51
+    assert again.legs is not None and again.legs["vector"]["unembedded"] == len(shipped_words()) + 1
     embedder.hold.set()
     await _vectors(fs).settled()
     after = await fs.search("send an email", paths=["/bin"])
@@ -506,7 +508,7 @@ async def test_a_provider_that_fails_is_tried_again_after_its_instant(caplog: py
     assert len(warnings) == 1
     assert "Send an email" not in warnings[0].getMessage()
     assert "RuntimeError" in warnings[0].getMessage()
-    assert len(_vectors(fs)) == 50
+    assert len(_vectors(fs)) == MANUALS + 1
     await fs.close()
 
 

@@ -78,6 +78,9 @@ _DEFAULT_WARNING_RE: Final = r"Default value .* is not JSON serializable"
 # Shared logger for host tool execution and background tool threads/tasks ("vfs.tools").
 TOOLS_LOGGER: Final = logging.getLogger(__name__)
 
+_DOT: Final = "."
+"""The builtin bash also spells ``source``; the path gate reads ``/bin/.`` as ``/bin``, so it is listed nowhere."""
+
 
 # ---------------------------------------------------------------------------
 # Public error, descriptor, and decorator
@@ -229,12 +232,13 @@ def check_tool_name_available(name: str, existing: Collection[str]) -> None:
 
 
 def shipped_words() -> tuple[str, ...]:
-    """Every command word vfs ships in ``/bin``, in order: the shell's programs, the host's, and each short spelling.
+    """Every command word vfs ships in ``/bin``, in order: bash's builtins, the shell's and host's programs, spellings.
 
-    No builtin of bash is among them: each acts on the shell that runs it, so it has no path.
+    Every builtin of bash is among them but ``.``, a name no path can hold beneath ``/bin``: bash runs it as
+    ``source``, so it is held wherever ``source`` is.
     """
-    _builtins, _keywords, library = _native_shell_sets()
-    return tuple(sorted({*library, *PROGRAMS, *SPELLINGS}))
+    builtins, _keywords, library = _native_shell_sets()
+    return tuple(sorted({*(builtins - {_DOT}), *library, *PROGRAMS, *SPELLINGS}))
 
 
 def compile_tool(descriptor: Tool) -> CompiledTool:
