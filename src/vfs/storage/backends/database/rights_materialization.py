@@ -36,7 +36,6 @@ from sqlalchemy import (
     union_all,
 )
 
-from vfs.models.rows import ROADS_CHILD_INDEX
 from vfs.paths import ROOT, TMP_ROOT
 from vfs.storage.backends.database.descent import descendant_bounds, liveness_filters, outside_tmp
 from vfs.storage.backends.database.dialects import chunked, rows_per_statement, upsert_constructor
@@ -298,27 +297,27 @@ async def sweep_stale_slice(session: AsyncSession, tables: VFSTables, parameter_
     return 1
 
 
-def road_hint_column(
-    entry: Table, tables: VFSTables, profile: DialectProfile, mat: MaterializedSpans
-) -> ColumnElement[Any]:
+def road_hint_column(entry: Table, tables: VFSTables, mat: MaterializedSpans) -> ColumnElement[Any]:
     """One keyed lookup proving *entry* is a live grant-road directory via its materialized ``sample_root``.
 
     A ``LIMIT 1`` scalar, not an ``EXISTS``: Postgres may hash an
     ``EXISTS``, which reads every road of the caller, and cannot hash this.
-    SQLite with no statistics on the roads walks the caller's key prefix,
-    so the profile's index hint holds it to the child index.
+    It names the whole primary key, the entry's parent path and name, so
+    every engine seeks one row whatever its statistics hold.
     """
     roads = tables.caller_roads
     probe = entry.alias("vfs_road_probe")
-    lookup = select(literal_column("1"))
-    if profile.live_index_hint is not None:
-        lookup = lookup.with_hint(roads, profile.live_index_hint.format(index=ROADS_CHILD_INDEX), profile.name)
+    cut = func.length(entry.c.path) - func.length(entry.c.name) - 1
+    parent = case((cut <= 0, literal(ROOT)), else_=func.substr(entry.c.path, 1, cut))
     return (
-        lookup.select_from(roads.join(probe, and_(probe.c.path == roads.c.sample_root, probe.c.deleted_at.is_(None))))
+        select(literal_column("1"))
+        .select_from(roads.join(probe, and_(probe.c.path == roads.c.sample_root, probe.c.deleted_at.is_(None))))
         .where(
             roads.c.principal_id == mat.principal_id,
             roads.c.stamp == mat.stamp,
             roads.c.keeps_folders == mat.keeps_folders,
+            roads.c.parent_path == parent,
+            roads.c.child_name == entry.c.name,
             roads.c.child_path == entry.c.path,
         )
         .limit(1)

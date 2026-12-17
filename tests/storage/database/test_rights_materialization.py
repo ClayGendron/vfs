@@ -251,35 +251,54 @@ async def test_a_materialized_ls_reads_the_same_rows_whatever_the_grants_held_el
         assert work["many"] < 2 * work["few"], work
 
 
-async def test_a_listing_seeks_the_listed_targets_road_by_its_child_path_on_sqlite(tmp_path: pathlib.Path) -> None:
-    """Guards the road hint planned on the roads' key prefix: every road of the caller read for each target.
+@pytest.mark.parametrize("taken", ["before-roads", "before-stamp", "after-stamp"])
+@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+async def test_a_listing_seeks_the_roads_primary_key_whatever_the_statistics_hold(
+    env_var: str | None, taken: str, tmp_path: pathlib.Path
+) -> None:
+    """Guards a listing's road reads planned on a prefix of the caller's key: every road of the caller read.
 
-    Statistics are taken before the roads are written, so the planner holds none for them.
+    Statistics are taken before any road is stored, or before the caller's stamp moves, or after: the planner
+    has seen no road, or none of this stamp, or all. Both the listed directory's road leg and the listed
+    target's road hint seek the roads' primary key, and no road row is read and then thrown away. The hint
+    finds the road of a target under the root and of one deeper.
     """
-    async with _file_leg(None, tmp_path) as storage:
+    async with _file_leg(env_var, tmp_path) as storage:
         files = [Entry(path=Path(f"/o/d{n % 50:02d}/e/f{n:04d}.txt"), content="o") for n in range(MANY)]
+        files.append(Entry(path=Path("/c/extra.txt"), content="c"))
         assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
         assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
         for n in range(MANY):
             path = Path(f"/o/d{n % 50:02d}/e/f{n:04d}.txt")
             assert (await storage.grant(path=path, principal="alice", level="read", authority=SYSTEM)).success
-        await _analyze(storage)
+        if taken == "before-roads":
+            await _analyze(storage)
         await _materialize(storage, "alice", at="/o")
-        hinted: list[tuple[str, Any]] = []
+        if taken == "before-stamp":
+            await _analyze(storage)
+        extra = Path("/c/extra.txt")
+        assert (await storage.grant(path=extra, principal="alice", level="read", authority=SYSTEM)).success is True
+        await _materialize(storage, "alice", at="/o")
+        if taken == "after-stamp":
+            await _analyze(storage)
+        sent: list[tuple[str, Any]] = []
 
         def record(_conn: Any, _cursor: Any, sql: str, parameters: Any, _context: Any, _many: bool) -> None:
-            if ROAD_HINT_COL in sql:
-                hinted.append((sql, parameters))
+            if "vfs_rights_roads" in sql and not is_statistics_statement(sql):
+                sent.append((sql, parameters))
 
-        event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
-        listed = await storage.ls(path=Path("/o"), authority=Authority.of(Principal("alice")))
-        event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
-        assert len(listed.rows) == 50
-        [(sql, parameters)] = hinted
-        async with storage._host.engine.connect() as connection:
-            plan = [str(row[-1]) for row in await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {sql}", parameters)]
-        [roads] = [line for line in plan if "vfs_rights_roads" in line]
-        assert roads.startswith("SEARCH vfs_rights_roads USING INDEX ix_vfs_rights_roads_child"), plan
+        for target, children in (("/o", 50), ("/o/d07", 1)):
+            sent.clear()
+            event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
+            listed = await storage.ls(path=Path(target), authority=Authority.of(Principal("alice")))
+            event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
+            assert len(listed.rows) == children
+            [(hint, binds)] = [(sql, parameters) for sql, parameters in sent if ROAD_HINT_COL in sql]
+            async with storage._host.engine.connect() as connection:
+                found = (await connection.exec_driver_sql(hint, binds)).mappings().all()
+            assert [row[ROAD_HINT_COL] for row in found if row["path"] == target] == [1], found
+            seeks = [seek for sql, parameters in sent for seek in await _road_seeks(storage, sql, parameters)]
+            assert len(seeks) == 2 and all(seek == "primary key" for seek in seeks), seeks
 
 
 # ---------------------------------------------------------------------------
@@ -390,6 +409,37 @@ async def _work(storage: DatabaseStorage, sql: str, parameters: Any) -> int:
         document = explained.scalar_one()
     plan = (json.loads(document) if isinstance(document, str) else document)[0]["Plan"]
     return int(plan.get("Shared Hit Blocks", 0)) + int(plan.get("Shared Read Blocks", 0))
+
+
+# A seek of the roads' primary key on SQLite, on at least the caller's key and the parent path.
+_SQLITE_ROADS_KEY = (
+    "SEARCH vfs_rights_roads USING PRIMARY KEY (principal_id=? AND stamp=? AND keeps_folders=? AND parent_path=?"
+)
+
+
+async def _road_seeks(storage: DatabaseStorage, sql: str, parameters: Any) -> list[str]:
+    """How each read of ``vfs_rights_roads`` in *sql* is planned: ``primary key`` for a seek of it filtering nothing.
+
+    SQLite reports its query plan; Postgres runs the statement and reports each roads node's index and the rows
+    its filter removed.
+    """
+    async with storage._host.engine.connect() as connection:
+        if storage._host.profile.name == "sqlite":
+            plan = [str(row[-1]) for row in await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {sql}", parameters)]
+            roads = [line for line in plan if "vfs_rights_roads" in line]
+            return ["primary key" if line.startswith(_SQLITE_ROADS_KEY) else line for line in roads]
+        explained = await connection.exec_driver_sql("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, parameters)
+        document = explained.scalar_one()
+    nodes = [(json.loads(document) if isinstance(document, str) else document)[0]["Plan"]]
+    found: list[str] = []
+    while nodes:
+        node = nodes.pop()
+        nodes.extend(node.get("Plans", []))
+        if node.get("Relation Name") == "vfs_rights_roads":
+            index = node.get("Index Name") or next((sub.get("Index Name") for sub in node.get("Plans", [])), None)
+            removed = node.get("Rows Removed by Filter", 0)
+            found.append("primary key" if index == "vfs_rights_roads_pkey" and not removed else f"{index} {removed}")
+    return found
 
 
 async def _seed(storage: DatabaseStorage) -> None:
