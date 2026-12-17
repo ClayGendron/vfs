@@ -254,32 +254,6 @@ async def _until_disconnected(owner: Any) -> None:
     raise AssertionError("the connection was not broken")
 
 
-async def test_no_client_reaches_the_environments_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
-    proxied: list[Any] = []
-    real_init = httpx2.AsyncHTTPTransport.__init__
-
-    def _spy(self: Any, *args: Any, **kwargs: Any) -> None:
-        if kwargs.get("proxy") is not None:
-            proxied.append(kwargs["proxy"])
-        real_init(self, *args, **kwargs)
-
-    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "__init__", _spy)
-    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
-    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
-    for url in ("http://127.0.0.1:8000/mcp", "https://maps.example/mcp"):
-        server = RecordingServer()
-        monkeypatch.setattr(transport_module, "build_http_transport", lambda server=server: server)
-        fs = AsyncVirtualFileSystem()
-        try:
-            await fs.add_mcp("maps", url, credentials=Credential.bearer(SECRET))
-            called = await fs.exec("/mcp/maps/tools/act", authority=SYSTEM)
-            assert called.success, called.errors
-        finally:
-            await fs.close()
-        assert server.rpc_seen("tools/call")
-    assert proxied == []
-
-
 async def test_the_client_has_the_sdks_timeouts_and_is_closed_once(monkeypatch: pytest.MonkeyPatch) -> None:
     clients: list[Any] = []
     closed: list[Any] = []

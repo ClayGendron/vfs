@@ -787,7 +787,10 @@ async def test_the_same_resolved_file_is_started_after_a_kill(
         await fs.close()
 
 
-async def test_owner_transport_helpers_sse_crlf_and_exception_classification() -> None:
+async def test_owner_transport_helpers_sse_crlf_and_exception_classification(monkeypatch: pytest.MonkeyPatch) -> None:
+    # With no proxy named for https, the transport is the HTTP library's own, unwrapped.
+    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
     transport = transport_module.build_http_transport()
     assert isinstance(transport, httpx2.AsyncHTTPTransport)
     await transport.aclose()

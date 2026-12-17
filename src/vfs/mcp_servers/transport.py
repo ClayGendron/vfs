@@ -455,9 +455,26 @@ def frame_bytes_for(catalogue_bytes: int, resource_bytes: int) -> int:
 
 
 def build_http_transport() -> Any:
-    """Build the underlying ``httpx2.AsyncHTTPTransport`` for Streamable HTTP connections."""
+    """Build the underlying transport for Streamable HTTP connections, following the environment's proxy for ``https``.
+
+    ``HTTPS_PROXY`` (or ``ALL_PROXY``) and ``NO_PROXY`` are read once, as the HTTP library reads
+    them. Where they route no ``https`` request this is the direct ``httpx2.AsyncHTTPTransport``;
+    otherwise each ``https`` request goes through the proxy that applies to its host, inside a
+    tunnel the proxy cannot read, and every ``http`` request goes direct, since a proxy would
+    be shown its headers.
+    """
     sdk = require_mcp_sdk()
-    return sdk.httpx2.AsyncHTTPTransport()
+    direct = sdk.httpx2.AsyncHTTPTransport()
+    routes = _https_proxy_routes()
+    if not any(proxy_url is not None for _pattern, proxy_url in routes):
+        return direct
+    return _make_proxy_router(sdk.httpx2, direct, routes)
+
+
+def build_proxy_transport(proxy_url: str) -> Any:
+    """Build the ``httpx2.AsyncHTTPTransport`` that tunnels ``https`` requests through the proxy at *proxy_url*."""
+    sdk = require_mcp_sdk()
+    return sdk.httpx2.AsyncHTTPTransport(proxy=sdk.httpx2.Proxy(url=proxy_url))
 
 
 @contextlib.asynccontextmanager
@@ -961,6 +978,53 @@ def decode_resource_reply(sdk: SdkModules, reply: Any, resource_bytes: int) -> R
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _https_proxy_routes() -> list[tuple[Any, str | None]]:
+    """The environment's proxy routes that can apply to an ``https`` request, most specific first.
+
+    Each is a URL pattern of the HTTP library and the proxy's address, or ``None`` for a host
+    ``NO_PROXY`` exempts; read by the library's own reader, so the variables mean what they mean to it.
+    """
+    utils = load_library("httpx2._utils")
+    assert utils is not None
+    routes = [
+        (utils.URLPattern(key), proxy_url)
+        for key, proxy_url in utils.get_environment_proxies().items()
+        if key.startswith(("https://", "all://"))
+    ]
+    return sorted(routes, key=lambda route: route[0])
+
+
+def _make_proxy_router(httpx_mod: Any, direct: Any, routes: list[tuple[Any, str | None]]) -> Any:
+    """A transport that sends an ``https`` request through the proxy its host's route names, and every other direct.
+
+    One leg is built for each proxy address on its first request and closed with the router.
+    """
+
+    class _ProxyRouter(httpx_mod.AsyncBaseTransport):
+        def __init__(self) -> None:
+            self._legs: dict[str, Any] = {}
+
+        async def handle_async_request(self, request: Any) -> Any:
+            proxy_url = _proxy_for(routes, request.url) if request.url.scheme == "https" else None
+            if proxy_url is None:
+                return await direct.handle_async_request(request)
+            leg = self._legs.get(proxy_url)
+            if leg is None:
+                leg = self._legs[proxy_url] = build_proxy_transport(proxy_url)
+            return await leg.handle_async_request(request)
+
+        async def aclose(self) -> None:
+            for transport in (direct, *self._legs.values()):
+                await transport.aclose()
+
+    return _ProxyRouter()
+
+
+def _proxy_for(routes: list[tuple[Any, str | None]], url: Any) -> str | None:
+    """The proxy address of the first route whose pattern matches *url*, or ``None`` for none or an exempt host."""
+    return next((proxy_url for pattern, proxy_url in routes if pattern.matches(url)), None)
 
 
 def _is_jsonrpc_error_obj(parsed: Any) -> bool:
