@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from pydantic_core import PydanticUndefined
-from sqlalchemy import Integer, String, and_, bindparam, case, exists, func, literal, null, or_, select, true, union_all
+from sqlalchemy import Integer, String, bindparam, case, exists, func, literal, null, or_, select, true, union_all
 from sqlalchemy import cast as sa_cast
 
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
@@ -51,7 +51,6 @@ from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.ranges import pinned_join
 from vfs.storage.backends.database.reads import BODY_FIELDS, DERIVED_FIELDS, LIST_FIELDS, vid_of
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS
-from vfs.storage.backends.database.rights_materialization import road_hint_column
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -540,17 +539,12 @@ async def meet_walk(
 
 
 def _cte_view_filter(site: Site, view: Visibility | None) -> tuple[ColumnElement[bool] | None, int]:
-    """Row-level visibility filter for recursive steps, folding materialized grant-road checks when present."""
+    """Row-level visibility filter for recursive steps: the view's own row predicate at ``list``."""
     if view is None or view.rights.whole:
         return None, 0
     pred_info = view.row_predicate(include_directories=False)
     assert pred_info is not None
-    pred, binds = pred_info
-    if view.derives_road and view.materialized is not None:
-        entry = site.tables.entry
-        road_ok = and_(entry.c.kind == "directory", road_hint_column(entry, site.tables, view.materialized))
-        return or_(pred, road_ok), binds + 4
-    return pred, binds
+    return pred_info
 
 
 def _can_use_recursive_cte(
@@ -571,8 +565,6 @@ def _can_use_recursive_cte(
         return False
     if view is None or view.rights.whole:
         view_binds = 0
-    elif view.materialized is not None:
-        view_binds = 18 + 25 * len(view.rights.owner_road_pieces())
     else:
         _, view_binds = _cte_view_filter(site, view)
     type_binds = (len(request.edge_types) or 1) + len(request.edge_types_not)
@@ -971,7 +963,7 @@ def _cached_cte_exec(
         )
         return stmt, None
     fields = tuple(sorted((request.fetched - BODY_FIELDS - DERIVED_FIELDS) | RIGHTS_FIELDS))
-    view_key = None if (view is None or view.rights.whole) else (view.rights, view.derives_road, view.materialized)
+    view_key = None if (view is None or view.rights.whole) else (view.rights, view.derives_road, view.grants_read)
     key = (
         site.profile.name,
         request.method,
@@ -1077,11 +1069,7 @@ async def _cte_frontier_walk(
         elif depth == 0:
             return await frontier_walk(session, site, request, roots, view, deadline=deadline)
         elif depth > 0:
-            assert (
-                view is None
-                or view.holds(mapping, "list")
-                or (view.materialized is not None and mapping["kind"] == "directory")
-            )
+            assert view is None or view.holds(mapping, "list")
             reached_nodes[mapping["entry_id"]] = _node_of(mapping, view, depth)
         else:
             road_depth = -depth
@@ -1177,11 +1165,7 @@ async def _cte_meet_walk(
         elif depth == 0:
             return await meet_walk(session, site, request, roots, view, deadline=deadline), None
         elif depth > 0:
-            assert (
-                view is None
-                or view.holds(mapping, "list")
-                or (view.materialized is not None and mapping["kind"] == "directory")
-            )
+            assert view is None or view.holds(mapping, "list")
             reached_nodes[mapping["entry_id"]] = _node_of(mapping, view, depth)
         elif depth == radius_marker:
             cte_radius_spent = True

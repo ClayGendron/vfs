@@ -1314,11 +1314,15 @@ class TestPostgresRecursiveCteTraverse:
                 "/r/road_dir": 1,
             }
 
-            # Verify constant statement count (<= 3 SQL: revalidate + seeds + 1 CTE) across depths 1..4
-            # once no unmaterialized non-road directory triggers a fallback view.road() probe.
+            # Constant statements (revalidate, range settings, seeds, one recursive statement) across depths 1..4
+            # once no hidden directory beside the walk asks the road.
             assert (
                 await storage.rmedge(
-                    edges=[Edge(source=Path("/g/seed.md"), target=Path("/r/dead_dir"), edge_type="refs")],
+                    edges=[
+                        Edge(source=Path("/g/seed.md"), target=Path("/r/dead_dir"), edge_type="refs"),
+                        Edge(source=Path("/g/seed.md"), target=Path("/r/road_dir"), edge_type="refs"),
+                        Edge(source=Path("/r/road_dir"), target=Path("/g/target.md"), edge_type="refs"),
+                    ],
                     authority=SYSTEM,
                 )
             ).success
@@ -1340,7 +1344,7 @@ class TestPostgresRecursiveCteTraverse:
                         statements.clear()
                         res = await storage.traverse(method=method, paths=paths, depth=depth, authority=BOB)
                         assert res.success is True
-                        assert len(statements) <= 3, (method, depth, len(statements), statements)
+                        assert len(statements) <= 4, (method, depth, len(statements), statements)
             finally:
                 event.remove(sync, "before_cursor_execute", record)
 
@@ -1424,4 +1428,3 @@ class TestPostgresRecursiveCteTraverse:
             assert met.success is True
             assert {str(n.path): n.depth for n in met.nodes} == {"/m/a.md": 0, "/m/b.md": 0}
             assert len(met.edges) == 1
-

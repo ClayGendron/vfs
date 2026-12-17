@@ -38,7 +38,6 @@ from vfs.storage.backends.database import traverse as traverse_module
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, PROFILES, SQLITE, membership_budget
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.rights import Resolution, Visibility
-from vfs.storage.backends.database.rights_materialization import MaterializedSpans, road_hint_column
 from vfs.storage.backends.database.traverse import (
     TRAVERSE_OPS,
     GraphRequest,
@@ -798,7 +797,7 @@ def _compile_sqlite_explain(element: _ExplainPlan, compiler: Any, **kw: Any) -> 
 
 
 async def test_recursive_cte_issues_constant_statements_across_depths(storage: InMemoryStorage) -> None:
-    """Bounded walks issue one recursive edge statement regardless of depth (1..4) for system and materialized views."""
+    """Bounded walks issue one recursive edge statement at any depth (1..4), for system and a caller of many grants."""
     nodes = [f"/c/n{i}.md" for i in range(6)]
     extra = [f"/s/f{i:03d}.md" for i in range(40)]
     assert (
@@ -815,9 +814,7 @@ async def test_recursive_cte_issues_constant_statements_across_depths(storage: I
     assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
     for p in (*nodes, *extra):
         assert (await storage.grant(path=Path(p), principal="bob", level="read", authority=SYSTEM)).success is True
-    # Trigger and settle out-of-band materialization for bob (>32 spans).
-    assert (await storage.stat(path=Path(nodes[0]), authority=BOB)).success is True
-    await storage._host.settle_rights_materialization()
+    # Warm the caller's resolution, so each call below revalidates in one statement.
     assert (await storage.stat(path=Path(nodes[0]), authority=BOB)).success is True
 
     for authority, max_total in ((SYSTEM, 2), (BOB, 3)):
@@ -837,7 +834,7 @@ async def test_recursive_cte_issues_constant_statements_across_depths(storage: I
 
 
 async def test_recursive_cte_hidden_node_never_leaks_and_road_dirs_relax_cleanly(storage: InMemoryStorage) -> None:
-    """Hidden files/non-road dirs block depth-2 discovery across modes; road dirs stay sound inline & materialized."""
+    """Hidden files/non-road dirs block depth-2 discovery across modes; road dirs stay sound at any grant count."""
     entries = [
         Entry(path=Path("/g/seed.md"), content="seed"),
         Entry(path=Path("/g/secret.md"), content="secret"),
@@ -920,17 +917,14 @@ async def test_recursive_cte_hidden_node_never_leaks_and_road_dirs_relax_cleanly
         )
         assert _nodes(road_meet) == {"/g/seed.md": 0, "/g/target.md": 0, "/r/road_dir": 1}
 
-    # 1. Inline (non-materialized) view.
+    # 1. A caller of few grants.
     await check_all()
 
-    # 2. Materialized (>32 spans) view: road_hint_column folds /r/road_dir directly inside the CTE.
+    # 2. A caller of more grants than a statement is sent inline.
     for i in range(40):
         assert (
             await storage.grant(path=Path(f"/pad/f{i:03d}.md"), principal="bob", level="read", authority=SYSTEM)
         ).success
-    assert (await storage.stat(path=Path("/g/seed.md"), authority=BOB)).success is True
-    await storage._host.settle_rights_materialization()
-    assert (await storage.stat(path=Path("/g/seed.md"), authority=BOB)).success is True
     await check_all()
 
     # 3. Delete sample_root: sibling.md still keeps /r/road_dir on the road via road_leg fallback.
@@ -1065,8 +1059,7 @@ def test_recursive_cte_compiles_covering_joins_on_sqlite_and_lateral_on_postgres
     """Compiled CTE SQL pins CROSS JOIN / OR on SQLite and JOIN LATERAL / UNION ALL on Postgres."""
     tables = build_vfs_tables()
     rights = Rights("list", cover("/grant"), (OwnerArm("bob", ("/",)),))
-    mat = MaterializedSpans("bob", 1, 0, (("list", 1), ("read", 2), ("add", 0), ("contribute", 0), ("read_write", 0)))
-    res = Resolution({rights.level: rights}).with_materialization(1, mat)
+    res = Resolution({rights.level: rights})
     for name, dialect in (("sqlite", sqlite.dialect()), ("postgresql", postgresql.dialect())):
         profile = PROFILES[name]
         site = Site(tables, profile, 1_000, mint=TEST_MINT)
@@ -1090,7 +1083,7 @@ def test_recursive_cte_compiles_covering_joins_on_sqlite_and_lateral_on_postgres
 async def test_recursive_cte_sqlite_explain_uses_covering_indexes_under_poisoned_stats(
     storage: InMemoryStorage,
 ) -> None:
-    """Under poisoned 50M-row sqlite_stat1, CTE plans seek covering edge and road indexes with zero table scans."""
+    """Under poisoned 50M-row sqlite_stat1, CTE plans seek covering edge indexes with zero table scans."""
     entries = [
         *(Entry(path=Path(f"/p/n{i:03d}.md"), content="x") for i in range(45)),
         Entry(path=Path("/r/road/child.md"), content="x"),
@@ -1107,9 +1100,6 @@ async def test_recursive_cte_sqlite_explain_uses_covering_indexes_under_poisoned
             await storage.grant(path=Path(f"/p/n{i:03d}.md"), principal="bob", level="read", authority=SYSTEM)
         ).success
     assert (await storage.grant(path=Path("/r/road/child.md"), principal="bob", level="read", authority=SYSTEM)).success
-    assert (await storage.stat(path=Path("/p/n000.md"), authority=BOB)).success is True
-    await storage._host.settle_rights_materialization()
-    assert (await storage.stat(path=Path("/p/n000.md"), authority=BOB)).success is True
 
     async with storage._host.session_factory() as session:
         await begin_as_writer(session)
@@ -1124,7 +1114,7 @@ async def test_recursive_cte_sqlite_explain_uses_covering_indexes_under_poisoned
         id0 = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/p/n000.md"))).scalar_one()
         id1 = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/p/n004.md"))).scalar_one()
         res = await storage._resolution(session, BOB)
-        assert isinstance(res, Resolution) and res.materialized is not None
+        assert isinstance(res, Resolution)
         view = Visibility(
             res,
             "list",
@@ -1139,7 +1129,7 @@ async def test_recursive_cte_sqlite_explain_uses_covering_indexes_under_poisoned
             ("outbound", [id0], "COVERING INDEX ix_vfs_edges_fwd"),
             ("inbound", [id0], "COVERING INDEX ix_vfs_edges_rev"),
             ("neighborhood", [id0], "MULTI-INDEX OR"),
-            ("meet", [id0, id1], "COVERING INDEX ix_vfs_rights_roads_child_cov"),
+            ("meet", [id0, id1], "MULTI-INDEX OR"),
         ):
             req = GraphRequest(method, 3, (), (), False, 100, frozenset({"path", "kind"}))
             stmt = (
@@ -1209,18 +1199,12 @@ async def test_recursive_cte_preserves_boundary_induced_edges_with_confirmed_roa
         assert _edges(cte) == _edges(it), (method, depth)
 
 
-def test_cte_bind_budgets_road_hint_binds_and_cache_gc() -> None:
-    """road_hint_column stays at 3 binds, _can_use_recursive_cte tracks multiplicity, and cache frees cleanly."""
+def test_cte_bind_budgets_and_cache_gc() -> None:
+    """_can_use_recursive_cte tracks multiplicity, and the cache frees cleanly."""
     tables = build_vfs_tables.__wrapped__(schema="cte_gc_check")
-    mat = MaterializedSpans("bob", 1, 0, (("list", 1), ("read", 2), ("add", 0), ("contribute", 0), ("read_write", 0)))
-    hint = select(road_hint_column(tables.entry, tables, mat))
-    for dialect in (sqlite.dialect(), postgresql.dialect()):
-        compiled = hint.compile(dialect=dialect, compile_kwargs={"render_postcompile": True})
-        assert len(compiled.params) == 3, (dialect.name, compiled.params)
-
     # Postgres meet emits 7x type_filter: 6,450 edge_types must fall back instead of exceeding 32,700 binds.
     rights = Rights("list", cover("/grant"), (OwnerArm("bob", ("/",)),))
-    res = Resolution({rights.level: rights}).with_materialization(1, mat)
+    res = Resolution({rights.level: rights})
     for name, dialect in (("sqlite", sqlite.dialect()), ("postgresql", postgresql.dialect())):
         profile = PROFILES[name]
         cap = 32_700
@@ -1248,6 +1232,6 @@ def test_cte_bind_budgets_road_hint_binds_and_cache_gc() -> None:
 
     # Storing the statement cache on entry.info never pins evicted VFSTables/MetaData across gc.collect().
     meta_ref = weakref.ref(tables.metadata)
-    del tables, hint, compiled, site, view, stmt, params, bound, compiled_cte
+    del tables, site, view, stmt, params, bound, compiled_cte
     gc.collect()
     assert meta_ref() is None
