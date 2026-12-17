@@ -47,6 +47,7 @@ DOC_PATTERNS = (
 _LOOP = "__loop__"
 _TMP = "__tmp__"
 _CWD = "__cwd__"
+_KERNELS = "__kernels__"
 
 
 class AsyncPythonEvaluator:
@@ -60,6 +61,7 @@ class AsyncPythonEvaluator:
         if asyncio.iscoroutine(outcome):
             example.namespace[_LOOP].run_until_complete(outcome)
         example.namespace.pop("__builtins__", None)
+        _keep_kernels(example.namespace)
 
 
 def _setup(namespace: dict[str, Any]) -> None:
@@ -70,13 +72,20 @@ def _setup(namespace: dict[str, Any]) -> None:
     namespace[_LOOP] = asyncio.new_event_loop()
     namespace["storage"] = storage
     namespace["fs"] = AsyncVirtualFileSystem(storage=storage)
+    _keep_kernels(namespace)
     os.chdir(tmp)
+
+
+def _keep_kernels(namespace: dict[str, Any]) -> None:
+    """Remember every file system the page holds now, so one a later example rebinds is still closed."""
+    kept = namespace.setdefault(_KERNELS, {})
+    kept.update((id(v), v) for v in list(namespace.values()) if isinstance(v, AsyncVirtualFileSystem))
 
 
 def _teardown(namespace: dict[str, Any]) -> None:
     loop: asyncio.AbstractEventLoop = namespace[_LOOP]
-    kernels = {id(v): v for v in namespace.values() if isinstance(v, AsyncVirtualFileSystem)}
-    for kernel in kernels.values():
+    _keep_kernels(namespace)
+    for kernel in namespace[_KERNELS].values():
         loop.run_until_complete(kernel.close())
     faces = {id(v): v for v in namespace.values() if isinstance(v, VirtualFileSystem)}
     for face in faces.values():
