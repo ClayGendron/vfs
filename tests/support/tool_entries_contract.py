@@ -1,4 +1,4 @@
-"""Tool entries conformance: the cap at ``read`` beneath ``/bin`` and ``/mcp`` once a root storage keeps tools.
+"""Tool entries conformance: the mark, the read and write of tools, and the cap at ``read`` beneath the heads.
 
 ``ToolEntriesContract`` mixes into every storage conformance leg, so the
 in-memory, SQLite-file and server engines answer each question alike.
@@ -12,20 +12,27 @@ root open at ``read_write`` with ``ann`` granted ``read_write`` at ``/``:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+import asyncio
+from typing import TYPE_CHECKING, Any, cast
+
+from sqlalchemy import select
 
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry
+from vfs.models.version import measure_text
 from vfs.paths import Path
 from vfs.results import ErrorKind
-from vfs.storage import ResolvedPair, StorageBackend
+from vfs.storage import ResolvedPair, StorageBackend, StoredTool, ToolText
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database.rights import RightsCache
 from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+
+    import pytest
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.results import Outcome
 
@@ -44,6 +51,176 @@ CAPPED = ("/bin/a", "/bin", "/mcp/s/tools/b", "/bin/new")
 
 class ToolEntriesContract:
     """What a root storage that keeps tools answers at and beneath its two heads."""
+
+    # ------------------------------------------------------------------
+    # The mark
+    # ------------------------------------------------------------------
+
+    async def test_a_new_row_holds_no_mark(self, storage: StorageBackend) -> None:
+        store = await _open_world(storage)
+        assert (await store.write_tools([ToolText("/bin/t", "t: a tool\n")])).success
+        assert (await store.set_posture(path=Path("/bin/t"), posture="read", authority=SYSTEM)).success
+        steps = [
+            await store.write(entries=[Entry(path=Path("/data/w"), content="w")], parents=True, authority=ANN),
+            await store.mkdir(path=Path("/data/d"), authority=ANN),
+            await store.chmod(path=Path("/data/w"), executable=True, authority=ANN),
+            await store.copy(operations=[ResolvedPair(Path("/bin/t"), Path("/data/x"))], authority=ANN),
+        ]
+        assert all(step.success for step in steps), [step.errors for step in steps]
+        assert await _marks(store, "/data/w", "/data/d", "/data/x", "/bin/t") == [False, False, False, True]
+
+    async def test_the_write_of_tools_marks_each_entry_and_no_directory(self, storage: StorageBackend) -> None:
+        store = cast("DatabaseStorage", storage)
+        store.keep_tools()
+        written = await store.write_tools([ToolText("/bin/a", "a\n"), ToolText("/mcp/s/tools/b", "b\n")])
+        assert written.success is True, written.errors
+        assert {str(change.path) for change in written.rows if change.kind == "file"} == {"/bin/a", "/mcp/s/tools/b"}
+        heads = ("/bin", "/mcp", "/mcp/s", "/mcp/s/tools")
+        assert await _marks(store, "/bin/a", "/mcp/s/tools/b", *heads) == [True, True, False, False, False, False]
+        stored = await store.stored_tools(["/bin/a"])
+        assert isinstance(stored, dict) and stored["/bin/a"].executable is True, stored
+        grants = store._host.tables.grants
+
+        async def read(session: AsyncSession) -> list[str]:
+            return list((await session.execute(select(grants.c.path_prefix))).scalars())
+
+        rights = await store._record_read("rights", read)
+        assert isinstance(rights, list), rights
+        assert [path for path in rights if path.startswith(("/bin", "/mcp"))] == [], rights
+
+    async def test_no_ordinary_verb_sets_clears_or_carries_the_mark(self, storage: StorageBackend) -> None:
+        store = await _open_world(storage, tools=True)
+        a = Path("/bin/a")
+        steps = [
+            await store.write(entries=[Entry(path=a, content="a: changed\n")], authority=SYSTEM),
+            await store.edit(path=a, edits=[EditOperation(old="changed", new="edited")], authority=SYSTEM),
+            await store.chmod(path=a, executable=False, authority=SYSTEM),
+        ]
+        assert all(step.success for step in steps), [step.errors for step in steps]
+        assert await _marks(store, "/bin/a") == [True]
+        assert (await store.delete(path=a, authority=SYSTEM)).success
+        assert (await store.restore(path=Path("/.vfs/trash/bin/a"), authority=SYSTEM)).success
+        assert await _marks(store, "/bin/a") == [True]
+        steps = [
+            await store.mkdir(path=Path("/data"), authority=SYSTEM),
+            await store.copy(operations=[ResolvedPair(a, Path("/data/d"))], authority=SYSTEM),
+            await store.write_tools([ToolText("/bin/m", "m\n"), ToolText("/mcp/s/tools/n", "n\n")]),
+            await store.move(operations=[ResolvedPair(Path("/bin/m"), Path("/bin/c"))], authority=SYSTEM),
+            await store.move(operations=[ResolvedPair(Path("/mcp/s"), Path("/data/s"))], authority=SYSTEM),
+        ]
+        assert all(step.success for step in steps), [step.errors for step in steps]
+        assert await _marks(store, "/bin/a", "/data/d", "/bin/c", "/data/s/tools/n") == [True, False, False, False]
+
+    async def test_the_mark_is_in_no_answer(self, storage: StorageBackend) -> None:
+        store = await _open_world(storage, tools=True)
+        text = WORLD["/bin/a"]
+        assert (await store.write(entries=[Entry(path=Path("/bin/plain"), content=text)], authority=SYSTEM)).success
+        assert (await store.chmod(path=Path("/bin/plain"), executable=True, authority=SYSTEM)).success
+        answers: list[list[dict[str, Any]]] = []
+        for path in (Path("/bin/a"), Path("/bin/plain")):
+            read = await store.read(path=path, authority=ANN)
+            stat = await store.stat(path=path, authority=ANN)
+            listed = await store.ls(path=Path("/bin"), authority=ANN)
+            globbed = await store.glob(patterns=(f"/bin/{path.name}",), authority=ANN)
+            versions = await store.versions(path=path, authority=SYSTEM)
+            dumps = [row.model_dump() for row in (*read.rows, *stat.rows, *globbed.rows, *versions.rows)]
+            dumps += [row.model_dump() for row in listed.rows if row.path == path]
+            answers.append(dumps)
+        for marked, plain in zip(*answers, strict=True):
+            assert "tool" not in marked and set(marked) == set(plain), (marked, plain)
+        for path in ("/bin/a", "/bin/plain"):
+            assert (await store.delete(path=Path(path), authority=SYSTEM)).success
+        trash = await store.ls(path=Path("/.vfs/trash"), authority=SYSTEM)
+        assert trash.success is True and len(trash.rows) == 2, trash
+        assert all("tool" not in row.model_dump() for row in trash.rows)
+
+    # ------------------------------------------------------------------
+    # The read and the write of tools
+    # ------------------------------------------------------------------
+
+    async def test_stored_tools_reads_hashes_in_one_statement_a_slice(
+        self, storage: StorageBackend, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = cast("DatabaseStorage", storage)
+        store.keep_tools()
+        texts = {f"/bin/t{n:03}": f"t{n}: a tool\n" for n in range(108)}
+        assert (await store.write_tools([ToolText(path, text) for path, text in texts.items()])).success
+        assert (await store.mkdir(path=Path("/bin/dir"), authority=SYSTEM)).success
+        for gone in ("/bin/t000", "/bin/t001"):
+            assert (await store.delete(path=Path(gone), authority=SYSTEM)).success
+        asked = [*texts, "/bin/dir", "/bin/x", "/bin/y", "/mcp/z"]
+        expected = {
+            path: StoredTool(kind="file", content_hash=measure_text(text).content_hash, executable=True, tool=True)
+            for path, text in texts.items()
+            if path not in {"/bin/t000", "/bin/t001"}
+        }
+        expected["/bin/dir"] = StoredTool(kind="directory", content_hash=None, executable=False, tool=False)
+        for budget, reads in ((store._host.membership_budget, 1), (50, 3)):
+            monkeypatch.setattr(type(store._host), "membership_budget", property(lambda _self, b=budget: b))
+            statements = recorded(store)
+            stored = await store.stored_tools(asked)
+            assert stored == expected, stored
+            assert statements.verbs() == ["SELECT"] * reads, statements
+
+    async def test_the_write_of_tools_refuses_outside_the_heads_and_before_keep_tools(
+        self, storage: StorageBackend
+    ) -> None:
+        store = cast("DatabaseStorage", storage)
+        statements = recorded(store)
+        early = await store.write_tools([ToolText("/bin/a", "a\n")])
+        assert early.errors[0].kind == ErrorKind.invalid, early
+        store.keep_tools()
+        for path in ("/data/a", "/bin", "/mcp", "/binx/a", "/"):
+            refused = await store.write_tools([ToolText("/bin/ok", "ok\n"), ToolText(path, "x\n")])
+            assert refused.success is False and refused.errors[0].kind == ErrorKind.invalid, (path, refused)
+        assert statements.verbs() == [], statements
+
+    async def test_the_mark_alone_writes_no_version(self, storage: StorageBackend) -> None:
+        store = await _open_world(storage)
+        text = WORLD["/bin/a"]
+        assert await _marks(store, "/bin/a") == [False]
+        plain = await store.write(entries=[Entry(path=Path("/bin/a"), content=text, executable=True)], authority=SYSTEM)
+        assert plain.success is True, plain.errors
+        marked = await store.write_tools([ToolText("/bin/a", text)])
+        assert marked.success is True, marked.errors
+        assert await _marks(store, "/bin/a") == [True]
+        versions = await store.versions(path=Path("/bin/a"), authority=SYSTEM)
+        assert len(versions.rows) == 1, versions
+        again = await store.write(entries=[Entry(path=Path("/bin/a"), content=text)], authority=SYSTEM)
+        statuses = [[c.status for c in answer.rows if c.path == Path("/bin/a")] for answer in (marked, again)]
+        assert statuses == [["unchanged"], ["unchanged"]], statuses
+
+    async def test_writers_of_the_same_tools_at_once_leave_one_row_each(self, storage: StorageBackend) -> None:
+        store = cast("DatabaseStorage", storage)
+        store.keep_tools()
+        first = [ToolText(f"/bin/t{n:03}", f"t{n}: first\n") for n in range(112)]
+        changed = [ToolText(text.path, text.text.replace("first", "changed")) for text in first]
+        answers = await asyncio.gather(*(store.write_tools(first) for _ in range(4)))
+        assert all(answer.success for answer in answers), [answer.errors for answer in answers]
+        stored = await store.stored_tools([text.path for text in first])
+        assert isinstance(stored, dict) and len(stored) == 112 and all(t.tool for t in stored.values())
+        versions = await store.versions(paths=[Path(text.path) for text in first], authority=SYSTEM)
+        assert len(versions.rows) == 112, versions
+        rounds = (changed, first, list(reversed(changed)), list(reversed(first)))
+        answers = await asyncio.gather(*(store.write_tools(texts) for texts in rounds))
+        assert all(answer.success for answer in answers), [answer.errors for answer in answers]
+        hashes = {measure_text(text.text).content_hash for text in (*first, *changed)}
+        stored = await store.stored_tools([text.path for text in first])
+        assert isinstance(stored, dict) and len(stored) == 112
+        assert all(tool.tool and tool.content_hash in hashes for tool in stored.values())
+
+    async def test_a_tool_entry_keeps_versions_and_goes_to_the_trash(self, storage: StorageBackend) -> None:
+        store = await _open_world(storage, tools=True)
+        assert (await store.write_tools([ToolText("/bin/a", "a: changed\n")])).success
+        versions = await store.versions(path=Path("/bin/a"), authority=SYSTEM)
+        assert len(versions.rows) == 2, versions
+        assert (await store.delete(path=Path("/bin/a"), authority=SYSTEM)).success
+        trash = await store.ls(path=Path("/.vfs/trash"), authority=SYSTEM)
+        assert [str(row.path) for row in trash.rows] == ["/.vfs/trash/bin/a"], trash
+        assert (await store.restore(path=Path("/.vfs/trash/bin/a"), authority=SYSTEM)).success
+        assert await _marks(store, "/bin/a") == [True]
+        versions = await store.versions(path=Path("/bin/a"), authority=SYSTEM)
+        assert len(versions.rows) == 2, versions
 
     # ------------------------------------------------------------------
     # The cap
@@ -168,10 +345,18 @@ class ToolEntriesContract:
 # ---------------------------------------------------------------------------
 
 
-async def _open_world(storage: StorageBackend, *, keeping: bool = True) -> DatabaseStorage:
-    """The module docstring's world, kept as a root storage that keeps tools unless *keeping* is false."""
+async def _open_world(storage: StorageBackend, *, keeping: bool = True, tools: bool = False) -> DatabaseStorage:
+    """The module docstring's world, kept as a root storage that keeps tools unless *keeping* is false.
+
+    With *tools*, the two tools' entries are written by the system's write of tools and marked.
+    """
     store = cast("DatabaseStorage", storage)
-    entries = [Entry(path=Path(path), content=text) for path, text in WORLD.items()]
+    if tools:
+        store.keep_tools()
+        made = await store.write_tools([ToolText(p, t) for p, t in WORLD.items() if p.startswith(("/bin", "/mcp"))])
+        assert made.success is True, made.errors
+    written = [path for path in WORLD if not tools or path == "/docs/a.md"]
+    entries = [Entry(path=Path(path), content=WORLD[path]) for path in written]
     steps = [
         await store.write(entries=entries, parents=True, authority=SYSTEM),
         await store.set_posture(path=Path("/"), posture="read_write", authority=SYSTEM),
@@ -181,6 +366,19 @@ async def _open_world(storage: StorageBackend, *, keeping: bool = True) -> Datab
     if keeping:
         store.keep_tools()
     return store
+
+
+async def _marks(store: DatabaseStorage, *paths: str) -> list[bool]:
+    """The mark of the live row at each of *paths*, read straight from the table in the storage's own read."""
+    entry = store._host.tables.entry
+
+    async def read(session: AsyncSession) -> dict[str, bool]:
+        statement = select(entry.c.path, entry.c.tool).where(entry.c.path.in_(paths), entry.c.deleted_at.is_(None))
+        return {row.path: bool(row.tool) for row in await session.execute(statement)}
+
+    marks = await store._record_read("marks", read)
+    assert isinstance(marks, dict), marks
+    return [marks[path] for path in paths]
 
 
 async def _rungs(store: DatabaseStorage, who: Authority, *paths: str) -> list[str]:

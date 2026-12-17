@@ -153,7 +153,7 @@ class CursorContract:
         assert touched.success is True, touched.error_message
         names = {index.name for index in storage._host.tables.entry.indexes}
         assert {LIVE_CHILDREN, LIVE_PATHS} <= names
-        assert SCHEMA_FORMAT_VERSION == 42
+        assert SCHEMA_FORMAT_VERSION == 43
 
     # ------------------------------------------------------------------
     # ls

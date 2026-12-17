@@ -134,6 +134,14 @@ class TestEntryRowDrift:
     def test_row_only_columns_never_exist_on_entry(self) -> None:
         assert not ENTRY_ROW_ONLY_COLUMNS & set(Entry.model_fields)
 
+    def test_the_tool_mark_is_a_row_only_column_false_by_default(self, tables: VFSTables) -> None:
+        # The server's default alone: a client default would add a bind a chunked insert does not count.
+        tool = tables.entry.c.tool
+        assert "tool" in ENTRY_ROW_ONLY_COLUMNS
+        assert tool.nullable is False
+        assert tool.default is None
+        assert tool.server_default is not None
+
     def test_nullability_matches_entry_optionality_for_resident_fields(self, tables: VFSTables) -> None:
         for name, field in Entry.model_fields.items():
             if name in ENTRY_CONTENT_FIELDS:
@@ -259,9 +267,9 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
 
-    def test_the_schema_format_is_42(self) -> None:
-        # Adds the live name index: a glob for one whole name seeks it, not every file row.
-        assert SCHEMA_FORMAT_VERSION == 42
+    def test_the_schema_format_is_43(self) -> None:
+        # Adds the tool column: the mark only the system's write of tools sets.
+        assert SCHEMA_FORMAT_VERSION == 43
 
     def test_the_family_holds_the_session_changes_table_its_key_and_its_one_index(self, tables: VFSTables) -> None:
         changes = tables.session_changes

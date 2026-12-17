@@ -30,7 +30,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from vfs.authority import Authority
 from vfs.deadline import WALL_TIME_BUDGET
-from vfs.models import Change, EdgeChange, EntryRow, GrepHit
+from vfs.models import Change, EdgeChange, Entry, EntryRow, GrepHit
 from vfs.offload import offload_pool
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, VERB_RUNGS
 from vfs.paths import HOME_ROOT, TMP_ROOT, TRASH_ROOT, Path, address_of
@@ -140,6 +140,7 @@ from vfs.storage.backends.database.session_changes import (
     set_members,
 )
 from vfs.storage.backends.database.session_folders import claim_folder, folder_life, folder_state
+from vfs.storage.backends.database.tool_entries import mark_tools, read_stored_tools, tool_refusals
 from vfs.storage.backends.database.topology import transfer_rows
 from vfs.storage.backends.database.trash import (
     DestroyPlan,
@@ -182,12 +183,12 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
     from vfs.embedding import EmbeddingProvider
-    from vfs.models import Edge, Entry
+    from vfs.models import Edge
     from vfs.models.vector import NativeEmbeddingConfig
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Needs, Op, Rung
     from vfs.paths import ObjectKind
     from vfs.results import Maintenance
-    from vfs.storage import FolderLeft, RecordPlace, ResolvedPair
+    from vfs.storage import FolderLeft, RecordPlace, ResolvedPair, StoredTool, ToolText
     from vfs.storage.backends.database.rights import Resolution
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
@@ -1631,6 +1632,58 @@ class DatabaseStorage:
         """
         self._host.keeps_tools = True
         self._rights = RightsCache()
+
+    async def stored_tools(self, paths: Sequence[str]) -> dict[str, StoredTool] | ResultError:
+        """What the live row at each of *paths* holds: kind, ``content_hash``, executable bit and the tool mark.
+
+        Read as the system, judging no rights and reading no body, in one statement for each slice of
+        the membership budget. A path with no live row, a deleted one among them, is absent.
+        """
+        host = self._host
+
+        async def read(session: AsyncSession) -> dict[str, StoredTool]:
+            return await read_stored_tools(session, host.tables.entry, host.profile, host.membership_budget, paths)
+
+        return await self._record_read("stored_tools", read)
+
+    async def write_tools(self, texts: Sequence[ToolText]) -> Rows[Change]:
+        """Write each manual as the system, executable, with its parents, and mark each row a tool's.
+
+        The write builder writes the rows, so a text equal to the stored one writes no version, and
+        many writers of the same texts are arbitrated as many writes are. In the same transaction one
+        update for each slice of the paths sets the mark where a live row stands unmarked; the mark
+        alone writes no version. Refused whole, ``vfs.invalid``, before any statement, until
+        ``keep_tools`` is called or where a path is not strictly beneath ``/bin`` or ``/mcp``. The
+        directories it makes are left unmarked and no posture is written.
+        """
+        host = self._host
+        if refusals := tool_refusals(texts, keeps_tools=host.keeps_tools):
+            return refused("write", *refusals)
+        entries, measure_refusals = await measured_entries(
+            [Entry(path=Path(text.path), content=text.text, executable=True) for text in texts], offload_pool()
+        )
+        if measure_refusals:
+            return refused("write", *measure_refusals)
+
+        async def run(session: AsyncSession) -> Rows[Change]:
+            written = await write_rows(
+                session,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                entries=entries,
+                overwrite=True,
+                parents=True,
+                authority=_SYSTEM,
+                mint=host.mint,
+            )
+            if written.success:
+                paths = [text.path for text in texts]
+                await mark_tools(session, host.tables.entry, host.profile, host.membership_budget, paths)
+            return written
+
+        return await self._execute_file_write("write", run, None, Rows[Change])
 
     async def session_folder_life(self, folder: str) -> str | ResultError | None:
         """The life of the live folder at *folder*, in one read; ``None`` when no live row stands there."""
