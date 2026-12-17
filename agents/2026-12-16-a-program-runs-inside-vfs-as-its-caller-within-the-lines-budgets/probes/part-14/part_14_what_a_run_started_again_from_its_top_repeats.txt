@@ -1,0 +1,11 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+== A. a change before the ask, then the run started again
+first run: ended at the ask | log.txt now: b'ran\n'
+second run: exit 0 stdout b'done\n' | log.txt now: b'ran\nran\n' | old.txt present: False
+== B. the asked step is the first change
+first run: ended at the ask | store after it: {'/in.txt': b'abc\n', '/log.txt': b''}
+second run: exit 0 stdout b'done\n' | store after it: {'/in.txt': b'abc\n', '/log.txt': b'ran\n', '/out.txt': b'ABC\n'}
+calls of the first run: 2 | the second run's first 2 calls equal them: True
+== C. the order of calls over a set, run to run
+no determinism, four runs: ["exit 0 stdout b'e,b,g,z,d,a\\n'", "exit 0 stdout b'e,b,g,z,d,a\\n'", "exit 0 stdout b'e,b,g,z,d,a\\n'", "exit 0 stdout b'e,b,g,z,d,a\\n'"] | all equal: True
+seeded DeterminismConfig, three runs: ["exit 0 stdout b'e,b,g,z,d,a\\n'", "exit 0 stdout b'e,b,g,z,d,a\\n'", "exit 0 stdout b'e,b,g,z,d,a\\n'"] | all equal: True

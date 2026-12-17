@@ -1,0 +1,3 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+plain exec: exit 1 | stderr /w/s.sh: line 1: /w/secret.txt: Permission denied | policy calls 1 | secret.txt stored False
+exec inside within: exit 0 | stderr  | policy calls 0 | secret.txt stored True
