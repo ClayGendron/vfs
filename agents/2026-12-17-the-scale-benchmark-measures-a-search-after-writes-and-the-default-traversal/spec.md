@@ -52,7 +52,7 @@ In: `bench/` and its tests; `bench/accepted.py`; the result files of the heads s
 
 - Whether three runs a side is enough for the vector write row; its spread was not measured.
 - Whether rebuilding the base's snapshot returns the two `glob` rows to parity; the reviewer of that change showed the statement and the plans, and did not rebuild the base.
-- Whether the hub's hop reads `vfs_entries` whole for a reason in the statement or in the snapshot's statistics; [the traversal spec](../2026-12-17-a-traversal-sends-fewer-statements-and-ships-what-it-shows/spec.md) reads that plan.
+- Whether the hub's hop reads `vfs_entries` whole for a reason in the statement or in the snapshot's statistics; the traversal spec on that branch (`agents/2026-12-17-a-traversal-sends-fewer-statements-and-ships-what-it-shows/spec.md`) reads that plan, and adds the default-traversal front of decision 2 with the change that needs it.
 
 ## Choices to confirm
 
