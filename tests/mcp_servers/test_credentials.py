@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import sys
 from typing import Any
 
@@ -9,9 +11,12 @@ import pytest
 
 from tests.support.mcp_http import RESOURCE_TEXT, RESOURCE_URI, RecordingServer, status
 from vfs import AsyncVirtualFileSystem, Authority, Credential, CredentialRequest
+from vfs.credentials import inbound_token
 from vfs.mcp_servers import transport as transport_module
+from vfs.mcp_servers.pool import INBOUND_TOKEN_DETAIL
 from vfs.mcp_servers.snapshot import resource_id_of
 from vfs.mcp_servers.transport import validate_add_mcp_args
+from vfs.results import ErrorKind
 
 SECRET = "static-secret-4d1e9a"
 SYSTEM = Authority.system()
@@ -163,5 +168,35 @@ async def test_a_static_server_that_refuses_its_credential_raises_at_add(monkeyp
     try:
         with pytest.raises(ConnectionError, match="could not be reached"):
             await fs.add_mcp("maps", "https://maps.example/mcp")
+    finally:
+        await fs.close()
+
+
+async def test_a_static_servers_credential_that_is_the_callers_own_token_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    server = RecordingServer()
+    _serve(monkeypatch, server)
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("maps", "https://maps.example/mcp", credentials=Credential.bearer(SECRET), list_floor_ms=0)
+        sent_before = len(server.seen)
+        body_path = f"/mcp/maps/resources/{resource_id_of(RESOURCE_URI)}"
+        with caplog.at_level(logging.WARNING, logger="vfs.mcp_servers.pool"), inbound_token(SECRET):
+            called = await fs.exec("/mcp/maps/tools/act", authority=SYSTEM)
+            read = await fs.read(body_path, authority=SYSTEM)
+            listed = await fs.ls("/mcp/maps/tools", authority=SYSTEM)
+        assert (called.exit_code, called.errors[0].kind) == (126, ErrorKind.unavailable)
+        assert called.errors[0].message.endswith(INBOUND_TOKEN_DETAIL)
+        assert read.errors[0].kind == ErrorKind.unavailable
+        assert listed.success
+        await asyncio.sleep(0.05)
+        assert len(server.seen) == sent_before
+        records = [r for r in caplog.records if r.name == "vfs.mcp_servers.pool"]
+        assert records and all("maps" in r.getMessage() and SECRET not in r.getMessage() for r in records)
+        with inbound_token("another-token"):
+            assert (await fs.exec("/mcp/maps/tools/act", authority=SYSTEM)).success
+        assert (await fs.exec("/mcp/maps/tools/act", authority=SYSTEM)).success
+        assert len(server.rpc_seen("tools/call")) == 2
     finally:
         await fs.close()

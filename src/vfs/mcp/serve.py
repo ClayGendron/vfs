@@ -79,6 +79,7 @@ from vfs.authority import (
 )
 from vfs.base import AsyncVirtualFileSystem
 from vfs.call_ids import client_scope
+from vfs.credentials import inbound_token
 from vfs.mcp.auth import TokenVerifier
 from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets
 from vfs.mcp.line_tool import CLI_TOOL_NAME, call_cli, cli_tool_definition
@@ -644,6 +645,7 @@ class _HTTPAuthMiddleware:
             return
 
         auth_headers = [val for name, val in scope.get("headers", ()) if name.lower() == b"authorization"]
+        verified_token: str | None = None
         if len(auth_headers) == 0:
             if not self._allow_anonymous:
                 await _send_json_error(send, 401, _unauthenticated_payload(), www_authenticate="Bearer")
@@ -661,6 +663,7 @@ class _HTTPAuthMiddleware:
             if req_auth_or_sent is None:
                 return
             req_auth = req_auth_or_sent
+            verified_token = token
 
         if _declared_content_length_exceeds(scope, self._max_request_bytes):
             await _send_json_error(send, 413, _payload_too_large_payload())
@@ -670,7 +673,9 @@ class _HTTPAuthMiddleware:
         if not req_auth.authority.is_anonymous:
             scope["user"] = _session_owner(req_auth.authority)
         try:
-            await self._app(scope, receive, send)
+            # Held for the comparison alone, so a connected server is never sent the caller's own token.
+            with inbound_token(verified_token):
+                await self._app(scope, receive, send)
         finally:
             scope.pop(_SCOPE_AUTH_KEY, None)
 

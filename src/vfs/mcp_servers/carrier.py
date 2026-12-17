@@ -72,6 +72,11 @@ class Carrier:
         self._stopped = False
 
     @property
+    def last(self) -> Credential:
+        """The credential an operation last handed the connection; a static server's one credential."""
+        return self._last
+
+    @property
     def stopped(self) -> bool:
         """Whether this carrier stops every request from now on."""
         return self._stopped

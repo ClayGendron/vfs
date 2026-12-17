@@ -20,6 +20,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, runtime_checkable
 
 from vfs.deadline import Deadline
+from vfs.mcp_servers.pool import INBOUND_TOKEN_DETAIL, forwards_inbound_token
 from vfs.mcp_servers.snapshot import (
     MCP_CATALOGUE_BYTES,
     MCP_CONNECT_MS,
@@ -267,7 +268,7 @@ class ServerOwner:
 
     def maybe_refresh(self) -> None:
         """Trigger a non-blocking walk or eligible reconnect if needed; never waits."""
-        if self._stopped or self._snapshot is None:
+        if self._stopped or self._snapshot is None or self._forwards_inbound():
             return
         now = _now()
         if not self._connected:
@@ -299,7 +300,7 @@ class ServerOwner:
         """Await a due snapshot walk under *deadline*, sharing concurrent walks or refusing when floor-blocked."""
         if self._stopped:
             return "disconnected"
-        if not self._connected:
+        if not self._connected or self._forwards_inbound():
             return "ok"
         if self._walking:
             return await self._await_current_walk(deadline)
@@ -322,6 +323,8 @@ class ServerOwner:
         """Fetch *uri* from the server under *deadline*, occupying one of the server's read ``in_flight`` places."""
         if self._stopped:
             return ResourceReadResult(error_kind=ErrorKind.backend_unavailable, detail="the server is disconnected")
+        if self._forwards_inbound():
+            return ResourceReadResult(error_kind=ErrorKind.unavailable, detail=INBOUND_TOKEN_DETAIL)
         if deadline.expired():
             return ResourceReadResult(error_kind=ErrorKind.timeout, detail="the resource read timed out")
         try:
@@ -373,6 +376,8 @@ class ServerOwner:
         """Acquire a call place, verify descriptor digest, commit the claim, and send exactly one ``tools/call``."""
         if self._stopped:
             return CallOutcome.unsent(ErrorKind.backend_unavailable, 126, "the server is disconnected")
+        if self._forwards_inbound():
+            return CallOutcome.unsent(ErrorKind.unavailable, 126, INBOUND_TOKEN_DETAIL)
         if deadline.expired():
             return CallOutcome.unsent(ErrorKind.timeout, 124, "the call timed out; the call was not sent")
         try:
@@ -452,6 +457,10 @@ class ServerOwner:
     # -------------------------------------------------------------------
     # Internal owner loop and request helpers
     # -------------------------------------------------------------------
+
+    def _forwards_inbound(self) -> bool:
+        """Whether this connection's credential is the token the current served request's caller sent."""
+        return self._carrier is not None and forwards_inbound_token(self._name, self._carrier.last)
 
     async def _join_unshielded(self) -> None:
         task = self._owner_task
