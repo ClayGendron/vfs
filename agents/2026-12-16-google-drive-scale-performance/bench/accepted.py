@@ -31,6 +31,18 @@ _RATIO = (
     "bytes; on SQLite, where it is gated by the same entry, every count fell and the low rungs fell furthest"
 )
 
+_FIRST_CALL = (
+    "PostgreSQL, the first call on a new connection: the cold resolution of rights is folded into fewer, longer "
+    "statements, about 1,160 bytes more sent for three statements and three round trips fewer (23 to 20); "
+    "accepted on review, 2026-12-17"
+)
+_SNAPSHOT = (
+    "PostgreSQL: the statement is byte-identical on the base and holds no rights term; the snapshot rebuilt for "
+    "this head holds the same 40,500 entries in 4,091 heap pages against 5,478, and the planner reads it whole "
+    "where on the base it joins three indexes; accepted for now on review, 2026-12-17, until the base is "
+    "measured again on a snapshot built the same way"
+)
+
 # Each bound sits about a tenth above the value measured at fb642216; the comment gives base, then head.
 ACCEPTED: tuple[Accepted, ...] = (
     Accepted("ladder_traverse_g10000_warm", "blocks", 415, _BLOCKS_FOR_BYTES),  # 25, 375
@@ -42,4 +54,10 @@ ACCEPTED: tuple[Accepted, ...] = (
     Accepted("ladder_search_lexical_10000_vs_1000", "engine_work", 9.1, _RATIO),  # 4.13, 8.27; SQLite 2.94, 6.51
     Accepted("ladder_search_lexical_1000_vs_100", "engine_work", 4.0, _RATIO),  # 2.76, 3.66; SQLite 1.24, 2.22
     Accepted("ladder_search_vector_10000_vs_1000", "engine_work", 8.3, _RATIO),  # 5.72, 7.51; SQLite 2.97, 5.92
+    Accepted("fresh_stat", "bytes_sent", 6_500, _FIRST_CALL),  # 4,738, 5,901
+    Accepted("fresh_read", "bytes_sent", 6_600, _FIRST_CALL),  # 4,834, 5,997
+    Accepted("fresh_ls", "bytes_sent", 7_350, _FIRST_CALL),  # 5,504, 6,667
+    Accepted("fresh_glob", "bytes_sent", 6_900, _FIRST_CALL),  # 5,106, 6,269
+    Accepted("glob_all_headers_paged_gdrive_1000", "blocks", 5_600, _SNAPSHOT),  # 1,777, 5,085
+    Accepted("glob_team_scoped_gdrive_1000", "blocks", 4_550, _SNAPSHOT),  # 883, 4,129
 )
