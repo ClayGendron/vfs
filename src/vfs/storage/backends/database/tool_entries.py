@@ -5,6 +5,7 @@ one statement a budget slice, and writes the manuals that differ through
 the write builder as the system, then marks them:
 
     refusals = tool_refusals(texts, keeps_tools=host.keeps_tools)     # before any statement
+    entries, refusals = tool_entries(texts)                           # or why a text is refused
     stored = await read_stored_tools(session, entry, profile, budget, paths)
     await mark_tools(session, entry, profile, budget, paths)          # after write_rows, in its transaction
 
@@ -15,10 +16,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from pydantic import ValidationError
 from sqlalchemy import update
 
+from vfs.models import Entry
 from vfs.paths import Path
-from vfs.results import ErrorKind, ResultError, classified
+from vfs.results import ErrorKind, ResultError, classified, validation_message
 from vfs.storage.backends.database.descent import rows_by_path, tombstone_side
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership
@@ -51,6 +54,23 @@ def tool_refusals(texts: Sequence[ToolText], *, keeps_tools: bool) -> list[Resul
         for text in texts
         if not beneath_a_head(text.path)
     ]
+
+
+def tool_entries(texts: Sequence[ToolText]) -> tuple[list[Entry], list[ResultError]]:
+    """Each text as the executable file entry the write builder writes, and why each text ``Entry`` refuses is refused.
+
+    Called once the paths are judged, before any statement: a text with a NUL or a lone surrogate,
+    which a connected server's reply can carry, refuses the write whole, ``vfs.invalid``.
+    """
+    entries: list[Entry] = []
+    refusals: list[ResultError] = []
+    for text in texts:
+        path = Path(text.path)
+        try:
+            entries.append(Entry(path=path, content=text.text, executable=True))
+        except ValidationError as exc:
+            refusals.append(classified(ErrorKind.invalid, path, detail=validation_message(exc)))
+    return entries, refusals
 
 
 def beneath_a_head(path: str) -> bool:

@@ -140,7 +140,7 @@ from vfs.storage.backends.database.session_changes import (
     set_members,
 )
 from vfs.storage.backends.database.session_folders import claim_folder, folder_life, folder_state
-from vfs.storage.backends.database.tool_entries import mark_tools, read_stored_tools, tool_refusals
+from vfs.storage.backends.database.tool_entries import mark_tools, read_stored_tools, tool_entries, tool_refusals
 from vfs.storage.backends.database.topology import transfer_rows
 from vfs.storage.backends.database.trash import (
     DestroyPlan,
@@ -1653,16 +1653,18 @@ class DatabaseStorage:
         many writers of the same texts are arbitrated as many writes are. In the same transaction one
         update for each slice of the paths sets the mark where a live row stands unmarked; the mark
         alone writes no version. Refused whole, ``vfs.invalid``, before any statement, until
-        ``keep_tools`` is called or where a path is not strictly beneath ``/bin`` or ``/mcp``. The
-        directories it makes are left unmarked and no posture is written.
+        ``keep_tools`` is called, where a path is not strictly beneath ``/bin`` or ``/mcp``, or where
+        a text is one no file may hold (a NUL, a lone surrogate). The directories it makes are left
+        unmarked and no posture is written.
         """
         host = self._host
         if refusals := tool_refusals(texts, keeps_tools=host.keeps_tools):
             return refused("write", *refusals)
+        built, refusals = tool_entries(texts)
+        if refusals:
+            return refused("write", *refusals)
         # Every entry carries its text, so none is refused as bodiless.
-        entries, _ = await measured_entries(
-            [Entry(path=Path(text.path), content=text.text, executable=True) for text in texts], offload_pool()
-        )
+        entries, _ = await measured_entries(built, offload_pool())
 
         async def run(session: AsyncSession) -> Rows[Change]:
             written = await write_rows(

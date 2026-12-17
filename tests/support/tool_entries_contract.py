@@ -15,8 +15,9 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
+from tests.support.integrity_contract import plant_rewrite
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry
@@ -87,6 +88,10 @@ class ToolEntriesContract:
         rights = await store._record_read("rights", read)
         assert isinstance(rights, list), rights
         assert [path for path in rights if path.startswith(("/bin", "/mcp"))] == [], rights
+        statements = recorded(store)
+        assert (await store.write_tools([ToolText("/bin/a", "a\n")])).success
+        marking = [sql for sql in statements.mutations() if sql.startswith("UPDATE") and " SET tool" in sql]
+        assert len(marking) == 1 and "tool IS " in marking[0].split("WHERE", 1)[1], marking
 
     async def test_no_ordinary_verb_sets_clears_or_carries_the_mark(self, storage: StorageBackend) -> None:
         store = await _open_world(storage, tools=True)
@@ -96,6 +101,10 @@ class ToolEntriesContract:
             await store.edit(path=a, edits=[EditOperation(old="changed", new="edited")], authority=SYSTEM),
             await store.chmod(path=a, executable=False, authority=SYSTEM),
         ]
+        first = await store.read(path=a, version=1, authority=SYSTEM)
+        steps.append(await store.write(entries=[Entry(path=a, content=first.one().content)], authority=SYSTEM))
+        await plant_rewrite(store, "/bin/a", "a: rewritten beside the storage\n")
+        steps.append(await store.accept_body(path=a, authority=SYSTEM))
         assert all(step.success for step in steps), [step.errors for step in steps]
         assert await _marks(store, "/bin/a") == [True]
         assert (await store.delete(path=a, authority=SYSTEM)).success
@@ -173,6 +182,9 @@ class ToolEntriesContract:
         for path in ("/data/a", "/bin", "/mcp", "/binx/a", "/", "/bin/../data/a", "bin/a", "/bin/a\x00"):
             refused = await store.write_tools([ToolText("/bin/ok", "ok\n"), ToolText(path, "x\n")])
             assert refused.success is False and refused.errors[0].kind == ErrorKind.invalid, (path, refused)
+        for text in ("a\x00b", "\ud800"):
+            refused = await store.write_tools([ToolText("/bin/ok", "ok\n"), ToolText("/bin/h", text)])
+            assert refused.success is False and refused.errors[0].kind == ErrorKind.invalid, (text, refused)
         assert statements.verbs() == [], statements
 
     async def test_the_mark_alone_writes_no_version(self, storage: StorageBackend) -> None:
@@ -221,6 +233,27 @@ class ToolEntriesContract:
         assert await _marks(store, "/bin/a") == [True]
         versions = await store.versions(path=Path("/bin/a"), authority=SYSTEM)
         assert len(versions.rows) == 2, versions
+
+    async def test_the_systems_retention_pass_removes_a_tools_tombstone_and_versions(
+        self, storage: StorageBackend
+    ) -> None:
+        store = await _open_world(storage, tools=True)
+        assert (await store.write_tools([ToolText("/bin/a", "a: changed\n")])).success
+        entry, versions = store._host.tables.entry, store._host.tables.versions
+
+        async def count(session: AsyncSession) -> int:
+            ids = select(entry.c.entry_id).where(entry.c.path == "/bin/a")
+            statement = select(func.count()).select_from(versions).where(versions.c.entry_id.in_(ids))
+            return (await session.execute(statement)).scalar_one()
+
+        assert await store._record_read("versions", count) == 2
+        assert (await store.set_trash_days(0)).success
+        assert (await store.delete(path=Path("/bin/a"), authority=SYSTEM)).success
+        expired = await store.destroy(path=Path("/.vfs/trash"), authority=SYSTEM)
+        assert [str(row.path) for row in expired.rows] == ["/.vfs/trash/bin/a"], expired
+        gone = await store.stat(path=Path("/.vfs/trash/bin/a"), authority=SYSTEM)
+        assert gone.errors[0].kind == ErrorKind.not_found, gone
+        assert await store._record_read("versions", count) == 0
 
     # ------------------------------------------------------------------
     # The cap
@@ -310,6 +343,16 @@ class ToolEntriesContract:
         store.keep_tools()
         passed = await store.destroy(path=Path("/.vfs/trash"), authority=ANN)
         assert passed.success is True, passed.errors
+        assert (await store.set_posture(path=Path("/bin/a"), posture="read_write", authority=SYSTEM)).success
+        assert (await store.write_tools([ToolText("/bin/a", WORLD["/bin/a"])])).success
+        assert (await store.set_trash_days(0)).success
+        for path in ("/bin/a", "/docs/a.md"):
+            assert (await store.delete(path=Path(path), authority=SYSTEM)).success
+        expired = await store.destroy(path=Path("/.vfs/trash"), authority=ANN)
+        assert expired.success is True, expired.errors
+        assert [str(row.path) for row in expired.rows] == ["/.vfs/trash/docs/a.md"], expired
+        kept = await store.stat(path=Path("/.vfs/trash/bin/a"), authority=SYSTEM)
+        assert kept.success is True, kept.errors
 
     async def test_the_cap_costs_no_statement(self, storage: StorageBackend) -> None:
         """A caller whose compile is not whole, counted cold and then warm, without the cap and with it.

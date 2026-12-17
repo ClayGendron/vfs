@@ -87,6 +87,8 @@ Part 4 moves `/bin` into the root storage, and three things it needs are missing
 - **The insert does not carry the mark; the update alone sets it.** `write_rows` is unchanged: the update of the mark runs in the write's own transaction, after it, and marks the rows the write inserted as it marks the rows it found, so no reader sees a row of a write of tools unmarked and the write builder takes no new keyword.
 - **The writers run at once on one storage on every leg.** `test_writers_of_the_same_tools_at_once_leave_one_row_each` sends four `write_tools` at once on one storage, which on Postgres are four transactions on the pool's connections and on a SQLite file and in memory are queued by the writer lock; four storages on one schema or file were not built.
 - **A move clears the mark in the two statements it already sends**: the moved root's update and the executemany of its descendants' paths.
+- **A text no file may hold refuses the write whole.** `tool_entries` builds each entry once the paths are judged and before any statement, and a text `Entry` refuses, a NUL or a lone surrogate that a connected server's reply can carry, answers `vfs.invalid` for the batch (`test_the_write_of_tools_refuses_outside_the_heads_and_before_keep_tools`).
+- **A version restore is a read of a version and a write.** No storage verb restores a version; `test_no_ordinary_verb_sets_clears_or_carries_the_mark` writes version 1's text back and runs `accept_body` on a body rewritten beside the storage, and the mark stands. `test_the_systems_retention_pass_removes_a_tools_tombstone_and_versions` runs the system's pass at a window of 0 days over a marked row.
 
 ### What the build of the cap found
 
@@ -165,9 +167,9 @@ Out: every call of `keep_tools`, `stored_tools` and `write_tools`, which part 4 
 
 - The race of `write_tools` was run on one storage per leg (four calls at once), not by four storages on one schema or file.
 - The probes ran on Postgres 16 alone; no other supported version was run, and the two-version probe was not run on SQLite.
-- `_hole_beneath` (`src/vfs/storage/backends/database/rights.py:1674-1708`) refuses a grant or a revoke whose path holds beneath it a posture row narrower than the rung that the caller's spans do not cover whole. Read, not run: a named caller holding `read_write` at `/` who grants or revokes at `/` would by that reading be refused once a posture below `read_write` stands at or beneath `/bin`, as it would be once `/tmp`'s posture of `none` stands today. Whether the built tree answers so at `/tmp` was not run.
+- `_hole_beneath` (`src/vfs/storage/backends/database/rights.py`) refuses a grant or a revoke whose path holds beneath it a posture row narrower than the rung that the caller's spans do not cover whole. Run after the build, in memory: once `keep_tools` holds and the system has set a posture of `none` at `/bin/rm`, a named caller holding `read_write` at `/` is refused `grant` and `revoke` at `/`, `permission_denied`, which it is granted without the cap. A root that also keeps session folders already refuses the same through `/tmp`'s posture of `none`, so a kernel's root answers as before; that it does at `/tmp` was read, not run.
 - That `rungs_at` and every view read the compile through `Resolution.at` and nothing else was read in `rights.py`, `judgements.py` and `caller_rights.py`, not searched across every module of the database backend.
-- That a named caller's retention pass, which is judged by its rights, takes nothing beneath a head was read from the compile, not run.
+- `Resolution.holding`, which part 2 removes, is still applied in this lane after the cap and raises a named caller to `contribute` at each held seam path; were the two lanes merged with it kept, a held path beneath `/bin` would stand above the cap for the edge verbs. That part 2's removal leaves the cap whole was not run here.
 - The membership budget of 32,668 paths is the plan's count; it was not computed for each dialect here.
 
 ## Choices to confirm
