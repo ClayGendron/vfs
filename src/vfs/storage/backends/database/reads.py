@@ -96,8 +96,6 @@ from vfs.storage.backends.database.rights import RIGHTS_FIELDS
 from vfs.storage.backends.database.rights_materialization import (
     OVERFLOW_COL,
     ROAD_CONFIRMED_COL,
-    ROAD_HINT_COL,
-    road_hint_column,
     visible_children_select,
 )
 from vfs.storage.backends.database.slices import cut_projection_columns
@@ -211,7 +209,6 @@ async def mappings_by_path(
     checked: bool = False,
     span: ByteRange | None = None,
     view: Visibility | None = None,
-    road_hint: bool = False,
 ) -> Fetched:
     """One bounded fetch a side for the batch and its ancestor chain; *judged* rows carry the rights fields.
 
@@ -237,12 +234,7 @@ async def mappings_by_path(
     if judged:
         columns = [*columns, *(tables.entry.c[field] for field in sorted(RIGHTS_FIELDS))]
     entry, budget = tables.entry, max(1, membership_budget - guard_binds)
-    live_columns = columns
-    live_budget = budget
-    if road_hint and view is not None and view.materialized is not None and view.derives_road:
-        live_columns = [*columns, road_hint_column(entry, tables, view.materialized)]
-        live_budget = max(1, budget - 3)
-    rows = await rows_by_path(session, entry, stored, live_columns, profile, live_budget, side="live", source=source)
+    rows = await rows_by_path(session, entry, stored, columns, profile, budget, side="live", source=source)
     newest = partial(rows_by_path, session, entry, trashed, columns, profile, budget, side="newest_deleted")
     gone = await newest(source=source) if trashed else {}
     by_target = {
@@ -294,10 +286,6 @@ async def screen(
         for trashed in (False, True):
             stored = {address.stored: target for target, address in hidden.items() if address.trashed == trashed}
             doors = [path for path, target in stored.items() if candidates[target]["kind"] == "directory"]
-            if doors and not trashed:
-                confirmed = [path for path in doors if candidates[stored[path]].get(ROAD_HINT_COL)]
-                road |= {str(stored[path]) for path in confirmed}
-                doors = [path for path in doors if not candidates[stored[path]].get(ROAD_HINT_COL)]
             if doors:
                 road |= {str(stored[path]) for path in await view.road(session, doors, trashed=trashed)}
         unresolved.extend(target for target in hidden if str(target) not in road)

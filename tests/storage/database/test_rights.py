@@ -2632,7 +2632,7 @@ class TestGrantMaterialization:
             assert (await storage.ls(path=Path("/users"), authority=caller)).success is True
             await storage._host.settle_rights_materialization()
 
-            # Verify road_hint_column on direct ls /users/u0001 (confirmed) and after deleting sample_root (fallback).
+            # ls /users/u0001 directly, then again once a sample_root is deleted.
             assert (await storage.ls(path=Path("/users/u0001"), authority=caller)).success is True
             assert (await storage.delete(path=Path("/users/u0001/doc.txt"), authority=SYSTEM)).success is True
             # /users/u0001 still has second.txt alive, so ls /users, ls /users/u0001, and glob /users/* still show it.

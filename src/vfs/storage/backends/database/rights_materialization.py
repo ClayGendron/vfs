@@ -59,10 +59,9 @@ SKIP_SCAN_CAP: Final = 256
 # Tag embedded in background materialization SQL comments and SQLite BEGIN statements.
 RIGHTS_MATERIALIZATION_NAME: Final = "vfs_rights_materialization"
 
-# Internal projected labels carried on candidate rows from visible_children_select / road_hint_column.
+# Internal projected labels carried on candidate rows from visible_children_select.
 ROAD_CONFIRMED_COL: Final = "_vfs_road_confirmed"
 OVERFLOW_COL: Final = "_vfs_skip_overflow"
-ROAD_HINT_COL: Final = "_vfs_road_hint"
 
 _MAX_RANK: Final = max(LEVEL_RANK.values())
 
@@ -356,24 +355,6 @@ async def sweep_stale_caller_spans(session: AsyncSession, tables: VFSTables) -> 
         await session.execute(delete(child).where(has_stale))
     removed = cast("CursorResult[Any]", await session.execute(delete(state).where(_is_stale(state))))
     return int(removed.rowcount or 0)
-
-
-def road_hint_column(entry: Table, tables: VFSTables, mat: MaterializedSpans) -> ColumnElement[bool]:
-    """Scalar ``EXISTS`` proving *entry* is a live grant-road directory via its materialized ``sample_root``."""
-    roads = tables.caller_roads
-    probe = entry.alias("vfs_road_probe")
-    return (
-        select(literal_column("1"))
-        .select_from(roads.join(probe, and_(probe.c.path == roads.c.sample_root, probe.c.deleted_at.is_(None))))
-        .where(
-            roads.c.principal_id == mat.principal_id,
-            roads.c.stamp == mat.stamp,
-            roads.c.keeps_folders == mat.keeps_folders,
-            roads.c.child_path == entry.c.path,
-        )
-        .exists()
-        .label(ROAD_HINT_COL)
-    )
 
 
 def visible_children_select(

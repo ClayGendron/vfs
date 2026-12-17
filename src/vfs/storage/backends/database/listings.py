@@ -124,16 +124,7 @@ async def ls_rows(
     cap = current_row_ceiling()
     fetched = effective_columns(columns, content=False)
     found = await mappings_by_path(
-        session,
-        tables,
-        profile,
-        membership_budget,
-        targets,
-        fetched,
-        with_entry_id=True,
-        judged=view is not None,
-        view=view,
-        road_hint=True,
+        session, tables, profile, membership_budget, targets, fetched, with_entry_id=True, judged=view is not None
     )
     shown, road, missing = await screen(session, tables, profile, membership_budget, targets, found, view)
     directories = [t for t in targets if t in road or ((f := shown.get(t)) is not None and f["kind"] == "directory")]
@@ -290,16 +281,7 @@ async def _ls_page(
     """One page of ``ls`` of one target: its children, the trash view's roots, or a file's own row."""
     fetched = effective_columns(columns, content=False)
     found = await mappings_by_path(
-        session,
-        tables,
-        profile,
-        membership_budget,
-        [target],
-        fetched,
-        with_entry_id=True,
-        judged=view is not None,
-        view=view,
-        road_hint=True,
+        session, tables, profile, membership_budget, [target], fetched, with_entry_id=True, judged=view is not None
     )
     shown, road, missing = await screen(session, tables, profile, membership_budget, [target], found, view)
     mapping = shown.get(target)
