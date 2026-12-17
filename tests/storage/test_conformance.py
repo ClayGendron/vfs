@@ -27,6 +27,7 @@ import os
 import shutil
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
 import pytest
@@ -53,6 +54,7 @@ from tests.support.server_schemas import server_storage
 from tests.support.statements import is_statistics_statement
 from tests.support.storage_contract import StorageContract
 from tests.support.vid_contract import VidContract
+from vfs.authority import Authority, Principal
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Entry
 from vfs.paths import Path
@@ -881,6 +883,8 @@ DUPLICATES: Final = 300
 
 DUPLICATED_BODY: Final = "w001 w002 w003 w004 w005"
 
+CAROL: Final = Authority.of(Principal("carol"))
+
 Captured = tuple[str, Any, tuple[str, ...]]
 """A vector statement as the driver received it, its parameters, and the ``SET LOCAL`` settings run before it."""
 
@@ -938,6 +942,27 @@ async def _explain(storage: DatabaseStorage, captured: Captured, *, extra: tuple
     return (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
 
 
+async def _bulk_grants(storage: DatabaseStorage, principal: str, paths: list[str]) -> None:
+    """``read`` on each of *paths* for *principal*: rows for all but the last, the verb for the last."""
+    now = datetime.now(UTC)
+    rows = [
+        {
+            "principal_id": principal,
+            "path_prefix": p,
+            "level": "read",
+            "granted_by": "system",
+            "granted_at": now,
+            "revision": 1,
+        }
+        for p in paths[:-1]
+    ]
+    if rows:
+        async with storage._host.session_factory() as session, session.begin():
+            await session.execute(storage._host.tables.grants.insert(), rows)
+    granted = await storage.grant(path=Path(paths[-1]), principal=principal, level="read", authority=SYSTEM)
+    assert granted.success is True, granted.errors
+
+
 def _nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
     return [node, *(found for child in node.get("Plans", ()) for found in _nodes(child))]
 
@@ -989,6 +1014,27 @@ class TestPostgresVectorPlan:
             faults += [_unbounded_sorts(await _explain(wide, one, extra=INDEX_SCANS_OFF)) for one in found]
         assert len(faults) == 5
         assert faults == [[]] * 5, faults
+
+    @pytest.mark.parametrize("files", [10, 100, 1_000])
+    async def test_a_caller_of_many_single_file_grants_keeps_a_bounded_sort(self, files: int) -> None:
+        """Guards: a grant predicate the planner cannot estimate, which drove the read from every chunk in full.
+
+        Single-file grants never merge into fewer ranges, so each rung adds ranges as it adds grants. A recursive
+        walk of the row's ancestors is opaque to the planner's estimate; each clause's points and ranges are not.
+        """
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            entries = _planned_entries()
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            paths = [str(entry.path) for entry in entries[:: max(1, PLANNED_FILES // files)][:files]]
+            await _bulk_grants(storage, "carol", paths)
+            assert (await storage.rebuild()).success is True
+            async with storage._host.engine.begin() as conn:
+                await conn.exec_driver_sql("ANALYZE")
+            found = await _vector_statements(storage, [{"authority": CAROL}])
+            faults = [_unbounded_sorts(await _explain(storage, one)) for one in found]
+        assert found and faults == [[]] * len(found), faults
+        assert [statement for statement, _parameters, _settings in found if "WITH RECURSIVE" in statement] == []
 
 
 @pytest.mark.slow

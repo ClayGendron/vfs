@@ -207,8 +207,8 @@ class TestDialectPolicy:
         assert POSTGRESQL.session_settings == ()
         assert GENERIC.range_source is None and GENERIC.range_join == "JOIN"
         assert all(p.range_settings == () for p in (SQLITE, GENERIC))
-        assert SQLITE.range_fence == "MATERIALIZED" and POSTGRESQL.range_fence == "MATERIALIZED"
-        assert GENERIC.range_fence is None
+        assert SQLITE.range_fence == "MATERIALIZED"
+        assert all(p.range_fence is None for p in (POSTGRESQL, GENERIC))
 
     def test_the_relabel_row_cap_is_the_measured_fifty_thousand_on_every_profile(self) -> None:
         # The chunk size one relabel transaction writes: SQLAlchemy models

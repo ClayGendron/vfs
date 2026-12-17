@@ -136,7 +136,7 @@ from vfs.storage.backends.database.ranges import (
     in_pieces_counted,
     point_rows,
     row_visible,
-    visible_span_entries,
+    visible_entries,
 )
 from vfs.storage.backends.database.revision import (
     bump_revision,
@@ -769,15 +769,7 @@ class Visibility:
         """
         if self.rights.whole or self._profile.range_source is None or self.rights.empty:
             return None
-        return visible_span_entries(
-            self._tables.entry,
-            self.rights.span_pieces(),
-            self.rights.owner_road_pieces(),
-            self.rights.hole_pieces(),
-            self.rights.need,
-            self._profile,
-            scope,
-        )
+        return visible_entries(self._tables.entry, self.rights.ranges(), self.rights.need, self._profile, scope)
 
     def narrow(self, stmt: Select[Any], scope: str | None = None) -> list[Select[Any]]:
         """*stmt*, which reads the entries table, as the statements that fetch only admitted rows.

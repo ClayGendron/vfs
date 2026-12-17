@@ -8,6 +8,7 @@ from dataclasses import replace
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from sqlalchemy import Column, Float, Integer, MetaData, Table, event, select
 from sqlalchemy.dialects import postgresql, sqlite
 
@@ -29,8 +30,6 @@ from vfs.storage.ranking import RRF, Convex, Ranker
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
-    import pytest
 
     from vfs.results import Ranking
 
@@ -373,15 +372,6 @@ class TestTheStatement:
         assert "ORDER BY distance NULLS LAST, vfs_chunks.id LIMIT" in sql
         assert "FETCH" not in sql and "nearest" not in sql
 
-    def test_vector_prelude_stmt_sizes_ef_search_for_filtered_ann(self) -> None:
-        filtered = search_module._vector_prelude_stmt(PGVECTOR_ITERATIVE_SCAN, 100, filtered_ann=True)
-        compiled = filtered.compile(dialect=postgresql.asyncpg.dialect())
-        sql = str(compiled)
-        assert "set_config" in sql and "hnsw.iterative_scan" in compiled.params.values()
-        assert "hnsw.ef_search" in compiled.params.values() and "100" in compiled.params.values()
-        plain = search_module._vector_prelude_stmt(PGVECTOR_ITERATIVE_SCAN, 100, filtered_ann=False)
-        assert str(plain) == PGVECTOR_ITERATIVE_SCAN
-
 
 class TestReferee:
     async def test_the_engines_order_is_the_rust_kernels_order(self, tmp_path: Any) -> None:
@@ -412,10 +402,10 @@ class TestReferee:
         await storage.close()
         await vector_only.close()
 
-    async def test_partial_view_vector_leg_uses_single_statement_and_matches_model_validate(
+    async def test_partial_view_vector_leg_runs_one_statement_per_clause_and_matches_model_validate(
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Partial views execute one vector query across narrow, wide exact, and wide native_ann, with valid hits."""
+        """A partial view runs the vector statement once per clause, its predicate inline, on every rung and tier."""
         system = Authority.system()
         bob = Authority.of(Principal("bob"))
         files = {
@@ -437,21 +427,21 @@ class TestReferee:
 
             event.listen(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
             try:
-                # 1. Narrow scope pushes row_predicate into a single vector statement.
+                # 1. A narrow scope: the clause rides beside the allow-list.
                 executed.clear()
                 narrow = await storage.search(query="alpha lantern", globs=("/f00/**",), limit=5, authority=bob)
                 assert narrow.success is True and _paths(narrow) == ["/f00/doc.md"]
                 vec_sql = [s for s in executed if "vec_distance_cosine" in s]
-                assert len(vec_sql) == 1 and "json_each" in vec_sql[0]
+                assert len(vec_sql) == 1 and "WITH visible" not in vec_sql[0]
 
-                # 2. Wide native_exact joins the materialized visible CTE in one statement.
+                # 2. A wide exact read: the same clause, no visible set joined.
                 executed.clear()
                 wide = await storage.search(query="alpha lantern", limit=5, authority=bob)
                 assert wide.success is True and all(p.startswith("/f") for p in _paths(wide))
                 vec_sql = [s for s in executed if "vec_distance_cosine" in s]
-                assert len(vec_sql) == 1 and "WITH visible AS MATERIALIZED" in vec_sql[0]
+                assert len(vec_sql) == 1 and "WITH visible" not in vec_sql[0]
 
-                # 3. Wide native_ann pushes row_predicate directly onto the single vector statement.
+                # 3. A wide native_ann read: the clause keeps it off the index's order, with a bounded sort.
                 real_leg = storage._vector_leg_for
 
                 async def as_ann(query: str, *, scoped: bool):
@@ -464,9 +454,7 @@ class TestReferee:
                 ann = await storage.search(query="alpha lantern", limit=5, authority=bob)
                 assert ann.success is True and _paths(ann) == _paths(wide)
                 vec_sql = [s for s in executed if "vec_distance_cosine" in s]
-                assert (
-                    len(vec_sql) == 1 and "json_each" in vec_sql[0] and "WITH visible AS MATERIALIZED" not in vec_sql[0]
-                )
+                assert len(vec_sql) == 1 and "WITH visible" not in vec_sql[0] and "LIMIT" in vec_sql[0]
 
                 # 4. model_construct SearchHit and SearchRegion match full model_validate parity.
                 for hit in wide.rows:
@@ -478,3 +466,30 @@ class TestReferee:
                 event.remove(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
         finally:
             await storage.close()
+
+
+@pytest.mark.parametrize("granted", [10, 100])
+async def test_a_partial_callers_vector_statements_carry_the_clauses_predicates(tmp_path: Any, granted: int) -> None:
+    """Guards: the grant predicate as a recursive walk of each row's ancestors, opaque to the planner's estimate."""
+    system, carol = Authority.system(), Authority.of(Principal("carol"))
+    files = {f"/d{n % 10}/f{n:03d}.md": f"alpha lantern topic {n}\n" for n in range(200)}
+    storage = await _indexed(tmp_path, files, embedder=HashEmbeddingProvider(16))
+    try:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=system)).success is True
+        for path in list(files)[:: 200 // granted]:
+            assert (await storage.grant(path=Path(path), principal="carol", level="read", authority=system)).success
+        executed: list[str] = []
+
+        def on_exec(_conn: Any, _cur: Any, stmt: str, _params: Any, _ctx: Any, _em: Any) -> None:
+            executed.append(stmt)
+
+        event.listen(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+        try:
+            result = await storage.search(query="alpha lantern", limit=5, authority=carol)
+        finally:
+            event.remove(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+        assert result.success is True and len(result.rows) == 5
+        vectors = [statement for statement in executed if "vec_distance_cosine" in statement]
+        assert vectors and [statement for statement in vectors if "WITH RECURSIVE" in statement] == []
+    finally:
+        await storage.close()

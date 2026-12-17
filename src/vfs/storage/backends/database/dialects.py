@@ -247,10 +247,13 @@ class DialectProfile:
     caller's grants is never served a generic plan after five executions.
     Both ride in one statement, one round trip. ``range_fence`` names the common-table-expression prefix
     that keeps the visible set from being pushed down into the statement
-    that joins it: both SQLite and Postgres use ``MATERIALIZED`` so the
-    union is computed once and probed rather than pushing an outer scan
-    into every branch; ``None`` joins the visible set as a plain derived
-    table on the generic floor.
+    that joins it: SQLite otherwise pushes the outer table into every
+    branch of the union and drives each from it, scanning the unpacked
+    ranges once per outer row (3.9 s against 35 ms for a 52,000-row
+    tree at 10,000 users); ``MATERIALIZED`` computes the union once,
+    every piece a seek, and the outer statement probes it. ``None``
+    joins the visible set as a plain derived table, the measured shape
+    on Postgres.
 
     ``share_lock`` declares the shared lock a mint proves its label under
     (:class:`ShareLock`).
@@ -567,7 +570,6 @@ POSTGRESQL: Final = DialectProfile(
     range_source="unnest",
     body_slice="convert_to",
     range_settings=("SELECT set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)",),
-    range_fence="MATERIALIZED",
     ann_honours_scope=True,
     # Plan-pinned: a BitmapOr of path-index scans with the facts beside the OR, as without them.
     scope_facts_beside_fan=True,
