@@ -19,7 +19,9 @@ A change that makes a search follow the day's writes, or that changes what the d
 - No traversal workload is one hop. Every graph row is depth 2 or deeper. The default call is one hop with a limit of 128: `TRAVERSE_DEPTH_DEFAULT = 1` and `TRAVERSE_LIMIT_DEFAULT = 128` (`src/vfs/ops.py:423-424` at `29591618`). The change on the open branch `perf/arch-2-recursive-cte-traverse` keeps a single statement for exactly that call, and the benchmark never runs it.
 - An accepted entry is keyed by workload and count. It carries no engine and no head. One entry therefore covers both engines, and the report marks cells of earlier heads as accepted wherever their value is under a later bound. READ, `bench/accepted.py` and the regenerated `results.md` on `perf/arch-1-grant-materialization` at `1b55afef`.
 - Two entries on that branch, `glob_all_headers_paged_gdrive_1000` and `glob_team_scoped_gdrive_1000`, are accepted "for now": the statement is byte-identical on the base, the snapshot rebuilt for the head holds the same 40,500 entries in 4,091 heap pages against 5,478, and the planner reads the smaller table whole where on the base it joins three indexes. They stand until the base is measured again on a snapshot built the same way.
-- The row `vector_page_write_4096x1536` moved by 1.32 times in blocks between two heads whose statements are byte-identical; the cause given was the randomness of the vector index's build and was not isolated.
+- The row `vector_page_write_4096x1536` moved by 1.32 times in blocks between two heads whose statements are byte-identical. Run three times a side by the review of the one-hop traversal statement (`reviews/2026-12-17-code-review-one-hop-traversal.md` on `perf/arch-2-recursive-cte-traverse` at `c68d0057`), it read 3.41, 4.47 and 4.45 million blocks on the base and 3.41, 4.51 and 3.37 million on the head: both sides draw from the same two values.
+- Four hub rows of the graph front (`graph_neighborhood_d2_l10_hub` and three like it) fail the gate between those two heads by about 1,400 blocks. The same review swapped the indexes on one snapshot: the change accounts for about 77 blocks and the snapshot for the rest, since the hop from the hub reads `vfs_entries` whole and that table holds the same 40,500 rows in 5,485 pages in one snapshot and 4,091 in the other.
+- The same review measured the default call by hand, because no row holds it: the single statement kept for it read 1,201,682 blocks at a node of 100,000 edges where the walk read 8,774, and read `vfs_entries` whole on PostgreSQL 17 to 19. Neither would have moved a gated row.
 
 ## The problem
 
@@ -50,7 +52,7 @@ In: `bench/` and its tests; `bench/accepted.py`; the result files of the heads s
 
 - Whether three runs a side is enough for the vector write row; its spread was not measured.
 - Whether rebuilding the base's snapshot returns the two `glob` rows to parity; the reviewer of that change showed the statement and the plans, and did not rebuild the base.
-- What the default-traversal rows cost today on either engine; the review of the traversal change measures them.
+- Whether the hub's hop reads `vfs_entries` whole for a reason in the statement or in the snapshot's statistics; [the traversal spec](../2026-12-17-a-traversal-sends-fewer-statements-and-ships-what-it-shows/spec.md) reads that plan.
 
 ## Choices to confirm
 
