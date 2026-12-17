@@ -37,6 +37,8 @@ For a child process, the first word is resolved once when registered via `shutil
 
 `add_mcp` connects and completes the first snapshot walk before it returns. A connection or initial walk that fails raises `ConnectionError` with one of five fixed phrases (`could not be started`, `could not be reached`, `did not answer in time`, `sent a list that was rejected`, or `speaks no protocol this client does`) and no underlying cause attached. The wait is bounded by `MCP_CONNECT_MS` (30 seconds), leaving the client of a failed attempt included. Disconnect with `await fs.remove_mcp(name)`; leaving a server's client takes at most five seconds, and a session `DELETE` the server holds open past that is abandoned. Inspect connected names in sorted order with `fs.mcp_servers()`.
 
+A connection to an `https` URL goes through the proxy the environment names, as `curl` and most HTTP clients do: `HTTPS_PROXY` (or `ALL_PROXY`) names the proxy, and a host listed in `NO_PROXY` is reached directly. The proxy is asked for a tunnel and relays it without reading it, so a credential's header crosses inside the tunnel and is never shown to the proxy. A connection to an `http` URL is always direct, since a proxy would read its headers. A proxy that refuses the tunnel is answered as a server that `could not be reached`, and a user and password in the proxy's address are sent to the proxy alone and appear in no error or log record.
+
 ### Optional Bounds on `add_mcp`
 
 Four keyword arguments let you adjust per-server bounds (each defaults to `None`, using the module constant):

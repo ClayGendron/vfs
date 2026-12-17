@@ -1,6 +1,6 @@
 # A connection to an https server follows the proxy the environment names
 
-A draft, written on 2026-12-17 against the work branch `a-tool-is-a-file-a-grant-names-and-exec-runs` at `be4169d3`. It is not reviewed, and nothing is built. It records one ruling of 2026-12-17 on choice 19 of [part 13](../2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/part-13-a-connected-server-is-called-with-the-credential-the-hosts-resolver-returns-for-the-caller.md) of the tool plan, and what the ruling leaves to design.
+A draft, written on 2026-12-17 against the work branch `a-tool-is-a-file-a-grant-names-and-exec-runs` at `be4169d3`. It is not reviewed as a spec. On 2026-12-17 it is built: `build_http_transport` in `src/vfs/mcp_servers/transport.py` routes each `https` request through the proxy the environment names for its host and every `http` request direct, beneath the observing transport, and every test under Tests passes in `tests/mcp_servers/test_proxy.py`; part 13's decision 32 and choice 19 and the pages `documentation/how-to/connect-an-mcp-server.md` and `documentation/how-to/take-vfs-to-production.md` say the ruling. The build is not yet reviewed as code. It records one ruling of 2026-12-17 on choice 19 of [part 13](../2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/part-13-a-connected-server-is-called-with-the-credential-the-hosts-resolver-returns-for-the-caller.md) of the tool plan, and what the ruling leaves to design.
 
 ## The outcome wanted
 
