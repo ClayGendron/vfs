@@ -30,10 +30,12 @@ A gate that cannot see a regression lets it land, and a gate that fails on noise
 ## Decisions
 
 1. **A write-then-search front.** It overwrites 0 and 1,000 files, runs a partial index pass, and runs a lexical, a vector and a hybrid search by a caller whose grants lie outside the files written. Its shape check: a search's engine work after 1,000 overwrites over its work after 0 is under a bound of 1.5. Reason: a search's cost must follow its answer, not the day's writes.
-2. **A default-traversal front.** `traverse` with no depth and no limit given, `outbound`, `inbound` and `neighborhood`, from a leaf, from a node of about 10 neighbours and from the hub, by the system actor and by a caller of 250 grants. Reason: it is the call made when nothing is specified, and one open change exists only for it.
+2. **A default-traversal front.** `traverse` with no depth and no limit given, `outbound`, `inbound` and `neighborhood`, from a leaf, from a node of about 10 neighbours and from the hub, by the system actor and by a caller of 250 grants. Reason: it is the call made when nothing is specified, and one open change exists only for it. Built on 2026-12-18 on the branch `perf/arch-2-recursive-cte-traverse` as the front `default`, 17 workloads, which adds the `neighborhood` of a neighbour of the hub; the rest of this spec is not built.
 3. **An accepted entry names its engine and the head it was accepted at.** The gate applies an entry only to that engine and only to comparisons whose head descends from that commit; the report marks a cell accepted only where the gate applied the entry. Reason: a bound accepted for Postgres must not excuse SQLite, and a later bound must not relabel history.
 4. **A comparison whose two sides ran on snapshots built differently says so, and the base is measured again before a row is accepted for it.** The result file records how its snapshot was built (fresh build, or a restore of which template). The two `glob` entries are removed once the base `7e3d8c75` is measured on a snapshot built as the head's was.
 5. **A row whose statements are identical on both sides and whose blocks differ is measured three times a side before it gates.** The gate compares the medians. Reason: the vector write row moves with the index build's randomness, and one run a side cannot tell that from a regression.
+6. **The largest flight gates only where the round trips did not fall.** Where a change merges two statements into one, their bytes travel as one flight and the row's largest flight about doubles, while its round trips, its bytes and its modelled network time fall. The gate fails such a row today. A row whose round trips fell is judged on its modelled time on every profile instead, which already prices the extra round trips a large flight costs while the connection's window opens. Reason: on the rebuilt traversal change the strict gate fails 11 lines on PostgreSQL, each a largest flight, and the modelled time falls on every one on every profile (for example `graph_neighborhood_d2_l128_cluster`, 11 round trips to 8, largest flight received 263,752 to 522,253 bytes, cross-region 590.2 to 502.4 ms). The record is `reviews/2026-12-18-code-review-rebuilt-traversal.md` on that branch.
+7. **An accepted entry is checked against the head's count in every comparison, not only where its row regressed against the base.** Reason: the entry for `traverse_outbound_d3_gdrive_1000` bounds its blocks at 635; on the rebuilt traversal change the row reads 693, and the gate says nothing, because the base of that comparison already reads 575 and the rise of 118 is under the floor of 200. A bound that a stack of changes can pass in steps is not a bound.
 
 ## Tests
 
@@ -43,6 +45,8 @@ The harness has its own tests under `bench/tests`. Written first, each seen fail
 - The report marks a cell accepted only where the gate applied an entry.
 - A comparison across differently built snapshots is labelled in the output.
 - The two new fronts each produce their rows on both engines at scale `small`.
+- A row whose largest flight doubled and whose round trips fell passes where its modelled time fell on every profile, and fails where it rose on one.
+- A row over its accepted bound fails the gate when the comparison's base is also over the floor's reach of it.
 
 ## Scope
 
@@ -57,8 +61,9 @@ In: `bench/` and its tests; `bench/accepted.py`; the result files of the heads s
 ## Choices to confirm
 
 - **The bound of the write-then-search shape check.** Taken: 1.5. A bound of 1.0 would fail on noise; a looser one would pass a search that reads a row per changed file at small scale.
+- **Whether the 11 largest-flight lines of the rebuilt traversal change are accepted as entries or wait for decision 6.** Entries are quicker and add 11 lines to a list of 15; the rule removes the cause and needs the gate changed first. Not taken here: it is a ruling on that change.
 - **Whether an accepted entry expires.** Taken: no expiry, but each entry names its head, so a later review reads it against the change it excused. The other option is an entry that fails the gate after a named date.
 
 ## One line
 
-The benchmark never searches after a write and never runs the default one-hop traversal, and its accepted entries cover both engines and every head; add the two fronts, key the entries by engine and head, and measure the base again before accepting a row that a rebuilt snapshot moved.
+The benchmark never searches after a write and never runs the default one-hop traversal, and its accepted entries cover both engines and every head; add the two fronts, key the entries by engine and head and hold each to its bound in every comparison, judge a merged flight on modelled time, and measure the base again before accepting a row that a rebuilt snapshot moved.
