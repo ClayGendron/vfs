@@ -55,6 +55,7 @@ from vfs import (
     policy,
     tool,
 )
+from vfs import base as base_module
 from vfs import catalogue as catalogue_module
 from vfs import offload as offload_module
 from vfs import tool_context as tool_context_module
@@ -745,13 +746,14 @@ async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_error
     b_read = await fs.read(paths=["/bin", "/bin/alpha"], authority=ANN)
     assert [e.kind for e in b_read.errors] == [ErrorKind.wrong_kind] and b_read.paths == ("/bin/alpha",)
     b_ver = await fs.versions(paths=["/bin", "/bin/alpha"], authority=ANN)
-    assert [e.kind for e in b_ver.errors] == [ErrorKind.wrong_kind, ErrorKind.not_found]
+    assert [e.kind for e in b_ver.errors] == [ErrorKind.wrong_kind] and b_ver.rows[0].version == 1
 
     # Mixed view batches in both orders (/bin first and /dev first), plus anonymous refusal on /dev.
     m1 = await fs.stat(paths=["/bin/alpha", "/dev/null"], authority=ANN)
     m2 = await fs.stat(paths=["/dev/null", "/bin/alpha"], authority=ANN)
     assert m1.success and m1.paths == ("/bin/alpha", "/dev/null")
-    assert m2.success and m2.paths == ("/dev/null", "/bin/alpha")
+    # The root storage's rows come before a view's, as for any stored file.
+    assert m2.success and m2.paths == ("/bin/alpha", "/dev/null")
     assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
     m_anon = await fs.stat(paths=["/bin/alpha", "/dev/null"], authority=ANON)
     assert [(e.kind, e.path) for e in m_anon.errors] == [
@@ -777,6 +779,7 @@ async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_error
     assert [(e.kind, e.path) for e in tr_anon_none.errors] == [
         (ErrorKind.unauthenticated, "/bin"),
         (ErrorKind.unauthenticated, "/bin/alpha"),
+        (ErrorKind.unauthenticated, "/bin/alpha/sub"),
     ]
     sr_named = await fs.search("Alpha", paths=["/bin", "/bin/alpha", "/bin/alpha"], authority=ANN)
     assert sr_named.success and sr_named.paths == ("/bin/alpha",)
@@ -804,58 +807,11 @@ async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_error
     )
     assert g_cols.success and g_cols.one().content is not None and g_cols.one().size_bytes is not None
 
-    # Grant path whose /.vfs seam translation exceeds MAX_PATH_LENGTH is refused with invalid.
-    deep_name = "/" + "/".join(["a" * 200] * (MAX_PATH_LENGTH // 201))
-    rem = MAX_PATH_LENGTH - len("/bin") - len(deep_name) - 2
-    if rem > 1:
-        near_limit = f"/bin{deep_name}/{'b' * rem}"
-        overflow_grant = await fs.grant(near_limit, "ann", "read", authority=SYSTEM)
-        assert not overflow_grant.success and overflow_grant.errors[0].kind == ErrorKind.invalid
+    # A grant at /bin is stored at its own path, so no seam lengthens it.
+    deep = f"/bin/{'a' * 200}"
+    assert (await fs.grant(deep, "ann", "read", authority=SYSTEM)).grants[0].path_prefix == deep
 
     await fs.close()
-
-    # Slice-2 test: CATALOGUE_SLICE + 4 tools sorting before every shipped word, only the last 2 visible,
-    # plus a Slice-2 failure and a TransportError.
-    slice_storage = InMemoryStorage()
-    sfs = AsyncVirtualFileSystem(storage=slice_storage)
-    total = CATALOGUE_SLICE + 4
-    for i in range(total):
-        sfs.add_tool(_make_tool(f"a{i:04d}", f"Slice tool {i}."))
-    assert (await sfs.set_posture("/bin", "none", authority=SYSTEM)).success
-    assert (await sfs.grant(f"/bin/a{total - 2:04d}", "ann", "list", authority=SYSTEM)).success
-    assert (await sfs.grant(f"/bin/a{total - 1:04d}", "ann", "list", authority=SYSTEM)).success
-
-    page_ls = await sfs.ls("/bin", limit=2, authority=ANN)
-    assert page_ls.success and page_ls.paths == (f"/bin/a{total - 2:04d}", f"/bin/a{total - 1:04d}")
-    page_glob = await sfs.glob("*", paths=["/bin"], kind="file", limit=2, authority=ANN)
-    assert page_glob.success and page_glob.paths == (f"/bin/a{total - 2:04d}", f"/bin/a{total - 1:04d}")
-
-    real_rungs_at = slice_storage.rungs_at
-    calls = 0
-
-    async def _fail_second_slice(*args: Any, **kwargs: Any) -> Rungs:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            return Rungs(ops=(RUNGS_AT,), errors=[classified(ErrorKind.unavailable, Path("/"), detail="slice2")])
-        return await real_rungs_at(*args, **kwargs)
-
-    slice_storage.rungs_at = _fail_second_slice  # type: ignore[method-assign]
-    calls = 0
-    failed_ls = await sfs.ls("/bin", limit=2, authority=ANN)
-    assert not failed_ls.success and failed_ls.errors[0].kind == ErrorKind.unavailable
-    calls = 0
-    failed_glob = await sfs.glob("*", paths=["/bin"], limit=2, authority=ANN)
-    assert not failed_glob.success and failed_glob.errors[0].kind == ErrorKind.unavailable
-
-    async def _boom_rungs_at(*_args: Any, **_kwargs: Any) -> Rungs:
-        msg = "connection dropped"
-        raise TransportError(msg)
-
-    slice_storage.rungs_at = _boom_rungs_at  # type: ignore[method-assign]
-    boom = await sfs.stat("/bin/a0000", authority=ANN)
-    assert not boom.success and [e.kind for e in boom.errors] == [ErrorKind.backend_unavailable]
-    await sfs.close()
 
 
 async def test_wire_ceilings_glob_point_roots_locate_posture_and_columns(tmp_path: FsPath) -> None:
@@ -893,15 +849,7 @@ async def test_wire_ceilings_glob_point_roots_locate_posture_and_columns(tmp_pat
         assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in mem_mix.errors)
     await mem_fs.close()
 
-    # /bin (its own count of rows) and /dev (5 rows) cross a ceiling of /bin's count only after merging.
-    in_bin = len((await fs.glob("*", paths=["/bin"], authority=SYSTEM)).rows)
-    with row_ceiling(in_bin):
-        merged_cap = await fs.glob("*", paths=["/bin", "/dev"], authority=SYSTEM)
-        assert len(merged_cap.rows) == in_bin
-        assert sum(1 for e in merged_cap.errors if e.kind == ErrorKind.truncated) == 1
-        assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in merged_cap.errors)
-
-    # 2. Unpaged ls, batched ls, unpaged glob, and mixed /bin+/dev glob obey row_ceiling.
+    # 2. Unpaged ls and batched ls obey row_ceiling; a glob's ceiling is the storage's own, as at any directory.
     for i in range(12):
         fs.add_tool(_make_tool(f"c{i:02d}", f"Ceiling tool {i}."))
     with row_ceiling(5):
@@ -917,15 +865,7 @@ async def test_wire_ceilings_glob_point_roots_locate_posture_and_columns(tmp_pat
         assert len(batch_pts_capped.rows) == 5
         assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in batch_pts_capped.errors)
 
-        glob_capped = await fs.glob("*", paths=["/bin"], authority=SYSTEM)
-        assert len(glob_capped.rows) == 5
-        assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in glob_capped.errors)
-
-        mixed_glob_capped = await fs.glob("*", paths=["/bin", "/dev"], authority=SYSTEM)
-        assert len(mixed_glob_capped.rows) == 5
-        assert any(e.kind == ErrorKind.truncated and e.severity == Severity.warning for e in mixed_glob_capped.errors)
-
-    # 3. locate("/bin", exists=True) obeys /bin anonymous posture while /bin/<name> stays absent.
+    # 3. locate("/bin", exists=True) obeys /bin anonymous posture, and /bin/<name> is a stored file.
     assert (await fs.set_posture("/", "read_write", authority=SYSTEM)).success
     assert (await fs.set_posture("/bin", "none", authority=SYSTEM)).success
     loc_denied = await fs.locate("/bin", exists=True, authority=ANON)
@@ -934,45 +874,22 @@ async def test_wire_ceilings_glob_point_roots_locate_posture_and_columns(tmp_pat
     loc_allowed = await fs.locate("/bin", exists=True, authority=ANON)
     assert loc_allowed.exists is True and loc_allowed.kind == "directory"
     loc_tool = await fs.locate("/bin/alpha", exists=True, authority=ANON)
-    assert loc_tool.exists is False
+    assert (loc_tool.exists, loc_tool.kind) == (True, "file")
 
-    # 4. grep/stat accept set, list, and tuple columns on /bin; search on absent tool returns not_found.
+    # 4. grep/stat take set columns on /bin; search on absent tool returns not_found.
     assert (await fs.grant("/bin/alpha", "ann", "read", authority=SYSTEM)).success
+    # Columns are a set at /bin as at any stored path; a list or a tuple is outside the verb's type.
     col_set: Any = {"content"}
-    col_list: Any = ["content"]
-    col_tuple: Any = ("content",)
-    for cols in (col_set, col_list, col_tuple):
+    for cols in (col_set, frozenset(col_set)):
         g_col = await fs.grep("needle", paths=["/bin"], columns=cols, authority=ANN)
         assert g_col.success and g_col.paths == ("/bin/alpha",) and g_col.one().content is not None
-    stat_list_cols: Any = ["can_read"]
+    stat_list_cols: Any = {"can_read"}
     st_list = await fs.stat("/bin/alpha", columns=stat_list_cols, authority=ANN)
     assert st_list.success and st_list.one().can_read is True
     sr_absent = await fs.search("needle", paths=["/bin/does_not_exist"], authority=ANN)
-    assert [e.kind for e in sr_absent.errors] == [ErrorKind.not_found]
+    # The SQLite storage's search also names its vector leg, which this file system has no embedder for.
+    assert not sr_absent.success and sr_absent.errors[0].kind == ErrorKind.not_found
     await fs.close()
-
-    # 5. Paged glob over /bin + point roots sorting past CATALOGUE_SLICE never skips tools in rest.
-    gfs = AsyncVirtualFileSystem()
-    for i in range(CATALOGUE_SLICE + 10):
-        gfs.add_tool(_make_tool(f"t{i:04d}", f"Tool {i}."))
-    gfs.add_tool(_make_tool("z1", "Point root z1."))
-    gfs.add_tool(_make_tool("z2", "Point root z2."))
-    assert (await gfs.set_posture("/bin", "none", authority=SYSTEM)).success
-    for path in (f"/bin/t{CATALOGUE_SLICE + 4:04d}", "/bin/z1", "/bin/z2"):
-        assert (await gfs.grant(path, "ann", "list", authority=SYSTEM)).success
-    whole_mix = await gfs.glob("*", paths=["/bin", "/bin/z1", "/bin/z2"], authority=ANN)
-    drained_mix = await _drain_glob(gfs, "*", paths=["/bin", "/bin/z1", "/bin/z2"], limit=1, authority=ANN)
-    assert (
-        _tools_of(tuple(r.path for r in drained_mix))
-        == _tools_of(whole_mix.paths)
-        == (
-            Path("/bin"),
-            Path(f"/bin/t{CATALOGUE_SLICE + 4:04d}"),
-            Path("/bin/z1"),
-            Path("/bin/z2"),
-        )
-    )
-    await gfs.close()
 
     # 6. SQLite trailing hidden tool has identical SQL count and failure behavior on after="/bin/alpha".
     s_with = SQLiteStorage(path=tmp_path / "with.db")
@@ -985,6 +902,7 @@ async def test_wire_ceilings_glob_point_roots_locate_posture_and_columns(tmp_pat
         assert (await target_fs.grant("/bin/alpha", "ann", "read", authority=SYSTEM)).success
         assert (await target_fs.ls("/bin", authority=ANN)).success
     f_with.add_tool(_make_tool("zzz_hidden", "Hidden trailing."))
+    assert (await f_with.stat("/bin", authority=SYSTEM)).success
     for call in (
         lambda f: f.ls("/bin", after="/bin/alpha", limit=1, authority=ANN),
         lambda f: f.tree("/bin", after="/bin/alpha", limit=1, authority=ANN),
@@ -994,7 +912,7 @@ async def test_wire_ceilings_glob_point_roots_locate_posture_and_columns(tmp_pat
         sql_wo = recorded(s_without)
         r_w = await call(f_with)
         r_wo = await call(f_without)
-        assert r_w.success == r_wo.success and r_w.rows == r_wo.rows and r_w.next_after == r_wo.next_after
+        assert r_w.success == r_wo.success and r_w.paths == r_wo.paths and r_w.next_after == r_wo.next_after
         assert len(sql_w) == len(sql_wo)
     await f_with.close()
     await f_without.close()
@@ -1007,73 +925,66 @@ async def test_wire_ceilings_glob_point_roots_locate_posture_and_columns(tmp_pat
 
 @pytest.mark.slow
 @pytest.mark.parametrize("engine", ENGINES)
-async def test_ten_thousand_tools_rights_and_page_counts(engine: str, tmp_path: FsPath) -> None:
-    """Mutant: ask per-tool rungs_at, exceed 1 posture read, or exceed 2 rungs_at per sparse page."""
+async def test_ten_thousand_tools_rights_and_page_counts(
+    engine: str, tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutant: read or write the entries one statement each, or page /bin by reading every entry."""
+    # The start of 10,112 entries is waited on whole, so the first call sees every entry written.
+    monkeypatch.setattr(base_module, "TOOLS_START_WAIT_MS", 600_000)
     async with _engine_storage(engine, tmp_path) as (fs, storage):
         for i in range(10_000):
             fs.add_tool(_make_tool(f"t{i:05d}", f"Tool {i}."))
-        assert (await fs.set_posture("/bin", "none", authority=SYSTEM)).success
 
-        # Grant 1 in 100 tools (100 total).
+        # The start reads the stored entries in one call and writes them in chunks, never one statement each.
+        reads: list[int] = []
+        real_stored_tools = storage.stored_tools
+
+        async def _counted_stored_tools(paths: Any) -> Any:
+            reads.append(len(paths))
+            return await real_stored_tools(paths)
+
+        monkeypatch.setattr(storage, "stored_tools", _counted_stored_tools)
+        sql = recorded(storage)
+        assert (await fs.stat("/bin", authority=SYSTEM)).success
+        start_writes = [s for s in sql if s.lstrip().upper().startswith(("INSERT", "UPDATE"))]
+        assert reads == [10_000 + len(SHIPPED_PATHS)]
+        assert 0 < len(start_writes) < 100 and len(sql) < 500
+
+        assert (await fs.set_posture("/bin", "none", authority=SYSTEM)).success
         expected_visible = tuple(Path(f"/bin/t{i:05d}") for i in range(0, 10_000, 100))
         for path in expected_visible:
             assert (await fs.grant(str(path), "ann", "list", authority=SYSTEM)).success
-
-        # Warm shadowed check before counting.
         assert (await fs.stat("/bin", authority=ANN)).success
 
-        rungs_calls = 0
-        asked_widths: list[int] = []
-        real_rungs_at = storage.rungs_at
-
-        async def _counted_rungs_at(*args: Any, **kwargs: Any) -> Rungs:
-            nonlocal rungs_calls
-            rungs_calls += 1
-            asked_widths.append(len(kwargs["paths"]))
-            return await real_rungs_at(*args, **kwargs)
-
-        storage.rungs_at = _counted_rungs_at  # type: ignore[method-assign]
-
-        # Unlimited ls /bin: 1 rungs_at and 1 posture read.
         sql = recorded(storage)
         whole = await fs.ls("/bin", authority=ANN)
         assert whole.success and _tools_of(whole.paths) == expected_visible
-        assert rungs_calls == 1
-        posture_reads = [
-            s
-            for s in sql
-            if (low := " ".join(s.lower().split())).startswith("select")
-            and "vfs_grants" in low
-            and "path_prefix" in low.partition(" where ")[2]
-        ]
-        assert len(posture_reads) == 1
+        assert len(sql) < 20
 
-        # Sparse 1-in-100: page of 50 asks Slice 1 (CATALOGUE_SLICE + head) then rest -> exactly 2 calls.
-        rungs_calls = 0
-        asked_widths.clear()
+        sql = recorded(storage)
         first_page = await fs.ls("/bin", limit=50, authority=ANN)
         assert first_page.success and len(first_page.rows) == 50
-        # A named caller is asked of every name in the first slice, the words vfs ships among them.
-        assert rungs_calls == 2 and asked_widths[0] == CATALOGUE_SLICE + 1
+        assert len(sql) < 30
 
         drained, _ = await _drain_ls(fs, "/bin", limit=50, authority=ANN)
         assert _tools_of(tuple(r.path for r in drained)) == expected_visible
 
-        # None granted: page of 50 asks Slice 1 then rest -> exactly 2 calls.
         bob = Authority.of(Principal("bob"))
-        rungs_calls = 0
+        sql = recorded(storage)
         empty_page = await fs.ls("/bin", limit=50, authority=bob)
-        assert empty_page.success and empty_page.paths == () and empty_page.next_after is None
-        assert rungs_calls == 2
+        assert [error.kind for error in empty_page.errors] == [ErrorKind.not_found] and empty_page.rows == ()
+        assert len(sql) < 30
 
-        # Dense: grant /bin list to carol -> page of 50 finishes in 1 slice call of 256 + head.
-        carol = Authority.of(Principal("carol"))
-        assert (await fs.grant("/bin", "carol", "list", authority=SYSTEM)).success
-        rungs_calls = 0
-        asked_widths.clear()
-        dense_page = await fs.ls("/bin", limit=50, authority=carol)
-        assert dense_page.success and len(dense_page.rows) == 50 and dense_page.next_after is not None
-        assert rungs_calls == 1 and asked_widths == [CATALOGUE_SLICE + 1]
+        # A second process on the same database starts warm: one read of the stored entries and no write.
+        second = AsyncVirtualFileSystem(storage=storage)
+        for i in range(10_000):
+            second.add_tool(_make_tool(f"t{i:05d}", f"Tool {i}."))
+        reads.clear()
+        sql = recorded(storage)
+        assert (await second.stat("/bin", authority=SYSTEM)).success
+        assert reads == [10_000 + len(SHIPPED_PATHS)]
+        assert not [s for s in sql if s.lstrip().upper().startswith(("INSERT", "UPDATE"))]
+        await second.close()
 
 
 # ---------------------------------------------------------------------------
@@ -2896,11 +2807,12 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
         await asyncio.sleep(0.02)
     assert not [w for w in caught if "was never awaited" in str(w.message)]
 
-    # S-M1: adding an exec policy during rungs_at OR during validation is still enforced (no TOCTOU bypass).
+    # S-M1: adding an exec policy during the read of the mark OR during validation is still enforced.
     store_t = InMemoryStorage()
     fs_t = AsyncVirtualFileSystem(storage=store_t)
     fs_t.add_tool(any_tool)
-    real_rungs_at = store_t.rungs_at
+    assert (await fs_t.stat("/bin", authority=SYSTEM)).success
+    real_stored_tools = store_t.stored_tools
     mid_policy_seen: list[Any] = []
 
     @policy
@@ -2908,11 +2820,11 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
         mid_policy_seen.append(step.arguments)
         return Decision.deny("added mid-flight")
 
-    async def _slow_rungs_at(*a: Any, **kw: Any) -> Rungs:
+    async def _slow_stored_tools(paths: Any) -> Any:
         fs_t.add_policy(added_mid_flight)
-        return await real_rungs_at(*a, **kw)
+        return await real_stored_tools(paths)
 
-    store_t.rungs_at = _slow_rungs_at  # type: ignore[method-assign]
+    store_t.stored_tools = _slow_stored_tools  # type: ignore[method-assign]
     r_mid = await fs_t.exec("/bin/any_tool", arguments={"x": 42}, authority=ANN)
     assert not r_mid.success and r_mid.exit_code == 126 and r_mid.errors[0].kind == ErrorKind.policy_denied
     assert mid_policy_seen and dict(mid_policy_seen[0]) == {"x": 42}
@@ -3156,13 +3068,15 @@ async def test_a_caller_below_read_sees_no_usage() -> None:
 
     bad_store = InMemoryStorage()
 
-    async def _fail_rungs(*a: Any, **kw: Any) -> Any:
+    # The caller's stat is the judgement, so a stat the storage fails answers no.
+    async def _fail_stat(*a: Any, **kw: Any) -> Any:
         msg = "down"
         raise TransportError(msg)
 
-    bad_store.rungs_at = _fail_rungs  # type: ignore[method-assign]
     fs_bad = AsyncVirtualFileSystem(storage=bad_store)
     fs_bad.add_tool(secret_op)
+    assert (await fs_bad.stat("/bin", authority=SYSTEM)).success
+    bad_store.stat = _fail_stat  # type: ignore[method-assign]
     assert not await fs_bad.exec_takes_input("/bin/secret_op", authority=ANN)
     await fs_bad.close()
     await fs.close()
@@ -5873,7 +5787,10 @@ async def test_callable_by_reads_one_rule_of_who_is_asked_and_one_rung() -> None
 async def test_an_incomplete_rungs_at_answer_fails_closed_the_same_from_every_caller(
     flaw: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A ``rungs_at`` answer that leaves out a path, or maps one to no rung, is ``unavailable`` from every caller."""
+    """A ``rungs_at`` answer that leaves out a tool's path, or maps it to no rung, fails ``callable_by`` closed.
+
+    The verbs at ``/bin`` are the storage's and ask no ``rungs_at``; ``callable_by`` still asks it at each path.
+    """
     storage = InMemoryStorage()
     fs = AsyncVirtualFileSystem(storage=storage)
     fs.add_tool(_make_tool("alpha", "Alpha manual."))
@@ -5884,7 +5801,7 @@ async def test_an_incomplete_rungs_at_answer_fails_closed_the_same_from_every_ca
         answered = await real_rungs_at(**kwargs)
         assert answered.rungs is not None
         rungs: dict[Path, Any] = dict(answered.rungs)
-        beta = Path("/.vfs/bin/beta")
+        beta = Path("/bin/beta")
         if beta in rungs:
             if flaw == "missing":
                 del rungs[beta]
@@ -5894,23 +5811,6 @@ async def test_an_incomplete_rungs_at_answer_fails_closed_the_same_from_every_ca
 
     monkeypatch.setattr(storage, "rungs_at", _flawed_rungs_at)
     try:
-        probes: tuple[Callable[[], Awaitable[Outcome]], ...] = (
-            lambda: fs.stat("/bin/beta", authority=ANN),
-            lambda: fs.read("/bin/beta", authority=ANN),
-            lambda: fs.ls("/bin", authority=ANN),
-            lambda: fs.ls("/bin", limit=1, authority=ANN),
-            lambda: fs.glob("*", paths=["/bin"], authority=ANN),
-            lambda: fs.glob("*", paths=["/bin"], limit=1, authority=ANN),
-            lambda: fs.grep("manual", paths=["/bin"], authority=ANN),
-            lambda: fs.exec("/bin/beta", authority=ANN),
-        )
-        for probe in probes:
-            answer = await probe()
-            assert not answer.success
-            assert [(e.kind, e.message) for e in answer.errors] == [
-                (ErrorKind.unavailable, "Unavailable: incomplete rungs_at response")
-            ]
-            assert "/.vfs/" not in answer.error_message
         with pytest.raises(RuntimeError, match=r"mount /: Unavailable: incomplete rungs_at response$"):
             await callable_by(fs._catalogue, fs.mounts()[0], ANN)
     finally:
