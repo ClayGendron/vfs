@@ -366,6 +366,10 @@ TOOLS_START_WAIT_MS: Final = 1000
 
 TOOLS_RETRY_SECONDS: Final = 60
 """How long a start that failed waits before the next call that can see ``/bin`` tries it again."""
+NOT_IN_THIS_PROCESS: Final = "the tool is not available in this process"
+"""The words of ``exec`` at a tool's entry whose function this process does not hold."""
+NO_TOOLS_KEPT: Final = "no tool is kept by this file system's root storage"
+"""The words of ``exec`` beneath ``/bin`` on a root storage that keeps no tool entries."""
 
 # How many more kernels the current request may enter. One is spent per
 # kernel entered and never per mount.
@@ -4017,14 +4021,15 @@ class AsyncVirtualFileSystem(Kernel):
         if isinstance(full, ResultError):
             return ExecStreams((), run_of(refused("exec", full)))
         view = view_name(full)
+        if view is None and full.startswith(f"{BIN_HEAD}/"):
+            selected = await self._select_bin_entry(root_mount, full, authority)
+            if isinstance(selected, Run):
+                return ExecStreams(writes_from_run(selected), selected)
+            view = "bin" if selected else None
         if view in ("mcp", "bin"):
             if "exec" in root_mount.deny_ops:
                 detail = "exec is disabled on this mount"
                 return ExecStreams((), run_of(refused("exec", classified(ErrorKind.unsupported, full, detail=detail))))
-            if view == "bin" and full == BIN_HEAD:
-                return ExecStreams(
-                    (), run_of(refused("exec", classified(ErrorKind.unsupported, BIN_HEAD, detail="is a directory")))
-                )
             ctx = decisions.current_context()
             who = caller_for(authority, self._default_authority, op="exec")
             if self in ctx.consulting and not who.is_system:
@@ -4153,6 +4158,29 @@ class AsyncVirtualFileSystem(Kernel):
         answer = await self._route_single("exec", Outcome, path, None, call=call, authority=authority, **asked)
         run = run_of(answer).model_copy(update={"saved": ()})
         return ExecStreams(writes_from_run(run), run)
+
+    async def _select_bin_entry(self, root_mount: Mount, full: Path, authority: Authority | None) -> bool | Run:
+        """Whether *full* beneath ``/bin`` is a tool's entry this process runs, or the run that refuses it.
+
+        The caller's ``stat`` is the judgement; the mark is then read as the system. An unmarked file is a
+        stored script (``False``); a marked entry whose function this process does not hold answers 126.
+        """
+        storage = root_mount.storage
+        if not isinstance(storage, SupportsToolEntries):
+            return _tool_not_here(full, NO_TOOLS_KEPT)
+        await self._tools_ready()
+        seen = await self.stat(str(full), authority=authority)
+        if not seen.success:
+            return run_of(refused("exec", *seen.errors))
+        stored = await storage.stored_tools([str(full)])
+        if isinstance(stored, ResultError):
+            return run_of(refused("exec", stored))
+        entry = stored.get(str(full))
+        if entry is None or entry.kind != "file" or not entry.tool:
+            return False
+        if full[len(BIN_HEAD) + 1 :] not in self._catalogue.entries:
+            return _tool_not_here(full, NOT_IN_THIS_PROCESS)
+        return True
 
     async def _exec_script_streams(
         self,
@@ -4554,6 +4582,8 @@ class AsyncVirtualFileSystem(Kernel):
         holds the vids the call requires, by path; each storage is handed the keys of its own rows.
         A ``request_key`` goes to the storage once its mount is found to keep answers.
         """
+        if _sees_bin((path,) if paths is None else paths):
+            await self._tools_ready()
         if not self._mounts:
             return refused(op, closed_error(), answer=answer)
         if paths is not None:
@@ -4874,6 +4904,8 @@ class AsyncVirtualFileSystem(Kernel):
         The call takes one copy of the mount table when it starts, and the plan, the probes, the calls
         on the storages and the merge all read it, so a mount changed meanwhile changes only later calls.
         """
+        if paths is None or _sees_bin(paths):
+            await self._tools_ready()
         if not self._mounts:
             return refused(op, closed_error(), answer=answer)
         if paths is not None and not paths:
@@ -5711,6 +5743,13 @@ class AsyncVirtualFileSystem(Kernel):
         end is refused the same way however the mounts are laid out. The same edge twice in one batch
         is refused with ``invalid``. Letting the later one win would hide a mistake in the caller.
         """
+        ends = (
+            (source, target)
+            if edges is None
+            else [getattr(edge, end, None) for edge in edges for end in ("source", "target")]
+        )
+        if _sees_bin(ends):
+            await self._tools_ready()
         if not self._mounts:
             return refused(op, closed_error())
         listed: list[Edge] | None = None
@@ -6735,6 +6774,21 @@ def _searched_heads(plan: _FanoutPlan) -> tuple[Path, ...]:
     """The heads a search's *plan* reaches, named or from above, in the order their answers are merged."""
     named = {head for root in plan.views if (head := _head_of(root)) is not None}
     return tuple(head for head in _SEARCH_HEADS if head in named or head in plan.above)
+
+
+def _tool_not_here(full: Path, detail: str) -> Run:
+    """The run of ``exec`` at a tool's entry that this process cannot run: 126, ``unsupported``, with *detail*."""
+    run = run_of(refused("exec", classified(ErrorKind.unsupported, full, detail=detail)))
+    return run.model_copy(update={"stderr": f"{full[len(BIN_HEAD) + 1 :]}: {detail}\n"})
+
+
+def _sees_bin(raw: Iterable[str | None]) -> bool:
+    """Whether any of *raw* is the root, ``/bin`` or a path beneath it, so its call can see ``/bin``."""
+    for value in raw:
+        found = resolve_path(value).path if isinstance(value, str) else None
+        if found is not None and (found in (ROOT, BIN_HEAD) or found.startswith(f"{BIN_HEAD}/")):
+            return True
+    return False
 
 
 def _is_router_view(full: Path) -> bool:

@@ -65,14 +65,14 @@ DESTROY_ADDRESS = "destroy acts on the trash: delete the entry, then destroy `/t
 
 # The seven Unix names reserved as the first segment at the root of a file system, and nowhere else.
 RESERVED_ROOT_NAMES: Final[frozenset[str]] = frozenset({"bin", "dev", "home", "mcp", "proc", "tmp", "trash"})
-# The five reserved root names that are views answered by the router and stored in no storage.
-VIEW_ROOT_NAMES: Final[frozenset[str]] = frozenset({"bin", "dev", "mcp", "proc", "trash"})
-# The four views listed as bare directories at the root; /proc is held and unlisted until served.
-LISTED_VIEW_NAMES: Final[tuple[str, ...]] = ("bin", "dev", "mcp", "trash")
+# The four reserved root names that are views answered by the router and stored in no storage.
+VIEW_ROOT_NAMES: Final[frozenset[str]] = frozenset({"dev", "mcp", "proc", "trash"})
+# The three views listed as bare directories at the root; /proc is held and unlisted until served.
+LISTED_VIEW_NAMES: Final[tuple[str, ...]] = ("dev", "mcp", "trash")
 # The four shell stream names listed under /dev in byte order.
 DEV_STREAMS: Final[tuple[str, ...]] = ("null", "stderr", "stdin", "stdout")
 # The views whose root-storage rights and anchors live beneath /.vfs/<name>.
-_SEAM_VIEW_NAMES: Final[frozenset[str]] = frozenset({"bin", "mcp"})
+_SEAM_VIEW_NAMES: Final[frozenset[str]] = frozenset({"mcp"})
 
 # The one directory of a root storage that holds every session's folder; no storage is mounted at or beneath it.
 TMP_ROOT = "/tmp"
