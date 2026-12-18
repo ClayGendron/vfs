@@ -1280,7 +1280,7 @@ class TestScale:
         moved = await counted(lambda: fs.move("/m0", "/m0-moved", authority=system))
         # A directory's move ends with one seek for a live row beneath its old path; a file restore skips set updates.
         # Each named delete/restore adds 3 inserts (vfs_trash_history, subjects, entries); non-replacing move adds 0.
-        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (15, 11, 15, 11, 12, 12, 19)
+        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (15, 11, 15, 11, 12, 12, 21)
         await fs.close()
 
     async def test_a_batch_of_targets_deletes_and_restores_in_a_flat_number_of_statements(self, tmp_path) -> None:

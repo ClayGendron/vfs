@@ -168,7 +168,7 @@ from vfs.storage.calls import (
     WriteCall,
 )
 from vfs.storage.protocol import HOLDS, storage_ops, targets_of
-from vfs.storage.ranking import Ranker
+from vfs.storage.ranking import Ranker, sends_statistics
 from vfs.storage.request_keys import plain
 from vfs.storage.session_changes import CHANGES_PAGE, CHANGES_PAGE_MAX, VersionReadTarget
 
@@ -785,7 +785,9 @@ class DatabaseStorage:
         scoped = bool(ext or ext_not or globs or globs_not or scope)
         vector, records = await self._vector_leg_for(query, scoped=scoped)
         host = self._host
-        gate = scoped_gate(self._named(authority).is_anonymous, globs, admitted, self._search_wall_seconds)
+        who = self._named(authority)
+        gate = scoped_gate(who.is_anonymous, globs, admitted, self._search_wall_seconds)
+        sends = sends_statistics(system=who.is_system)
         return await self._viewed(
             "search",
             authority,
@@ -813,6 +815,7 @@ class DatabaseStorage:
                 scope=admitted,
                 index_bounds=outside_tmp(host.tables.entry, host.profile, keeps_folders=host.keeps_folders),
                 mint=self._host.mint,
+                sends_statistics=sends,
             ),
             Ranking,
             scoped=gate,

@@ -124,7 +124,6 @@ from vfs.storage.backends.database.descent import (
 from vfs.storage.backends.database.dialects import StaleSnapshot, chunked
 from vfs.storage.backends.database.edges import insert_fs_rows, rehome_fs_rows
 from vfs.storage.backends.database.labels import inflight_marks, label_of, labels_for, posture_rows, watch_postures
-from vfs.storage.backends.database.lexical import record_lex_drift
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.rights import denied, unauthenticated_at
 from vfs.storage.backends.database.seams import seam
@@ -166,15 +165,13 @@ if TYPE_CHECKING:
     from vfs.storage.protocol import FolderLeft
     from vfs.vid import VidMint, VidOrAbsent
 
-# A restore target adds its root, index flags, and what the caller's permit judges it by.
+# A restore target adds its root and what the caller's permit judges it by.
 _TOMBSTONE_COLUMNS: Final[tuple[str, ...]] = (
     *SNAPSHOT_COLUMNS,
     "trash_root_id",
     "owner_id",
     "everyone_level",
     "content_hash",
-    "chunked",
-    "indexed_epoch",
 )
 
 # The everyone label below which only the system actor destroys a row.
@@ -498,7 +495,6 @@ class _Brought(NamedTuple):
     new_path: str
     kind: str
     version: int
-    chunked: bool = False
 
 
 class _MovedRestore(NamedTuple):
@@ -1052,14 +1048,7 @@ async def _plan_moved_restore(
     if moved.row["kind"] == "directory":
         desc_rows = (
             await session.execute(
-                select(
-                    entry.c.entry_id,
-                    entry.c.path,
-                    entry.c.kind,
-                    entry.c.version,
-                    entry.c.chunked,
-                    entry.c.indexed_epoch,
-                ).where(
+                select(entry.c.entry_id, entry.c.path, entry.c.kind, entry.c.version).where(
                     entry.c.trash_root_id == moved.row["trash_root_id"],
                     descendant_filter(entry, moved.row["path"], profile),
                     tombstone_side(entry, trashed=True),
@@ -1068,15 +1057,7 @@ async def _plan_moved_restore(
         ).all()
         prefix_len = len(moved.row["path"])
         descendants = [
-            _Brought(
-                r.entry_id,
-                r.path,
-                str(moved.dest) + r.path[prefix_len:],
-                r.kind,
-                r.version,
-                bool(r.chunked) or r.indexed_epoch is not None,
-            )
-            for r in desc_rows
+            _Brought(r.entry_id, r.path, str(moved.dest) + r.path[prefix_len:], r.kind, r.version) for r in desc_rows
         ]
     ambient = current_stored_path_budget()
     ceiling = MAX_STORED_PATH_LENGTH if ambient is None else min(MAX_STORED_PATH_LENGTH, ambient)
@@ -1202,11 +1183,7 @@ async def _rewire_restored(
         await rehome_fs_rows(session, tables.edges, profile, [(moved.parent_id, moved.row["entry_id"])])
         beneath = ((brought.entry_id, brought.old_path, brought.new_path) for brought in moved.descendants)
         moves = [(moved.row["entry_id"], moved.row["path"], str(moved.dest)), *beneath]
-        await move_postings(session, tables.segments, profile, membership_budget, moves)
-        root_indexed = bool(moved.row["chunked"]) or moved.row["indexed_epoch"] is not None
-        drifted = [moved.row["entry_id"]] if root_indexed and moved.row["kind"] != "directory" else []
-        drifted.extend(b.entry_id for b in moved.descendants if b.chunked and b.kind != "directory")
-        await record_lex_drift(session, tables, profile, membership_budget, drifted, epoch=0)
+        await move_postings(session, tables, profile, membership_budget, moves)
     in_place = [c for c in claims if c.in_place]
     repointed = [(c.row["entry_id"], c.parent_id) for c in in_place if c.row["parent_id"] != c.parent_id]
     if repointed:
@@ -1664,26 +1641,13 @@ async def _purge(
     entry = tables.entry
     edges = tables.edges
     labels = [entry.c.path, entry.c.everyone_level] if open_only else []
-    while (
-        rows := (
-            await session.execute(
-                select(entry.c.entry_id, entry.c.chunked, entry.c.indexed_epoch, entry.c.kind, *labels).where(scope)
-            )
-        )
-        .mappings()
-        .all()
-    ):
+    while rows := (await session.execute(select(entry.c.entry_id, *labels).where(scope))).mappings().all():
         if open_only and await _any_below_open(session, tables, profile, membership_budget, rows):
             if not judged:
                 return True
             raise StaleSnapshot(BEYOND_RIGHTS)
         judged = True
         ids = [row["entry_id"] for row in rows]
-        chunked_ids = {
-            row["entry_id"]
-            for row in rows
-            if (row["chunked"] or row["indexed_epoch"] is not None) and row["kind"] != "directory"
-        }
         await seam("purge:post-collect")
         for chunk in chunked(ids, membership_budget):
             await seam("purge:pre-entry-delete")
@@ -1700,8 +1664,6 @@ async def _purge(
             await session.execute(delete(subjects).where(membership(subjects.c.entry_id, chunk, profile)))
             await session.execute(delete(tables.chunks).where(membership(tables.chunks.c.entry_id, chunk, profile)))
             await session.execute(delete(tables.segments).where(membership(tables.segments.c.entry_id, chunk, profile)))
-            drifted = [eid for eid in chunk if eid in chunked_ids]
-            await record_lex_drift(session, tables, profile, membership_budget, drifted, epoch=0)
             # Two single-list deletes: one OR'd statement would carry the
             # chunk's binds twice, doubling past the tightest engine cap.
             await session.execute(delete(edges).where(membership(edges.c.source_id, chunk, profile)))

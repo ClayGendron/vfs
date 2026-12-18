@@ -235,6 +235,7 @@ from vfs.storage import (
 )
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.dispatch import dispatch_storage
+from vfs.storage.ranking import merging_mounts
 from vfs.storage.replace import EditOperation
 from vfs.storage.session_changes import CONFIRM_DEADLINE, REWIND_UNDOES, Filing, records_changes
 from vfs.turns import decode_shell_state, encode_shell_state
@@ -2929,9 +2930,10 @@ class AsyncVirtualFileSystem(Kernel):
             limit=limit,
             columns=columns,
         )
-        return await self._route_fanout(
-            "search", Ranking, build, partial(self._rank_fanout, ranked), call=call, paths=paths
-        )
+        with merging_mounts():
+            return await self._route_fanout(
+                "search", Ranking, build, partial(self._rank_fanout, ranked), call=call, paths=paths
+            )
 
     async def traverse(
         self,

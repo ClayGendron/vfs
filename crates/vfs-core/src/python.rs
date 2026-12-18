@@ -765,18 +765,6 @@ fn lexical_score(
     Ok(py.detach(|| lexical::score(&views, &idfs, avg_dl, k, set.as_deref(), intervals.as_deref())))
 }
 
-/// Count per-term postings whose doc ids fall inside packed sorted disjoint `visible_intervals`.
-#[pyfunction]
-fn lexical_count_in_intervals(
-    py: Python<'_>,
-    term_blocks: Vec<Vec<PyBackedBytes>>,
-    visible_intervals: PyBackedBytes,
-) -> PyResult<Vec<u64>> {
-    let intervals = unpack_intervals(&visible_intervals)?;
-    let views: Vec<Vec<&[u8]>> = term_blocks.iter().map(|group| group.iter().map(|b| b.as_ref()).collect()).collect();
-    Ok(py.detach(|| lexical::count_in_intervals(&views, &intervals)))
-}
-
 /// A term's summary blob decoded to packed native-endian arrays: the
 /// blocks' first ids as int64 and their maximum weights as f64.
 #[pyfunction]
@@ -1003,7 +991,6 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lexical_char_classes, m)?)?;
     m.add_function(wrap_pyfunction!(lexical_casefolds, m)?)?;
     m.add_function(wrap_pyfunction!(lexical_score, m)?)?;
-    m.add_function(wrap_pyfunction!(lexical_count_in_intervals, m)?)?;
     m.add_function(wrap_pyfunction!(candidate_ids, m)?)?;
     m.add_function(wrap_pyfunction!(decode_summary, m)?)?;
     m.add_function(wrap_pyfunction!(select_blocks, m)?)?;

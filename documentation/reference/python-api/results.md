@@ -97,7 +97,7 @@ A hit's `score` is how well the entry answers the query, and higher is better. I
 The `Ranking` holds two fields of its own, and both describe the one search that made it.
 
 - `legs` says what each leg did. A leg is one way a search finds entries: the lexical leg finds them by the words of the query, and the vector leg by its meaning. After a search over several mounts, `legs` holds what the merge did under `merge` and each mount's own legs under `mounts`.
-- `lexical_stats` holds the counts a storage backend's lexical leg scored against: how many documents it holds, their average length, and how many of them hold each word of the query. A file system reads them to join the rankings of its mounts, and the answer it returns holds `None`.
+- `lexical_stats` holds the counts a storage backend's lexical leg scored against: how many documents the whole index holds, their average length, and how many of them hold each word of the query. Every caller is scored under these counts. A storage sends them to the system caller and to a file system joining the rankings of its mounts, and holds `None` for any other caller, since a count takes in documents that caller cannot read. The answer a file system returns holds `None`.
 
 ```python
 ranked = fs.search("refund policy")

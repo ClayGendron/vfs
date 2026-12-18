@@ -1405,7 +1405,7 @@ class TestPostgresPathOrderedSearch:
                     "/shared/z_after.txt",
                     "/solo.txt",
                 ]
-                assert bypass.lexical_stats is not None and bypass.lexical_stats["n_docs"] == 3
+                assert bypass.lexical_stats is None
                 assert not [s for s in executed if "<=>" in s]
 
                 executed.clear()
@@ -1421,7 +1421,7 @@ class TestPostgresPathOrderedSearch:
             finally:
                 event.remove(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
 
-            # 2. Post-rebuild move, destroy, and delta refresh keep visible stats and hits exact on Postgres.
+            # 2. Post-rebuild move, destroy, and delta refresh keep the visible hits exact on Postgres.
             assert (
                 await storage.move(
                     operations=[
@@ -1444,9 +1444,9 @@ class TestPostgresPathOrderedSearch:
             after = await storage.search(query="kestrel lantern", limit=10, authority=bob)
             assert after.success is True
             assert sorted(str(o.path) for o in after.rows) == ["/shared/in.txt", "/shared/z_after.txt"]
-            assert after.lexical_stats is not None and after.lexical_stats["n_docs"] == 2
+            assert after.lexical_stats is None
 
-            # 3. Full rebuild clears prior drift; copy(replace=True) + move to hidden /vault never leaks canary df.
+            # 3. Full rebuild clears prior drift; copy(replace=True) + move to hidden /vault never returns the canary.
             assert (
                 await storage.write(
                     entries=[
@@ -1477,8 +1477,7 @@ class TestPostgresPathOrderedSearch:
             assert leak_check.success is True
             assert leak_check.legs is not None and leak_check.legs["lexical"]["hits"] == 0
             assert "/vault/copy_hidden.txt" not in [str(o.path) for o in leak_check.rows]
-            assert leak_check.lexical_stats is not None and leak_check.lexical_stats["terms"] == {}
-            assert leak_check.lexical_stats["n_docs"] == 2
+            assert leak_check.lexical_stats is None
 
     async def test_postgres_exact_vectors_stmt_uses_index_scans_without_seq_scan(self) -> None:
         async with server_storage("VFS_TEST_POSTGRES_URL", embedder=HashEmbeddingProvider(16)) as storage:

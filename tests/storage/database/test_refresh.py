@@ -266,8 +266,7 @@ class TestDeltaBuild:
         assert (base, base_of) == (pointer, pointer) and delta > base
         for name, counts in after.items():
             assert counts[base] == before[name][base], name
-            expected_epochs = {base} if name == "vfs_lex_entry_ranges" else {base, delta}
-            assert set(counts) == expected_epochs, name
+            assert set(counts) == {base, delta}, name
         assert after[storage._host.tables.posting_list.name][delta] > 0 and after["vfs_lex_docs"][delta] == 2
         assert await _state(storage) == (pointer, generation + 1)
         for path in ("/c.txt", "/d.txt"):

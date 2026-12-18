@@ -2,24 +2,25 @@
 
 The reads are the leg's two rounds over the posting blocks
 (:func:`chunk_ranking`, :func:`tail_block_statements`), the narrow rung's
-scoped ordinals and chunk ids (:func:`chunk_ids_for`), and the visible
-lexicon, the statistics a partial caller's leg is scored under
-(:func:`visible_lexicon`).
+scoped ordinals and chunk ids (:func:`chunk_ids_for`), and a partial
+caller's reach, the numbers its leg may score (:func:`visible_reach`).
+Every caller is scored under the statistics of the whole live index
+(:func:`lexical_stats`).
 
 During a full rebuild, chunks stream in ascending bytewise
 ``(entry.path, chunk_index)`` order from ``vfs_chunks`` alone (driven by
 the entry-id slices the posting scan covered), receiving dense 1-based
-``lex_ordinal`` ids so every subtree path span ``[lo, hi)`` maps to one
-contiguous ordinal interval ``[ord_lo, ord_hi]``. Per-entry prefix sums
-land in ``vfs_lex_entry_ranges`` so a partial caller resolves visible
-``n_docs``, ``avg_dl``, and disjoint ordinal intervals in
-``O(spans * log N)`` index seeks without scanning ``vfs_lex_docs``, then
-prunes non-overlapping base posting blocks before fetching blobs from
-``vfs_lex_postings``. Post-rebuild ``move``, moved ``restore``,
-``destroy``, and delta ``refresh`` mutations record affected entry ids in
-``vfs_lex_drift`` so visible statistics stay exact without renumbering
-the base epoch. Delta epochs keep insertion-order ``chunk_id`` postings
-until the next full rebuild folds them.
+``lex_ordinal`` ids so every subtree path span maps to one contiguous
+ordinal interval. Each file's first and last number land in
+``vfs_lex_entry_ranges`` keyed by its path, so a partial caller's spans
+resolve to intervals in two index seeks a span, and the base posting
+blocks that overlap none of them are never fetched. Delta epochs keep
+insertion-order ``chunk_id`` postings until the next full rebuild folds
+them, and write the same range rows, which a span reads by path. A file
+moved after the base was built keeps its number where its old path was;
+the move records it in ``vfs_lex_drift`` under its new path
+(:func:`record_moved`), and a span reads the rows inside it, so its new
+place still reaches it and no other caller reads its row.
 
 The build's CPU — tokenizing each batch, fixing the statistics, and
 assembling every drained row — hops through the process's offload pool
@@ -29,20 +30,19 @@ so the loop keeps serving while it runs.
 from __future__ import annotations
 
 import json
-import sys
-from bisect import bisect_right
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from sqlalchemy import (
     ARRAY,
     BigInteger,
+    Integer,
     Text,
     and_,
     any_,
     bindparam,
-    case,
     collate,
+    delete,
     func,
     insert,
     literal,
@@ -63,15 +63,12 @@ from vfs.models.lexical import (
     BM25_K1,
     ScoreBlock,
     SummaryRow,
-    count_in_intervals,
     decode_summary,
     idf,
     lexical_builder,
     score_blocks,
     select_blocks,
 )
-from vfs.models.rows import LEX_DOCS_ENTRY_INDEX
-from vfs.native import extension
 from vfs.offload import call_offloaded
 from vfs.storage.backends.database.bulk import bulk_insert_tuples
 from vfs.storage.backends.database.dialects import chunked, upsert_constructor
@@ -86,7 +83,6 @@ from vfs.storage.backends.database.ranges import (
     point_rows,
     restated_spans,
 )
-from vfs.storage.backends.database.rights import RIGHTS_FIELDS
 from vfs.storage.grants import (
     LEVEL_RANK,
     NO_SPANS,
@@ -94,8 +90,6 @@ from vfs.storage.grants import (
     Pieces,
     RangeSet,
     Rank,
-    Span,
-    contains,
     normalise,
     pieces,
     posture_regions,
@@ -103,10 +97,10 @@ from vfs.storage.grants import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+    from collections.abc import AsyncIterator, Callable, Container, Iterable, Mapping, Sequence
     from concurrent.futures import Executor
 
-    from sqlalchemy import Column, ColumnElement, FromClause, Select, Table
+    from sqlalchemy import Column, ColumnElement, Delete, FromClause, Insert, Select, Table
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.models.lexical import LexicalBuilder
@@ -126,20 +120,21 @@ _LEXICAL_INSERT_ROWS: Final = 20_000
 # Upper page size for the build's bounded chunk fetches (a page is one round trip).
 _SCAN_PAGE_ROWS: Final = 4_096
 
-# Entry slice cap per path-ordered chunk fetch so page residency stays bounded.
+# The entries one page of the build's path-ordered scan seeks, beside its cap of chunk rows.
 _PATH_PAGE_ENTRIES: Final = 1_024
 
+
+class PageKey(NamedTuple):
+    """Where the build's path-ordered scan stopped: the last row's entry key, and its chunk or ``None``."""
+
+    path: str
+    generation: int
+    chunk_index: int | None
+
+
 _DOC_COLUMNS: Final = ("epoch", "chunk_id", "entry_id", "dl", "lex_ordinal")
-_RANGE_COLUMNS: Final = (
-    "epoch",
-    "entry_path",
-    "entry_id",
-    "ord_lo",
-    "ord_hi",
-    "entry_dl",
-    "prefix_chunks",
-    "prefix_dl",
-)
+_RANGE_COLUMNS: Final = ("epoch", "entry_path", "entry_id", "ord_lo", "ord_hi")
+_DRIFT_KEY: Final = ("epoch", "path", "entry_id")
 _DF_COLUMNS: Final = ("epoch", "term", "df", "idf", "max_weight", "blocks")
 _BLOCK_COLUMNS: Final = ("epoch", "term", "block_no", "doc_count", "doc_ids", "tfs", "dls")
 
@@ -185,61 +180,102 @@ class TermStatistics(NamedTuple):
     slots: Mapping[str, Sequence[tuple[int, SummaryRow]]]
 
 
-class Lexicon(NamedTuple):
-    """A partial caller's lexical leg: visible-set statistics, pruned blocks, and ordinal intervals.
+class Reach(NamedTuple):
+    """The numbers a partial caller's lexical leg may score: sorted, disjoint, inclusive intervals.
 
-    ``base_blocks`` and ``delta_blocks`` index their term by position in
-    ``idfs`` (query order with invisible terms dropped). ``base_intervals``
-    are sorted, disjoint, inclusive base-epoch ``lex_ordinal`` intervals;
-    ``delta_visible`` holds sorted visible delta-epoch ``chunk_id``s.
+    ``base`` holds ``lex_ordinal`` ranges of the base epoch, ``deltas``
+    chunk-id ranges of its published deltas. Together they hold every
+    number the caller may read, and perhaps some it may not.
     """
 
-    stats: TermStatistics
-    base_blocks: list[ScoreBlock]
-    delta_blocks: list[ScoreBlock]
-    idfs: list[float]
-    base_intervals: tuple[tuple[int, int], ...]
-    delta_visible: list[ChunkId]
-    visible_chunks: int
-    drifted: bool
+    base: tuple[tuple[int, int], ...]
+    deltas: tuple[tuple[int, int], ...]
+
+    @property
+    def ordinals(self) -> int:
+        """How many base numbers the intervals hold."""
+        return sum(hi - lo + 1 for lo, hi in self.base)
 
 
 # ---------------------------------------------------------------------------
-# Drift tracking
+# Files moved since the base was built
 # ---------------------------------------------------------------------------
 
 
-async def record_lex_drift(
+async def record_moved(
     session: AsyncSession,
     tables: VFSTables,
     profile: DialectProfile,
     membership_budget: int,
-    entry_ids: Sequence[str],
-    *,
-    epoch: int,
+    moved: Sequence[tuple[str, str]],
 ) -> None:
-    """Idempotently record *entry_ids* in ``vfs_lex_drift`` under *epoch* (``0`` for unsealed mutations).
+    """Record each ``(entry_id, new path)`` as a file whose base number no longer lies where it is.
 
-    Issues zero statements when *entry_ids* is empty, so mutations over
-    unchunked entries pay nothing.
+    One ``vfs_lex_drift`` row a file, unsealed (epoch ``0``) and keyed by
+    its new path, in inserts of three binds a row chunked by the
+    membership budget; a row already there is kept. A search reads the
+    rows inside its spans, so a file moved into them is still reached by
+    its old number. No statement is issued for no file.
     """
-    if not entry_ids:
+    rows = list(dict.fromkeys(moved))
+    if not rows:
         return
-    unique = list(dict.fromkeys(entry_ids))
     drift = tables.lex_drift
     if profile.arbitration == "upsert":
         upsert = upsert_constructor(profile)
-        for chunk in chunked(unique, max(1, membership_budget // 2)):
-            rows = [{"epoch": epoch, "entry_id": entry_id} for entry_id in chunk]
-            stmt = upsert(drift).values(rows).on_conflict_do_nothing(index_elements=["epoch", "entry_id"])
-            await session.execute(stmt)
+        for chunk in chunked(rows, max(1, membership_budget // len(_DRIFT_KEY))):
+            values = [{"epoch": 0, "path": path, "entry_id": entry_id} for entry_id, path in chunk]
+            await session.execute(upsert(drift).values(values).on_conflict_do_nothing(index_elements=_DRIFT_KEY))
         return
-    for chunk in chunked(unique, membership_budget):
-        probe = select(drift.c.entry_id).where(drift.c.epoch == epoch, membership(drift.c.entry_id, chunk, profile))
-        existing = set((await session.execute(probe)).scalars())
-        missing = [{"epoch": epoch, "entry_id": entry_id} for entry_id in chunk if entry_id not in existing]
+    for chunk in chunked(rows, membership_budget):
+        ids = [entry_id for entry_id, _path in chunk]
+        probe = select(drift.c.entry_id, drift.c.path).where(
+            drift.c.epoch == 0, membership(drift.c.entry_id, ids, profile)
+        )
+        held = {(row.entry_id, row.path) for row in await session.execute(probe)}
+        missing = [
+            {"epoch": 0, "path": path, "entry_id": entry_id} for entry_id, path in chunk if (entry_id, path) not in held
+        ]
         if missing:
             await session.execute(insert(drift), missing)
+
+
+async def seal_moved(session: AsyncSession, tables: VFSTables, profile: DialectProfile, base: int | None) -> None:
+    """Move the unsealed rows onto *base*, the epoch a rebuild about to start replaces, in the engine.
+
+    A rebuild numbers every file where it then lies, so the rows written
+    before it began serve only the base it replaces; those written while
+    it builds stay unsealed for its publish to relabel. No row passes
+    through the process, and the statements are the last of their
+    transaction, so the rows they lock are held for its commit. With no
+    *base* the rows are dropped.
+    """
+    for statement in _sealing_statements(tables.lex_drift, profile, base):
+        await session.execute(statement)
+
+
+def _sealing_statements(drift: Table, profile: DialectProfile, base: int | None) -> list[Delete | Insert]:
+    """The statements :func:`seal_moved` issues on *profile*'s engine.
+
+    On PostgreSQL one statement deletes the unsealed rows and inserts them
+    under *base*, so a row committed meanwhile stays unsealed and is never
+    dropped. Elsewhere an insert and a delete run in one transaction:
+    SQLite's single writer lets no other write between them, and the
+    generic floor reads no row of this table to answer a search.
+    """
+    unsealed = drift.c.epoch == 0
+    if base is None:
+        return [delete(drift).where(unsealed)]
+    if profile.name == "postgresql":
+        sealed = delete(drift).where(unsealed).returning(drift.c.path, drift.c.entry_id).cte("sealed")
+        moved = select(literal(base), sealed.c.path, sealed.c.entry_id)
+        return [upsert_constructor(profile)(drift).from_select(list(_DRIFT_KEY), moved).on_conflict_do_nothing()]
+    kept = drift.alias("kept")
+    held = select(kept.c.entry_id).where(
+        kept.c.epoch == base, kept.c.path == drift.c.path, kept.c.entry_id == drift.c.entry_id
+    )
+    moved = select(literal(base), drift.c.path, drift.c.entry_id).where(unsealed, ~held.exists())
+    return [insert(drift).from_select(list(_DRIFT_KEY), moved), delete(drift).where(unsealed)]
 
 
 # ---------------------------------------------------------------------------
@@ -252,21 +288,24 @@ async def build_lexical_epoch(
     tables: VFSTables,
     epoch: int,
     executor: Executor,
-    covered: Mapping[str, str],
-    membership_budget: int = 1_000,
+    covered: Container[str],
 ) -> None:
     """Stream every covered chunk in ascending ``(entry.path, chunk_index)`` order and write the epoch's row sets.
 
-    Chunks are assigned dense 1-based ``lex_ordinal`` ids fed into the
-    builder, which returns each document's length for ``lex_docs`` and
-    prefix-summed ``lex_entry_ranges`` as it goes; the fixed statistics
-    then write ``lex_stats``, and the two drains write ``lex_df`` and
+    The chunks are read joined to their entries by keyset pages in path
+    order (:func:`lexical_scan_page`), and the feed keeps those of the
+    *covered* entries alone, so memory holds one page and no list of
+    entries is sent. Chunks are assigned dense 1-based ``lex_ordinal``
+    ids fed into the builder, which returns each document's length for
+    ``lex_docs``, and each entry's first and last number land in
+    ``lex_entry_ranges`` as it goes; the fixed statistics then write
+    ``lex_stats``, and the two drains write ``lex_df`` and
     ``lex_postings`` in term order. A rival building the same epoch
     collides on a primary key here exactly as on the postings table, and
     the caller's stale-snapshot redrive owns that.
     """
     builder = lexical_builder()
-    batches = _path_ordered_batches(session, tables, covered, membership_budget)
+    batches = _path_ordered_batches(session, tables, covered)
     await _fed_path_ordered(session, tables, epoch, executor, builder, batches)
     n_docs, avg_dl = await call_offloaded(executor, builder.finish)
     stats = {"epoch": epoch, "n_docs": n_docs, "avg_dl": avg_dl, "k1": BM25_K1, "b": BM25_B}
@@ -284,23 +323,36 @@ async def build_lexical_delta(
     profile: DialectProfile,
     membership_budget: int,
 ) -> None:
-    """Write a delta's four row sets from the chunks of exactly the *posted* entries, weighted under *base*.
+    """Write a delta's five row sets from the chunks of exactly the *posted* entries, weighted under *base*.
 
-    The chunk ids are read by membership slices of the entry ids and sorted,
-    then their content by slices of those ids in order, so the builder sees
-    strictly increasing ids and no entry flag is read. Every block's bound is
+    The chunk ids are read with their entries' paths by membership slices
+    of the entry ids and sorted; each entry's first and last chunk id
+    are its ``lex_entry_ranges`` row, which a partial caller's search
+    seeks by path. Their content is read by slices of those ids in order,
+    so the builder sees strictly increasing ids and no entry flag is read. Every block's bound is
     taken under the base's mean length and, per term, the base's idf where
     the base holds the term, else ``idf(df, base_n + delta_n)``: the scale
     the overlay already scores unindexed bodies on. The delta's own document
     count and mean length are its ``lex_stats`` row, under the base's ``k1``
     and ``b``.
     """
-    chunks, df, stats = tables.chunks, tables.lex_df, tables.lex_stats
+    chunks, entry, df, stats = tables.chunks, tables.entry, tables.lex_df, tables.lex_stats
     ids: list[int] = []
+    spans: dict[str, tuple[str, int, int]] = {}
     for entry_ids in chunked(list(posted), membership_budget):
-        held = select(chunks.c.id).where(membership(chunks.c.entry_id, entry_ids, profile))
-        ids.extend((await session.execute(held)).scalars())
+        held = (
+            select(chunks.c.id, chunks.c.entry_id, entry.c.path)
+            .select_from(chunks.join(entry, entry.c.entry_id == chunks.c.entry_id))
+            .where(membership(chunks.c.entry_id, entry_ids, profile))
+        )
+        for chunk_id, entry_id, path in await session.execute(held):
+            ids.append(chunk_id)
+            _path, lo, hi = spans.get(entry_id, (path, chunk_id, chunk_id))
+            spans[entry_id] = (path, min(lo, chunk_id), max(hi, chunk_id))
     ids.sort()
+    range_rows = [(epoch, path, entry_id, lo, hi) for entry_id, (path, lo, hi) in spans.items()]
+    for page in chunked(range_rows, _LEXICAL_INSERT_ROWS):
+        await bulk_insert_tuples(session, tables.lex_entry_ranges, _RANGE_COLUMNS, list(page))
     builder = lexical_builder()
     batches = _posted_batches(session, tables, ids, profile, membership_budget)
     fed = await _fed(session, tables, epoch, executor, builder, batches)
@@ -330,19 +382,30 @@ def _base_term_idfs_stmt(df: Table, base: int, probe: Sequence[str], profile: Di
     return select(df.c.term, df.c.idf).where(df.c.epoch == base, membership(df.c.term, probe, profile))
 
 
-def lexical_scan_page(tables: VFSTables, entry_ids: Sequence[str]) -> Select[Any]:
-    """One path-ordered slice's chunk fetch: chunk rows alone, ordered by ``(entry_id, chunk_index)``.
+def lexical_scan_page(tables: VFSTables, after: PageKey | None) -> Select[Any]:
+    """The build scan's next keyset page past *after*, in ``(path, name generation, chunk index)`` order.
 
-    Projects ``entry_id`` only on each entry's first chunk (``chunk_index == 0``) so continuation
-    chunks carry ``NULL`` over the wire and inherit their owner from the preceding row in order.
+    A page of entries is sought on the entry table's ``(path,
+    name_generation)`` key, tombstones included, and each one's chunks
+    are joined by entry id; an entry with no chunk gives one row with
+    none, so every page ends where its last row says. No entry flag is
+    read: the feed keeps the entries the posting scan covered.
     """
-    chunks = tables.chunks
-    owner = case((chunks.c.chunk_index == 0, chunks.c.entry_id), else_=null()).label("entry_id")
-    return (
-        select(chunks.c.id, owner, chunks.c.content)
-        .where(chunks.c.entry_id.in_(list(entry_ids)))
-        .order_by(chunks.c.entry_id, chunks.c.chunk_index)
-    )
+    entry, chunks = tables.entry, tables.chunks
+    entries = select(entry.c.entry_id, entry.c.path, entry.c.name_generation)
+    if after is not None:
+        bound = tuple_(literal(after.path, entry.c.path.type), literal(after.generation, entry.c.name_generation.type))
+        key = tuple_(entry.c.path, entry.c.name_generation)
+        entries = entries.where(key > bound if after.chunk_index is None else key >= bound)
+    page = entries.order_by(entry.c.path, entry.c.name_generation).limit(_PATH_PAGE_ENTRIES).subquery("page")
+    rows = select(
+        page.c.path, page.c.name_generation, chunks.c.chunk_index, chunks.c.id, page.c.entry_id, chunks.c.content
+    ).select_from(page.outerjoin(chunks, chunks.c.entry_id == page.c.entry_id))
+    if after is not None and after.chunk_index is not None:
+        # The page starts at the entry it stopped in, so its chunks already read are passed over.
+        past = tuple_(page.c.path, page.c.name_generation) > bound
+        rows = rows.where(or_(past, chunks.c.chunk_index > after.chunk_index))
+    return rows.order_by(page.c.path, page.c.name_generation, chunks.c.chunk_index).limit(_SCAN_PAGE_ROWS)
 
 
 # ---------------------------------------------------------------------------
@@ -401,41 +464,68 @@ async def chunk_ranking(
     scoped: ScopedIds | None,
     profile: DialectProfile,
     membership_budget: int,
+    reach: Reach | None = None,
 ) -> list[SegmentHit]:
-    """Top-``k`` hits across the base (ordinal-keyed) and delta (chunk-id-keyed) segments, never colliding ids."""
+    """Top-``k`` hits across the base (ordinal-keyed) and delta (chunk-id-keyed) segments, never colliding ids.
+
+    Under a partial caller's *reach* each segment reads only the blocks
+    that overlap its intervals and scores only numbers inside them.
+    Every caller is scored under *stats*, the whole live set's.
+    """
     base, deltas = live[0], live[1:]
+    base_candidates = None if scoped is None else scoped.base_ordinals
+    on_base = None if reach is None else reach.base
     base_hits: list[SegmentHit] = []
-    if scoped is None or scoped.base_ordinals:
+    if (base_candidates is None or base_candidates) and (on_base is None or on_base):
         ranked = await _segment_ranking(
-            session,
-            tables,
-            (base,),
-            stats,
-            present,
-            k,
-            None if scoped is None else scoped.base_ordinals,
-            profile,
-            membership_budget,
+            session, tables, (base,), stats, present, k, base_candidates, profile, membership_budget, on_base
         )
         base_hits = [SegmentHit(True, doc_id, score) for doc_id, score in ranked]
-    if not deltas or (scoped is not None and not scoped.delta_chunks):
+    delta_candidates = None if scoped is None else scoped.delta_chunks
+    on_deltas = None if reach is None else reach.deltas
+    if not deltas or (delta_candidates is not None and not delta_candidates) or on_deltas == ():
         return base_hits
     delta_ranked = await _segment_ranking(
-        session,
-        tables,
-        deltas,
-        stats,
-        present,
-        k,
-        None if scoped is None else scoped.delta_chunks,
-        profile,
-        membership_budget,
+        session, tables, deltas, stats, present, k, delta_candidates, profile, membership_budget, on_deltas
     )
     if not delta_ranked:
         return base_hits
     merged = base_hits + [SegmentHit(False, chunk_id, score) for chunk_id, score in delta_ranked]
     merged.sort(key=lambda hit: (-hit.score, not hit.is_base, hit.doc_id))
     return merged[:k]
+
+
+class _Slots(NamedTuple):
+    """The ``(epoch, term)`` slots of one ranking, with each one's summary, decoded block summary and idf."""
+
+    slots: list[tuple[int, str]]
+    rows: dict[tuple[int, str], SummaryRow]
+    summaries: dict[tuple[int, str], Any]
+    idfs: list[float]
+
+    @classmethod
+    def of(cls, epochs: Sequence[int], stats: TermStatistics, present: Sequence[str]) -> _Slots:
+        """Each present term's slot in each of *epochs*, in query order."""
+        epoch_set = set(epochs)
+        rows = {(epoch, term): row for term in present for epoch, row in stats.slots[term] if epoch in epoch_set}
+        slots = list(rows)
+        return cls(
+            slots, rows, {slot: decode_summary(rows[slot].blocks) for slot in slots}, [rows[s].idf for s in slots]
+        )
+
+    def blocks(self, fetched: Iterable[Any]) -> list[ScoreBlock]:
+        """*fetched* block rows as the scorer's blocks, each bound by its slot's stored block maximum."""
+        index = {slot: position for position, slot in enumerate(self.slots)}
+        return [
+            ScoreBlock(
+                index[(r.epoch, r.term)],
+                self.summaries[(r.epoch, r.term)].max_weights[r.block_no],
+                bytes(r.doc_ids),
+                bytes(r.tfs),
+                bytes(r.dls),
+            )
+            for r in fetched
+        ]
 
 
 async def _segment_ranking(
@@ -448,51 +538,49 @@ async def _segment_ranking(
     candidates: Sequence[int] | None,
     profile: DialectProfile,
     membership_budget: int,
+    intervals: Sequence[tuple[int, int]] | None = None,
 ) -> ChunkRanking:
-    """Two-round block fetch and BM25 ranking restricted to *epochs* (all sharing one doc-id space)."""
-    epoch_set = set(epochs)
-    slots = [(epoch, term) for term in present for epoch, _row in stats.slots[term] if epoch in epoch_set]
-    if not slots:
+    """Two-round block fetch and BM25 ranking restricted to *epochs* (all sharing one doc-id space).
+
+    Round one reads each term's first :data:`HEAD_BLOCKS` blocks, or,
+    under *intervals*, its first that many blocks overlapping them, read
+    by key; round two reads the blocks that can still change the top-k.
+    """
+    found = _Slots.of(epochs, stats, present)
+    if not found.slots:
         return []
     postings = tables.lex_postings
-    columns = posting_columns(postings)
-    slot_terms = list(dict.fromkeys(term for _epoch, term in slots))
-    rows = {(epoch, term): row for term in present for epoch, row in stats.slots[term] if epoch in epoch_set}
-    summaries = {slot: decode_summary(rows[slot].blocks) for slot in slots}
-    idfs = [rows[slot].idf for slot in slots]
-    index = {slot: position for position, slot in enumerate(slots)}
-
-    def as_blocks(fetched: Sequence[Any]) -> list[ScoreBlock]:
-        return [
-            ScoreBlock(
-                index[(r.epoch, r.term)],
-                summaries[(r.epoch, r.term)].max_weights[r.block_no],
-                bytes(r.doc_ids),
-                bytes(r.tfs),
-                bytes(r.dls),
-            )
-            for r in fetched
-        ]
-
     blocks: list[ScoreBlock] = []
-    for epoch_slice, probe in live_chunks(epochs, slot_terms, membership_budget):
-        in_slots = (membership(postings.c.epoch, epoch_slice, profile), postings.c.term.in_(list(probe)))
-        head = select(*columns).where(*in_slots, postings.c.block_no < HEAD_BLOCKS)
-        blocks += as_blocks((await session.execute(head)).all())
-    scored = score_blocks(blocks, idfs, stats.avg_dl, 10**9, candidates=candidates)
+    if intervals is None:
+        terms = list(dict.fromkeys(term for _epoch, term in found.slots))
+        head: dict[tuple[int, str], list[int]] = {slot: list(range(HEAD_BLOCKS)) for slot in found.slots}
+        for epoch_slice, probe in live_chunks(epochs, terms, membership_budget):
+            in_slots = (membership(postings.c.epoch, epoch_slice, profile), postings.c.term.in_(list(probe)))
+            stmt = select(*posting_columns(postings)).where(*in_slots, postings.c.block_no < HEAD_BLOCKS)
+            blocks += found.blocks((await session.execute(stmt)).all())
+    else:
+        overlapping = select_blocks(
+            [found.summaries[slot] for slot in found.slots], [], [], 0.0, visible_intervals=intervals
+        )
+        head = {slot: nos[:HEAD_BLOCKS] for slot, nos in zip(found.slots, overlapping, strict=True) if nos}
+        for stmt in tail_block_statements(postings, head, profile, membership_budget):
+            blocks += found.blocks((await session.execute(stmt)).all())
+    scored = score_blocks(blocks, found.idfs, stats.avg_dl, 10**9, candidates=candidates, visible_intervals=intervals)
     theta = scored[k - 1][1] if len(scored) >= k else 0.0
     score_of = dict(scored)
     sorted_candidates = sorted(score_of)
     tail = [score_of[chunk] for chunk in sorted_candidates]
-    overflowing = [slot for slot in slots if len(summaries[slot].first_ids) > HEAD_BLOCKS]
-    selected = select_blocks([summaries[slot] for slot in overflowing], sorted_candidates, tail, theta)
-    wanted = {
-        slot: [no for no in competing if no >= HEAD_BLOCKS]
-        for slot, competing in zip(overflowing, selected, strict=True)
-    }
+    overflowing = [slot for slot in found.slots if len(found.summaries[slot].first_ids) > len(head.get(slot, ()))]
+    selected = select_blocks(
+        [found.summaries[slot] for slot in overflowing], sorted_candidates, tail, theta, visible_intervals=intervals
+    )
+    wanted = {}
+    for slot, competing in zip(overflowing, selected, strict=True):
+        read = set(head.get(slot, ()))
+        wanted[slot] = [no for no in competing if no not in read]
     for statement in tail_block_statements(postings, wanted, profile, membership_budget):
-        blocks += as_blocks((await session.execute(statement)).all())
-    return score_blocks(blocks, idfs, stats.avg_dl, k, candidates=candidates)
+        blocks += found.blocks((await session.execute(statement)).all())
+    return score_blocks(blocks, found.idfs, stats.avg_dl, k, candidates=candidates, visible_intervals=intervals)
 
 
 def tail_block_statements(
@@ -570,220 +658,286 @@ async def chunk_ids_for(
 
 
 # ---------------------------------------------------------------------------
-# The visible lexicon — O(spans * log N) base statistics + delta fallback
+# A partial caller's reach: the numbers its lexical leg may score
 # ---------------------------------------------------------------------------
 
 
-async def visible_lexicon(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    live: Sequence[int],
-    stats: TermStatistics,
-    terms: Sequence[str],
-    view: Visibility,
-) -> Lexicon:
-    """The query's BM25 inputs counted over the rows *view* admits, and the pruned blocks to score them.
+async def visible_reach(
+    session: AsyncSession, tables: VFSTables, profile: DialectProfile, live: Sequence[int], view: Visibility
+) -> Reach | None:
+    """The numbers a partial caller's lexical leg may score in the live set, or ``None`` on the generic floor.
 
-    On supported dialects (SQLite and Postgres), base-epoch visible
-    ``n_docs``, ``avg_dl``, and sorted disjoint ordinal intervals are
-    resolved from prefix-summed ``vfs_lex_entry_ranges`` in
-    ``O(spans * log N)`` index seeks (plus exact reconciliation of any
-    entries in ``vfs_lex_drift``), and only base posting blocks whose
-    ordinal range overlaps those intervals are fetched from
-    ``vfs_lex_postings``. Delta epochs (if any) use insertion-order
-    ``chunk_id`` postings via the caller's visibility predicate. On the
-    generic floor, visible doc rows are resolved directly without range
-    seeks. Every block's stored bound is rescaled to the visible
-    ``(idf_v, avg_dl_v)`` so the scorer never prunes a winning posting.
+    Each live epoch keeps one row a file in ``vfs_lex_entry_ranges``,
+    keyed by its path, holding the first and last number of its chunks.
+    The base numbers its chunks in path order, so each of the caller's
+    spans is one interval, found by two index seeks; a delta numbers
+    them by chunk id, so a span reads the delta's rows inside it. The
+    regions everyone may read and the caller's own files beside its
+    spans are added the same way, and so are the files whose number
+    no longer lies where the file now is. The intervals may hold a
+    number the caller cannot read, since every hit is judged against
+    its live row before it is returned; they never miss one it can.
+    The generic floor sends no range bind, so there every hit is
+    judged instead and ``None`` restricts nothing.
     """
-    probed = [term for term in terms if term in stats.terms]
-    base, deltas = live[0], live[1:]
     if profile.range_source is None:
-        return await _generic_visible_lexicon(session, tables, profile, membership_budget, live, stats, probed, view)
-    base_intervals, n_base, dl_base, drifted = await _resolve_base_visible(
-        session, tables, profile, membership_budget, base, view
-    )
-    delta_by_slot: dict[tuple[int, str], list[Any]] = {}
-    n_delta, dl_delta, delta_visible = 0, 0, []
-    if deltas:
-        delta_terms = [t for t in probed if any(epoch != base for epoch, _ in stats.slots[t])]
-        if delta_terms:
-            delta_by_slot = await _all_blocks(session, tables, profile, deltas, delta_terms, membership_budget)
-        n_delta, dl_delta, delta_visible = await _resolve_delta_visible(
-            session, tables, profile, membership_budget, deltas, delta_by_slot, stats, delta_terms, view
-        )
-    n_docs = n_base + n_delta
-    total_dl = dl_base + dl_delta
-    avg_dl = total_dl / n_docs if n_docs else 0.0
-    base_by_slot: dict[tuple[int, str], list[Any]] = {}
-    base_df: dict[str, int] = {}
-    if base_intervals and probed:
-        base_probed = [(term, row) for term in probed for epoch, row in stats.slots[term] if epoch == base]
-        if base_probed:
-            base_summaries = [decode_summary(row.blocks) for _term, row in base_probed]
-            selected = select_blocks(base_summaries, [], [], 0.0, visible_intervals=base_intervals)
-            wanted = {(base, term): nos for (term, _row), nos in zip(base_probed, selected, strict=True) if nos}
-            for stmt in tail_block_statements(tables.lex_postings, wanted, profile, membership_budget):
-                for row in await session.execute(stmt):
-                    base_by_slot.setdefault((row.epoch, row.term), []).append(row)
-            for fetched in base_by_slot.values():
-                fetched.sort(key=lambda row: row.block_no)
-            df_terms = [term for term, _row in base_probed if (base, term) in base_by_slot]
-            if df_terms:
-                blobs = [[bytes(b.doc_ids) for b in base_by_slot[(base, term)]] for term in df_terms]
-                counts = count_in_intervals(blobs, base_intervals)
-                base_df = dict(zip(df_terms, counts, strict=True))
-    return _assemble_lexicon(
-        probed,
-        stats,
-        base,
-        n_docs,
-        avg_dl,
-        base_intervals,
-        base_by_slot,
-        base_df,
-        delta_visible,
-        delta_by_slot,
-        drifted=drifted,
-    )
-
-
-def _assemble_lexicon(
-    probed: Sequence[str],
-    stats: TermStatistics,
-    base: int,
-    n_docs: int,
-    avg_dl: float,
-    base_intervals: Sequence[tuple[int, int]],
-    base_by_slot: Mapping[tuple[int, str], Sequence[Any]],
-    base_df: Mapping[str, int],
-    delta_visible: list[ChunkId],
-    delta_by_slot: Mapping[tuple[int, str], Sequence[Any]],
-    *,
-    drifted: bool,
-) -> Lexicon:
-    """Combine base and delta visible document frequencies and rescale every fetched block's bound."""
-    engine = extension()
-    kept: dict[str, SummaryRow] = {}
-    base_blocks: list[ScoreBlock] = []
-    delta_blocks: list[ScoreBlock] = []
-    idfs: list[float] = []
-    lift = max(1.0, avg_dl / stats.avg_dl) if stats.avg_dl else 1.0
-    for term in probed:
-        term_base_df = base_df.get(term, 0)
-        delta_slots = [(row, delta_by_slot.get((epoch, term), ())) for epoch, row in stats.slots[term] if epoch != base]
-        term_delta_df = 0
-        if delta_visible and delta_slots:
-            held = [[bytes(b.doc_ids)] for _row, fetched in delta_slots for b in fetched]
-            if held:
-                term_delta_df = engine.candidate_ids(held, delta_visible, 0)[1]
-        df = term_base_df + term_delta_df
-        if not df:
-            continue
-        term_idf = idf(df, n_docs)
-        first = stats.terms[term]
-        kept[term] = SummaryRow(term, df, term_idf, first.max_weight * term_idf / first.idf * lift, first.blocks)
-        position = len(idfs)
-        idfs.append(term_idf)
-        for epoch, row in stats.slots[term]:
-            if epoch == base:
-                fetched = base_by_slot.get((base, term), ())
-                if not fetched:
-                    continue
-                maxima, scale = decode_summary(row.blocks).max_weights, term_idf / row.idf * lift
-                base_blocks += [
-                    ScoreBlock(position, maxima[b.block_no] * scale, bytes(b.doc_ids), bytes(b.tfs), bytes(b.dls))
-                    for b in fetched
-                ]
-            else:
-                fetched = delta_by_slot.get((epoch, term), ())
-                maxima, scale = decode_summary(row.blocks).max_weights, term_idf / row.idf * lift
-                delta_blocks += [
-                    ScoreBlock(position, maxima[b.block_no] * scale, bytes(b.doc_ids), bytes(b.tfs), bytes(b.dls))
-                    for b in fetched
-                ]
-    return Lexicon(
-        TermStatistics(kept, n_docs, avg_dl, stats.k1, stats.b, {}),
-        base_blocks,
-        delta_blocks,
-        idfs,
-        tuple(base_intervals),
-        delta_visible,
-        n_docs,
-        drifted,
-    )
-
-
-async def _generic_visible_lexicon(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    live: Sequence[int],
-    stats: TermStatistics,
-    probed: Sequence[str],
-    view: Visibility,
-) -> Lexicon:
-    """Generic-floor fallback for dialects without a range source: resolves base ordinals and delta chunks directly."""
+        return None
     base, deltas = live[0], live[1:]
-    all_by_slot = await _all_blocks(session, tables, profile, live, probed, membership_budget) if probed else {}
-    base_by_slot = {key: rows for key, rows in all_by_slot.items() if key[0] == base}
-    delta_by_slot = {key: rows for key, rows in all_by_slot.items() if key[0] != base}
-    n_docs, total_dl = await _visible_corpus(session, tables, profile, live, view, membership_budget)
-    avg_dl = total_dl / n_docs if n_docs else 0.0
-    engine = extension()
-    base_union: list[int] = []
-    if base_by_slot:
-        groups = [[bytes(b.doc_ids)] for fetched in base_by_slot.values() for b in fetched]
-        cap = sum(row.df for term in probed for epoch, row in stats.slots[term] if epoch == base)
-        base_union, _ = engine.candidate_ids(groups, None, cap)
-    base_ords = sorted(
-        await _visible_base_ordinals(session, tables, profile, membership_budget, base, base_union, view)
-    )
-    base_intervals = _merge_intervals((ordinal, ordinal) for ordinal in base_ords)
-    base_df: dict[str, int] = {}
-    if base_intervals and base_by_slot:
-        df_terms = [term for term in probed if (base, term) in base_by_slot]
-        if df_terms:
-            blobs = [[bytes(b.doc_ids) for b in base_by_slot[(base, term)]] for term in df_terms]
-            base_df = dict(zip(df_terms, count_in_intervals(blobs, base_intervals), strict=True))
-    delta_visible: list[ChunkId] = []
-    if deltas and delta_by_slot:
-        groups = [[bytes(b.doc_ids)] for fetched in delta_by_slot.values() for b in fetched]
-        cap = sum(row.df for term in probed for epoch, row in stats.slots[term] if epoch != base)
-        delta_union, _ = engine.candidate_ids(groups, None, cap)
-        delta_visible = sorted(
-            await _visible_chunks(session, tables, profile, membership_budget, deltas, delta_union, view)
-        )
-    return _assemble_lexicon(
-        probed,
-        stats,
-        base,
-        n_docs,
-        avg_dl,
-        base_intervals,
-        base_by_slot,
-        base_df,
-        delta_visible,
-        delta_by_slot,
-        drifted=True,
+    postures: dict[str, GrantLevel] = {}
+    found: list[tuple[int, int, int]] = []
+    for row in await session.execute(_reach_stmt(tables, profile, base, deltas, view)):
+        if row.arm == _POSTURE_ARM:
+            postures[str(row.t1)] = row.t2
+        else:
+            found.append((int(row.ep), int(row.n1), int(row.n2)))
+    rights = view.rights
+    everyone = _everyone_spans(postures, rights.need, rights.sealed)
+    extra = pieces(subtract(everyone, rights.spans)) if everyone else Pieces((), ())
+    beside = _beside_spans_stmt(tables, profile, base, deltas, view, extra)
+    if beside is not None:
+        found.extend((int(row.ep), int(row.n1), int(row.n2)) for row in await session.execute(beside))
+    on_base = _merge_intervals((lo, hi) for epoch, lo, hi in found if epoch == base)
+    on_deltas = _merge_intervals((lo, hi) for epoch, lo, hi in found if epoch != base)
+    return Reach(tuple(on_base), tuple(on_deltas))
+
+
+# The arms of the reach statements, told apart by their first column.
+_POSTURE_ARM: Final = 0
+_RANGE_ARM: Final = 1
+
+
+def _reach_stmt(tables: VFSTables, profile: DialectProfile, base: int, deltas: Sequence[int], view: Visibility) -> Any:
+    """The posture rows and the numbers of each of the caller's spans and of the files moved into them: no entry row.
+
+    The spans are sent as pieces, or, where the caller's statements read
+    its grants themselves (:attr:`~vfs.storage.backends.database.rights.Visibility.grants_read`),
+    restated by the statement from the grants and never sent.
+    """
+    grants = tables.grants
+    arms: list[Select[Any]] = [
+        _arm(_POSTURE_ARM, t1=grants.c.path_prefix, t2=grants.c.level).where(grants.c.principal_id == EVERYONE_NAME),
+    ]
+    read = view.grants_read
+    if read is not None:
+        arms.extend(_restated_range_arms(tables, read, base, deltas, profile))
+    else:
+        arms.extend(_piece_range_arms(tables, view.rights.span_pieces(), base, deltas, profile, alias="spans"))
+    return union_all(*arms)
+
+
+def _beside_spans_stmt(
+    tables: VFSTables, profile: DialectProfile, base: int, deltas: Sequence[int], view: Visibility, extra: Pieces
+) -> Any | None:
+    """The numbers of the regions everyone reads outside the caller's spans and of its own files beside them.
+
+    ``None`` when the caller holds neither, so no statement is issued.
+    """
+    ranges, entry = tables.lex_entry_ranges, tables.entry
+    arms = _piece_range_arms(tables, extra, base, deltas, profile, alias="extra")
+    rights, read = view.rights, view.grants_read
+    span_pieces = rights.span_pieces()
+    grouped: dict[Pieces, list[str]] = {}
+    for owner, owned in rights.owner_road_pieces():
+        if owned.points or owned.opens:
+            grouped.setdefault(owned, []).append(owner)
+    on_own = and_(ranges.c.entry_id == entry.c.entry_id, _epochs_in(ranges.c.epoch, [base, *deltas], profile))
+    for owned, owners in grouped.items():
+        conds: list[ColumnElement[bool]] = [one_of(entry.c.owner_id, owners, profile)]
+        if read is not None:
+            conds.append(not_(in_restated_grants(entry.c.path, read, profile)[0]))
+        elif span_pieces.points or span_pieces.opens:
+            conds.append(not_(in_pieces(entry.c.path, span_pieces, profile)))
+        if (owned.points, owned.opens) != FULL_PIECES_TUPLE:
+            conds.append(in_pieces(entry.c.path, owned, profile))
+        arms.append(_range_arm(ranges).select_from(pinned_join(entry, ranges, on_own, profile)).where(*conds))
+    if not arms:
+        return None
+    return arms[0] if len(arms) == 1 else union_all(*arms)
+
+
+def _arm(arm: int, *, t1: ColumnElement[Any], t2: ColumnElement[Any]) -> Select[Any]:
+    """A posture arm over the reach's columns, its number columns typed ``NULL``."""
+    return select(
+        literal(arm).label("arm"),
+        sa_cast(t1, Text).label("t1"),
+        sa_cast(t2, Text).label("t2"),
+        sa_cast(null(), Integer).label("ep"),
+        sa_cast(null(), BigInteger).label("n1"),
+        sa_cast(null(), BigInteger).label("n2"),
     )
 
 
-# ---------------------------------------------------------------------------
-# O(spans * log N) base-epoch range resolution and drift reconciliation
-# ---------------------------------------------------------------------------
+def _range_arm(at: FromClause) -> Select[Any]:
+    """A range arm over the reach's columns: the epoch and the first and last numbers of *at*'s rows."""
+    return select(
+        literal(_RANGE_ARM).label("arm"),
+        sa_cast(null(), Text).label("t1"),
+        sa_cast(null(), Text).label("t2"),
+        at.c.epoch.label("ep"),
+        sa_cast(at.c.ord_lo, BigInteger).label("n1"),
+        sa_cast(at.c.ord_hi, BigInteger).label("n2"),
+    )
+
+
+def _piece_range_arms(
+    tables: VFSTables, found: Pieces, base: int, deltas: Sequence[int], profile: DialectProfile, *, alias: str
+) -> list[Select[Any]]:
+    """The numbers of *found* in every live epoch, and of each file moved into it since the base was built.
+
+    A point is its file's row in each epoch; an open range is its first
+    and last file's base numbers and the deltas' rows inside it.
+    """
+    source = profile.range_source
+    assert source is not None
+    ranges = tables.lex_entry_ranges
+    live = [base, *deltas]
+    arms: list[Select[Any]] = []
+    if found.points:
+        rows, path = point_rows(found.points, source, alias=f"{alias}_pts")
+        on = and_(_epochs_in(ranges.c.epoch, live, profile), ranges.c.entry_path == path)
+        arms.append(_range_arm(ranges).select_from(pinned_join(rows, ranges, on, profile)))
+        arms.append(_moved_arm(tables, rows, lambda moved: moved == path, base, deltas, profile))
+    if found.opens:
+        rows, lo, hi = open_rows(found.opens, source)
+        arms.append(_open_range_arm(ranges, rows, lo, hi, base, profile, name=f"{alias}_bounds"))
+        if deltas:
+            inside = and_(
+                _epochs_in(ranges.c.epoch, deltas, profile), ranges.c.entry_path > lo, ranges.c.entry_path < hi
+            )
+            arms.append(_range_arm(ranges).select_from(pinned_join(rows, ranges, inside, profile)))
+        arms.append(_moved_arm(tables, rows, lambda moved: and_(moved > lo, moved < hi), base, deltas, profile))
+    return arms
+
+
+def _moved_arm(
+    tables: VFSTables,
+    rows: FromClause,
+    within: Callable[[ColumnElement[Any]], ColumnElement[bool]],
+    base: int,
+    deltas: Sequence[int],
+    profile: DialectProfile,
+) -> Select[Any]:
+    """The live numbers of each file moved since the base was built whose new path is *within* each of *rows*.
+
+    The moved rows are sought by epoch and path, then each one's numbers
+    by its entry id, so the rows read follow the files moved into the
+    caller's paths and never those moved anywhere else.
+    """
+    drift, ranges = tables.lex_drift, tables.lex_entry_ranges
+    at = ranges.alias("moved_at")
+    into = and_(drift.c.epoch.in_([0, base]), within(drift.c.path))
+    on = and_(_epochs_in(at.c.epoch, [base, *deltas], profile), at.c.entry_id == drift.c.entry_id)
+    return _range_arm(at).select_from(pinned_join(pinned_join(rows, drift, into, profile), at, on, profile))
+
+
+def _open_range_arm(
+    ranges: Table,
+    rows: FromClause,
+    lo: ColumnElement[Any],
+    hi: ColumnElement[Any],
+    base: int,
+    profile: DialectProfile,
+    *,
+    name: str,
+) -> Select[Any]:
+    """Each open range's first file's first base number and last file's last: two index seeks a range."""
+    first_at, last_at = ranges.alias("rf"), ranges.alias("rl")
+
+    def inside(at: FromClause) -> tuple[ColumnElement[bool], ...]:
+        return (at.c.epoch == base, at.c.entry_path > lo, at.c.entry_path < hi)
+
+    if profile.target_seek == "lateral":
+        first = select(first_at.c.ord_lo).where(*inside(first_at)).order_by(first_at.c.entry_path.asc()).limit(1)
+        last = select(last_at.c.ord_hi).where(*inside(last_at)).order_by(last_at.c.entry_path.desc()).limit(1)
+        found, ended = first.lateral(f"{name}_f"), last.lateral(f"{name}_l")
+        joined = rows.join(found, true()).join(ended, true())
+        return select(*_bounded_columns(base, found.c.ord_lo, ended.c.ord_hi)).select_from(joined)
+    first_path = (
+        select(first_at.c.entry_path)
+        .where(*inside(first_at))
+        .order_by(first_at.c.entry_path.asc())
+        .limit(1)
+        .correlate(rows)
+        .scalar_subquery()
+    )
+    last_path = (
+        select(last_at.c.entry_path)
+        .where(*inside(last_at))
+        .order_by(last_at.c.entry_path.desc())
+        .limit(1)
+        .correlate(rows)
+        .scalar_subquery()
+    )
+    bounds = (
+        select(first_path.label("p_lo"), last_path.label("p_hi"))
+        .select_from(rows)
+        .cte(name)
+        .prefix_with("MATERIALIZED", dialect="sqlite")
+    )
+    first_row, last_row = ranges.alias("f_row"), ranges.alias("l_row")
+    on_first = and_(first_row.c.epoch == base, first_row.c.entry_path == bounds.c.p_lo)
+    on_last = and_(last_row.c.epoch == base, last_row.c.entry_path == bounds.c.p_hi)
+    joined = pinned_join(pinned_join(bounds, first_row, on_first, profile), last_row, on_last, profile)
+    arm = select(*_bounded_columns(base, first_row.c.ord_lo, last_row.c.ord_hi)).select_from(joined)
+    return arm.where(bounds.c.p_lo.isnot(None))
+
+
+def _restated_range_arms(
+    tables: VFSTables, read: GrantsRead, base: int, deltas: Sequence[int], profile: DialectProfile
+) -> list[Select[Any]]:
+    """The numbers of each span the statement restates from the caller's grants, and of the files moved into it."""
+    ranges = tables.lex_entry_ranges
+    found = restated_spans(read)
+    lo, hi = collate(func.lower(found.c.r), "C"), collate(func.upper(found.c.r), "C")
+
+    def inside(path: ColumnElement[Any]) -> list[ColumnElement[bool]]:
+        # The closed bounds lead the seek; an open end costs one row read past it.
+        lower = or_(func.lower_inc(found.c.r), path > lo)
+        upper = or_(func.upper_inc(found.c.r), path < hi)
+        return [path >= lo, path <= hi, lower, upper]
+
+    first_at, last_at = ranges.alias("rf"), ranges.alias("rl")
+    first = (
+        select(first_at.c.ord_lo)
+        .where(first_at.c.epoch == base, *inside(first_at.c.entry_path))
+        .order_by(first_at.c.entry_path.asc())
+        .limit(1)
+        .lateral("f_read")
+    )
+    last = (
+        select(last_at.c.ord_hi)
+        .where(last_at.c.epoch == base, *inside(last_at.c.entry_path))
+        .order_by(last_at.c.entry_path.desc())
+        .limit(1)
+        .lateral("l_read")
+    )
+    joined = found.join(first, true()).join(last, true())
+    arms = [
+        select(*_bounded_columns(base, first.c.ord_lo, last.c.ord_hi)).select_from(joined),
+        _moved_arm(tables, found, lambda moved: and_(*inside(moved)), base, deltas, profile),
+    ]
+    if deltas:
+        on = and_(_epochs_in(ranges.c.epoch, deltas, profile), *inside(ranges.c.entry_path))
+        arms.append(_range_arm(ranges).select_from(found.join(ranges, on)))
+    return arms
+
+
+def _bounded_columns(base: int, lo: ColumnElement[Any], hi: ColumnElement[Any]) -> tuple[ColumnElement[Any], ...]:
+    """A range arm's columns for an interval of the base from *lo* to *hi*."""
+    return (
+        literal(_RANGE_ARM).label("arm"),
+        sa_cast(null(), Text).label("t1"),
+        sa_cast(null(), Text).label("t2"),
+        sa_cast(literal(base), Integer).label("ep"),
+        sa_cast(lo, BigInteger).label("n1"),
+        sa_cast(hi, BigInteger).label("n2"),
+    )
 
 
 def _everyone_spans(postures: Mapping[str, GrantLevel], need: Rank, sealed: RangeSet) -> RangeSet:
-    """Normalized path spans where everyone holds at least *need*, minus *sealed*."""
-    by_level = posture_regions(postures)
-    spans: list[Span] = []
-    for level, region in by_level.items():
-        if LEVEL_RANK[level] >= need and region:
-            spans.extend(region)
+    """The paths everyone holds at least *need* on, less *sealed*."""
+    regions = posture_regions(postures)
+    spans = [span for level, region in regions.items() if LEVEL_RANK[level] >= need for span in region]
     if not spans:
         return NO_SPANS
     merged = normalise(spans)
@@ -792,421 +946,14 @@ def _everyone_spans(postures: Mapping[str, GrantLevel], need: Rank, sealed: Rang
 
 def _merge_intervals(raw: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
     """Sort inclusive ``(lo, hi)`` intervals and coalesce overlapping or adjacent runs."""
-    ordered = sorted(raw)
-    if not ordered:
-        return []
-    merged: list[tuple[int, int]] = [ordered[0]]
-    last_lo, last_hi = ordered[0]
-    for lo, hi in ordered[1:]:
-        if lo <= last_hi + 1:
-            if hi > last_hi:
-                last_hi = hi
-                merged[-1] = (last_lo, last_hi)
+    merged: list[tuple[int, int]] = []
+    for lo, hi in sorted(raw):
+        if merged and lo <= merged[-1][1] + 1:
+            if hi > merged[-1][1]:
+                merged[-1] = (merged[-1][0], hi)
         else:
-            last_lo, last_hi = lo, hi
             merged.append((lo, hi))
     return merged
-
-
-def _interval_contains(intervals: Sequence[tuple[int, int]], lo: int, hi: int) -> bool:
-    """Whether sorted disjoint *intervals* completely enclose inclusive ``[lo, hi]``."""
-    idx = bisect_right(intervals, (lo, sys.maxsize)) - 1
-    return idx >= 0 and intervals[idx][0] <= lo and hi <= intervals[idx][1]
-
-
-def _subtract_intervals(intervals: Sequence[tuple[int, int]], cuts: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
-    """Subtract sorted disjoint inclusive *cuts* from sorted disjoint inclusive *intervals* in one pass."""
-    out: list[tuple[int, int]] = []
-    j = 0
-    for lo, hi in intervals:
-        while j < len(cuts) and cuts[j][1] < lo:
-            j += 1
-        k = j
-        cur = lo
-        while k < len(cuts) and cuts[k][0] <= hi:
-            cut_lo, cut_hi = cuts[k]
-            if cut_lo > cur:
-                out.append((cur, cut_lo - 1))
-            cur = max(cur, cut_hi + 1)
-            if cur > hi:
-                break
-            k += 1
-        if cur <= hi:
-            out.append((cur, hi))
-    return out
-
-
-def _open_range_arm(
-    ranges: Table,
-    spans_src: FromClause,
-    lo_col: ColumnElement[Any],
-    hi_col: ColumnElement[Any],
-    base: int,
-    profile: DialectProfile,
-    drift_eid_type: Any,
-    *,
-    arm_id: int = 3,
-    cte_name: str = "rng_bounds",
-) -> Select[Any]:
-    """Open-range prefix-sum seek over ``vfs_lex_entry_ranges``: two PK seeks per span, zero ``lex_docs`` scan."""
-    r_first = ranges.alias("rf")
-    r_last = ranges.alias("rl")
-    if profile.target_seek == "lateral":
-        first_lat = (
-            select(r_first.c.ord_lo, r_first.c.entry_dl, r_first.c.prefix_dl)
-            .where(r_first.c.epoch == base, r_first.c.entry_path > lo_col, r_first.c.entry_path < hi_col)
-            .order_by(r_first.c.entry_path.asc())
-            .limit(1)
-            .lateral("f_rng")
-        )
-        last_lat = (
-            select(r_last.c.ord_hi, r_last.c.prefix_dl)
-            .where(r_last.c.epoch == base, r_last.c.entry_path > lo_col, r_last.c.entry_path < hi_col)
-            .order_by(r_last.c.entry_path.desc())
-            .limit(1)
-            .lateral("l_rng")
-        )
-        return select(
-            literal(arm_id).label("arm"),
-            sa_cast(null(), Text).label("t1"),
-            sa_cast(null(), Text).label("t2"),
-            sa_cast(null(), drift_eid_type).label("eid"),
-            first_lat.c.ord_lo.label("n1"),
-            last_lat.c.ord_hi.label("n2"),
-            (last_lat.c.prefix_dl - first_lat.c.prefix_dl + first_lat.c.entry_dl).label("n3"),
-        ).select_from(spans_src.join(first_lat, true()).join(last_lat, true()))
-    p_lo = (
-        select(r_first.c.entry_path)
-        .where(r_first.c.epoch == base, r_first.c.entry_path > lo_col, r_first.c.entry_path < hi_col)
-        .order_by(r_first.c.entry_path.asc())
-        .limit(1)
-        .correlate(spans_src)
-        .scalar_subquery()
-    )
-    p_hi = (
-        select(r_last.c.entry_path)
-        .where(r_last.c.epoch == base, r_last.c.entry_path > lo_col, r_last.c.entry_path < hi_col)
-        .order_by(r_last.c.entry_path.desc())
-        .limit(1)
-        .correlate(spans_src)
-        .scalar_subquery()
-    )
-    bounds_cte = (
-        select(p_lo.label("p_lo"), p_hi.label("p_hi"))
-        .select_from(spans_src)
-        .cte(cte_name)
-        .prefix_with("MATERIALIZED", dialect="sqlite")
-    )
-    f_row = ranges.alias("f_row")
-    l_row = ranges.alias("l_row")
-    joined = pinned_join(
-        pinned_join(bounds_cte, f_row, and_(f_row.c.epoch == base, f_row.c.entry_path == bounds_cte.c.p_lo), profile),
-        l_row,
-        and_(l_row.c.epoch == base, l_row.c.entry_path == bounds_cte.c.p_hi),
-        profile,
-    )
-    return (
-        select(
-            literal(arm_id).label("arm"),
-            sa_cast(null(), Text).label("t1"),
-            sa_cast(null(), Text).label("t2"),
-            sa_cast(null(), drift_eid_type).label("eid"),
-            f_row.c.ord_lo.label("n1"),
-            l_row.c.ord_hi.label("n2"),
-            (l_row.c.prefix_dl - f_row.c.prefix_dl + f_row.c.entry_dl).label("n3"),
-        )
-        .select_from(joined)
-        .where(bounds_cte.c.p_lo.isnot(None))
-    )
-
-
-def _base_visible_stmt(tables: VFSTables, profile: DialectProfile, base: int, view: Visibility) -> Any:
-    """Single combined statement reading postures, drift, grant span seeks, and owner-floor ranges.
-
-    The spans are sent as pieces, or, where the caller's statements read
-    its grants themselves (:attr:`~vfs.storage.backends.database.rights.Visibility.grants_read`),
-    restated by the statement from the grants and never sent.
-    """
-    source = profile.range_source
-    assert source is not None
-    grants, drift, ranges, entry = tables.grants, tables.lex_drift, tables.lex_entry_ranges, tables.entry
-    eid_type = drift.c.entry_id.type
-    rights = view.rights
-    span_pieces = rights.span_pieces()
-    read = view.grants_read
-
-    arms: list[Select[Any]] = [
-        select(
-            literal(0).label("arm"),
-            sa_cast(grants.c.path_prefix, Text).label("t1"),
-            sa_cast(grants.c.level, Text).label("t2"),
-            sa_cast(null(), eid_type).label("eid"),
-            sa_cast(null(), BigInteger).label("n1"),
-            sa_cast(null(), BigInteger).label("n2"),
-            sa_cast(null(), BigInteger).label("n3"),
-        ).where(grants.c.principal_id == EVERYONE_NAME),
-        select(
-            literal(1).label("arm"),
-            sa_cast(null(), Text).label("t1"),
-            sa_cast(null(), Text).label("t2"),
-            drift.c.entry_id.label("eid"),
-            sa_cast(null(), BigInteger).label("n1"),
-            sa_cast(null(), BigInteger).label("n2"),
-            sa_cast(null(), BigInteger).label("n3"),
-        ).where(drift.c.epoch.in_([0, base])),
-    ]
-    if read is not None:
-        arms.append(_restated_range_arm(ranges, read, base, profile, eid_type))
-    if read is None and span_pieces.points:
-        pt_rows, pt_val = point_rows(span_pieces.points, source, alias="l_pts")
-        on_pt = and_(ranges.c.epoch == base, ranges.c.entry_path == pt_val)
-        arms.append(
-            select(
-                literal(2).label("arm"),
-                sa_cast(null(), Text).label("t1"),
-                sa_cast(null(), Text).label("t2"),
-                sa_cast(null(), eid_type).label("eid"),
-                ranges.c.ord_lo.label("n1"),
-                ranges.c.ord_hi.label("n2"),
-                sa_cast(ranges.c.entry_dl, BigInteger).label("n3"),
-            ).select_from(pinned_join(pt_rows, ranges, on_pt, profile))
-        )
-    if read is None and span_pieces.opens:
-        rng_src, lo_col, hi_col = open_rows(span_pieces.opens, source)
-        arms.append(_open_range_arm(ranges, rng_src, lo_col, hi_col, base, profile, eid_type))
-    owner_pieces = rights.owner_road_pieces()
-    if owner_pieces:
-        not_in_spans: ColumnElement[bool] | None = None
-        if read is not None:
-            not_in_spans = not_(in_restated_grants(entry.c.path, read, profile)[0])
-        elif span_pieces.points or span_pieces.opens:
-            not_in_spans = not_(in_pieces(entry.c.path, span_pieces, profile))
-        grouped: dict[Pieces, list[str]] = {}
-        for owner, found in owner_pieces:
-            if found.points or found.opens:
-                grouped.setdefault(found, []).append(owner)
-        for found, group_owners in grouped.items():
-            conds: list[ColumnElement[bool]] = [one_of(entry.c.owner_id, group_owners, profile)]
-            if not_in_spans is not None:
-                conds.append(not_in_spans)
-            if (found.points, found.opens) != FULL_PIECES_TUPLE:
-                conds.append(in_pieces(entry.c.path, found, profile))
-            own_join = pinned_join(
-                entry, ranges, and_(ranges.c.epoch == base, ranges.c.entry_id == entry.c.entry_id), profile
-            )
-            arms.append(
-                select(
-                    literal(4).label("arm"),
-                    sa_cast(entry.c.path, Text).label("t1"),
-                    sa_cast(null(), Text).label("t2"),
-                    ranges.c.entry_id.label("eid"),
-                    ranges.c.ord_lo.label("n1"),
-                    ranges.c.ord_hi.label("n2"),
-                    sa_cast(ranges.c.entry_dl, BigInteger).label("n3"),
-                )
-                .select_from(own_join)
-                .where(*conds)
-            )
-    return union_all(*arms)
-
-
-def _restated_range_arm(
-    ranges: Table, read: GrantsRead, base: int, profile: DialectProfile, drift_eid_type: Any
-) -> Select[Any]:
-    """Prefix-sum seeks over the spans the statement restates from the caller's grants: two seeks a range."""
-    assert profile.target_seek == "lateral", "a statement reads grants only where a seek is spelled as a lateral"
-    found = restated_spans(read)
-    lo, hi = collate(func.lower(found.c.r), "C"), collate(func.upper(found.c.r), "C")
-    r_first, r_last = ranges.alias("rf"), ranges.alias("rl")
-
-    def inside(path: ColumnElement[Any]) -> list[ColumnElement[bool]]:
-        # The closed bounds lead the seek; an open end costs one row read past it.
-        lower = or_(func.lower_inc(found.c.r), path > lo)
-        upper = or_(func.upper_inc(found.c.r), path < hi)
-        return [path >= lo, path <= hi, lower, upper]
-
-    first = (
-        select(r_first.c.ord_lo, r_first.c.entry_dl, r_first.c.prefix_dl)
-        .where(r_first.c.epoch == base, *inside(r_first.c.entry_path))
-        .order_by(r_first.c.entry_path.asc())
-        .limit(1)
-        .lateral("f_read")
-    )
-    last = (
-        select(r_last.c.ord_hi, r_last.c.prefix_dl)
-        .where(r_last.c.epoch == base, *inside(r_last.c.entry_path))
-        .order_by(r_last.c.entry_path.desc())
-        .limit(1)
-        .lateral("l_read")
-    )
-    return select(
-        literal(3).label("arm"),
-        sa_cast(null(), Text).label("t1"),
-        sa_cast(null(), Text).label("t2"),
-        sa_cast(null(), drift_eid_type).label("eid"),
-        first.c.ord_lo.label("n1"),
-        last.c.ord_hi.label("n2"),
-        (last.c.prefix_dl - first.c.prefix_dl + first.c.entry_dl).label("n3"),
-    ).select_from(found.join(first, true()).join(last, true()))
-
-
-def _extra_ranges_stmt(tables: VFSTables, profile: DialectProfile, base: int, found: Pieces) -> Any:
-    """Prefix-sum range seeks for everyone-posture pieces not already covered by the caller's grants."""
-    source = profile.range_source
-    assert source is not None
-    ranges = tables.lex_entry_ranges
-    eid_type = tables.lex_drift.c.entry_id.type
-    arms: list[Select[Any]] = []
-    if found.points:
-        pt_rows, pt_val = point_rows(found.points, source, alias="e_pts")
-        on_pt = and_(ranges.c.epoch == base, ranges.c.entry_path == pt_val)
-        pt_join = pinned_join(pt_rows, ranges, on_pt, profile)
-        arms.append(
-            select(
-                literal(2).label("arm"),
-                sa_cast(null(), Text).label("t1"),
-                sa_cast(null(), Text).label("t2"),
-                sa_cast(null(), eid_type).label("eid"),
-                ranges.c.ord_lo.label("n1"),
-                ranges.c.ord_hi.label("n2"),
-                sa_cast(ranges.c.entry_dl, BigInteger).label("n3"),
-            ).select_from(pt_join)
-        )
-    if found.opens:
-        rng_rows, lo_col, hi_col = open_rows(found.opens, source)
-        arms.append(_open_range_arm(ranges, rng_rows, lo_col, hi_col, base, profile, eid_type, cte_name="extra_bounds"))
-    return arms[0] if len(arms) == 1 else union_all(*arms)
-
-
-async def _resolve_base_visible(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    base: int,
-    view: Visibility,
-) -> tuple[list[tuple[int, int]], int, int, bool]:
-    """Resolve base-epoch visible ordinal intervals, chunk count, total dl, and whether drift existed."""
-    stmt = _base_visible_stmt(tables, profile, base, view)
-    postures: dict[str, GrantLevel] = {}
-    drifted_ids: list[str] = []
-    raw_intervals: list[tuple[int, int]] = []
-    owner_rows: list[tuple[str, str, int, int, int]] = []
-    n_base = 0
-    dl_base = 0
-    for row in await session.execute(stmt):
-        arm = int(row.arm)
-        if arm == 0:
-            postures[str(row.t1)] = row.t2
-        elif arm == 1:
-            drifted_ids.append(row.eid)
-        elif arm in (2, 3):
-            lo, hi, dl = int(row.n1), int(row.n2), int(row.n3)
-            raw_intervals.append((lo, hi))
-            n_base += hi - lo + 1
-            dl_base += dl
-        else:
-            owner_rows.append((str(row.t1), row.eid, int(row.n1), int(row.n2), int(row.n3)))
-
-    drifted_set = set(drifted_ids)
-    rights = view.rights
-    p_everyone = _everyone_spans(postures, rights.need, rights.sealed)
-    extra = subtract(p_everyone, rights.spans) if p_everyone else NO_SPANS
-    for path, eid, lo, hi, dl in owner_rows:
-        if eid in drifted_set or (extra and contains(extra, path)):
-            continue
-        raw_intervals.append((lo, hi))
-        n_base += hi - lo + 1
-        dl_base += dl
-    if extra:
-        extra_pieces = pieces(extra)
-        if extra_pieces.points or extra_pieces.opens:
-            for row in await session.execute(_extra_ranges_stmt(tables, profile, base, extra_pieces)):
-                lo, hi, dl = int(row.n1), int(row.n2), int(row.n3)
-                raw_intervals.append((lo, hi))
-                n_base += hi - lo + 1
-                dl_base += dl
-
-    intervals = _merge_intervals(raw_intervals)
-    if drifted_set:
-        intervals, n_base, dl_base = await _reconcile_drift(
-            session, tables, profile, membership_budget, base, sorted(drifted_set), intervals, n_base, dl_base, view
-        )
-    return intervals, n_base, dl_base, bool(drifted_set)
-
-
-async def _reconcile_drift(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    base: int,
-    drifted_ids: Sequence[str],
-    intervals: list[tuple[int, int]],
-    n_base: int,
-    dl_base: int,
-    view: Visibility,
-) -> tuple[list[tuple[int, int]], int, int]:
-    """Subtract stale base ranges for *drifted_ids* and re-admit live base ``lex_docs`` via ``view.holds``."""
-    ranges, docs, entry = tables.lex_entry_ranges, tables.lex_docs, tables.entry
-    in_base: list[str] = []
-    cuts: list[tuple[int, int]] = []
-    for chunk in chunked(drifted_ids, membership_budget):
-        stmt = select(ranges.c.entry_id, ranges.c.ord_lo, ranges.c.ord_hi, ranges.c.entry_dl).where(
-            ranges.c.epoch == base, membership(ranges.c.entry_id, chunk, profile)
-        )
-        for row in await session.execute(stmt):
-            in_base.append(row.entry_id)
-            lo, hi = int(row.ord_lo), int(row.ord_hi)
-            if _interval_contains(intervals, lo, hi):
-                cuts.append((lo, hi))
-                n_base -= hi - lo + 1
-                dl_base -= int(row.entry_dl)
-    if cuts:
-        intervals = _subtract_intervals(intervals, sorted(cuts))
-    if not in_base:
-        return intervals, n_base, dl_base
-    added: list[tuple[int, int]] = []
-    fields = (docs.c.lex_ordinal, docs.c.dl, entry.c.path, *(entry.c[f] for f in sorted(RIGHTS_FIELDS)))
-    for chunk in chunked(in_base, membership_budget):
-        stmt = (
-            select(*fields)
-            .select_from(docs.join(entry, entry.c.entry_id == docs.c.entry_id))
-            .where(docs.c.epoch == base, membership(docs.c.entry_id, chunk, profile))
-        )
-        for mapping in (await session.execute(stmt)).mappings():
-            if view.holds(mapping, view.need) and mapping["lex_ordinal"] is not None:
-                ordinal = int(mapping["lex_ordinal"])
-                added.append((ordinal, ordinal))
-                n_base += 1
-                dl_base += int(mapping["dl"])
-    if added:
-        intervals = _merge_intervals([*intervals, *added])
-    return intervals, n_base, dl_base
-
-
-async def _resolve_delta_visible(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    deltas: Sequence[int],
-    delta_by_slot: Mapping[tuple[int, str], Sequence[Any]],
-    stats: TermStatistics,
-    delta_terms: Sequence[str],
-    view: Visibility,
-) -> tuple[int, int, list[ChunkId]]:
-    """Visible chunk count, total length, and sorted visible chunk ids across post-rebuild *deltas*."""
-    engine = extension()
-    union: list[int] = []
-    if delta_by_slot:
-        groups = [[bytes(b.doc_ids)] for fetched in delta_by_slot.values() for b in fetched]
-        delta_set = set(deltas)
-        cap = sum(row.df for term in delta_terms for epoch, row in stats.slots[term] if epoch in delta_set)
-        union, _ = engine.candidate_ids(groups, None, cap)
-    n_delta, dl_delta = await _visible_corpus(session, tables, profile, deltas, view, membership_budget)
-    visible_set = await _visible_chunks(session, tables, profile, membership_budget, deltas, union, view)
-    return n_delta, dl_delta, sorted(visible_set)
 
 
 # ---------------------------------------------------------------------------
@@ -1215,25 +962,19 @@ async def _resolve_delta_visible(
 
 
 async def _path_ordered_batches(
-    session: AsyncSession, tables: VFSTables, covered: Mapping[str, str], membership_budget: int
+    session: AsyncSession, tables: VFSTables, covered: Container[str]
 ) -> AsyncIterator[list[tuple[int, str, str, str]]]:
     """Every chunk of *covered* entries in ascending ``(entry.path, chunk_index)`` order, in byte-bounded batches."""
-    ordered = sorted(covered.items(), key=lambda item: item[1])
-    slice_size = max(1, min(membership_budget, _SCAN_PAGE_ROWS, _PATH_PAGE_ENTRIES))
     batcher: ByteBatcher[tuple[int, str, str, str]] = ByteBatcher(_path_doc_size, _TOKENIZE_BATCH_BYTES)
-    for page in chunked(ordered, slice_size):
-        by_entry: dict[str, list[tuple[int, str]]] = {entry_id: [] for entry_id, _path in page}
-        current_entry: str | None = None
-        for row in (await session.execute(lexical_scan_page(tables, [entry_id for entry_id, _ in page]))).all():
-            if row.entry_id is not None:
-                current_entry = row.entry_id
-            assert current_entry is not None
-            by_entry[current_entry].append((int(row.id), row.content))
-        for entry_id, path in page:
-            for chunk_id, content in by_entry[entry_id]:
-                full = batcher.add((chunk_id, entry_id, path, content))
+    after: PageKey | None = None
+    while rows := (await session.execute(lexical_scan_page(tables, after))).all():
+        for row in rows:
+            if row.id is not None and row.entry_id in covered:
+                full = batcher.add((int(row.id), row.entry_id, row.path, row.content))
                 if full is not None:
                     yield full
+        last = rows[-1]
+        after = PageKey(last.path, int(last.name_generation), last.chunk_index)
     final = batcher.flush()
     if final is not None:
         yield final
@@ -1266,42 +1007,29 @@ async def _fed_path_ordered(
 ) -> int:
     """Feed path-ordered chunks with dense 1-based ordinals, writing ``lex_docs`` and ``lex_entry_ranges``."""
     ordinal = 0
-    cur_entry: str | None = None
-    cur_path = ""
-    cur_lo = 0
-    cur_hi = 0
-    cur_dl = 0
-    running_dl = 0
-    range_rows: list[tuple[int, str, str, int, int, int, int, int]] = []
+    run_entry, run_path, run_lo = "", "", 0
+    range_rows: list[tuple[int, str, str, int, int]] = []
     async for batch in batches:
         start = ordinal + 1
         docs = [(start + i, content) for i, (_cid, _eid, _path, content) in enumerate(batch)]
         lengths = await call_offloaded(executor, partial(builder.add_docs, docs))
         doc_rows: list[tuple[int, int, str, int, int]] = []
-        for i, ((chunk_id, entry_id, path, _content), dl) in enumerate(zip(batch, lengths, strict=True)):
-            doc_ord = start + i
+        for doc_ord, ((chunk_id, entry_id, path, _content), dl) in enumerate(zip(batch, lengths, strict=True), start):
             doc_rows.append((epoch, chunk_id, entry_id, dl, doc_ord))
-            if cur_entry is None:
-                cur_entry, cur_path, cur_lo, cur_hi, cur_dl = entry_id, path, doc_ord, doc_ord, dl
-            elif entry_id == cur_entry:
-                cur_hi = doc_ord
-                cur_dl += dl
-            else:
-                running_dl += cur_dl
-                range_rows.append((epoch, cur_path, cur_entry, cur_lo, cur_hi, cur_dl, cur_hi, running_dl))
-                cur_entry, cur_path, cur_lo, cur_hi, cur_dl = entry_id, path, doc_ord, doc_ord, dl
+            if entry_id != run_entry:
+                if run_entry:
+                    range_rows.append((epoch, run_path, run_entry, run_lo, doc_ord - 1))
+                run_entry, run_path, run_lo = entry_id, path, doc_ord
         ordinal += len(batch)
         for page in chunked(doc_rows, _LEXICAL_INSERT_ROWS):
             await bulk_insert_tuples(session, tables.lex_docs, _DOC_COLUMNS, list(page))
-        while len(range_rows) >= _LEXICAL_INSERT_ROWS:
-            batch_ranges = range_rows[:_LEXICAL_INSERT_ROWS]
-            await bulk_insert_tuples(session, tables.lex_entry_ranges, _RANGE_COLUMNS, batch_ranges)
-            range_rows = range_rows[_LEXICAL_INSERT_ROWS:]
-    if cur_entry is not None:
-        running_dl += cur_dl
-        range_rows.append((epoch, cur_path, cur_entry, cur_lo, cur_hi, cur_dl, cur_hi, running_dl))
-    for page in chunked(range_rows, _LEXICAL_INSERT_ROWS):
-        await bulk_insert_tuples(session, tables.lex_entry_ranges, _RANGE_COLUMNS, list(page))
+        if len(range_rows) >= _LEXICAL_INSERT_ROWS:
+            await bulk_insert_tuples(session, tables.lex_entry_ranges, _RANGE_COLUMNS, range_rows)
+            range_rows = []
+    if run_entry:
+        range_rows.append((epoch, run_path, run_entry, run_lo, ordinal))
+    if range_rows:
+        await bulk_insert_tuples(session, tables.lex_entry_ranges, _RANGE_COLUMNS, range_rows)
     return ordinal
 
 
@@ -1369,7 +1097,7 @@ def _packed_arms(
 
 
 def _chunk_id_membership(
-    column: Column[Any], chunk_ids: Sequence[ChunkId], profile: DialectProfile
+    column: ColumnElement[Any], chunk_ids: Sequence[ChunkId], profile: DialectProfile
 ) -> ColumnElement[bool]:
     """Single-bind membership predicate on integer *chunk_ids* using the dialect's range source."""
     if profile.range_source == "unnest":
@@ -1379,115 +1107,8 @@ def _chunk_id_membership(
     return column.in_(select(u_rows.c.value).select_from(u_rows))
 
 
-async def _visible_corpus(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    live: Sequence[int],
-    view: Visibility,
-    membership_budget: int,
-) -> tuple[int, int]:
-    """``(chunk count, total length)`` over the live set's chunks whose entry the view admits.
-
-    One aggregate over the chunks joined to the visible entries where the
-    dialect joins a range list, driven from the visible set so the docs are
-    sought in proportion to what the caller sees; otherwise one aggregate when the
-    predicate fits one statement, or each clause's rows read and
-    deduplicated here, since clauses overlap and a per-clause count
-    would double one. Each runs once per slice of the live set, summed.
-    """
-    docs, entry = tables.lex_docs, tables.entry
-    aggregate = (func.count(), func.coalesce(func.sum(docs.c.dl), 0))
-    visible = view.entries()
-    joined = docs.join(entry, entry.c.entry_id == docs.c.entry_id)
-    clauses = [] if visible is not None else view.clauses() or []
-    fields = (docs.c.chunk_id, docs.c.dl, entry.c.path, *(entry.c[field] for field in sorted(RIGHTS_FIELDS)))
-    count, total, lengths = 0, 0, {}
-    for epochs in chunked(list(live), membership_budget):
-        in_live = membership(docs.c.epoch, epochs, profile)
-        if visible is not None:
-            on_visible = pinned_join(visible, docs, docs.c.entry_id == visible.c.entry_id, profile)
-            stmt = select(*aggregate).select_from(on_visible).where(in_live)
-            if profile.live_index_hint is not None:
-                # Before the statistics load, SQLite reads a whole epoch per visible row; the hint holds the seek.
-                stmt = stmt.with_hint(docs, profile.live_index_hint.format(index=LEX_DOCS_ENTRY_INDEX), profile.name)
-        elif len(clauses) == 1:
-            stmt = select(*aggregate).select_from(joined).where(in_live, clauses[0].predicate)
-        else:
-            for clause in clauses:
-                rows = await session.execute(select(*fields).select_from(joined).where(in_live, clause.predicate))
-                lengths.update((m["chunk_id"], m["dl"]) for m in rows.mappings() if view.holds(m, view.need))
-            continue
-        slice_count, slice_total = (await session.execute(stmt)).one()
-        count, total = count + int(slice_count), total + int(slice_total)
-    return count + len(lengths), total + sum(lengths.values())
-
-
-async def _all_blocks(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    live: Sequence[int],
-    terms: Sequence[str],
-    membership_budget: int,
-) -> dict[tuple[int, str], list[Any]]:
-    """Every block of each of *terms* in every live segment, keyed by slot, in block order."""
-    postings = tables.lex_postings
-    out: dict[tuple[int, str], list[Any]] = {}
-    for epochs, probe in live_chunks(live, list(terms), membership_budget):
-        stmt = (
-            select(*posting_columns(postings))
-            .where(membership(postings.c.epoch, epochs, profile), postings.c.term.in_(list(probe)))
-            .order_by(postings.c.epoch, postings.c.term, postings.c.block_no)
-        )
-        for row in await session.execute(stmt):
-            out.setdefault((row.epoch, row.term), []).append(row)
-    return out
-
-
-async def _visible_chunks(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    live: Sequence[int],
-    chunk_ids: Sequence[ChunkId],
-    view: Visibility,
-) -> set[ChunkId]:
-    """The *chunk_ids* whose entry the view admits, resolved through the live set's doc rows."""
-    docs, entry = tables.lex_docs, tables.entry
-    visible: set[ChunkId] = set()
-    for epochs, chunk in live_chunks(live, list(chunk_ids), membership_budget):
-        stmt = (
-            select(docs.c.chunk_id, entry.c.path, *(entry.c[field] for field in sorted(RIGHTS_FIELDS)))
-            .select_from(docs.join(entry, entry.c.entry_id == docs.c.entry_id))
-            .where(membership(docs.c.epoch, epochs, profile), membership(docs.c.chunk_id, chunk, profile))
-        )
-        visible.update(m["chunk_id"] for m in (await session.execute(stmt)).mappings() if view.holds(m, view.need))
-    return visible
-
-
-async def _visible_base_ordinals(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    base: int,
-    ordinals: Sequence[int],
-    view: Visibility,
-) -> set[int]:
-    """The base-epoch *ordinals* whose entry the view admits, for the generic floor."""
-    docs, entry = tables.lex_docs, tables.entry
-    visible: set[int] = set()
-    for chunk in chunked(list(ordinals), max(1, membership_budget - 1)):
-        stmt = (
-            select(docs.c.lex_ordinal, entry.c.path, *(entry.c[field] for field in sorted(RIGHTS_FIELDS)))
-            .select_from(docs.join(entry, entry.c.entry_id == docs.c.entry_id))
-            .where(docs.c.epoch == base, membership(docs.c.lex_ordinal, chunk, profile))
-        )
-        visible.update(
-            int(m["lex_ordinal"])
-            for m in (await session.execute(stmt)).mappings()
-            if m["lex_ordinal"] is not None and view.holds(m, view.need)
-        )
-    return visible
+def _epochs_in(column: ColumnElement[Any], epochs: Sequence[int], profile: DialectProfile) -> ColumnElement[bool]:
+    """*column* is one of *epochs*, in one bound value however long the live set grows."""
+    if len(epochs) == 1:
+        return column == epochs[0]
+    return _chunk_id_membership(column, epochs, profile)

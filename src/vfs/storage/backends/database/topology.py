@@ -75,7 +75,6 @@ from vfs.storage.backends.database.dialects import (
 )
 from vfs.storage.backends.database.edges import insert_fs_rows, repoint_fs_row
 from vfs.storage.backends.database.labels import label_of
-from vfs.storage.backends.database.lexical import record_lex_drift
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.segments import insert_postings, move_postings
@@ -140,15 +139,8 @@ _COPIED_COLUMNS: Final[tuple[str, ...]] = _SUBTREE_COLUMNS[len(SNAPSHOT_COLUMNS)
 _REPLACED_COPY_COLUMNS: Final[tuple[str, ...]] = tuple(
     name for name in _COPIED_COLUMNS if name not in ("ext", "executable")
 )
-# A source's point read adds rights, index, and hash columns needed by transfer, drift, and self-transfer checks.
-_SOURCE_COLUMNS: Final[tuple[str, ...]] = (
-    *SNAPSHOT_COLUMNS,
-    "owner_id",
-    "everyone_level",
-    "content_hash",
-    "chunked",
-    "indexed_epoch",
-)
+# A source's point read adds rights and hash columns needed by transfer and self-transfer checks.
+_SOURCE_COLUMNS: Final[tuple[str, ...]] = (*SNAPSHOT_COLUMNS, "owner_id", "everyone_level", "content_hash")
 # A replacing transfer's occupant probe carries rights and body-identity columns.
 _OCCUPANT_COLUMNS: Final[tuple[str, ...]] = (
     *SNAPSHOT_COLUMNS,
@@ -160,8 +152,6 @@ _OCCUPANT_COLUMNS: Final[tuple[str, ...]] = (
     "mime_type",
     "lines",
     "executable",
-    "chunked",
-    "indexed_epoch",
 )
 
 _MUTATED_SOURCE_VID: Final = "if_vids names a source that an earlier pair in this call already moved or wrote"
@@ -854,16 +844,11 @@ async def _execute_move(
     # The moved root's fs mirror row re-sources by id.
     await repoint_fs_row(session, tables.edges, src_row["entry_id"], dest_parent_id)
     root_move = [(src_row["entry_id"], src_row["path"], str(dest))]
-    await move_postings(session, tables.segments, profile, call.membership_budget, root_move)
+    await move_postings(session, tables, profile, call.membership_budget, root_move)
     old, new = src_row["path"], str(dest)
-    moved_res = await _rewrite_descendants(call, old, new, postures, own)
-    if isinstance(moved_res, ResultError):
-        return moved_res
-    moved, drifted_desc = moved_res
-    src_indexed = bool(src_row["chunked"]) or src_row["indexed_epoch"] is not None
-    drifted = [src_row["entry_id"]] if src_indexed and src_row["kind"] != "directory" else []
-    drifted.extend(drifted_desc)
-    await record_lex_drift(session, tables, profile, call.membership_budget, drifted, epoch=0)
+    moved = await _rewrite_descendants(call, old, new, postures, own)
+    if isinstance(moved, ResultError):
+        return moved
     # A create that held a moved row's lock committed rows the rewrite never saw; the move redrives to carry them.
     if src_row["kind"] == "directory":
         await left_nothing_live(session, entry, profile, call.parameter_budget, [old], f"{op}'s rewrite")
@@ -886,15 +871,9 @@ async def _descendant_rewrites(
     """
     beneath = descendant_filter(entry, old_prefix, profile)
     found = await session.execute(
-        select(
-            entry.c.entry_id,
-            entry.c.path,
-            entry.c.owner_id,
-            entry.c.everyone_level,
-            entry.c.chunked,
-            entry.c.indexed_epoch,
-            entry.c.kind,
-        ).where(beneath, tombstone_side(entry, trashed=False))
+        select(entry.c.entry_id, entry.c.path, entry.c.owner_id, entry.c.everyone_level).where(
+            beneath, tombstone_side(entry, trashed=False)
+        )
     )
     return [
         {
@@ -903,8 +882,6 @@ async def _descendant_rewrites(
             "b_path": new_prefix + r.path[len(old_prefix) :],
             "owner_id": r.owner_id,
             "everyone_level": r.everyone_level,
-            "indexed": bool(r.chunked) or r.indexed_epoch is not None,
-            "kind": r.kind,
         }
         for r in found
     ]
@@ -935,7 +912,7 @@ async def _apply_rewrites(
 
 async def _rewrite_descendants(
     call: _Transfer, old_prefix: str, new_prefix: str, postures: PostureRows, own: set[str]
-) -> tuple[list[str], list[str]] | ResultError:
+) -> list[str] | ResultError:
     """Recompute descendant path caches under the moved prefix, collected live.
 
     Runs after the root claim, so a child committed inside the pre-claim
@@ -946,8 +923,7 @@ async def _rewrite_descendants(
     rewritten path caches inside this same transaction; the labels ride
     it too, from *postures*, the destination's posture. Every collected
     row is judged at the move's rung and every new path as a creation
-    before any is rewritten; the answer is the moved ids and the chunked
-    non-directory ids among them for lexical drift tracking.
+    before any is rewritten; the answer is the ids it moved.
     """
     session, tables, profile, membership_budget = call.session, call.tables, call.profile, call.membership_budget
     rewrites = await _descendant_rewrites(session, tables.entry, profile, old_prefix, new_prefix)
@@ -964,9 +940,8 @@ async def _rewrite_descendants(
         return refused
     await _apply_rewrites(session, tables.entry, rewrites, postures)
     moves = [(row["b_id"], row["b_old"], row["b_path"]) for row in rewrites]
-    await move_postings(session, tables.segments, profile, membership_budget, moves)
-    drifted = [row["b_id"] for row in rewrites if row["indexed"] and row["kind"] != "directory"]
-    return [row["b_id"] for row in rewrites], drifted
+    await move_postings(session, tables, profile, membership_budget, moves)
+    return [row["b_id"] for row in rewrites]
 
 
 async def _execute_copy(call: _Transfer, plan: _CopyPlan, dest: Path, postures: PostureRows) -> dict[str, str]:
@@ -1205,8 +1180,6 @@ async def _execute_replace_copy(
         session, profile, stmt, entry.c.entry_id, miss="a rival write moved the destination mid-copy"
     ):
         return refused
-    if bool(occupant["chunked"]) or occupant["indexed_epoch"] is not None:
-        await record_lex_drift(session, tables, profile, call.membership_budget, [occ_id], epoch=0)
     minted, pair_warnings = await mint_replaced_copy_version(
         session,
         tables,

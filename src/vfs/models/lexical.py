@@ -323,15 +323,6 @@ def score_blocks(
     return extension().lexical_score(list(blocks), list(idfs), avg_dl, k, raw, packed_intervals)
 
 
-def count_in_intervals(
-    term_blocks: Sequence[Sequence[bytes]], visible_intervals: Sequence[tuple[int, int]]
-) -> list[int]:
-    """Per-term posting count inside sorted, disjoint inclusive ``visible_intervals`` — from the engine."""
-    return extension().lexical_count_in_intervals(
-        [list(blobs) for blobs in term_blocks], _packed_intervals(visible_intervals)
-    )
-
-
 def select_blocks(
     summaries: Sequence[BlockSummary],
     candidates: Sequence[int],
@@ -410,7 +401,6 @@ __all__ = [
     "OverlayPostings",
     "ScoreBlock",
     "SummaryRow",
-    "count_in_intervals",
     "decode_summary",
     "encode_block",
     "encode_postings",

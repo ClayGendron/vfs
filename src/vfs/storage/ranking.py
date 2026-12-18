@@ -29,11 +29,13 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Protocol, TypeVar, runtime_checkable
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Generator, Mapping
 
 # What a caller declaring a mount's ranking needs. The rest serves the backend's own search.
 __all__ = [
@@ -79,6 +81,37 @@ MAX_SIGNAL_WEIGHT: Final = 1.0
 """The ceiling on a signal's ``beta``: the factor ``1 + β·t(v)`` never more than doubles a score."""
 
 _SIGNAL_NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
+
+_MERGING: Final[ContextVar[bool]] = ContextVar("vfs_ranking_merging", default=False)
+
+
+# ---------------------------------------------------------------------------
+# Who is sent a search's statistics
+# ---------------------------------------------------------------------------
+
+
+@contextmanager
+def merging_mounts() -> Generator[None]:
+    """Mark the searches started inside as a kernel's, which reads their statistics in the process to merge them.
+
+    The kernel's own answer never holds the statistics, so a caller is
+    never sent them through it.
+    """
+    token = _MERGING.set(True)
+    try:
+        yield
+    finally:
+        _MERGING.reset(token)
+
+
+def sends_statistics(*, system: bool) -> bool:
+    """Whether a storage's search answer holds its ``lexical_stats``: for the system caller, or a kernel's merge.
+
+    Every caller is scored under the whole index's statistics, and an
+    exported ``df`` counts documents the caller may not read, so any
+    other caller is sent none.
+    """
+    return system or _MERGING.get()
 
 
 # ---------------------------------------------------------------------------

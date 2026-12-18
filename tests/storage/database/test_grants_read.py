@@ -436,8 +436,8 @@ async def test_a_search_scores_the_same_restating_a_seal_a_session_folder_and_a_
     ann searches the index's base epoch through no session and through one of her own, with ``/tmp`` sealed,
     then with a posture change on ``/open`` held before its labels are rewritten, then with one file of the
     epoch rewritten after it was built, and once the labels are rewritten. At each step her ranked rows and
-    their scores, which follow the statistics of what she sees, are the ones the same search sent her pieces
-    answers, and the first answer came from the statement that restates her spans.
+    their scores, under the whole index's statistics, are the ones the same search sent her pieces answers,
+    and the first answer came from the statement that restates her spans.
     """
     async with _engine_leg(env_var) as storage:
         storage.keep_session_folders()
@@ -922,7 +922,7 @@ def test_a_reading_callers_lexical_statement_seeks_the_spans_it_restates_and_is_
     mount = build_vfs_tables(schema="mount")
     in_mount = Visibility(in_session.resolution, "read", mount, POSTGRESQL, 900, 900, owner="ann")
     for tables, view, owner in ((TABLES, in_session, ""), (mount, in_mount, "mount.")):
-        compiled = lexical_module._base_visible_stmt(tables, POSTGRESQL, 1, view).compile(dialect=postgresql.dialect())
+        compiled = lexical_module._reach_stmt(tables, POSTGRESQL, 1, (), view).compile(dialect=postgresql.dialect())
         text, values = str(compiled), list(compiled.params.values())
         # The empty multirange a caller of no rows starts from, then the widened, sealed and joined pieces.
         assert text.count(f"{owner}vfs_path_multirange(") == 4 and "AS restated(r) JOIN LATERAL" in text
@@ -933,9 +933,15 @@ def test_a_reading_callers_lexical_statement_seeks_the_spans_it_restates_and_is_
         assert f"FROM {owner}vfs_principal_closure" in text
         assert not any("/docs/d" in str(value) for value in values), values
         assert "/tmp/ann/s1/" in values and "/open/" in values and "/tmp/" in values
+        assert f"{owner}vfs_entries" not in text
+        beside = lexical_module._beside_spans_stmt(tables, POSTGRESQL, 1, (), view, Pieces((), ()))
+        assert beside is not None
+        owned = beside.compile(dialect=postgresql.dialect())
+        assert f"FROM {owner}vfs_principal_closure" in str(owned) and "owner_id" in str(owned)
+        assert not any("/docs/d" in str(value) for value in owned.params.values())
     sent = _view_of(many[:-1])
     assert sent.grants_read is None
-    text = str(lexical_module._base_visible_stmt(TABLES, POSTGRESQL, 1, sent).compile(dialect=postgresql.dialect()))
+    text = str(lexical_module._reach_stmt(TABLES, POSTGRESQL, 1, (), sent).compile(dialect=postgresql.dialect()))
     assert "restated" not in text and "vfs_principal_closure" not in text
 
 

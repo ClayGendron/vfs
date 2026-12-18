@@ -45,11 +45,11 @@ read statement joins it to ``vfs_grants`` to read a caller's grants itself,
 so no copy of them is kept per caller.
 
 Full-rebuild lexical epochs assign dense path-ordered ``lex_ordinal``
-values on ``vfs_lex_docs`` in ``(entry.path, chunk_index)`` order and
-write prefix-summed range rows to ``vfs_lex_entry_ranges`` so visibility
-spans resolve to ordinal intervals and corpus statistics in
-``O(spans * log N)`` seeks; post-rebuild moves, purges, and delta
-replacements record invalidated entries in ``vfs_lex_drift``.
+values on ``vfs_lex_docs`` in ``(entry.path, chunk_index)`` order, and
+every lexical epoch writes one row a file to ``vfs_lex_entry_ranges``
+keyed by its path, with its chunks' first and last number, so a
+partial caller's spans resolve to number intervals by index seeks;
+files moved since the base was built are recorded in ``vfs_lex_drift``.
 """
 
 from __future__ import annotations
@@ -929,12 +929,12 @@ def build_vfs_tables(
             "ix_vfs_lex_docs_ord",
             "epoch",
             "lex_ordinal",
-            postgresql_include=["chunk_id", "entry_id", "dl"],
+            postgresql_include=["chunk_id", "entry_id"],
         ),
         schema=schema,
         sqlite_with_rowid=False,
     )
-    # Prefix-summed per-entry ordinal ranges in bytewise path order for O(spans * log N) visible statistics.
+    # Each file's first and last chunk number in an epoch, keyed by its path at the build.
     lex_entry_ranges = Table(
         "vfs_lex_entry_ranges",
         metadata,
@@ -943,18 +943,16 @@ def build_vfs_tables(
         Column("entry_id", ULIDKey(), nullable=False),
         Column("ord_lo", BigInteger, nullable=False),
         Column("ord_hi", BigInteger, nullable=False),
-        Column("entry_dl", Integer, nullable=False),
-        Column("prefix_chunks", BigInteger, nullable=False),
-        Column("prefix_dl", BigInteger, nullable=False),
         Index("ix_vfs_lex_entry_ranges_entry", "epoch", "entry_id"),
         schema=schema,
         sqlite_with_rowid=False,
     )
-    # Entries moved, purged, or delta-replaced after a base epoch built (epoch 0 = unsealed, tagged on publish).
+    # Files moved since a base was built, under their new path: epoch 0 until a rebuild seals or relabels it.
     lex_drift = Table(
         "vfs_lex_drift",
         metadata,
         Column("epoch", Integer, primary_key=True, autoincrement=False),
+        Column("path", BytewiseString(MAX_PATH_LENGTH), primary_key=True),
         Column("entry_id", ULIDKey(), primary_key=True),
         schema=schema,
         sqlite_with_rowid=False,

@@ -640,7 +640,7 @@ class TestBuildVFSTables:
         # would collide the key — and capped at the tokenizer's byte ceiling.
         assert [c.name for c in tables.lex_docs.primary_key.columns] == ["epoch", "chunk_id"]
         assert [c.name for c in tables.lex_entry_ranges.primary_key.columns] == ["epoch", "entry_path"]
-        assert [c.name for c in tables.lex_drift.primary_key.columns] == ["epoch", "entry_id"]
+        assert [c.name for c in tables.lex_drift.primary_key.columns] == ["epoch", "path", "entry_id"]
         assert [c.name for c in tables.lex_postings.primary_key.columns] == ["epoch", "term", "block_no"]
         assert [c.name for c in tables.lex_df.primary_key.columns] == ["epoch", "term"]
         assert [c.name for c in tables.lex_stats.primary_key.columns] == ["epoch"]

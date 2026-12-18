@@ -989,7 +989,7 @@ class TestPlannerStatistics:
     async def test_the_chunk_pages_build_no_filter_per_page(self, tmp_path, chunk_store) -> None:
         """Guards: the embed step's chunk page joining the entry table on SQLite, a Bloom filter over every
         entry row rebuilt on each page (the mutant is ``probe_entry_filter`` dropped from SQLITE), and the
-        build's page reading the entry table at all.
+        build's path-ordered page scanning or sorting a whole table rather than seeking a page of entries.
 
         The embed page's refusal term plans as a correlated subquery of its
         own, so the count is of subqueries whose next step searches the entries.
@@ -998,7 +998,10 @@ class TestPlannerStatistics:
         plans = await chunk_page_plans(storage)
         assert set(plans) == {"build", "embed"}
         build = plans["build"].splitlines()
-        assert any("vfs_chunks" in line for line in build) and not any("vfs_entries" in line for line in build), build
+        assert any(line.startswith("SEARCH vfs_entries USING INDEX") for line in build), build
+        assert not any(line.startswith(("SCAN vfs_entries", "SCAN vfs_chunks")) for line in build), build
+        sorts = [line for line in build if "TEMP B-TREE" in line]
+        assert sorts in ([], ["USE TEMP B-TREE FOR LAST TERM OF ORDER BY"]), build
         embed = plans["embed"].splitlines()
         probes = [
             step

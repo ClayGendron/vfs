@@ -20,12 +20,13 @@ Base-epoch postings carry dense path-ordered ``lex_ordinal`` ids assigned
 during full rebuild in ``(entry.path, chunk_index)`` order so each subtree
 span maps to one contiguous ordinal interval; delta epochs carry
 insertion-order ``chunk_id`` postings and score in a separate pass so the
-two id spaces never collide. Under a partial caller,
-:func:`~vfs.storage.backends.database.lexical.visible_lexicon` resolves
-visible corpus statistics and ordinal intervals in ``O(spans * log N)``
-seeks on ``vfs_lex_entry_ranges`` and prunes non-overlapping base blocks
-before fetching them; winning ordinals translate back to ``(chunk_id,
-entry_id)`` via ``ix_vfs_lex_docs_ord`` in a single bound parameter.
+two id spaces never collide. Every caller is scored under the whole
+live index's statistics. Under a partial caller,
+:func:`~vfs.storage.backends.database.lexical.visible_reach` turns its
+spans into number intervals by index seeks on ``vfs_lex_entry_ranges``,
+and the leg fetches only the blocks that overlap them; winning ordinals
+translate back to ``(chunk_id, entry_id)`` via ``ix_vfs_lex_docs_ord``
+in a single bound parameter.
 
 The ladder has two rungs. The channel's allow-list (grep's nomination
 pruning: one path lookup for every literal path beneath a directory,
@@ -65,10 +66,10 @@ dialect — ``ORDER BY <cosine distance> LIMIT k`` with the scope
 predicate inside it, only the distance function's spelling varying
 (:mod:`~vfs.storage.backends.database.distance`) — over the chunks of
 live, chunked entries that carry a vector. When a partial caller's wide
-search sees at most the dialect's ``exact_vector_threshold`` chunks
-(within the wire-byte cap) on a clean base epoch, the leg reads those
-chunks directly through their ordinal intervals and ranks exact cosine
-top-k in the Rust kernel (:func:`~vfs.models.vector.cosine_topk`). Above
+search reaches at most the dialect's ``exact_vector_threshold`` base
+chunks (within the wire-byte cap) on a clean base epoch, the leg reads
+those chunks directly through their ordinal intervals and ranks exact
+cosine top-k in the Rust kernel (:func:`~vfs.models.vector.cosine_topk`). Above
 the threshold the leg takes the same ladder as the lexical one (an
 allow-list narrows it to per-chunk statements merged client-side; a wide
 scope fetches, gates, and deepens once).
@@ -118,7 +119,7 @@ from vfs.storage.backends.database.distance import cosine_distance, nearest
 from vfs.storage.backends.database.indexing import current_generation, live_set, pointer_with_overlay
 from vfs.storage.backends.database.lexical import (
     ChunkId,
-    Lexicon,
+    Reach,
     ScopedIds,
     SegmentHit,
     TermStatistics,
@@ -126,7 +127,7 @@ from vfs.storage.backends.database.lexical import (
     chunk_ids_for,
     chunk_ranking,
     lexical_stats,
-    visible_lexicon,
+    visible_reach,
 )
 from vfs.storage.backends.database.membership import live_chunks, membership
 from vfs.storage.backends.database.pathterms import allow_list_ids
@@ -302,6 +303,7 @@ async def search_rows(
     scope: AdmittedScope | None = None,
     index_bounds: Sequence[ColumnElement[bool]] = (),
     mint: VidMint,
+    sends_statistics: bool,
 ) -> Ranking:
     """One row per entry, best first: the legs fused, the index side unioned with the overlay.
 
@@ -317,15 +319,17 @@ async def search_rows(
     stale space) that ride the envelope; the admitted pending binaries add
     one ``pending_rendering`` record (``unrendered``, ``exact``).
 
-    Under a partial *view* the statistics are the visible set's — ``N``,
-    mean length and every term's ``df`` counted over the rows the caller
-    can see, so a hidden row never moves a visible score — and the
-    lexical leg scores only visible chunks via path-ordered ordinal
-    intervals; see :func:`~vfs.storage.backends.database.lexical.visible_lexicon`.
-    Both legs and the overlay pass every row through the view.
+    Every caller is scored under the statistics of the whole live index,
+    the system caller's: a visible row's score depends on hidden rows.
+    Under a partial *view* the lexical leg scores only the numbers its
+    spans reach (:func:`~vfs.storage.backends.database.lexical.visible_reach`),
+    and both legs and the overlay pass every row through the view.
     *index_bounds* ride the pushdown of both ranked legs and the
     overlay's nomination, so a row they leave out is returned by no leg
-    whatever index rows it holds.
+    whatever index rows it holds. The answer holds the statistics it was
+    scored under only when *sends_statistics*, which the storage sets for
+    the system caller and for a kernel's merge
+    (:func:`~vfs.storage.ranking.sends_statistics`).
     """
     ranker = ranker or Ranker()
     terms = list(dict.fromkeys(tokenize(query)))
@@ -364,10 +368,9 @@ async def search_rows(
     live = await live_set(session, tables, epoch)
     await seam("search:after-pointer-read")
     stats = await lexical_stats(session, tables, profile, live, terms, membership_budget)
-    lexicon: Lexicon | None = None
+    reach: Reach | None = None
     if view is not None and epoch is not None:
-        lexicon = await visible_lexicon(session, tables, profile, membership_budget, live, stats, terms, view)
-        stats = lexicon.stats
+        reach = await visible_reach(session, tables, profile, live, view)
     present = [term for term in terms if term in stats.terms]
 
     hits: dict[EntryId, _Hit] = {}
@@ -382,39 +385,16 @@ async def search_rows(
         scoped: ScopedIds | None = None
         if allow is not None and len(allow) <= SCOPE_ID_BUDGET:
             scoped = await chunk_ids_for(session, tables, live, allow, profile, membership_budget)
-        if lexicon is not None:
-            base_cands = None if scoped is None else scoped.base_ordinals
-            delta_cands = (
-                lexicon.delta_visible
-                if scoped is None
-                else sorted(set(scoped.delta_chunks) & set(lexicon.delta_visible))
-            )
-            has_base = bool(lexicon.base_blocks and lexicon.base_intervals and (base_cands is None or base_cands))
-            has_delta = bool(lexicon.delta_blocks and delta_cands)
-            has_work = has_base or has_delta
-        else:
-            base_cands, delta_cands, has_base, has_delta = None, [], False, False
-            has_work = scoped is None or bool(scoped.base_ordinals or scoped.delta_chunks)
+        has_work = scoped is None or bool(scoped.base_ordinals or scoped.delta_chunks)
+        if reach is not None:
+            has_work = has_work and bool(reach.base or reach.deltas)
         is_scoped = scoped is not None
         if has_work:
             depth, window_full = FUSION_K, False
             for _probe in range(2):
-                if lexicon is not None:
-                    ranking = _score_lexicon(
-                        lexicon, stats.avg_dl, depth, base_cands, delta_cands, has_base=has_base, has_delta=has_delta
-                    )
-                else:
-                    ranking = await chunk_ranking(
-                        session,
-                        tables,
-                        live,
-                        stats,
-                        present,
-                        depth,
-                        scoped,
-                        profile,
-                        membership_budget,
-                    )
+                ranking = await chunk_ranking(
+                    session, tables, live, stats, present, depth, scoped, profile, membership_budget, reach
+                )
                 hits, rows, completed = await _entries_for_chunks(
                     session,
                     tables,
@@ -460,7 +440,7 @@ async def search_rows(
             epoch=epoch,
             live=live,
             overlay_empty=overlay_empty,
-            lexicon=lexicon,
+            reach=reach,
         )
         if not completed:
             _record_wall(truncations)
@@ -567,6 +547,7 @@ async def search_rows(
         "avg_dl": stats.avg_dl,
         "terms": {term: {"df": stats.terms[term].df, "idf": stats.terms[term].idf} for term in present},
     }
+    sent = export if sends_statistics else None
     legs: dict[str, Any] = {
         "lexical": {"hits": len(hits), "terms": present},
         "vector": None
@@ -577,40 +558,7 @@ async def search_rows(
         "signals": signals.explain,
     }
     observed = reported_rows(observed, trashed=trashed)
-    return Ranking(ops=("search",), rows=observed, errors=errors, lexical_stats=export, legs=legs)
-
-
-def _score_lexicon(
-    lexicon: Lexicon,
-    avg_dl: float,
-    depth: int,
-    base_cands: Sequence[int] | None,
-    delta_cands: Sequence[ChunkId],
-    *,
-    has_base: bool,
-    has_delta: bool,
-) -> list[SegmentHit]:
-    """Score base ordinal blocks and delta chunk-id blocks separately and merge top-*depth* hits."""
-    base_hits: list[SegmentHit] = []
-    if has_base:
-        ranked_base = score_blocks(
-            lexicon.base_blocks,
-            lexicon.idfs,
-            avg_dl,
-            depth,
-            candidates=base_cands,
-            visible_intervals=lexicon.base_intervals,
-        )
-        base_hits = [SegmentHit(True, doc_id, score) for doc_id, score in ranked_base]
-    if not has_delta:
-        return base_hits
-    ranked_delta = score_blocks(lexicon.delta_blocks, lexicon.idfs, avg_dl, depth, candidates=delta_cands)
-    delta_hits = [SegmentHit(False, cid, score) for cid, score in ranked_delta]
-    if not base_hits:
-        return delta_hits
-    merged = base_hits + delta_hits
-    merged.sort(key=lambda hit: (-hit.score, not hit.is_base, hit.doc_id))
-    return merged[:depth]
+    return Ranking(ops=("search",), rows=observed, errors=errors, lexical_stats=sent, legs=legs)
 
 
 async def _entries_for_chunks(
@@ -792,7 +740,11 @@ async def _exact_vector_leg(
     epoch: int,
     base_intervals: Sequence[tuple[int, int]],
 ) -> tuple[dict[EntryId, _Hit], dict[EntryId, RowMapping], bool]:
-    """Evaluate exact cosine top-k in Rust over visible base chunks, then fetch metadata only for top hits."""
+    """Exact cosine over the base chunks the caller's intervals reach, in Rust, then the rows of the best judged.
+
+    The window deepens until it holds *limit* admitted entries or every
+    chunk reached; the intervals hold at most the dialect's threshold.
+    """
     if not any(vector.query):
         return {}, {}, True
     chunks, entry = tables.chunks, tables.entry
@@ -812,10 +764,9 @@ async def _exact_vector_leg(
         packed_parts.append(raw)
     if not ids:
         return {}, {}, True
-    max_window = min(len(ids), depth * PROBE_DEEPEN)
     scored = [
         (cid, float(score))
-        for cid, score in cosine_topk(vector.query, ids, b"".join(packed_parts), max_window)
+        for cid, score in cosine_topk(vector.query, ids, b"".join(packed_parts), len(ids))
         if math.isfinite(score)
     ]
     entry_cols = [
@@ -832,7 +783,8 @@ async def _exact_vector_leg(
     def passes(mapping: RowMapping) -> bool:
         return scope.admits(mapping, verdicts[mapping["entry_id"]]) and view.holds(mapping, view.need)
 
-    for _probe in range(2):
+    # The intervals may hold chunks the caller cannot read, so the window deepens until the answer fills.
+    while True:
         top = scored[:window]
         missing = [cid for cid, _ in top if cid not in by_chunk]
         if missing:
@@ -851,7 +803,7 @@ async def _exact_vector_leg(
         verdicts, completed = await scope.judge(executor, present_rows, deadline)
         finished = finished and completed
         admitted = {m["entry_id"] for m in present_rows if passes(m)}
-        if len(admitted) >= limit or len(scored) <= window:
+        if len(admitted) >= limit or len(scored) <= window or deadline.expired():
             break
         window *= PROBE_DEEPEN
     hits: dict[EntryId, _Hit] = {}
@@ -889,7 +841,7 @@ async def _vector_leg(
     epoch: int | None = None,
     live: Sequence[int] = (),
     overlay_empty: bool = False,
-    lexicon: Lexicon | None = None,
+    reach: Reach | None = None,
 ) -> tuple[dict[EntryId, _Hit], dict[EntryId, RowMapping], bool]:
     """The *depth* nearest chunks by cosine, resolved to admitted entries and MaxP'd.
 
@@ -901,7 +853,7 @@ async def _vector_leg(
     version. A narrow allow-list runs it once per id chunk and merges the lists client-side (a per-chunk top-k is not
     the union's, so every chunk's list is kept whole); a wide scope runs it once, gates the rows it fetched, and deepens
     once when the gate leaves fewer entries than asked. Scores are similarities (``1 - distance``), best first. Under a
-    partial *view*, clean base-epoch wide queries whose visible chunk count and vector wire bytes stay within the
+    partial *view*, clean base-epoch wide queries whose reached base chunk count and vector wire bytes stay within the
     dialect's exact-cosine bypass thresholds rank in Rust via :func:`cosine_topk`. Otherwise a wide read on an engine
     that fences the visible set (the profile's ``range_fence``) joins it once, the set computed before any chunk is
     ranked; elsewhere each statement runs once per visibility clause — the distance is computed only on rows a clause
@@ -910,27 +862,18 @@ async def _vector_leg(
     flag says whether every hop judged all its entries before the wall.
     """
     narrow = allow is not None and len(allow) <= SCOPE_ID_BUDGET
-    clean_base = (
-        view is not None
-        and lexicon is not None
-        and epoch is not None
-        and overlay_empty
-        and len(live) == 1
-        and not lexicon.drifted
-    )
-    if clean_base and lexicon is not None and lexicon.visible_chunks == 0:
+    clean_base = view is not None and reach is not None and epoch is not None and overlay_empty and len(live) == 1
+    if clean_base and reach is not None and not reach.base:
         return {}, {}, True
     if (
         not narrow
         and clean_base
         and view is not None
-        and lexicon is not None
+        and reach is not None
         and epoch is not None
-        and profile.range_source is not None
         and profile.exact_vector_threshold > 0
-        and lexicon.base_intervals
-        and lexicon.visible_chunks <= profile.exact_vector_threshold
-        and lexicon.visible_chunks * len(vector.query) * 4 <= _EXACT_VECTOR_WIRE_BYTES
+        and reach.ordinals <= profile.exact_vector_threshold
+        and reach.ordinals * len(vector.query) * 4 <= _EXACT_VECTOR_WIRE_BYTES
     ):
         return await _exact_vector_leg(
             session,
@@ -946,7 +889,7 @@ async def _vector_leg(
             deadline,
             view,
             epoch,
-            lexicon.base_intervals,
+            reach.base,
         )
 
     chunks, entry = tables.chunks, tables.entry

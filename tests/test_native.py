@@ -49,7 +49,6 @@ from vfs.models.code_grams import (
 from vfs.models.lexical import (
     BLOCK_SIZE,
     ScoreBlock,
-    count_in_intervals,
     decode_summary,
     encode_summary,
     lexical_builder,
@@ -289,7 +288,6 @@ class TestSeamGate:
         assert callable(_native.shell_parse_options) and callable(_native.shell_parse_grep)
         assert callable(_native.shell_parse_find) and bool(_native.SHELL_GREP_LONG_NAMES)
         assert callable(_native.overlay_postings) and callable(_native.python_imports)
-        assert callable(_native.lexical_count_in_intervals)
         assert callable(_native.ContentMatcher("abc", False).gram_plan)
         assert _native.GRAM_MAX_CLASS_MEMBERS == 8 and _native.GRAM_MAX_VARIANT_WIDTH == 64
         postings = _native.PostingsBuilder()
@@ -657,7 +655,7 @@ class TestLexicalKernels:
             )
 
     def test_interval_pruned_select_score_and_count_match_oracles(self) -> None:
-        """Interval-pruned block selection, BM25 scoring, and posting counts match the pure oracles bit-for-bit."""
+        """Interval-pruned block selection and BM25 scoring match the pure oracles bit-for-bit."""
         rng = random.Random(144)
         for _ in range(100):
             raw = []
@@ -675,7 +673,7 @@ class TestLexicalKernels:
                 summaries, candidates, scores, theta, visible_intervals=intervals
             ) == oracle_select_blocks(raw, candidates, scores, theta, visible_intervals=intervals)
 
-        # Score and count parity across spanning multi-block corpus with holes and candidate intersection.
+        # Score parity across a spanning multi-block corpus with holes and candidate intersection.
         builder = _native.LexicalBuilder()
         builder.add_docs(LEXICAL_CORPORA["spanning"])
         (_n, avg_dl), summaries_map, rows = _drain_lexical(builder)
@@ -697,26 +695,13 @@ class TestLexicalKernels:
                         score_blocks(blocks, idfs, avg_dl, 15, candidates=candidates, visible_intervals=intervals)
                         == expected
                     )
-        by_term: dict[str, list[bytes]] = {}
-        for row in rows:
-            by_term.setdefault(row[0], []).append(row[3])
-        terms = sorted(by_term)[:10]
-        term_blobs = [by_term[t] for t in terms]
-        for intervals in interval_sets:
-            expected_counts = [
-                sum(
-                    1 for b in blobs for doc_id in decode_postings(b) if any(lo <= doc_id <= hi for lo, hi in intervals)
-                )
-                for blobs in term_blobs
-            ]
-            assert count_in_intervals(term_blobs, intervals) == expected_counts
 
     def test_invalid_visible_intervals_are_refused(self) -> None:
         with pytest.raises(ValueError, match="whole int64 pairs"):
-            _native.lexical_count_in_intervals([], b"\x00" * 8)
+            _native.lexical_score([], [], 1.0, 1, None, b"\x00" * 8)
         for bad in ([(10, 5)], [(1, 10), (10, 20)], [(20, 30), (1, 10)]):
             with pytest.raises(ValueError, match="sorted, disjoint, and non-empty"):
-                count_in_intervals([], bad)
+                score_blocks([], [], 1.0, 1, visible_intervals=bad)
 
 
 class TestLexicalBuilderContract:

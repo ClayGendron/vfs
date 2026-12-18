@@ -71,7 +71,7 @@ from vfs.storage.backends.database import grep as grep_module
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.embed import EMBED_PAGE_ROWS, pass_unembedded, select_pass_page, unembedded_page
-from vfs.storage.backends.database.lexical import _SCAN_PAGE_ROWS, lexical_scan_page
+from vfs.storage.backends.database.lexical import _SCAN_PAGE_ROWS, PageKey, lexical_scan_page
 from vfs.storage.backends.database.pages import covered_chunk_page
 from vfs.storage.backends.database.reads import (
     ENTRY_OBSERVATION_FIELDS,
@@ -456,10 +456,8 @@ async def chunk_page_statements(storage: DatabaseStorage) -> dict[str, str]:
     """
     host = storage._host
     after = await _median_chunk_id(storage)
-    async with host.session_factory() as session:
-        sample = list((await session.execute(select(host.tables.chunks.c.entry_id).limit(8))).scalars())
     pages = {
-        "build": lexical_scan_page(host.tables, sample or ["0" * 26]),
+        "build": lexical_scan_page(host.tables, await _median_page_key(storage, after)),
         "embed": unembedded_page(host.tables, after, EMBED_PAGE_ROWS, _PLAN_REFUSAL_KEY, host.profile),
     }
     return {page: _literal(storage, statement) for page, statement in pages.items()}
@@ -640,6 +638,18 @@ async def _median_chunk_id(storage: DatabaseStorage) -> int:
         ids = (await session.execute(select(chunks.c.id).order_by(chunks.c.id))).scalars().all()
     assert ids, "the store holds no chunk rows to plan a chunk page over"
     return ids[len(ids) // 2]
+
+
+async def _median_page_key(storage: DatabaseStorage, chunk_id: int) -> PageKey:
+    """Where the build's path-ordered scan stands at chunk *chunk_id*: inside its entry, past that chunk."""
+    tables = storage._host.tables
+    chunks, entry = tables.chunks, tables.entry
+    at = select(entry.c.path, entry.c.name_generation, chunks.c.chunk_index).where(
+        chunks.c.id == chunk_id, entry.c.entry_id == chunks.c.entry_id
+    )
+    async with storage._host.session_factory() as session:
+        path, generation, chunk_index = (await session.execute(at)).one()
+    return PageKey(path, generation, chunk_index)
 
 
 def _literal(storage: DatabaseStorage, statement: Select[Any]) -> str:

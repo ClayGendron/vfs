@@ -515,43 +515,6 @@ fn range_overlaps_intervals(intervals: &[(i64, i64)], lo: i64, hi: i64) -> bool 
     idx < intervals.len() && intervals[idx].0 <= hi
 }
 
-/// Count postings per term whose doc ids fall inside sorted, disjoint `visible_intervals`.
-pub fn count_in_intervals(term_blocks: &[Vec<&[u8]>], visible_intervals: &[(i64, i64)]) -> Vec<u64> {
-    if visible_intervals.is_empty() {
-        return vec![0; term_blocks.len()];
-    }
-    let mut counts = Vec::with_capacity(term_blocks.len());
-    let mut ids = Vec::new();
-    let mut scratch = Vec::new();
-    for blocks in term_blocks {
-        let mut df = 0u64;
-        for blob in blocks {
-            ids.clear();
-            decode_ids(blob, &mut scratch, &mut ids);
-            let Some(&last) = ids.last() else {
-                continue;
-            };
-            if !range_overlaps_intervals(visible_intervals, ids[0], last) {
-                continue;
-            }
-            let mut iv = visible_intervals.partition_point(|&(_, end)| end < ids[0]);
-            for &id in &ids {
-                while iv < visible_intervals.len() && visible_intervals[iv].1 < id {
-                    iv += 1;
-                }
-                if iv >= visible_intervals.len() {
-                    break;
-                }
-                if id >= visible_intervals[iv].0 {
-                    df += 1;
-                }
-            }
-        }
-        counts.push(df);
-    }
-    counts
-}
-
 /// The block numbers of a term that can still change a top-k.
 ///
 /// A block competes when its maximum (plus `rest`, the summed maxima of
@@ -1504,13 +1467,6 @@ mod tests {
         assert_eq!(both, score(&blocks, &idfs, drained.avg_dl, 25, Some(&narrow_vis), None));
         assert_eq!(score(&blocks, &idfs, drained.avg_dl, 25, None, Some(&[])), vec![]);
 
-        let alpha_blobs: Vec<&[u8]> = rows.iter().filter(|r| r.term == "alpha").map(|r| r.doc_ids.as_slice()).collect();
-        let beta_blobs: Vec<&[u8]> = rows.iter().filter(|r| r.term == "beta").map(|r| r.doc_ids.as_slice()).collect();
-        let dfs = count_in_intervals(&[alpha_blobs.clone(), beta_blobs.clone()], &intervals);
-        let expected_alpha = explicit.iter().filter(|&&id| id % 4 != 2).count() as u64;
-        let expected_beta = explicit.iter().filter(|&&id| id % 4 == 0 || id % 4 == 2).count() as u64;
-        assert_eq!(dfs, vec![expected_alpha, expected_beta]);
-        assert_eq!(count_in_intervals(&[alpha_blobs, beta_blobs], &[]), vec![0, 0]);
     }
 
     #[test]

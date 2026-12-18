@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from vfs import AsyncVirtualFileSystem, InMemoryStorage, Path, Ranking, Rows, SearchHit
+from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Path, Principal, Ranking, Rows, SearchHit
 from vfs.results import ANSWERS, ErrorKind, classified, refused
 
 
@@ -75,3 +75,30 @@ async def test_a_merge_of_two_mounts_reads_legs_and_statistics_from_fields() -> 
     assert all({"lexical", "vector", "fusion"} <= set(legs) for legs in both.legs["mounts"].values())
     assert both.legs["merge"]["statistics"] == "corpus-wide"
     assert all(type(row) is SearchHit and row.regions for row in both.rows)
+
+
+async def test_a_merge_for_a_partial_caller_sums_statistics_the_caller_is_never_sent() -> None:
+    """Breaks if the merge stops reading the mounts' statistics for a caller the storages send none.
+
+    bob reads one folder of each mount. Each storage sends him no ``lexical_stats`` when he calls it, yet the
+    merge of his search still scores every row under the mounts' summed statistics, and the file system's
+    answer, the one that leaves the process, holds none.
+    """
+    root, mounted = InMemoryStorage(), InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=root)
+    await fs.add_mount(mounted, "/m", parents=True)
+    bob = Authority.of(Principal("bob"))
+    for path, body in (("/a/x.md", "alpha beta\n"), ("/h/y.md", "alpha\n"), ("/m/a/z.md", "alpha gamma\n")):
+        assert (await fs.write(path=path, content=body, parents=True)).success
+    for storage, granted in ((root, "/a"), (mounted, "/a")):
+        assert (await storage.set_posture(path=Path("/"), posture="none")).success
+        assert (await storage.grant(path=Path(granted), principal="bob", level="read")).success
+        assert (await storage.rebuild()).success
+    direct = await mounted.search(query="alpha", authority=bob)
+    assert direct.success and direct.rows and direct.lexical_stats is None
+    both = await fs.search("alpha", authority=bob)
+    assert both.success and set(both.paths) == {Path("/a/x.md"), Path("/m/a/z.md")}, both.errors
+    assert both.legs is not None and both.legs["merge"]["statistics"] == "corpus-wide"
+    assert both.lexical_stats is None
+    one = await fs.search("alpha", paths=("/m",), authority=bob)
+    assert one.success and one.paths == (Path("/m/a/z.md"),) and one.lexical_stats is None
