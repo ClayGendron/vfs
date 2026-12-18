@@ -35,4 +35,4 @@ If an existing storage that already contains live rows at a view's name (for exa
 
 ## `/.vfs` Is the Storage Seam
 
-Each storage keeps `/.vfs` as its own internal tree at the storage seam — for its per-mount trash view (`/.vfs/trash/...`), for view grant prefixes (`/.vfs/mcp/...`), and for derived internal rows that live scans hide. That tree is plumbing between the router and its storages, not an address an agent needs to learn. Callers work with the Unix root addresses (`/bin`, `/dev`, `/mcp`, `/trash`), and the router translates between a view's face address and its seam address underneath.
+Each storage keeps `/.vfs` as its own internal tree at the storage seam — for its per-mount trash view (`/.vfs/trash/...`), for view grant prefixes (`/.vfs/mcp/...`), and for derived internal rows that live scans hide. That tree is plumbing between the router and its storages, not an address an agent needs to learn. Callers work with the Unix root addresses (`/dev`, `/mcp`, `/trash`), and the router translates between a view's face address and its seam address underneath; `/bin` is a directory of the root storage and has no seam address.

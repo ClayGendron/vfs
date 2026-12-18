@@ -236,7 +236,7 @@ A manifest is a file named exactly `SKILL.md`. It begins with a block of YAML be
 
 ## Manual
 
-A manual is the UTF-8 text that a [tool](#tool)'s path under the `/bin` [view](#view) reads as. It is built once when the tool is registered on a file system and ends with a single newline.
+A manual is the UTF-8 text stored at a [tool](#tool)'s path, `/bin/<name>`, a file of the root [storage](#storage) that the file system writes before the first call that can see `/bin`. It is built once when the tool is registered on a file system and ends with a single newline.
 
 A manual holds up to four blocks in fixed order: the function's docstring cleaned with `inspect.cleandoc` (omitted when empty), an `Arguments:` block with one aligned row per parameter (a description of several lines folded to one), an `Input schema:` line of compact sorted-key JSON, and an optional `Output schema:` line when Pydantic can express the return annotation. Reading a manual requires `read` at `/bin/<name>` and never calls the tool's function.
 
@@ -317,7 +317,7 @@ A request key is scoped per caller and per [mount](#mount): an anonymous caller 
 
 A reserved name is one of the seven Unix names kept as the first segment at the root of a file tree: `bin`, `dev`, `home`, `mcp`, `proc`, `tmp`, and `trash`.
 
-Five of the seven (`bin`, `dev`, `mcp`, `proc`, and `trash`) are [views](#view) answered by the [kernel](#kernel) and stored in no [storage](#storage); `home` and `tmp` are held by the root storage. No storage may be mounted at or beneath a reserved name, and no file mutation writes beneath a view. The same names inside a mount — such as `/data/bin` or `/data/trash` — are ordinary. See [The Root of a File System](../explanation/the-root-of-a-file-system.md).
+Four of the seven (`dev`, `mcp`, `proc`, and `trash`) are [views](#view) answered by the [kernel](#kernel) and stored in no [storage](#storage); `bin`, `home` and `tmp` are directories of the root storage, and only the system writes beneath `/bin`. No storage may be mounted at or beneath a reserved name, and no file mutation writes beneath a view. The same names inside a mount — such as `/data/bin` or `/data/trash` — are ordinary. See [The Root of a File System](../explanation/the-root-of-a-file-system.md).
 
 ## Rewind
 
@@ -439,9 +439,9 @@ A token audience is the service a token names as the one it is for: the server's
 
 ## Tool
 
-A tool is a host-written Python function (plain `def`, `async def`, or a callable object with `name=`) marked with `@tool` and registered on a [kernel](#kernel) via `add_tool`. Decorating a function returns a frozen `Tool` descriptor and registers nothing; no [storage](#storage) stores a tool.
+A tool is a host-written Python function (plain `def`, `async def`, or a callable object with `name=`) marked with `@tool` and registered on a [kernel](#kernel) via `add_tool`. Decorating a function returns a frozen `Tool` descriptor and registers nothing; no [storage](#storage) stores a tool's function, only its manual.
 
-Once registered, the tool appears in the `/bin` [view](#view) at `/bin/<name>`, where its [manual](#manual) is served from the kernel's catalogue according to the caller's access level at that path (`list` for the bare name, `read` for the manual, `contribute` for `x`). A caller holding `none` gets the same answer as if the tool were never registered. See [Tools](python-api/tools.md). An edge may name a tool's path as either end, and a walk shows the tool by the caller's rung there.
+Once registered, the tool's [manual](#manual) is a file of the root storage at `/bin/<name>`, executable and marked as a tool's, written by the file system before the first call that can see `/bin` and shown as any file is by the caller's access level at that path (`list` for the bare name, `read` for the manual and to run it). A caller holding `none` gets the same answer as if the tool were never registered. See [Tools](python-api/tools.md). An edge may name a tool's path as either end, as at any file.
 
 ## Trash
 
@@ -485,6 +485,6 @@ Every [row](#row) a call returns with a version carries its vid, as `EntryRow.vi
 
 ## View
 
-A view is one of the five [reserved names](#reserved-name) at the root that the [kernel](#kernel) answers directly and no [storage](#storage) stores: `bin`, `dev`, `mcp`, `proc`, and `trash`.
+A view is one of the four [reserved names](#reserved-name) at the root that the [kernel](#kernel) answers directly and no [storage](#storage) stores: `dev`, `mcp`, `proc`, and `trash`.
 
-The four served views (`bin`, `dev`, `mcp`, and `trash`) appear as bare directories in `ls /` and `tree /` at zero storage statement cost; `/proc` is held and answers `not_found` until served. Mutations beneath a view are refused by the path grammar (except `restore` and `destroy` beneath `/trash`), and any shadowed rows stored at those names in a root storage are hidden at every face. See [The Root of a File System](../explanation/the-root-of-a-file-system.md).
+The three served views (`dev`, `mcp`, and `trash`) appear as bare directories in `ls /` and `tree /` at zero storage statement cost; `/proc` is held and answers `not_found` until served. Mutations beneath a view are refused by the path grammar (except `restore` and `destroy` beneath `/trash`), and any shadowed rows stored at those names in a root storage are hidden at every face. See [The Root of a File System](../explanation/the-root-of-a-file-system.md).

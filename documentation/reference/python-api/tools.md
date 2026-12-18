@@ -1,6 +1,6 @@
 # Tools
 
-A [tool](../glossary.md#tool) is a host-written Python function (plain `def`, `async def`, or a callable object with `name=`) marked with `@tool` and registered explicitly on a file system via `add_tool`. Once registered, its [manual](../glossary.md#manual) is served by the router at `/bin/<name>` according to the caller's rung at that path.
+A [tool](../glossary.md#tool) is a host-written Python function (plain `def`, `async def`, or a callable object with `name=`) marked with `@tool` and registered explicitly on a file system via `add_tool`. Once registered, its [manual](../glossary.md#manual) is stored as a file of the root storage at `/bin/<name>`, written before the first call that can see `/bin`, and shown according to the caller's rung at that path.
 
 ```python
 from vfs import AsyncVirtualFileSystem, Authority, tool

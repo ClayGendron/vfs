@@ -745,8 +745,8 @@ def reserved_root_name(path: Path) -> str | None:
 def view_name(path: Path) -> str | None:
     """Return the root view name *path* lies at or beneath, or ``None``.
 
-    True only for the five views the router answers (``bin``, ``dev``, ``mcp``,
-    ``proc``, ``trash``) at the root of the file system.
+    True only for the four views the router answers (``dev``, ``mcp``, ``proc``,
+    ``trash``) at the root of the file system; ``/bin`` is a directory of the root storage.
     """
     first = _first_segment(path)
     return first if first in VIEW_ROOT_NAMES else None
@@ -791,7 +791,7 @@ def face_address(path: str) -> Path:
     """Map a root-storage seam address beneath ``/.vfs/mcp`` back to its face address.
 
     Inverse of :func:`seam_address`. ``/.vfs/mcp/gh/tools/x`` maps to ``/mcp/gh/tools/x``. Every other
-    path, including ``/.vfs/trash/...`` and ``/.vfs/bin/...``, returns itself unchanged as a :class:`Path`.
+    path, ``/.vfs/trash/...`` among them, returns itself unchanged as a :class:`Path`.
     """
     canonical = path if isinstance(path, Path) else Path(path)
     if not canonical.startswith(METADATA_ROOT + "/"):
