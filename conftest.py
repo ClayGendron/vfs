@@ -52,7 +52,7 @@ _CWD = "__cwd__"
 _OPENED = "__opened__"
 _THREADS = "__threads__"
 
-# Process-wide pools, started on first use and kept for the life of the process.
+# The process-wide pools of vfs.offload, started on first use and kept for the life of the process.
 PROCESS_POOL_PREFIXES = ("vfs-offload", "vfs-shell")
 THREAD_DEADLINE_SECONDS = 10.0
 
@@ -91,6 +91,11 @@ def assert_page_threads_ended(started: set[threading.Thread], deadline: float = 
     assert not running, f"threads the page started are still running after its teardown: {running}"
 
 
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
 def _setup(namespace: dict[str, Any]) -> None:
     tmp = Path(tempfile.mkdtemp(prefix="vfs-docs-"))
     storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp}/vfs.sqlite")
@@ -109,13 +114,15 @@ def _teardown(namespace: dict[str, Any]) -> None:
     loop: asyncio.AbstractEventLoop = namespace[_LOOP]
     _remember_opened(namespace)
     opened = namespace[_OPENED].values()
-    for kernel in [v for v in opened if isinstance(v, AsyncVirtualFileSystem)]:
-        loop.run_until_complete(kernel.close())
-    for face in [v for v in opened if isinstance(v, VirtualFileSystem)]:
-        face.close()
-    loop.close()
-    os.chdir(namespace[_CWD])
-    shutil.rmtree(namespace[_TMP], ignore_errors=True)
+    try:
+        for kernel in [v for v in opened if isinstance(v, AsyncVirtualFileSystem)]:
+            loop.run_until_complete(kernel.close())
+        for face in [v for v in opened if isinstance(v, VirtualFileSystem)]:
+            face.close()
+        loop.close()
+    finally:
+        os.chdir(namespace[_CWD])
+        shutil.rmtree(namespace[_TMP], ignore_errors=True)
     assert_page_threads_ended(namespace[_THREADS])
 
 
@@ -126,6 +133,10 @@ def _remember_opened(namespace: dict[str, Any]) -> None:
         if isinstance(value, (AsyncVirtualFileSystem, VirtualFileSystem)):
             opened.setdefault(id(value), value)
 
+
+# ---------------------------------------------------------------------------
+# Collection
+# ---------------------------------------------------------------------------
 
 SYBIL = Sybil(
     parsers=[CodeBlockParser(language="python", evaluator=AsyncPythonEvaluator()), SkipParser()],

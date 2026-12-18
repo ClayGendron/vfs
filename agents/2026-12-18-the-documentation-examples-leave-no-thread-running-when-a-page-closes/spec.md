@@ -61,9 +61,10 @@ In: `conftest.py` at the repository root; a page under `docs/` only where the tr
 
 - EXECUTED at `29591618`, the threads alive after each page's teardown, by page: three aiosqlite worker threads appear after `docs/how-to/run-calls-as-a-principal.md` and stay alive through every later page. The next page in the run is `docs/how-to/share-a-folder-with-grants.md`, the page the gate reported. The fence at line 48 of the first page binds `fs` to a second kernel, so the first kernel, and the connections of its own store of records, were never closed.
 - `conftest.py` now keeps every kernel and sync face bound to a name after each fence, and closes all of them at teardown. Its teardown takes the threads alive before the page's first example and refuses any thread the page started that is still running once the page has closed, waiting at most 10 seconds for each to end. The process-wide pools named `vfs-offload` and `vfs-shell` are left out, since they are made once for the process.
-- `tests/test_doc_examples_harness.py` holds the two tests: a page that binds `fs` again leaves no thread running (seen failing with one aiosqlite worker thread left), and the teardown refuses a thread the page left running.
+- `tests/test_doc_examples_harness.py` holds the two tests: a page that binds `fs` again leaves no thread running (seen failing with one aiosqlite worker thread left; its second example binds again a name its first example bound), and the teardown refuses a thread the page left running.
 - After the change, the examples step passed 20 runs in a row on Python 3.13, and no thread but the offload pool's is alive after any page.
-- A kernel made and dropped inside one fence, never bound to a name, is not closed; the teardown's assertion then fails on that page by name.
+- A kernel made and dropped inside one fence, never bound to a name, is not closed. That page then fails at its own teardown, through the assertion or through the thread's unhandled exception, as the garbage collector's timing falls.
+- The independent review ran the examples step 10 times in a row (10 passed), and killed each part of the change with a mutant: the registry of opened kernels, the assertion, and the registry's update after each example.
 
 ## One line
 

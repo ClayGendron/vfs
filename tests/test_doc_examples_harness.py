@@ -41,19 +41,23 @@ def test_a_page_that_binds_fs_again_leaves_no_thread_running(tmp_path: Path) -> 
     page = tmp_path / "page.md"
     page.write_text(
         "```python\n"
+        "from vfs import AsyncVirtualFileSystem\n\n"
         'await fs.write(path="/a.md", content="first")\n'
+        "other = AsyncVirtualFileSystem(storage=storage)\n"
+        'await other.write(path="/b.md", content="second")\n'
         "```\n\n"
         "```python\n"
-        "from vfs import AsyncVirtualFileSystem\n\n"
-        "fs = AsyncVirtualFileSystem(storage=storage)\n"
-        'await fs.write(path="/b.md", content="second")\n'
+        "fs = other = AsyncVirtualFileSystem(storage=storage)\n"
+        'await fs.write(path="/c.md", content="third")\n'
         "```\n"
     )
+    harness = _harness()
     before = set(threading.enumerate())
 
-    _run_page(_harness(), page)
+    _run_page(harness, page)
 
-    left = [t.name for t in threading.enumerate() if t not in before and not t.name.startswith("vfs-offload")]
+    pools = harness.PROCESS_POOL_PREFIXES
+    left = [t.name for t in threading.enumerate() if t not in before and not t.name.startswith(pools)]
     assert left == []
 
 
