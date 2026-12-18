@@ -1796,6 +1796,10 @@ async def test_exec_admission_help_policy_and_hop_budget_edges(monkeypatch: pyte
         # A named caller below list at the head is told nothing stands there.
         cy = Authority.of(Principal("cy"))
         assert (await fs.exec("/mcp", authority=cy)).errors[0].kind is ErrorKind.not_found
+        # A named caller who may list a server and not read it is refused at a path that is no tool.
+        await fs.grant("/mcp/srv", "dee", "list", authority=SYSTEM)
+        r_listed = await fs.exec("/mcp/srv", authority=Authority.of(Principal("dee")))
+        assert (r_listed.exit_code, r_listed.errors[0].kind) == (126, ErrorKind.permission_denied)
 
         # --help with stdin refused, --help with policy allowed and denied.
         r_help_stdin = await fs.exec("/mcp/srv/tools/act", ["--help"], stdin=b"x", authority=bob)
