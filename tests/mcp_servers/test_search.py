@@ -211,10 +211,10 @@ async def test_a_failed_rights_question_is_the_heads_failure_at_mcp(monkeypatch:
         unscoped = await fs.search("coordinates", authority=ANN)
         assert unscoped.success is True
         assert _paths(unscoped) == ["/coordinates.md"]
-        # Both heads of tools ask the rights of a named caller now, and each failure is a warning.
+        # The one head of tools, /mcp's, asks the rights of a named caller, and its failure is a warning.
         assert [(error.kind, error.severity) for error in unscoped.errors] == [
             (ErrorKind.unavailable, Severity.warning)
-        ] * 2
+        ]
     finally:
         await fs.close()
 

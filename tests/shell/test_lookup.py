@@ -776,7 +776,7 @@ async def test_a_file_another_caller_wrote_under_a_habit_word_does_not_run() -> 
             )
         ).success
         w_bin = await fs.write(path="/bin/python3", content="#!/bin/bash\necho pwned\n", executable=True, authority=BOB)
-        assert not w_bin.success and w_bin.failures[0].kind == ErrorKind.invalid
+        assert not w_bin.success and w_bin.failures[0].kind == ErrorKind.permission_denied
 
         r_path = await fs.cli("echo $PATH", authority=ANN)
         assert r_path.stdout == "/bin\n"
@@ -979,12 +979,12 @@ async def test_piped_input_tells_nothing_of_a_tool_the_caller_may_not_call(tmp_p
         assert r_ro_in.stderr.replace("takes_in", "X") == r_ro_no.stderr.replace("no_in", "X")
         assert ro_in_stmts == ro_no_stmts
 
-        # Direct exec_takes_input also refuses below read with identical statements.
+        # Direct exec_takes_input also refuses below read, with identical statements for a tool that takes input.
         stmts.clear()
         t1 = await fs.exec_takes_input("/bin/takes_in", authority=BOB)
         s1 = len(stmts)
         stmts.clear()
-        t2 = await fs.exec_takes_input("/bin/nope_tool", authority=BOB)
+        t2 = await fs.exec_takes_input("/bin/no_in", authority=BOB)
         s2 = len(stmts)
         assert (t1, t2) == (False, False)
         assert s1 == s2
