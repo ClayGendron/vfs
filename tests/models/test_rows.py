@@ -52,6 +52,7 @@ from vfs.models.rows import (
     MODEL_COLUMN_RENAMES,
     MODEL_FIELD_ONLY,
     MODEL_OWNER_FIELDS,
+    PATH_RANGE_TYPE,
     SCHEMA_FORMAT_VERSION,
     TABLE_FAMILY_CACHE,
     ULID_LENGTH,
@@ -234,9 +235,6 @@ class TestBuildVFSTables:
             "vfs_grants",
             "vfs_memberships",
             "vfs_principal_closure",
-            "vfs_rights_span_state",
-            "vfs_rights_spans",
-            "vfs_rights_roads",
             "vfs_rights_history",
             "vfs_rights_history_subjects",
             "vfs_trash_history",
@@ -267,35 +265,44 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
         assert keys["ix_vfs_entries_owner_id"] == ["owner_id", "path"]
-        road_indexes = {
-            str(index.name): [column.name for column in index.columns] for index in tables.caller_roads.indexes
-        }
-        assert road_indexes["ix_vfs_rights_roads_child_cov"] == [
-            "principal_id",
-            "stamp",
-            "keeps_folders",
-            "child_path",
-            "sample_root",
-        ]
-        assert road_indexes["ix_vfs_rights_roads_child"] == ["principal_id", "stamp", "keeps_folders", "child_path"]
-        for url, expected_name in (
-            ("sqlite://", "ix_vfs_rights_roads_child_cov"),
-            ("postgresql://", "ix_vfs_rights_roads_child"),
-        ):
-            emitted: list[str] = []
-            mock = create_mock_engine(url, lambda sql, *a, _m=emitted, **kw: _m.append(str(sql)))
-            tables.caller_roads.create(mock, checkfirst=False)
-            assert any(expected_name in s for s in emitted)
-            other = (
-                "ix_vfs_rights_roads_child_cov"
-                if expected_name == "ix_vfs_rights_roads_child"
-                else "ix_vfs_rights_roads_child "
-            )
-            assert not any(other in s for s in emitted)
 
-    def test_the_schema_format_is_44(self) -> None:
+    def test_the_schema_format_is_43(self) -> None:
         # Adds path-ordered lex_ordinal, prefix-summed vfs_lex_entry_ranges, and vfs_lex_drift.
-        assert SCHEMA_FORMAT_VERSION == 44
+        assert SCHEMA_FORMAT_VERSION == 43
+
+    def test_the_grants_key_carries_the_level_on_postgres_alone(self, tables: VFSTables) -> None:
+        """Guards: a statement reading a caller's grants at a level visiting the table for each row's level."""
+        [key] = [index for index in tables.grants.indexes if index.name == "uq_vfs_grants_key"]
+        assert key.unique and [column.name for column in key.columns] == ["principal_id", "path_prefix"]
+        on_postgres = str(CreateIndex(key).compile(dialect=postgresql.dialect()))
+        assert on_postgres.endswith("ON vfs_grants (principal_id, path_prefix) INCLUDE (level)"), on_postgres
+        on_sqlite = str(CreateIndex(key).compile(dialect=sqlite.dialect()))
+        assert on_sqlite == "CREATE UNIQUE INDEX uq_vfs_grants_key ON vfs_grants (principal_id, path_prefix)"
+
+    @pytest.mark.parametrize(
+        ("schema", "named"), [(None, PATH_RANGE_TYPE), ("Mount One", f'"Mount One".{PATH_RANGE_TYPE}')]
+    )
+    def test_postgres_alone_makes_the_path_range_type_with_the_grants(self, schema: str | None, named: str) -> None:
+        """Guards: a statement holding a caller's grants as ranges of paths with no type that orders by bytes."""
+
+        def emitted(url: str) -> list[str]:
+            statements: list[str] = []
+
+            def record(sql: object, *args: object, **kwargs: object) -> None:
+                statements.append(str(sql.compile(dialect=engine.dialect)))  # ty: ignore[missing-attribute]
+
+            engine = create_mock_engine(url, record)
+            build_vfs_tables(schema=schema).metadata.create_all(engine, checkfirst=False)
+            return statements
+
+        made = {url: emitted(url) for url in ("sqlite://", "postgresql://")}
+        assert [sql for sql in made["sqlite://"] if PATH_RANGE_TYPE in sql] == []
+        [created] = [sql for sql in made["postgresql://"] if PATH_RANGE_TYPE in sql]
+        assert f'CREATE TYPE {named} AS RANGE (subtype = text, collation = "C")' in created
+        # First touch may meet the type a rolled-back or repeated provision left: making it again is no failure.
+        assert created.startswith("DO $$") and "WHEN duplicate_object THEN NULL" in created
+        grants = [n for n, sql in enumerate(made["postgresql://"]) if "CREATE TABLE" in sql and "vfs_grants" in sql]
+        assert grants and grants[0] < made["postgresql://"].index(created)
 
     def test_the_family_holds_the_session_changes_table_its_key_and_its_one_index(self, tables: VFSTables) -> None:
         changes = tables.session_changes
@@ -590,15 +597,8 @@ class TestBuildVFSTables:
         assert cast("String", tables.edges.c.context.type).length == MAX_LINK_CONTEXT_LENGTH
         assert tables.edges.c.provenance.default is None
         by_name = {str(index.name): index for index in tables.edges.indexes}
-        assert [c.name for c in by_name["ix_vfs_edges_fwd"].columns] == ["source_id", "edge_type", "target_id"]
-        assert [c.name for c in by_name["ix_vfs_edges_rev"].columns] == ["target_id", "edge_type", "source_id"]
-        for name in ("ix_vfs_edges_fwd", "ix_vfs_edges_rev"):
-            assert list(by_name[name].dialect_options["postgresql"]["include"]) == [
-                "id",
-                "weight",
-                "distance",
-                "provenance",
-            ]
+        assert [c.name for c in by_name["ix_vfs_edges_fwd"].columns] == ["source_id", "edge_type"]
+        assert [c.name for c in by_name["ix_vfs_edges_rev"].columns] == ["target_id", "edge_type"]
 
     def test_single_parent_index_is_filtered_and_gated_by_dialect(self, tables: VFSTables) -> None:
         # Emitted only where the engine has partial/filtered indexes; a plain
@@ -840,6 +840,12 @@ class TestULIDKey:
                 key.process_bind_param(invalid, dialect)
         assert key.process_bind_param(None, dialect) is None
         assert key.process_result_value(None, dialect) is None
+
+    @pytest.mark.parametrize("width", [0, 15, 17, 32])
+    def test_the_bytes_arm_refuses_a_value_that_is_not_sixteen_bytes(self, width: int) -> None:
+        """Guards: a stored id of the wrong width decoded as some other id rather than refused."""
+        with pytest.raises(ValueError, match="16 bytes"):
+            ULIDKey().process_result_value(b"\x01" * width, sqlite.dialect())
 
     def test_uuid_arm_round_trips_and_sorts_like_the_string(self) -> None:
         key = ULIDKey()

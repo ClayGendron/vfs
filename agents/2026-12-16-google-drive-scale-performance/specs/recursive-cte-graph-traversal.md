@@ -68,6 +68,10 @@ Update the `traverse` backend docstring and schema index summary to describe the
 1. **Inline `INCLUDE` columns on Postgres vs 3-column composite only.** Recommended: `INCLUDE (id, weight, distance, provenance)` on Postgres (pure index-only scan, reversible by dropping/recreating the index) and 3-column composite `(source_id, edge_type, target_id)` on SQLite (SQLite has no `INCLUDE` syntax, and adding the trailing ULID alone eliminates heap fetches on non-weighted traversals).
 2. **Fall back to iterative hops on `GENERIC` dialect.** Recommended: yes, keep the iterative frontier path on `GENERIC` (which does not guarantee recursive CTE planner behavior), using recursive CTE only where `profile.name in ("sqlite", "postgresql")`.
 
+## Review
+
+Reviewed twice. [The first review](../reviews/2026-12-16-code-review.md), of `fc2cb009`, found the statement wrong on a dense `meet` and far slower than the walk past one hop; the repair kept it for one hop alone, where it answers the default call. [The second review](../reviews/2026-12-17-code-review-one-hop-traversal.md), of `4e09acba`, found the one-hop statement right and without a leak, and found that on PostgreSQL it reads up to 137 times the walk's blocks on the default call, reads `vfs_entries` whole on versions 17 and later, and that the covering indexes double the write-ahead log of every edge write. It does not land as built. The second review names three answers, and which is taken is not decided: the statement as built, a plain one-hop join in its place, or no single statement and fewer statements in the walk.
+
 ## One line
 
 Add covering adjacency indexes on `vfs_edges` and execute bounded multi-hop `traverse` walks inside a single visibility-filtered `WITH RECURSIVE` CTE to cut statement counts and latency across both engines.

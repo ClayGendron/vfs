@@ -42,6 +42,7 @@ from sqlalchemy import (
     any_,
     bindparam,
     case,
+    collate,
     func,
     insert,
     literal,
@@ -69,6 +70,7 @@ from vfs.models.lexical import (
     score_blocks,
     select_blocks,
 )
+from vfs.models.rows import LEX_DOCS_ENTRY_INDEX
 from vfs.native import extension
 from vfs.offload import call_offloaded
 from vfs.storage.backends.database.bulk import bulk_insert_tuples
@@ -76,12 +78,13 @@ from vfs.storage.backends.database.dialects import chunked, upsert_constructor
 from vfs.storage.backends.database.membership import live_chunks, membership
 from vfs.storage.backends.database.ranges import (
     FULL_PIECES_TUPLE,
-    in_materialized_spans_counted,
     in_pieces,
+    in_restated_grants,
+    one_of,
     open_rows,
-    owner_in,
     pinned_join,
     point_rows,
+    restated_spans,
 )
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS
 from vfs.storage.grants import (
@@ -103,12 +106,13 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
     from concurrent.futures import Executor
 
-    from sqlalchemy import CTE, Column, ColumnElement, FromClause, Select, Subquery, Table
+    from sqlalchemy import Column, ColumnElement, FromClause, Select, Table
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.models.lexical import LexicalBuilder
     from vfs.models.rows import VFSTables
     from vfs.storage.backends.database.dialects import DialectProfile
+    from vfs.storage.backends.database.ranges import GrantsRead
     from vfs.storage.backends.database.rights import Visibility
 
 # One tokenize call's content payload (chars as the byte proxy): bounds a
@@ -917,16 +921,19 @@ def _open_range_arm(
 
 
 def _base_visible_stmt(tables: VFSTables, profile: DialectProfile, base: int, view: Visibility) -> Any:
-    """Single combined statement reading postures, drift, grant span seeks, and owner-floor ranges."""
+    """Single combined statement reading postures, drift, grant span seeks, and owner-floor ranges.
+
+    The spans are sent as pieces, or, where the caller's statements read
+    its grants themselves (:attr:`~vfs.storage.backends.database.rights.Visibility.grants_read`),
+    restated by the statement from the grants and never sent.
+    """
     source = profile.range_source
     assert source is not None
     grants, drift, ranges, entry = tables.grants, tables.lex_drift, tables.lex_entry_ranges, tables.entry
     eid_type = drift.c.entry_id.type
     rights = view.rights
     span_pieces = rights.span_pieces()
-    mat = view.materialized
-    mat_rank = mat.rank_for(rights.level) if mat is not None else 0
-    caller_spans = tables.caller_spans
+    read = view.grants_read
 
     arms: list[Select[Any]] = [
         select(
@@ -948,25 +955,11 @@ def _base_visible_stmt(tables: VFSTables, profile: DialectProfile, base: int, vi
             sa_cast(null(), BigInteger).label("n3"),
         ).where(drift.c.epoch.in_([0, base])),
     ]
-    if span_pieces.points:
-        if mat_rank and mat is not None:
-            pt_src = (
-                select(caller_spans.c.lo)
-                .where(
-                    caller_spans.c.principal_id == mat.principal_id,
-                    caller_spans.c.stamp == mat.stamp,
-                    caller_spans.c.keeps_folders == mat.keeps_folders,
-                    caller_spans.c.level_rank == mat_rank,
-                    caller_spans.c.kind == "pt",
-                )
-                .subquery("m_lex_pts")
-            )
-            on_pt = and_(ranges.c.epoch == base, ranges.c.entry_path == pt_src.c.lo)
-            pt_join = pinned_join(pt_src, ranges, on_pt, profile)
-        else:
-            pt_rows, pt_val = point_rows(span_pieces.points, source, alias="l_pts")
-            on_pt = and_(ranges.c.epoch == base, ranges.c.entry_path == pt_val)
-            pt_join = pinned_join(pt_rows, ranges, on_pt, profile)
+    if read is not None:
+        arms.append(_restated_range_arm(ranges, read, base, profile, eid_type))
+    if read is None and span_pieces.points:
+        pt_rows, pt_val = point_rows(span_pieces.points, source, alias="l_pts")
+        on_pt = and_(ranges.c.epoch == base, ranges.c.entry_path == pt_val)
         arms.append(
             select(
                 literal(2).label("arm"),
@@ -976,48 +969,24 @@ def _base_visible_stmt(tables: VFSTables, profile: DialectProfile, base: int, vi
                 ranges.c.ord_lo.label("n1"),
                 ranges.c.ord_hi.label("n2"),
                 sa_cast(ranges.c.entry_dl, BigInteger).label("n3"),
-            ).select_from(pt_join)
+            ).select_from(pinned_join(pt_rows, ranges, on_pt, profile))
         )
-    if span_pieces.opens:
-        if mat_rank and mat is not None:
-            rng_src: FromClause = (
-                select(caller_spans.c.lo, caller_spans.c.hi)
-                .where(
-                    caller_spans.c.principal_id == mat.principal_id,
-                    caller_spans.c.stamp == mat.stamp,
-                    caller_spans.c.keeps_folders == mat.keeps_folders,
-                    caller_spans.c.level_rank == mat_rank,
-                    caller_spans.c.kind == "rng",
-                )
-                .subquery("m_lex_rng")
-            )
-            lo_col: ColumnElement[Any] = rng_src.c.lo
-            hi_col: ColumnElement[Any] = rng_src.c.hi
-        else:
-            rng_src, lo_col, hi_col = open_rows(span_pieces.opens, source)
+    if read is None and span_pieces.opens:
+        rng_src, lo_col, hi_col = open_rows(span_pieces.opens, source)
         arms.append(_open_range_arm(ranges, rng_src, lo_col, hi_col, base, profile, eid_type))
     owner_pieces = rights.owner_road_pieces()
     if owner_pieces:
         not_in_spans: ColumnElement[bool] | None = None
-        if span_pieces.points or span_pieces.opens:
-            if mat_rank and mat is not None:
-                in_mat, _ = in_materialized_spans_counted(
-                    entry.c.path,
-                    caller_spans,
-                    mat,
-                    mat_rank,
-                    has_points=bool(span_pieces.points),
-                    has_opens=bool(span_pieces.opens),
-                )
-                not_in_spans = not_(in_mat)
-            else:
-                not_in_spans = not_(in_pieces(entry.c.path, span_pieces, profile))
+        if read is not None:
+            not_in_spans = not_(in_restated_grants(entry.c.path, read, profile)[0])
+        elif span_pieces.points or span_pieces.opens:
+            not_in_spans = not_(in_pieces(entry.c.path, span_pieces, profile))
         grouped: dict[Pieces, list[str]] = {}
         for owner, found in owner_pieces:
             if found.points or found.opens:
                 grouped.setdefault(found, []).append(owner)
         for found, group_owners in grouped.items():
-            conds: list[ColumnElement[bool]] = [owner_in(entry.c.owner_id, group_owners, profile)]
+            conds: list[ColumnElement[bool]] = [one_of(entry.c.owner_id, group_owners, profile)]
             if not_in_spans is not None:
                 conds.append(not_in_spans)
             if (found.points, found.opens) != FULL_PIECES_TUPLE:
@@ -1039,6 +1008,46 @@ def _base_visible_stmt(tables: VFSTables, profile: DialectProfile, base: int, vi
                 .where(*conds)
             )
     return union_all(*arms)
+
+
+def _restated_range_arm(
+    ranges: Table, read: GrantsRead, base: int, profile: DialectProfile, drift_eid_type: Any
+) -> Select[Any]:
+    """Prefix-sum seeks over the spans the statement restates from the caller's grants: two seeks a range."""
+    assert profile.target_seek == "lateral", "a statement reads grants only where a seek is spelled as a lateral"
+    found = restated_spans(read)
+    lo, hi = collate(func.lower(found.c.r), "C"), collate(func.upper(found.c.r), "C")
+    r_first, r_last = ranges.alias("rf"), ranges.alias("rl")
+
+    def inside(path: ColumnElement[Any]) -> list[ColumnElement[bool]]:
+        # The closed bounds lead the seek; an open end costs one row read past it.
+        lower = or_(func.lower_inc(found.c.r), path > lo)
+        upper = or_(func.upper_inc(found.c.r), path < hi)
+        return [path >= lo, path <= hi, lower, upper]
+
+    first = (
+        select(r_first.c.ord_lo, r_first.c.entry_dl, r_first.c.prefix_dl)
+        .where(r_first.c.epoch == base, *inside(r_first.c.entry_path))
+        .order_by(r_first.c.entry_path.asc())
+        .limit(1)
+        .lateral("f_read")
+    )
+    last = (
+        select(r_last.c.ord_hi, r_last.c.prefix_dl)
+        .where(r_last.c.epoch == base, *inside(r_last.c.entry_path))
+        .order_by(r_last.c.entry_path.desc())
+        .limit(1)
+        .lateral("l_read")
+    )
+    return select(
+        literal(3).label("arm"),
+        sa_cast(null(), Text).label("t1"),
+        sa_cast(null(), Text).label("t2"),
+        sa_cast(null(), drift_eid_type).label("eid"),
+        first.c.ord_lo.label("n1"),
+        last.c.ord_hi.label("n2"),
+        (last.c.prefix_dl - first.c.prefix_dl + first.c.entry_dl).label("n3"),
+    ).select_from(found.join(first, true()).join(last, true()))
 
 
 def _extra_ranges_stmt(tables: VFSTables, profile: DialectProfile, base: int, found: Pieces) -> Any:
@@ -1195,14 +1204,8 @@ async def _resolve_delta_visible(
         delta_set = set(deltas)
         cap = sum(row.df for term in delta_terms for epoch, row in stats.slots[term] if epoch in delta_set)
         union, _ = engine.candidate_ids(groups, None, cap)
-    entries = view.entries()
-    if entries is not None:
-        n_delta, dl_delta, visible_set = await _visible_corpus_and_chunks(
-            session, tables, profile, deltas, entries, union, membership_budget
-        )
-    else:
-        n_delta, dl_delta = await _visible_corpus(session, tables, profile, deltas, view, membership_budget)
-        visible_set = await _visible_chunks(session, tables, profile, membership_budget, deltas, union, view)
+    n_delta, dl_delta = await _visible_corpus(session, tables, profile, deltas, view, membership_budget)
+    visible_set = await _visible_chunks(session, tables, profile, membership_budget, deltas, union, view)
     return n_delta, dl_delta, sorted(visible_set)
 
 
@@ -1376,59 +1379,6 @@ def _chunk_id_membership(
     return column.in_(select(u_rows.c.value).select_from(u_rows))
 
 
-async def _visible_corpus_and_chunks(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    live: Sequence[int],
-    visible: Subquery | CTE,
-    chunk_ids: Sequence[ChunkId],
-    membership_budget: int,
-) -> tuple[int, int, set[ChunkId]]:
-    """Visible ``(chunk count, total length, visible subset of chunk_ids)`` in one CTE statement per live slice.
-
-    The aggregate branch drives from *visible* via :func:`pinned_join` so SQLite
-    seeks ``ix_vfs_lex_docs_entry`` in proportion to visible entries rather than
-    scanning the whole epoch; the chunk-filter branch passes *chunk_ids* as a
-    single bound array/JSON parameter and probes the same materialized CTE.
-    """
-    docs = tables.lex_docs
-    on_agg = pinned_join(visible, docs, docs.c.entry_id == visible.c.entry_id, profile)
-    on_ids = docs.join(visible, visible.c.entry_id == docs.c.entry_id)
-    in_union = _chunk_id_membership(docs.c.chunk_id, chunk_ids, profile) if chunk_ids else None
-    count, total = 0, 0
-    kept: set[ChunkId] = set()
-    slice_width = max(1, (membership_budget - 5) // 2) if in_union is not None else membership_budget
-    for epochs in chunked(list(live), slice_width):
-        in_live = membership(docs.c.epoch, epochs, profile)
-        arm_agg = (
-            select(
-                literal(-1).label("cid"),
-                func.count().label("n"),
-                func.coalesce(func.sum(docs.c.dl), 0).label("dl"),
-            )
-            .select_from(on_agg)
-            .where(in_live)
-        )
-        if in_union is not None:
-            arm_ids = (
-                select(docs.c.chunk_id.label("cid"), literal(0).label("n"), literal(0).label("dl"))
-                .select_from(on_ids)
-                .where(in_live, in_union)
-            )
-            for row in await session.execute(union_all(arm_agg, arm_ids)):
-                if row.cid < 0:
-                    count += int(row.n)
-                    total += int(row.dl)
-                else:
-                    kept.add(int(row.cid))
-        else:
-            row = (await session.execute(arm_agg)).one()
-            count += int(row.n)
-            total += int(row.dl)
-    return count, total, kept
-
-
 async def _visible_corpus(
     session: AsyncSession,
     tables: VFSTables,
@@ -1437,23 +1387,39 @@ async def _visible_corpus(
     view: Visibility,
     membership_budget: int,
 ) -> tuple[int, int]:
-    """``(chunk count, total length)`` for callers without a range CTE (empty grants or generic floor)."""
+    """``(chunk count, total length)`` over the live set's chunks whose entry the view admits.
+
+    One aggregate over the chunks joined to the visible entries where the
+    dialect joins a range list, driven from the visible set so the docs are
+    sought in proportion to what the caller sees; otherwise one aggregate when the
+    predicate fits one statement, or each clause's rows read and
+    deduplicated here, since clauses overlap and a per-clause count
+    would double one. Each runs once per slice of the live set, summed.
+    """
     docs, entry = tables.lex_docs, tables.entry
     aggregate = (func.count(), func.coalesce(func.sum(docs.c.dl), 0))
+    visible = view.entries()
     joined = docs.join(entry, entry.c.entry_id == docs.c.entry_id)
-    clauses = view.clauses() or []
+    clauses = [] if visible is not None else view.clauses() or []
     fields = (docs.c.chunk_id, docs.c.dl, entry.c.path, *(entry.c[field] for field in sorted(RIGHTS_FIELDS)))
     count, total, lengths = 0, 0, {}
     for epochs in chunked(list(live), membership_budget):
         in_live = membership(docs.c.epoch, epochs, profile)
-        if len(clauses) == 1:
+        if visible is not None:
+            on_visible = pinned_join(visible, docs, docs.c.entry_id == visible.c.entry_id, profile)
+            stmt = select(*aggregate).select_from(on_visible).where(in_live)
+            if profile.live_index_hint is not None:
+                # Before the statistics load, SQLite reads a whole epoch per visible row; the hint holds the seek.
+                stmt = stmt.with_hint(docs, profile.live_index_hint.format(index=LEX_DOCS_ENTRY_INDEX), profile.name)
+        elif len(clauses) == 1:
             stmt = select(*aggregate).select_from(joined).where(in_live, clauses[0].predicate)
-            slice_count, slice_total = (await session.execute(stmt)).one()
-            count, total = count + int(slice_count), total + int(slice_total)
         else:
             for clause in clauses:
                 rows = await session.execute(select(*fields).select_from(joined).where(in_live, clause.predicate))
                 lengths.update((m["chunk_id"], m["dl"]) for m in rows.mappings() if view.holds(m, view.need))
+            continue
+        slice_count, slice_total = (await session.execute(stmt)).one()
+        count, total = count + int(slice_count), total + int(slice_total)
     return count + len(lengths), total + sum(lengths.values())
 
 
@@ -1488,20 +1454,14 @@ async def _visible_chunks(
     chunk_ids: Sequence[ChunkId],
     view: Visibility,
 ) -> set[ChunkId]:
-    """The *chunk_ids* whose entry the view admits, for callers without a range CTE."""
+    """The *chunk_ids* whose entry the view admits, resolved through the live set's doc rows."""
     docs, entry = tables.lex_docs, tables.entry
-    vis_filter = view.row_predicate(include_directories=False)
-    if vis_filter is not None and vis_filter[1] > max(0, membership_budget - 2) // 2:
-        vis_filter = None
-    vis_terms = (vis_filter[0],) if vis_filter is not None else ()
-    vis_binds = vis_filter[1] if vis_filter is not None else 0
-    room = max(2, membership_budget - vis_binds)
     visible: set[ChunkId] = set()
-    for epochs, chunk in live_chunks(live, list(chunk_ids), room):
+    for epochs, chunk in live_chunks(live, list(chunk_ids), membership_budget):
         stmt = (
             select(docs.c.chunk_id, entry.c.path, *(entry.c[field] for field in sorted(RIGHTS_FIELDS)))
             .select_from(docs.join(entry, entry.c.entry_id == docs.c.entry_id))
-            .where(membership(docs.c.epoch, epochs, profile), membership(docs.c.chunk_id, chunk, profile), *vis_terms)
+            .where(membership(docs.c.epoch, epochs, profile), membership(docs.c.chunk_id, chunk, profile))
         )
         visible.update(m["chunk_id"] for m in (await session.execute(stmt)).mappings() if view.holds(m, view.need))
     return visible

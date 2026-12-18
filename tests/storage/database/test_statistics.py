@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import aiosqlite
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.pool import QueuePool
 
@@ -32,7 +32,6 @@ from tests.support.database_helpers import _fresh_url, _url, _waits_out_every_lo
 from tests.support.plan_store import (
     PATH_INDEXES,
     PLAN_ARMS,
-    carries_rights,
     chunk_entries,
     chunk_page_plans,
     shipped_join_plan,
@@ -50,8 +49,10 @@ from vfs.results.kinds import ENGINE_ERROR_KEY
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import engine as engine_module
 from vfs.storage.backends.database import maintenance as maintenance_module
+from vfs.storage.backends.database.caller_rights import view_for
 from vfs.storage.backends.database.dialects import SQLITE
 from vfs.storage.backends.database.engine import STATISTICS_NAME
+from vfs.storage.backends.database.rights import Resolution, RightsCache, resolve_authority
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.sync import VirtualFileSystem
 
@@ -951,13 +952,24 @@ class TestPlannerStatistics:
         assert (await storage.write(entries=[late], authority=SYSTEM)).success is True
         await storage._host.settle_statistics()
         host = storage._host
+        async with host.session_factory() as session:
+            resolved = await resolve_authority(
+                session, host.tables, host.profile, host.membership_budget, reader, RightsCache()
+            )
+        assert isinstance(resolved, Resolution), resolved
+        # Twenty roots fit one row predicate, so the statement carries it once, whole.
+        row_filter = view_for(resolved, "read", host, reader, stamps=False).row_predicate()
+        assert row_filter is not None
+        # Compiled inside a read of the entries table, so its correlated subqueries render as the overlay's do.
+        within = select(host.tables.entry.c.entry_id).where(row_filter[0])
+        predicate = str(within.compile(dialect=host.engine.sync_engine.dialect)).split("\nWHERE ", 1)[1]
         selects = _recorded_selects(host.engine)
         found = await storage.grep(pattern="alpha", globs=tuple(f"{root}/**" for root in roots), authority=reader)
         assert found.success is True and len(found.rows) > 0
         overlay = [(statement, parameters) for statement, parameters in selects if "unlikely(" in statement]
         assert len(overlay) >= 1, [statement for statement, _ in selects]
         for statement, parameters in overlay:
-            assert carries_rights(statement), statement
+            assert statement.count(predicate) == 1, (predicate, statement)
             details = await _plan(storage, statement, parameters)
             entry_details = [detail for detail in details if "vfs_entries" in detail]
             assert entry_details, details

@@ -22,6 +22,7 @@ residue on an ephemeral-data stack, cleared by ``compose down``.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import os
 import shutil
@@ -53,7 +54,7 @@ from tests.support.partial_callers import BOB, SYSTEM
 from tests.support.plan_store import PlanBackend
 from tests.support.replay_contract import ReplayContract
 from tests.support.server_schemas import server_storage
-from tests.support.statements import is_statistics_statement
+from tests.support.statements import is_statistics_statement, recorded
 from tests.support.storage_contract import StorageContract
 from tests.support.vid_contract import VidContract
 from vfs.authority import Authority, Principal
@@ -63,14 +64,12 @@ from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
-from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database.bulk import bulk_insert, bulk_insert_mode
 from vfs.storage.backends.database.dialects import PGVECTOR_ITERATIVE_SCAN
 from vfs.storage.backends.database.embed import unit_vector
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.segments import path_segments
-from vfs.storage.backends.database.traverse import GraphRequest, Site, cte_frontier_statement, cte_meet_statement
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
 
@@ -889,6 +888,8 @@ DUPLICATES: Final = 300
 
 DUPLICATED_BODY: Final = "w001 w002 w003 w004 w005"
 
+CAROL: Final = Authority.of(Principal("carol"))
+
 Captured = tuple[str, Any, tuple[str, ...]]
 """A vector statement as the driver received it, its parameters, and the ``SET LOCAL`` settings run before it."""
 
@@ -946,6 +947,27 @@ async def _explain(storage: DatabaseStorage, captured: Captured, *, extra: tuple
     return (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
 
 
+async def _bulk_grants(storage: DatabaseStorage, principal: str, paths: list[str]) -> None:
+    """``read`` on each of *paths* for *principal*: rows for all but the last, the verb for the last."""
+    now = datetime.now(UTC)
+    rows = [
+        {
+            "principal_id": principal,
+            "path_prefix": p,
+            "level": "read",
+            "granted_by": "system",
+            "granted_at": now,
+            "revision": 1,
+        }
+        for p in paths[:-1]
+    ]
+    if rows:
+        async with storage._host.session_factory() as session, session.begin():
+            await session.execute(storage._host.tables.grants.insert(), rows)
+    granted = await storage.grant(path=Path(paths[-1]), principal=principal, level="read", authority=SYSTEM)
+    assert granted.success is True, granted.errors
+
+
 def _nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
     return [node, *(found for child in node.get("Plans", ()) for found in _nodes(child))]
 
@@ -999,6 +1021,29 @@ class TestPostgresVectorPlan:
             faults += [_unbounded_sorts(await _explain(wide, one, extra=INDEX_SCANS_OFF)) for one in found]
         assert len(faults) == 5
         assert faults == [[]] * 5, faults
+
+    @pytest.mark.parametrize("files", [10, 100, 1_000])
+    async def test_a_caller_of_many_single_file_grants_keeps_a_bounded_sort(self, files: int) -> None:
+        """Guards: a grant predicate the planner cannot estimate, which drove the read from every chunk in full.
+
+        Single-file grants never merge into fewer ranges, so each rung adds ranges as it adds grants. A recursive
+        walk of the row's ancestors is opaque to the planner's estimate; each clause's points and ranges are not.
+        """
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            entries = _planned_entries()
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            paths = [str(entry.path) for entry in entries[:: max(1, PLANNED_FILES // files)][:files]]
+            await _bulk_grants(storage, "carol", paths)
+            assert (await storage.rebuild()).success is True
+            async with storage._host.engine.begin() as conn:
+                await conn.exec_driver_sql("ANALYZE")
+            # Pin the above-threshold SQL vector plan; the exact Rust bypass would send no vector statement.
+            storage._host._profile = replace(storage._host.profile, exact_vector_threshold=0)
+            found = await _vector_statements(storage, [{"authority": CAROL}])
+            faults = [_unbounded_sorts(await _explain(storage, one)) for one in found]
+        assert found and faults == [[]] * len(found), faults
+        assert [statement for statement, _parameters, _settings in found if "WITH RECURSIVE" in statement] == []
 
 
 @pytest.mark.slow
@@ -1124,9 +1169,9 @@ class TestPostgresBlobColumn:
 
 
 @pytest.mark.postgres
-class TestPostgresGrantMaterialization:
-    async def test_revocation_posture_narrowing_membership_removal_and_lock_free_reads(self) -> None:
-        """On Postgres, materialized spans invalidate immediately on revoke/posture/membership and never block reads."""
+class TestPostgresCallerOfManyGrants:
+    async def test_a_revoke_a_narrowed_posture_and_a_removal_show_at_once_and_no_read_waits(self) -> None:
+        """Guards a caller of many grants shown a share a committed change took away, or a read queued behind one."""
         async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
             assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
             entries = [Entry(path=Path(f"/users/u{i:03d}/doc.txt"), content=f"needle {i}") for i in range(45)]
@@ -1163,20 +1208,14 @@ class TestPostgresGrantMaterialization:
             ).success is True
 
             alice = Authority.of(Principal("alice"))
-            # Warm + settle out-of-band materialization on Postgres.
-            warm = await storage.ls(path=Path("/users"), authority=alice)
-            assert warm.success is True
-            await host.settle_rights_materialization()
+            listed = await storage.ls(path=Path("/users"), authority=alice)
+            assert listed.success is True and len(listed.rows) == 42
+            globbed = await storage.glob(patterns=("/users/*",), authority=alice)
+            assert [str(r.path) for r in globbed.rows] == [str(r.path) for r in listed.rows]
+            grepped = await storage.grep(pattern="needle", authority=alice)
+            assert grepped.success is True and len(grepped.rows) == 42
 
-            # Verify materialized ls, glob, grep, and cold worker resolve all succeed on Postgres.
-            mat_ls = await storage.ls(path=Path("/users"), authority=alice)
-            assert [str(r.path) for r in mat_ls.rows] == [str(r.path) for r in warm.rows]
-            mat_glob = await storage.glob(patterns=("/users/*",), authority=alice)
-            assert [str(r.path) for r in mat_glob.rows] == [str(r.path) for r in warm.rows]
-            mat_grep = await storage.grep(pattern="needle", authority=alice)
-            assert mat_grep.success is True and len(mat_grep.rows) >= 40
-
-            # Hold an open rights-mutation transaction while materialized readers run concurrently.
+            # A rights change left open in another transaction: every read returns while it is held.
             async with host.session_factory() as writer_session, writer_session.begin():
                 await bump_revision(writer_session, host.tables)
                 ls_res, glob_res, read_res = await asyncio.gather(
@@ -1186,7 +1225,6 @@ class TestPostgresGrantMaterialization:
                 )
                 assert ls_res.success is True and glob_res.success is True and read_res.success is True
 
-            # Revoke direct share, remove group membership, and narrow posture -> zero leaked rows or roads.
             assert (await storage.revoke(path=Path("/users/u001/doc.txt"), principal="alice", authority=SYSTEM)).success
             assert (await storage.remove_member(group="group:g1", member="alice", authority=SYSTEM)).success is True
             assert (
@@ -1195,98 +1233,126 @@ class TestPostgresGrantMaterialization:
             after_ls = await storage.ls(path=Path("/users"), authority=alice)
             after_glob = await storage.glob(patterns=("/users/*",), authority=alice)
             for shown in ({str(r.path) for r in after_ls.rows}, {str(r.path) for r in after_glob.rows}):
-                assert "/users/u001" not in shown
-                assert "/users/u042" not in shown
-                assert "/users/u043" not in shown
+                assert len(shown) == 39
+                assert shown.isdisjoint({"/users/u001", "/users/u042", "/users/u043"})
+            after_grep = await storage.grep(pattern="needle", authority=alice)
+            assert after_grep.success is True and len(after_grep.rows) == 39
 
-            # Settle latest stamp and verify rebuild() sweeps stale stamps cleanly on Postgres.
-            await host.settle_rights_materialization()
-            assert (await storage.rebuild()).success is True
-            async with host.session_factory() as session:
-                remaining = (
-                    await session.execute(select(func.count()).select_from(host.tables.caller_span_state))
-                ).scalar_one()
-            assert remaining == 1
 
-    async def test_repeatable_read_snapshot_race_never_loses_shared_rows(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A concurrent materialization commit after a REPEATABLE READ snapshot opens never drops shared rows."""
-        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
-            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
-            entries = [Entry(path=Path(f"/users/u{i:03d}/doc.txt"), content=f"needle {i}") for i in range(42)]
-            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
-            host = storage._host
-            async with host.session_factory() as session, session.begin():
-                now = datetime.now(UTC)
-                rev = await bump_revision(session, host.tables)
-                await session.execute(
-                    insert(host.tables.grants),
-                    [
-                        {
-                            "principal_id": "alice",
-                            "path_prefix": f"/users/u{i:03d}/doc.txt" if i % 2 else f"/users/u{i:03d}",
-                            "level": "read",
-                            "granted_by": "system",
-                            "granted_at": now,
-                            "revision": rev,
-                        }
-                        for i in range(40)
-                    ],
-                )
-                await session.execute(
-                    insert(host.tables.principal_revisions).values(principal_id="alice", revision=rev)
-                )
+_TRAVERSE_LEGS = [
+    pytest.param("sqlite", id="sqlite"),
+    pytest.param("VFS_TEST_POSTGRES_URL", id="postgres", marks=pytest.mark.postgres),
+]
 
-            alice = Authority.of(Principal("alice"))
-            # Warm RightsCache WITHOUT allowing background materialization to commit yet.
-            queued: list[tuple[Any, ...]] = []
-            real_req = host.request_rights_materialization
-            monkeypatch.setattr(host, "request_rights_materialization", lambda *a, **kw: queued.append((a, kw)))
-            first_ls = await storage.ls(path=Path("/users"), authority=alice)
-            assert first_ls.success is True and len(first_ls.rows) == 40
-            assert queued
-            monkeypatch.undo()
+# A chain a → b → c → d → e, with x → b beside it: every level of a walk from a has its own nodes.
+_CHAIN: Final = ("/t/a.md", "/t/b.md", "/t/c.md", "/t/d.md", "/t/e.md")
 
-            # Interleave: pin read snapshot S1 inside _revalidate, commit materialization at S2 > S1 on another conn!
-            real_reval = rights_module._revalidate
-            fired = [False]
 
-            async def racing_revalidate(*args: Any, **kwargs: Any) -> Any:
-                res = await real_reval(*args, **kwargs)
-                if not fired[0]:
-                    fired[0] = True
-                    a, kw = queued[-1]
-                    real_req(*a, **kw)
-                    await host.settle_rights_materialization()
-                return res
+def _traverse_storage(leg: str) -> AbstractAsyncContextManager[DatabaseStorage]:
+    return _closing(InMemoryStorage()) if leg == "sqlite" else _server_storage(leg)
 
-            monkeypatch.setattr(rights_module, "_revalidate", racing_revalidate)
-            raced_ls = await storage.ls(path=Path("/users"), authority=alice)
-            assert raced_ls.success is True and len(raced_ls.rows) == 40
-            monkeypatch.undo()
 
-            # Also test cold-resolve + grep race on a fresh stamp: commit materialization during _fetch_cold_rights.
-            assert (
-                await storage.grant(path=Path("/users/u040/doc.txt"), principal="alice", level="read", authority=SYSTEM)
-            ).success
-            storage._rights._cached.clear()
-            storage._rights._held = 0
-            real_cold = rights_module._fetch_cold_rights
-            fired_grep = [False]
+async def _traverse_chain(storage: DatabaseStorage) -> None:
+    paths = (*_CHAIN, "/t/x.md")
+    assert (await storage.write(entries=[Entry(path=Path(p), content="x") for p in paths], parents=True)).success
+    pairs = [*itertools.pairwise(_CHAIN), ("/t/x.md", "/t/b.md")]
+    edges = [Edge(source=Path(a), target=Path(b), edge_type="refs") for a, b in pairs]
+    assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
 
-            async def racing_cold(*args: Any, **kwargs: Any) -> Any:
-                res = await real_cold(*args, **kwargs)
-                if not fired_grep[0]:
-                    fired_grep[0] = True
-                    # Commit materialization on a separate connection AFTER S1 already probed vfs_rights_span_state.
-                    a, _kw = queued[-1]
-                    real_req(a[0], res[0], a[2], a[3])
-                    await host.settle_rights_materialization()
-                return res
 
-            monkeypatch.setattr(rights_module, "_fetch_cold_rights", racing_cold)
-            raced_grep = await storage.grep(pattern="needle", authority=alice)
-            assert raced_grep.success is True and len(raced_grep.rows) == 41
-            monkeypatch.undo()
+def _selects(statements: list[str]) -> list[str]:
+    return [sql for sql in statements if sql.lstrip().upper().startswith(("SELECT", "WITH"))]
+
+
+def _hops(statements: list[str]) -> list[str]:
+    return [sql for sql in statements if "vfs_edges" in sql and "vfs_entries" in sql]
+
+
+class TestTraverseStatements:
+    """What a walk sends, counted by the statement spy on each engine: statements and rows, never a clock."""
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_a_level_that_follows_both_directions_is_one_hop_statement(self, leg: str) -> None:
+        """Guards: the two directions of a level sent as two statements, one round trip each."""
+        async with _traverse_storage(leg) as storage:
+            await _traverse_chain(storage)
+            walked = recorded(storage)
+            answer = await storage.traverse(method="neighborhood", path=Path(_CHAIN[0]), depth=3, limit=None)
+            assert {str(node.path): node.depth for node in answer.nodes} == {
+                "/t/a.md": 0,
+                "/t/b.md": 1,
+                "/t/c.md": 2,
+                "/t/x.md": 2,
+                "/t/d.md": 3,
+            }
+            assert len(_hops(walked)) == 3
+            walked.clear()
+            met = await storage.traverse(method="meet", paths=[Path(_CHAIN[0]), Path(_CHAIN[3])], depth=None)
+            assert {str(node.path) for node in met.nodes} == set(_CHAIN[:4])
+            assert len(_hops(walked)) == 2
+            walked.clear()
+            single = await storage.traverse(method="outbound", path=Path(_CHAIN[0]), depth=3, limit=None)
+            assert len(single.nodes) == 4 and len(_hops(walked)) == 3
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_the_default_call_beside_a_much_linked_node_fetches_only_the_edges_it_has_not_seen(
+        self, leg: str
+    ) -> None:
+        """Guards: the induced fetch selecting every edge of an unexpanded node and judging the far end in Python.
+
+        The leaf's two neighbours are unexpanded; the one edge between them is the only edge the hop
+        did not see, whichever way the walk goes, and the much-linked neighbour's 200 others are not shown.
+        """
+        async with _traverse_storage(leg) as storage:
+            leaf, linked, other = "/m/leaf.md", "/m/linked.md", "/m/other.md"
+            fan = [f"/m/f{i:03d}.md" for i in range(200)]
+            entries = [Entry(path=Path(p), content="x") for p in (leaf, linked, other, *fan)]
+            assert (await storage.write(entries=entries, parents=True)).success is True
+            pairs = [(linked, leaf), (other, leaf), (linked, other), *((linked, p) for p in fan)]
+            edges = [Edge(source=Path(a), target=Path(b), edge_type="refs") for a, b in pairs]
+            assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+            for method in ("neighborhood", "inbound"):
+                shipped = _Fetched(storage)
+                try:
+                    answer = await storage.traverse(method=method, path=Path(leaf))
+                finally:
+                    shipped.close()
+                assert [str(node.path) for node in answer.nodes] == [leaf, linked, other]
+                shown = {(str(edge.source), str(edge.target)) for edge in answer.edges}
+                assert shown == {(linked, leaf), (other, leaf), (linked, other)}
+                induced = [rows for sql, rows in shipped.statements if "vfs_edges" in sql and "vfs_entries" not in sql]
+                # Either way the hop from the leaf saw its own edges; linked → other is the one left.
+                assert induced == [1], method
+                assert len(_selects([sql for sql, _rows in shipped.statements])) == 3
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_a_neighborhood_walk_of_depth_three_is_five_statements(self, leg: str) -> None:
+        """Guards: a level or the induced fetch sent as one statement per direction."""
+        async with _traverse_storage(leg) as storage:
+            await _traverse_chain(storage)
+            walked = recorded(storage)
+            answer = await storage.traverse(method="neighborhood", path=Path(_CHAIN[0]), depth=3, limit=None)
+            assert len(answer.nodes) == 5 and len(answer.edges) == 4
+            assert len(_selects(walked)) == 5
+            walked.clear()
+            single = await storage.traverse(method="outbound", path=Path(_CHAIN[0]), depth=3, limit=None)
+            assert len(single.nodes) == 4 and len(_selects(walked)) == 5
+
+
+class _Fetched:
+    """The statements one storage issues and the rows each returned, recorded while open."""
+
+    def __init__(self, storage: DatabaseStorage) -> None:
+        self.statements: list[tuple[str, int]] = []
+        self._engine = storage._host.engine.sync_engine
+        event.listen(self._engine, "after_cursor_execute", self._after)
+
+    def _after(self, conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+        if not is_statistics_statement(statement):
+            self.statements.append((statement, len(getattr(cursor, "_rows", None) or ())))
+
+    def close(self) -> None:
+        event.remove(self._engine, "after_cursor_execute", self._after)
 
 
 class _PgExplainAnalyze(Executable, ClauseElement):
@@ -1299,213 +1365,6 @@ class _PgExplainAnalyze(Executable, ClauseElement):
 @compiles(_PgExplainAnalyze, "postgresql")
 def _compile_pg_explain(element: _PgExplainAnalyze, compiler: Any, **kw: Any) -> str:
     return "EXPLAIN (ANALYZE, BUFFERS) " + str(compiler.process(element.element, **kw))
-
-
-@pytest.mark.postgres
-class TestPostgresRecursiveCteTraverse:
-    """Covering adjacency index-only scans, constant SQL counts, and opacity on real Postgres."""
-
-    async def test_recursive_cte_security_and_constant_statements_on_postgres(self) -> None:
-        """Hidden depth-1 nodes never leak depth-2 visible nodes across all modes; SQL count stays constant."""
-        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
-            entries = [
-                Entry(path=Path("/g/seed.md"), content="seed"),
-                Entry(path=Path("/g/secret.md"), content="secret"),
-                Entry(path=Path("/g/behind.md"), content="behind"),
-                Entry(path=Path("/g/a.md"), content="a"),
-                Entry(path=Path("/g/b.md"), content="b"),
-                Entry(path=Path("/g/target.md"), content="target"),
-                Entry(path=Path("/r/road_dir/child.md"), content="child"),
-                Entry(path=Path("/r/dead_dir/hidden.md"), content="hidden"),
-                *(Entry(path=Path(f"/pad/f{i:03d}.md"), content="x") for i in range(40)),
-            ]
-            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
-            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
-            for p in (
-                "/g/seed.md",
-                "/g/behind.md",
-                "/g/a.md",
-                "/g/b.md",
-                "/g/target.md",
-                "/r/road_dir/child.md",
-                *(f"/pad/f{i:03d}.md" for i in range(40)),
-            ):
-                assert (await storage.grant(path=Path(p), principal="bob", level="read", authority=SYSTEM)).success
-            edges = [
-                Edge(source=Path("/g/seed.md"), target=Path("/g/secret.md"), edge_type="refs"),
-                Edge(source=Path("/g/secret.md"), target=Path("/g/behind.md"), edge_type="refs"),
-                Edge(source=Path("/g/seed.md"), target=Path("/r/dead_dir"), edge_type="refs"),
-                Edge(source=Path("/r/dead_dir"), target=Path("/g/behind.md"), edge_type="refs"),
-                Edge(source=Path("/g/seed.md"), target=Path("/r/road_dir"), edge_type="refs"),
-                Edge(source=Path("/r/road_dir"), target=Path("/g/target.md"), edge_type="refs"),
-                Edge(source=Path("/g/seed.md"), target=Path("/g/a.md"), edge_type="refs"),
-                Edge(source=Path("/g/a.md"), target=Path("/g/b.md"), edge_type="refs"),
-                Edge(source=Path("/g/b.md"), target=Path("/g/target.md"), edge_type="refs"),
-            ]
-            assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
-            # Settle materialized spans & roads for bob.
-            assert (await storage.stat(path=Path("/g/seed.md"), authority=BOB)).success is True
-            await storage._host.settle_rights_materialization()
-            assert (await storage.stat(path=Path("/g/seed.md"), authority=BOB)).success is True
-
-            # Opacity across outbound, neighborhood, and meet.
-            out = await storage.traverse(method="outbound", path=Path("/g/seed.md"), depth=3, authority=BOB)
-            assert {str(n.path): n.depth for n in out.nodes} == {
-                "/g/seed.md": 0,
-                "/g/a.md": 1,
-                "/r/road_dir": 1,
-                "/g/b.md": 2,
-                "/g/target.md": 2,
-            }
-            nbr = await storage.traverse(method="neighborhood", path=Path("/g/seed.md"), depth=2, authority=BOB)
-            assert "/g/behind.md" not in {str(n.path) for n in nbr.nodes}
-            assert "/r/dead_dir" not in {str(n.path) for n in nbr.nodes}
-            blocked_meet = await storage.traverse(
-                method="meet", paths=[Path("/g/seed.md"), Path("/g/behind.md")], depth=3, authority=BOB
-            )
-            assert {str(n.path): n.depth for n in blocked_meet.nodes} == {"/g/seed.md": 0, "/g/behind.md": 0}
-            road_meet = await storage.traverse(
-                method="meet", paths=[Path("/g/seed.md"), Path("/g/target.md")], depth=3, authority=BOB
-            )
-            assert {str(n.path): n.depth for n in road_meet.nodes} == {
-                "/g/seed.md": 0,
-                "/g/target.md": 0,
-                "/r/road_dir": 1,
-            }
-
-            # Verify constant statement count (<= 3 SQL: revalidate + seeds + 1 CTE) across depths 1..4
-            # once no unmaterialized non-road directory triggers a fallback view.road() probe.
-            assert (
-                await storage.rmedge(
-                    edges=[Edge(source=Path("/g/seed.md"), target=Path("/r/dead_dir"), edge_type="refs")],
-                    authority=SYSTEM,
-                )
-            ).success
-            statements: list[str] = []
-
-            def record(_conn, _cursor, stmt, _params, _ctx, _many) -> None:
-                if not is_statistics_statement(stmt):
-                    statements.append(stmt)
-
-            sync = storage._host.engine.sync_engine
-            event.listen(sync, "before_cursor_execute", record)
-            try:
-                for depth in (1, 2, 3, 4):
-                    for method, paths in (
-                        ("outbound", [Path("/g/seed.md")]),
-                        ("neighborhood", [Path("/g/seed.md")]),
-                        ("meet", [Path("/g/seed.md"), Path("/g/target.md")]),
-                    ):
-                        statements.clear()
-                        res = await storage.traverse(method=method, paths=paths, depth=depth, authority=BOB)
-                        assert res.success is True
-                        assert len(statements) <= 3, (method, depth, len(statements), statements)
-            finally:
-                event.remove(sync, "before_cursor_execute", record)
-
-    async def test_postgres_explain_uses_index_only_scans_on_covering_edge_indexes(self) -> None:
-        """VACUUM ANALYZE + EXPLAIN (ANALYZE, BUFFERS) proves Index Only Scan with Heap Fetches: 0 on edge indexes."""
-        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
-            count = 400
-            entries = [Entry(path=Path(f"/e/n{i:04d}.md"), content="x") for i in range(count)]
-            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
-            edges = [
-                Edge(
-                    source=Path(f"/e/n{i:04d}.md"),
-                    target=Path(f"/e/n{(i + 1) % count:04d}.md"),
-                    edge_type="refs",
-                    weight=1.0,
-                    distance=0.5,
-                )
-                for i in range(count)
-            ]
-            assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
-            schema = storage._host.tables.edges.schema
-            assert schema is not None
-            async with storage._host.engine.connect() as conn:
-                ac = await conn.execution_options(isolation_level="AUTOCOMMIT")
-                vis_q = text("SELECT relpages, relallvisible FROM pg_class WHERE oid = to_regclass(:rel)")
-                for _ in range(30):
-                    await ac.execute(text(f"VACUUM ANALYZE {schema}.vfs_edges"))
-                    await ac.execute(text(f"VACUUM ANALYZE {schema}.vfs_entries"))
-                    e_pages, e_vis = (await ac.execute(vis_q, {"rel": f"{schema}.vfs_edges"})).one()
-                    n_pages, n_vis = (await ac.execute(vis_q, {"rel": f"{schema}.vfs_entries"})).one()
-                    if e_pages > 0 and e_vis >= e_pages and n_pages > 0 and n_vis >= n_pages:
-                        break
-                    await asyncio.sleep(0.2)
-
-            async with storage._host.session_factory() as session:
-                entry = storage._host.tables.entry
-                id0 = (
-                    await session.execute(select(entry.c.entry_id).where(entry.c.path == "/e/n0000.md"))
-                ).scalar_one()
-                id1 = (
-                    await session.execute(select(entry.c.entry_id).where(entry.c.path == "/e/n0004.md"))
-                ).scalar_one()
-                site = Site(
-                    storage._host.tables, storage._host.profile, storage._host.membership_budget, storage._host.mint
-                )
-                for method, ids, expected_indexes in (
-                    ("outbound", [id0], ("ix_vfs_edges_fwd",)),
-                    ("inbound", [id0], ("ix_vfs_edges_rev",)),
-                    ("neighborhood", [id0], ("ix_vfs_edges_fwd", "ix_vfs_edges_rev")),
-                    ("meet", [id0, id1], ("ix_vfs_edges_fwd", "ix_vfs_edges_rev")),
-                ):
-                    req = GraphRequest(method, 3, ("refs",), (), False, 100, frozenset({"path", "kind"}))
-                    stmt = (
-                        cte_meet_statement(site, req, ids, None, 2048)
-                        if method == "meet"
-                        else cte_frontier_statement(site, req, ids, None, 2048)
-                    )
-                    plan_text = "\n".join(row[0] for row in (await session.execute(_PgExplainAnalyze(stmt))).fetchall())
-                    for idx_name in expected_indexes:
-                        assert f"Index Only Scan using {idx_name}" in plan_text, (method, idx_name, plan_text)
-                    assert "Heap Fetches: 0" in plan_text, (method, plan_text)
-
-    async def test_postgres_max_width_road_index_and_large_edge_type_meet_stay_within_limits(self) -> None:
-        """Max-width UTF-8 principal + 1024-byte path fits Postgres B-tree cap; 6450-type meet stays within binds."""
-        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
-            # 1. Meet with 6,450 edge_types falls back to chunked iterative walk instead of overflowing binds.
-            assert (
-                await storage.write(
-                    entries=[Entry(path=Path("/m/a.md"), content="a"), Entry(path=Path("/m/b.md"), content="b")],
-                    parents=True,
-                    authority=SYSTEM,
-                )
-            ).success
-            assert (
-                await storage.mkedge(
-                    edges=[Edge(source=Path("/m/a.md"), target=Path("/m/b.md"), edge_type="t0000")],
-                    authority=SYSTEM,
-                )
-            ).success
-            many_types = tuple(f"t{i:04d}" for i in range(6_450))
-            met = await storage.traverse(
-                method="meet",
-                paths=[Path("/m/a.md"), Path("/m/b.md")],
-                depth=2,
-                edge_types=many_types,
-                authority=SYSTEM,
-            )
-            assert met.success is True
-            assert {str(n.path): n.depth for n in met.nodes} == {"/m/a.md": 0, "/m/b.md": 0}
-            assert len(met.edges) == 1
-
-            # 2. Insert a 255-char 4-byte UTF-8 principal and 1024-byte path directly into vfs_rights_roads.
-            long_principal = "😀" * 255
-            long_path = "/" + "a" * 1023
-            async with storage._host.session_factory() as session, session.begin():
-                await session.execute(
-                    insert(storage._host.tables.caller_roads).values(
-                        principal_id=long_principal,
-                        stamp=1,
-                        keeps_folders=0,
-                        parent_path="/",
-                        child_name="a" * 255,
-                        child_path=long_path,
-                        sample_root=long_path,
-                    )
-                )
 
 
 @pytest.mark.postgres

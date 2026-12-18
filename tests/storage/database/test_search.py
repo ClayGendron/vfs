@@ -9,11 +9,12 @@ in both worlds because the answer must not depend on which side served.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import threading
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +26,7 @@ from tests.support.database_helpers import AllowListSpy, _url, purge, writer_eng
 from tests.support.oracles.lexical import pure_overlay_postings, pure_score_blocks
 from tests.support.oracles.postings import decode_postings, decode_varints
 from tests.support.partial_callers import BOB, SYSTEM, partial_store
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import is_statistics_statement
 from vfs import deadline as deadline_module
 from vfs.authority import Authority, Principal
@@ -45,6 +47,7 @@ from vfs.storage.backends.database import grep as grep_module
 from vfs.storage.backends.database import indexing as indexing_module
 from vfs.storage.backends.database import lexical as lexical_module
 from vfs.storage.backends.database import maintenance as maintenance_module
+from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database import scope as scope_module
 from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE, membership_budget
@@ -64,7 +67,7 @@ from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.grants import GrantRow, pieces
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Sequence
+    from collections.abc import AsyncGenerator, Generator, Sequence
 
     from vfs.models import GrepHit
     from vfs.results import Ranking, Rows
@@ -2146,10 +2149,136 @@ class TestUnrendered:
         await storage.close()
 
 
-async def test_chunk_id_membership_and_tight_visible_chunks_fallback(
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+async def test_a_partial_callers_candidate_list_travels_in_slices_of_the_budget(
+    env_var: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: every candidate chunk sent in one array, a statement that grows with the terms' document frequency."""
+    budget = 8
+    async with _engine_leg(env_var) as storage:
+        files = [Entry(path=Path(f"/pub/f{n:02d}.md"), content=f"lantern {n}\n") for n in range(30)]
+        assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/pub"), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.rebuild()).success is True
+        monkeypatch.setattr(EngineHost, "membership_budget", property(lambda _self: budget))
+        lists: list[int] = []
+
+        def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+            values = parameters.values() if isinstance(parameters, dict) else parameters
+            lists.extend(len(found) for value in values if (found := _unpacked(value)) is not None)
+
+        engine = storage._host.engine.sync_engine
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            result = await storage.search(query="lantern", limit=30, authority=BOB)
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        assert result.success is True and len(result.rows) == 30, result.errors
+        assert lists and max(lists) <= budget, lists
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+@pytest.mark.parametrize("hybrid", [False, True], ids=["lexical", "hybrid"])
+async def test_a_partial_search_builds_the_clause_fan_only_where_a_leg_reads_it(
+    env_var: str | None, hybrid: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: the visibility clauses built on every partial search and thrown away where the visible set serves
+    the read, or built again by a second leg; built once at most, and only by the vector leg of an unfenced engine."""
+    embedder = HashEmbeddingProvider(16) if hybrid else None
+    async with _engine_leg(env_var, embedder=embedder) as storage:
+        files = [Entry(path=Path(f"/f{n}/doc.md"), content=f"lantern {n}\n") for n in range(4)]
+        assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        for folder in ("/f0", "/f2"):
+            assert (await storage.grant(path=Path(folder), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.rebuild()).success is True
+        # Above the exact bypass's threshold, so the vector leg reads through SQL as the pin counts.
+        monkeypatch.setattr(storage._host, "_profile", replace(storage._host.profile, exact_vector_threshold=0))
+        real = rights_module.visibility_clauses
+        builds: list[int] = []
+
+        def counting(*args: Any, **kwargs: Any) -> Any:
+            builds.append(1)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(rights_module, "visibility_clauses", counting)
+        result = await storage.search(query="lantern", authority=BOB)
+        assert result.success is True, result.errors
+        assert sorted(_paths(result)) == ["/f0/doc.md", "/f2/doc.md"]
+        read_by_a_leg = hybrid and storage._host.profile.range_fence is None
+        assert len(builds) == (1 if read_by_a_leg else 0)
+
+
+async def test_a_partial_callers_visible_corpus_seeks_the_docs_from_the_visible_set_on_sqlite(tmp_path: Any) -> None:
+    """Guards: the visible-corpus aggregate planned as a read of every doc row of the epoch with a probe of the
+    visible set, a cost in proportion to the corpus; it seeks the docs by entry from each visible row instead.
+    The base epoch's statistics are prefix sums, so the aggregate pinned is the delta epoch's."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    files = [Entry(path=Path(f"/d{n % 10}/f{n}.md"), content=f"lantern {n}\n") for n in range(200)]
+    files += [Entry(path=Path(f"/pub/p{n}.md"), content="lantern\n") for n in range(3)]
+    try:
+        assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/pub"), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.rebuild()).success is True
+        await _refreshed(storage, {f"/d{n % 10}/f{n}.md": f"lantern again {n}\n" for n in range(40)})
+        aggregates: list[tuple[str, Any]] = []
+
+        def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+            if "count(*)" in statement and "vfs_lex_docs" in statement:
+                aggregates.append((statement, parameters))
+
+        engine = storage._host.engine.sync_engine
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            result = await storage.search(query="lantern", authority=BOB)
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        assert result.success is True and len(result.rows) == 3, result.errors
+        [(statement, parameters)] = aggregates
+        async with storage._host.engine.connect() as conn:
+            plan = [str(row[-1]) for row in await conn.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)]
+        assert "SCAN visible" in plan, plan
+        outer = plan.index("SCAN visible")
+        [docs] = [line for line in plan if "vfs_lex_docs" in line]
+        assert docs == "SEARCH vfs_lex_docs USING INDEX ix_vfs_lex_docs_entry (epoch=? AND entry_id=?)", plan
+        assert plan.index(docs) > outer, plan
+    finally:
+        await storage.close()
+
+
+def _unpacked(value: Any) -> list[Any] | None:
+    """*value* as the list it binds, a list or a JSON array; ``None`` for a scalar."""
+    if isinstance(value, list | tuple):
+        return list(value)
+    if isinstance(value, str) and value.startswith("["):
+        try:
+            decoded = json.loads(value)
+        except ValueError:
+            return None
+        return decoded if isinstance(decoded, list) else None
+    return None
+
+
+@asynccontextmanager
+async def _engine_leg(env_var: str | None, **options: Any) -> AsyncGenerator[DatabaseStorage]:
+    """A fresh storage on SQLite in memory, or on the server *env_var* names, built with *options*."""
+    if env_var is not None:
+        async with server_storage(env_var, **options) as storage:
+            yield storage
+        return
+    storage = InMemoryStorage(**options)
+    try:
+        yield storage
+    finally:
+        await storage.close()
+
+
+async def test_chunk_id_membership_and_an_anonymous_callers_delta_chunks_at_a_tight_budget(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """_chunk_id_membership renders per-dialect binds and _visible_chunks falls back on tight budgets."""
+    """_chunk_id_membership renders per-dialect binds, and a delta epoch's visible chunks resolve at a budget of 2."""
     tables = build_vfs_tables()
     pg_sql = str(
         select(tables.lex_docs.c.chunk_id)
@@ -2164,7 +2293,6 @@ async def test_chunk_id_membership_and_tight_visible_chunks_fallback(
     )
     assert "json_each" in sq_sql
 
-    # Anonymous caller has empty personal grants -> takes _visible_chunks; membership_budget=2 drops row_predicate.
     anon = Authority.anonymous()
     storage = DatabaseStorage(url=_url(tmp_path))
     try:
@@ -2180,47 +2308,6 @@ async def test_chunk_id_membership_and_tight_visible_chunks_fallback(
         result = await storage.search(query="lantern", authority=anon)
         assert result.success is True, result.errors
         assert sorted(_paths(result)) == ["/pub/a.txt", "/pub/d.txt"]
-    finally:
-        await storage.close()
-
-
-async def test_visible_corpus_and_chunks_chunks_live_epochs_within_bind_budget(tmp_path: Any) -> None:
-    """_visible_corpus_and_chunks accounts for doubled in_live binds across UNION ALL arms."""
-    storage = DatabaseStorage(url=_url(tmp_path))
-    try:
-        entries = [
-            Entry(path=Path("/pub/a.txt"), content="lantern alpha beta"),
-            Entry(path=Path("/priv/b.txt"), content="lantern secret gamma"),
-        ]
-        assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
-        assert (await storage.set_posture(path=Path("/priv"), posture="none", authority=SYSTEM)).success is True
-        assert (await storage.grant(path=Path("/pub"), principal="bob", level="read", authority=SYSTEM)).success is True
-        assert (await storage.rebuild()).success is True
-        host = storage._host
-        async with host.session_factory() as session:
-            chunks = list((await session.execute(select(host.tables.chunks.c.id))).scalars())
-            epochs = list((await session.execute(select(host.tables.lex_docs.c.epoch).distinct())).scalars())
-            resolved = await resolve_authority(
-                session, host.tables, host.profile, host.membership_budget, BOB, cache=RightsCache()
-            )
-            assert isinstance(resolved, Resolution)
-            view = Visibility(
-                resolved, "read", host.tables, host.profile, host.membership_budget, host.parameter_budget
-            )
-            visible = view.entries()
-            assert visible is not None
-            # Tight budget forces multi-slice UNION ALL chunking and preserves exact corpus counts and chunk IDs.
-            padded_epochs = [*epochs, 9001, 9002, 9003, 9004]
-            count, total, kept = await lexical_module._visible_corpus_and_chunks(
-                session, host.tables, host.profile, padded_epochs, visible, chunks, 9
-            )
-            assert count == 1 and total > 0 and len(kept) == 1
-            # 20,000 live epochs would exceed SQLite's 32,766 variable cap if in_live binds were not halved.
-            wide_epochs = [*epochs, *range(10_000, 30_000)]
-            wide_count, wide_total, wide_kept = await lexical_module._visible_corpus_and_chunks(
-                session, host.tables, host.profile, wide_epochs, visible, chunks, host.membership_budget
-            )
-            assert (wide_count, wide_total, wide_kept) == (count, total, kept)
     finally:
         await storage.close()
 

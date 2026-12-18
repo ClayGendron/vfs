@@ -1,0 +1,309 @@
+caller	seeds	method	limit	mode	statements	rows	bytes	vm_steps(x100)	nodes
+system	leaf	outbound	10	stmt	3	1	255	5	1
+system	leaf	outbound	10	walk	3	1	255	4	1
+system	leaf	outbound	128	stmt	3	1	255	5	1
+system	leaf	outbound	128	walk	3	1	255	3	1
+system	leaf	outbound	None	stmt	3	1	255	4	1
+system	leaf	outbound	None	walk	3	1	255	3	1
+system	leaf	neighborhood	10	stmt	3	3	777	108	2
+system	leaf	neighborhood	10	walk	6	1003	136895	134	2
+system	leaf	neighborhood	128	stmt	3	3	777	108	2
+system	leaf	neighborhood	128	walk	6	1003	136895	134	2
+system	leaf	neighborhood	None	stmt	3	3	777	107	2
+system	leaf	neighborhood	None	walk	6	1003	136895	134	2
+system	n10	outbound	10	stmt	3	20	5298	24	10
+system	n10	outbound	10	walk	4	11	4235	10	10
+system	n10	outbound	128	stmt	3	21	5525	25	11
+system	n10	outbound	128	walk	4	11	4235	10	11
+system	n10	outbound	None	stmt	3	21	5525	24	11
+system	n10	outbound	None	walk	4	11	4235	9	11
+system	n10	neighborhood	10	stmt	3	20	5298	27	10
+system	n10	neighborhood	10	walk	6	31	6966	14	10
+system	n10	neighborhood	128	stmt	3	21	5525	27	11
+system	n10	neighborhood	128	walk	6	33	7228	13	11
+system	n10	neighborhood	None	stmt	3	21	5525	24	11
+system	n10	neighborhood	None	walk	6	33	7228	13	11
+system	n1k	outbound	10	stmt	3	1011	296710	1312	10
+system	n1k	outbound	10	walk	4	1002	397862	405	10
+system	n1k	outbound	128	stmt	3	1129	324014	1382	128
+system	n1k	outbound	128	walk	4	1002	397862	14536	128
+system	n1k	outbound	None	stmt	3	2003	526991	1706	1002
+system	n1k	outbound	None	walk	4	1002	397862	14562	1002
+system	n1k	neighborhood	10	stmt	3	1011	296710	1441	10
+system	n1k	neighborhood	10	walk	6	1021	400379	409	10
+system	n1k	neighborhood	128	stmt	3	1129	324014	1513	128
+system	n1k	neighborhood	128	walk	6	1261	432886	14585	128
+system	n1k	neighborhood	None	stmt	3	2003	526991	1837	1002
+system	n1k	neighborhood	None	walk	6	3011	671314	14954	1002
+system	hub	outbound	10	stmt	3	100010	29410348	130011	10
+system	hub	outbound	10	walk	4	100001	39716393	40006	10
+system	hub	outbound	128	stmt	3	100128	29437171	130082	128
+system	hub	outbound	128	walk	4	100001	39716393	54136	128
+system	hub	outbound	None	stmt	3	200001	52616393	170006	100001
+system	hub	outbound	None	walk	7	100001	39716393	99515	100001
+system	hub	neighborhood	10	stmt	3	100010	29410348	143011	10
+system	hub	neighborhood	10	walk	6	100013	39717944	40008	10
+system	hub	neighborhood	128	stmt	3	100128	29437171	143083	128
+system	hub	neighborhood	128	walk	6	100136	39734113	54171	128
+system	hub	neighborhood	None	stmt	3	200001	52616393	183007	100001
+system	hub	neighborhood	None	walk	12	201651	53549993	157282	100001
+system	64roots	outbound	10	stmt	3	704	204623	854	10
+system	64roots	outbound	10	walk	3	704	271560	14387	10
+system	64roots	outbound	128	stmt	3	768	219569	956	128
+system	64roots	outbound	128	walk	4	704	271560	28517	128
+system	64roots	outbound	None	stmt	3	1344	354120	1160	704
+system	64roots	outbound	None	walk	4	704	271560	28533	704
+system	64roots	neighborhood	10	stmt	3	704	204623	948	10
+system	64roots	neighborhood	10	walk	4	704	271560	14397	10
+system	64roots	neighborhood	128	stmt	3	768	219569	1051	128
+system	64roots	neighborhood	128	walk	6	834	289230	28551	128
+system	64roots	neighborhood	None	stmt	3	1344	354120	1255	704
+system	64roots	neighborhood	None	walk	6	1992	447860	28794	704
+g250	leaf	outbound	10	stmt	4	2	266	7	1
+g250	leaf	outbound	10	walk	4	2	266	5	1
+g250	leaf	outbound	128	stmt	4	2	266	8	1
+g250	leaf	outbound	128	walk	4	2	266	6	1
+g250	leaf	outbound	None	stmt	4	2	266	6	1
+g250	leaf	outbound	None	walk	4	2	266	4	1
+g250	leaf	neighborhood	10	stmt	4	4	788	124	2
+g250	leaf	neighborhood	10	walk	7	1004	136906	149	2
+g250	leaf	neighborhood	128	stmt	4	4	788	123	2
+g250	leaf	neighborhood	128	walk	7	1004	136906	147	2
+g250	leaf	neighborhood	None	stmt	4	4	788	122	2
+g250	leaf	neighborhood	None	walk	7	1004	136906	148	2
+g250	n10	outbound	10	stmt	4	4	776	52	2
+g250	n10	outbound	10	walk	5	3	647	44	2
+g250	n10	outbound	128	stmt	4	4	776	52	2
+g250	n10	outbound	128	walk	5	3	647	44	2
+g250	n10	outbound	None	stmt	4	4	776	49	2
+g250	n10	outbound	None	walk	5	3	647	45	2
+g250	n10	neighborhood	10	stmt	4	4	776	54	2
+g250	n10	neighborhood	10	walk	7	7	1166	46	2
+g250	n10	neighborhood	128	stmt	4	4	776	55	2
+g250	n10	neighborhood	128	walk	7	7	1166	45	2
+g250	n10	neighborhood	None	stmt	4	4	776	54	2
+g250	n10	neighborhood	None	walk	7	7	1166	45	2
+g250	n1k	outbound	10	stmt	4	10	2334	1951	5
+g250	n1k	outbound	10	walk	5	6	1818	1607	5
+g250	n1k	outbound	128	stmt	4	10	2334	1953	5
+g250	n1k	outbound	128	walk	5	6	1818	1608	5
+g250	n1k	outbound	None	stmt	4	10	2334	1950	5
+g250	n1k	outbound	None	walk	5	6	1818	1608	5
+g250	n1k	neighborhood	10	stmt	4	10	2334	2252	5
+g250	n1k	neighborhood	10	walk	7	15	3003	1609	5
+g250	n1k	neighborhood	128	stmt	4	10	2334	2252	5
+g250	n1k	neighborhood	128	walk	7	15	3003	1610	5
+g250	n1k	neighborhood	None	stmt	4	10	2334	2251	5
+g250	n1k	neighborhood	None	walk	7	15	3003	1610	5
+g250	hub	outbound	10	stmt	4	257	74707	191008	10
+g250	hub	outbound	10	walk	5	248	97972	157774	10
+g250	hub	outbound	128	stmt	4	375	102150	191551	128
+g250	hub	outbound	128	walk	5	248	97972	171907	128
+g250	hub	outbound	None	stmt	4	494	129706	192048	247
+g250	hub	outbound	None	walk	5	248	97972	171909	247
+g250	hub	neighborhood	10	stmt	4	257	74707	220995	10
+g250	hub	neighborhood	10	walk	7	260	99594	157777	10
+g250	hub	neighborhood	128	stmt	4	375	102150	221538	128
+g250	hub	neighborhood	128	walk	7	380	115972	171939	128
+g250	hub	neighborhood	None	stmt	4	494	129706	222035	247
+g250	hub	neighborhood	None	walk	7	500	132238	171972	247
+Traceback (most recent call last):
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 3926, in render_literal_value
+    return processor(value)
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/type_api.py", line 2067, in process
+    fixed_process_bind_param(value, dialect)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/src/vfs/models/rows.py", line 305, in process_bind_param
+    n = _ulid_to_int(value)
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/src/vfs/models/rows.py", line 358, in _ulid_to_int
+    return int.from_bytes(ULID.from_str(value).bytes, "big")
+                          ~~~~~~~~~~~~~^^^^^^^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/ulid/__init__.py", line 51, in wrapped
+    raise TypeError(message)
+TypeError: Value has to be of type str
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/tmp/claude-0/s/369549116152/scratchpad/agents/rev139b/perf_sqlite.py", line 104, in <module>
+    asyncio.run(main(sys.argv[1], len(sys.argv) > 2))
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196, in run
+    return runner.run(main)
+           ~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 726, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/tmp/claude-0/s/369549116152/scratchpad/agents/rev139b/perf_sqlite.py", line 95, in main
+    comp = stmt.compile(dialect=st._host.engine.dialect, compile_kwargs={"literal_binds": True})
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/elements.py", line 311, in compile
+    return self._compiler(dialect, **kw)
+           ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/elements.py", line 323, in _compiler
+    return dialect.statement_compiler(dialect, self, **kw)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 1462, in __init__
+    Compiled.__init__(self, dialect, statement, **kwargs)
+    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 902, in __init__
+    self.string = self.process(self.statement, **compile_kwargs)
+                  ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 948, in process
+    return obj._compiler_dispatch(self, **kwargs)
+           ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/visitors.py", line 138, in _compiler_dispatch
+    return meth(self, **kw)  # type: ignore  # noqa: E501
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 3069, in visit_compound_select
+    text = (" " + keyword + " ").join(
+        (
+    ...<4 lines>...
+        )
+    )
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 3071, in <genexpr>
+    c._compiler_dispatch(
+    ~~~~~~~~~~~~~~~~~~~~^
+        self, asfrom=asfrom, compound_index=i, **kwargs
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/visitors.py", line 138, in _compiler_dispatch
+    return meth(self, **kw)  # type: ignore  # noqa: E501
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 4963, in visit_select
+    text = self._compose_select_body(
+        text,
+    ...<6 lines>...
+        kwargs,
+    )
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 5112, in _compose_select_body
+    f._compiler_dispatch(
+    ~~~~~~~~~~~~~~~~~~~~^
+        self,
+        ^^^^^
+    ...<2 lines>...
+        **kwargs,
+        ^^^^^^^^^
+    )
+    ^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/ext/compiler.py", line 539, in <lambda>
+    lambda *arg, **kw: existing(*arg, **kw),
+                       ~~~~~~~~^^^^^^^^^^^^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/ext/compiler.py", line 592, in __call__
+    expr = fn(element, compiler, **kw)
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/src/vfs/storage/backends/database/ranges.py", line 402, in _render_range_join
+    left, right = compiler.process(element.left, **froms), compiler.process(element.right, **froms)
+                  ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 948, in process
+    return obj._compiler_dispatch(self, **kwargs)
+           ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/visitors.py", line 138, in _compiler_dispatch
+    return meth(self, **kw)  # type: ignore  # noqa: E501
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 4240, in visit_cte
+    inner = cte.element._compiler_dispatch(
+        self, asfrom=True, **kwargs
+    )
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/visitors.py", line 138, in _compiler_dispatch
+    return meth(self, **kw)  # type: ignore  # noqa: E501
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 4963, in visit_select
+    text = self._compose_select_body(
+        text,
+    ...<6 lines>...
+        kwargs,
+    )
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 5112, in _compose_select_body
+    f._compiler_dispatch(
+    ~~~~~~~~~~~~~~~~~~~~^
+        self,
+        ^^^^^
+    ...<2 lines>...
+        **kwargs,
+        ^^^^^^^^^
+    )
+    ^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/visitors.py", line 138, in _compiler_dispatch
+    return meth(self, **kw)  # type: ignore  # noqa: E501
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 4240, in visit_cte
+    inner = cte.element._compiler_dispatch(
+        self, asfrom=True, **kwargs
+    )
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/visitors.py", line 138, in _compiler_dispatch
+    return meth(self, **kw)  # type: ignore  # noqa: E501
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 3069, in visit_compound_select
+    text = (" " + keyword + " ").join(
+        (
+    ...<4 lines>...
+        )
+    )
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 3071, in <genexpr>
+    c._compiler_dispatch(
+    ~~~~~~~~~~~~~~~~~~~~^
+        self, asfrom=asfrom, compound_index=i, **kwargs
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/visitors.py", line 138, in _compiler_dispatch
+    return meth(self, **kw)  # type: ignore  # noqa: E501
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 4963, in visit_select
+    text = self._compose_select_body(
+        text,
+    ...<6 lines>...
+        kwargs,
+    )
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 5125, in _compose_select_body
+    t = self._generate_delimited_and_list(
+        select._where_criteria, from_linter=from_linter, **kwargs
+    )
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 2804, in _generate_delimited_and_list
+    return clauses[0]._compiler_dispatch(self, **kw)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/visitors.py", line 138, in _compiler_dispatch
+    return meth(self, **kw)  # type: ignore  # noqa: E501
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 3450, in visit_binary
+    return self._generate_generic_binary(
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        binary,
+        ^^^^^^^
+    ...<3 lines>...
+        **kw,
+        ^^^^^
+    )
+    ^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 3509, in _generate_generic_binary
+    + binary.right._compiler_dispatch(
+      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        self, eager_grouping=eager_grouping, **kw
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/visitors.py", line 138, in _compiler_dispatch
+    return meth(self, **kw)  # type: ignore  # noqa: E501
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 3763, in visit_bindparam
+    ret = self.render_literal_bindparam(
+        bindparam, within_columns_clause=True, **kwargs
+    )
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 3895, in render_literal_bindparam
+    to_update, replacement_expr = leep(
+                                  ~~~~^
+        bindparam,
+        ^^^^^^^^^^
+        value,
+        ^^^^^^
+        bind_expression_template=bind_expression_template,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 3316, in _literal_execute_expanding_parameter_literal_binds
+    replacement_expression = ", ".join(
+        self.render_literal_value(value, parameter.type)
+        for value in values
+    )
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 3317, in <genexpr>
+    self.render_literal_value(value, parameter.type)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py", line 3928, in render_literal_value
+    raise exc.CompileError(
+    ...<5 lines>...
+    ) from e
+sqlalchemy.exc.CompileError: Could not render literal value "b'\x01\xa2\x86\x1f\x86\xbd\xa4uH\xc1?\x8e\xda\x1c\xb4\xad'" with datatype BINARY(16); see parent stack trace for more detail.

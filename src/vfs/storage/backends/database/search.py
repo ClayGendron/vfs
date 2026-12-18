@@ -68,9 +68,10 @@ live, chunked entries that carry a vector. When a partial caller's wide
 search sees at most the dialect's ``exact_vector_threshold`` chunks
 (within the wire-byte cap) on a clean base epoch, the leg reads those
 chunks directly through their ordinal intervals and ranks exact cosine
-top-k in the Rust kernel (:func:`~vfs.models.vector.cosine_topk`); above
-the threshold, filtered ANN scans bound ``hnsw.max_scan_tuples`` and
-push the caller's visibility predicate directly into the scan.
+top-k in the Rust kernel (:func:`~vfs.models.vector.cosine_topk`). Above
+the threshold the leg takes the same ladder as the lexical one (an
+allow-list narrows it to per-chunk statements merged client-side; a wide
+scope fetches, gates, and deepens once).
 
 Entries out: each leg aggregates to entries by its best chunk (MaxP)
 and is normalised to the unit interval by its own law — cosine by its
@@ -112,7 +113,7 @@ from vfs.pattern_matching.grep import split_lines
 from vfs.results import ErrorKind, Ranking, ResultError, Severity, classified, refused
 from vfs.results.preview import select_preview
 from vfs.storage.backends.database.descent import reported_rows
-from vfs.storage.backends.database.dialects import PGVECTOR_ITERATIVE_SCAN, StaleSnapshot, arm_budget, chunked
+from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
 from vfs.storage.backends.database.distance import cosine_distance, nearest
 from vfs.storage.backends.database.indexing import current_generation, live_set, pointer_with_overlay
 from vfs.storage.backends.database.lexical import (
@@ -173,7 +174,7 @@ if TYPE_CHECKING:
     from vfs.pattern_matching import Body, GlobGates
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.reads import AdmittedScope
-    from vfs.storage.backends.database.rights import Visibility
+    from vfs.storage.backends.database.rights import Clause, Visibility
     from vfs.storage.backends.database.scope import Pushdown
     from vfs.vid import VidMint
 
@@ -901,10 +902,12 @@ async def _vector_leg(
     the union's, so every chunk's list is kept whole); a wide scope runs it once, gates the rows it fetched, and deepens
     once when the gate leaves fewer entries than asked. Scores are similarities (``1 - distance``), best first. Under a
     partial *view*, clean base-epoch wide queries whose visible chunk count and vector wire bytes stay within the
-    dialect's exact-cosine bypass thresholds rank in Rust via :func:`cosine_topk`; otherwise narrow scopes and wide
-    ``native_ann`` queries push the caller's single-statement row predicate when it fits the bind budget, wide exact
-    dialects join the caller's materialized ``visible`` CTE, and the generic floor or tight bind budgets fall back to
-    one statement per visibility clause merged by distance.
+    dialect's exact-cosine bypass thresholds rank in Rust via :func:`cosine_topk`. Otherwise a wide read on an engine
+    that fences the visible set (the profile's ``range_fence``) joins it once, the set computed before any chunk is
+    ranked; elsewhere each statement runs once per visibility clause — the distance is computed only on rows a clause
+    admits — and the lists merge by distance. On Postgres the joined set is misestimated and the planner sorts every
+    chunk before the join, so it keeps the clauses. Each ranked set is judged against the gates in one hop, and the
+    flag says whether every hop judged all its entries before the wall.
     """
     narrow = allow is not None and len(allow) <= SCOPE_ID_BUDGET
     clean_base = (
@@ -947,6 +950,8 @@ async def _vector_leg(
         )
 
     chunks, entry = tables.chunks, tables.entry
+    if vector.prelude is not None:
+        await session.execute(text(vector.prelude))
     distance = cosine_distance(dialect_name, chunks.c.embedding, vector.query).label("distance")
     columns = [
         chunks.c.id.label("chunk_id"),
@@ -954,9 +959,16 @@ async def _vector_leg(
         *(entry.c[field] for field in _CANDIDATE_FIELD_NAMES),
     ]
     kinds = kind_membership(entry)
+    # Where the engine fences the visible set, a wide partial read joins it once; elsewhere a
+    # planner may sort every chunk before the join, so each clause keeps its own bounded sort.
+    visible = None if view is None or narrow or profile.range_fence is None else view.entries()
+    source = chunks.join(entry, entry.c.entry_id == chunks.c.entry_id)
+    if visible is not None:
+        on_visible = pinned_join(visible, entry, entry.c.entry_id == visible.c.entry_id, profile)
+        source = on_visible.join(chunks, chunks.c.entry_id == entry.c.entry_id)
     base = (
         select(*columns)
-        .select_from(chunks.join(entry, entry.c.entry_id == chunks.c.entry_id))
+        .select_from(source)
         .where(
             chunks.c.embedding.isnot(None),
             entry.c.chunked,
@@ -965,40 +977,11 @@ async def _vector_leg(
         )
     )
     window_of = partial(nearest, distance=distance, chunk_id=chunks.c.id, approximate=False)
-    walked = False
-    filtered_ann = False
-    spend = 0
-    if view is None:
-        statements = [base]
-        walked = vector.tier == "native_ann"
-    else:
-        row_filter = view.row_predicate(include_directories=False)
-        available = membership_budget - scope.pushdown.binds - kinds.binds - 3
-        if narrow and row_filter is not None and row_filter[1] <= (available - 1) // 2:
-            statements = [base.where(row_filter[0])]
-            spend = row_filter[1]
-        elif not narrow and vector.tier == "native_ann" and row_filter is not None and row_filter[1] <= available:
-            statements = [base.where(row_filter[0])]
-            spend = row_filter[1]
-            filtered_ann = True
-        elif not narrow and (visible := view.entries()) is not None:
-            on_visible = pinned_join(visible, entry, entry.c.entry_id == visible.c.entry_id, profile).join(
-                chunks, chunks.c.entry_id == entry.c.entry_id
-            )
-            joined = (
-                select(*columns)
-                .select_from(on_visible)
-                .where(chunks.c.embedding.isnot(None), entry.c.chunked, kinds.predicate, *scope.pushdown.terms)
-            )
-            statements = [joined]
-        else:
-            clauses = view.clauses()
-            statements = [base] if clauses is None else [base.where(clause.predicate) for clause in clauses]
-            walked = vector.tier == "native_ann" and clauses is None
-            spend = max((clause.binds for clause in clauses or ()), default=0)
-
-    if vector.prelude is not None:
-        await session.execute(_vector_prelude_stmt(vector.prelude, depth, filtered_ann=filtered_ann))
+    clauses: list[Clause] | None = None if view is None or visible is not None else view.clauses()
+    statements = [base] if clauses is None else [base.where(clause.predicate) for clause in clauses]
+    # The index's shape only where the index serves the read; a clause or an allow-list keeps a bounded sort.
+    walked = vector.tier == "native_ann" and visible is None and clauses is None
+    spend = max((clause.binds for clause in clauses or ()), default=0)
 
     verdicts: dict[EntryId, int | None] = {}
 
@@ -1044,19 +1027,6 @@ async def _vector_leg(
         else:
             hit.chunks.append((mapping["chunk_id"], similarity))
     return hits, rows, finished
-
-
-def _vector_prelude_stmt(prelude: str, depth: int, *, filtered_ann: bool) -> Any:
-    """Session prelude before a vector query, sizing ``ef_search`` and ``max_scan_tuples`` on filtered ANN."""
-    if filtered_ann and prelude == PGVECTOR_ITERATIVE_SCAN:
-        ef = str(min(max(depth * 2, 100), 1000))
-        max_tuples = str(max(depth * 200, 20_000))
-        return select(
-            func.set_config("hnsw.iterative_scan", "relaxed_order", True),
-            func.set_config("hnsw.ef_search", ef, True),
-            func.set_config("hnsw.max_scan_tuples", max_tuples, True),
-        )
-    return text(prelude)
 
 
 def _nearest(rows: Sequence[RowMapping], depth: int) -> list[RowMapping]:

@@ -24,22 +24,19 @@ if TYPE_CHECKING:
 STATISTICS_NAME = "vfs_statistics"
 """The savepoint name, the analysis pass's begin tag and the connection-record key, all one word."""
 
-RIGHTS_MATERIALIZATION_NAME = "vfs_rights_materialization"
-"""The tag on background rights-materialization statements run out-of-band by the host."""
-
 STEP_BUCKET = 100
 """The SQLite virtual-machine steps one tick of :func:`sqlite_steps` counts."""
 
 
 def is_statistics_statement(sql: str) -> bool:
-    """Whether *sql* is a host background maintenance statement rather than a verb's own."""
+    """Whether *sql* is one of the planner-statistics step's statements and not a verb's own."""
     text = sql.lstrip()
     upper = text.upper()
     if upper.startswith("ANALYZE "):
         return True
     if upper.startswith("PRAGMA") and ("OPTIMIZE" in upper or "INDEX_LIST" in upper):
         return True
-    return "sqlite_stat1" in text or STATISTICS_NAME in text or RIGHTS_MATERIALIZATION_NAME in text
+    return "sqlite_stat1" in text or STATISTICS_NAME in text
 
 
 class Recorded(list[str]):

@@ -2128,8 +2128,9 @@ async def test_the_fingerprint_costs_a_grep_no_statement(env_var: str | None, tm
         assert len(context.compiled.statement.selected_columns) == 2
         assert [b for b in binds if isinstance(b, str) and len(b) == 64] == []
         non_tx = [s for s in statements if not s[0].startswith("BEGIN")]
-        assert len(non_tx) == 12
-        assert len(statements) == (14 if env_var is None else 12)
+        # Postgres sends its range settings in each of the two transactions where SQLite sends BEGIN.
+        assert len(non_tx) == (12 if env_var is None else 14)
+        assert len(statements) == 14
 
 
 async def test_grep_partial_view_uses_row_predicate_and_matches_model_validate(

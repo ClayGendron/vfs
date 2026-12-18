@@ -1,0 +1,21 @@
+A sizes {'ix_vfs_edges_fwd': 2.99, 'ix_vfs_edges_rev': 10.0, 'uq_vfs_edges_src_tgt_type': 28.09, 'vfs_edges': 29.2}
+A write 2000 files (fs edges) blocks 117723 wal 6871999 statements 46
+A mkedge 10000 new blocks 126403 wal 11259110 statements 6
+A mkedge 10000 weight change blocks 193841 wal 14971965 statements 6
+A mkedge 10000 provenance change blocks 193320 wal 14729695 statements 6
+A weight updates 10000 hot 0 | provenance updates 10000 hot 44
+A rmedge 10000 blocks 52125 wal 1551158 statements 5
+B sizes {'ix_vfs_edges_fwd': 22.43, 'ix_vfs_edges_rev': 22.61, 'uq_vfs_edges_src_tgt_type': 28.09, 'vfs_edges': 29.2}
+B write 2000 files (fs edges) blocks 117900 wal 6953440 statements 46
+B mkedge 10000 new blocks 126457 wal 21111548 statements 6
+B mkedge 10000 weight change blocks 194430 wal 25150774 statements 6
+B mkedge 10000 provenance change blocks 193539 wal 24538846 statements 6
+B weight updates 10000 hot 0 | provenance updates 10000 hot 44
+B rmedge 10000 blocks 52121 wal 1551158 statements 5
+C sizes {'ix_vfs_edges_fwd': 29.34, 'ix_vfs_edges_rev': 30.37, 'uq_vfs_edges_src_tgt_type': 28.09, 'vfs_edges': 29.2}
+C write 2000 files (fs edges) blocks 117703 wal 6991239 statements 46
+C mkedge 10000 new blocks 126471 wal 24314011 statements 6
+C mkedge 10000 weight change blocks 193956 wal 28766816 statements 6
+C mkedge 10000 provenance change blocks 193303 wal 28246969 statements 6
+C weight updates 10000 hot 0 | provenance updates 10000 hot 44
+C rmedge 10000 blocks 52121 wal 1551158 statements 5

@@ -38,19 +38,11 @@ or removed, with what the entry was before. A row is written in the
 change's own transaction, names its session by the session's life and
 nothing else, and is removed only when that life is ended.
 
-``vfs_principal_closure`` holds the synchronously maintained transitive
-group closure for each member so cold rights resolution reads membership
-in one query. ``vfs_rights_span_state``, ``vfs_rights_spans``, and
-``vfs_rights_roads`` hold idempotent, out-of-band materialized visibility
-spans and grant-road edges per ``(principal_id, stamp, keeps_folders)`` for
-high-share callers so read verbs join server-side indexes without writing
-inside read transactions or re-binding large span lists per call; stale
-stamps are swept asynchronously during maintenance.
-
-``vfs_edges`` carries covering forward and reverse adjacency indexes
-(``ix_vfs_edges_fwd`` and ``ix_vfs_edges_rev``) over both endpoints and
-``edge_type``, with ``INCLUDE (id, weight, distance, provenance)`` on
-Postgres so graph traversals resolve adjacency through index-only scans.
+``vfs_principal_closure`` holds each member's groups, direct and inherited,
+written in the transaction of the membership change that moves them. Cold
+rights resolution reads a caller's groups from it in one statement, and a
+read statement joins it to ``vfs_grants`` to read a caller's grants itself,
+so no copy of them is kept per caller.
 
 Full-rebuild lexical epochs assign dense path-ordered ``lex_ordinal``
 values on ``vfs_lex_docs`` in ``(entry.path, chunk_index)`` order and
@@ -102,11 +94,8 @@ from vfs.models.vector import NativeEmbeddingConfig, VectorType
 from vfs.paths import MAX_PATH_LENGTH, MAX_SEGMENT_LENGTH
 
 if TYPE_CHECKING:
-    from sqlalchemy.engine import Connection, Dialect
+    from sqlalchemy.engine import Dialect
     from sqlalchemy.sql import FromClause
-    from sqlalchemy.sql.compiler import DDLCompiler
-    from sqlalchemy.sql.ddl import BaseDDLElement
-    from sqlalchemy.sql.schema import SchemaItem
     from sqlalchemy.types import TypeEngine
 
     from vfs.vid import Vid, VidMint
@@ -172,11 +161,15 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 44
+SCHEMA_FORMAT_VERSION: Final = 43
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
 LIVE_PATH_INDEX: Final = "ix_vfs_entries_live_path"
+LEX_DOCS_ENTRY_INDEX: Final = "ix_vfs_lex_docs_entry"
+
+PATH_RANGE_TYPE: Final = "vfs_path_range"
+"""The PostgreSQL range type over paths in bytewise order; its constructor function carries the same name."""
 
 # ULIDs render as 26 Crockford-base32 characters.
 ULID_LENGTH: Final = 26
@@ -317,7 +310,11 @@ class ULIDKey(TypeDecorator[str]):
     def process_result_value(self, value: Any, dialect: Dialect) -> str | None:
         if value is None:
             return None
-        return _int_to_ulid(value.int if _uuid_native(dialect) else int.from_bytes(value, "big"))
+        if _uuid_native(dialect):
+            return _int_to_ulid(value.int)
+        if len(value) != 16:
+            raise ValueError(f"a stored ULID is 16 bytes, not {len(value)}")
+        return _int_to_ulid(int.from_bytes(value, "big"))
 
 
 class ULIDBytes(TypeDecorator[bytes]):
@@ -430,9 +427,6 @@ class VFSTables(NamedTuple):
     grants: Table
     memberships: Table
     principal_closure: Table
-    caller_span_state: Table
-    caller_spans: Table
-    caller_roads: Table
     rights_history: Table
     rights_history_subjects: Table
     trash_history: Table
@@ -469,22 +463,6 @@ class VFSTables(NamedTuple):
             self.lex_stats,
             self.gram_epochs,
         )
-
-
-def _not_sqlite_ddl(
-    ddl: BaseDDLElement,
-    target: SchemaItem | str,
-    bind: Connection | None,
-    tables: list[Table] | None = None,
-    state: Any = None,
-    *,
-    dialect: Dialect,
-    compiler: DDLCompiler | None = None,
-    checkfirst: bool = False,
-) -> bool:
-    """Emit a DDL item on every non-SQLite dialect."""
-    del ddl, target, bind, tables, state, compiler, checkfirst
-    return dialect.name != "sqlite"
 
 
 @functools.lru_cache(maxsize=TABLE_FAMILY_CACHE)
@@ -775,22 +753,8 @@ def build_vfs_tables(
         # on every authored row.
         Column("context", String(MAX_LINK_CONTEXT_LENGTH)),
         UniqueConstraint("source_id", "target_id", "edge_type", name="uq_vfs_edges_src_tgt_type"),
-        # Covering adjacency indexes: both engines cover the far endpoint;
-        # Postgres INCLUDEs edge payload columns for index-only scans.
-        Index(
-            "ix_vfs_edges_fwd",
-            "source_id",
-            "edge_type",
-            "target_id",
-            postgresql_include=["id", "weight", "distance", "provenance"],
-        ),
-        Index(
-            "ix_vfs_edges_rev",
-            "target_id",
-            "edge_type",
-            "source_id",
-            postgresql_include=["id", "weight", "distance", "provenance"],
-        ),
+        Index("ix_vfs_edges_fwd", "source_id", "edge_type"),
+        Index("ix_vfs_edges_rev", "target_id", "edge_type"),
         # Single-parent hardening: at most one fs in-edge per entry, emitted
         # only where the engine has partial/filtered indexes; elsewhere the
         # conformance invariant is the declared floor.
@@ -960,7 +924,7 @@ def build_vfs_tables(
         Column("dl", Integer, nullable=False),
         # Dense 1-based ordinal assigned in (entry.path, chunk_index) order on full rebuild; NULL on deltas.
         Column("lex_ordinal", BigInteger, nullable=True),
-        Index("ix_vfs_lex_docs_entry", "epoch", "entry_id"),
+        Index(LEX_DOCS_ENTRY_INDEX, "epoch", "entry_id"),
         Index(
             "ix_vfs_lex_docs_ord",
             "epoch",
@@ -1072,10 +1036,12 @@ def build_vfs_tables(
         Column("granted_by", String(MAX_PRINCIPAL_ID_LENGTH), nullable=False),
         Column("granted_at", _timestamp(), nullable=False),
         Column("revision", BigInteger, nullable=False),
-        UniqueConstraint("principal_id", "path_prefix", name="uq_vfs_grants_key"),
+        # Every statement reads a principal's rows by this key, so the level rides in it where an index carries one.
+        Index("uq_vfs_grants_key", "principal_id", "path_prefix", unique=True, postgresql_include=["level"]),
         schema=schema,
         sqlite_autoincrement=True,
     )
+    _attach_path_range_ddl(grants)
 
     # Group memberships: *principal_id* is a direct member of *group_id*,
     # itself possibly a member of another group. The reverse index serves
@@ -1098,65 +1064,6 @@ def build_vfs_tables(
         Column("member_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
         Column("ancestor_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
         Index("ix_vfs_principal_closure_ancestor", "ancestor_id", "member_id"),
-        schema=schema,
-        sqlite_with_rowid=False,
-    )
-
-    # Commit markers for materialized per-caller span/road projections; written last in one transaction.
-    caller_span_state = Table(
-        "vfs_rights_span_state",
-        metadata,
-        Column("principal_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
-        Column("stamp", BigInteger, primary_key=True, autoincrement=False),
-        Column("keeps_folders", SmallInteger, primary_key=True, autoincrement=False),
-        Column("list_rank", SmallInteger, nullable=False),
-        Column("read_rank", SmallInteger, nullable=False),
-        Column("add_rank", SmallInteger, nullable=False),
-        Column("contribute_rank", SmallInteger, nullable=False),
-        Column("read_write_rank", SmallInteger, nullable=False),
-        Column("materialized_at", _timestamp(), nullable=False),
-        schema=schema,
-        sqlite_with_rowid=False,
-    )
-
-    # Materialized normalized grant spans (points and open ranges) per (principal, stamp, rung).
-    caller_spans = Table(
-        "vfs_rights_spans",
-        metadata,
-        Column("principal_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
-        Column("stamp", BigInteger, primary_key=True, autoincrement=False),
-        Column("keeps_folders", SmallInteger, primary_key=True, autoincrement=False),
-        Column("level_rank", SmallInteger, primary_key=True, autoincrement=False),
-        Column("kind", String(3), primary_key=True),
-        Column("lo", BytewiseString(MAX_PATH_LENGTH + 1), primary_key=True),
-        Column("hi", BytewiseString(MAX_PATH_LENGTH + 1), nullable=False),
-        schema=schema,
-        sqlite_with_rowid=False,
-    )
-
-    # Materialized parent -> child grant/road edges with a sample grant root for single-query confirmation.
-    caller_roads = Table(
-        "vfs_rights_roads",
-        metadata,
-        Column("principal_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
-        Column("stamp", BigInteger, primary_key=True, autoincrement=False),
-        Column("keeps_folders", SmallInteger, primary_key=True, autoincrement=False),
-        Column("parent_path", BytewiseString(MAX_PATH_LENGTH), primary_key=True),
-        Column("child_name", BytewiseString(MAX_SEGMENT_LENGTH), primary_key=True),
-        Column("child_path", BytewiseString(MAX_PATH_LENGTH), nullable=False),
-        Column("sample_root", BytewiseString(MAX_PATH_LENGTH), nullable=False),
-        # SQLite needs sample_root covered to choose child_path seeks over PK; Postgres keeps 4 columns under 2,704 B.
-        Index(
-            "ix_vfs_rights_roads_child_cov",
-            "principal_id",
-            "stamp",
-            "keeps_folders",
-            "child_path",
-            "sample_root",
-        ).ddl_if(dialect="sqlite"),
-        Index("ix_vfs_rights_roads_child", "principal_id", "stamp", "keeps_folders", "child_path").ddl_if(
-            callable_=_not_sqlite_ddl
-        ),
         schema=schema,
         sqlite_with_rowid=False,
     )
@@ -1302,9 +1209,6 @@ def build_vfs_tables(
         grants=grants,
         memberships=memberships,
         principal_closure=principal_closure,
-        caller_span_state=caller_span_state,
-        caller_spans=caller_spans,
-        caller_roads=caller_roads,
         rights_history=rights_history,
         rights_history_subjects=rights_history_subjects,
         trash_history=trash_history,
@@ -1332,6 +1236,25 @@ def _attach_blob_storage_ddl(blobs: Table) -> None:
     """
     external = DDL("ALTER TABLE %(fullname)s ALTER COLUMN data SET STORAGE EXTERNAL").execute_if(dialect="postgresql")
     event.listen(blobs, "after_create", external)
+
+
+def _attach_path_range_ddl(grants: Table) -> None:
+    """A range of paths in bytewise order, made with the grants table: PostgreSQL only.
+
+    A statement that reads a caller's grants itself holds them as one
+    multirange of this type and tests each candidate path against it.
+    The type lives in the mount's own schema, beside its tables, and
+    PostgreSQL makes the multirange type with it. Making it twice is no
+    failure, because first touch may run again over a schema that holds it.
+    """
+    owner = "" if grants.schema is None else "%(schema)s."
+    create = DDL(
+        f'DO $$ BEGIN CREATE TYPE {owner}{PATH_RANGE_TYPE} AS RANGE (subtype = text, collation = "C"); '
+        "EXCEPTION WHEN duplicate_object THEN NULL; END $$"
+    ).execute_if(dialect="postgresql")
+    event.listen(grants, "after_create", create)
+    drop = DDL(f"DROP TYPE IF EXISTS {owner}{PATH_RANGE_TYPE}").execute_if(dialect="postgresql")
+    event.listen(grants, "after_drop", drop)
 
 
 def _attach_pgvector_ddl(metadata: MetaData, chunks: Table, config: NativeEmbeddingConfig) -> None:

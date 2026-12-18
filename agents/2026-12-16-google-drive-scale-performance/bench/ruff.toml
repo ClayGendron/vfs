@@ -1,0 +1,6 @@
+# The harness is a command-line tool and a package of its own, outside src/ and tests/:
+# it prints, and its tests import it relatively.
+extend = "../../../pyproject.toml"
+
+[lint]
+extend-ignore = ["T201", "TID252"]
