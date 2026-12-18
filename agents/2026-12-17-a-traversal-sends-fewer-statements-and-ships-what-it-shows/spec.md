@@ -1,6 +1,6 @@
 # A traversal sends fewer statements and ships what it shows
 
-Written on 2026-12-17 on the branch `perf/arch-2-recursive-cte-traverse` at `c68d0057`, whose base is the grants read through the closure at `e10c263e`; built on the same branch on 2026-12-18, code head `364dd6c6`. Decisions 1, 2, 4, 5 and 7 are built; decision 3 is not built and decision 6 found no remedy to build, for the reasons under What was built. The build is not reviewed. It answers the design question the code review of the one-hop traversal statement left open, and it is built on this branch in place of that statement. Its evidence is [the review record](../2026-12-16-google-drive-scale-performance/reviews/2026-12-17-code-review-one-hop-traversal.md) and the scripts under [repro/rev139b](../2026-12-16-google-drive-scale-performance/reviews/repro/rev139b). The walk this spec changes is the same on `dev` at `29591618` and on this branch's base.
+Written on 2026-12-17 on the branch `perf/arch-2-recursive-cte-traverse` at `c68d0057`, whose base is the grants read through the closure at `e10c263e`; built on the same branch on 2026-12-18, code head `08047ac4`. Decisions 1, 2, 4, 5 and 7 are built; decision 3 is not built and decision 6 found no remedy to build, for the reasons under What was built. The build is reviewed, and the review's verdict is that it lands: [the review record](../2026-12-16-google-drive-scale-performance/reviews/2026-12-18-code-review-rebuilt-traversal.md). It answers the design question the code review of the one-hop traversal statement left open, and it is built on this branch in place of that statement. Its evidence is [the review record](../2026-12-16-google-drive-scale-performance/reviews/2026-12-17-code-review-one-hop-traversal.md) and the scripts under [repro/rev139b](../2026-12-16-google-drive-scale-performance/reviews/repro/rev139b). The walk this spec changes is the same on `dev` at `29591618` and on this branch's base.
 
 ## The outcome wanted
 
@@ -90,6 +90,16 @@ On SQLite, over the same 108 calls, statements, rows and bytes fell or held in e
 
 The benchmark at `08047ac4`, scale `small`, against `fb642216`: on SQLite `compare --strict-gate` passes. On PostgreSQL it fails on 11 lines, the same 11 as at `364dd6c6`, all `largest_flight_sent` or `largest_flight_received` of `neighborhood` and `meet` rows: the two statements of a level, and their rows, now travel as one flight, while `bytes_sent` and `bytes_received` fell or held on every row. The default front, run with the base's code against the same snapshot: `neighborhood` falls by 2 statements and 2 round trips at every seed, its bytes received at the leaf from 1,300 to 589 and for the caller of 250 grants from 8,317 to 4,710; `outbound` from the hub sends 3,099 to 5,918 bytes, the kept set once. The `neighborhood` call from a neighbour of the hub receives 586 bytes in 5 statements and 5 round trips as the system actor and 694 bytes in 7 and 7 as the region's reader on PostgreSQL, and 426 and 434 bytes in 6 and 7 statements on SQLite; the base's code was not run on that row.
 
+## Review
+
+Reviewed on 2026-12-18 between `e10c263e` and `687c3837`, with the fixes that followed to `c8b68965`: [the review record](../2026-12-16-google-drive-scale-performance/reviews/2026-12-18-code-review-rebuilt-traversal.md). Verdict: lands.
+
+- 4,500 random calls on SQLite, PostgreSQL 16 and the generic floor gave the base's answer in every field, and no leak.
+- Two guards no test held now have tests, each seen failing against its mutant. One docstring sentence and one comment were corrected.
+- On PostgreSQL 16 the fetch after the walk, with both ends named, reads up to 13 times the blocks on small lists (39 against 3) and at most twice on large ones. Three one-direction rows of the benchmark rise by 36 to 132 blocks, under the gate's floor. Accepted, with the reason in the record's finding 6.
+- The strict gate fails 11 lines on PostgreSQL, each the largest single flight of a `neighborhood` or `meet` row, because two statements' rows now travel in one flight. Round trips, bytes received and modelled network time fall on every one. No accepted entry was added; the lines wait for a ruling.
+- Found on the base and written as specs of their own: a caller with whole read rights on PostgreSQL is served a generic plan from its sixth call on a connection, and two embed tests fail when coverage measures one module.
+
 ## Not checked
 
 - Whether the cut at `limit` can be exact for a caller whose view is not whole: it needs the row predicate proven equal to `holds` and the road confirmation moved into the statement, neither of which was attempted.
@@ -101,9 +111,9 @@ The benchmark at `08047ac4`, scale `small`, against `fb642216`: on SQLite `compa
 ## Choices to confirm
 
 - **Whether a single statement serves the one-hop call.** Decided 2026-12-17: none. The recursive statement, its gate, its tests and the covering indexes are removed from this branch, the schema number returns to 42, and the walk's own statements are cut as decided here. Reason: the review's findings 1, 2 and 5. A plain one-hop join (the hop's own statement per direction under `UNION ALL`, the entries joined once, a count and the first `limit` nodes, the edges among them) stays open as a later change, to be measured on four server versions at a leaf, an ordinary node and a hub once the default call is a benchmark row.
-- **Where the cut at `limit` is made.** Taken: in the last hop's statement (decision 3). The other option is to leave the cut in Python and bound only the bytes of the induced fetch; it leaves 27.9 MB on the default call at a much-linked node.
+- **Where the cut at `limit` is made.** Left in Python. The cut in the last hop's statement (decision 3) was probed and is not built, for the reasons under What was built: it must still count every distinct node of the level, it read no fewer blocks and wrote more temporary blocks in the spike, and it is exact only for a caller whose view is whole. The 27.9 MB on the default call at a much-linked node therefore stays, and a later change that cuts it is judged on bytes for whole views.
 - **Where it is built.** Decided 2026-12-17: on this branch, in place of the statement.
 
 ## One line
 
-The default traversal is one hop and costs 3 to 5 round trips and, at a much-linked file, megabytes; send one hop statement a level, filter the induced edges and cut at the limit in SQL, and keep the walk as the one path.
+The default traversal is one hop and costs 3 to 5 round trips and, at a much-linked file, megabytes; the build sends one hop statement a level and filters the induced edges in SQL, keeps the walk as the one path, and leaves the cut at the limit in Python.
