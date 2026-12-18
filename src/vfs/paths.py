@@ -890,7 +890,8 @@ def rebase_face_path(local: Path, mount: Path) -> Path:
 def unrebase_face_path(path: Path, mount: Path) -> Path:
     """Strip *mount* from a face *path*, inverting :func:`rebase_face_path` for live and trash paths.
 
-    Root seam-view translation (``/.vfs/mcp/...`` to ``/mcp/...``) is outbound-only so face tool paths stay unchanged under ``without_mount("/")``.
+    Root seam-view translation (``/.vfs/mcp/...`` to ``/mcp/...``) is outbound-only so face tool paths stay
+    unchanged under ``without_mount("/")``.
     """
     whole = strip_face_trash_head(path)
     if whole is not None and (mount == "/" or whole == mount or whole.startswith(mount + "/")):
