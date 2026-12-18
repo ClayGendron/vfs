@@ -1,6 +1,6 @@
 # Tools
 
-A [tool](../glossary.md#tool) is a host-written Python function (plain `def`, `async def`, or a callable object with `name=`) marked with `@tool` and registered explicitly on a file system via `add_tool`. Once registered, its [manual](../glossary.md#manual) is served by the router at `/bin/<name>` according to the caller's rung at that path.
+A [tool](../glossary.md#tool) is a host-written Python function (plain `def`, `async def`, or a callable object with `name=`) marked with `@tool` and registered explicitly on a file system via `add_tool`. Once registered, its [manual](../glossary.md#manual) is stored as a file of the root storage at `/bin/<name>`, written before the first call that can see `/bin`, and shown according to the caller's rung at that path.
 
 ```python
 from vfs import AsyncVirtualFileSystem, Authority, tool
@@ -19,10 +19,10 @@ manual = (
 ).one().content
 ```
 
-- **Explicit registration.** `@tool` returns a frozen `Tool` descriptor and registers nothing. Pass it to `fs.add_tool(t)`, inspect registrations with `fs.tools()`, and remove one with `fs.remove_tool(name)`.
+- **Explicit registration.** `@tool` returns a frozen `Tool` descriptor and registers nothing. Pass it to `fs.add_tool(t)`, inspect registrations with `fs.tools()`, and remove one with `await fs.remove_tool(name)`, which moves its entry to the trash before it swaps the catalogue; it raises `ValueError` for a refusal and `ConnectionError` for a storage that failed, and leaves the tool registered when it raises. `add_tool` raises `ValueError` naming the root storage's class where the root storage keeps no tool entries, one with no `write_tools`; the SQLite, Postgres and in-memory storages keep them.
 - **Schema from the signature.** Hints are resolved when `add_tool` runs, compiled by Pydantic with `extra="forbid"` and base64 `bytes`, and rendered once into the manual.
 - **Per-call contexts.** A tool that needs to call file system verbs declares one parameter annotated `ToolContext` (plain `def`) or `AsyncToolContext` (`async def`). VFS omits that parameter from the schema and manual and supplies a fresh [context](../glossary.md#context) bound to the caller's authority and `cwd` for that one call.
-- **Rights govern visibility.** Grants and postures at `/bin` and `/bin/<name>` decide who sees the name (`list`), reads the manual (`read`), and sees `x` on the tool (`contribute`). A caller holding `none` gets the exact same answer as if the tool were never registered.
+- **Rights govern visibility.** A tool's entry is a file of the root storage at `/bin/<name>`, of `text/plain` with the executable bit set, whose text is its manual. Grants and postures at `/bin` and `/bin/<name>`, stored at those paths, decide who sees the name (`list`) and who reads the manual and runs the tool (`read`). No caller but the system holds more than `read` there, so `executable` is shown as stored. A caller holding `none` gets the exact same answer as if the tool were never registered.
 
 ::: vfs.tool
 

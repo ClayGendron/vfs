@@ -94,7 +94,6 @@ async def test_a_directory_the_router_supplies_between_mounts_is_listed_and_not_
     shown = await fs.ls("/", columns=CALLER, authority=ANN)
     assert _rights(shown) == {
         "/a": (True, False),
-        "/bin": (True, False),
         "/dev": (True, False),
         "/home": (True, False),
         "/mcp": (True, False),

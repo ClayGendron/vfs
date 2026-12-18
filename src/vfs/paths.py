@@ -17,7 +17,8 @@ face address (``/bin/...``, ``/mcp/...``) and its seam address beneath ``/.vfs``
 Examples:
 
     /src/auth.py                     file
-    /bin/publish                     tool in the /bin view (seam: /.vfs/bin/publish)
+    /bin/publish                     tool's entry, a file of the root storage
+    /mcp/gh/tools/x                  a server's tool in the /mcp view (seam: /.vfs/mcp/gh/tools/x)
     /dev/null                        stream in the /dev view
     /trash/src/auth.py               deleted /src/auth.py in /trash (seam: /.vfs/trash/src/auth.py)
 """
@@ -65,14 +66,14 @@ DESTROY_ADDRESS = "destroy acts on the trash: delete the entry, then destroy `/t
 
 # The seven Unix names reserved as the first segment at the root of a file system, and nowhere else.
 RESERVED_ROOT_NAMES: Final[frozenset[str]] = frozenset({"bin", "dev", "home", "mcp", "proc", "tmp", "trash"})
-# The five reserved root names that are views answered by the router and stored in no storage.
-VIEW_ROOT_NAMES: Final[frozenset[str]] = frozenset({"bin", "dev", "mcp", "proc", "trash"})
-# The four views listed as bare directories at the root; /proc is held and unlisted until served.
-LISTED_VIEW_NAMES: Final[tuple[str, ...]] = ("bin", "dev", "mcp", "trash")
+# The four reserved root names that are views answered by the router and stored in no storage.
+VIEW_ROOT_NAMES: Final[frozenset[str]] = frozenset({"dev", "mcp", "proc", "trash"})
+# The three views listed as bare directories at the root; /proc is held and unlisted until served.
+LISTED_VIEW_NAMES: Final[tuple[str, ...]] = ("dev", "mcp", "trash")
 # The four shell stream names listed under /dev in byte order.
 DEV_STREAMS: Final[tuple[str, ...]] = ("null", "stderr", "stdin", "stdout")
 # The views whose root-storage rights and anchors live beneath /.vfs/<name>.
-_SEAM_VIEW_NAMES: Final[frozenset[str]] = frozenset({"bin", "mcp"})
+_SEAM_VIEW_NAMES: Final[frozenset[str]] = frozenset({"mcp"})
 
 # The one directory of a root storage that holds every session's folder; no storage is mounted at or beneath it.
 TMP_ROOT = "/tmp"
@@ -309,8 +310,8 @@ class Path(str):
     def is_mutable_target(self) -> bool:
         """Namespace-grammar half of writability — NOT a permission check.
 
-        ``/``, the ``/.vfs`` root and every path beneath it, the five
-        root views (``/bin``, ``/dev``, ``/mcp``, ``/proc``, ``/trash``)
+        ``/``, the ``/.vfs`` root and every path beneath it, the four
+        root views (``/dev``, ``/mcp``, ``/proc``, ``/trash``)
         and paths beneath them, and paths longer than
         ``MAX_STORED_PATH_LENGTH`` (which leave no room for ``TRASH_ROOT``)
         are never mutable targets; every other path is. Use
@@ -464,7 +465,7 @@ def resolve_path(path: str, *, mutation: bool = False, verb: str | None = None) 
     routing or storage. Normalizes once, then validates the canonical form;
     ``mutation=True`` additionally authorizes the write (rejecting the root,
     the ``/.vfs`` meta root and every path beneath it outside the trash
-    view, and the five root views except ``restore`` and ``destroy`` beneath
+    view, and the four root views except ``restore`` and ``destroy`` beneath
     ``/trash``) for *verb*, the mutation the path serves:
     only a verb of :data:`TRASH_TARGET_VERBS` may name a path beneath the
     trash view's head, and with no verb none may. Returns the canonical path, or an error
@@ -744,8 +745,8 @@ def reserved_root_name(path: Path) -> str | None:
 def view_name(path: Path) -> str | None:
     """Return the root view name *path* lies at or beneath, or ``None``.
 
-    True only for the five views the router answers (``bin``, ``dev``, ``mcp``,
-    ``proc``, ``trash``) at the root of the file system.
+    True only for the four views the router answers (``dev``, ``mcp``, ``proc``,
+    ``trash``) at the root of the file system; ``/bin`` is a directory of the root storage.
     """
     first = _first_segment(path)
     return first if first in VIEW_ROOT_NAMES else None
@@ -774,10 +775,10 @@ def resolve_seam_address(path: Path) -> ResolvedPath:
 
 
 def seam_address(path: str) -> Path:
-    """Map a face address beneath ``/bin`` or ``/mcp`` to its root-storage seam address beneath ``/.vfs``.
+    """Map a face address beneath ``/mcp`` to its root-storage seam address beneath ``/.vfs``.
 
-    ``/bin/publish`` maps to ``/.vfs/bin/publish`` and ``/mcp/gh/tools/x`` maps to
-    ``/.vfs/mcp/gh/tools/x``. Every other path returns itself unchanged as a :class:`Path`.
+    ``/mcp/gh/tools/x`` maps to ``/.vfs/mcp/gh/tools/x``. Every other path, ``/bin/publish`` among them,
+    returns itself unchanged as a :class:`Path`.
     """
     canonical = path if isinstance(path, Path) else Path(path)
     first = view_name(canonical)
@@ -787,11 +788,10 @@ def seam_address(path: str) -> Path:
 
 
 def face_address(path: str) -> Path:
-    """Map a root-storage seam address beneath ``/.vfs/bin`` or ``/.vfs/mcp`` back to its face address.
+    """Map a root-storage seam address beneath ``/.vfs/mcp`` back to its face address.
 
-    Inverse of :func:`seam_address`. ``/.vfs/bin/publish`` maps to ``/bin/publish``
-    and ``/.vfs/mcp/gh/tools/x`` maps to ``/mcp/gh/tools/x``. Every other path,
-    including ``/.vfs/trash/...``, returns itself unchanged as a :class:`Path`.
+    Inverse of :func:`seam_address`. ``/.vfs/mcp/gh/tools/x`` maps to ``/mcp/gh/tools/x``. Every other
+    path, ``/.vfs/trash/...`` among them, returns itself unchanged as a :class:`Path`.
     """
     canonical = path if isinstance(path, Path) else Path(path)
     if not canonical.startswith(METADATA_ROOT + "/"):
@@ -872,7 +872,7 @@ def rebase_face_overflows(mount: Path, local: Path) -> bool:
 
 
 def is_seam_view_path(value: str) -> bool:
-    """Whether *value* is a root-storage seam view address beneath ``/.vfs/bin`` or ``/.vfs/mcp``."""
+    """Whether *value* is a root-storage seam view address beneath ``/.vfs/mcp``."""
     if not value.startswith(METADATA_ROOT + "/"):
         return False
     return _first_segment(value[len(METADATA_ROOT) :]) in _SEAM_VIEW_NAMES
@@ -890,8 +890,8 @@ def rebase_face_path(local: Path, mount: Path) -> Path:
 def unrebase_face_path(path: Path, mount: Path) -> Path:
     """Strip *mount* from a face *path*, inverting :func:`rebase_face_path` for live and trash paths.
 
-    Root seam-view translation (``/.vfs/bin/...`` and ``/.vfs/mcp/...`` to ``/bin/...`` and
-    ``/mcp/...``) is outbound-only so face tool paths stay unchanged under ``without_mount("/")``.
+    Root seam-view translation (``/.vfs/mcp/...`` to ``/mcp/...``) is outbound-only so face tool paths stay
+    unchanged under ``without_mount("/")``.
     """
     whole = strip_face_trash_head(path)
     if whole is not None and (mount == "/" or whole == mount or whole.startswith(mount + "/")):
@@ -1110,7 +1110,7 @@ def check_mutable_path(path: Path, *, verb: str | None = None) -> tuple[bool, st
     A namespace-grammar check, not a permission check: the root is
     refused, then the reserved-space rules of :func:`check_reserved_path`
     apply, so nothing beneath ``/.vfs`` outside the trash view and nothing
-    at or beneath the five root views (except ``restore`` and ``destroy``
+    at or beneath the four root views (except ``restore`` and ``destroy``
     beneath ``/trash``) is a target. Creating verbs (``write``, ``mkdir``,
     and untagged write targets) also require
     ``byte_length(path) <= MAX_STORED_PATH_LENGTH`` so that deleting the
@@ -1149,8 +1149,8 @@ def check_reserved_path(
     *head_ok* holds — ``destroy`` addresses it, nothing else may.
 
     When *at_root* is true (a path from the root of the file system),
-    each of the five root views (``/bin``, ``/dev``, ``/mcp``, ``/proc``,
-    ``/trash``) and every path beneath one is refused too, except
+    each of the four root views (``/dev``, ``/mcp``, ``/proc``, ``/trash``)
+    and every path beneath one is refused too, except
     ``restore`` and ``destroy`` beneath ``/trash`` and ``destroy`` at
     ``/trash`` while *head_ok* holds. Inside a mount (*at_root* false),
     those names are ordinary and only ``/.vfs`` is refused.

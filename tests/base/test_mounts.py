@@ -1012,7 +1012,7 @@ async def test_shadow_filter_drops_ls_rows_beneath_a_deeper_mount() -> None:
     await root.add_mount(RecorderStorage(), "/a")
     result = await root.ls("/")
     assert "/a/ghost.txt" not in result.paths
-    assert result.paths == ("/a", "/bin", "/dev", "/mcp", "/trash")
+    assert result.paths == ("/a", "/dev", "/mcp", "/trash")
 
 
 async def test_shadow_filter_drops_tree_rows_beneath_a_deeper_mount() -> None:
@@ -1168,7 +1168,14 @@ async def test_tree_budgets_depth_across_mounted_regions() -> None:
     # A mount exactly at the depth shows its own row, which one stat gives, and is not listed.
     head = ("stat", {"path": "/", "columns": None})
     depth2 = await root.tree("/", max_depth=2)
-    assert set(depth2.paths) == {"/bin", "/data", "/data/a", "/dev", "/mcp", "/trash"}
+    assert {path for path in depth2.paths if not path.startswith("/bin/")} == {
+        "/bin",
+        "/data",
+        "/data/a",
+        "/dev",
+        "/mcp",
+        "/trash",
+    }
     assert child.calls == [head]
 
     child.calls.clear()
@@ -1379,4 +1386,13 @@ async def test_ls_root_lists_views_mounts_and_session_tmp() -> None:
     assert (await fs.ls("/", authority=system)).paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/tmp", "/trash")
     assert (await fs.ls("/", authority=ann)).paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/trash")
     assert (await session.ls("/")).paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/tmp", "/trash")
+    await fs.close()
+
+
+@pytest.mark.parametrize("path", ["/bin", "/bin/x"])
+async def test_no_storage_is_mounted_at_bin(path: str) -> None:
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    with pytest.raises(MountError, match="bin"):
+        await fs.add_mount(InMemoryStorage(name="child"), path, parents=True, authority=Authority.system())
+    assert [mount.path for mount in fs.mounts()] == [Path("/")]
     await fs.close()

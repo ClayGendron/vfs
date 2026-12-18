@@ -245,7 +245,7 @@ async def two_real_mounts() -> AsyncIterator[tuple[AsyncVirtualFileSystem, tuple
     }
     for path, content in files.items():
         assert (await fs.write(path=path, content=content, parents=True)).success is True
-    found = (await fs.glob("**/*", kind="file")).paths
+    found = tuple(path for path in (await fs.glob("**/*", kind="file")).paths if not path.startswith("/bin/"))
     assert len(found) == 5
     yield fs, found
     await fs.close()

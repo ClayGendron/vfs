@@ -1,12 +1,11 @@
-"""The tool catalogue, router-served reads and execution under ``/bin``, and multi-view dispatch coordination.
+"""The tool catalogue, what a start writes beneath ``/bin``, and the run of a tool's entry by ``exec``.
 
 A :class:`Catalogue` is one immutable snapshot of the tools registered on a
 file system, swapped under a lock on ``add_tool`` / ``remove_tool`` so in-flight
-callers see a coherent set. Every read verb and ``exec`` targeting ``/bin`` or
-a path beneath it passes outer gating and policies in ``vfs.base`` first, then
-delegates here. Rights are proven via ``rungs_at`` on the root storage at the
-seam addresses ``/.vfs/bin`` and ``/.vfs/bin/<name>`` before any row is shaped,
-pattern-matched, counted, paged, checked, or executed.
+callers see a coherent set. ``/bin`` is a directory of the root storage: every
+read of it is the storage's, and :func:`differing` names the entries a start
+writes there. ``exec`` of a marked entry is judged by the kernel, by the
+caller's ``stat`` of its path, and then runs here by the entry's name.
 
 This module is not public.
 """
@@ -20,9 +19,8 @@ import inspect
 import json
 import threading
 import traceback
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left
 from dataclasses import dataclass, is_dataclass
-from dataclasses import field as dataclass_field
 from dataclasses import fields as dataclass_fields
 from datetime import date, time, timedelta
 from enum import Enum
@@ -35,59 +33,33 @@ import pydantic_core
 from pydantic import BaseModel, ValidationError
 
 from vfs.call_ids import current_session
-from vfs.chain import judge_in_hand
 from vfs.deadline import (
-    WALL_TIME_BUDGET,
     Deadline,
     current_exec_depth,
-    current_read_budget,
-    current_row_ceiling,
     exec_depth,
 )
-from vfs.listing import gather_settled
-from vfs.manual_search import (
-    SEARCH_WALL_HINT,
-    HeadSearch,
-    IndexCell,
-    ManualFacts,
-    ManualVectors,
-    manual_facts,
-    rank_manuals,
-    term_index,
-)
-from vfs.models import EntryRow, GrepHit
-from vfs.models.entry import CALLER_FIELDS
+from vfs.models.version import measure_text
 from vfs.offload import (
-    MEASURE_OFFLOAD_ITEMS,
     ToolPlaces,
-    call_offloaded,
     forwarded_tool_place,
     held_tool_place,
-    offload_pool,
     run_in_tool_thread,
-    wall_truncation,
 )
-from vfs.ops import VERB_RUNGS, ByteRange, GrepOutputMode, Op, Rung
-from vfs.paths import ObjectKind, Path, seam_address, view_name
-from vfs.pattern_matching import PatternError, ScopeChannel, compile_gates, compile_verifier, match_texts
+from vfs.ops import VERB_RUNGS, Rung
+from vfs.paths import Path
 from vfs.results import (
     ErrorKind,
-    Graph,
     Outcome,
-    Ranking,
     ResultError,
-    Rows,
     Run,
     Severity,
-    Versions,
-    as_answer,
     classified,
     refused,
 )
 from vfs.results.execution import ExecStreams, run_of, writes_from_run
 from vfs.shell.manuals import manual as shell_word_manual
 from vfs.storage.grants import LEVEL_RANK
-from vfs.storage.slicing import cut_row
+from vfs.storage.protocol import StoredTool, ToolText
 from vfs.tool_context import build_tool_context
 from vfs.tool_input import (
     TOOL_CHECK_OFFLOAD_BYTES,
@@ -112,32 +84,18 @@ from vfs.tools import (
     shipped_words,
 )
 from vfs.views import (
-    BARE_FIELDS,
-    WALL_NARROW_HINT,
-    GrepViewOptions,
-    answer_view_batch,
-    answer_view_fanout,
-    answer_view_read,
     ask_rungs,
-    bare_directory,
-    bare_file,
-    dedup_seams,
-    read_budget_warning,
     root_rights_mode,
-    row_ceiling_warning,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Coroutine, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Coroutine, Mapping, Sequence
     from typing import TypeAlias
 
     from vfs.authority import Authority
-    from vfs.cursor import Cursor
-    from vfs.listing import PathFilters
     from vfs.mcp_servers.snapshot import ServerSnapshot
     from vfs.mounts import Mount
     from vfs.offload import PlaceBorrow
-    from vfs.results import A
     from vfs.tool_context import ToolContextLifecycle, VerbHost
     from vfs.tool_input import ReadFile, StatFile
 
@@ -148,32 +106,13 @@ if TYPE_CHECKING:
         Coroutine[Any, Any, ExecStreams],
     ]
 
-# Face and seam addresses of the /bin view head.
+# The directory of the root storage that holds every tool's entry.
 BIN_HEAD: Final = Path("/bin")
-BIN_SEAM_HEAD: Final = seam_address(BIN_HEAD)
-
-# Minimum slice width for the first rights question of a paged /bin listing.
-CATALOGUE_SLICE: Final = 256
 
 _tools_log: Final = TOOLS_LOGGER
 
-# Read-rung manual metadata fields (never content, data, or stored history fields).
-_MANUAL_META_FIELDS: Final[frozenset[str]] = frozenset({"source", "mime_type", "size_bytes", "executable"})
-
-# Guidance on grep wall-time truncation over manuals.
-_GREP_WALL_HINT: Final = "narrow the pattern or add globs to match fewer tool manuals"
-
 # Return kinds an async tool's conversion writes in a bounded number of characters, counted as one value each.
 _FIXED_SIZE_RETURNS: Final = (date, time, timedelta, UUID)
-
-
-class _BinTarget(NamedTuple):
-    """Parsed address beneath ``/bin`` with its tool name, face path, seam path, and depth flag."""
-
-    name: str
-    face: Path
-    seam: Path
-    deeper: bool
 
 
 # ---------------------------------------------------------------------------
@@ -183,18 +122,16 @@ class _BinTarget(NamedTuple):
 
 @dataclass(frozen=True, slots=True)
 class ShippedWord:
-    """A command word vfs ships in ``/bin``: its name, its face and seam addresses, and its manual.
+    """A command word vfs ships in ``/bin``: its name, its path, and its manual and the manual's hash.
 
-    It is listed and read as a host's tool is, and ``exec`` of its path runs the shell's own word. Every
-    caller but the system holds the rung the root storage answers at its seam, as for a host's tool.
+    A start writes its manual at its path as a tool's entry, and ``exec`` of that entry runs the shell's
+    own word. Every caller but the system holds the rung the root storage answers at its path.
     """
 
     name: str
     face: Path
-    seam: Path
     manual: str
-    manual_bytes: bytes
-    facts: ManualFacts
+    content_hash: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +142,6 @@ class Catalogue:
     names: tuple[str, ...]
     paths: tuple[Path, ...]
     tool_names: tuple[str, ...] = ()
-    search_index: IndexCell = dataclass_field(default_factory=IndexCell, compare=False, repr=False)
 
     def with_added(self, descriptor: Tool) -> Catalogue:
         """Return a new snapshot with *descriptor* validated, compiled, and added."""
@@ -260,455 +196,48 @@ def shipped_catalogue() -> Catalogue:
     for name in shipped_words():
         face = Path(f"/bin/{name}")
         text = shell_word_manual(name) or ""
-        entries[name] = ShippedWord(name, face, seam_address(face), text, text.encode("utf-8"), manual_facts(text))
+        entries[name] = ShippedWord(name, face, text, measure_text(text).content_hash)
     names = tuple(entries)
     paths = tuple(entries[name].face for name in names)
     return Catalogue(entries=MappingProxyType(entries), names=names, paths=paths)
 
 
-def catalogue_pending(catalogue: Catalogue) -> dict[str, str]:
-    """Every region text, the texts a manual's vector is made from, of *catalogue*'s manuals, by its key."""
-    return {entry.facts.key: entry.facts.region for entry in catalogue.entries.values()}
+class StartPlan(NamedTuple):
+    """What a start writes, and the paths its warning names: unmarked files it writes over, directories it skips."""
+
+    texts: tuple[ToolText, ...]
+    over_scripts: tuple[str, ...]
+    directories: tuple[str, ...]
 
 
-# ---------------------------------------------------------------------------
-# Multi-view dispatch coordinators (partition /bin from static root views)
-# ---------------------------------------------------------------------------
+def differing(
+    catalogue: Catalogue, stored: Mapping[str, StoredTool], leaving: frozenset[str] = frozenset()
+) -> StartPlan:
+    """The entries of *catalogue* that differ from what *stored* holds at their paths, in path order.
 
-
-async def dispatch_view_single(
-    catalogue: Catalogue,
-    mount: Mount,
-    op: Op,
-    answer: type[A],
-    full: Path,
-    *,
-    who: Authority,
-    columns: Collection[str] | None,
-    byte_range: ByteRange | None,
-    version: int | None,
-    cursor: Cursor | None,
-    anonymous_refusal: AnonCheck,
-) -> A:
-    """Route a single-path read verb to ``/bin`` (via *catalogue*) or a static root view."""
-    if view_name(full) == "bin":
-        return await answer_bin_read(
-            catalogue,
-            mount,
-            op,
-            answer,
-            full,
-            who=who,
-            columns=columns,
-            byte_range=byte_range,
-            version=version,
-            cursor=cursor,
-        )
-    if (barred := await anonymous_refusal((full,))) is not None:
-        return refused(op, *barred, answer=answer)
-    cols = frozenset(columns) if columns is not None else None
-    return answer_view_read(op, answer, full, columns=cols, byte_range=byte_range, version=version)
-
-
-async def dispatch_view_batch(
-    catalogue: Catalogue,
-    mount: Mount,
-    op: Op,
-    answer: type[A],
-    paths: Sequence[Path],
-    *,
-    who: Authority,
-    columns: Collection[str] | None,
-    byte_range: ByteRange | None,
-    version: int | None,
-    anonymous_refusal: AnonCheck,
-) -> A:
-    """Route a batched read verb across ``/bin`` and static root views in first-seen order."""
-    bin_paths = [p for p in paths if view_name(p) == "bin"]
-    other_paths = [p for p in paths if view_name(p) != "bin"]
-    cols = frozenset(columns) if columns is not None else None
-
-    async def _bin_part() -> A:
-        return await answer_bin_batch(
-            catalogue,
-            mount,
-            op,
-            answer,
-            bin_paths,
-            who=who,
-            columns=cols,
-            byte_range=byte_range,
-            version=version,
-        )
-
-    async def _other_part() -> A:
-        if (barred := await anonymous_refusal(other_paths)) is not None:
-            return refused(op, *barred, answer=answer)
-        return answer_view_batch(op, answer, other_paths, columns=cols, byte_range=byte_range, version=version)
-
-    if not bin_paths:
-        return await _other_part()
-    if not other_paths:
-        return await _bin_part()
-    ordered = (_bin_part(), _other_part()) if view_name(paths[0]) == "bin" else (_other_part(), _bin_part())
-    parts = await gather_settled(ordered)
-    return answer.merge(parts, op=op)
-
-
-async def dispatch_view_fanout(
-    catalogue: Catalogue,
-    mount: Mount,
-    op: Op,
-    answer: type[A],
-    roots: Sequence[Path],
-    *,
-    who: Authority,
-    filters: PathFilters,
-    kind: ObjectKind | None,
-    max_count: int | None,
-    cursor: Cursor | None,
-    columns: Collection[str] | None,
-    grep_options: GrepViewOptions | None,
-    anonymous_refusal: AnonCheck,
-) -> A:
-    """Route a scoped ``glob``, ``grep``, or ``search`` across ``/bin`` and static root views."""
-    admissions, exclusions, ext, ext_not, fold = filters
-    bin_roots = [root for root in roots if view_name(root) == "bin"]
-    other_roots = [root for root in roots if view_name(root) != "bin"]
-    cols = frozenset(columns) if columns is not None else None
-
-    async def _run_bin() -> A:
-        return await answer_bin_fanout(
-            catalogue,
-            mount,
-            op,
-            answer,
-            bin_roots,
-            who=who,
-            admissions=admissions,
-            exclusions=exclusions,
-            ext=ext,
-            ext_not=ext_not,
-            fold=fold,
-            kind=kind,
-            max_count=max_count,
-            cursor=cursor,
-            columns=cols,
-            grep_options=grep_options,
-        )
-
-    async def _run_other() -> A:
-        if (barred := await anonymous_refusal(other_roots)) is not None:
-            return refused(op, *barred, answer=answer)
-        return await answer_view_fanout(
-            op,
-            answer,
-            other_roots,
-            admissions=admissions,
-            exclusions=exclusions,
-            ext=ext,
-            ext_not=ext_not,
-            fold=fold,
-            kind=kind,
-            max_count=max_count,
-        )
-
-    if not bin_roots:
-        return await _run_other()
-    if not other_roots:
-        return await _run_bin()
-    ordered = (_run_bin(), _run_other()) if view_name(roots[0]) == "bin" else (_run_other(), _run_bin())
-    parts = await gather_settled(ordered)
-    merged = answer.merge(parts, op=op)
-    if op == "glob" and cursor is None and isinstance(merged, Rows):
-        sorted_rows = sorted(merged.rows, key=lambda row: row.path)
-        errors = list(merged.errors)
-        if max_count is not None:
-            sorted_rows = sorted_rows[:max_count]
-        elif (cap := current_row_ceiling()) is not None and len(sorted_rows) > cap:
-            sorted_rows = sorted_rows[:cap]
-            if not any(err.kind is ErrorKind.truncated for err in errors):
-                errors.append(row_ceiling_warning("glob", cap))
-        return merged.model_copy(update={"rows": tuple(sorted_rows), "errors": errors})
-    return merged
-
-
-# ---------------------------------------------------------------------------
-# Single, batch, and fanout read dispatch for /bin
-# ---------------------------------------------------------------------------
-
-
-async def answer_bin_read(
-    catalogue: Catalogue,
-    mount: Mount,
-    op: Op,
-    answer: type[A],
-    path: Path,
-    *,
-    who: Authority,
-    columns: Collection[str] | None = None,
-    byte_range: ByteRange | None = None,
-    version: int | None = None,
-    cursor: Cursor | None = None,
-) -> A:
-    """Answer ``stat``, ``ls``, ``tree``, ``read``, ``versions``, or ``traverse`` at ``/bin`` or beneath it."""
-    cols = frozenset(columns) if columns is not None else None
-    if op == "traverse":
-        return as_answer(await _answer_traverse(mount, (path,), who), answer)
-
-    if path == BIN_HEAD:
-        if op == "ls" or op == "tree":
-            return as_answer(
-                await _list_head(catalogue, mount, op, who, columns=cols, cursor=cursor),
-                answer,
-            )
-        check = await tool_rungs(mount, (BIN_SEAM_HEAD,) if who.is_anonymous else (), who)
-        if isinstance(check, list):
-            return refused(op, *check, answer=answer)
-        need = VERB_RUNGS[op].primary
-        if who.is_anonymous and LEVEL_RANK[check[BIN_SEAM_HEAD]] < LEVEL_RANK[need]:
-            return refused(op, classified(ErrorKind.unauthenticated, BIN_HEAD), answer=answer)
-        if op == "stat":
-            return as_answer(Rows[EntryRow](ops=("stat",), rows=(bare_directory(BIN_HEAD),)), answer)
-        err = classified(ErrorKind.wrong_kind, BIN_HEAD, detail="directory")
-        return refused("versions", err, answer=answer) if op == "versions" else refused(op, err, answer=answer)
-
-    parsed = _split_bin_target(path)
-    rungs = await tool_rungs(mount, (parsed.seam,), who)
-    if isinstance(rungs, list):
-        return refused(op, *rungs, answer=answer)
-    result = _judge_point(
-        catalogue,
-        op,
-        answer,
-        parsed,
-        rungs[parsed.seam],
-        who,
-        columns=cols,
-        byte_range=byte_range,
-        version=version,
-    )
-    if cursor is not None and op in ("ls", "tree"):
-        cursor.keys.append(None)
-    return result
-
-
-async def answer_bin_batch(
-    catalogue: Catalogue,
-    mount: Mount,
-    op: Op,
-    answer: type[A],
-    paths: Sequence[Path],
-    *,
-    who: Authority,
-    columns: Collection[str] | None = None,
-    byte_range: ByteRange | None = None,
-    version: int | None = None,
-) -> A:
-    """Answer a batched read verb over one or more ``/bin`` paths in one ``rungs_at`` question."""
-    cols = frozenset(columns) if columns is not None else None
-    if op == "traverse":
-        return as_answer(await _answer_traverse(mount, paths, who), answer)
-
-    def _batch_seams() -> Iterable[Path]:
-        for target in paths:
-            if target == BIN_HEAD:
-                if who.is_anonymous or (op in ("ls", "tree") and catalogue.tool_names):
-                    yield BIN_SEAM_HEAD
-                if op in ("ls", "tree"):
-                    for name in catalogue.names:
-                        yield catalogue.entries[name].seam
-            else:
-                yield _split_bin_target(target).seam
-
-    rungs = await tool_rungs(mount, dedup_seams(_batch_seams()), who)
-    if isinstance(rungs, list):
-        return refused(op, *rungs, answer=answer)
-
-    budget = current_read_budget() if op == "read" else None
-    row_cap = current_row_ceiling() if op in ("ls", "tree") else None
-    rows: list[Any] = []
-    errors: list[ResultError] = []
-    row_capped = False
-
-    for target in paths:
-        if budget is not None and budget.truncated:
-            break
-        if row_capped:
-            break
-        if target == BIN_HEAD:
-            need = VERB_RUNGS[op].primary
-            if who.is_anonymous and LEVEL_RANK[rungs[BIN_SEAM_HEAD]] < LEVEL_RANK[need]:
-                errors.append(classified(ErrorKind.unauthenticated, BIN_HEAD))
-            elif op == "stat":
-                rows.append(bare_directory(BIN_HEAD))
-            elif op in ("ls", "tree"):
-                for name in catalogue.names:
-                    entry = catalogue.entries[name]
-                    rung = rungs[entry.seam]
-                    if LEVEL_RANK[rung] >= LEVEL_RANK["list"]:
-                        if row_cap is not None and len(rows) >= row_cap:
-                            row_capped = True
-                            break
-                        rows.append(_tool_row(entry, rung, op=op, columns=cols))
-            else:
-                errors.append(classified(ErrorKind.wrong_kind, BIN_HEAD, detail="directory"))
-            continue
-
-        parsed = _split_bin_target(target)
-        part = _judge_point(
-            catalogue,
-            op,
-            answer,
-            parsed,
-            rungs[parsed.seam],
-            who,
-            columns=cols,
-            byte_range=byte_range,
-            version=version,
-        )
-        assert isinstance(part, Rows), "bin read answers carry rows"
-        errors.extend(part.errors)
-        for row in part.rows:
-            if budget is not None:
-                size = len(row.content.encode("utf-8")) if row.content is not None else 0
-                if not budget.charge(size):
-                    errors.append(read_budget_warning(budget.limit))
-                    break
-            if row_cap is not None and len(rows) >= row_cap:
-                row_capped = True
-                break
-            rows.append(row)
-
-    if row_capped and row_cap is not None:
-        errors.append(row_ceiling_warning(op, row_cap))
-    if issubclass(answer, Versions):
-        return as_answer(Versions(ops=(op,), rows=tuple(rows), errors=errors), answer)
-    return as_answer(Rows[EntryRow](ops=(op,), rows=tuple(rows), errors=errors), answer)
-
-
-async def answer_bin_fanout(
-    catalogue: Catalogue,
-    mount: Mount,
-    op: Op,
-    answer: type[A],
-    roots: Sequence[Path],
-    *,
-    who: Authority,
-    admissions: tuple[str, ...],
-    exclusions: tuple[str, ...],
-    ext: tuple[str, ...],
-    ext_not: tuple[str, ...],
-    fold: bool,
-    kind: ObjectKind | None = None,
-    max_count: int | None = None,
-    cursor: Cursor | None = None,
-    columns: frozenset[str] | None = None,
-    grep_options: GrepViewOptions | None = None,
-) -> A:
-    """Answer a scoped ``glob`` or ``grep`` aimed at ``/bin`` or beneath it; :func:`answer_bin_search` ranks."""
-    if op == "glob":
-        return as_answer(
-            await _answer_glob(
-                catalogue,
-                mount,
-                roots,
-                who=who,
-                admissions=admissions,
-                exclusions=exclusions,
-                ext=ext,
-                ext_not=ext_not,
-                fold=fold,
-                kind=kind,
-                max_count=max_count,
-                cursor=cursor,
-                columns=columns,
-            ),
-            answer,
-        )
-    assert op == "grep" and grep_options is not None
-    return as_answer(
-        await _answer_grep(
-            catalogue,
-            mount,
-            roots,
-            who=who,
-            options=grep_options,
-            admissions=admissions,
-            exclusions=exclusions,
-            ext=ext,
-            ext_not=ext_not,
-            columns=columns,
-        ),
-        answer,
-    )
-
-
-async def answer_bin_search(
-    catalogue: Catalogue,
-    mount: Mount,
-    roots: Sequence[Path],
-    *,
-    above: bool,
-    who: Authority,
-    filters: PathFilters,
-    search: HeadSearch,
-    vectors: ManualVectors | None,
-) -> Ranking:
-    """Rank the manuals of ``/bin`` the caller may read, for a search rooted at *roots* or, where *above*, above.
-
-    The search's filters are judged at each entry's whole path first, and an entry they leave out is asked
-    nothing. Then one ``rungs_at`` asks the caller's rung at every entry left and at each named root; a
-    named caller holds every shipped word and is asked nothing for one. An entry below ``read`` is no
-    document of the ranking. A question that fails or raises answers its errors.
+    An entry differs where no live row stands at its path, or where the row's hash, executable bit
+    or mark is not the entry's. A directory at an entry's path is skipped and named; an unmarked
+    file there is written over and named. A stored path the catalogue does not hold is left, and so is
+    every name in *leaving*, the names a removal is taking out.
     """
-    admissions, exclusions, ext, ext_not, _fold = filters
-    head_named = BIN_HEAD in roots
-    point_targets = [_split_bin_target(root) for root in roots if root != BIN_HEAD]
-    chosen = list(catalogue.names) if above or head_named else []
-    chosen.extend(target.name for target in point_targets if target.name in catalogue.entries and not target.deeper)
-    chosen = list(dict.fromkeys(chosen))
-    errors: list[ResultError] = []
-    if chosen and (admissions or exclusions or ext or ext_not):
-        gates = compile_gates(admissions or ("**",), exclusions, ext=ext, ext_not=ext_not)
-        bare = [bare_file(catalogue.entries[name].face) for name in chosen]
-        kept, completed = await judge_in_hand(gates, bare, Deadline.after(WALL_TIME_BUDGET))
-        if not completed:
-            errors.append(wall_truncation(SEARCH_WALL_HINT))
-        names_kept = {row.path.name for row in kept}
-        chosen = [name for name in chosen if name in names_kept]
-    seams = [
-        *([BIN_SEAM_HEAD] if head_named and who.is_anonymous else []),
-        *(target.seam for target in point_targets),
-        *(catalogue.entries[name].seam for name in chosen),
-    ]
-    try:
-        rungs = await tool_rungs(mount, dedup_seams(seams), who)
-    except Exception as exc:
-        rungs = [
-            classified(ErrorKind.unavailable, BIN_HEAD, detail=f"the rights question failed: {type(exc).__name__}")
-        ]
-    if isinstance(rungs, list):
-        return refused("search", *rungs, answer=Ranking)
-    if head_named and who.is_anonymous and LEVEL_RANK[rungs[BIN_SEAM_HEAD]] < LEVEL_RANK["read"]:
-        errors.append(classified(ErrorKind.unauthenticated, BIN_HEAD))
-        if not above:
-            chosen = [target.name for target in point_targets if target.name in chosen]
-    for target in point_targets:
-        if (err := _point_root_error(catalogue, "search", target, rungs[target.seam], who)) is not None:
-            errors.append(err)
-            chosen = [name for name in chosen if name != target.name or above or head_named]
-    index = await term_index(catalogue.search_index, partial(_catalogue_manuals, catalogue))
-    readable = {
-        index.positions[entry.face]: LEVEL_RANK[rung] >= LEVEL_RANK[VERB_RUNGS["exec"].primary]
-        for name in chosen
-        if LEVEL_RANK[rung := rungs[(entry := catalogue.entries[name]).seam]] >= LEVEL_RANK["read"]
-    }
-    if vectors is not None:
-        vectors.keep_for(index)
-    return await rank_manuals(
-        index, readable, search, vectors=vectors, pending=partial(catalogue_pending, catalogue), errors=errors
-    )
+    texts: list[ToolText] = []
+    over_scripts: list[str] = []
+    directories: list[str] = []
+    for name in catalogue.names:
+        if name in leaving:
+            continue
+        entry = catalogue.entries[name]
+        path = str(entry.face)
+        row = stored.get(path)
+        if row is not None and row.kind == "directory":
+            directories.append(path)
+            continue
+        if row is not None and row.tool and row.executable and row.content_hash == entry.content_hash:
+            continue
+        if row is not None and not row.tool:
+            over_scripts.append(path)
+        texts.append(ToolText(path, entry.manual))
+    return StartPlan(tuple(texts), tuple(over_scripts), tuple(directories))
 
 
 # ---------------------------------------------------------------------------
@@ -786,30 +315,17 @@ class LeftToolTasks:
 
 
 async def answer_bin_takes_stdin(
-    catalogue: Catalogue,
-    mount: Mount,
-    full: Path,
-    *,
-    who: Authority,
+    entry: CompiledTool | ShippedWord | None,
     words: Sequence[str],
+    *,
     places: ToolPlaces | None = None,
     default_deadline_ms: int = 30_000,
 ) -> bool:
-    """Prove mask and ``read`` at ``/bin/<name>`` first and return whether *words* accept connected stdin."""
-    if full == BIN_HEAD or "exec" in mount.deny_ops:
-        return False
-    parsed = _split_bin_target(full)
-    if parsed.deeper:
-        return False
-    rungs = await tool_rungs(mount, (parsed.seam,), who)
-    if isinstance(rungs, list):
-        return False
-    if LEVEL_RANK[rungs[parsed.seam]] < LEVEL_RANK[VERB_RUNGS["exec"].primary]:
-        return False
-    entry = catalogue.entries.get(parsed.name)
-    if entry is None:
-        return False
-    if isinstance(entry, ShippedWord):
+    """Whether ``exec`` of *entry*, the selection the kernel made beneath ``/bin``, gathers connected stdin.
+
+    A stored script (``None``) and a word vfs ships gather it; a host's tool answers by its schema.
+    """
+    if not isinstance(entry, CompiledTool):
         return True
     return await words_take_stdin_checked(
         entry.binding,
@@ -824,9 +340,7 @@ async def answer_bin_takes_stdin(
 
 
 async def answer_bin_exec(
-    catalogue: Catalogue,
-    mount: Mount,
-    full: Path,
+    found: CompiledTool | ShippedWord,
     *,
     who: Authority,
     words: Sequence[str],
@@ -837,26 +351,11 @@ async def answer_bin_exec(
     call_template: Mapping[str, object],
     runtime: ToolExecRuntime,
 ) -> ExecStreams:
-    """Execute a registered host tool or a word vfs ships at ``/bin/<name>`` (or print its manual on ``--help``)."""
-    parsed = _split_bin_target(full)
+    """Run a host's tool or a word vfs ships, the marked entry the kernel selected (or print its manual on ``--help``).
+
+    The kernel has judged the caller by its ``stat`` of the entry's path and read the entry's mark.
+    """
     is_help = bool(words) and words[0] == "--help" and arguments is None
-    required_rung = VERB_RUNGS["exec"].primary
-
-    rungs = await tool_rungs(mount, (parsed.seam,), who)
-    if isinstance(rungs, list):
-        return _streams_of(run_of(refused("exec", *rungs)))
-    rung = rungs[parsed.seam]
-    if who.is_anonymous and LEVEL_RANK[rung] < LEVEL_RANK[required_rung]:
-        return _streams_of(run_of(refused("exec", classified(ErrorKind.unauthenticated, parsed.face))))
-    if LEVEL_RANK[rung] < LEVEL_RANK["list"] or parsed.name not in catalogue.entries:
-        return _streams_of(run_of(refused("exec", classified(ErrorKind.not_found, parsed.face))))
-    if parsed.deeper:
-        return _streams_of(run_of(refused("exec", classified(ErrorKind.wrong_kind, parsed.face, detail="file"))))
-    if LEVEL_RANK[rung] < LEVEL_RANK[required_rung]:
-        detail = f"requires {required_rung}"
-        return _streams_of(run_of(refused("exec", classified(ErrorKind.permission_denied, parsed.face, detail=detail))))
-
-    found = catalogue.entries[parsed.name]
     if isinstance(found, ShippedWord):
         return await _exec_shipped(
             found,
@@ -874,12 +373,12 @@ async def answer_bin_exec(
     if is_help:
         if stdin is not None:
             return _streams_of(
-                bind_refusal_run(parsed.face, entry.binding.format_refusal("standard input was not read"))
+                bind_refusal_run(found.face, entry.binding.format_refusal("standard input was not read"))
             )
         if runtime.has_exec_policy():
             help_call = {
                 **call_template,
-                "path": str(parsed.face),
+                "path": str(found.face),
                 "args": ("--help",),
                 "arguments": None,
                 "stdin": None,
@@ -890,14 +389,14 @@ async def answer_bin_exec(
 
     if current_exec_depth() >= runtime.hop_budget:
         detail = f"{entry.name}: exec depth exceeds {runtime.hop_budget}"
-        return _streams_of(run_of(refused("exec", classified(ErrorKind.budget_exhausted, parsed.face, detail=detail))))
+        return _streams_of(run_of(refused("exec", classified(ErrorKind.budget_exhausted, found.face, detail=detail))))
 
     with exec_depth():
         tool_deadline = entry.descriptor.deadline
         timeout_seconds = tool_deadline if tool_deadline is not None else runtime.default_deadline_ms / 1000.0
         prepared = await prepare_call_input(
             entry.binding,
-            parsed.face,
+            found.face,
             words=words,
             arguments=arguments,
             stdin=stdin,
@@ -933,16 +432,14 @@ async def answer_bin_exec(
             if walk == "offload":
                 offload_check = True
             elif walk is not None:
-                return _streams_of(
-                    _invalid_arguments_run(entry.name, parsed.face, (walk,), option_labels=option_labels)
-                )
+                return _streams_of(_invalid_arguments_run(entry.name, found.face, (walk,), option_labels=option_labels))
 
         want_step_obj = runtime.has_exec_policy()
 
         def _check_work() -> _CheckedArgs | _CheckFailed | Run:
             return _check_and_prepare(
                 entry,
-                parsed.face,
+                found.face,
                 mode=mode,
                 arguments=checked_arguments,
                 raw_text=raw_text,
@@ -959,7 +456,7 @@ async def answer_bin_exec(
                     runtime.places, _check_work, deadline, logger=_tools_log, name=entry.name
                 )
             except TimeoutError as exc:
-                return _streams_of(timeout_run(entry.name, parsed.face, exc))
+                return _streams_of(timeout_run(entry.name, found.face, exc))
         else:
             checked = _check_work()
         if isinstance(checked, Run):
@@ -974,7 +471,7 @@ async def answer_bin_exec(
                 step_arguments = pydantic_core.from_json(checked.checked_text, allow_inf_nan=False)
             policy_call = {
                 **call_template,
-                "path": str(parsed.face),
+                "path": str(found.face),
                 "args": (),
                 "arguments": step_arguments,
                 "stdin": None,
@@ -1015,7 +512,7 @@ async def answer_bin_exec(
                 try:
                     plain_out = await run_in_tool_thread(
                         runtime.places,
-                        partial(_run_plain_body, entry, parsed.face, body_kwargs, on_plain_done),
+                        partial(_run_plain_body, entry, found.face, body_kwargs, on_plain_done),
                         deadline,
                         logger=_tools_log,
                         on_drop=_drop_plain_outcome,
@@ -1023,7 +520,7 @@ async def answer_bin_exec(
                         name=entry.name,
                     )
                 except TimeoutError as exc:
-                    return _streams_of(timeout_run(entry.name, parsed.face, exc))
+                    return _streams_of(timeout_run(entry.name, found.face, exc))
                 finally:
                     if place_borrow is not None:
                         place_borrow.revoke()
@@ -1040,7 +537,7 @@ async def answer_bin_exec(
 
             return await _run_async_and_convert(
                 entry,
-                parsed.face,
+                found.face,
                 body_kwargs,
                 awaitable=body_awaitable,
                 deadline=deadline,
@@ -1089,7 +586,7 @@ async def callable_by(
     callable_paths: list[Path] = []
     groups: list[list[tuple[Path, Path]]] = []
     if tools:
-        groups.append([(entry.seam, entry.face) for entry in tools])
+        groups.append([(entry.face, entry.face) for entry in tools])
     if mcp_tools:
         groups.append([(entry.seam, entry.face) for entry in mcp_tools])
     failed = f"failed to inspect the tools {who_label} could call on mount {mount.path}"
@@ -1112,542 +609,30 @@ async def words_held(mount: Mount, who: Authority) -> frozenset[str] | list[Resu
     """
     shipped = shipped_catalogue()
     words = [shipped.entries[name] for name in shipped.names]
-    rungs = await tool_rungs(mount, [word.seam for word in words], who)
+    rungs = await tool_rungs(mount, [word.face for word in words], who)
     if isinstance(rungs, list):
         return rungs
     need = LEVEL_RANK[VERB_RUNGS["exec"].primary]
-    return frozenset(word.name for word in words if LEVEL_RANK[rungs[word.seam]] >= need)
+    return frozenset(word.name for word in words if LEVEL_RANK[rungs[word.face]] >= need)
 
 
-async def tool_rungs(mount: Mount, seam_paths: Sequence[Path], who: Authority) -> dict[Path, Rung] | list[ResultError]:
-    """The rung *who* holds at each seam path on the root *mount*, via ``rungs_at``, or classified errors.
+async def tool_rungs(mount: Mount, paths: Sequence[Path], who: Authority) -> dict[Path, Rung] | list[ResultError]:
+    """The rung *who* holds at each path on the root *mount*, via ``rungs_at``, or classified errors.
 
-    Every caller is asked of every path, a word vfs ships judged as a host's tool is.
+    A tool of ``/bin`` is asked at its own path and a connected server's at its seam address. Every caller
+    is asked of every path, a word vfs ships judged as a host's tool is.
     """
-    return await ask_rungs(mount.storage, mount.path, mount.declared_caps, seam_paths, who)
-
-
-def tool_stat_row(catalogue: Catalogue, seam: Path, rung: Rung, columns: Collection[str] | None) -> EntryRow | None:
-    """The row ``stat`` answers for the tool at *seam* by *rung*; ``None`` where no tool stands there or it is hidden.
-
-    At ``read`` or above it is the manual's row, with the *columns* named; at ``list`` it is a bare row.
-    """
-    entry = catalogue.entries.get(seam.rsplit("/", 1)[-1])
-    if entry is None or entry.seam != seam or LEVEL_RANK[rung] < LEVEL_RANK["list"]:
-        return None
-    return _tool_row(entry, rung, op="stat", columns=columns)
+    return await ask_rungs(mount.storage, mount.path, mount.declared_caps, paths, who)
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers — rights, listings, glob, grep, row projection, and exec
+# Internal helpers — rights and exec
 # ---------------------------------------------------------------------------
 
 
 def _root_rights_mode(mount: Mount) -> Literal["rungs_at", "no_grants", "unreadable_grants"]:
     """Classify *mount* for tool rights: queryable via ``rungs_at``, grantless, or opaque grants."""
     return root_rights_mode(mount.storage, mount.declared_caps)
-
-
-async def _answer_traverse(mount: Mount, paths: Sequence[Path], who: Authority) -> Graph:
-    """Answer ``traverse`` on ``/bin`` paths: empty graph, checking storage capability and anonymous posture."""
-    seam_paths = (
-        dedup_seams(BIN_SEAM_HEAD if target == BIN_HEAD else _split_bin_target(target).seam for target in paths)
-        if who.is_anonymous
-        else ()
-    )
-    rungs = await tool_rungs(mount, seam_paths, who)
-    if isinstance(rungs, list):
-        return refused("traverse", *rungs, answer=Graph)
-    if who.is_anonymous:
-        need = VERB_RUNGS["traverse"].passing or VERB_RUNGS["traverse"].primary
-        errors: list[ResultError] = []
-        for target in paths:
-            if target == BIN_HEAD:
-                seam, report = BIN_SEAM_HEAD, BIN_HEAD
-            else:
-                parsed = _split_bin_target(target)
-                seam, report = parsed.seam, parsed.face
-            if LEVEL_RANK[rungs[seam]] < LEVEL_RANK[need]:
-                errors.append(classified(ErrorKind.unauthenticated, report))
-        if errors:
-            return refused("traverse", *errors, answer=Graph)
-    return Graph(ops=("traverse",))
-
-
-async def _list_head(
-    catalogue: Catalogue,
-    mount: Mount,
-    op: Literal["ls", "tree"],
-    who: Authority,
-    *,
-    columns: frozenset[str] | None,
-    cursor: Cursor | None,
-) -> Rows[EntryRow]:
-    """List ``/bin`` for ``ls`` or ``tree`` using at most two ``rungs_at`` questions per page."""
-    start = 0 if cursor is None or cursor.after is None else bisect_right(catalogue.paths, cursor.after)
-    remaining = catalogue.names[start:]
-    limit = None if cursor is None else cursor.limit
-    if limit is not None:
-        first_count = max(2 * limit, CATALOGUE_SLICE)
-        slice1, rest = remaining[:first_count], remaining[first_count:]
-    else:
-        slice1, rest = remaining, ()
-
-    # Ask /.vfs/bin whenever tools exist so seeking past the last visible tool asks the same question.
-    need_head = who.is_anonymous or bool(catalogue.tool_names)
-    seams1 = ([BIN_SEAM_HEAD] if need_head else []) + [catalogue.entries[name].seam for name in slice1]
-    rungs1 = await tool_rungs(mount, seams1, who)
-    if isinstance(rungs1, list):
-        return refused(op, *rungs1)
-    if who.is_anonymous and LEVEL_RANK[rungs1[BIN_SEAM_HEAD]] < LEVEL_RANK["list"]:
-        return refused(op, classified(ErrorKind.unauthenticated, BIN_HEAD))
-
-    visible: list[tuple[CompiledTool | ShippedWord, Rung]] = [
-        (entry, rung)
-        for name in slice1
-        if LEVEL_RANK[(rung := rungs1[(entry := catalogue.entries[name]).seam])] >= LEVEL_RANK["list"]
-    ]
-    if limit is not None and len(visible) < limit + 1 and rest:
-        rungs2 = await tool_rungs(mount, [catalogue.entries[name].seam for name in rest], who)
-        if isinstance(rungs2, list):
-            return refused(op, *rungs2)
-        visible.extend(
-            (entry, rung)
-            for name in rest
-            if LEVEL_RANK[(rung := rungs2[(entry := catalogue.entries[name]).seam])] >= LEVEL_RANK["list"]
-        )
-
-    errors: list[ResultError] = []
-    has_more = limit is not None and len(visible) > limit
-    if limit is not None:
-        page_items = visible[:limit]
-    else:
-        cap = current_row_ceiling()
-        if cap is not None and len(visible) > cap:
-            page_items = visible[:cap]
-            errors.append(row_ceiling_warning(op, cap))
-        else:
-            page_items = visible
-    rows = tuple(_tool_row(entry, rung, op=op, columns=columns) for entry, rung in page_items)
-    next_after = rows[-1].path if has_more else None
-    if cursor is not None:
-        cursor.keys.append(next_after)
-    return Rows[EntryRow](ops=(op,), rows=rows, errors=errors, next_after=next_after)
-
-
-async def _answer_glob(
-    catalogue: Catalogue,
-    mount: Mount,
-    roots: Sequence[Path],
-    *,
-    who: Authority,
-    admissions: tuple[str, ...],
-    exclusions: tuple[str, ...],
-    ext: tuple[str, ...],
-    ext_not: tuple[str, ...],
-    fold: bool,
-    kind: ObjectKind | None,
-    max_count: int | None,
-    cursor: Cursor | None,
-    columns: frozenset[str] | None,
-) -> Rows[EntryRow]:
-    """Answer scoped ``glob`` over ``/bin`` and/or ``/bin/<name>``, proving rights before matching."""
-    has_head = any(root == BIN_HEAD for root in roots)
-    point_targets = [_split_bin_target(root) for root in roots if root != BIN_HEAD]
-    after = None if cursor is None else cursor.after
-    limit = None if cursor is None else cursor.limit
-
-    start = 0 if (not has_head or after is None) else bisect_right(catalogue.paths, after)
-    remaining = catalogue.names[start:] if has_head else ()
-    if limit is not None and has_head:
-        first_count = max(2 * limit, CATALOGUE_SLICE)
-        slice1, rest = remaining[:first_count], remaining[first_count:]
-    else:
-        slice1, rest = remaining, ()
-
-    def _glob_seams() -> Iterable[Path]:
-        if has_head and (who.is_anonymous or bool(catalogue.tool_names)):
-            yield BIN_SEAM_HEAD
-        for target in point_targets:
-            yield target.seam
-        for name in slice1:
-            yield catalogue.entries[name].seam
-
-    rungs = await tool_rungs(mount, dedup_seams(_glob_seams()), who)
-    if isinstance(rungs, list):
-        return refused("glob", *rungs)
-
-    errors: list[ResultError] = []
-    valid_roots: list[Path] = []
-    root_rows: list[EntryRow] = []
-    seen_roots: set[Path] = set()
-    head_admitted = False
-    if has_head:
-        if who.is_anonymous and LEVEL_RANK[rungs[BIN_SEAM_HEAD]] < LEVEL_RANK["list"]:
-            errors.append(classified(ErrorKind.unauthenticated, BIN_HEAD))
-        else:
-            head_admitted = True
-            valid_roots.append(BIN_HEAD)
-            seen_roots.add(BIN_HEAD)
-            root_rows.append(bare_directory(BIN_HEAD))
-
-    for target in point_targets:
-        rung = rungs[target.seam]
-        err = _point_root_error(catalogue, "glob", target, rung, who)
-        if err is not None:
-            errors.append(err)
-            continue
-        valid_roots.append(target.face)
-        if target.face not in seen_roots:
-            seen_roots.add(target.face)
-            root_rows.append(_tool_row(catalogue.entries[target.name], rung, op="glob", columns=columns))
-
-    if not valid_roots:
-        if cursor is not None:
-            cursor.keys.append(None)
-        return Rows[EntryRow](ops=("glob",), errors=errors)
-
-    deadline = Deadline.after(WALL_TIME_BUDGET)
-    matched: dict[Path, EntryRow] = {}
-    completed = True
-    name_arms = tuple(arm for arm in admissions if "/" not in arm)
-    if name_arms and root_rows:
-        root_gates = compile_gates(name_arms, exclusions, ext=ext, ext_not=ext_not, fold=fold)
-        kept_roots, ok = await judge_in_hand(root_gates, root_rows, deadline)
-        completed = completed and ok
-        for row in kept_roots:
-            if (kind is None or row.kind == kind) and (after is None or row.path > after):
-                matched[row.path] = row
-
-    if head_admitted and slice1:
-        scope = ScopeChannel(roots=(BIN_HEAD,), arms=admissions, arms_not=exclusions)
-        child_gates = compile_gates((), (), ext=ext, ext_not=ext_not, scope=scope, fold=fold)
-        child_rows1 = [
-            _tool_row(entry, rung, op="glob", columns=columns)
-            for name in slice1
-            if LEVEL_RANK[(rung := rungs[(entry := catalogue.entries[name]).seam])] >= LEVEL_RANK["list"]
-        ]
-        if child_rows1:
-            kept1, ok = await judge_in_hand(child_gates, child_rows1, deadline)
-            completed = completed and ok
-            for row in kept1:
-                if (kind is None or row.kind == kind) and (after is None or row.path > after):
-                    matched.setdefault(row.path, row)
-
-        # Count only matches sorting at or before slice1's tail so later point roots cannot skip rest.
-        slice1_end = catalogue.entries[slice1[-1]].face
-        before_rest = sum(1 for matched_path in matched if matched_path <= slice1_end)
-        if limit is not None and before_rest < limit + 1 and rest and completed:
-            rungs2 = await tool_rungs(mount, [catalogue.entries[name].seam for name in rest], who)
-            if isinstance(rungs2, list):
-                return refused("glob", *rungs2)
-            child_rows2 = [
-                _tool_row(entry, rung, op="glob", columns=columns)
-                for name in rest
-                if LEVEL_RANK[(rung := rungs2[(entry := catalogue.entries[name]).seam])] >= LEVEL_RANK["list"]
-            ]
-            if child_rows2:
-                kept2, ok = await judge_in_hand(child_gates, child_rows2, deadline)
-                completed = completed and ok
-                for row in kept2:
-                    if (kind is None or row.kind == kind) and (after is None or row.path > after):
-                        matched.setdefault(row.path, row)
-
-    rows = sorted(matched.values(), key=lambda row: row.path)
-    next_after: Path | None = None
-    if cursor is not None:
-        if limit is not None and len(rows) > limit:
-            rows = rows[:limit]
-            next_after = rows[-1].path
-        cursor.keys.append(next_after)
-    elif max_count is not None:
-        rows = rows[:max_count]
-    else:
-        cap = current_row_ceiling()
-        if cap is not None and len(rows) > cap:
-            rows = rows[:cap]
-            errors.append(row_ceiling_warning("glob", cap))
-    if not completed:
-        errors.append(wall_truncation(WALL_NARROW_HINT))
-    return Rows[EntryRow](ops=("glob",), rows=tuple(rows), errors=errors, next_after=next_after)
-
-
-async def _answer_grep(
-    catalogue: Catalogue,
-    mount: Mount,
-    roots: Sequence[Path],
-    *,
-    who: Authority,
-    options: GrepViewOptions,
-    admissions: tuple[str, ...],
-    exclusions: tuple[str, ...],
-    ext: tuple[str, ...],
-    ext_not: tuple[str, ...],
-    columns: frozenset[str] | None,
-) -> Rows[GrepHit]:
-    """Answer scoped ``grep`` over readable tool manuals under ``/bin``, offloading large passes."""
-    try:
-        verifier = compile_verifier(
-            options.pattern,
-            fixed_strings=options.fixed_strings,
-            word_regexp=options.word_regexp,
-            case_mode=options.case_mode,
-        )
-    except PatternError as exc:
-        return refused("grep", classified(ErrorKind.invalid, detail=str(exc)))
-
-    has_head = any(root == BIN_HEAD for root in roots)
-    point_targets = [_split_bin_target(root) for root in roots if root != BIN_HEAD]
-
-    def _grep_seams() -> Iterable[Path]:
-        if has_head and who.is_anonymous:
-            yield BIN_SEAM_HEAD
-        for target in point_targets:
-            yield target.seam
-        if has_head:
-            for name in catalogue.names:
-                yield catalogue.entries[name].seam
-
-    rungs = await tool_rungs(mount, dedup_seams(_grep_seams()), who)
-    if isinstance(rungs, list):
-        return refused("grep", *rungs)
-
-    errors: list[ResultError] = []
-    candidates: dict[Path, tuple[CompiledTool | ShippedWord, Rung]] = {}
-    head_admitted = False
-    if has_head:
-        if who.is_anonymous and LEVEL_RANK[rungs[BIN_SEAM_HEAD]] < LEVEL_RANK["read"]:
-            errors.append(classified(ErrorKind.unauthenticated, BIN_HEAD))
-        else:
-            head_admitted = True
-            for name in catalogue.names:
-                entry = catalogue.entries[name]
-                rung = rungs[entry.seam]
-                if LEVEL_RANK[rung] >= LEVEL_RANK["read"]:
-                    candidates[entry.face] = (entry, rung)
-
-    for target in point_targets:
-        rung = rungs[target.seam]
-        err = _point_root_error(catalogue, "grep", target, rung, who)
-        if err is not None:
-            errors.append(err)
-            continue
-        if LEVEL_RANK[rung] >= LEVEL_RANK["read"]:
-            entry = catalogue.entries[target.name]
-            candidates[entry.face] = (entry, rung)
-
-    if not candidates:
-        return Rows[GrepHit](ops=("grep",), errors=errors)
-
-    deadline = Deadline.after(WALL_TIME_BUDGET)
-    ordered_paths = sorted(candidates)
-    if admissions or exclusions or ext or ext_not:
-        probe_rows = [bare_file(path) for path in ordered_paths]
-        if head_admitted:
-            scope = ScopeChannel(roots=(BIN_HEAD,), arms=admissions or ("**",), arms_not=exclusions)
-            gates = compile_gates((), (), ext=ext, ext_not=ext_not, scope=scope)
-        else:
-            gates = compile_gates(admissions or ("**",), exclusions, ext=ext, ext_not=ext_not)
-        kept, ok = await judge_in_hand(gates, probe_rows, deadline)
-        if not ok:
-            errors.append(wall_truncation(_GREP_WALL_HINT))
-        ordered_paths = [row.path for row in kept]
-        if not ordered_paths:
-            return Rows[GrepHit](ops=("grep",), errors=errors)
-
-    texts = [(path, candidates[path][0].manual) for path in ordered_paths]
-
-    def _run_match() -> tuple[list[Any], bool]:
-        return match_texts(
-            texts,
-            verifier,
-            invert=options.invert_match,
-            before=options.before_context,
-            after=options.after_context,
-            mode=options.output_mode,
-            cap=options.max_count,
-            budget=deadline.remaining(),
-        )
-
-    if len(texts) >= MEASURE_OFFLOAD_ITEMS:
-        verdicts, completed = await call_offloaded(offload_pool(), _run_match)
-    else:
-        verdicts, completed = _run_match()
-
-    if not completed:
-        errors.append(wall_truncation(_GREP_WALL_HINT))
-
-    hits: list[GrepHit] = []
-    for path, verdict in zip(ordered_paths, verdicts, strict=True):
-        if verdict is None:
-            continue
-        entry, rung = candidates[path]
-        hits.append(
-            _grep_hit(
-                entry,
-                rung,
-                lines=tuple(verdict.lines) if verdict.lines is not None else None,
-                count=verdict.count,
-                output_mode=options.output_mode,
-                columns=columns,
-            )
-        )
-    return Rows[GrepHit](ops=("grep",), rows=tuple(hits), errors=errors)
-
-
-def _judge_point(
-    catalogue: Catalogue,
-    op: Op,
-    answer: type[A],
-    target: _BinTarget,
-    rung: Rung,
-    who: Authority,
-    *,
-    columns: frozenset[str] | None,
-    byte_range: ByteRange | None,
-    version: int | None,
-) -> A:
-    """Enforce visibility, non-leakage, and rung rules for one path beneath ``/bin``."""
-    err = _point_root_error(catalogue, op, target, rung, who)
-    if err is not None:
-        return refused(op, err, answer=answer)
-    entry = catalogue.entries[target.name]
-    if op == "versions":
-        return refused("versions", classified(ErrorKind.not_found, target.face), answer=answer)
-    if op == "read":
-        if LEVEL_RANK[rung] < LEVEL_RANK["read"]:
-            return refused("read", classified(ErrorKind.permission_denied, target.face), answer=answer)
-        if version is not None:
-            return refused("read", classified(ErrorKind.not_found, target.face), answer=answer)
-        row = _tool_row(entry, rung, op="read", columns=columns, byte_range=byte_range)
-        return as_answer(Rows[EntryRow](ops=("read",), rows=(row,)), answer)
-    row = _tool_row(entry, rung, op=op, columns=columns)
-    return as_answer(Rows[EntryRow](ops=(op,), rows=(row,)), answer)
-
-
-def _point_root_error(
-    catalogue: Catalogue,
-    op: Op,
-    target: _BinTarget,
-    rung: Rung,
-    who: Authority,
-) -> ResultError | None:
-    """Return the point/root refusal error for ``/bin/<name>`` (or deeper), or ``None`` when addressable."""
-    need = VERB_RUNGS[op].primary
-    if who.is_anonymous and LEVEL_RANK[rung] < LEVEL_RANK[need]:
-        return classified(ErrorKind.unauthenticated, target.face)
-    if LEVEL_RANK[rung] < LEVEL_RANK["list"]:
-        return classified(ErrorKind.not_found, target.face)
-    if target.name not in catalogue.entries:
-        return classified(ErrorKind.not_found, target.face)
-    if target.deeper:
-        return classified(ErrorKind.wrong_kind, target.face, detail="file")
-    return None
-
-
-def _manual_fields(
-    entry: CompiledTool | ShippedWord,
-    rung: Rung,
-    columns: Collection[str] | None,
-    *,
-    default_content: bool,
-    allow_content: bool,
-) -> tuple[dict[str, Any], set[str]]:
-    """Build projected manual metadata (and optional content) fields for a readable tool row."""
-    cols = frozenset(columns) if columns is not None else None
-    available: dict[str, Any] = {
-        "source": "text",
-        "mime_type": "text/plain",
-        "size_bytes": len(entry.manual_bytes),
-        "executable": LEVEL_RANK[rung] >= LEVEL_RANK[VERB_RUNGS["exec"].primary],
-    }
-    fields: dict[str, Any] = {"path": entry.face, "kind": "file"}
-    populated = set(BARE_FIELDS)
-    if cols is None:
-        fields.update(available)
-        populated |= _MANUAL_META_FIELDS
-        if default_content:
-            fields["content"] = entry.manual
-            populated.add("content")
-    else:
-        for field_name, value in available.items():
-            if field_name in cols:
-                fields[field_name] = value
-                populated.add(field_name)
-        if allow_content and "content" in cols:
-            fields["content"] = entry.manual
-            populated.add("content")
-    return fields, populated
-
-
-def _tool_row(
-    entry: CompiledTool | ShippedWord,
-    rung: Rung,
-    *,
-    op: Op,
-    columns: Collection[str] | None,
-    byte_range: ByteRange | None = None,
-) -> EntryRow:
-    """Build the ``EntryRow`` for a tool at *rung*: bare at ``list``, manual facts at ``read`` or above."""
-    cols = frozenset(columns) if columns is not None else None
-    wants_caller = op in ("stat", "ls") and cols is not None and bool(cols & CALLER_FIELDS)
-    if LEVEL_RANK[rung] < LEVEL_RANK["read"]:
-        fields: dict[str, Any] = {"path": entry.face, "kind": "file"}
-        populated = set(BARE_FIELDS)
-        if wants_caller:
-            fields["can_read"] = False
-            fields["can_write"] = False
-            populated |= CALLER_FIELDS
-        fields["populated"] = frozenset(populated)
-        return EntryRow.model_validate(fields)
-
-    fields, populated = _manual_fields(entry, rung, cols, default_content=op == "read", allow_content=True)
-    if wants_caller:
-        fields["can_read"] = True
-        fields["can_write"] = False
-        populated |= CALLER_FIELDS
-    fields["populated"] = frozenset(populated)
-    row = EntryRow.model_validate(fields)
-    if op == "read" and byte_range is not None:
-        row = cut_row(row, byte_range, account=False, verified=False)
-    return row
-
-
-def _grep_hit(
-    entry: CompiledTool | ShippedWord,
-    rung: Rung,
-    *,
-    lines: tuple[Any, ...] | None,
-    count: int | None,
-    output_mode: GrepOutputMode,
-    columns: Collection[str] | None,
-) -> GrepHit:
-    """Build one ``GrepHit`` row for a matched tool manual."""
-    fields, populated = _manual_fields(
-        entry, rung, columns, default_content=False, allow_content=output_mode == "lines"
-    )
-    if lines is not None:
-        fields["lines"] = lines
-        populated.add("lines")
-    if count is not None:
-        fields["count"] = count
-        populated.add("count")
-    fields["populated"] = frozenset(populated)
-    return GrepHit.model_validate(fields)
-
-
-def _catalogue_manuals(catalogue: Catalogue) -> tuple[tuple[Path, ...], tuple[ManualFacts, ...]]:
-    """The paths of every entry of *catalogue* and their manuals' facts, in path order."""
-    return catalogue.paths, tuple(catalogue.entries[name].facts for name in catalogue.names)
-
-
-def _split_bin_target(path: Path) -> _BinTarget:
-    """Parse a path beneath ``/bin`` into its name, face path, seam path, and deeper flag."""
-    parts = path.split("/")[1:]
-    assert len(parts) >= 2 and parts[0] == "bin"
-    name = parts[1]
-    face = Path(f"/bin/{name}")
-    return _BinTarget(name=name, face=face, seam=seam_address(face), deeper=len(parts) > 2)
 
 
 async def _exec_shipped(

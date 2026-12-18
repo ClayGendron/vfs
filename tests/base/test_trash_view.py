@@ -157,7 +157,7 @@ async def test_trash_scoped_and_unscoped_glob_grep_and_search() -> None:
 
     # Unscoped pattern verbs answer no deleted row.
     assert (await fs.glob("**/*.md", authority=SYSTEM)).paths == ("/live.md",)
-    assert (await fs.grep("needle", authority=SYSTEM)).paths == ()
+    assert (await fs.grep("needle", globs_not=NO_TOOLS, authority=SYSTEM)).paths == ()
     assert (await fs.search("needle", globs_not=NO_TOOLS, authority=SYSTEM)).paths == ()
     await fs.close()
 
@@ -459,6 +459,7 @@ async def test_meta_patterns_and_wildcard_residuals_cannot_bypass_refusal_or_tra
         return Decision.deny("no trash") if step.touches("/trash") else Decision.allow()
 
     fs.add_policy(block_trash)
+    assert (await fs.stat("/bin", authority=SYSTEM)).success
 
     root_stmts = recorded(root_storage)
     data_stmts = recorded(data_storage)

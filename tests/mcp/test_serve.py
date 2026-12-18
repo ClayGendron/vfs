@@ -2655,6 +2655,23 @@ def _fs_with_tools(storage: Any = None, *tools: Any) -> AsyncVirtualFileSystem:
     return fs
 
 
+async def _connect_tools(monkeypatch: pytest.MonkeyPatch, fs: AsyncVirtualFileSystem, *names: str) -> None:
+    """Connect a server ``ext`` whose tools are *names*, so a root that keeps no tools still has tools to name."""
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[types.Tool(name=n, input_schema={"type": "object"}) for n in names])
+
+    srv = Server("ext", on_list_tools=on_list_tools)
+
+    @asynccontextmanager
+    async def _open(_target: Any, *, frame_bytes: int) -> Any:
+        async with Client(srv, cache=None, input_required_max_rounds=0) as client:
+            yield client
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+    await fs.add_mcp("ext", "https://ext.example/mcp")
+
+
 def _stub_transports(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     started: list[str] = []
 
@@ -3125,13 +3142,17 @@ async def test_a_root_without_grants_names_every_tool(
     _stub_transports(monkeypatch)
     root_storage = _StubStorage()
     assert not hasattr(root_storage, "rungs_at")
-    fs = _fs_with_tools(root_storage, _part10_tool("zeta"), _part10_tool("alpha"))
+    fs = _fs_with_tools(root_storage)
     try:
+        with pytest.raises(ValueError, match="no tool is kept by this file system's root storage, _StubStorage"):
+            fs.add_tool(_part10_tool("local_tool"))
+        await _connect_tools(monkeypatch, fs, "zeta", "alpha")
         with pytest.raises(ValueError) as exc_info:
             await serve(fs, transport="http", token_verifier=verifier(), allow_open=False)
         assert (
             str(exc_info.value) == "refusing to serve anonymously writable mount(s): / (/: no grant enforcement); "
-            "a caller with no name could call: /bin/alpha, /bin/zeta; pass allow_open=True to override"
+            "a caller with no name could call: /mcp/ext/tools/alpha, /mcp/ext/tools/zeta; "
+            "pass allow_open=True to override"
         )
         caplog.clear()
         with caplog.at_level(logging.WARNING, logger="vfs.mcp"):
@@ -3139,15 +3160,17 @@ async def test_a_root_without_grants_names_every_tool(
         msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
         assert msgs == [
             "serving anonymously writable mount / (/: no grant enforcement) because allow_open=True",
-            "serving tools a caller with no name could call (/bin/alpha, /bin/zeta) because allow_open=True",
+            "serving tools a caller with no name could call (/mcp/ext/tools/alpha, /mcp/ext/tools/zeta) "
+            "because allow_open=True",
         ]
     finally:
         await fs.close()
 
     # Over 20 tools on a grantless root: refusal caps at 20 + count; allow_open chunks all 25 into two records.
     names = [f"g{i:02d}" for i in range(25)]
-    fs_many = _fs_with_tools(_StubStorage(), *(_part10_tool(n) for n in names))
+    fs_many = _fs_with_tools(_StubStorage())
     try:
+        await _connect_tools(monkeypatch, fs_many, *names)
         with pytest.raises(ValueError, match=r", and 5 more; pass allow_open=True to override"):
             await serve(fs_many, transport="http", token_verifier=verifier(), allow_open=False)
         caplog.clear()
@@ -3159,7 +3182,7 @@ async def test_a_root_without_grants_names_every_tool(
             if r.levelno == logging.WARNING and r.getMessage().startswith("serving tools ")
         ]
         assert len(tool_msgs) == 2
-        assert all(f"/bin/{n}" in " ".join(tool_msgs) for n in names)
+        assert all(f"/mcp/ext/tools/{n}" in " ".join(tool_msgs) for n in names)
     finally:
         await fs_many.close()
 
@@ -3180,8 +3203,9 @@ async def test_a_root_with_grants_and_no_rungs_at_names_nothing_and_starts(
 
     # Closed posture: starts cleanly with no refusal and no warnings
     started = _stub_transports(monkeypatch)
-    fs_closed = _fs_with_tools(_ClosedGrantsNoRungs(), _part10_tool("alpha"))
+    fs_closed = _fs_with_tools(_ClosedGrantsNoRungs())
     try:
+        await _connect_tools(monkeypatch, fs_closed, "alpha")
         caplog.clear()
         with caplog.at_level(logging.WARNING, logger="vfs.mcp"):
             await serve(fs_closed, transport="http", token_verifier=verifier(), allow_open=False)
@@ -3192,8 +3216,9 @@ async def test_a_root_with_grants_and_no_rungs_at_names_nothing_and_starts(
 
     # Open posture: refusal carries no tool clause; allow_open logs no tool warning and starts
     started = _stub_transports(monkeypatch)
-    fs_open = _fs_with_tools(_OpenGrantsNoRungs(), _part10_tool("alpha"))
+    fs_open = _fs_with_tools(_OpenGrantsNoRungs())
     try:
+        await _connect_tools(monkeypatch, fs_open, "alpha")
         with pytest.raises(ValueError) as exc_open:
             await serve(fs_open, transport="http", token_verifier=verifier(), allow_open=False)
         assert "a caller with no name could call" not in str(exc_open.value)
@@ -3502,7 +3527,7 @@ async def test_a_server_with_no_registered_tool_is_checked(monkeypatch: pytest.M
 async def test_every_tool_of_a_server_is_named_on_a_root_that_keeps_no_grants(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """On a grantless root, serve names every tool of every connected server beside registered tools."""
+    """On a grantless root, which keeps no tools of its own, serve names every tool of every connected server."""
     _stub_transports(monkeypatch)
 
     class _NoGrantRoot:
@@ -3543,13 +3568,11 @@ async def test_every_tool_of_a_server_is_named_on_a_root_that_keeps_no_grants(
 
     fs = AsyncVirtualFileSystem(storage=cast("Any", _NoGrantRoot()))
     try:
-        fs.add_tool(_part10_tool("local_tool"))
         await fs.add_mcp("ext", "https://ext.example/mcp")
         with pytest.raises(ValueError) as exc:
             await serve(fs, transport="http", token_verifier=verifier(), allow_open=False)
         assert (
-            "a caller with no name could call: /bin/local_tool, /mcp/ext/tools/a_tool, /mcp/ext/tools/b_tool; "
-            "pass allow_open=True"
+            "a caller with no name could call: /mcp/ext/tools/a_tool, /mcp/ext/tools/b_tool; pass allow_open=True"
         ) in str(exc.value)
     finally:
         await fs.close()

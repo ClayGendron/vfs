@@ -973,7 +973,7 @@ def test_the_sync_face_and_a_session_search_the_paths_handed_on() -> None:
         for path in ("/a.md", "/b.txt"):
             assert fs.write(path=path, content="a lantern").success is True
         found = fs.glob("/*").paths
-        assert found == ("/a.md", "/b.txt")
+        assert found == ("/a.md", "/b.txt", "/bin")
         assert fs.search("lantern", paths=found, ext=("md",)).paths == ("/a.md",)
         s = fs.session(authority=ALICE)
         assert s.search("lantern", paths=found, ext=("md",)).paths == ("/a.md",)

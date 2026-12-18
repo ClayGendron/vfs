@@ -76,13 +76,9 @@ from vfs.catalogue import (
     ShippedWord,
     ToolExecRuntime,
     answer_bin_exec,
-    answer_bin_search,
     answer_bin_takes_stdin,
     callable_by,
-    catalogue_pending,
-    dispatch_view_batch,
-    dispatch_view_fanout,
-    dispatch_view_single,
+    differing,
     shipped_catalogue,
     words_held,
 )
@@ -91,6 +87,7 @@ from vfs.deadline import (
     WALL_TIME_BUDGET,
     Deadline,
     ReadBudget,
+    clock_millis,
     current_exec_depth,
     current_read_budget,
     current_row_ceiling,
@@ -312,6 +309,7 @@ from vfs.storage import (
     SupportsRecordPlace,
     SupportsSessionChanges,
     SupportsSessionFolders,
+    SupportsToolEntries,
     TransportError,
 )
 from vfs.storage.backends.memory import InMemoryStorage
@@ -330,8 +328,15 @@ from vfs.tool_edges import (
     tool_seam,
 )
 from vfs.tool_input import TOOL_INPUT_BYTES, input_budget_run
+from vfs.tools import TOOLS_LOGGER, CompiledTool
 from vfs.turns import decode_shell_state, encode_shell_state
-from vfs.views import GrepViewOptions, row_ceiling_warning
+from vfs.views import (
+    GrepViewOptions,
+    answer_view_batch,
+    answer_view_fanout,
+    answer_view_read,
+    row_ceiling_warning,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Generator, Sequence
@@ -353,6 +358,21 @@ if TYPE_CHECKING:
 
 _log: Final = logging.getLogger(__name__)
 
+# The kinds that say a storage failed rather than refused, for which a retry may succeed; unavailable's children too.
+_STORAGE_FAILURES: Final = frozenset({ErrorKind.timeout, ErrorKind.cancelled, ErrorKind.internal})
+
+TOOLS_START_WAIT_MS: Final = 1000
+"""How long a call that can see ``/bin`` waits on its process's start before it is answered from what is stored."""
+
+TOOLS_RETRY_SECONDS: Final = 60
+"""How long a start that failed waits before the next call that can see ``/bin`` tries it again."""
+# The words of exec at a tool's entry whose function this process does not hold.
+_NOT_IN_THIS_PROCESS: Final = "the tool is not available in this process"
+# The words of a refusal beneath /bin on a root storage that keeps no tool entries.
+_NO_TOOLS_KEPT: Final = "no tool is kept by this file system's root storage"
+# What exec asks of a path beneath /bin as its caller: its kind and whether the caller may read it.
+_EXEC_SEEN_COLUMNS: Final = frozenset({"kind", "can_read"})
+
 # How many more kernels the current request may enter. One is spent per
 # kernel entered and never per mount.
 _hop_budget: ContextVar[int | None] = ContextVar("vfs_hop_budget", default=None)
@@ -364,7 +384,7 @@ _BUSY_GUARDED_OPS: frozenset[Op] = frozenset({"delete", "restore", "destroy"})
 # Read verbs that the router answers directly for root views (/bin, /dev, /mcp, /proc, /trash).
 _VIEW_READ_OPS: Final[frozenset[Op]] = frozenset({"read", "stat", "ls", "tree", "versions", "traverse"})
 
-# The five view roots probed once per root storage for shadowed live rows.
+# The four view roots probed once per root storage for shadowed live rows.
 _SHADOWED_VIEW_PATHS: Final[tuple[Path, ...]] = tuple(Path(f"/{name}") for name in sorted(VIEW_ROOT_NAMES))
 
 # The kernel's own storage calls for a mount change (the mount-point check
@@ -372,7 +392,7 @@ _SHADOWED_VIEW_PATHS: Final[tuple[Path, ...]] = tuple(Path(f"/{name}") for name 
 _ADMIN_AUTHORITY: Final = Authority.system()
 
 # The heads of the root a search reaches from above, in the order their answers are merged.
-_SEARCH_HEADS: Final[tuple[Path, ...]] = (BIN_HEAD, MCP_HEAD)
+_SEARCH_HEADS: Final[tuple[Path, ...]] = (MCP_HEAD,)
 
 # The grant verbs that change membership rows: mount-wide, so they carry no path.
 _MEMBERSHIP_OPS: frozenset[Op] = frozenset({"add_member", "remove_member"})
@@ -662,6 +682,14 @@ class AsyncVirtualFileSystem(Kernel):
         self._default_authority = default_authority
         self._mount_lock = asyncio.Lock()
         self._shadowed_lock = asyncio.Lock()
+        # The catalogue last stored, the start running and the catalogue whose start failed, with its instant.
+        self._tools_stored: Catalogue | None = None
+        self._tools_start: tuple[Catalogue, asyncio.Task[None]] | None = None
+        # Every start not yet done, and the names a removal in progress is taking out of /bin.
+        self._tools_running: set[asyncio.Task[None]] = set()
+        self._tools_removing: set[str] = set()
+        self._tools_failed: tuple[Catalogue, int] | None = None
+        self._tools_clock: Callable[[], int] = clock_millis
         self._shadowed_attempts = 0
         self._posture_writes: set[int] = set()
         self._removals = Removals()
@@ -672,6 +700,9 @@ class AsyncVirtualFileSystem(Kernel):
         if homes and isinstance(storage, SupportsHomes):
             storage.keep_homes()
             self._homes = True
+        # A root that keeps tool entries holds every caller but the system at read or below beneath its heads.
+        if isinstance(storage, SupportsToolEntries):
+            storage.keep_tools()
         root = Mount(
             path=ROOT,
             storage=storage,
@@ -979,6 +1010,8 @@ class AsyncVirtualFileSystem(Kernel):
             self._rebuild_sorted_mounts()
             mcp_targets = self._mcp.drain_for_close()
         self._left_tool_tasks.cancel_all()
+        for running in tuple(self._tools_running):
+            running.cancel()
         if self._tool_vectors is not None:
             self._tool_vectors.cancel()
         for budget in self._mcp_budgets.values():
@@ -1650,32 +1683,60 @@ class AsyncVirtualFileSystem(Kernel):
         Pydantic schema and manual are compiled before the catalogue snapshot is swapped, so a
         failed call leaves the catalogue unchanged. Raises ``TypeError`` for a non-``Tool``, an
         unresolvable annotation, an unsupported parameter type, or a default that cannot be
-        written as JSON; raises ``ValueError`` for a closed kernel or a name clash.
+        written as JSON; raises ``ValueError`` for a closed kernel, a name clash, or a root storage
+        that keeps no tool entries, one with no ``write_tools``, naming its class.
         """
         with self._tool_lock:
             if not self._mounts:
                 msg = "Cannot add tool: filesystem is closed"
                 raise ValueError(msg)
+            storage = self._mounts[ROOT].storage
+            if not isinstance(storage, SupportsToolEntries):
+                msg = f"Cannot add tool: no tool is kept by this file system's root storage, {type(storage).__name__}"
+                raise ValueError(msg)
             self._catalogue = self._catalogue.with_added(tool)
-        self._catalogue_swapped()
 
-    def remove_tool(self, name: str) -> None:
-        """Remove the :term:`tool` named *name* from this kernel's catalogue.
+    async def remove_tool(self, name: str) -> None:
+        """Remove the :term:`tool` named *name*: its entry at ``/bin/<name>`` goes to the trash, then the catalogue.
 
-        Raises ``ValueError`` when the kernel is closed or no tool with *name* is registered.
-        A removed name may be registered again.
+        The entry is deleted as the system, so it leaves every process's view of the root storage at once;
+        an entry never written counts as removed. A root whose permission map or masked operations refuse a
+        write at ``/bin`` is sent nothing and the catalogue alone is swapped.
+        A delete that fails leaves the catalogue as it was: ``ConnectionError`` where the storage failed
+        (unavailable, a timeout, a cancel or an internal failure), since a retry may succeed, and
+        ``ValueError`` with the storage's words for a refusal. Raises ``TypeError`` for a name that is not
+        a ``str``, and ``ValueError`` when the kernel is closed, the name is shipped with vfs, or no tool
+        with *name* is registered, before anything is sent. A removed name may be registered again.
+        The removal first waits, with no bound, for every start of this process still running, so it waits
+        as long as such a start waits on the storage: behind a writer's lock, the length of that writer.
         """
         with self._tool_lock:
             if not self._mounts:
                 msg = "Cannot remove tool: filesystem is closed"
                 raise ValueError(msg)
-            self._catalogue = self._catalogue.with_removed(name)
-        self._catalogue_swapped()
+            self._catalogue.with_removed(name)
+            root = self._mounts[ROOT]
+        # A tool is registered only on a root that keeps tool entries, so the name found above narrows it.
+        assert isinstance(root.storage, SupportsToolEntries)
+        # A start that planned before the name was held as leaving must write before the delete;
+        # every start that plans after it leaves the name out, until the catalogue no longer holds it.
+        self._tools_removing.add(name)
+        try:
+            if running := set(self._tools_running):
+                await asyncio.wait(running)
+            if not self._root_refuses_tools(root):
+                asked = {"path": Path(f"/bin/{name}"), "cascade": False}
+                _raise_unless_removed(await dispatch_storage(root.storage, "delete", _ADMIN_AUTHORITY, asked))
+            with self._tool_lock:
+                self._catalogue = self._catalogue.with_removed(name)
+        finally:
+            self._tools_removing.discard(name)
 
-    def _catalogue_swapped(self) -> None:
-        """Start the embedding of the manuals of the catalogue swapped in, where it has run before."""
-        if self._tool_vectors is not None:
-            self._tool_vectors.swapped(lambda: catalogue_pending(self._catalogue))
+    def _root_refuses_tools(self, root: Mount) -> bool:
+        """Whether *root*'s permission map or its masked operations refuse a write at ``/bin``, for every caller."""
+        return (
+            "write" in root.deny_ops or check_writable_composed(self._permission_layers(BIN_HEAD), "write") is not None
+        )
 
     def tools(self) -> tuple[Tool, ...]:
         """Return this kernel's registered :class:`~vfs.Tool` descriptors in name order."""
@@ -2561,6 +2622,8 @@ class AsyncVirtualFileSystem(Kernel):
         """Route a single-entry ``restore(path, to=...)`` onto one mount after validating both endpoints."""
         if not self._mounts:
             return refused("restore", closed_error())
+        if _sees_bin((to,)):
+            await self._tools_ready()
         src_full = self._resolve_face_path(path, mutation=True, verb="restore")
         if isinstance(src_full, ResultError):
             return refused("restore", src_full)
@@ -3840,19 +3903,19 @@ class AsyncVirtualFileSystem(Kernel):
                     places=self._tool_places,
                     default_deadline_ms=self.shell_deadline_ms(),
                 )
-        if view_name(full) == "bin":
-            words = tuple(args) if isinstance(args, (tuple, list)) else ()
-            who = caller_for(authority, self._default_authority, op="exec")
-            return await answer_bin_takes_stdin(
-                self._catalogue,
-                root_mount,
-                full,
-                who=who,
-                words=words,
-                places=self._tool_places,
-                default_deadline_ms=self.shell_deadline_ms(),
-            )
-        return True
+        if full == BIN_HEAD or (full.startswith(f"{BIN_HEAD}/") and "exec" in root_mount.deny_ops):
+            return False
+        if not full.startswith(f"{BIN_HEAD}/"):
+            return True
+        found = await self._bin_entry(root_mount, full, authority)
+        if isinstance(found, Run):
+            return False
+        return await answer_bin_takes_stdin(
+            found,
+            tuple(args) if isinstance(args, (tuple, list)) else (),
+            places=self._tool_places,
+            default_deadline_ms=self.shell_deadline_ms(),
+        )
 
     @logged_as("exec")
     async def exec_streams(
@@ -3968,17 +4031,25 @@ class AsyncVirtualFileSystem(Kernel):
         if isinstance(full, ResultError):
             return ExecStreams((), run_of(refused("exec", full)))
         view = view_name(full)
-        if view in ("mcp", "bin"):
+        selected: CompiledTool | ShippedWord | None = None
+        ctx = decisions.current_context()
+        who = caller_for(authority, self._default_authority, op="exec")
+        consulting = self in ctx.consulting and not who.is_system
+        if full.startswith(f"{BIN_HEAD}/"):
+            # A named call from inside a policy is refused before the entry is read, as every verb's is.
+            if consulting:
+                return ExecStreams(
+                    (), run_of(refused("exec", classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)))
+                )
+            found = await self._bin_entry(root_mount, full, authority)
+            if isinstance(found, Run):
+                return ExecStreams(writes_from_run(found), found)
+            selected = found
+        if view == "mcp" or selected is not None:
             if "exec" in root_mount.deny_ops:
                 detail = "exec is disabled on this mount"
                 return ExecStreams((), run_of(refused("exec", classified(ErrorKind.unsupported, full, detail=detail))))
-            if view == "bin" and full == BIN_HEAD:
-                return ExecStreams(
-                    (), run_of(refused("exec", classified(ErrorKind.unsupported, BIN_HEAD, detail="is a directory")))
-                )
-            ctx = decisions.current_context()
-            who = caller_for(authority, self._default_authority, op="exec")
-            if self in ctx.consulting and not who.is_system:
+            if consulting:
                 return ExecStreams(
                     (), run_of(refused("exec", classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)))
                 )
@@ -3994,7 +4065,7 @@ class AsyncVirtualFileSystem(Kernel):
             async def _read_file(target: str, byte_range: ByteRange, columns: frozenset[str]) -> Rows[EntryRow]:
                 return await self.read(target, range=byte_range, columns=columns, authority=who)
 
-            if view == "mcp":
+            if selected is None:
 
                 async def _write_blocks(planned: PlannedBlockSave) -> Outcome:
                     entries = [
@@ -4070,9 +4141,7 @@ class AsyncVirtualFileSystem(Kernel):
                 run_word=_run_word,
             )
             return await answer_bin_exec(
-                self._catalogue,
-                root_mount,
-                full,
+                selected,
                 who=who,
                 words=words,
                 arguments=arguments,
@@ -4104,6 +4173,43 @@ class AsyncVirtualFileSystem(Kernel):
         answer = await self._route_single("exec", Outcome, path, None, call=call, authority=authority, **asked)
         run = run_of(answer).model_copy(update={"saved": ()})
         return ExecStreams(writes_from_run(run), run)
+
+    async def _bin_entry(
+        self, root_mount: Mount, full: Path, authority: Authority | None
+    ) -> CompiledTool | ShippedWord | Run | None:
+        """What ``exec`` runs at *full* beneath ``/bin``: a tool, ``None`` for a stored script, or a refusal.
+
+        The caller's ``stat`` of the path is the judgement, and a caller below ``read`` is refused; the
+        mark is then read as the system. A marked entry whose function this process does not hold is 126.
+        The ``stat`` is the storage's, asked under the exec's own call: no policy is asked and no call is logged.
+        """
+        storage = root_mount.storage
+        if not isinstance(storage, SupportsToolEntries):
+            return _tool_not_here(full, _NO_TOOLS_KEPT)
+        await self._tools_ready()
+        if (gated := self._gate_entry(root_mount, "stat")) is not None:
+            return run_of(refused("exec", gated))
+        seen = await self._dispatch_read(
+            root_mount, "stat", Rows[EntryRow], path=full, columns=_EXEC_SEEN_COLUMNS, authority=authority
+        )
+        seen = shown_rights(seen, _EXEC_SEEN_COLUMNS, self._listing)
+        if not seen.success:
+            return run_of(refused("exec", *seen.errors))
+        row = seen.rows[0]
+        if row.kind == "directory":
+            return run_of(refused("exec", classified(ErrorKind.wrong_kind, full, detail="is a directory")))
+        if not row.can_read:
+            who = caller_for(authority, self._default_authority, op="exec")
+            kind = ErrorKind.unauthenticated if who.is_anonymous else ErrorKind.permission_denied
+            return run_of(refused("exec", classified(kind, full, detail="requires read")))
+        stored = await storage.stored_tools([str(full)])
+        if isinstance(stored, ResultError):
+            return run_of(refused("exec", stored))
+        entry = stored.get(str(full))
+        if entry is None or not entry.tool:
+            return None
+        found = self._catalogue.entries.get(full[len(BIN_HEAD) + 1 :])
+        return _tool_not_here(full, _NOT_IN_THIS_PROCESS) if found is None else found
 
     async def _exec_script_streams(
         self,
@@ -4505,6 +4611,8 @@ class AsyncVirtualFileSystem(Kernel):
         holds the vids the call requires, by path; each storage is handed the keys of its own rows.
         A ``request_key`` goes to the storage once its mount is found to keep answers.
         """
+        if _sees_bin((path,) if paths is None else paths):
+            await self._tools_ready()
         if not self._mounts:
             return refused(op, closed_error(), answer=answer)
         if paths is not None:
@@ -4745,6 +4853,9 @@ class AsyncVirtualFileSystem(Kernel):
         full = self._resolve_face_path(path)
         if isinstance(full, ResultError):
             return refused(op, full)
+        # A grant at the root names a prefix and reads no entry, so only one at or beneath /bin waits.
+        if _at_or_beneath_bin(full):
+            await self._tools_ready()
         terminal = self._resolve_terminal(full)
         if (
             self._folder_keeper is not None
@@ -4825,6 +4936,8 @@ class AsyncVirtualFileSystem(Kernel):
         The call takes one copy of the mount table when it starts, and the plan, the probes, the calls
         on the storages and the merge all read it, so a mount changed meanwhile changes only later calls.
         """
+        if paths is None or _sees_bin(paths):
+            await self._tools_ready()
         if not self._mounts:
             return refused(op, closed_error(), answer=answer)
         if paths is not None and not paths:
@@ -5287,34 +5400,7 @@ class AsyncVirtualFileSystem(Kernel):
         assert isinstance(query, str) and isinstance(limit, int)
         search = HeadSearch(query, limit, answerers > 1, columns, query_vector)
         roots = tuple(root for root in plan.views if _head_of(root) == head)
-        if head == MCP_HEAD:
-            return self._search_mcp(mount, roots, head in plan.above, filters, search, answer, authority)
-        return self._search_bin(mount, roots, head in plan.above, filters, search, answer, authority)
-
-    async def _search_bin(
-        self,
-        mount: Mount,
-        roots: tuple[Path, ...],
-        above: bool,
-        filters: PathFilters,
-        search: HeadSearch,
-        answer: type[A],
-        authority: Authority | None,
-    ) -> A:
-        """Rank the manuals of ``/bin`` for one search, as the caller."""
-        await self._check_shadowed_views(mount)
-        who = caller_for(authority, self._default_authority, op="search")
-        found = await answer_bin_search(
-            self._catalogue,
-            mount,
-            roots,
-            above=above,
-            who=who,
-            filters=filters,
-            search=search,
-            vectors=self._tool_vectors,
-        )
-        return as_answer(found, answer)
+        return self._search_mcp(mount, roots, head in plan.above, filters, search, answer, authority)
 
     async def _search_mcp(
         self,
@@ -5394,6 +5480,12 @@ class AsyncVirtualFileSystem(Kernel):
             return refused(op, operations)
         if not self._mounts:
             return refused(op, closed_error())
+        ends = [end for pair in operations for end in ((pair.src, pair.dest) if op == "move" else (pair.dest,))]
+        found = [path for end in ends if (path := resolve_path(end).path) is not None]
+        if barred := [error for path in found if (error := self._no_bin_refusal(path)) is not None]:
+            return refused(op, *barred)
+        if _sees_bin(end for pair in operations for end in (pair.src, pair.dest)):
+            await self._tools_ready()
         if not operations and not src_required and not dest_required:
             return Rows[Change](ops=(op,))
 
@@ -5565,6 +5657,8 @@ class AsyncVirtualFileSystem(Kernel):
             call["entries"] = rows
         if not rows and not if_vids:
             return Rows[Change](ops=("write",))
+        if _sees_bin(entry.path for entry in rows if isinstance(entry, Entry)):
+            await self._tools_ready()
 
         groups: dict[Path, tuple[Mount, list[Entry]]] = {}
         files: dict[Path, Site] = {}
@@ -5676,6 +5770,8 @@ class AsyncVirtualFileSystem(Kernel):
                 return Rows[EdgeChange](ops=(op,))
             call["edges"] = listed
             rows = [(e.source, e.target, e.edge_type, e.weight, e.distance) for e in listed]
+        if _sees_bin(end for edge_source, edge_target, *_ in rows for end in (edge_source, edge_target)):
+            await self._tools_ready()
 
         groups: dict[Path, tuple[Mount, list[Edge]]] = {}
         seen: set[tuple[Path, Path, str]] = set()
@@ -5786,7 +5882,7 @@ class AsyncVirtualFileSystem(Kernel):
         A server that acts as its caller is *who*'s own live connection, held in use for the block.
         """
         with self._mcp.view(who) as servers:
-            yield Tools(self._catalogue, servers, self.shell_deadline_ms())
+            yield Tools(servers, self.shell_deadline_ms())
 
     async def _make_anchors(self, mount: Mount, seams: set[Path]) -> ResultError | None:
         """Write, as the system and outside any session, the anchor of each of *seams* the root storage lacks."""
@@ -5888,8 +5984,15 @@ class AsyncVirtualFileSystem(Kernel):
             checked = resolve_path(resolved.path, mutation=True, verb=verb)
             if checked.path is None:
                 return invalid_path_error(checked, raw)
-            return checked.path
+            return self._no_bin_refusal(checked.path) or checked.path
         return resolved.path
+
+    def _no_bin_refusal(self, path: Path) -> ResultError | None:
+        """The refusal of a mutation at or beneath ``/bin`` on a root storage that keeps no tool entries."""
+        root = self._mounts.get(ROOT)
+        if root is None or isinstance(root.storage, SupportsToolEntries) or not _at_or_beneath_bin(path):
+            return None
+        return classified(ErrorKind.invalid, path, detail=_NO_TOOLS_KEPT)
 
     def _resolve_terminal(self, path: Path, listing: MountListing | None = None) -> ResolvedTerminal:
         """Return the :term:`mount` that holds ``path`` in ``listing``, and the path inside that mount.
@@ -5933,7 +6036,7 @@ class AsyncVirtualFileSystem(Kernel):
             if refusal is not None:
                 return row._replace(note=refusal.message or f"could not stat {row.path}")
             found = next((o for o in stat.rows if o.path == terminal.full), None)
-            if found is None or (view_name(terminal.full) == "bin" and terminal.full != BIN_HEAD):
+            if found is None:
                 return row._replace(exists=False)
             return row._replace(exists=True, kind=found.kind)
         return await self._listing.located(self._call_storage, terminal.mount, terminal.rel, row, authority)
@@ -6004,7 +6107,7 @@ class AsyncVirtualFileSystem(Kernel):
         on directory creation, or ``chmod`` on an executable write) among its capabilities, the
         refusal is ``unsupported`` and names the mount's path. The paths are then taken in turn,
         the read paths first. Under an ``op`` that changes something, each path must stay out of
-        the reserved space — ``.vfs`` on every mount and the five root views on the root mount —
+        the reserved space — ``.vfs`` on every mount and the four root views on the root mount —
         or the refusal is ``invalid`` at the path the caller sent. A written path must then pass
         every permission map from ``/`` down. A trash path is judged at the live path beneath its
         head and refused at the trash address. The first check that fails is the refusal.
@@ -6170,19 +6273,9 @@ class AsyncVirtualFileSystem(Kernel):
                         cursor=cursor,
                         default_deadline_ms=self.shell_deadline_ms(),
                     )
-            return await dispatch_view_single(
-                self._catalogue,
-                mount,
-                op,
-                answer,
-                full,
-                who=who,
-                columns=columns,
-                byte_range=byte_range,
-                version=version,
-                cursor=cursor,
-                anonymous_refusal=partial(self._anonymous_view_refusal, mount, op, authority),
-            )
+            if (barred := await self._anonymous_view_refusal(mount, op, authority, (full,))) is not None:
+                return refused(op, *barred, answer=answer)
+            return answer_view_read(op, answer, full, columns=columns, byte_range=byte_range, version=version)
         finally:
             if grant is not None:
                 self._exit_hop(grant.token)
@@ -6225,17 +6318,10 @@ class AsyncVirtualFileSystem(Kernel):
                     )
 
             async def _run_other() -> A:
-                return await dispatch_view_batch(
-                    self._catalogue,
-                    mount,
-                    op,
-                    answer,
-                    other_paths,
-                    who=who,
-                    columns=columns,
-                    byte_range=byte_range,
-                    version=version,
-                    anonymous_refusal=partial(self._anonymous_view_refusal, mount, op, authority),
+                if (barred := await self._anonymous_view_refusal(mount, op, authority, other_paths)) is not None:
+                    return refused(op, *barred, answer=answer)
+                return answer_view_batch(
+                    op, answer, other_paths, columns=columns, byte_range=byte_range, version=version
                 )
 
             if not mcp_paths:
@@ -6290,21 +6376,7 @@ class AsyncVirtualFileSystem(Kernel):
         mcp_roots = [root for root in roots if view_name(root) == "mcp"]
         other_roots = [root for root in roots if view_name(root) != "mcp"]
         if not mcp_roots:
-            return await dispatch_view_fanout(
-                self._catalogue,
-                mount,
-                op,
-                answer,
-                other_roots,
-                who=who,
-                filters=filters,
-                kind=kind,
-                max_count=max_count,
-                cursor=cursor,
-                columns=columns,
-                grep_options=grep_options,
-                anonymous_refusal=partial(self._anonymous_view_refusal, mount, op, authority),
-            )
+            return await self._static_view_fanout(mount, op, answer, other_roots, filters, kind, max_count, authority)
         admissions, exclusions, ext, ext_not, fold = filters
         # The view stays open while the fanout runs, so a connection it opens is counted in use.
         with self._mcp.view(who) as servers:
@@ -6329,21 +6401,7 @@ class AsyncVirtualFileSystem(Kernel):
             )
             if not other_roots:
                 return await mcp_coro
-            other_coro = dispatch_view_fanout(
-                self._catalogue,
-                mount,
-                op,
-                answer,
-                other_roots,
-                who=who,
-                filters=filters,
-                kind=kind,
-                max_count=max_count,
-                cursor=cursor,
-                columns=columns,
-                grep_options=grep_options,
-                anonymous_refusal=partial(self._anonymous_view_refusal, mount, op, authority),
-            )
+            other_coro = self._static_view_fanout(mount, op, answer, other_roots, filters, kind, max_count, authority)
             ordered = (mcp_coro, other_coro) if view_name(roots[0]) == "mcp" else (other_coro, mcp_coro)
             parts = await gather_settled(ordered)
         merged = answer.merge(parts, op=op)
@@ -6358,6 +6416,34 @@ class AsyncVirtualFileSystem(Kernel):
                     errors.append(row_ceiling_warning("glob", cap))
             return merged.model_copy(update={"rows": tuple(sorted_rows), "errors": errors})
         return merged
+
+    async def _static_view_fanout(
+        self,
+        mount: Mount,
+        op: Op,
+        answer: type[A],
+        roots: Sequence[Path],
+        filters: PathFilters,
+        kind: ObjectKind | None,
+        max_count: int | None,
+        authority: Authority | None,
+    ) -> A:
+        """Answer a scoped ``glob``, ``grep`` or ``search`` aimed at the static views, after the anonymous check."""
+        if (barred := await self._anonymous_view_refusal(mount, op, authority, roots)) is not None:
+            return refused(op, *barred, answer=answer)
+        admissions, exclusions, ext, ext_not, fold = filters
+        return await answer_view_fanout(
+            op,
+            answer,
+            roots,
+            admissions=admissions,
+            exclusions=exclusions,
+            ext=ext,
+            ext_not=ext_not,
+            fold=fold,
+            kind=kind,
+            max_count=max_count,
+        )
 
     async def _anonymous_view_refusal(
         self, mount: Mount, op: Op, authority: Authority | None, targets: Sequence[Path]
@@ -6379,6 +6465,81 @@ class AsyncVirtualFileSystem(Kernel):
             for err in held.errors
             for target in (dict.fromkeys(targets) if err.kind is ErrorKind.unauthenticated else (err.path,))
         ]
+
+    async def _tools_ready(self) -> None:
+        """Await this process's start of its catalogue for at most ``TOOLS_START_WAIT_MS``, then return.
+
+        A start is one task for each catalogue, made by the first caller that finds the catalogue unstored
+        and shared by every caller after it; a caller that leaves, by its deadline or a cancel, leaves the
+        start running. A start that failed is tried again for a new catalogue or after ``TOOLS_RETRY_SECONDS``.
+        A root that keeps no tool entries, and a closed file system, start nothing.
+        """
+        root = self._mounts.get(ROOT)
+        catalogue = self._catalogue
+        if root is None or not isinstance(root.storage, SupportsToolEntries) or catalogue is self._tools_stored:
+            return
+        failed = self._tools_failed
+        if (
+            failed is not None
+            and failed[0] is catalogue
+            and self._tools_clock() - failed[1] < TOOLS_RETRY_SECONDS * 1000
+        ):
+            return
+        start = self._tools_start
+        if start is None or start[0] is not catalogue or start[1].done():
+            start = (catalogue, asyncio.create_task(self._store_tools(root, root.storage, catalogue)))
+            self._tools_start = start
+            self._tools_running.add(start[1])
+            start[1].add_done_callback(self._tools_running.discard)
+        await asyncio.wait({start[1]}, timeout=TOOLS_START_WAIT_MS / 1000)
+
+    async def _store_tools(self, root: Mount, storage: SupportsToolEntries, catalogue: Catalogue) -> None:
+        """Write, as the system, the entries of *catalogue* that differ from what the root storage holds.
+
+        Nothing is written where the root's permission map or its masked operations refuse a write at
+        ``/bin``. Any failure is logged once on the tools logger and recorded with its instant; no caller sees it.
+        """
+        try:
+            stored = await storage.stored_tools([str(path) for path in catalogue.paths])
+            if isinstance(stored, ResultError):
+                self._tools_not_stored(catalogue, stored.message, f"{len(catalogue.names)} entries of the catalogue")
+                return
+            held = self._catalogue.entries
+            leaving = frozenset(name for name in catalogue.names if name in self._tools_removing or name not in held)
+            plan = differing(catalogue, stored, leaving)
+            if plan.texts and self._root_refuses_tools(root):
+                TOOLS_LOGGER.warning(
+                    "the root storage is not written by this file system: %d entries of /bin differ from its tools "
+                    "and are answered as stored",
+                    len(plan.texts),
+                )
+                self._tools_stored = catalogue
+                return
+            if plan.texts:
+                written = await storage.write_tools(plan.texts)
+                if not written.success:
+                    cause = "; ".join(error.message for error in written.errors)
+                    self._tools_not_stored(catalogue, cause, f"{len(plan.texts)} entries not written")
+                    return
+        except Exception as exc:
+            self._tools_not_stored(
+                catalogue, f"{type(exc).__name__}: {exc}", f"{len(catalogue.names)} entries of the catalogue"
+            )
+            return
+        if plan.over_scripts or plan.directories:
+            TOOLS_LOGGER.warning(
+                "the tools of /bin were stored over the unmarked files at %s and not at the directories at %s",
+                ", ".join(plan.over_scripts) or "no path",
+                ", ".join(plan.directories) or "no path",
+            )
+        # A start that left a name out stored less than its catalogue, so the next call starts again.
+        if not leaving:
+            self._tools_stored = catalogue
+
+    def _tools_not_stored(self, catalogue: Catalogue, cause: str, counted: str) -> None:
+        """Record *catalogue*'s start as failed now, and log its cause and *counted*, the entries it concerns."""
+        self._tools_failed = (catalogue, self._tools_clock())
+        TOOLS_LOGGER.warning("the tools of /bin were not stored, %s: %s", counted, cause)
 
     async def _check_shadowed_views(self, mount: Mount) -> None:
         """Warn once per database root storage for each live row stored at a root view's name.
@@ -6621,6 +6782,26 @@ def _searched_heads(plan: _FanoutPlan) -> tuple[Path, ...]:
     return tuple(head for head in _SEARCH_HEADS if head in named or head in plan.above)
 
 
+def _tool_not_here(full: Path, detail: str) -> Run:
+    """The run of ``exec`` at a tool's entry that this process cannot run: 126, ``unsupported``, with *detail*."""
+    run = run_of(refused("exec", classified(ErrorKind.unsupported, full, detail=detail)))
+    return run.model_copy(update={"stderr": f"{full[len(BIN_HEAD) + 1 :]}: {detail}\n"})
+
+
+def _sees_bin(raw: Iterable[str | None]) -> bool:
+    """Whether any of *raw* is the root, ``/bin`` or a path beneath it, so its call can see ``/bin``."""
+    for value in raw:
+        found = resolve_path(value).path if isinstance(value, str) else None
+        if found is not None and (found == ROOT or _at_or_beneath_bin(found)):
+            return True
+    return False
+
+
+def _at_or_beneath_bin(path: Path) -> bool:
+    """Whether *path* is ``/bin`` or a path beneath it."""
+    return path == BIN_HEAD or path.startswith(f"{BIN_HEAD}/")
+
+
 def _is_router_view(full: Path) -> bool:
     """Whether *full* is answered by ``vfs.views`` rather than mount storage."""
     name = view_name(full)
@@ -6821,3 +7002,23 @@ def _script_input_bytes(words: Sequence[str], environment: Mapping[str, str] | N
     named = environment or {}
     texts = (*words, *named.keys(), *named.values())
     return sum(len(text) if text.isascii() else len(text.encode("utf-8", "surrogatepass")) for text in texts)
+
+
+def _raise_unless_removed(deleted: Outcome | ResultError) -> None:
+    """Raise for a delete of a tool's entry that failed; an entry that was never written counts as removed."""
+    if isinstance(deleted, Outcome) and deleted.success:
+        return
+    found = [deleted] if isinstance(deleted, ResultError) else deleted.errors
+    errors = [error for error in found if kind_family(error.kind) is not ErrorKind.not_found]
+    if not errors:
+        return
+    words = "; ".join(error.message for error in errors)
+    if any(_storage_failed(error.kind) for error in errors):
+        raise ConnectionError(words)
+    raise ValueError(words)
+
+
+def _storage_failed(kind: ErrorKind | str) -> bool:
+    """Whether *kind* says a storage failed: unavailable or beneath it, a timeout, a cancel, an internal failure."""
+    family = kind_family(kind) or kind
+    return family in _STORAGE_FAILURES or str(family).startswith(ErrorKind.unavailable)

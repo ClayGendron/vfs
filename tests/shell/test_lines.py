@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.support.base_doubles import NO_TOOLS
 from vfs import AsyncVirtualFileSystem, VirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.deadline import Deadline
@@ -386,7 +387,7 @@ async def test_a_verb_that_offloads_returns_while_every_shell_worker_is_held(
 
         monkeypatch.setattr(shell, "submit", to_shell)
         monkeypatch.setattr(offload, "submit", to_offload)
-        result = await fs.grep("needle", allow_scan=True, output_mode="count", authority=SYSTEM)
+        result = await fs.grep("needle", allow_scan=True, output_mode="count", globs_not=NO_TOOLS, authority=SYSTEM)
     finally:
         release.set()
     assert result.success is True, result.errors

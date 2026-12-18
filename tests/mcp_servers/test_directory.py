@@ -1294,60 +1294,49 @@ async def test_anonymous_fanout_sibling_roots_and_search_root_only_questions() -
         await fs.close()
 
 
-async def test_mixed_mcp_and_bin_views_enforce_row_ceiling_and_sequential_read_budget() -> None:
+async def test_mixed_mcp_and_dev_views_enforce_row_ceiling_and_sequential_read_budget() -> None:
     fs = AsyncVirtualFileSystem()
     try:
         _install_fake(fs, FakeOwner(_maps_snapshot("maps")))
+        assert (await fs.write(path="/t.md", content="a deleted body", authority=SYSTEM)).success
+        assert (await fs.delete("/t.md", authority=SYSTEM)).success
 
-        @tool(name="alpha")
-        def alpha_tool() -> str:
-            """Alpha tool body."""
-            return "a"
-
-        @tool(name="beta")
-        def beta_tool() -> str:
-            """Beta tool body."""
-            return "b"
-
-        fs.add_tool(alpha_tool)
-        fs.add_tool(beta_tool)
-
-        # 1. Mixed /mcp + /bin glob obeys row_ceiling both when each half caps (2) and when only the merge caps (4).
+        # 1. Mixed /mcp + /dev glob obeys row_ceiling both when each half caps (2) and when only the merge caps (4).
         with vfs_deadline.row_ceiling(2):
-            mixed_glob = await fs.glob("**", paths=("/mcp/maps/tools", "/bin"), authority=SYSTEM)
+            mixed_glob = await fs.glob("**", paths=("/mcp/maps/tools", "/dev"), authority=SYSTEM)
             assert len(mixed_glob.rows) == 2
             assert sum(1 for e in mixed_glob.errors if e.kind is ErrorKind.truncated) == 1
-        # /bin also lists the words vfs ships, so the ceiling that only the merge crosses is /bin's own count.
-        in_bin = len((await fs.glob("**", paths=("/bin",), authority=SYSTEM)).rows)
-        with vfs_deadline.row_ceiling(in_bin):
-            merged_glob = await fs.glob("**", paths=("/mcp/maps/tools", "/bin"), authority=SYSTEM)
-            assert len(merged_glob.rows) == in_bin
+        # The ceiling that only the merge crosses is /dev's own count of streams.
+        in_dev = len((await fs.glob("**", paths=("/dev",), authority=SYSTEM)).rows)
+        with vfs_deadline.row_ceiling(in_dev):
+            merged_glob = await fs.glob("**", paths=("/mcp/maps/tools", "/dev"), authority=SYSTEM)
+            assert len(merged_glob.rows) == in_dev
             assert sum(1 for e in merged_glob.errors if e.kind is ErrorKind.truncated) == 1
 
-        # 2. Mixed /mcp + /bin batch ls obeys row_ceiling, where each half caps (2) and where only the merge does.
+        # 2. Mixed /mcp + /dev batch ls obeys row_ceiling, where each half caps (2) and where only the merge does.
         with vfs_deadline.row_ceiling(2):
-            mixed_ls = await fs.ls(paths=("/mcp/maps/tools", "/bin"), authority=SYSTEM)
+            mixed_ls = await fs.ls(paths=("/mcp/maps/tools", "/dev"), authority=SYSTEM)
             assert len(mixed_ls.rows) == 2
             assert sum(1 for e in mixed_ls.errors if e.kind is ErrorKind.truncated) == 1
-        with vfs_deadline.row_ceiling(in_bin):
-            merged_ls = await fs.ls(paths=("/mcp/maps/tools", "/bin"), authority=SYSTEM)
-            assert len(merged_ls.rows) == in_bin
+        with vfs_deadline.row_ceiling(in_dev):
+            merged_ls = await fs.ls(paths=("/mcp/maps/tools", "/dev"), authority=SYSTEM)
+            assert len(merged_ls.rows) == in_dev
             assert sum(1 for e in merged_ls.errors if e.kind is ErrorKind.truncated) == 1
 
-        # 3. Mixed /mcp + /bin batch read obeys read_budget sequentially and skips the second view once truncated.
+        # 3. Mixed /mcp + /trash batch read obeys read_budget sequentially and skips the second view once truncated.
         with vfs_deadline.read_budget(1):
-            mixed_rd = await fs.read(paths=("/mcp/maps/tools/geocode", "/bin/alpha"), authority=SYSTEM)
+            mixed_rd = await fs.read(paths=("/mcp/maps/tools/geocode", "/trash/t.md"), authority=SYSTEM)
             assert mixed_rd.paths == ("/mcp/maps/tools/geocode",)
             assert sum(1 for e in mixed_rd.errors if e.kind is ErrorKind.truncated) == 1
         with vfs_deadline.read_budget(1):
             early_stop = await fs.read(
-                paths=("/mcp/maps/tools/geocode", "/mcp/maps/tools/distance", "/bin/alpha"),
+                paths=("/mcp/maps/tools/geocode", "/mcp/maps/tools/distance", "/trash/t.md"),
                 authority=SYSTEM,
             )
             assert early_stop.paths == ("/mcp/maps/tools/geocode",)
             assert sum(1 for e in early_stop.errors if e.kind is ErrorKind.truncated) == 1
         with vfs_deadline.read_budget(10_000):
-            mixed_rd_ok = await fs.read(paths=("/mcp/maps/tools/geocode", "/bin/alpha"), authority=SYSTEM)
+            mixed_rd_ok = await fs.read(paths=("/mcp/maps/tools/geocode", "/trash/t.md"), authority=SYSTEM)
             assert mixed_rd_ok.success and len(mixed_rd_ok.rows) == 2
     finally:
         await fs.close()

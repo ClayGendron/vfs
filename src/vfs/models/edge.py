@@ -9,10 +9,10 @@ directory listing.
 Construction is the validation door: an endpoint is never the root, the
 meta root ``/.vfs`` itself, or a path of the trash view beneath it. Any
 other path beneath ``/.vfs`` is admitted, because the kernel alone builds
-one: it hands a storage a tool's seam address, ``/.vfs/bin/<name>`` or
+one: it hands a storage a connected server's tool's seam address,
 ``/.vfs/mcp/<server>/tools/<name>``, where the root storage keeps the
-empty anchor row an edge at a tool names, and no face reaches the model
-with such a path. ``edge_type`` must be a
+empty anchor row an edge at such a tool names, and no face reaches the
+model with such a path. A tool of ``/bin`` is a stored file and needs none. ``edge_type`` must be a
 lawful single segment, and ``weight`` and ``distance``, when given, must be
 finite floats. Edges are caller-authored *except* the filesystem
 hierarchy family: the reserved ``"fs"`` type is refused here because storage

@@ -14,7 +14,7 @@ from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy import event
 
 from tests.mcp.conftest import SYSTEM, mcp_http_client
-from tests.support.base_doubles import ReadFamilyStorage, RecorderStorage
+from tests.support.base_doubles import NO_TOOLS, ReadFamilyStorage, RecorderStorage
 from tests.support.integrity_contract import plant_rewrite
 from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import AsyncVirtualFileSystem, Authority, DatabaseStorage, EditOperation, InMemoryStorage, Principal
@@ -924,7 +924,9 @@ async def test_multi_mount_and_non_db_grep_content_shares_one_read_byte_budget(
         assert (await fs.delete(path="/a2.txt", authority=SYSTEM)).success
         m3_calls = _spy_kwargs(monkeypatch, m3_storage, "grep")
         with verb_ceilings(read_bytes=1_000):
-            across = await fs.grep("needle", columns=frozenset({"content"}), allow_scan=True, authority=SYSTEM)
+            across = await fs.grep(
+                "needle", columns=frozenset({"content"}), globs_not=NO_TOOLS, allow_scan=True, authority=SYSTEM
+            )
         assert [str(r.path) for r in across.rows] == ["/a.txt"]
         assert sum(e.kind == ErrorKind.truncated for e in across.errors) == 1
         assert m3_calls == []

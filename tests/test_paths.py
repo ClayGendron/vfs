@@ -1059,7 +1059,7 @@ class TestRootLayoutAndAddresses:
         ):
             assert not hasattr(paths_module, gone), f"vfs.paths still exposes {gone}"
 
-    @pytest.mark.parametrize("path", ["/bin", "/bin/x", "/mcp/x", "/dev/x", "/proc/x", "/trash/x"])
+    @pytest.mark.parametrize("path", ["/mcp", "/mcp/x", "/dev/x", "/proc/x", "/trash/x"])
     @pytest.mark.parametrize("verb", ["write", "mkdir"])
     def test_check_reserved_path_refuses_views_for_writes(self, path, verb):
         ok, reason = check_reserved_path(Path(path), verb=verb)
@@ -1077,12 +1077,14 @@ class TestRootLayoutAndAddresses:
         assert check_reserved_path(Path("/trash"), verb="restore", head_ok=True)[0] is False
         ok_meta, reason_meta = check_reserved_path(Path("/trash/.vfs/a"), verb="restore")
         assert ok_meta is False and "/.vfs" in reason_meta
-        ok_view, reason_view = check_reserved_path(Path("/trash/bin/a"), verb="restore")
-        assert ok_view is False and "'/bin'" in reason_view
-        ok_seam_view, reason_seam_view = check_reserved_path(Path("/.vfs/trash/bin/a"), verb="restore", at_root=True)
-        assert ok_seam_view is False and "'/bin'" in reason_seam_view
-        assert check_reserved_path(Path("/.vfs/trash/bin/a"), verb="restore", at_root=False) == (True, "")
-        assert check_reserved_path(Path("/trash/bin/a"), verb="destroy") == (True, "")
+        ok_view, reason_view = check_reserved_path(Path("/trash/mcp/a"), verb="restore")
+        assert ok_view is False and "'/mcp'" in reason_view
+        ok_seam_view, reason_seam_view = check_reserved_path(Path("/.vfs/trash/mcp/a"), verb="restore", at_root=True)
+        assert ok_seam_view is False and "'/mcp'" in reason_seam_view
+        assert check_reserved_path(Path("/.vfs/trash/mcp/a"), verb="restore", at_root=False) == (True, "")
+        assert check_reserved_path(Path("/trash/mcp/a"), verb="destroy") == (True, "")
+        assert check_reserved_path(Path("/trash/bin/a"), verb="restore") == (True, "")
+        assert check_reserved_path(Path("/bin/a"), verb="write") == (True, "")
 
     def test_check_mount_target_path_says_the_view_refusal_at_every_trash_head_and_beneath(self):
         # Every mount's trash, head or beneath, is refused in the face's words; other refusals keep theirs.
@@ -1092,8 +1094,8 @@ class TestRootLayoutAndAddresses:
             assert check_mount_target_path(Path(TRASH_ROOT), mount, verb="copy") == view
             assert check_mount_target_path(Path(TRASH_ROOT + "/a.md"), mount, verb="copy") == view
             assert check_mount_target_path(Path(TRASH_ROOT + "/a.md"), mount, verb="restore") == (True, "")
-        into_bin = check_mount_target_path(Path(TRASH_ROOT + "/bin/a"), Path("/"), verb="restore")
-        assert into_bin == (False, "Cannot write beneath '/bin': vfs serves what is there")
+        into_mcp = check_mount_target_path(Path(TRASH_ROOT + "/mcp/a"), Path("/"), verb="restore")
+        assert into_mcp == (False, "Cannot write beneath '/mcp': vfs serves what is there")
         live = check_mount_target_path(Path("/.vfs/x"), Path("/data"), verb="write")
         assert live == (False, "Cannot mutate beneath the reserved tree '/.vfs'")
 
@@ -1110,12 +1112,10 @@ class TestRootLayoutAndAddresses:
         assert check_reserved_path(Path(path), verb="mkdir") == (True, "")
 
     def test_seam_and_face_address_are_inverses_on_views_and_identity_elsewhere(self):
-        assert seam_address("/bin") == Path("/.vfs/bin")
-        assert seam_address("/bin/publish") == Path("/.vfs/bin/publish")
+        assert seam_address("/bin") == Path("/bin")
+        assert seam_address("/bin/publish") == Path("/bin/publish")
         assert seam_address("/mcp") == Path("/.vfs/mcp")
         assert seam_address("/mcp/gh/tools/search") == Path("/.vfs/mcp/gh/tools/search")
-        assert face_address("/.vfs/bin") == Path("/bin")
-        assert face_address("/.vfs/bin/publish") == Path("/bin/publish")
         assert face_address("/.vfs/mcp") == Path("/mcp")
         assert face_address("/.vfs/mcp/gh/tools/search") == Path("/mcp/gh/tools/search")
         for ordinary in ("/", "/docs/a.md", "/binx", "/data/bin/x", "/.vfs", "/.vfs/trash/a.md", "/.vfs/binx"):

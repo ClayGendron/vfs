@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import pytest_asyncio
 
-from tests.support.base_doubles import BindableStorage, RecorderStorage
+from tests.support.base_doubles import NO_TOOLS, BindableStorage, RecorderStorage
 from tests.support.loop_ticks import LoopTicker
 from tests.support.oracles.grants import GrantWorld, everyone_rank
 from tests.support.scope_worlds import (
@@ -325,7 +325,7 @@ async def test_grep_glob_channels_expand_braces() -> None:
     fs = await _mounted_world()
     result = await fs.grep("a|b|root", globs=("*.{txt,md}",), allow_scan=True)
     assert sorted(result.paths) == ["/data/a.txt", "/data/deep/b.txt", "/notes.txt"]
-    excluded = await fs.grep("a|b|root", globs_not=("{notes,b}.*",), allow_scan=True)
+    excluded = await fs.grep("a|b|root", globs_not=("{notes,b}.*", *NO_TOOLS), allow_scan=True)
     assert excluded.paths == ("/data/a.txt",)
 
 
@@ -362,7 +362,7 @@ async def test_ext_not_drops_extensions_normalized() -> None:
 async def test_kind_filters_files_and_directories() -> None:
     fs = await _mounted_world()
     directories = await fs.glob("**", kind="directory")
-    assert sorted(directories.paths) == ["/data", "/data/deep"]
+    assert sorted(directories.paths) == ["/bin", "/data", "/data/deep"]
     files = await fs.glob("/data/**", kind="file")
     assert sorted(files.paths) == ["/data/a.txt", "/data/deep/b.txt"]
 

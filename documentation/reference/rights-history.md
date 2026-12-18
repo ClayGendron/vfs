@@ -153,7 +153,7 @@ SELECT NULL, principal_id, group_id, NULL
 path_prefix    | principal_id      | group_id  | level
 ---------------+-------------------+-----------+-----------
 /              | *                 | NULL      | none
-/.vfs/bin      | *                 | NULL      | read
+/bin           | *                 | NULL      | read
 /drafts        | alice@example.com | NULL      | read_write
 /reports       | alice@example.com | NULL      | read_write
 /reports       | bob@example.com   | NULL      | read
@@ -178,7 +178,7 @@ SELECT g.path_prefix, g.principal_id, g.level,
 path_prefix    | principal_id      | level      | actor   | actor_kind | provenance  | source_identity
 ---------------+-------------------+------------+---------+------------+-------------+----------------
 /              | *                 | none       | system  | system     | system      | NULL
-/.vfs/bin      | *                 | read       | system  | system     | system      | NULL
+/bin           | *                 | read       | system  | system     | system      | NULL
 /drafts        | alice@example.com | read_write | system  | system     | system      | NULL
 /reports       | alice@example.com | read_write | system  | system     | system      | NULL
 /reports/notes | bob@example.com   | read       | agent-7 | service    | constructed | NULL
@@ -215,7 +215,7 @@ SELECT path_prefix, principal_id, level
 path_prefix | principal_id      | level
 ------------+-------------------+-----------
 /           | *                 | none
-/.vfs/bin   | *                 | read
+/bin        | *                 | read
 /drafts     | alice@example.com | read_write
 /reports    | alice@example.com | read_write
 /reports    | bob@example.com   | read

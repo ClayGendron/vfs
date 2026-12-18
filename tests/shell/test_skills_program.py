@@ -196,7 +196,7 @@ async def test_skills_lists_no_deleted_skill_and_nothing_beneath_a_view(monkeypa
         trashed = await fs.glob(MANIFEST, paths=("/trash",), authority=SYSTEM)
         [where] = [str(row.path) for row in trashed.rows if "gone" in str(row.path)]
         calls = spy(monkeypatch, fs, ("glob", "read", "stat"))
-        for line in ("skills /trash", f"skills {where.rsplit('/', 1)[0]}", "skills /bin"):
+        for line in ("skills /trash", f"skills {where.rsplit('/', 1)[0]}"):
             assert ran(await fs.cli(line, authority=ANN)) == ("", "", 1), line
         assert ran(await fs.cli(f"skills --check {where}", authority=ANN)) == (
             f"{where}: file: is not where a skill is kept\n",

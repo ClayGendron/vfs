@@ -137,10 +137,9 @@ class Grants(Outcome):
 
         A membership names no path and is left as it is. Mount-local seam
         trash prefixes (``/.vfs/trash/...``) translate to face ``/trash/...``
-        addresses on every mount, ``/`` included, and root seam view prefixes
-        (``/.vfs/bin/...``, ``/.vfs/mcp/...``) translate to ``/bin/...`` and
-        ``/mcp/...`` on ``/``. A prefix that is not a valid path is left as the
-        storage sent it.
+        addresses on every mount, ``/`` included, and the root seam view prefix
+        ``/.vfs/mcp/...`` translates to ``/mcp/...`` on ``/``. A prefix that is not
+        a valid path is left as the storage sent it.
         """
         rebased = super().with_mount(mount)
         if not mount or rebased.grants is None:

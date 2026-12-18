@@ -130,7 +130,7 @@ Every verb returns an answer on one envelope, `Outcome`: a verb that finds or ch
 Files and directories live in one namespace. The root keeps seven Unix names for what vfs serves itself; every other name at the root, and every name inside a mount, is the host's:
 
 ```
-/bin/                                    the shell's words, bash's builtins and a host's tools, served by the router
+/bin/                                    the shell's words, bash's builtins and a host's tools, held by the root storage
 /bin/grep                                a word of the shell: its manual, and what `exec` runs
 /bin/word_count                          a tool the host registered: its manual, and what `exec` runs
 /dev/                                    the four streams of a line (null, stderr, stdin, stdout)
@@ -143,7 +143,7 @@ Files and directories live in one namespace. The root keeps seven Unix names for
 /enterprise/auth.py                      an ordinary file in the host's tree
 ```
 
-Five of the seven (`bin`, `dev`, `mcp`, `proc`, `trash`) are views answered by the router and stored in no storage; `home` and `tmp` are held by the root storage. A deleted file stays addressable through the trash view, and `restore` brings it back. Chunks, versions and edges belong to their file and are reached through it, never by a path of their own. An edge may also name a tool at `/bin/<name>` or a connected server's tool at `/mcp/<server>/tools/<name>`, so a skill links to the tool it uses and `traverse` finds each from the other; nothing is written beneath `/bin` or `/mcp` by a caller.
+Four of the seven (`dev`, `mcp`, `proc`, `trash`) are views answered by the router and stored in no storage; `bin`, `home` and `tmp` are held by the root storage, and only the system writes beneath `/bin`. A deleted file stays addressable through the trash view, and `restore` brings it back. Chunks, versions and edges belong to their file and are reached through it, never by a path of their own. An edge may also name a tool at `/bin/<name>` or a connected server's tool at `/mcp/<server>/tools/<name>`, so a skill links to the tool it uses and `traverse` finds each from the other; no caller writes beneath `/bin` or `/mcp`.
 
 A skill has no special place either: any directory that holds a well-formed `SKILL.md` is one, wherever it is stored, and `fs.cli("skills /team", authority=agent)` lists each skill beneath `/team` the agent may read, its directory and its description, one a line.
 

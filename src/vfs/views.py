@@ -1,17 +1,18 @@
 """Router-served static root views (``/dev`` and ``/proc``) and shared view dispatch helpers.
 
-A :term:`view` is one of the five reserved names at the root of the file system
-(``bin``, ``dev``, ``mcp``, ``proc``, ``trash``) answered by the router and
-stored in no storage. ``/dev`` lists the four shell streams (``null``,
-``stderr``, ``stdin``, ``stdout``), serves empty content for ``/dev/null``, and
-refuses reads of the other three outside a shell line. ``/proc`` is held and
-answers ``not_found`` until served. ``/bin`` is served by ``vfs.catalogue``,
-``/mcp`` is served by ``vfs.mcp_servers``, and ``/trash`` is routed across each
-mount's trash view by ``vfs.base`` and ``vfs.listing``.
+A :term:`view` is one of the four reserved names at the root of the file system
+(``dev``, ``mcp``, ``proc``, ``trash``) answered by the router and stored in no
+storage. ``/dev`` lists the four shell streams (``null``, ``stderr``,
+``stdin``, ``stdout``), serves empty content for ``/dev/null``, and refuses
+reads of the other three outside a shell line. ``/proc`` is held and answers
+``not_found`` until served. ``/mcp`` is served by ``vfs.mcp_servers``, and
+``/trash`` is routed across each mount's trash view by ``vfs.base`` and
+``vfs.listing``. ``/bin`` is no view: it is a directory of the root storage,
+beside ``/home`` and ``/tmp``, that only the system writes.
 
-This module is not public. ``vfs.base``, ``vfs.catalogue``, and
-``vfs.mcp_servers`` share its bare-row constructors, rights query helper, grep
-option record, and truncation warnings.
+This module is not public. ``vfs.base`` and ``vfs.mcp_servers`` share its
+bare-row constructors, rights query helper, grep option record, and truncation
+warnings.
 """
 
 from __future__ import annotations

@@ -82,6 +82,8 @@ _BUDGETED_INITS: Final = tuple(
         VirtualFileSystem,
     )
 )
+_TOOL_WRITES: Final = pytest.StashKey[int]()
+_TOOL_WRITES_KEY: Final = "tool_writes"
 _STAGE_MODULES: Final = (base_module, fanout_module, listing_module)
 """The router's modules whose matching stages read ``WALL_TIME_BUDGET`` at each call."""
 
@@ -191,6 +193,39 @@ def _unbounded_budgets() -> Iterator[None]:
         limits = {field.name: value for field, value in zip(dataclasses.fields(RenderLimits), shipped, strict=True)}
         patch.setattr(render, "__defaults__", tuple({**limits, "seconds": math.inf}.values()))
         yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _count_tool_writes(pytestconfig: pytest.Config) -> Iterator[None]:
+    """Count every write of tools' entries a database storage takes, for the run's summary.
+
+    The count is the work a file system's start adds to the suite: at most one write for each
+    file system that reaches ``/bin``. A worker hands its count to the controller at its end.
+    """
+    write_tools = DatabaseStorage.write_tools
+
+    @wraps(write_tools)
+    async def counted(self: DatabaseStorage, texts: Any) -> Any:
+        pytestconfig.stash[_TOOL_WRITES] = pytestconfig.stash.get(_TOOL_WRITES, 0) + 1
+        return await write_tools(self, texts)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(DatabaseStorage, "write_tools", counted)
+        yield
+    workeroutput = getattr(pytestconfig, "workeroutput", None)
+    if workeroutput is not None:
+        workeroutput[_TOOL_WRITES_KEY] = pytestconfig.stash.get(_TOOL_WRITES, 0)
+
+
+def pytest_testnodedown(node: Any, error: Any) -> None:
+    """Add a worker's count of writes of tools' entries to the controller's."""
+    count = getattr(node, "workeroutput", {}).get(_TOOL_WRITES_KEY, 0)
+    node.config.stash[_TOOL_WRITES] = node.config.stash.get(_TOOL_WRITES, 0) + count
+
+
+def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: pytest.Config) -> None:
+    """Print how many writes of tools' entries the run's file systems made."""
+    terminalreporter.write_line(f"writes of tools' entries: {config.stash.get(_TOOL_WRITES, 0)}")
 
 
 @pytest.fixture

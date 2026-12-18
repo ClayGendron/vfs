@@ -1,11 +1,11 @@
 """Ranked search over tool manuals: the words leg, the vector leg, their fusion, and the hits.
 
-A tool is no row of a storage, so nothing chunks its manual, embeds it or posts its terms. A head of
-the root, ``/bin`` or ``/mcp``, ranks the manuals it holds here, in the process, and hands the kernel's
-merge one answer of its own beside the mounts'. A manual's term counts are made once, when its tool is
-compiled or its server's snapshot is walked; the index of terms to manuals is built once a snapshot,
-by the first search that reads it. A manual's vector is made from its region text by a task of the
-file system, off every call, and held under the SHA-256 of that text.
+A connected server's tool is no row of a storage, so nothing chunks its manual, embeds it or posts its
+terms. The head of the root at ``/mcp`` ranks the manuals it holds here, in the process, and hands the
+kernel's merge one answer of its own beside the mounts'; a manual at ``/bin`` is a file of the root
+storage and is ranked by its index. A manual's term counts are made once, when its server's snapshot
+is walked, with the index of terms to manuals. A manual's vector is made from its region text by a
+task of the file system, off every call, and held under the SHA-256 of that text.
 
 ```python
 facts = manual_facts("count - count the words of a file\\n")
@@ -174,23 +174,6 @@ def build_term_index(paths: Sequence[Path], facts: Sequence[ManualFacts]) -> Ter
     return TermIndex(tuple(paths), tuple(facts), frozen, {path: position for position, path in enumerate(paths)})
 
 
-async def term_index(cell: IndexCell, manuals: Callable[[], tuple[Sequence[Path], Sequence[ManualFacts]]]) -> TermIndex:
-    """The index *cell* keeps, built from *manuals* by the first search, in one hop where it is large.
-
-    Two searches that start together on a new snapshot may each build it; the second's is dropped.
-    """
-    if cell.index is not None:
-        return cell.index
-    paths, facts = manuals()
-    if len(facts) >= MEASURE_OFFLOAD_ITEMS:
-        built = await call_offloaded(offload_pool(), lambda: build_term_index(paths, facts))
-    else:
-        built = build_term_index(paths, facts)
-    if cell.index is None:
-        cell.index = built
-    return cell.index
-
-
 # ---------------------------------------------------------------------------
 # The two legs and their fusion
 # ---------------------------------------------------------------------------
@@ -307,7 +290,6 @@ class ManualVectors:
         self._retry_at = 0.0
         self._backoff = 0.0
         self._kept_for: TermIndex | None = None
-        self.ran = False
 
     def held(self, key: str) -> bytes | None:
         """The packed unit vector held for the region text whose key is *key*, or ``None``."""
@@ -336,18 +318,7 @@ class ManualVectors:
             return
         if self._clock() < self._retry_at:
             return
-        self.ran = True
         self._task = asyncio.get_running_loop().create_task(self._embed(pending))
-
-    def swapped(self, pending: Callable[[], Mapping[str, str]]) -> None:
-        """Start the task for a snapshot swapped in, where the task has run before and a loop runs this call."""
-        if not self.ran:
-            return
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        self.want(pending)
 
     async def settled(self) -> None:
         """Wait for the task that runs, if one does."""
@@ -517,19 +488,6 @@ class ManualPart(NamedTuple):
     readable: Mapping[int, bool]
     vectors: ManualVectors | None
     pending: Callable[[], Mapping[str, str]]
-
-
-async def rank_manuals(
-    index: TermIndex,
-    readable: Mapping[int, bool],
-    search: HeadSearch,
-    *,
-    vectors: ManualVectors | None,
-    pending: Callable[[], Mapping[str, str]],
-    errors: Sequence[ResultError] = (),
-) -> Ranking:
-    """Rank the *readable* manuals of *index*, each mapped to whether its caller may run it, for *search*."""
-    return await rank_parts([ManualPart(index, readable, vectors, pending)], search, errors=errors)
 
 
 async def rank_parts(parts: Sequence[ManualPart], search: HeadSearch, *, errors: Sequence[ResultError] = ()) -> Ranking:

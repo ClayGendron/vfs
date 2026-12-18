@@ -373,8 +373,8 @@ class VirtualFileSystem(Kernel):
         self._fs.add_tool(tool)
 
     def remove_tool(self, name: str) -> None:
-        """Remove the tool named *name* from the wrapped kernel without hopping to the loop thread."""
-        self._fs.remove_tool(name)
+        """Remove the tool named *name* on the loop thread: its entry goes to the trash, then the catalogue."""
+        return self._await("remove_tool", self._fs.remove_tool, name)
 
     def tools(self) -> tuple[Tool, ...]:
         """Return the wrapped kernel's registered :class:`~vfs.Tool` descriptors in name order."""

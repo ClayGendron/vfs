@@ -740,10 +740,9 @@ class SupportsRungsAt(Protocol):
     rank against what they need. A failure carries ``rungs=None`` and never
     publishes a partial mapping.
 
-    For example, listing three names at ``/.vfs/bin/a``, ``/.vfs/bin/b`` and
-    ``/.vfs/bin/c`` asks one ``rungs_at`` call and gets back ``none``,
-    ``list`` and ``read``: the listing leaves the first out, shows the
-    second bare, and serves the third its manual.
+    For example, asking of three tools at ``/bin/a``, ``/bin/b`` and
+    ``/bin/c`` is one ``rungs_at`` call that gets back ``none``, ``list``
+    and ``read``: a line may run the third and neither of the others.
 
     This is not a routed verb. The :term:`kernel` asks it in process to
     filter catalogues whose names hold no stored row.

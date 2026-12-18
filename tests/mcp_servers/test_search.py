@@ -7,10 +7,10 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from tests.base.test_tool_search import Scripted
 from tests.mcp_servers.test_directory import FakeOwner, _install_fake, _maps_snapshot
 from tests.support.mcp_http import RecordingServer, json_reply, ok
 from tests.support.per_caller import CountingStore
+from tests.support.scripted_embedder import Scripted
 from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal
 from vfs.embedding import HashEmbeddingProvider
 from vfs.manual_search import MCP_EMBED_FLOOR_MS, IndexCell, ServerBudget, manual_facts
@@ -211,10 +211,10 @@ async def test_a_failed_rights_question_is_the_heads_failure_at_mcp(monkeypatch:
         unscoped = await fs.search("coordinates", authority=ANN)
         assert unscoped.success is True
         assert _paths(unscoped) == ["/coordinates.md"]
-        # Both heads of tools ask the rights of a named caller now, and each failure is a warning.
+        # The one head of tools, /mcp's, asks the rights of a named caller, and its failure is a warning.
         assert [(error.kind, error.severity) for error in unscoped.errors] == [
             (ErrorKind.unavailable, Severity.warning)
-        ] * 2
+        ]
     finally:
         await fs.close()
 

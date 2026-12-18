@@ -20,7 +20,7 @@ from vfs.results.kinds import Severity
 from vfs.storage import TransportError
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Sequence
 
     from vfs.ops import Op
 
@@ -32,7 +32,7 @@ GRACE = Authority.of(Principal("grace"))
 ANONYMOUS = Authority.anonymous()
 
 BARE = frozenset({"path", "kind"})
-VIEWS = frozenset({"/bin", "/dev", "/mcp", "/trash"})
+VIEWS = frozenset({"/dev", "/mcp", "/trash"})
 MARK = 7
 
 A = TypeVar("A", bound=Outcome)
@@ -45,8 +45,14 @@ def ok(result: A) -> A:
 
 
 def non_views(rows: Sequence[E]) -> list[E]:
-    """Return *rows* without the four listed root views (``/bin``, ``/dev``, ``/mcp``, ``/trash``)."""
-    return [row for row in rows if row.path not in VIEWS]
+    """Return *rows* without the listed root views and without ``/bin`` and the tool entries a root storage keeps."""
+    kept = set(off_bin(row.path for row in rows))
+    return [row for row in rows if row.path not in VIEWS and row.path in kept]
+
+
+def off_bin(paths: Iterable[str]) -> tuple[str, ...]:
+    """Return *paths* without ``/bin`` and its entries, which a root keeping tools holds beside a test's rows."""
+    return tuple(path for path in paths if path != "/bin" and not path.startswith("/bin/"))
 
 
 async def world(*, mounted: bool) -> AsyncVirtualFileSystem:
@@ -124,7 +130,7 @@ async def test_a_mount_lists_as_a_directory_with_the_same_contents_does(share: S
 async def test_a_caller_granted_read_in_the_mounted_storage_sees_the_mount_with_no_grant_above_it() -> None:
     fs = await world(mounted=True)
     await read_at_the_top(fs)
-    assert ok(await fs.ls("/", authority=ADA)).paths == ("/bin", "/data", "/dev", "/mcp", "/trash")
+    assert ok(await fs.ls("/", authority=ADA)).paths == ("/data", "/dev", "/mcp", "/trash")
     assert set(ok(await fs.tree("/", authority=ADA)).paths) == {
         *VIEWS,
         "/data",
@@ -132,7 +138,7 @@ async def test_a_caller_granted_read_in_the_mounted_storage_sees_the_mount_with_
         "/data/sub",
         "/data/sub/deep.md",
     }
-    assert ok(await fs.tree("/", max_depth=1, authority=ADA)).paths == ("/bin", "/dev", "/mcp", "/trash", "/data")
+    assert ok(await fs.tree("/", max_depth=1, authority=ADA)).paths == ("/dev", "/mcp", "/trash", "/data")
     assert ok(await fs.glob("/*", authority=ADA)).paths == ("/data",)
 
 
@@ -252,11 +258,11 @@ async def test_a_caller_can_walk_down_to_a_mount_through_directories_they_hold_n
 
 async def test_tree_shows_the_directories_above_a_mount_it_reaches() -> None:
     fs = await deep_mount()
-    assert ok(await fs.tree("/", authority=ADA)).paths == ("/a", "/bin", "/dev", "/mcp", "/trash", "/a/b", "/a/b/n.md")
+    assert ok(await fs.tree("/", authority=ADA)).paths == ("/a", "/dev", "/mcp", "/trash", "/a/b", "/a/b/n.md")
     assert ok(await fs.tree("/a", authority=ADA)).paths == ("/a/b", "/a/b/n.md")
-    assert ok(await fs.tree("/", max_depth=2, authority=ADA)).paths == ("/a", "/bin", "/dev", "/mcp", "/trash", "/a/b")
+    assert ok(await fs.tree("/", max_depth=2, authority=ADA)).paths == ("/a", "/dev", "/mcp", "/trash", "/a/b")
     # A mount deeper than the listing goes brings no directory above it into the listing.
-    assert ok(await fs.tree("/", max_depth=1, authority=ADA)).paths == ("/bin", "/dev", "/mcp", "/trash")
+    assert ok(await fs.tree("/", max_depth=1, authority=ADA)).paths == ("/dev", "/mcp", "/trash")
 
 
 async def test_a_directory_above_a_mount_that_the_caller_may_see_keeps_its_own_row() -> None:
@@ -357,7 +363,7 @@ async def test_a_limit_is_spent_on_rows_the_caller_gets() -> None:
     fs = await world(mounted=True)
     ok(await fs.write(path="/z.md", content="z", authority=SYSTEM))
     assert len(ok(await fs.glob("/*", max_count=1, authority=SYSTEM)).rows) == 1
-    assert set(ok(await fs.glob("/*", max_count=2, authority=SYSTEM)).paths) == {"/data", "/z.md"}
+    assert set(ok(await fs.glob("/*", max_count=3, authority=SYSTEM)).paths) == {"/bin", "/data", "/z.md"}
 
 
 async def test_mount_points_that_were_not_judged_in_time_are_left_out_with_a_warning(
@@ -370,7 +376,7 @@ async def test_mount_points_that_were_not_judged_in_time_are_left_out_with_a_war
     fs = AsyncVirtualFileSystem()
     await fs.add_mount(InMemoryStorage(), "/data")
     result = ok(await fs.glob("/*"))
-    assert result.paths == ()
+    assert result.paths == ("/bin",)
     [warning] = result.errors
     assert (warning.kind, warning.severity) == (ErrorKind.truncated, Severity.warning)
 
@@ -378,8 +384,8 @@ async def test_mount_points_that_were_not_judged_in_time_are_left_out_with_a_war
 async def test_glob_filters_apply_to_the_row_at_a_mount_point() -> None:
     fs = await world(mounted=True)
     assert ok(await fs.glob("/*", kind="file", authority=SYSTEM)).paths == ()
-    assert ok(await fs.glob("/*", kind="directory", authority=SYSTEM)).paths == ("/data",)
-    assert ok(await fs.glob("/*", globs_not=("/d*",), authority=SYSTEM)).paths == ()
+    assert ok(await fs.glob("/*", kind="directory", authority=SYSTEM)).paths == ("/data", "/bin")
+    assert ok(await fs.glob("/*", globs_not=("/d*",), authority=SYSTEM)).paths == ("/bin",)
     assert ok(await fs.glob("/*", ext=("md",), authority=SYSTEM)).paths == ()
     assert ok(await fs.glob("/data/**", authority=SYSTEM)).paths.count("/data") == 0
     assert "/data" not in ok(await fs.glob("*.md", authority=SYSTEM)).paths
@@ -434,7 +440,7 @@ async def test_listing_a_directory_makes_one_more_call_for_each_mount_point_in_i
         await fs.add_mount(child, path)
     for storage in (parent, *children.values()):
         storage.calls.clear()
-    assert ok(await fs.ls("/")).paths == ("/a", "/b", "/bin", "/c", "/dev", "/mcp", "/trash")
+    assert ok(await fs.ls("/")).paths == ("/a", "/b", "/c", "/dev", "/mcp", "/trash")
     assert parent.calls == [("ls", {"path": "/", "columns": None})]
     for child in children.values():
         assert child.calls == [("stat", {"path": "/", "columns": None})]
@@ -447,7 +453,7 @@ async def test_a_nested_mount_is_listed_by_the_mount_that_holds_its_mount_point(
     await fs.add_mount(inner, "/m/n")
     for storage in (parent, outer, inner):
         storage.calls.clear()
-    assert ok(await fs.ls("/")).paths == ("/bin", "/dev", "/m", "/mcp", "/trash")
+    assert ok(await fs.ls("/")).paths == ("/dev", "/m", "/mcp", "/trash")
     assert inner.calls == []
     assert ok(await fs.ls("/m")).paths == ("/m/n",)
     assert parent.calls == [("ls", {"path": "/", "columns": None})]
@@ -713,7 +719,7 @@ async def test_a_mount_point_whose_parent_refused_the_glob_is_left_out_with_its_
     await fs.add_mount(StatFails(), "/y", authority=SYSTEM)
     ok(await fs.set_posture("/x", "none", authority=SYSTEM))
     found = ok(await fs.glob("**"))
-    assert set(found.paths) == {"/x", "/y"}
+    assert set(off_bin(found.paths)) == {"/x", "/y"}
     assert {(error.kind, error.source) for error in found.errors} == {
         (ErrorKind.unauthenticated, "/x"),
         (ErrorKind.backend_unavailable, "/y"),
@@ -834,9 +840,9 @@ async def test_a_named_caller_who_holds_nothing_is_told_the_first_missing_part_o
 
 async def test_a_directory_above_a_removed_mount_is_no_longer_shown() -> None:
     fs = await deep_mount()
-    assert ok(await fs.ls("/", authority=GRACE)).paths == ("/a", "/bin", "/dev", "/mcp", "/trash")
+    assert ok(await fs.ls("/", authority=GRACE)).paths == ("/a", "/dev", "/mcp", "/trash")
     await fs.remove_mount("/a/b", authority=SYSTEM)
-    assert ok(await fs.ls("/", authority=GRACE)).paths == ("/bin", "/dev", "/mcp", "/trash")
+    assert ok(await fs.ls("/", authority=GRACE)).paths == ("/dev", "/mcp", "/trash")
 
 
 async def test_a_missing_plain_path_is_refused_by_tree_on_a_kernel_with_mounts() -> None:
@@ -927,7 +933,7 @@ async def test_tree_reports_a_mount_that_fails_once() -> None:
     fs = AsyncVirtualFileSystem(storage=BindableStorage())
     await fs.add_mount(Down(), "/m")
     listed = ok(await fs.tree("/"))
-    assert listed.paths == ("/bin", "/dev", "/mcp", "/trash", "/m")
+    assert listed.paths == ("/dev", "/mcp", "/trash", "/m")
     [warning] = listed.errors
     assert "tree timed out" in warning.message
 
@@ -1672,7 +1678,16 @@ async def ordered_world() -> AsyncVirtualFileSystem:
 
 async def test_tree_lists_the_addressed_storage_first_and_then_each_mount_from_its_own_row() -> None:
     fs = await ordered_world()
-    assert ok(await fs.tree("/")).paths == ("/a.md", "/bin", "/dev", "/mcp", "/trash", "/m", "/m/x.md", "/n", "/n/y.md")
+    assert off_bin(ok(await fs.tree("/")).paths) == (
+        "/a.md",
+        "/dev",
+        "/mcp",
+        "/trash",
+        "/m",
+        "/m/x.md",
+        "/n",
+        "/n/y.md",
+    )
 
 
 async def test_glob_returns_the_mount_points_and_the_directories_above_them_first() -> None:
@@ -1680,7 +1695,7 @@ async def test_glob_returns_the_mount_points_and_the_directories_above_them_firs
     await fs.add_mount(InMemoryStorage(), "/r/s", parents=True)
     found = ok(await fs.glob("**")).paths
     assert found[:4] == ("/m", "/n", "/r", "/r/s")
-    assert set(found[4:]) == {"/a.md", "/m/x.md", "/n/y.md"}
+    assert set(off_bin(found[4:])) == {"/a.md", "/m/x.md", "/n/y.md"}
 
 
 async def test_glob_returns_the_mount_points_in_path_order_whatever_order_they_were_added_in() -> None:
@@ -1717,12 +1732,12 @@ class TreeAnswers(BindableStorage):
     [
         (
             classified(ErrorKind.backend_unavailable, Path("/")),
-            ("/bin", "/dev", "/mcp", "/trash", "/box"),
+            ("/dev", "/mcp", "/trash", "/box"),
             [ErrorKind.backend_unavailable],
         ),
         (
             classified(ErrorKind.not_found, Path("/")),
-            ("/bin", "/dev", "/mcp", "/trash", "/box", "/box/road", "/box/road/m"),
+            ("/dev", "/mcp", "/trash", "/box", "/box/road", "/box/road/m"),
             [],
         ),
     ],
@@ -1746,4 +1761,4 @@ async def test_tree_puts_a_directory_above_a_mount_under_the_mount_that_holds_it
     fs = AsyncVirtualFileSystem(storage=parent)
     await fs.add_mount(BindableStorage(caps=parent.capabilities() - {"tree"}), "/outer")
     await fs.add_mount(BindableStorage(), "/outer/road/m", parents=True)
-    assert ok(await fs.tree("/")).paths == ("/bin", "/dev", "/mcp", "/trash", "/outer", "/outer/road", "/outer/road/m")
+    assert ok(await fs.tree("/")).paths == ("/dev", "/mcp", "/trash", "/outer", "/outer/road", "/outer/road/m")
