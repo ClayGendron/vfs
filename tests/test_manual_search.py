@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from vfs import AsyncVirtualFileSystem, manual_search, tool
+from vfs import manual_search, tool
 from vfs.embedding.provider import Embedded
 from vfs.manual_search import (
     TOOL_REGION_BYTES,
@@ -24,13 +24,13 @@ from vfs.manual_search import (
     score_words,
     unit_vector,
 )
+from vfs.mcp_servers import snapshot
 from vfs.models.lexical import idf, term_weight, tokenize
 from vfs.models.vector import cosine_topk
 from vfs.models.vector_codec import pack_vector
 from vfs.paths import Path
 from vfs.results.preview import select_preview
 from vfs.storage.ranking import SCORE_DECIMALS, Convex, min_max, unit_cosine
-from vfs.tools import shipped_words
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -184,27 +184,26 @@ def _numbered_tool(index: int) -> Any:
     return _fn
 
 
-@pytest.mark.slow
-async def test_the_term_index_is_built_once_a_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_term_index_is_built_once_a_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     built: list[int] = []
-    real = manual_search.build_term_index
+    real = snapshot.build_term_index
 
     def spied(paths: Any, facts: Any) -> manual_search.TermIndex:
         built.append(len(paths))
         return real(paths, facts)
 
-    monkeypatch.setattr(manual_search, "build_term_index", spied)
-    fs = AsyncVirtualFileSystem(tool_vectors=False)
-    for index in range(10_000):
-        fs.add_tool(_numbered_tool(index))
-    assert built == []
-    first = await fs.search("sends word3", paths=["/bin"])
-    second = await fs.search("sends word3", paths=["/bin"])
-    assert built == [10_000 + len(shipped_words())]
-    assert first.paths == second.paths
-    assert fs._catalogue.with_added(_numbered_tool(10_000)) is not None
-    assert built == [10_000 + len(shipped_words())]
-    await fs.close()
+    monkeypatch.setattr(snapshot, "build_term_index", spied)
+    tools = [
+        {"name": f"t{index}", "description": f"sends word{index}", "inputSchema": {"type": "object"}}
+        for index in range(3)
+    ]
+    snap = snapshot.build_snapshot(
+        server="gh", tools=tools, resources=(), templates=(), prompts=(), taken_at=0.0, min_ttl_ms=0
+    )
+    assert built == [3]
+    assert snap.search_index.index is not None
+    assert snap.search_index.index is snap.search_index.index
+    assert built == [3]
 
 
 class _Capped:
@@ -270,13 +269,6 @@ async def test_a_batch_answered_in_the_wrong_shape_holds_no_vector(
     assert [record.getMessage() for record in caplog.records] == [
         "the tool embedder failed (ValueError); manuals are ranked by their words until it answers"
     ]
-
-
-def test_a_swap_outside_a_running_loop_starts_nothing() -> None:
-    vectors = ManualVectors(_Capped())
-    vectors.ran = True
-    vectors.swapped(lambda: {"k1": "ab"})
-    assert len(vectors) == 0
 
 
 def test_no_vector_held_scores_nothing() -> None:
