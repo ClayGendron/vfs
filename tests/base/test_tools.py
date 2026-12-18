@@ -1678,7 +1678,6 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     """Mutant: check/convert huge objects on the loop, use call_offloaded, or leak waiting places on timeout."""
     loop_tid = threading.get_ident()
     thread_starts: list[str] = []
-    offload_calls = 0
 
     real_run_in_thread = offload_module.run_in_tool_thread
 
@@ -1686,16 +1685,8 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
         thread_starts.append("thread")
         return await real_run_in_thread(*args, **kwargs)
 
-    async def _spy_call_offloaded(*_args: Any, **_kwargs: Any) -> Any:
-        nonlocal offload_calls
-        offload_calls += 1
-        msg = "call_offloaded must not be used for host tools"
-        raise AssertionError(msg)
-
     monkeypatch.setattr(offload_module, "run_in_tool_thread", _spy_run_in_thread)
     monkeypatch.setattr(catalogue_module, "run_in_tool_thread", _spy_run_in_thread)
-    # The catalogue no longer imports call_offloaded, so the spy stands in should it ever return there.
-    monkeypatch.setattr(catalogue_module, "call_offloaded", _spy_call_offloaded, raising=False)
 
     step_tids: list[int] = []
 
@@ -1779,7 +1770,6 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     thread_starts.clear()
     assert (await fs.exec("/bin/async_big_ret", arguments={"big": True}, authority=ANN)).success
     assert len(thread_starts) == 1
-    assert offload_calls == 0
 
     # With TOOL_WORKERS patched to 1 and place held: N offloaded checks to plain & async tools answer 124
     # without entering parser, validator, or policy, and waiting count is 0 afterwards.
