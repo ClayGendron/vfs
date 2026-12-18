@@ -61,7 +61,7 @@ In: `bench/` and its tests; `bench/accepted.py`; the result files of the heads s
 ## Choices to confirm
 
 - **The bound of the write-then-search shape check.** Taken: 1.5. A bound of 1.0 would fail on noise; a looser one would pass a search that reads a row per changed file at small scale.
-- **Whether the 11 largest-flight lines of the rebuilt traversal change are accepted as entries or wait for decision 6.** Entries are quicker and add 11 lines to a list of 15; the rule removes the cause and needs the gate changed first. Not taken here: it is a ruling on that change.
+- **Whether the 11 largest-flight lines of the rebuilt traversal change are accepted as entries or wait for decision 6.** Decided 2026-12-18: accepted as entries, on that branch at `5402f88e`. Decision 6 stays open, and building it removes the 11 entries.
 - **Whether an accepted entry expires.** Taken: no expiry, but each entry names its head, so a later review reads it against the change it excused. The other option is an entry that fails the gate after a named date.
 
 ## One line
