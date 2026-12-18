@@ -941,6 +941,9 @@ def test_a_reading_callers_lexical_statement_seeks_the_spans_it_restates_and_is_
         owned = beside.compile(dialect=postgresql.dialect())
         assert f"FROM {owner}vfs_principal_closure" in str(owned) and "owner_id" in str(owned)
         assert not any("/docs/d" in str(value) for value in owned.params.values())
+        # With a delta live, its rows inside the spans are sought from them too.
+        delta = str(lexical_module._reach_stmt(tables, POSTGRESQL, 1, (2,), view).compile(dialect=postgresql.dialect()))
+        assert delta.count("FROM spans JOIN LATERAL") == 3 and delta.count(f"FROM {owner}vfs_lex_drift") == 1
     sent = _view_of(many[:-1])
     assert sent.grants_read is None
     text = str(lexical_module._reach_stmt(TABLES, POSTGRESQL, 1, (), sent).compile(dialect=postgresql.dialect()))
