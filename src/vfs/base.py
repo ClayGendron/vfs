@@ -691,6 +691,9 @@ class AsyncVirtualFileSystem(Kernel):
         if homes and isinstance(storage, SupportsHomes):
             storage.keep_homes()
             self._homes = True
+        # A root that keeps tool entries holds every caller but the system at read or below beneath its heads.
+        if isinstance(storage, SupportsToolEntries):
+            storage.keep_tools()
         root = Mount(
             path=ROOT,
             storage=storage,

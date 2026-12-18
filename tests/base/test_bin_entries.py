@@ -111,11 +111,20 @@ class _Spied:
 
 def _file_system(monkeypatch: pytest.MonkeyPatch, **kwargs) -> tuple[AsyncVirtualFileSystem, _Spied]:
     storage = InMemoryStorage()
-    storage.keep_tools()
     spied = _Spied(storage, monkeypatch)
     fs = AsyncVirtualFileSystem(storage=storage, **kwargs)
     fs.add_tool(shout)
     return fs, spied
+
+
+async def test_the_constructor_keeps_tools_on_a_root_that_can() -> None:
+    storage = InMemoryStorage()
+    refused_before = await storage.write_tools([ToolText("/bin/shout", "Shout.")])
+    assert [error.kind for error in refused_before.errors] == [ErrorKind.invalid]
+    fs = AsyncVirtualFileSystem(storage=storage)
+    written = await storage.write_tools([ToolText("/bin/shout", "Shout.")])
+    assert written.success
+    await fs.close()
 
 
 async def test_a_start_writes_every_entry_once_and_marks_it(monkeypatch: pytest.MonkeyPatch) -> None:
