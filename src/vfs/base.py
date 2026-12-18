@@ -4032,7 +4032,15 @@ class AsyncVirtualFileSystem(Kernel):
             return ExecStreams((), run_of(refused("exec", full)))
         view = view_name(full)
         selected: CompiledTool | ShippedWord | None = None
+        ctx = decisions.current_context()
+        who = caller_for(authority, self._default_authority, op="exec")
+        consulting = self in ctx.consulting and not who.is_system
         if full.startswith(f"{BIN_HEAD}/"):
+            # A named call from inside a policy is refused before the entry is read, as every verb's is.
+            if consulting:
+                return ExecStreams(
+                    (), run_of(refused("exec", classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)))
+                )
             found = await self._bin_entry(root_mount, full, authority)
             if isinstance(found, Run):
                 return ExecStreams(writes_from_run(found), found)
@@ -4041,9 +4049,7 @@ class AsyncVirtualFileSystem(Kernel):
             if "exec" in root_mount.deny_ops:
                 detail = "exec is disabled on this mount"
                 return ExecStreams((), run_of(refused("exec", classified(ErrorKind.unsupported, full, detail=detail))))
-            ctx = decisions.current_context()
-            who = caller_for(authority, self._default_authority, op="exec")
-            if self in ctx.consulting and not who.is_system:
+            if consulting:
                 return ExecStreams(
                     (), run_of(refused("exec", classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)))
                 )

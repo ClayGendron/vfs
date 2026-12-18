@@ -77,16 +77,15 @@ from vfs.mcp_servers.snapshot import build_snapshot
 from vfs.offload import MEASURE_OFFLOAD_ITEMS
 from vfs.ops import VERB_RUNGS
 from vfs.paths import MAX_PATH_LENGTH, Path
-from vfs.results import ErrorKind, Outcome, Rows, Run, Rungs, Severity, classified
+from vfs.results import ErrorKind, Outcome, ResultError, Rows, Run, Rungs, Severity, classified
 from vfs.session import _SESSION_METHODS
 from vfs.steps import ExecStep, LsStep, MkedgeStep, ReadStep, StatStep, WriteStep
 from vfs.storage import TransportError
-from vfs.storage.protocol import RUNGS_AT
 from vfs.tool_context import build_tool_context
 from vfs.tools import shipped_words
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
+    from collections.abc import AsyncGenerator, Callable, Iterator
     from pathlib import Path as FsPath
 
     from vfs.kernel_store.store import KernelStore, Transaction
@@ -809,7 +808,8 @@ async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_error
 
     # A grant at /bin is stored at its own path, so no seam lengthens it.
     deep = f"/bin/{'a' * 200}"
-    assert (await fs.grant(deep, "ann", "read", authority=SYSTEM)).grants[0].path_prefix == deep
+    deep_grant = await fs.grant(deep, "ann", "read", authority=SYSTEM)
+    assert [grant.path_prefix for grant in deep_grant.grants or ()] == [deep]
 
     await fs.close()
 
@@ -1052,12 +1052,10 @@ async def test_exec_rung_table_capabilities_mask_head_closed_and_storage_support
     fs.add_tool(echo_tool)
     assert "exec" in fs.capabilities()
 
-    # /bin itself answers vfs.unsupported, 126, "is a directory", with zero rights reads.
-    rec = recorded(storage)
+    # /bin itself is a directory of the root storage, answered as exec at any directory is.
     head_run = await fs.exec("/bin", authority=ANN)
     assert not head_run.success and head_run.exit_code == 126
-    assert head_run.errors[0].kind == ErrorKind.unsupported and "is a directory" in head_run.errors[0].message
-    assert len(rec.verbs()) == 0
+    assert head_run.errors[0].kind == ErrorKind.wrong_kind and "directory" in head_run.errors[0].message
 
     # Rung table across every level for registered and absent names.
     assert (await fs.set_posture("/bin", "none", authority=SYSTEM)).success
@@ -1095,14 +1093,16 @@ async def test_exec_rung_table_capabilities_mask_head_closed_and_storage_support
     deeper = await fs.exec("/bin/echo_tool/extra", arguments={"text": "hi"}, authority=SYSTEM)
     assert not deeper.success and deeper.exit_code == 126 and deeper.errors[0].kind == ErrorKind.wrong_kind
 
-    # Failed rungs_at enters no host code and answers classified refusal.
-    async def _fail_rungs(*_a: Any, **_kw: Any) -> Rungs:
-        return Rungs(ops=(RUNGS_AT,), errors=[classified(ErrorKind.unavailable, Path("/"), detail="down")])
+    # A failed read of the mark enters no host code and answers a classified refusal.
+    async def _fail_mark(*_a: Any, **_kw: Any) -> ResultError:
+        return classified(ErrorKind.unavailable, Path("/"), detail="down")
 
-    storage.rungs_at = _fail_rungs  # type: ignore[method-assign]
+    storage.stored_tools = _fail_mark  # type: ignore[method-assign]
     body_calls.clear()
     validator_calls.clear()
-    failed_proof = await fs.exec("/bin/echo_tool", arguments={"text": "hi"}, authority=ANN)
+    failed_proof = await fs.exec(
+        "/bin/echo_tool", arguments={"text": "hi"}, authority=Authority.of(Principal("u_read"))
+    )
     assert not failed_proof.success and failed_proof.exit_code == 126
     assert failed_proof.errors[0].kind == ErrorKind.unavailable
     assert body_calls == [] and validator_calls == []
@@ -1113,60 +1113,28 @@ async def test_exec_rung_table_capabilities_mask_head_closed_and_storage_support
     assert not closed_res.success and closed_res.exit_code == 126
     assert closed_res.errors[0].kind == ErrorKind.backend_unavailable
 
-    # Root built with deny_ops=["exec"] masks exec with 0 rights reads and omits exec from capabilities().
+    # Root built with deny_ops=["exec"] masks a tool's exec after its selection and omits exec from capabilities();
+    # an absent name is answered as absent, since the selection reads the path first.
     masked_store = InMemoryStorage()
     masked_fs = AsyncVirtualFileSystem(storage=masked_store, deny_ops=("exec",))
     masked_fs.add_tool(echo_tool)
     assert "exec" not in masked_fs.capabilities()
-    rec_m = recorded(masked_store)
-    for caller in (SYSTEM, ANN, ANON):
-        for target in ("/bin/echo_tool", "/bin/absent_tool"):
-            r = await masked_fs.exec(target, arguments={"text": "hi"}, authority=caller)
-            assert not r.success and r.exit_code == 126 and r.errors[0].kind == ErrorKind.unsupported
-    assert len(rec_m.verbs()) == 0
+    for caller in (SYSTEM, ANN):
+        r = await masked_fs.exec("/bin/echo_tool", arguments={"text": "hi"}, authority=caller)
+        assert not r.success and r.exit_code == 126 and r.errors[0].kind == ErrorKind.unsupported
+        r = await masked_fs.exec("/bin/absent_tool", arguments={"text": "hi"}, authority=caller)
+        assert not r.success and r.exit_code == 127 and r.errors[0].kind == ErrorKind.not_found
     await masked_fs.close()
 
-    # Storage declaring no grant verbs runs the tool for every caller; grant storage without rungs_at refuses 126.
-    class _OpenStore:
-        name = "open"
-        description = "No grants."
-
-        def capabilities(self) -> frozenset[Op]:
-            return frozenset({"read", "stat", "ls"})
-
-        async def read(self, **_kw: Any) -> Rows[Any]:
-            return Rows(ops=("read",))
-
-        async def stat(self, **_kw: Any) -> Rows[Any]:
-            return Rows(ops=("stat",))
-
-        async def ls(self, **_kw: Any) -> Rows[Any]:
-            return Rows(ops=("ls",))
-
-        async def tree(self, **_kw: Any) -> Rows[Any]:
-            return Rows(ops=("tree",))
-
-    class _GrantsOnlyStore(_OpenStore):
-        name = "grants-only"
-
-        def capabilities(self) -> frozenset[Op]:
-            return frozenset({"read", "stat", "ls", "grant", "grants"})
-
-        async def grant(self, **_kw: Any) -> Outcome:
-            return Outcome(ops=("grant",))
-
-    open_fs = AsyncVirtualFileSystem(storage=_OpenStore())
+    # A root that keeps no tool entries takes no tool, and exec beneath /bin answers 126 for every caller.
+    open_fs = AsyncVirtualFileSystem(storage=RecorderStorage())
     with pytest.raises(ValueError, match="no tool is kept"):
         open_fs.add_tool(echo_tool)
-    assert (await open_fs.exec("/bin/echo", ["ok"], authority=ANN)).stdout == "ok\n"
-    assert (await open_fs.exec("/bin/echo", ["ok"], authority=ANON)).stdout == "ok\n"
+    for caller in (SYSTEM, ANN, ANON):
+        for target in ("/bin/echo", "/bin/absent_tool"):
+            r = await open_fs.exec(target, ["ok"], authority=caller)
+            assert not r.success and r.exit_code == 126 and r.errors[0].kind == ErrorKind.unsupported
     await open_fs.close()
-
-    unsup_fs = AsyncVirtualFileSystem(storage=_GrantsOnlyStore())
-    for target in ("/bin/echo", "/bin/absent_tool"):
-        r = await unsup_fs.exec(target, ["ok"], authority=ANN)
-        assert not r.success and r.exit_code == 126 and r.errors[0].kind == ErrorKind.unsupported
-    await unsup_fs.close()
 
 
 async def test_exec_non_leakage_anonymous_and_policy_consultation(tmp_path: FsPath) -> None:
@@ -1189,6 +1157,9 @@ async def test_exec_non_leakage_anonymous_and_policy_consultation(tmp_path: FsPa
         assert (await fs.set_posture("/bin", "none", authority=SYSTEM)).success
         assert (await fs.grant("/bin/visible_tool", "ann", "contribute", authority=SYSTEM)).success
     f_with.add_tool(hidden_tool)
+    # Each start is done before any count, so the probes count the exec alone.
+    for fs in (f_with, f_without):
+        assert (await fs.stat("/bin", authority=SYSTEM)).success
 
     oversized = "{" + " " * (TOOL_INPUT_BYTES + 1) + "}"
     leak_probes = [
@@ -1209,13 +1180,14 @@ async def test_exec_non_leakage_anonymous_and_policy_consultation(tmp_path: FsPa
         assert [(e.kind, e.path, e.message) for e in rw.errors] == [(e.kind, e.path, e.message) for e in rwo.errors]
         assert len(sql_w) == len(sql_wo)
 
-    # Anonymous beneath none and list -> vfs.unauthenticated (126) for registered and absent alike.
-    for posture in ("none", "list"):
+    # Anonymous beneath none -> vfs.unauthenticated (126) for registered and absent alike; beneath list the
+    # caller sees the names, so a tool it cannot read is unauthenticated and an absent name is not found.
+    for posture, absent in (("none", (ErrorKind.unauthenticated, 126)), ("list", (ErrorKind.not_found, 127))):
         assert (await f_with.set_posture("/bin", posture, authority=SYSTEM)).success  # type: ignore[arg-type]
-        for target in ("/bin/hidden_tool", "/bin/no_such"):
+        for target, expected in (("/bin/hidden_tool", (ErrorKind.unauthenticated, 126)), ("/bin/no_such", absent)):
             ans = await f_with.exec(target, arguments={"x": 1}, authority=ANON)
-            assert not ans.success and ans.exit_code == 126
-            assert [e.kind for e in ans.errors] == [ErrorKind.unauthenticated]
+            assert not ans.success and (ans.errors[0].kind, ans.exit_code) == expected
+            assert len(ans.errors) == 1
     assert (await f_with.set_posture("/bin", "read", authority=SYSTEM)).success
     assert (await f_with.exec("/bin/hidden_tool", arguments={"x": 7}, authority=ANON)).stdout == "7\n"
     await f_with.close()
@@ -1722,7 +1694,8 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(offload_module, "run_in_tool_thread", _spy_run_in_thread)
     monkeypatch.setattr(catalogue_module, "run_in_tool_thread", _spy_run_in_thread)
-    monkeypatch.setattr(catalogue_module, "call_offloaded", _spy_call_offloaded)
+    # The catalogue no longer imports call_offloaded, so the spy stands in should it ever return there.
+    monkeypatch.setattr(catalogue_module, "call_offloaded", _spy_call_offloaded, raising=False)
 
     step_tids: list[int] = []
 
