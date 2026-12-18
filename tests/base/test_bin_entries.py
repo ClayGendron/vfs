@@ -388,13 +388,15 @@ async def test_remove_tool_on_a_read_only_root_swaps_the_catalogue_alone(monkeyp
     await fs.close()
 
 
-async def test_remove_tool_on_a_root_that_keeps_no_tools_deletes_nothing() -> None:
+async def test_a_root_that_keeps_no_tools_takes_no_tool_and_removes_none() -> None:
     storage = RecorderStorage()
     fs = AsyncVirtualFileSystem(storage=storage)
-    fs.add_tool(shout)
-    await fs.remove_tool("shout")
-    assert [call for call in storage.calls if call[0] == "delete"] == []
+    with pytest.raises(ValueError, match="no tool is kept by this file system's root storage, RecorderStorage"):
+        fs.add_tool(shout)
     assert fs.tools() == ()
+    with pytest.raises(ValueError):
+        await fs.remove_tool("shout")
+    assert [call for call in storage.calls if call[0] == "delete"] == []
     await fs.close()
 
 

@@ -1674,11 +1674,16 @@ class AsyncVirtualFileSystem(Kernel):
         Pydantic schema and manual are compiled before the catalogue snapshot is swapped, so a
         failed call leaves the catalogue unchanged. Raises ``TypeError`` for a non-``Tool``, an
         unresolvable annotation, an unsupported parameter type, or a default that cannot be
-        written as JSON; raises ``ValueError`` for a closed kernel or a name clash.
+        written as JSON; raises ``ValueError`` for a closed kernel, a name clash, or a root storage
+        that keeps no tool entries, one with no ``write_tools``, naming its class.
         """
         with self._tool_lock:
             if not self._mounts:
                 msg = "Cannot add tool: filesystem is closed"
+                raise ValueError(msg)
+            storage = self._mounts[ROOT].storage
+            if not isinstance(storage, SupportsToolEntries):
+                msg = f"Cannot add tool: no tool is kept by this file system's root storage, {type(storage).__name__}"
                 raise ValueError(msg)
             self._catalogue = self._catalogue.with_added(tool)
         self._catalogue_swapped()
@@ -1687,8 +1692,8 @@ class AsyncVirtualFileSystem(Kernel):
         """Remove the :term:`tool` named *name*: its entry at ``/bin/<name>`` goes to the trash, then the catalogue.
 
         The entry is deleted as the system, so it leaves every process's view of the root storage at once;
-        an entry never written counts as removed. A root that keeps no tool entries, or whose permission map
-        or masked operations refuse a write at ``/bin``, is sent nothing and the catalogue alone is swapped.
+        an entry never written counts as removed. A root whose permission map or masked operations refuse a
+        write at ``/bin`` is sent nothing and the catalogue alone is swapped.
         A delete that fails leaves the catalogue as it was: ``ConnectionError`` where the storage failed
         (unavailable, a timeout, a cancel or an internal failure), since a retry may succeed, and
         ``ValueError`` with the storage's words for a refusal. Raises ``TypeError`` for a name that is not
@@ -1701,7 +1706,9 @@ class AsyncVirtualFileSystem(Kernel):
                 raise ValueError(msg)
             self._catalogue.with_removed(name)
             root = self._mounts[ROOT]
-        if isinstance(root.storage, SupportsToolEntries) and not self._root_refuses_tools(root):
+        # A tool is registered only on a root that keeps tool entries, so the name found above narrows it.
+        assert isinstance(root.storage, SupportsToolEntries)
+        if not self._root_refuses_tools(root):
             asked = {"path": Path(f"/bin/{name}"), "cascade": False}
             _raise_unless_removed(await dispatch_storage(root.storage, "delete", _ADMIN_AUTHORITY, asked))
         with self._tool_lock:

@@ -515,9 +515,8 @@ async def test_outer_admission_policy_mask_and_foreign_cursor_key() -> None:
     # Root storage that does not serve grep answers scoped grep of /bin as it answers /docs.
     no_grep = BindableStorage(caps=frozenset({"read", "stat", "ls", "tree", "glob", "mkdir"}))
     masked = AsyncVirtualFileSystem(storage=no_grep)
-    masked.add_tool(_make_tool("alpha", "Alpha manual."))
-    grep_bin = await masked.grep("Alpha", paths=["/bin"], authority=SYSTEM)
-    grep_docs = await masked.grep("Alpha", paths=["/docs"], authority=SYSTEM)
+    grep_bin = await masked.grep("Usage", paths=["/bin"], authority=SYSTEM)
+    grep_docs = await masked.grep("Usage", paths=["/docs"], authority=SYSTEM)
     assert not grep_bin.success and not grep_docs.success
     assert [e.kind for e in grep_bin.errors] == [e.kind for e in grep_docs.errors] == [ErrorKind.unsupported]
     await masked.close()
@@ -775,9 +774,10 @@ async def test_grant_between_pages_modes_shadowed_rows_mutations_and_storage_cap
             return Rows(ops=("grep",))
 
     fs_open = AsyncVirtualFileSystem(storage=_NoGrantStorage())
-    fs_open.add_tool(_make_tool("open_tool", "Open."))
-    assert _tools_of((await fs_open.ls("/bin", authority=ANN)).paths) == ("/bin/open_tool",)
-    assert "Open." in ((await fs_open.read("/bin/open_tool", authority=ANN)).one().content or "")
+    with pytest.raises(ValueError, match="no tool is kept by this file system's root storage, _NoGrantStorage"):
+        fs_open.add_tool(_make_tool("open_tool", "Open."))
+    assert Path("/bin/wc") in (await fs_open.ls("/bin", authority=ANN)).paths
+    assert "wc" in ((await fs_open.read("/bin/wc", authority=ANN)).one().content or "")
     await fs_open.close()
 
     # Storage that declares grant without rungs_at answers vfs.unsupported for registered and absent alike.
@@ -791,20 +791,19 @@ async def test_grant_between_pages_modes_shadowed_rows_mutations_and_storage_cap
             return Outcome(ops=("grant",))
 
     fs_unsup = AsyncVirtualFileSystem(storage=_GrantsNoRungs())
-    fs_unsup.add_tool(_make_tool("present", "Present."))
     for call in (
         lambda: fs_unsup.ls("/bin", authority=ANN),
         lambda: fs_unsup.stat("/bin", authority=ANON),
-        lambda: fs_unsup.stat("/bin/present", authority=ANN),
+        lambda: fs_unsup.stat("/bin/wc", authority=ANN),
         lambda: fs_unsup.stat("/bin/absent", authority=ANN),
-        lambda: fs_unsup.stat(paths=["/bin/present", "/bin/absent"], authority=ANN),
-        lambda: fs_unsup.read("/bin/present", authority=ANN),
+        lambda: fs_unsup.stat(paths=["/bin/wc", "/bin/absent"], authority=ANN),
+        lambda: fs_unsup.read("/bin/wc", authority=ANN),
         lambda: fs_unsup.read("/bin/absent", authority=ANN),
         lambda: fs_unsup.glob("*", paths=["/bin"], authority=ANN),
-        lambda: fs_unsup.grep("Present", paths=["/bin"], authority=ANN),
+        lambda: fs_unsup.grep("Usage", paths=["/bin"], authority=ANN),
         lambda: fs_unsup.traverse("outbound", "/bin", authority=ANON),
-        lambda: fs_unsup.traverse("outbound", "/bin/present", authority=ANN),
-        lambda: fs_unsup.search("Present", paths=["/bin"], authority=ANN),
+        lambda: fs_unsup.traverse("outbound", "/bin/wc", authority=ANN),
+        lambda: fs_unsup.search("lines", paths=["/bin"], authority=ANN),
     ):
         res = await call()
         assert not res.success and [e.kind for e in res.errors] == [ErrorKind.unsupported]
@@ -812,8 +811,7 @@ async def test_grant_between_pages_modes_shadowed_rows_mutations_and_storage_cap
 
     # RecorderStorage answers rungs_at with read_write so kernel double tests see every tool.
     rec_fs = AsyncVirtualFileSystem(storage=RecorderStorage())
-    rec_fs.add_tool(_make_tool("rec_tool", "Recorder tool."))
-    assert _tools_of((await rec_fs.ls("/bin", authority=ANN)).paths) == ("/bin/rec_tool",)
+    assert Path("/bin/wc") in (await rec_fs.ls("/bin", authority=ANN)).paths
     await rec_fs.close()
 
 
@@ -1352,15 +1350,15 @@ async def test_exec_rung_table_capabilities_mask_head_closed_and_storage_support
             return Outcome(ops=("grant",))
 
     open_fs = AsyncVirtualFileSystem(storage=_OpenStore())
-    open_fs.add_tool(echo_tool)
-    assert (await open_fs.exec("/bin/echo_tool", arguments={"text": "ok"}, authority=ANN)).stdout == "ok"
-    assert (await open_fs.exec("/bin/echo_tool", arguments={"text": "ok"}, authority=ANON)).stdout == "ok"
+    with pytest.raises(ValueError, match="no tool is kept"):
+        open_fs.add_tool(echo_tool)
+    assert (await open_fs.exec("/bin/echo", ["ok"], authority=ANN)).stdout == "ok\n"
+    assert (await open_fs.exec("/bin/echo", ["ok"], authority=ANON)).stdout == "ok\n"
     await open_fs.close()
 
     unsup_fs = AsyncVirtualFileSystem(storage=_GrantsOnlyStore())
-    unsup_fs.add_tool(echo_tool)
-    for target in ("/bin/echo_tool", "/bin/absent_tool"):
-        r = await unsup_fs.exec(target, arguments={"text": "ok"}, authority=ANN)
+    for target in ("/bin/echo", "/bin/absent_tool"):
+        r = await unsup_fs.exec(target, ["ok"], authority=ANN)
         assert not r.success and r.exit_code == 126 and r.errors[0].kind == ErrorKind.unsupported
     await unsup_fs.close()
 
@@ -5940,11 +5938,11 @@ async def test_callable_by_reads_one_rule_of_who_is_asked_and_one_rung() -> None
 
     fs_open = AsyncVirtualFileSystem(storage=_NoGrantRoot())
     try:
-        fs_open.add_tool(_make_tool("beta", "Beta."))
-        fs_open.add_tool(_make_tool("alpha", "Alpha."))
+        # Such a root takes no tool, so the question is asked of a catalogue built beside it.
+        held = fs_open._catalogue.with_added(_make_tool("beta", "Beta.")).with_added(_make_tool("alpha", "Alpha."))
         root_open = fs_open.mounts()[0]
-        assert await callable_by(fs_open._catalogue, root_open, ANON) == (Path("/bin/alpha"), Path("/bin/beta"))
-        assert await callable_by(fs_open._catalogue, root_open, ANN) == (Path("/bin/alpha"), Path("/bin/beta"))
+        assert await callable_by(held, root_open, ANON) == (Path("/bin/alpha"), Path("/bin/beta"))
+        assert await callable_by(held, root_open, ANN) == (Path("/bin/alpha"), Path("/bin/beta"))
     finally:
         await fs_open.close()
 
@@ -5960,11 +5958,11 @@ async def test_callable_by_reads_one_rule_of_who_is_asked_and_one_rung() -> None
 
     fs_opaque = AsyncVirtualFileSystem(storage=_GrantsNoRungsRoot())
     try:
-        fs_opaque.add_tool(_make_tool("alpha", "Alpha."))
+        held = fs_opaque._catalogue.with_added(_make_tool("alpha", "Alpha."))
         root_opaque = fs_opaque.mounts()[0]
-        assert await callable_by(fs_opaque._catalogue, root_opaque, ANON) == ()
-        assert await callable_by(fs_opaque._catalogue, root_opaque, ANN) == ()
-        assert await callable_by(fs_opaque._catalogue, root_opaque, SYSTEM) == ()
+        assert await callable_by(held, root_opaque, ANON) == ()
+        assert await callable_by(held, root_opaque, ANN) == ()
+        assert await callable_by(held, root_opaque, SYSTEM) == ()
     finally:
         await fs_opaque.close()
 

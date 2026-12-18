@@ -419,8 +419,7 @@ class _GrantsNoRungs:
 async def test_a_root_whose_grants_cannot_be_read_refuses_a_tool_end() -> None:
     opaque = _GrantsNoRungs()
     fs = AsyncVirtualFileSystem(storage=opaque)
-    fs.add_tool(publish)
-    refused = await fs.mkedge(source="/docs/a.md", target="/bin/publish", edge_type="uses", authority=ANN)
+    refused = await fs.mkedge(source="/docs/a.md", target="/bin/wc", edge_type="uses", authority=ANN)
     assert _failure(refused) == (ErrorKind.unsupported, "/")
     assert "write" not in opaque.sent and "mkedge" not in opaque.sent
     await fs.close()
@@ -516,13 +515,12 @@ class _NoGrants:
 async def test_a_root_that_keeps_no_grants_links_and_walks_a_tool_with_nothing_held() -> None:
     plain = _NoGrants()
     fs = AsyncVirtualFileSystem(storage=cast("Any", plain))
-    fs.add_tool(publish)
     assert (await fs.write(path="/docs/a.md", content="a", parents=True, authority=SYSTEM)).success
-    for tool_path in ("/bin/grep", "/bin/publish"):
+    for tool_path in ("/bin/grep", "/bin/wc"):
         linked = await fs.mkedge(source="/docs/a.md", target=tool_path, edge_type="uses", authority=ANN)
         assert linked.success, linked.errors
     walked = await fs.traverse("outbound", "/docs/a.md", authority=ANN)
-    assert _walked(walked)[0] == {"/docs/a.md": 0, "/bin/grep": 1, "/bin/publish": 1}
+    assert _walked(walked)[0] == {"/docs/a.md": 0, "/bin/grep": 1, "/bin/wc": 1}
     assert plain.edges and all("held" not in call for call in plain.edges)
     await fs.close()
     # A root that keeps grants it cannot read refuses the tool end and writes no anchor.
