@@ -1,19 +1,19 @@
-"""Edges at a tool's path: which ends name a tool, what a tool end needs, and how a walk shows a tool.
+"""Edges at a connected server's tool: which ends name one, what such an end needs, and how a walk shows it.
 
-A tool is no stored row, and an edge is two row ids. So the kernel gives
-a tool path an anchor, one empty file at the tool's seam address in the
-root storage, and hands the storage each tool end at that address. The
-proof that the caller may name the end is the kernel's, by the rung it
-holds at the tool's path, and comes first: a refusal here writes no
-anchor and calls no storage. A walk reaches an anchor as any row; the
-kernel then shows the tool's own row in its place, by the caller's rung,
-and removes a tool the caller may not list with all it alone reached.
-A tool is a host's registered tool or a word vfs ships, at ``/bin/<name>``,
-or a connected server's tool, at ``/mcp/<server>/tools/<name>``.
+A connected server's tool is no stored row, and an edge is two row ids. So
+the kernel gives its path an anchor, one empty file at the tool's seam
+address in the root storage, and hands the storage each such end at that
+address. The proof that the caller may name the end is the kernel's, by
+the rung it holds at the tool's path, and comes first: a refusal here
+writes no anchor and calls no storage. A walk reaches an anchor as any
+row; the kernel then shows the tool's own row in its place, by the
+caller's rung, and removes a tool the caller may not list with all it
+alone reached. A tool of ``/bin`` is a file of the root storage, and an
+edge at it is an edge at a file.
 
-    end_in_view(Path("/bin/publish"))      # Path("/.vfs/bin/publish"), a tool end
     end_in_view(Path("/mcp/gh/tools/x"))   # Path("/.vfs/mcp/gh/tools/x"), a server's tool end
-    end_in_view(Path("/bin"))              # invalid: an edge inside /bin or /mcp names a tool
+    end_in_view(Path("/mcp/gh"))           # invalid: an edge inside /mcp names a tool
+    end_in_view(Path("/bin/publish"))      # None, a file end
     end_in_view(Path("/docs/a.md"))        # None, a file end
 """
 
@@ -22,7 +22,7 @@ from __future__ import annotations
 from collections import deque
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
-from vfs.catalogue import tool_rungs, tool_stat_row
+from vfs.catalogue import tool_rungs
 from vfs.mcp_servers.directory import effective_mcp_deadline, parse_mcp_path, server_tool, tool_leaf_row
 from vfs.mcp_servers.pool import OPEN_TIMEOUT_DETAIL, PoolRefusal
 from vfs.models import EdgeRow, Entry, Node
@@ -36,7 +36,6 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping, Sequence
 
     from vfs.authority import Authority
-    from vfs.catalogue import Catalogue
     from vfs.mcp_servers.registry import CallerServers
     from vfs.models import EdgeChange
     from vfs.mounts import Mount
@@ -46,17 +45,17 @@ if TYPE_CHECKING:
 # Module constants and shared types
 # ---------------------------------------------------------------------------
 
-TOOL_END_DETAIL: Final = "an edge inside /bin or /mcp names a tool"
+TOOL_END_DETAIL: Final = "an edge inside /mcp names a tool"
 """Why an end inside a view that is no tool's path is refused."""
 
 # The views whose paths are no end but a tool's; the trash view is refused in its own words first.
-_TOOLLESS_VIEWS: Final[frozenset[str]] = frozenset({"bin", "dev", "mcp", "proc"})
+_TOOLLESS_VIEWS: Final[frozenset[str]] = frozenset({"dev", "mcp", "proc"})
 
 Position = Literal["source", "target"]
 
 
 class Tools(NamedTuple):
-    """Where the kernel finds a tool, for one caller: its catalogue of ``/bin`` and the servers that caller reads.
+    """Where the kernel finds a connected server's tool, for one caller: the servers that caller reads.
 
     *servers* maps a static server to its owner and a server that acts as its
     caller to that caller's own live connection, so a tool of one is proven and
@@ -64,7 +63,6 @@ class Tools(NamedTuple):
     wait for the caller's open where an end or a seed names such a server's tool.
     """
 
-    catalogue: Catalogue
     servers: CallerServers
     open_ms: int
 
@@ -85,10 +83,10 @@ class ToolEnd(NamedTuple):
 def end_in_view(full: Path) -> Path | ResultError | None:
     """The seam address of a tool end, the refusal of any other end inside a view, or ``None`` for a file's end.
 
-    A tool's path is ``/bin/<name>``, one segment beneath the head, or
-    ``/mcp/<server>/tools/<name>``. A head, a server's directory or one of
-    its three, a prompt, a resource, the resources' index, a path beneath
-    a tool, and every path of ``/dev`` and ``/proc`` are refused.
+    A tool's path is ``/mcp/<server>/tools/<name>``. The head, a server's
+    directory or one of its three, a prompt, a resource, the resources'
+    index, a path beneath a tool, and every path of ``/dev`` and ``/proc``
+    are refused.
     """
     if view_name(full) not in _TOOLLESS_VIEWS:
         return None
@@ -97,11 +95,8 @@ def end_in_view(full: Path) -> Path | ResultError | None:
 
 
 def tool_seam(full: Path) -> Path | None:
-    """The seam address of *full* when it is a tool's path, ``/bin/<name>`` or ``/mcp/<server>/tools/<name>``."""
-    view = view_name(full)
-    if (view == "bin" and full.count("/") == 2) or (view == "mcp" and _server_tool_shape(full)):
-        return seam_address(full)
-    return None
+    """The seam address of *full* when it is a connected server's tool's path, ``/mcp/<server>/tools/<name>``."""
+    return seam_address(full) if view_name(full) == "mcp" and _server_tool_shape(full) else None
 
 
 # ---------------------------------------------------------------------------
@@ -115,7 +110,7 @@ async def prove_tool_ends(
     """The refusals of *ends* by the rung *who* holds at each, from one rights question of them all.
 
     A source needs ``contribute`` and a target of ``mkedge`` needs
-    ``list``, as at a file. A name no tool of the catalogue or of a server has,
+    ``list``, as at a file. A name no tool of a server has,
     or one it may not list, answers ``not_found`` as one no tool has; a
     caller with no name below the rung answers ``unauthenticated``. The
     source of ``rmedge`` needs ``contribute`` alone, so an edge at a name
@@ -150,7 +145,7 @@ async def prove_seeds(
 ) -> dict[Path, Rung] | list[ResultError]:
     """The rung *who* holds at each seed at a tool, or the refusals of the seeds it may not name.
 
-    A seed that names no tool, of the catalogue or of a server's list, or one below
+    A seed that names no tool of a server's list, or one below
     ``list``, is ``not_found`` as one no tool has; a caller with no name
     below ``list`` is ``unauthenticated``.
     """
@@ -326,11 +321,8 @@ def _server_tool_shape(full: Path) -> bool:
 
 
 def _registered(tools: Tools, seam: Path) -> bool:
-    """Whether a tool of the catalogue, or one a connected server lists now, stands at *seam*."""
-    if view_name(face := face_address(seam)) == "mcp":
-        return server_tool(tools.servers, face) is not None
-    entry = tools.catalogue.entries.get(seam.rsplit("/", 1)[-1])
-    return entry is not None and entry.seam == seam
+    """Whether a tool a connected server lists now stands at *seam*."""
+    return server_tool(tools.servers, face_address(seam)) is not None
 
 
 def _tool_node(tools: Tools, seam: Path, rung: Rung, columns: Collection[str] | None, depth: int) -> Node | None:
@@ -338,11 +330,8 @@ def _tool_node(tools: Tools, seam: Path, rung: Rung, columns: Collection[str] | 
 
     ``None`` where no tool stands there for the caller or it is hidden.
     """
-    if view_name(face := face_address(seam)) != "mcp":
-        row = tool_stat_row(tools.catalogue, seam, rung, columns)
-    else:
-        leaf = server_tool(tools.servers, face)
-        row = None if leaf is None else tool_leaf_row(leaf, rung, columns)
+    leaf = server_tool(tools.servers, face_address(seam))
+    row = None if leaf is None else tool_leaf_row(leaf, rung, columns)
     if row is None:
         return None
     values = {name: getattr(row, name) for name in row.populated}

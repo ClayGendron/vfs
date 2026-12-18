@@ -36,10 +36,9 @@ from pydantic.fields import FieldInfo
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 
 from vfs.binding import INPUT_HINT_LINE, BindingTable
-from vfs.manual_search import ManualFacts, manual_facts
 from vfs.models.version import measure_text
 from vfs.native import extension
-from vfs.paths import MAX_SEGMENT_LENGTH, Path, seam_address
+from vfs.paths import MAX_SEGMENT_LENGTH, Path
 from vfs.shell.manuals import DOT, SPELLINGS
 from vfs.shell.programs import PROGRAMS
 from vfs.shell.unavailable import REFUSED_PROGRAMS
@@ -207,14 +206,11 @@ class CompiledTool:
     descriptor: Tool
     name: str
     face: Path
-    seam: Path
     input_model: type[BaseModel]
     input_schema: dict[str, Any]
     output_schema: dict[str, Any] | None
     binding: BindingTable
     manual: str
-    manual_bytes: bytes
-    facts: ManualFacts
     content_hash: str
     context_param: str | None = None
 
@@ -272,20 +268,15 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
     binding = BindingTable.from_schema(descriptor.name, input_schema, stdin_property=descriptor.stdin)
     output_schema = _build_output_schema(hints)
     manual = _render_manual(doc, param_names, input_schema, output_schema, has_default, binding)
-    face = Path(f"/bin/{descriptor.name}")
-    seam = seam_address(face)
     return CompiledTool(
         descriptor=descriptor,
         name=descriptor.name,
-        face=face,
-        seam=seam,
+        face=Path(f"/bin/{descriptor.name}"),
         input_model=model,
         input_schema=input_schema,
         output_schema=output_schema,
         binding=binding,
         manual=manual,
-        manual_bytes=manual.encode("utf-8"),
-        facts=manual_facts(manual),
         content_hash=measure_text(manual).content_hash,
         context_param=context_param,
     )
