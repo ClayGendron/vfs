@@ -12,7 +12,7 @@ import random
 import threading
 from contextlib import contextmanager
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from sqlalchemy import event
@@ -30,13 +30,17 @@ from vfs.offload import at_the_wall
 from vfs.paths import Path
 from vfs.results import ErrorKind, Severity
 from vfs.storage.backends.database import traverse as traverse_module
-from vfs.storage.backends.database.dialects import PROFILES
+from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, PROFILES, SQLITE, membership_budget
 from vfs.storage.backends.database.engine import EngineHost
-from vfs.storage.backends.database.traverse import TRAVERSE_OPS, GraphRequest, Site, hop_statement
+from vfs.storage.backends.database.rights import Resolution, Visibility
+from vfs.storage.backends.database.traverse import TRAVERSE_OPS, GraphRequest, Site, frontier_budget, hop_statement
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.grants import OwnerArm, Rights, cover
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Generator
+
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.results import Graph
 
@@ -222,8 +226,8 @@ class TestRights:
         assert _edges(walked) == {("/", "/r", "fs"), ("/r", "/r/deep", "fs"), ("/r/deep", "/r/deep/file.md", "fs")}
         treed = await storage.tree(path=Path("/"), authority=BOB)
         assert {str(o.path) for o in treed.rows} | {"/"} == set(_nodes(walked))
-        # one directories-only probe rides each of the four hops under the partial named view
-        assert len(recorded.probes()) == 4 and len(recorded.hops()) == 8
+        # Each of the four hops folds its road directory check into the hop statement itself (4 hops, not 8).
+        assert len(recorded.probes()) == 4 and len(recorded.hops()) == 4
 
     async def test_anonymous_is_judged_at_the_seed_at_list(self, storage: InMemoryStorage) -> None:
         # A list posture lets anonymous walk and see bare nodes; a none
@@ -270,6 +274,36 @@ class TestStatements:
         assert refused.success is False and refused.errors[0].kind == ErrorKind.invalid
         fine = await storage.traverse(method="outbound", path=Path(CHAIN[0]), edge_types=too_many[:-1])
         assert fine.success is True
+
+    async def test_the_generic_floor_sends_one_hop_statement_per_direction_per_clause(
+        self, storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Mutant: let the generic floor carry both arms in one statement,
+        # which would union every clause of both directions into one.
+        await _chain(storage)
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        for path in (*CHAIN, "/w/other.md"):
+            assert (await storage.write(entries=[Entry(path=Path(path), content="x")], authority=SYSTEM)).success
+            assert (await storage.grant(path=Path(path), principal="bob", level="read", authority=SYSTEM)).success
+
+        async def walk(who: Authority) -> Graph:
+            return await storage.traverse(method="neighborhood", path=Path(CHAIN[1]), depth=1, authority=who)
+
+        joined = {who: await walk(who) for who in (SYSTEM, BOB)}
+        unjoined = replace(storage._host.profile, range_source=None)
+        monkeypatch.setattr(EngineHost, "profile", property(lambda _self: unjoined))
+        monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: 56))
+        for who, per_direction in ((SYSTEM, 1), (BOB, 5)):
+            with recording(storage) as fanned:
+                result = await walk(who)
+            assert result.success is True
+            assert _nodes(result) == _nodes(joined[who]) == {CHAIN[1]: 0, CHAIN[0]: 1, CHAIN[2]: 1}
+            assert _edges(result) == _edges(joined[who])
+            hops = fanned.hops()
+            assert not any("UNION" in text for text in hops)
+            outbound = [text for text in hops if "vfs_entries.entry_id = vfs_edges.target_id" in text]
+            inbound = [text for text in hops if "vfs_entries.entry_id = vfs_edges.source_id" in text]
+            assert len(outbound) == len(inbound) == per_direction and len(hops) == 2 * per_direction
 
     async def test_the_walk_stops_at_limit_before_the_next_hop(self, storage: InMemoryStorage) -> None:
         # Mutant: drop the early stop — a second hop statement would run.
@@ -345,8 +379,8 @@ class TestStatements:
             result = await storage.traverse(method="meet", paths=batch, depth=None, limit=None)
         assert result.success is True and result.errors == []
         assert len(_nodes(result)) == 2 * count + 1 and len(_edges(result)) == 2 * count
-        # two hops by two directions by one chunk, plus the induced fetch of the one unexpanded node (two directions)
-        assert len(recorded.hops()) == 4 and len(recorded.edges()) == 6
+        # two hops and the induced fetch of the one unexpanded node, each one statement for both directions
+        assert len(recorded.hops()) == 2 and len(recorded.edges()) == 3
 
 
 # ---------------------------------------------------------------------------
@@ -597,3 +631,242 @@ async def test_traverse_minimal_prune_and_induced_edges_stop_when_deadline_expir
     for u, v in (("s1", "p1"), ("p1", "p2"), ("p2", "p3")):
         walk.see(traverse_module.WalkEdge(u, v, "cites", None, None))
     assert traverse_module._strip_leaves(walk, {"s1", "p1", "p2", "p3"}, {"s1"}) == {"s1"}
+
+
+async def test_traverse_hop_uses_row_predicate_without_materializing_visible_entries(
+    storage: InMemoryStorage,
+) -> None:
+    """Partial named traverse filters reached far nodes directly per hop and folds road directories into one query."""
+    entries = [
+        Entry(path=Path("/u/seed.md"), content="seed"),
+        Entry(path=Path("/u/vis.md"), content="vis"),
+        Entry(path=Path("/h/secret.md"), content="secret"),
+        Entry(path=Path("/h/road_dir/child.md"), content="child"),
+        Entry(path=Path("/h/dead_dir/hidden.md"), content="hidden"),
+        *(Entry(path=Path(f"/s/f{i:03d}.md"), content="x") for i in range(40)),
+    ]
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    for path in ("/u/seed.md", "/u/vis.md", "/h/road_dir/child.md", *(f"/s/f{i:03d}.md" for i in range(40))):
+        assert (await storage.grant(path=Path(path), principal="bob", level="read", authority=SYSTEM)).success is True
+    edges = [
+        Edge(source=Path("/u/seed.md"), target=Path("/u/vis.md"), edge_type="refs"),
+        Edge(source=Path("/u/seed.md"), target=Path("/h/secret.md"), edge_type="refs"),
+        Edge(source=Path("/u/seed.md"), target=Path("/h/road_dir"), edge_type="refs"),
+        Edge(source=Path("/u/seed.md"), target=Path("/h/dead_dir"), edge_type="refs"),
+        Edge(source=Path("/h/secret.md"), target=Path("/s/f000.md"), edge_type="refs"),
+        Edge(source=Path("/h/road_dir"), target=Path("/h/road_dir/child.md"), edge_type="refs"),
+    ]
+    assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+    assert (await storage.stat(path=Path("/u/seed.md"), authority=BOB)).success is True
+
+    with recording(storage) as rec:
+        walked = await storage.traverse(method="outbound", path=Path("/u/seed.md"), depth=2, authority=BOB)
+    assert walked.success is True
+    assert _nodes(walked) == {
+        "/u/seed.md": 0,
+        "/u/vis.md": 1,
+        "/h/road_dir": 1,
+        "/h/road_dir/child.md": 2,
+    }
+    assert _edges(walked) == {
+        ("/u/seed.md", "/u/vis.md", "refs"),
+        ("/u/seed.md", "/h/road_dir", "refs"),
+        ("/h/road_dir", "/h/road_dir/child.md", "refs"),
+    }
+    # Two hops, one statement per hop (road check folded in) and no full-corpus visible_entries CTE.
+    assert len(rec.hops()) == 2, rec.hops()
+    assert not any("WITH visible" in sql for sql in rec.hops()), rec.hops()
+
+
+async def test_traverse_road_directories_under_whole_folded_and_generic_views(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whole views pass unmodified; folded and generic-floor road probes both respect wall-time expiry."""
+    entries = [
+        Entry(path=Path("/u/seed.md"), content="seed"),
+        Entry(path=Path("/h/road_dir/child.md"), content="child"),
+    ]
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    edges = [
+        Edge(source=Path("/u/seed.md"), target=Path("/h/road_dir"), edge_type="refs"),
+        Edge(source=Path("/h/road_dir"), target=Path("/h/road_dir/child.md"), edge_type="refs"),
+    ]
+    assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+
+    # Whole view at list (mount-wide list grant, no read at /): filter_rows leaves stmt unchanged, nodes come back bare.
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    assert (await storage.grant(path=Path("/"), principal="bob", level="list", authority=SYSTEM)).success is True
+    whole_list = await storage.traverse(method="outbound", path=Path("/u/seed.md"), depth=2, authority=BOB)
+    assert _nodes(whole_list) == {"/u/seed.md": 0, "/h/road_dir": 1, "/h/road_dir/child.md": 2}
+    assert all(node.populated == {"path", "kind", "depth"} for node in whole_list.nodes)
+    assert (await storage.revoke(path=Path("/"), principal="bob", authority=SYSTEM)).success is True
+
+    for path in ("/u/seed.md", "/h/road_dir/child.md"):
+        assert (await storage.grant(path=Path(path), principal="bob", level="read", authority=SYSTEM)).success is True
+
+    async def walk_bob() -> Graph:
+        return await storage.traverse(method="outbound", path=Path("/u/seed.md"), depth=2, authority=BOB)
+
+    # Folded road check cut at every deadline read.
+    cuts = await answers_cut_at_each_read(monkeypatch, walk_bob)
+    assert all(cut.success and any(at_the_wall(e) for e in cut.errors) for cut in cuts)
+
+    # Generic floor (no range source): separate _road_rows probe resolves /h/road_dir and respects deadlines.
+    unjoined = replace(storage._host.profile, range_source=None)
+    monkeypatch.setattr(EngineHost, "profile", property(lambda _self: unjoined))
+    generic = await walk_bob()
+    assert _nodes(generic) == {"/u/seed.md": 0, "/h/road_dir": 1, "/h/road_dir/child.md": 2}
+    generic_cuts = await answers_cut_at_each_read(monkeypatch, walk_bob)
+    assert all(cut.success and any(at_the_wall(e) for e in cut.errors) for cut in generic_cuts)
+
+
+async def test_traverse_ancestor_prefix_and_sealed_carved_opens_agree(storage: InMemoryStorage) -> None:
+    """With >8 subtree grants plus a /tmp seal, deep/UTF-8 descendants pass while siblings and sealed paths cut."""
+    storage.keep_session_folders()
+    entries = [
+        Entry(path=Path("/g/seed.md"), content="seed"),
+        Entry(path=Path("/g/open/a/b/ok.md"), content="ok"),
+        Entry(path=Path("/g/open/日本語/ファイル.md"), content="utf8"),
+        Entry(path=Path("/g/open-nope/x.md"), content="nope"),
+        Entry(path=Path("/g/open.c"), content="nope"),
+        Entry(path=Path("/tmp/secret.md"), content="secret"),
+        *(Entry(path=Path(f"/extra/d{i:02d}/f.md"), content="x") for i in range(12)),
+    ]
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    for path in ("/g/seed.md", "/g/open", *(f"/extra/d{i:02d}" for i in range(12))):
+        assert (await storage.grant(path=Path(path), principal="bob", level="read", authority=SYSTEM)).success is True
+    edges = [
+        Edge(source=Path("/g/seed.md"), target=Path("/g/open/a/b/ok.md"), edge_type="refs"),
+        Edge(source=Path("/g/seed.md"), target=Path("/g/open/日本語/ファイル.md"), edge_type="refs"),
+        Edge(source=Path("/g/seed.md"), target=Path("/g/open-nope/x.md"), edge_type="refs"),
+        Edge(source=Path("/g/seed.md"), target=Path("/g/open.c"), edge_type="refs"),
+        Edge(source=Path("/g/seed.md"), target=Path("/tmp/secret.md"), edge_type="refs"),
+    ]
+    assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+    walked = await storage.traverse(method="outbound", path=Path("/g/seed.md"), depth=2, authority=BOB)
+    assert walked.success is True
+    assert _nodes(walked) == {
+        "/g/seed.md": 0,
+        "/g/open/a/b/ok.md": 1,
+        "/g/open/日本語/ファイル.md": 1,
+    }
+
+
+def test_traverse_hop_deducts_visibility_binds_under_multi_subject_and_generic_floor() -> None:
+    """Full-chunk hops deduct row_visible/clause binds so 64-subject partial views stay under parameter_budget."""
+    tables = build_vfs_tables()
+    cap = 32_700
+    request = GraphRequest("outbound", 1, (), (), False, None, frozenset({"path", "kind"}))
+    # 64 subjects, each with 8 distinct opens (worst-case multi-subject partial owners).
+    arms = tuple(OwnerArm(f"g{s:02d}", tuple(f"/s{s:02d}/p{k}" for k in range(8))) for s in range(64))
+    rights = Rights("list", cover("/grant"), arms)
+    resolution = Resolution({rights.level: rights})
+    cols = [tables.entry.c.entry_id, tables.entry.c.path, tables.entry.c.kind]
+    for profile, dialect in ((SQLITE, sqlite.dialect()), (POSTGRESQL, postgresql.dialect())):
+        mb = membership_budget(profile, cap)
+        view = Visibility(resolution, "list", tables, profile, mb, cap)
+        site = Site(tables, profile, mb, mint=TEST_MINT)
+        extra = view.filter_binds(include_directories=True)
+        budget = frontier_budget(site, request, extra_binds=extra)
+        assert budget < mb
+        stmt = hop_statement(site, request, "outbound", [f"id{i}" for i in range(budget)], cols)
+        stmts, folded = view.filter_rows(stmt, include_directories=True)
+        assert folded is True and len(stmts) == 1
+        compiled = stmts[0].compile(dialect=dialect, compile_kwargs={"render_postcompile": True})
+        assert len(compiled.params) <= cap
+
+    # Generic floor with tight budget also deducts clause binds cleanly.
+    g_cap = 80
+    g_mb = membership_budget(GENERIC, g_cap)
+    g_view = Visibility(resolution, "list", tables, GENERIC, g_mb, g_cap)
+    g_site = Site(tables, GENERIC, g_mb, mint=TEST_MINT)
+    g_extra = g_view.filter_binds(include_directories=True)
+    g_budget = frontier_budget(g_site, request, extra_binds=g_extra)
+    assert g_extra > 0 and g_budget >= 1
+    g_stmt = hop_statement(g_site, request, "outbound", [f"id{i}" for i in range(g_budget)], cols)
+    g_stmts, g_folded = g_view.filter_rows(g_stmt, include_directories=True)
+    assert g_folded is False
+    assert all(
+        len(s.compile(dialect=sqlite.dialect(), compile_kwargs={"render_postcompile": True}).params) <= g_cap
+        for s in g_stmts
+    )
+
+
+@pytest.mark.parametrize(
+    ("profile", "dialect", "cap"), [(SQLITE, sqlite.dialect(), 32_766), (POSTGRESQL, postgresql.dialect(), 32_767)]
+)
+def test_both_arms_of_a_full_chunk_fit_the_engines_binds(profile, dialect, cap: int) -> None:
+    """Guards: a two-arm hop chunked as if it carried one arm, which binds the frontier twice past the engine's cap."""
+    tables = build_vfs_tables()
+    request = GraphRequest("neighborhood", 1, (), (), False, None, frozenset({"path", "kind"}))
+    arms = tuple(OwnerArm(f"g{s:02d}", tuple(f"/s{s:02d}/p{k}" for k in range(8))) for s in range(64))
+    resolution = Resolution({"list": Rights("list", cover("/grant"), arms)})
+    budget = membership_budget(profile, cap)
+    view = Visibility(resolution, "list", tables, profile, budget, cap)
+    site = Site(tables, profile, budget, mint=TEST_MINT)
+    extra = view.filter_binds(include_directories=True)
+    assert traverse_module.arms_together(site, request, extra_binds=extra) == 2
+    chunk = [f"id{i}" for i in range(frontier_budget(site, request, extra_binds=extra, arms=2))]
+    columns = [tables.entry.c.entry_id, tables.entry.c.path, tables.entry.c.kind]
+    statements, folded = traverse_module._hop_statements(site, request, ("outbound", "inbound"), chunk, columns, view)
+    assert folded is True and len(statements) == 1
+    assert len(statements[0].compile(dialect=dialect, compile_kwargs={"render_postcompile": True}).params) <= cap
+    # A type list too long to bind in both arms keeps one statement a direction.
+    crowded = request._replace(edge_types=tuple(f"t{n}" for n in range(budget // 2)))
+    assert traverse_module.arms_together(site, crowded, extra_binds=extra) == 1
+
+
+class _Kept:
+    """A session that keeps every statement it is sent and answers each with no rows."""
+
+    def __init__(self) -> None:
+        self.sent: list[Any] = []
+
+    async def execute(self, statement: Any) -> Any:
+        self.sent.append(statement)
+        return _NoRows()
+
+
+class _NoRows:
+    def mappings(self) -> list[Any]:
+        return []
+
+
+@pytest.mark.parametrize(
+    ("profile", "dialect", "cap"), [(SQLITE, sqlite.dialect(), 32_766), (POSTGRESQL, postgresql.dialect(), 32_767)]
+)
+@pytest.mark.parametrize("method", ["outbound", "neighborhood"])
+async def test_the_induced_fetch_counts_its_type_list_against_the_binds(profile, dialect, cap: int, method) -> None:
+    """Guards: an induced fetch that sends one statement while its type list and both id lists overrun the budget."""
+    tables = build_vfs_tables()
+    budget = membership_budget(profile, cap)
+    site = Site(tables, profile, budget, mint=TEST_MINT)
+    edge_types, edge_types_not = tuple(f"t{n}" for n in range(100)), tuple(f"x{n}" for n in range(100))
+    request = GraphRequest(method, 1, edge_types, edge_types_not, False, None, frozenset({"path", "kind"}))
+    types = len(edge_types) + len(edge_types_not)
+    room = budget - types
+    edge = room // 2
+    for extra in (0, 1):
+        # Both directions list the unexpanded twice; one lists it beside every kept node.
+        both = len(request.directions) > 1
+        unexpanded = [f"u{n}" for n in range(edge + (extra if both else 0))]
+        others = 0 if both else room - 2 * edge + extra
+        kept = {*unexpanded, *(f"k{n}" for n in range(others))}
+        far = len(unexpanded) if both else len(kept)
+        assert (types + len(unexpanded) + far <= budget) is (extra == 0)
+        session = _Kept()
+        found, walled = await traverse_module.induced_edges(
+            cast("AsyncSession", session), site, request, unexpanded, kept
+        )
+        assert found == [] and walled is False
+        params = [
+            len(sent.compile(dialect=dialect, compile_kwargs={"render_postcompile": True}).params)
+            for sent in session.sent
+        ]
+        if extra == 0:
+            assert params == [types + len(unexpanded) + far]
+        else:
+            assert params == [types + len(unexpanded)] * len(request.directions)
+        assert all(count <= cap for count in params)

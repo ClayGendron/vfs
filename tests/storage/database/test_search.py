@@ -9,11 +9,12 @@ in both worlds because the answer must not depend on which side served.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import threading
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -25,8 +26,10 @@ from tests.support.database_helpers import AllowListSpy, _url, purge, writer_eng
 from tests.support.oracles.lexical import pure_overlay_postings, pure_score_blocks
 from tests.support.oracles.postings import decode_postings, decode_varints
 from tests.support.partial_callers import BOB, SYSTEM, partial_store
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import is_statistics_statement
 from vfs import deadline as deadline_module
+from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
 from vfs.embedding import HashEmbeddingProvider
@@ -44,6 +47,7 @@ from vfs.storage.backends.database import grep as grep_module
 from vfs.storage.backends.database import indexing as indexing_module
 from vfs.storage.backends.database import lexical as lexical_module
 from vfs.storage.backends.database import maintenance as maintenance_module
+from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database import scope as scope_module
 from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database.dialects import SQLITE, membership_budget
@@ -63,9 +67,8 @@ from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.grants import GrantRow
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Sequence
+    from collections.abc import AsyncGenerator, Generator, Sequence
 
-    from vfs.authority import Authority
     from vfs.models import GrepHit
     from vfs.results import Ranking, Rows
 
@@ -736,8 +739,9 @@ class TestOverlay:
 
     async def test_a_widened_clause_never_serves_a_hidden_dirty_row(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Guards: the view's check dropped from the scan tier's rows, so a pushdown that admits too much is
-        trusted; the clause is widened to admit every row, and the authority must still hold."""
+        trusted; both row_predicate and clauses are widened to admit every row, and the authority must still hold."""
         storage = await partial_store(5)
+        monkeypatch.setattr(Visibility, "row_predicate", lambda _self, *, include_directories=False: (true(), 0))
         monkeypatch.setattr(Visibility, "clauses", lambda _self, entry=None: [Clause(true(), 0)])
         try:
             result = await storage.search(query="lantern", authority=BOB)
@@ -749,22 +753,35 @@ class TestOverlay:
     async def test_a_fanned_view_keeps_every_readable_dirty_row(
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Guards: hidden dirty rows ahead of a caller whose rights fan into several packed groups; the mutants are
-        the packed group left out of the statement, and the group loop stopping after its first group."""
+        """Guards: hidden dirty rows ahead of a caller whose rights fan out; on SQLite the single row_predicate
+        handles the whole view in one statement, while on the generic floor (range_source=None) every packed
+        group runs and merges without stopping early."""
         readable = [f"/f{n:02}/r.md" for n in range(3)]
         storage = await _twenty_folders(tmp_path, readable, [f"/a{n}/h.md" for n in range(5)])
-        monkeypatch.setattr(search_module, "SCAN_TIER_BUDGET", 3)
-        monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: 56))
-        with _recorded(storage) as statements:
-            result = await storage.search(query="lantern", authority=BOB)
-        assert result.success is True, result.errors
-        assert sorted(_paths(result)) == readable
-        assert [e.data for e in result.errors if e.kind == ErrorKind.truncated] == []
-        # At 56 binds the depth half of the packing cap (936) is wider than the bind half.
-        groups = scope_module._packed(await _read_clauses(storage, BOB, 56), 56 // 2)
-        assert len(groups) > 1
-        assert sum("unlikely(" in statement for statement in statements) == len(groups)
-        await storage.close()
+        try:
+            monkeypatch.setattr(search_module, "SCAN_TIER_BUDGET", 3)
+            monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: 56))
+            with _recorded(storage) as statements:
+                result = await storage.search(query="lantern", authority=BOB)
+            assert result.success is True, result.errors
+            assert sorted(_paths(result)) == readable
+            assert [e.data for e in result.errors if e.kind == ErrorKind.truncated] == []
+            assert sum("unlikely(" in statement for statement in statements) == 1
+
+            # Generic floor (no range source) falls back to packed clause groups.
+            no_range = replace(SQLITE, range_source=None)
+            monkeypatch.setattr(EngineHost, "profile", property(lambda _self: no_range))
+            with _recorded(storage) as floor_statements:
+                floor_result = await storage.search(query="lantern", authority=BOB)
+            assert floor_result.success is True, floor_result.errors
+            assert sorted(_paths(floor_result)) == readable
+            assert [e.data for e in floor_result.errors if e.kind == ErrorKind.truncated] == []
+            # At 56 binds the depth half of the packing cap (936) is wider than the bind half.
+            groups = scope_module._packed(await _read_clauses(storage, BOB, 56), 56 // 2)
+            assert len(groups) > 1
+            assert sum("unlikely(" in statement for statement in floor_statements) == len(groups)
+        finally:
+            await storage.close()
 
     async def test_a_fanned_views_merge_keeps_the_window_that_reports_its_overflow(
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
@@ -2099,4 +2116,126 @@ class TestUnrendered:
         result = await storage.search(query="tokens")
         assert _walls(result)
         assert _pending_records(result) == []
+        await storage.close()
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+async def test_a_partial_callers_candidate_list_travels_in_slices_of_the_budget(
+    env_var: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: every candidate chunk sent in one array, a statement that grows with the terms' document frequency."""
+    budget = 8
+    async with _engine_leg(env_var) as storage:
+        files = [Entry(path=Path(f"/pub/f{n:02d}.md"), content=f"lantern {n}\n") for n in range(30)]
+        assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/pub"), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.rebuild()).success is True
+        monkeypatch.setattr(EngineHost, "membership_budget", property(lambda _self: budget))
+        lists: list[int] = []
+
+        def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+            values = parameters.values() if isinstance(parameters, dict) else parameters
+            lists.extend(len(found) for value in values if (found := _unpacked(value)) is not None)
+
+        engine = storage._host.engine.sync_engine
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            result = await storage.search(query="lantern", limit=30, authority=BOB)
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        assert result.success is True and len(result.rows) == 30, result.errors
+        assert lists and max(lists) <= budget, lists
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+@pytest.mark.parametrize("hybrid", [False, True], ids=["lexical", "hybrid"])
+async def test_a_partial_search_builds_the_clause_fan_only_where_a_leg_reads_it(
+    env_var: str | None, hybrid: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: the visibility clauses built on every partial search and thrown away where the visible set serves
+    the read, or built again by a second leg; built once at most, and only by the vector leg of an unfenced engine."""
+    embedder = HashEmbeddingProvider(16) if hybrid else None
+    async with _engine_leg(env_var, embedder=embedder) as storage:
+        files = [Entry(path=Path(f"/f{n}/doc.md"), content=f"lantern {n}\n") for n in range(4)]
+        assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        for folder in ("/f0", "/f2"):
+            assert (await storage.grant(path=Path(folder), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.rebuild()).success is True
+        real = rights_module.visibility_clauses
+        builds: list[int] = []
+
+        def counting(*args: Any, **kwargs: Any) -> Any:
+            builds.append(1)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(rights_module, "visibility_clauses", counting)
+        result = await storage.search(query="lantern", authority=BOB)
+        assert result.success is True, result.errors
+        assert sorted(_paths(result)) == ["/f0/doc.md", "/f2/doc.md"]
+        read_by_a_leg = hybrid and storage._host.profile.range_fence is None
+        assert len(builds) == (1 if read_by_a_leg else 0)
+
+
+async def test_a_partial_callers_visible_corpus_seeks_the_docs_from_the_visible_set_on_sqlite(tmp_path: Any) -> None:
+    """Guards: the visible-corpus aggregate planned as a read of every doc row of the epoch with a probe of the
+    visible set, a cost in proportion to the corpus; it seeks the docs by entry from each visible row instead."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    files = [Entry(path=Path(f"/d{n % 10}/f{n}.md"), content=f"lantern {n}\n") for n in range(200)]
+    files += [Entry(path=Path(f"/pub/p{n}.md"), content="lantern\n") for n in range(3)]
+    try:
+        assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/pub"), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.rebuild()).success is True
+        aggregates: list[tuple[str, Any]] = []
+
+        def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+            if "count(*)" in statement and "vfs_lex_docs" in statement:
+                aggregates.append((statement, parameters))
+
+        engine = storage._host.engine.sync_engine
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            result = await storage.search(query="lantern", authority=BOB)
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        assert result.success is True and len(result.rows) == 3, result.errors
+        [(statement, parameters)] = aggregates
+        async with storage._host.engine.connect() as conn:
+            plan = [str(row[-1]) for row in await conn.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)]
+        assert "SCAN visible" in plan, plan
+        outer = plan.index("SCAN visible")
+        [docs] = [line for line in plan if "vfs_lex_docs" in line]
+        assert docs == "SEARCH vfs_lex_docs USING INDEX ix_vfs_lex_docs_entry (epoch=? AND entry_id=?)", plan
+        assert plan.index(docs) > outer, plan
+    finally:
+        await storage.close()
+
+
+def _unpacked(value: Any) -> list[Any] | None:
+    """*value* as the list it binds, a list or a JSON array; ``None`` for a scalar."""
+    if isinstance(value, list | tuple):
+        return list(value)
+    if isinstance(value, str) and value.startswith("["):
+        try:
+            decoded = json.loads(value)
+        except ValueError:
+            return None
+        return decoded if isinstance(decoded, list) else None
+    return None
+
+
+@asynccontextmanager
+async def _engine_leg(env_var: str | None, **options: Any) -> AsyncGenerator[DatabaseStorage]:
+    """A fresh storage on SQLite in memory, or on the server *env_var* names, built with *options*."""
+    if env_var is not None:
+        async with server_storage(env_var, **options) as storage:
+            yield storage
+        return
+    storage = InMemoryStorage(**options)
+    try:
+        yield storage
+    finally:
         await storage.close()

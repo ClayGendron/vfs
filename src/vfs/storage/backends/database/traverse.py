@@ -4,15 +4,15 @@ The application holds the frontier, the visited set and the stop
 condition; each hop is one statement per chunk of the frontier that
 selects the frontier's edges in the walk's direction from ``vfs_edges``,
 joined to the entries table on the far endpoint in the dialect's pinned
-join, carrying the liveness term and the type filter, narrowed by the
-caller's view at the rung a walk passes a node on (``list``) and judged
-row by row before the far node joins the frontier. A node the caller may
-read comes back whole; one it may only name comes back bare, and an
-edge touching it carries its type and no measure. Under a partial named
-view each frontier chunk also issues one un-narrowed probe for the
-directories the narrowing cannot return, so a directory on the road to
-a nameable row is passed as the listing verbs show it — one statement
-per chunk, the price of that rule.
+join, carrying the liveness term and the type filter, filtered by the
+caller's row-level visibility predicate at ``list`` and judged row by
+row before the far node joins the frontier. A node the caller may read
+comes back whole; one it may only name comes back bare, and an edge
+touching it carries its type and no measure. Under a partial named view
+the row predicate also admits hidden directories in the same hop query
+so directories on the road to a nameable row are checked in one batched
+road probe per hop (the generic floor without a range source falls back
+to the clause fan and a separate directories-only probe per chunk).
 
 ``inbound``, ``outbound`` and ``neighborhood`` are the same loop in
 different directions. ``meet`` is the multi-source form: every node is
@@ -24,13 +24,16 @@ their seeds, stripped of undirected leaves and, with ``minimal``, of
 every non-articulation node.
 
 Round trips grow with the depth reached: a walk of depth *d* issues the
-seed fetch, at most *d* hops of one statement per frontier chunk (two
-for either-direction walks, one more per chunk for the road probe under
-a partial named view, one per clause on the generic floor), and one
-induced-edge fetch over the returned nodes the walk never expanded. The
-recursive statement that would fold the hops into one is exponential on
-the engines that refuse ``UNION`` in a recursive member and cannot stop
-early; it is the recorded acceleration for the others, not the shape.
+seed fetch, at most *d* hops of one statement per frontier chunk (a walk
+that follows both directions sends them as the two arms of one
+``UNION ALL``; the generic floor keeps one per direction, one per clause
+plus a road probe), and one induced-edge fetch over the returned nodes
+the walk never expanded: one statement for the edges its hops did not
+see where the nodes shown bind in one membership budget, one per
+direction per chunk past it. The recursive statement that would fold the hops
+into one is exponential on the engines that refuse ``UNION`` in a
+recursive member and cannot stop early; it is the recorded acceleration
+for the others, not the shape.
 """
 
 from __future__ import annotations
@@ -38,10 +41,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
-from sqlalchemy import select
+from pydantic_core import PydanticUndefined
+from sqlalchemy import select, union_all
 
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
-from vfs.models import EdgeRow, Node
+from vfs.models import CONTENT_KINDS, EdgeRow, Node
 from vfs.models.edge import RESERVED_EDGE_TYPE
 from vfs.offload import MEASURE_OFFLOAD_ITEMS, call_offloaded, offload_pool, wall_truncation
 from vfs.paths import Path, is_meta_path
@@ -59,7 +63,7 @@ if TYPE_CHECKING:
     from sqlalchemy import Column
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
-    from sqlalchemy.sql import ColumnElement, Select
+    from sqlalchemy.sql import ColumnElement, CompoundSelect, Select
 
     from vfs.models.rows import VFSTables
     from vfs.storage.backends.database.dialects import DialectProfile
@@ -84,6 +88,11 @@ DIRECTIONS: Final[dict[str, tuple[Direction, ...]]] = {
 BARE_FIELDS: Final[frozenset[str]] = LIST_FIELDS | {"depth"}
 
 TRAVERSE_OPS: Final = ("traverse",)
+
+_NODE_DEFAULTS: Final[dict[str, Any]] = {
+    name: field.default for name, field in Node.model_fields.items() if field.default is not PydanticUndefined
+}
+_EDGE_ROW_FIELDS: Final[frozenset[str]] = frozenset({"path", "source", "type", "target", "weight", "distance"})
 
 
 class Site(NamedTuple):
@@ -272,9 +281,24 @@ async def resolve_seeds(
 # ---------------------------------------------------------------------------
 
 
-def frontier_budget(site: Site, request: GraphRequest) -> int:
-    """Frontier ids per hop statement: the membership budget net of the type lists bound beside them."""
-    return max(1, site.membership_budget - len(request.edge_types) - len(request.edge_types_not))
+def frontier_budget(site: Site, request: GraphRequest, *, extra_binds: int = 0, arms: int = 1) -> int:
+    """Frontier ids per hop statement: each arm's share of the membership budget net of its type lists and predicate."""
+    share = site.membership_budget // arms
+    return max(1, share - len(request.edge_types) - len(request.edge_types_not) - extra_binds)
+
+
+def arms_together(site: Site, request: GraphRequest, *, extra_binds: int = 0) -> int:
+    """The directions one hop statement carries: both where the view folds into one predicate and both arms fit.
+
+    The generic floor without a range source fans the view into clauses,
+    so it keeps one statement per direction; so does a type list too long
+    to bind twice.
+    """
+    arms = len(request.directions)
+    if arms == 1 or site.profile.range_source is None:
+        return 1
+    room = site.membership_budget // arms - len(request.edge_types) - len(request.edge_types_not) - extra_binds
+    return arms if room >= 1 else 1
 
 
 def type_filter(site: Site, request: GraphRequest) -> list[ColumnElement[bool]]:
@@ -322,33 +346,47 @@ async def hop(
 ) -> list[HopRow]:
     """Every selected edge leaving *frontier* whose far endpoint the caller may name, with that node.
 
-    The statement is narrowed by the view (one statement, or one per
-    clause, merged) and every row passes ``holds`` at ``list``. Under a
-    partial named view the directories the narrowing cannot return are
-    probed un-narrowed and offered to the road.
+    The statement filters reached far rows directly through the view's row
+    predicate (folding hidden directories into the same query under a
+    partial named view) and every row passes ``holds`` at ``list``. Both
+    directions of a frontier chunk go as one statement; a level sends one
+    per chunk, then one batched road probe if a hidden directory reached
+    must be confirmed. Dialects without a range source fall back to one
+    statement per direction, the clause fan and the separate
+    directories-only probe.
     """
     entry = site.tables.entry
     fields = sorted((request.fetched - BODY_FIELDS - DERIVED_FIELDS) | RIGHTS_FIELDS)
     columns: list[ColumnElement[object]] = [entry.c.entry_id, *(entry.c[name] for name in fields)]
+    extra_binds = view.filter_binds(include_directories=True) if view is not None else 0
+    arms = arms_together(site, request, extra_binds=extra_binds)
+    chunk_size = frontier_budget(site, request, extra_binds=extra_binds, arms=arms)
+    groups = [request.directions] if arms > 1 else [(direction,) for direction in request.directions]
     rows: list[HopRow] = []
-    for direction in request.directions:
-        for chunk in chunked(frontier, frontier_budget(site, request)):
+    hidden_dirs: list[RowMapping] = []
+    for directions in groups:
+        for chunk in chunked(frontier, chunk_size):
             if deadline is not None and deadline.expired():
                 return rows
-            stmt = hop_statement(site, request, direction, chunk, columns)
-            for statement in view.narrow(stmt) if view is not None else [stmt]:
+            statements, road_folded = _hop_statements(site, request, directions, chunk, columns, view)
+            for statement in statements:
                 if deadline is not None and deadline.expired():
                     return rows
-                judged = (await session.execute(statement)).mappings()
-                rows.extend(
-                    _hop_row(mapping, direction, _node_of(mapping, view, 0))
-                    for mapping in judged
-                    if view is None or view.holds(mapping, "list")
-                )
-            if view is not None and view.derives_road:
+                for mapping in (await session.execute(statement)).mappings():
+                    if view is None or view.holds(mapping, "list"):
+                        rows.append(_hop_row(mapping, _node_of(mapping, view, 0)))
+                    elif road_folded and view.derives_road and mapping["kind"] == "directory":
+                        hidden_dirs.append(mapping)
+            if not road_folded and view is not None and view.derives_road:
                 if deadline is not None and deadline.expired():
                     return rows
-                rows.extend(await _road_rows(session, site, request, direction, chunk, view))
+                for direction in directions:
+                    rows.extend(await _road_rows(session, site, request, direction, chunk, view))
+    if hidden_dirs and view is not None:
+        if deadline is not None and deadline.expired():
+            return rows
+        road = await view.road(session, {mapping["path"] for mapping in hidden_dirs})
+        rows.extend(_hop_row(mapping, _bare_node(mapping, 0)) for mapping in hidden_dirs if mapping["path"] in road)
     return rows
 
 
@@ -521,26 +559,48 @@ async def induced_edges(
     *,
     deadline: Deadline | None = None,
 ) -> tuple[list[WalkEdge], bool]:
-    """The selected edges of the kept nodes the walk never expanded, their far endpoint judged against *kept*.
+    """The selected edges among the kept nodes that the walk's hops did not see: those leaving an unexpanded node.
 
-    One membership list per statement, no join: both endpoints are kept
-    nodes, already live and already admitted, so nothing else is needed.
-    Stops early and signals ``True`` when *deadline* expires between chunks.
+    No join: both endpoints are kept nodes, already live and already
+    admitted. A walk that follows both directions saw every edge of the
+    nodes it expanded, so only the edges among the unexpanded are left;
+    one direction leaves the edges from the unexpanded to any kept node.
+    Where both lists bind within one membership budget, the fetch is one
+    statement that filters both endpoints in SQL, so its rows are edges
+    the answer returns. Past that, as a walk with no limit can keep, it is
+    one statement per direction per chunk of the unexpanded, the far
+    endpoint judged against *kept* here. Stops early and signals ``True``
+    when *deadline* expires between statements.
     """
+    if not unexpanded:
+        return [], False
     edges = site.tables.edges
+    columns = (edges.c.source_id, edges.c.target_id, edges.c.edge_type, edges.c.weight, edges.c.distance)
+    near_ids, profile = sorted(unexpanded), site.profile
+    far_ids = near_ids if len(request.directions) > 1 else sorted(kept)
+    types = len(request.edge_types) + len(request.edge_types_not)
+    if types + len(near_ids) + len(far_ids) <= site.membership_budget:
+        near, far = _endpoints(site, request.directions[0])
+        terms = [membership(near, near_ids, profile), membership(far, far_ids, profile)]
+        statements = [select(*columns).where(*terms, *type_filter(site, request))]
+    else:
+        statements = [
+            select(*columns).where(
+                membership(_endpoints(site, direction)[0], chunk, profile), *type_filter(site, request)
+            )
+            for direction in request.directions
+            for chunk in chunked(near_ids, frontier_budget(site, request))
+        ]
     found: list[WalkEdge] = []
-    for direction in request.directions:
-        near, _far = _endpoints(site, direction)
-        for chunk in chunked(sorted(unexpanded), frontier_budget(site, request)):
-            if deadline is not None and deadline.expired():
-                return found, True
-            stmt = select(
-                edges.c.source_id, edges.c.target_id, edges.c.edge_type, edges.c.weight, edges.c.distance
-            ).where(membership(near, chunk, site.profile), *type_filter(site, request))
-            for mapping in (await session.execute(stmt)).mappings():
-                edge = _edge_of(mapping)
-                if edge.source_id in kept and edge.target_id in kept:
-                    found.append(edge)
+    for statement in statements:
+        if deadline is not None and deadline.expired():
+            return found, True
+        for mapping in (await session.execute(statement)).mappings():
+            edge = _edge_of(mapping)
+            # SQL filtered both ends on the single statement; on the chunked ones this judges
+            # the far end, and holds only edges among kept nodes, however many rows arrive.
+            if edge.source_id in kept and edge.target_id in kept:
+                found.append(edge)
     return found, False
 
 
@@ -610,8 +670,35 @@ def _endpoints(site: Site, direction: Direction) -> tuple[Column[object], Column
     return edges.c.target_id, edges.c.source_id
 
 
-def _hop_row(mapping: RowMapping, direction: Direction, far: WalkNode) -> HopRow:
-    near_id = mapping["source_id"] if direction == "outbound" else mapping["target_id"]
+def _hop_statements(
+    site: Site,
+    request: GraphRequest,
+    directions: Sequence[Direction],
+    chunk: Sequence[str],
+    columns: Sequence[ColumnElement[object]],
+    view: Visibility | None,
+) -> tuple[list[Select[Any] | CompoundSelect], bool]:
+    """One chunk's hop over *directions*, each arm filtered by *view*; two arms go as one statement.
+
+    A row names its arm without a column: the far node it joined is the
+    edge's target on the outbound arm and its source on the inbound one.
+    Returns the view's ``road_folded`` flag beside the statements; two arms
+    are only ever asked of a view that folds into one predicate.
+    """
+    arms: list[Select[Any]] = []
+    road_folded = True
+    for direction in directions:
+        stmt = hop_statement(site, request, direction, chunk, columns)
+        statements, road_folded = (
+            view.filter_rows(stmt, include_directories=True) if view is not None else ([stmt], True)
+        )
+        arms.extend(statements)
+    return ([union_all(*arms)] if len(directions) > 1 else list(arms)), road_folded
+
+
+def _hop_row(mapping: RowMapping, far: WalkNode) -> HopRow:
+    """The hop row of *mapping*: its near end is the edge's other end from the far node it joined."""
+    near_id = mapping["source_id"] if mapping["entry_id"] == mapping["target_id"] else mapping["target_id"]
     return HopRow(near_id, far, _edge_of(mapping))
 
 
@@ -648,29 +735,36 @@ async def _road_rows(
     if not hidden:
         return []
     road = await view.road(session, {mapping["path"] for mapping in hidden})
-    return [_hop_row(mapping, direction, _bare_node(mapping, 0)) for mapping in hidden if mapping["path"] in road]
+    return [_hop_row(mapping, _bare_node(mapping, 0)) for mapping in hidden if mapping["path"] in road]
 
 
 def _node_row(node: WalkNode, fetched: frozenset[str], mint: VidMint) -> Node:
     """The answer's node: bare where the caller only names it, and always at its depth."""
     if node.mapping is None:
-        values: dict[str, object] = {"path": Path._brand(node.path), "kind": node.kind, "populated": BARE_FIELDS}
+        values: dict[str, Any] = {"path": Path._brand(node.path), "kind": node.kind, "populated": BARE_FIELDS}
     else:
         values = {name: node.mapping[name] for name in fetched - BODY_FIELDS - DERIVED_FIELDS}
         values["path"] = Path._brand(node.path)
         if "vid" in fetched:
             values["vid"] = vid_of(mint, node.mapping)
         values["populated"] = (fetched - BODY_FIELDS) | {"depth"}
+    kind = values.get("kind")
+    if kind is not None and kind not in CONTENT_KINDS:
+        values["size_bytes"] = None
+        values["executable"] = None
     values["depth"] = node.depth
-    return Node.model_validate(values)
+    return Node.model_construct(_fields_set=set(values), **{**_NODE_DEFAULTS, **values})
 
 
 def _edge_row(edge: WalkEdge, nodes: dict[str, WalkNode]) -> EdgeRow:
     """The answer's edge; it carries its measures only when the caller reads both endpoints."""
     source, target = nodes[edge.source_id], nodes[edge.target_id]
     measured = source.whole and target.whole
-    return EdgeRow(
-        source=Path._brand(source.path),
+    source_path = Path._brand(source.path)
+    return EdgeRow.model_construct(
+        _fields_set=set(_EDGE_ROW_FIELDS),
+        path=source_path,
+        source=source_path,
         type=edge.edge_type,
         target=Path._brand(target.path),
         weight=edge.weight if measured else None,

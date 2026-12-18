@@ -28,7 +28,7 @@ from vfs.models import Entry
 from vfs.models.chunk import Chunk
 from vfs.models.chunking import chunk_generation
 from vfs.models.code_grams import pack_gram
-from vfs.models.postings import encode_postings
+from vfs.models.postings import encode_postings, postings_builder
 from vfs.models.rows import ENCODING_DELTA_VARINT, build_vfs_tables
 from vfs.paths import Path
 from vfs.results import ErrorKind, Maintenance, ResultError, Severity, classified, refused
@@ -1972,9 +1972,17 @@ class _HoppingBuilder:
         self._ticker.hop()
         self._inner.add_docs(batch)
 
+    def add_raw_docs(self, batch: Any) -> None:
+        self._ticker.hop()
+        self._inner.add_raw_docs(batch)
+
     def next_batch(self, cap: int) -> Any:
         self._ticker.hop()
         return self._inner.next_batch(cap)
+
+    def next_posting_rows(self, epoch: int, encoding: int, cap: int) -> Any:
+        self._ticker.hop()
+        return self._inner.next_posting_rows(epoch, encoding, cap)
 
 
 class TestRebuildLoopResponsiveness:
@@ -2251,6 +2259,14 @@ def test_a_chunk_generation_change_moves_the_search_half_alone(monkeypatch: pyte
     monkeypatch.setattr(indexing, "chunk_generation", lambda: chunk_generation() + "-bumped")
     moved = indexing.index_options_hash()
     assert (moved[:half], moved[half:] != settled[half:]) == (settled[:half], True)
+
+
+def test_feed_docs_falls_back_on_lone_surrogate() -> None:
+    """A lone surrogate fails PyO3 UTF-8 str conversion and falls back to pre-folded bytes."""
+    builder = postings_builder()
+    indexing._feed_docs(builder, [(1, "alpha \ud800 beta")])
+    batch = builder.next_batch(1024)
+    assert batch is not None and len(batch) > 0
 
 
 async def _scalar_max_epoch(storage: DatabaseStorage) -> int:

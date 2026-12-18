@@ -189,12 +189,22 @@ def tree_key(prefix: str) -> tuple[str, ...]:
     return () if prefix == ROOT else tuple(prefix.split("/")[1:])
 
 
+def _tree_order_key(prefix: str) -> str:
+    """Order-isomorphic string key for :func:`tree_key` without splitting into tuples."""
+    return "" if prefix == ROOT else prefix.replace("/", _NEXT)
+
+
 def minimise(prefixes: Iterable[str]) -> Covering:
     """The smallest prefix set with the same coverage, in tree order: a prefix under another is dropped."""
     kept: list[str] = []
-    for prefix in sorted(set(prefixes), key=tree_key):
-        if not kept or not covers(kept[-1], prefix):
-            kept.append(prefix)
+    last = ""
+    last_slash = ""
+    for prefix in sorted(set(prefixes), key=_tree_order_key):
+        if last == ROOT or (last and (prefix == last or prefix.startswith(last_slash))):
+            continue
+        kept.append(prefix)
+        last = prefix
+        last_slash = prefix + "/"
     return Covering(tuple(kept))
 
 
@@ -208,7 +218,8 @@ def meet(left: Covering, right: Covering) -> Covering:
     """
     out: list[str] = []
     i = j = 0
-    while i < len(left) and j < len(right):
+    n_left, n_right = len(left), len(right)
+    while i < n_left and j < n_right:
         a, b = left[i], right[j]
         if covers(a, b):
             out.append(b)
@@ -216,7 +227,7 @@ def meet(left: Covering, right: Covering) -> Covering:
         elif covers(b, a):
             out.append(a)
             i += 1
-        elif tree_key(a) < tree_key(b):
+        elif _tree_order_key(a) < _tree_order_key(b):
             i += 1
         else:
             j += 1
@@ -225,6 +236,8 @@ def meet(left: Covering, right: Covering) -> Covering:
 
 def meet_all(sets: Sequence[Covering]) -> Covering:
     """The meet of every covering; the meet of none is the whole mount."""
+    if len(sets) == 1:
+        return sets[0]
     acc = ROOT_COVERING
     for prefixes in sets:
         acc = meet(acc, prefixes)
@@ -249,17 +262,29 @@ def cover(prefix: str) -> RangeSet:
 
 def cover_all(prefixes: Iterable[str]) -> RangeSet:
     """The union of every prefix's cover."""
-    return normalise(span for prefix in prefixes for span in cover(prefix))
+    spans: list[Span] = []
+    for prefix in prefixes:
+        if prefix == ROOT:
+            return FULL
+        spans.append((prefix, prefix + _NEXT))
+        spans.append((prefix + "/", prefix + "0"))
+    return normalise(spans)
 
 
 def normalise(spans: Iterable[Span]) -> RangeSet:
     """*spans* (each non-empty) sorted, with overlapping and touching spans joined."""
-    out: list[Span] = []
-    for lo, hi in sorted(spans):
-        if out and lo <= out[-1][1]:
-            if hi > out[-1][1]:
-                out[-1] = (out[-1][0], hi)
+    ordered = sorted(spans)
+    if not ordered:
+        return NO_SPANS
+    out: list[Span] = [ordered[0]]
+    last_lo, last_hi = ordered[0]
+    for lo, hi in ordered[1:]:
+        if lo <= last_hi:
+            if hi > last_hi:
+                last_hi = hi
+                out[-1] = (last_lo, last_hi)
         else:
+            last_lo, last_hi = lo, hi
             out.append((lo, hi))
     return RangeSet(tuple(out))
 
@@ -427,6 +452,12 @@ class Rights:
     call made through a session holds its own folder
     (:meth:`with_folder`). It is empty unless the storage keeps session
     folders.
+
+    ``widened`` and ``joined`` say how ``spans`` differs from the plain
+    union of the rows' covers, so a statement that reads the rows itself
+    can restate it: ``spans`` is that union and ``widened`` (the regions
+    a relabel in flight opens at this level), less ``sealed``, and then
+    ``joined`` (a session's folder, added after the seal).
     """
 
     level: GrantLevel
@@ -435,14 +466,24 @@ class Rights:
     roots: tuple[str, ...] = ()
     holes: RangeSet = NO_SPANS
     sealed: RangeSet = NO_SPANS
+    widened: RangeSet = NO_SPANS
+    joined: RangeSet = NO_SPANS
     _owned: dict[str, RangeSet] = field(init=False, repr=False, compare=False, hash=False)
-    _ranges: Ranges | None = field(init=False, default=None, repr=False, compare=False, hash=False)
+    _ranges_box: list[Ranges | None] = field(init=False, repr=False, compare=False, hash=False)
+    _sorted_roots: tuple[str, ...] | None = field(init=False, default=None, repr=False, compare=False, hash=False)
+    _road_owners: tuple[tuple[str, Pieces], ...] | None = field(
+        init=False, default=None, repr=False, compare=False, hash=False
+    )
+    _span_pieces: Pieces | None = field(init=False, default=None, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
-        # Each owner arm less the spans and the sealed region: the owner branch names no row of either.
-        taken = union(self.spans, self.sealed) if self.sealed else self.spans
-        owned = {arm.owner: subtract(cover_all(arm.prefixes), taken) for arm in self.owner_arms}
+        # Each owner arm less the sealed region; spans are already checked before _owned in admits().
+        owned = {
+            arm.owner: subtract(cover_all(arm.prefixes), self.sealed) if self.sealed else cover_all(arm.prefixes)
+            for arm in self.owner_arms
+        }
         object.__setattr__(self, "_owned", owned)
+        object.__setattr__(self, "_ranges_box", [None])
 
     @classmethod
     def everything(cls, level: GrantLevel) -> Rights:
@@ -463,9 +504,20 @@ class Rights:
         and the pieces are the same objects — only the rank a row's label
         is compared with moves.
         """
-        twin = Rights(level, self.spans, self.owner_arms, self.roots, self.holes, self.sealed)
+        twin = Rights.__new__(Rights)
+        object.__setattr__(twin, "level", level)
+        object.__setattr__(twin, "spans", self.spans)
+        object.__setattr__(twin, "owner_arms", self.owner_arms)
+        object.__setattr__(twin, "roots", self.roots)
+        object.__setattr__(twin, "holes", self.holes)
+        object.__setattr__(twin, "sealed", self.sealed)
+        object.__setattr__(twin, "widened", self.widened)
+        object.__setattr__(twin, "joined", self.joined)
         object.__setattr__(twin, "_owned", self._owned)
-        object.__setattr__(twin, "_ranges", self.ranges())
+        object.__setattr__(twin, "_ranges_box", self._ranges_box)
+        object.__setattr__(twin, "_sorted_roots", self._sorted_roots)
+        object.__setattr__(twin, "_road_owners", self._road_owners)
+        object.__setattr__(twin, "_span_pieces", self._span_pieces)
         return twin
 
     def restates(self, other: Rights) -> bool:
@@ -488,7 +540,14 @@ class Rights:
         region = cover(prefix)
         roots = tuple(root for root in self.roots if not covers(prefix, root))
         return Rights(
-            self.level, subtract(self.spans, region), self.owner_arms, roots, self.holes, union(self.sealed, region)
+            self.level,
+            subtract(self.spans, region),
+            self.owner_arms,
+            roots,
+            self.holes,
+            union(self.sealed, region),
+            self.widened,
+            subtract(self.joined, region),
         )
 
     def with_folder(self, folder: str, *, itself: bool) -> Rights:
@@ -508,9 +567,21 @@ class Rights:
             spans = RangeSet((*self.spans[:at], *own, *self.spans[at:]))
         else:
             spans = union(self.spans, RangeSet(own))
-        roots = tuple(sorted({*self.roots, folder}, key=tree_key))
-        joined = Rights(self.level, spans, self.owner_arms, roots, self.holes, self.sealed)
+        roots = tuple(sorted({*self.roots, folder}, key=_tree_order_key))
+        joined = Rights.__new__(Rights)
+        object.__setattr__(joined, "level", self.level)
+        object.__setattr__(joined, "spans", spans)
+        object.__setattr__(joined, "owner_arms", self.owner_arms)
+        object.__setattr__(joined, "roots", roots)
+        object.__setattr__(joined, "holes", self.holes)
+        object.__setattr__(joined, "sealed", self.sealed)
+        object.__setattr__(joined, "widened", self.widened)
+        object.__setattr__(joined, "joined", union(self.joined, RangeSet(own)))
         object.__setattr__(joined, "_owned", self._owned)
+        object.__setattr__(joined, "_ranges_box", [None])
+        object.__setattr__(joined, "_sorted_roots", None)
+        object.__setattr__(joined, "_road_owners", self._road_owners)
+        object.__setattr__(joined, "_span_pieces", None)
         return joined
 
     @property
@@ -532,6 +603,37 @@ class Rights:
         """Where a stored label admits nothing: the holes of a relabel in flight and the sealed region."""
         return union(self.holes, self.sealed) if self.sealed else self.holes
 
+    def sorted_roots(self) -> tuple[str, ...]:
+        """``roots`` in bytewise order (excluding root), cached for bisect lookups."""
+        if self._sorted_roots is None:
+            ordered = tuple(sorted(prefix for prefix in self.roots if prefix != ROOT))
+            object.__setattr__(self, "_sorted_roots", ordered)
+        assert self._sorted_roots is not None
+        return self._sorted_roots
+
+    def span_pieces(self) -> Pieces:
+        """``spans`` as path pieces, cached without forcing full owner-subtracted range compilation."""
+        if self._span_pieces is None:
+            computed = pieces(self.spans) if self.spans else Pieces((), ())
+            object.__setattr__(self, "_span_pieces", computed)
+        assert self._span_pieces is not None
+        return self._span_pieces
+
+    def hole_pieces(self) -> Pieces:
+        """The unlabelled region as path pieces, without forcing full range compilation."""
+        holes = self.unlabelled
+        if not holes:
+            return Pieces((), ())
+        return pieces(holes)
+
+    def owner_road_pieces(self) -> tuple[tuple[str, Pieces], ...]:
+        """Each owner arm's pieces less the sealed region, without subtracting spans (for road checks)."""
+        if self._road_owners is None:
+            computed = tuple((arm.owner, pieces(self._owned[arm.owner])) for arm in self.owner_arms)
+            object.__setattr__(self, "_road_owners", computed)
+        assert self._road_owners is not None
+        return self._road_owners
+
     def covers(self, path: str) -> bool:
         """Whether the spans cover *path*."""
         return contains(self.spans, path)
@@ -542,6 +644,23 @@ class Rights:
         The level does not count for a path in the sealed region.
         """
         return (everyone_level >= self.need and not contains(self.sealed, path)) or self.covers(path)
+
+    def judged_by_rows(self, paths: Iterable[str]) -> set[str]:
+        """The *paths* whose road the stored rows alone decide: the grants, the owners and the labels as they stand.
+
+        A path is left out when the spans cover it, or when it or
+        anything beneath it lies where the final rights differ from the
+        rows: a region a relabel in flight widens or leaves unlabelled,
+        the sealed region, or a folder joined after the seal. A
+        statement that settles roads from the rows is right for the
+        paths returned and is not asked about the others.
+        """
+        restated = union(union(self.unlabelled, self.widened), self.joined)
+        return {
+            path
+            for path in paths
+            if not contains(self.spans, path) and not (restated and intersect(cover(path), restated))
+        }
 
     def covers_subtree(self, path: str) -> bool:
         """Whether the spans cover *path* and everything beneath it, no gap inside."""
@@ -572,22 +691,27 @@ class Rights:
         everyone leg. The sealed region is handed over with the holes,
         so a statement reads the two as one.
         """
-        if self._ranges is None:
+        found = self._ranges_box[0]
+        if found is None:
             holes = self.unlabelled
-            owners = tuple((arm.owner, pieces(self._owned[arm.owner])) for arm in self.owner_arms)
-            holed_owners = tuple(
-                (arm.owner, pieces(intersect(self._owned[arm.owner], holes))) for arm in self.owner_arms
-            )
+            owners: list[tuple[str, Pieces]] = []
+            holed_owners: list[tuple[str, Pieces]] = []
+            for arm in self.owner_arms:
+                disjoint = subtract(self._owned[arm.owner], self.spans) if self.spans else self._owned[arm.owner]
+                owners.append((arm.owner, pieces(disjoint)))
+                if holes:
+                    holed = pieces(intersect(disjoint, holes))
+                    if holed.points or holed.opens:
+                        holed_owners.append((arm.owner, holed))
             found = Ranges(
                 pieces(self.spans),
-                owners,
-                pieces(holes),
-                pieces(intersect(self.spans, holes)),
-                tuple((owner, held) for owner, held in holed_owners if held.points or held.opens),
+                tuple(owners),
+                pieces(holes) if holes else Pieces((), ()),
+                pieces(intersect(self.spans, holes)) if holes else Pieces((), ()),
+                tuple(holed_owners),
             )
-            object.__setattr__(self, "_ranges", found)
-        assert self._ranges is not None
-        return self._ranges
+            self._ranges_box[0] = found
+        return found
 
 
 # ---------------------------------------------------------------------------
@@ -645,10 +769,10 @@ def pieces(spans: tuple[Span, ...]) -> Pieces:
         if hi == lo + _NEXT:
             points.append(lo)
             continue
-        low = lo.removesuffix(_NEXT)
+        low = lo[:-1] if lo.endswith(_NEXT) else lo
         if low == lo and (lo == ROOT or not lo.endswith("/")):
             points.append(lo)
-        high = hi.removesuffix(_NEXT)
+        high = hi[:-1] if hi.endswith(_NEXT) else hi
         opens.append((low, high))
         if high != hi:
             points.append(high)
@@ -697,18 +821,95 @@ def resolve(
     covering = [minimise(p for pid in (sub, *closures[sub]) for p in by_principal.get(pid, ())) for sub in members]
     shared = meet_all(covering)
     unsettled = sorted(pending)
-    inflight = inflight_regions(postures, unsettled, need)
-    spans = union(cover_all(shared), inflight.widened)
+    if unsettled:
+        inflight = inflight_regions(postures, unsettled, need)
+        spans = union(cover_all(shared), inflight.widened) if inflight.widened else cover_all(shared)
+    else:
+        inflight = Inflight(NO_SPANS, NO_SPANS)
+        spans = cover_all(shared)
     if spans == FULL:
         return Rights.everything(level)
     owner_arms: list[OwnerArm] = []
     if owner_floor:
-        for sub, rest in zip(members, _meet_all_but_each(covering), strict=True):
-            trimmed = _uncovered(rest, shared)
+        if len(members) == 1:
+            trimmed = _uncovered(ROOT_COVERING, shared)
             if trimmed:
-                owner_arms.append(OwnerArm(sub, trimmed))
-    widening = [prefix for prefix in unsettled if LEVEL_RANK[postures[prefix]] >= need]
-    return Rights(level, spans, tuple(owner_arms), _roots(spans, (*shared, *widening)), inflight.narrowed)
+                owner_arms.append(OwnerArm(members[0], trimmed))
+        else:
+            for sub, rest in zip(members, _meet_all_but_each(covering), strict=True):
+                trimmed = _uncovered(rest, shared)
+                if trimmed:
+                    owner_arms.append(OwnerArm(sub, trimmed))
+    if unsettled:
+        widening = [prefix for prefix in unsettled if LEVEL_RANK[postures[prefix]] >= need]
+        roots = _roots(spans, (*shared, *widening))
+    else:
+        roots = tuple(shared)
+    return Rights(level, spans, tuple(owner_arms), roots, inflight.narrowed, widened=inflight.widened)
+
+
+def resolve_rungs(
+    closures: GroupClosures,
+    rows: Sequence[GrantRow],
+    *,
+    owner_floor: bool = True,
+    pending: Sequence[str] = (),
+) -> dict[GrantLevel, Rights]:
+    """Compile every grantable rung top-down in one pass over *rows*, aliasing untouched rungs."""
+    assert closures, "an authority names at least one subject"
+    if pending:
+        present = {row.level for row in rows if row.principal_id != EVERYONE_NAME or row.path_prefix in pending}
+        by_rung: dict[GrantLevel, Rights] = {}
+        above: Rights | None = None
+        for level in reversed(GRANTABLE_LEVELS):
+            if above is None or level in present:
+                above = resolve(closures, rows, level, owner_floor=owner_floor, pending=pending)
+            else:
+                above = above.at_level(level)
+            by_rung[level] = above
+        return by_rung
+
+    # No inflight relabels: partition principal grants once by level and grow coverings top-down.
+    by_level: dict[GrantLevel, dict[str, list[str]]] = {}
+    for row in rows:
+        if row.principal_id != EVERYONE_NAME:
+            by_level.setdefault(row.level, {}).setdefault(row.principal_id, []).append(row.path_prefix)
+
+    members = list(closures)
+    member_ids = [(sub, (sub, *closures[sub])) for sub in members]
+    acc_covering: list[Covering] = [NO_PREFIXES for _ in members]
+    by_rung = {}
+    above = None
+    for level in reversed(GRANTABLE_LEVELS):
+        added = by_level.get(level)
+        if above is not None and added is None:
+            above = above.at_level(level)
+            by_rung[level] = above
+            continue
+        if added is not None:
+            for idx, (_sub, pids) in enumerate(member_ids):
+                new_prefixes = [p for pid in pids for p in added.get(pid, ())]
+                if new_prefixes:
+                    acc_covering[idx] = minimise((*acc_covering[idx], *new_prefixes))
+        shared = meet_all(acc_covering)
+        spans = cover_all(shared)
+        if spans == FULL:
+            above = Rights.everything(level)
+        else:
+            owner_arms: list[OwnerArm] = []
+            if owner_floor:
+                if len(members) == 1:
+                    trimmed = _uncovered(ROOT_COVERING, shared)
+                    if trimmed:
+                        owner_arms.append(OwnerArm(members[0], trimmed))
+                else:
+                    for sub, rest in zip(members, _meet_all_but_each(acc_covering), strict=True):
+                        trimmed = _uncovered(rest, shared)
+                        if trimmed:
+                            owner_arms.append(OwnerArm(sub, trimmed))
+            above = Rights(level, spans, tuple(owner_arms), tuple(shared), NO_SPANS)
+        by_rung[level] = above
+    return by_rung
 
 
 # ---------------------------------------------------------------------------
@@ -727,7 +928,7 @@ def _posture_children(postures: PostureRows) -> dict[str, list[str]]:
     A stack over the tree-ordered prefixes finds every row's nearest
     posture parent in one pass.
     """
-    ordered = sorted(postures, key=tree_key)
+    ordered = sorted(postures, key=_tree_order_key)
     children: dict[str, list[str]] = {prefix: [] for prefix in ordered}
     stack: list[str] = []
     for prefix in ordered:
@@ -758,11 +959,15 @@ def _meet_all_but_each(sets: Sequence[Covering]) -> list[Covering]:
 
 def _uncovered(prefixes: Covering, by: Covering) -> Covering:
     """The prefixes of *prefixes* that no prefix of *by* covers, in tree order."""
+    if not by:
+        return prefixes
     out: list[str] = []
     j = -1
+    n_by = len(by)
+    by_keys = [_tree_order_key(p) for p in by]
     for prefix in prefixes:
-        key = tree_key(prefix)
-        while j + 1 < len(by) and tree_key(by[j + 1]) <= key:
+        key = _tree_order_key(prefix)
+        while j + 1 < n_by and by_keys[j + 1] <= key:
             j += 1
         if j < 0 or not covers(by[j], prefix):
             out.append(prefix)
@@ -775,4 +980,6 @@ def _roots(spans: RangeSet, candidates: Iterable[str]) -> tuple[str, ...]:
     A hidden directory with a visible row beneath it is a proper ancestor
     of one of these, so they are what the road is computed from.
     """
-    return tuple(p for p in sorted(set(candidates), key=tree_key) if p == ROOT or not contains(spans, parent_of(p)))
+    return tuple(
+        p for p in sorted(set(candidates), key=_tree_order_key) if p == ROOT or not contains(spans, parent_of(p))
+    )

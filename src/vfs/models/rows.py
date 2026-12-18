@@ -37,12 +37,19 @@ moved, deleted, restored or destroyed, and for each edge it made, changed
 or removed, with what the entry was before. A row is written in the
 change's own transaction, names its session by the session's life and
 nothing else, and is removed only when that life is ended.
+
+``vfs_principal_closure`` holds each member's groups, direct and inherited,
+written in the transaction of the membership change that moves them. Cold
+rights resolution reads a caller's groups from it in one statement, and a
+read statement joins it to ``vfs_grants`` to read a caller's grants itself,
+so no copy of them is kept per caller.
 """
 
 from __future__ import annotations
 
 import functools
 from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, NamedTuple
+from uuid import UUID
 
 from sqlalchemy import (
     BINARY,
@@ -147,11 +154,15 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 41
+SCHEMA_FORMAT_VERSION: Final = 42
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
 LIVE_PATH_INDEX: Final = "ix_vfs_entries_live_path"
+LEX_DOCS_ENTRY_INDEX: Final = "ix_vfs_lex_docs_entry"
+
+PATH_RANGE_TYPE: Final = "vfs_path_range"
+"""The PostgreSQL range type over paths in bytewise order; its constructor function carries the same name."""
 
 # ULIDs render as 26 Crockford-base32 characters.
 ULID_LENGTH: Final = 26
@@ -205,6 +216,11 @@ class BytewiseString(TypeDecorator[str]):
         if dialect.name == "postgresql":
             return dialect.type_descriptor(String(self.length, collation="C"))
         return dialect.type_descriptor(String(self.length))
+
+    def result_processor(self, dialect: Dialect, coltype: Any) -> Any:
+        if dialect.name in ("sqlite", "postgresql"):
+            return None
+        return super().result_processor(dialect, coltype)
 
     def process_result_value(self, value: Any, dialect: Dialect) -> str | None:
         if isinstance(value, (bytes, bytearray, memoryview)):
@@ -281,15 +297,17 @@ class ULIDKey(TypeDecorator[str]):
     def process_bind_param(self, value: str | None, dialect: Dialect) -> Any:
         if value is None:
             return None
-        ulid = ULID.from_str(value)
-        return ulid.to_uuid() if _uuid_native(dialect) else ulid.bytes
+        n = _ulid_to_int(value)
+        return UUID(int=n) if _uuid_native(dialect) else n.to_bytes(16, "big")
 
     def process_result_value(self, value: Any, dialect: Dialect) -> str | None:
         if value is None:
             return None
         if _uuid_native(dialect):
-            return str(ULID.from_uuid(value))
-        return str(ULID.from_bytes(value))
+            return _int_to_ulid(value.int)
+        if len(value) != 16:
+            raise ValueError(f"a stored ULID is 16 bytes, not {len(value)}")
+        return _int_to_ulid(int.from_bytes(value, "big"))
 
 
 class ULIDBytes(TypeDecorator[bytes]):
@@ -316,7 +334,43 @@ class ULIDBytes(TypeDecorator[bytes]):
 
 
 # Crockford's base-32 alphabet, digit for digit onto the one ``int(..., 32)`` reads.
-_CROCKFORD_TO_BASE32: Final = str.maketrans("0123456789ABCDEFGHJKMNPQRSTVWXYZ", "0123456789abcdefghijklmnopqrstuv")
+_ULID_ALPHA: Final = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_ULID_BAD: Final = "".join(chr(code) for code in range(128) if chr(code) not in _ULID_ALPHA)
+_CROCKFORD_TO_BASE32: Final = str.maketrans(
+    _ULID_ALPHA + _ULID_BAD,
+    "0123456789abcdefghijklmnopqrstuv" + "?" * len(_ULID_BAD),
+)
+_ULID_LUT: Final[tuple[str, ...]] = tuple(a + b for a in _ULID_ALPHA for b in _ULID_ALPHA)
+
+
+def _ulid_to_int(value: str) -> int:
+    """Decode a canonical 26-char Crockford Base32 ULID to its 128-bit integer, falling back to ``ULID.from_str``."""
+    if len(value) == 26 and value.isascii() and "0" <= value[0] <= "7":
+        try:
+            return int(value.translate(_CROCKFORD_TO_BASE32), 32)
+        except ValueError:
+            pass
+    return int.from_bytes(ULID.from_str(value).bytes, "big")
+
+
+def _int_to_ulid(n: int) -> str:
+    """Encode a 128-bit integer to its canonical 26-char uppercase Crockford Base32 ULID string."""
+    lut = _ULID_LUT
+    return (
+        lut[(n >> 120) & 0x3FF]
+        + lut[(n >> 110) & 0x3FF]
+        + lut[(n >> 100) & 0x3FF]
+        + lut[(n >> 90) & 0x3FF]
+        + lut[(n >> 80) & 0x3FF]
+        + lut[(n >> 70) & 0x3FF]
+        + lut[(n >> 60) & 0x3FF]
+        + lut[(n >> 50) & 0x3FF]
+        + lut[(n >> 40) & 0x3FF]
+        + lut[(n >> 30) & 0x3FF]
+        + lut[(n >> 20) & 0x3FF]
+        + lut[(n >> 10) & 0x3FF]
+        + lut[n & 0x3FF]
+    )
 
 
 def entry_key_of(entry_id: EntryId) -> bytes:
@@ -325,7 +379,7 @@ def entry_key_of(entry_id: EntryId) -> bytes:
     For a row that already holds its id as text, the same bytes
     :class:`ULIDBytes` reads off the column, without a second select.
     """
-    return int(entry_id.translate(_CROCKFORD_TO_BASE32), 32).to_bytes(16, "big")
+    return _ulid_to_int(entry_id).to_bytes(16, "big")
 
 
 def vid_at(mint: VidMint, entry_id: EntryId, version: int) -> Vid:
@@ -363,6 +417,7 @@ class VFSTables(NamedTuple):
     signal_epochs: Table
     grants: Table
     memberships: Table
+    principal_closure: Table
     rights_history: Table
     rights_history_subjects: Table
     trash_history: Table
@@ -488,7 +543,7 @@ def build_vfs_tables(
         Column("render_units", _body_text()),
         Column("media_width", Integer),
         Column("media_height", Integer),
-        Column("owner_id", String(MAX_PRINCIPAL_ID_LENGTH), index=True),
+        Column("owner_id", String(MAX_PRINCIPAL_ID_LENGTH)),
         # The everyone level at this path, the rank of the deepest covering
         # posture row's rung (0 none … 5 read_write), stamped with the row.
         # No default on purpose — a mint site that forgets it fails loudly.
@@ -515,6 +570,8 @@ def build_vfs_tables(
         # The incremental pass's seeks: the rows not yet chunked and the rows awaiting the
         # gram index, live, in id order, apart from the ineligible and the trashed rows.
         Index("ix_vfs_entries_index_pending", "encoded", "chunked", "indexable", "deleted_at", "id"),
+        # The owner floor and owned-descendant skip scans seek (owner_id, path).
+        Index("ix_vfs_entries_owner_id", "owner_id", "path"),
         # The everyone leg of a partial read: "rows under /p everyone may
         # see" is one seek here; the leading column alone serves the rest.
         Index("ix_vfs_entries_everyone_path", "everyone_level", "path"),
@@ -848,7 +905,7 @@ def build_vfs_tables(
         Column("chunk_id", BigInteger, primary_key=True, autoincrement=False),
         Column("entry_id", ULIDKey(), nullable=False),
         Column("dl", Integer, nullable=False),
-        Index("ix_vfs_lex_docs_entry", "epoch", "entry_id"),
+        Index(LEX_DOCS_ENTRY_INDEX, "epoch", "entry_id"),
         schema=schema,
         sqlite_with_rowid=False,
     )
@@ -929,10 +986,12 @@ def build_vfs_tables(
         Column("granted_by", String(MAX_PRINCIPAL_ID_LENGTH), nullable=False),
         Column("granted_at", _timestamp(), nullable=False),
         Column("revision", BigInteger, nullable=False),
-        UniqueConstraint("principal_id", "path_prefix", name="uq_vfs_grants_key"),
+        # Every statement reads a principal's rows by this key, so the level rides in it where an index carries one.
+        Index("uq_vfs_grants_key", "principal_id", "path_prefix", unique=True, postgresql_include=["level"]),
         schema=schema,
         sqlite_autoincrement=True,
     )
+    _attach_path_range_ddl(grants)
 
     # Group memberships: *principal_id* is a direct member of *group_id*,
     # itself possibly a member of another group. The reverse index serves
@@ -946,6 +1005,17 @@ def build_vfs_tables(
         Column("granted_at", _timestamp(), nullable=False),
         Index("ix_vfs_memberships_group", "group_id"),
         schema=schema,
+    )
+
+    # Transitive group closure maintained synchronously on membership writes.
+    principal_closure = Table(
+        "vfs_principal_closure",
+        metadata,
+        Column("member_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
+        Column("ancestor_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
+        Index("ix_vfs_principal_closure_ancestor", "ancestor_id", "member_id"),
+        schema=schema,
+        sqlite_with_rowid=False,
     )
 
     # Append-only rights history: one row per committed change to grants or memberships,
@@ -1086,6 +1156,7 @@ def build_vfs_tables(
         signal_epochs=signal_epochs,
         grants=grants,
         memberships=memberships,
+        principal_closure=principal_closure,
         rights_history=rights_history,
         rights_history_subjects=rights_history_subjects,
         trash_history=trash_history,
@@ -1113,6 +1184,25 @@ def _attach_blob_storage_ddl(blobs: Table) -> None:
     """
     external = DDL("ALTER TABLE %(fullname)s ALTER COLUMN data SET STORAGE EXTERNAL").execute_if(dialect="postgresql")
     event.listen(blobs, "after_create", external)
+
+
+def _attach_path_range_ddl(grants: Table) -> None:
+    """A range of paths in bytewise order, made with the grants table: PostgreSQL only.
+
+    A statement that reads a caller's grants itself holds them as one
+    multirange of this type and tests each candidate path against it.
+    The type lives in the mount's own schema, beside its tables, and
+    PostgreSQL makes the multirange type with it. Making it twice is no
+    failure, because first touch may run again over a schema that holds it.
+    """
+    owner = "" if grants.schema is None else "%(schema)s."
+    create = DDL(
+        f'DO $$ BEGIN CREATE TYPE {owner}{PATH_RANGE_TYPE} AS RANGE (subtype = text, collation = "C"); '
+        "EXCEPTION WHEN duplicate_object THEN NULL; END $$"
+    ).execute_if(dialect="postgresql")
+    event.listen(grants, "after_create", create)
+    drop = DDL(f"DROP TYPE IF EXISTS {owner}{PATH_RANGE_TYPE}").execute_if(dialect="postgresql")
+    event.listen(grants, "after_drop", drop)
 
 
 def _attach_pgvector_ddl(metadata: MetaData, chunks: Table, config: NativeEmbeddingConfig) -> None:

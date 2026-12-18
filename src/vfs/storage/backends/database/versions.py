@@ -535,8 +535,11 @@ async def _mint_replaced(
             warnings.extend(page_warnings)
     unread = [s for s in ordered if s.base is None or (s.base.content is None and s.base.data is None)]
     for page in byte_chunked(unread, _pre_image_size, BLOB_PAGE_BYTES):
-        for ids in chunked([staged.entry_id for staged in page], membership_budget):
-            bodies = await _read_pre_images(session, tables, profile, ids)
+        for slice_entries in chunked(page, membership_budget):
+            sources = {staged.base.source if staged.base is not None else None for staged in slice_entries}
+            only_source = next(iter(sources)) if len(sources) == 1 else None
+            ids = [staged.entry_id for staged in slice_entries]
+            bodies = await _read_pre_images(session, tables, profile, ids, source=only_source)
             added_ids, page_warnings = await _mint_replaced_page(
                 session,
                 tables,
@@ -560,8 +563,22 @@ async def _read_pre_images(
     tables: VFSTables,
     profile: DialectProfile,
     ids: Sequence[str],
+    *,
+    source: Source | None = None,
 ) -> list[tuple[str, str | bytes | None, bytes | None]]:
     """Read one page of pre-image bodies from the live body tables (raw bytes for SQLite text)."""
+    if source == "text":
+        content = tables.content
+        stmt = select(content.c.entry_id, raw_content(content.c.content, profile)).where(
+            membership(content.c.entry_id, ids, profile)
+        )
+        found = {row.entry_id: row.content for row in await session.execute(stmt)}
+        return [(entry_id, found.get(entry_id), None) for entry_id in ids]
+    if source == "bytes":
+        blobs = tables.blobs
+        stmt = select(blobs.c.entry_id, blobs.c.data).where(membership(blobs.c.entry_id, ids, profile))
+        found_blobs = {row.entry_id: row.data for row in await session.execute(stmt)}
+        return [(entry_id, None, found_blobs.get(entry_id)) for entry_id in ids]
     entry, content, blobs = tables.entry, tables.content, tables.blobs
     content_col = raw_content(content.c.content, profile)
     stmt = (
@@ -1053,13 +1070,17 @@ async def _apply_completions(
                     )
                     for item in page
                 ]
-                per_statement = statement_budget(
-                    lambda probe: _completion_values_stmt(versions, probe),
-                    tuples[0],
-                    dialect,
-                    parameter_budget=parameter_budget,
-                    row_width=len(tuples[0]),
-                    row_cap=membership_budget,
+                per_statement = (
+                    1
+                    if len(tuples) == 1
+                    else statement_budget(
+                        lambda probe: _completion_values_stmt(versions, probe),
+                        tuples[0],
+                        dialect,
+                        parameter_budget=parameter_budget,
+                        row_width=len(tuples[0]),
+                        row_cap=membership_budget,
+                    )
                 )
                 for chunk_items, chunk_tuples in zip(
                     chunked(page, per_statement), chunked(tuples, per_statement), strict=True

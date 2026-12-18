@@ -50,7 +50,6 @@ from vfs.results import ErrorKind
 from vfs.storage import CHANGING_CALL_TYPES, ResolvedPair, WriteCall
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import authorized as authorized_module
-from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database import writes as writes_module
 from vfs.storage.backends.database.authorized import left_nothing_live
 from vfs.storage.backends.database.dialects import StaleSnapshot
@@ -216,15 +215,9 @@ class TestRightsFence:
         storage = InMemoryStorage()
         await grant_world(storage)
         sessions = attempts(monkeypatch, storage)
-        grant_rows = rights_module._grant_rows
-
-        async def stamped_once(session: Any, *args: Any) -> Any:
-            if len(sessions) == 1:
-                await stamp(session, storage._host.tables, "carol")
-            return await grant_rows(session, *args)
-
-        monkeypatch.setattr(rights_module, "_grant_rows", stamped_once)
-        result = await storage.write(entries=[Entry(path=Path("/g/new.txt"), content="n")], authority=BOB)
+        rival = clearing("rights:after-open", lambda: stamp(sessions[-1], storage._host.tables, "carol"))
+        with installed("rights:after-open", rival):
+            result = await storage.write(entries=[Entry(path=Path("/g/new.txt"), content="n")], authority=BOB)
         assert result.success is True, result.errors
         assert len(sessions) == 2
 
@@ -761,7 +754,7 @@ async def _probes(storage: DatabaseStorage) -> dict[str, tuple[str, tuple[Any, .
     pair = [ResolvedPair(src=Path("/src"), dest=Path("/dst/c"))]
 
     def record(conn, cursor, statement, parameters, context, executemany) -> None:
-        if "UNION ALL" in statement:
+        if "UNION ALL" in statement and "vfs_entries" in statement:
             seen.append((statement, tuple(parameters)))
 
     event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
@@ -853,7 +846,7 @@ class TestClosedWindows:
 
 
 async def test_admits_for_a_write_issues_four_reads(tmp_path) -> None:
-    """A cached named caller's one-file write proof issues 4 SELECTs and zero writes on SQLite."""
+    """A cached named caller's one-file write proof issues 2 SELECTs when covered and zero writes on SQLite."""
     storage = DatabaseStorage(url=_url(tmp_path))
     await grant_world(storage)
     # Warm bob's rights cache before measuring the steady-state proof.
@@ -862,7 +855,7 @@ async def test_admits_for_a_write_issues_four_reads(tmp_path) -> None:
     statements = recorded(storage)
     answer = await storage.admits(WriteCall(entries=[Entry(path=Path("/g/new.txt"), content="n")]), authority=BOB)
     assert answer.success is True, answer.errors
-    assert statements.verbs() == ["SELECT"] * 4
+    assert statements.verbs() == ["SELECT"] * 2
     await storage.close()
 
 

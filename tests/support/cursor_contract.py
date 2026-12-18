@@ -151,7 +151,7 @@ class CursorContract:
         assert touched.success is True, touched.error_message
         names = {index.name for index in storage._host.tables.entry.indexes}
         assert {LIVE_CHILDREN, LIVE_PATHS} <= names
-        assert SCHEMA_FORMAT_VERSION == 41
+        assert SCHEMA_FORMAT_VERSION == 42
 
     # ------------------------------------------------------------------
     # ls
@@ -173,7 +173,7 @@ class CursorContract:
         ok(await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM))
         ok(await storage.grant(path=Path("/d"), principal="ada", level="read", authority=SYSTEM))
         sqlite = storage._host.engine.dialect.name == "sqlite"
-        expected = {("system", "ls"): 3, ("system", "tree"): 3, ("system", "glob"): 2, ("ada", "ls"): 5}
+        expected = {("system", "ls"): 3, ("system", "tree"): 3, ("system", "glob"): 2, ("ada", "ls"): 4}
         for name, who in (("system", SYSTEM), ("ada", ADA)):
             for op, kwargs in (("ls", {"path": Path("/d")}), ("tree", {"path": Path("/d")})):
                 await self._counted(storage, op, who, kwargs)

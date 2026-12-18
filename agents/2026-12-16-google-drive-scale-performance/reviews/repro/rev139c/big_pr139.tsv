@@ -1,0 +1,7 @@
+caller	seed	method	depth	selects	roundtrips	bytes_up	bytes_down	blocks	nodes	edges	answer
+system	hub	outbound	16000	3	5	704269	27900312	0	16000	15999	58e507e4c9
+system	hub	outbound	30000	3	5	660271	27900312	0	30000	29999	bf1f57baec
+system	hub	outbound	None	6	8	2200465	27900387	0	100001	100000	94f9bac865
+system	hub	neighborhood	16000	3	5	704315	27900312	0	16000	15999	58e507e4c9
+system	hub	neighborhood	30000	4	6	1320372	30358956	0	30000	29999	bf1f57baec
+system	hub	neighborhood	None	10	12	4400758	36049252	0	100001	100000	94f9bac865

@@ -69,7 +69,7 @@ def nearest(
     returned.
     """
     if not approximate:
-        return statement.order_by(distance, chunk_id).limit(window)
+        return statement.order_by(distance.nulls_last(), chunk_id).limit(window)
     inner = statement.order_by(distance).fetch(window, with_ties=True).subquery("nearest")
     tiebreak = inner.corresponding_column(chunk_id)
     assert tiebreak is not None  # *statement* selects *chunk_id*, so the subquery carries it

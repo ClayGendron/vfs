@@ -30,6 +30,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects import mysql, postgresql, sqlite
 from sqlalchemy.dialects.mysql import mariadb
+from sqlalchemy.engine.default import DefaultDialect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import ColumnDefault, CreateIndex, CreateTable, DefaultClause
 from sqlalchemy.sql import ClauseElement
@@ -51,6 +52,7 @@ from vfs.models.rows import (
     MODEL_COLUMN_RENAMES,
     MODEL_FIELD_ONLY,
     MODEL_OWNER_FIELDS,
+    PATH_RANGE_TYPE,
     SCHEMA_FORMAT_VERSION,
     TABLE_FAMILY_CACHE,
     ULID_LENGTH,
@@ -228,6 +230,7 @@ class TestBuildVFSTables:
             "vfs_signal_epochs",
             "vfs_grants",
             "vfs_memberships",
+            "vfs_principal_closure",
             "vfs_rights_history",
             "vfs_rights_history_subjects",
             "vfs_trash_history",
@@ -257,10 +260,45 @@ class TestBuildVFSTables:
         keys = {str(index.name): [column.name for column in index.columns] for index in tables.entry.indexes}
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
+        assert keys["ix_vfs_entries_owner_id"] == ["owner_id", "path"]
 
-    def test_the_schema_format_is_41(self) -> None:
-        # Adds the column undoes to vfs_session_changes: the row a rewind's step closed.
-        assert SCHEMA_FORMAT_VERSION == 41
+    def test_the_schema_format_is_42(self) -> None:
+        # Adds vfs_principal_closure, and on PostgreSQL the range of paths and the level in the grants key.
+        assert SCHEMA_FORMAT_VERSION == 42
+
+    def test_the_grants_key_carries_the_level_on_postgres_alone(self, tables: VFSTables) -> None:
+        """Guards: a statement reading a caller's grants at a level visiting the table for each row's level."""
+        [key] = [index for index in tables.grants.indexes if index.name == "uq_vfs_grants_key"]
+        assert key.unique and [column.name for column in key.columns] == ["principal_id", "path_prefix"]
+        on_postgres = str(CreateIndex(key).compile(dialect=postgresql.dialect()))
+        assert on_postgres.endswith("ON vfs_grants (principal_id, path_prefix) INCLUDE (level)"), on_postgres
+        on_sqlite = str(CreateIndex(key).compile(dialect=sqlite.dialect()))
+        assert on_sqlite == "CREATE UNIQUE INDEX uq_vfs_grants_key ON vfs_grants (principal_id, path_prefix)"
+
+    @pytest.mark.parametrize(
+        ("schema", "named"), [(None, PATH_RANGE_TYPE), ("Mount One", f'"Mount One".{PATH_RANGE_TYPE}')]
+    )
+    def test_postgres_alone_makes_the_path_range_type_with_the_grants(self, schema: str | None, named: str) -> None:
+        """Guards: a statement holding a caller's grants as ranges of paths with no type that orders by bytes."""
+
+        def emitted(url: str) -> list[str]:
+            statements: list[str] = []
+
+            def record(sql: object, *args: object, **kwargs: object) -> None:
+                statements.append(str(sql.compile(dialect=engine.dialect)))  # ty: ignore[missing-attribute]
+
+            engine = create_mock_engine(url, record)
+            build_vfs_tables(schema=schema).metadata.create_all(engine, checkfirst=False)
+            return statements
+
+        made = {url: emitted(url) for url in ("sqlite://", "postgresql://")}
+        assert [sql for sql in made["sqlite://"] if PATH_RANGE_TYPE in sql] == []
+        [created] = [sql for sql in made["postgresql://"] if PATH_RANGE_TYPE in sql]
+        assert f'CREATE TYPE {named} AS RANGE (subtype = text, collation = "C")' in created
+        # First touch may meet the type a rolled-back or repeated provision left: making it again is no failure.
+        assert created.startswith("DO $$") and "WHEN duplicate_object THEN NULL" in created
+        grants = [n for n, sql in enumerate(made["postgresql://"]) if "CREATE TABLE" in sql and "vfs_grants" in sql]
+        assert grants and grants[0] < made["postgresql://"].index(created)
 
     def test_the_family_holds_the_session_changes_table_its_key_and_its_one_index(self, tables: VFSTables) -> None:
         changes = tables.session_changes
@@ -526,6 +564,10 @@ class TestBuildVFSTables:
         kind = BytewiseString(MAX_PATH_LENGTH)
         assert kind.process_result_value("/é.txt", sqlite.dialect()) == "/é.txt"
         assert kind.process_result_value("/é.txt".encode(), sqlite.dialect()) == "/é.txt"
+        assert kind.result_processor(sqlite.dialect(), None) is None
+        assert kind.result_processor(postgresql.dialect(), None) is None
+        processor = kind.result_processor(DefaultDialect(), None)
+        assert callable(processor) and processor(b"/\xc3\xa9.txt") == "/é.txt"
 
     def test_bodies_live_outside_entries_and_sit_last(self, tables: VFSTables) -> None:
         assert "content" not in tables.entry.c
@@ -774,8 +816,17 @@ class TestULIDKey:
         # that keeps binary identity indexes time-local.
         assert sorted(bound) == bound
         assert [key.process_result_value(b, dialect) for b in bound] == ulids
+        for invalid in (ulids[0].lower(), "0" * 25 + "\xa0", "0" + "\uff10" * 25, "0" + "\u0660" * 25):
+            with pytest.raises(ValueError, match="Encoded ULID"):
+                key.process_bind_param(invalid, dialect)
         assert key.process_bind_param(None, dialect) is None
         assert key.process_result_value(None, dialect) is None
+
+    @pytest.mark.parametrize("width", [0, 15, 17, 32])
+    def test_the_bytes_arm_refuses_a_value_that_is_not_sixteen_bytes(self, width: int) -> None:
+        """Guards: a stored id of the wrong width decoded as some other id rather than refused."""
+        with pytest.raises(ValueError, match="16 bytes"):
+            ULIDKey().process_result_value(b"\x01" * width, sqlite.dialect())
 
     def test_uuid_arm_round_trips_and_sorts_like_the_string(self) -> None:
         key = ULIDKey()
