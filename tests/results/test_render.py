@@ -469,7 +469,8 @@ class TestGrepRendering:
     async def test_overlapping_context_renders_each_line_once(self) -> None:
         fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
         await fs.write(path="/a.md", content="a\nx\nb\nx\nc\n")
-        result = await fs.grep("x", before_context=1, after_context=1, allow_scan=True)
+        # Scoped to the file: an unscoped grep also reads the tools' manuals the root storage keeps at /bin.
+        result = await fs.grep("x", paths=("/a.md",), before_context=1, after_context=1, allow_scan=True)
         assert str(result) == "/a.md-1-a\n/a.md:2:x\n/a.md-3-b\n/a.md:4:x\n/a.md-5-c"
         await fs.close()
 
