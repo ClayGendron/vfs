@@ -2974,3 +2974,73 @@ async def test_an_owners_reach_receives_a_row_a_folder_and_never_a_row_a_file(en
             assert all(path.startswith("/dave/d/") for path in _paths(found)), _paths(found)
             received[owned] = [rows for sql, rows in shipped if "vfs_lex_entry_ranges" in sql]
     assert received[10] == received[100], received
+
+
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+async def test_a_callers_reach_seeks_the_deltas_and_the_moved_files_inside_its_spans_and_no_others(
+    env_var: str,
+) -> None:
+    """Guards: the planner hashing or scanning every delta range row, or every moved file, for one span.
+
+    bob reads one folder. The statistics are taken while the delta holds one file and nothing has moved, as a
+    day's writes outrun the engine's. After 300 files elsewhere are overwritten and a partial pass runs, and
+    after 300 are moved, each statement that finds his numbers reads, from the range and moved tables, only
+    the rows inside his folder: as many as before any change. Scans are refused, as at scale they cost most.
+    """
+    team = {f"/team/t{n:03d}.md": f"kestrel lantern team {n}\n" for n in range(300)}
+    mine = {f"/mine/m{n}.md": f"kestrel lantern mine {n}\n" for n in range(5)}
+    read: dict[str, int] = {}
+    captured: list[tuple[str, Any]] = []
+
+    def grab(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+        if "vfs_lex_entry_ranges" in statement:
+            captured.append((statement, parameters))
+
+    for change in ("none", "overwrite", "move"):
+        async with _engine_leg(env_var) as storage:
+            entries = [Entry(path=Path(path), content=body) for path, body in {**team, **mine}.items()]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+            assert (await storage.grant(path=Path("/mine"), principal="bob", level="read", authority=SYSTEM)).success
+            assert (await storage.rebuild()).success is True
+            await _refreshed(storage, {"/mine/m0.md": "kestrel lantern mine again\n"})
+            tables = storage._host.tables
+            async with storage._host.engine.begin() as conn:
+                for table in (tables.lex_entry_ranges, tables.lex_drift):
+                    await conn.exec_driver_sql(f"ANALYZE {table.fullname}")
+                    await conn.exec_driver_sql(f"ALTER TABLE {table.fullname} SET (autovacuum_enabled = false)")
+            if change == "overwrite":
+                await _refreshed(storage, {path: f"kestrel lantern again {path}\n" for path in team})
+            elif change == "move":
+                pairs = [ResolvedPair(Path(path), Path(path.replace("/team/", "/team/moved_"))) for path in team]
+                assert (await storage.move(operations=pairs, authority=SYSTEM)).success is True
+            captured.clear()
+            engine = storage._host.engine.sync_engine
+            event.listen(engine, "before_cursor_execute", grab)
+            try:
+                found = await storage.search(query="kestrel lantern", limit=10, authority=BOB)
+            finally:
+                event.remove(engine, "before_cursor_execute", grab)
+            assert found.success is True and sorted(_paths(found)) == sorted(mine), found.errors
+            async with storage._host.engine.connect() as conn:
+                await conn.exec_driver_sql("SET enable_seqscan = off")
+                total = 0
+                for statement, parameters in captured:
+                    explained = "EXPLAIN (ANALYZE, FORMAT JSON) " + statement
+                    plan = (await conn.exec_driver_sql(explained, parameters)).scalar_one()
+                    total += _rows_read_from(plan, ("vfs_lex_entry_ranges", "vfs_lex_drift"))
+            read[change] = total
+    assert read["overwrite"] == read["none"] and read["move"] == read["none"], read
+
+
+def _rows_read_from(plan: Any, tables: tuple[str, ...]) -> int:
+    """The rows every scan of *tables* in a JSON plan returned, before any join filter, over all its loops."""
+    nodes = plan if isinstance(plan, list) else [plan]
+    total = 0
+    for node in nodes:
+        inner = node.get("Plan", node)
+        if inner.get("Relation Name") in tables:
+            total += int(inner.get("Actual Rows", 0)) * int(inner.get("Actual Loops", 1))
+            total += int(inner.get("Rows Removed by Filter", 0))
+        total += _rows_read_from(inner.get("Plans", []), tables)
+    return total

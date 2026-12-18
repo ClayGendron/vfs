@@ -640,7 +640,7 @@ class TestBuildVFSTables:
         # would collide the key — and capped at the tokenizer's byte ceiling.
         assert [c.name for c in tables.lex_docs.primary_key.columns] == ["epoch", "chunk_id"]
         assert [c.name for c in tables.lex_entry_ranges.primary_key.columns] == ["epoch", "entry_path"]
-        assert [c.name for c in tables.lex_drift.primary_key.columns] == ["epoch", "path", "entry_id"]
+        assert [c.name for c in tables.lex_drift.primary_key.columns] == ["path", "epoch", "entry_id"]
         assert [c.name for c in tables.lex_postings.primary_key.columns] == ["epoch", "term", "block_no"]
         assert [c.name for c in tables.lex_df.primary_key.columns] == ["epoch", "term"]
         assert [c.name for c in tables.lex_stats.primary_key.columns] == ["epoch"]
@@ -654,7 +654,7 @@ class TestBuildVFSTables:
         assert [c.name for c in by_name["ix_vfs_lex_docs_entry"].columns] == ["epoch", "entry_id"]
         assert [c.name for c in by_name["ix_vfs_lex_docs_ord"].columns] == ["epoch", "lex_ordinal"]
         range_indexes = {str(index.name): index for index in tables.lex_entry_ranges.indexes}
-        assert [c.name for c in range_indexes["ix_vfs_lex_entry_ranges_entry"].columns] == ["epoch", "entry_id"]
+        assert [c.name for c in range_indexes["ix_vfs_lex_entry_ranges_entry"].columns] == ["entry_id", "epoch"]
         for column in (
             tables.lex_df.c.idf,
             tables.lex_df.c.max_weight,

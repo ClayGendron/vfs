@@ -943,7 +943,8 @@ def build_vfs_tables(
         Column("entry_id", ULIDKey(), nullable=False),
         Column("ord_lo", BigInteger, nullable=False),
         Column("ord_hi", BigInteger, nullable=False),
-        Index("ix_vfs_lex_entry_ranges_entry", "epoch", "entry_id"),
+        # Led by the file, so a read that seeks an epoch's rows by path can reach them only through the key.
+        Index("ix_vfs_lex_entry_ranges_entry", "entry_id", "epoch"),
         schema=schema,
         sqlite_with_rowid=False,
     )
@@ -951,8 +952,9 @@ def build_vfs_tables(
     lex_drift = Table(
         "vfs_lex_drift",
         metadata,
-        Column("epoch", Integer, primary_key=True, autoincrement=False),
+        # Led by the path a search seeks; the epoch-wide seal, relabel and reclaim scan a day's moves.
         Column("path", BytewiseString(MAX_PATH_LENGTH), primary_key=True),
+        Column("epoch", Integer, primary_key=True, autoincrement=False),
         Column("entry_id", ULIDKey(), primary_key=True),
         schema=schema,
         sqlite_with_rowid=False,
