@@ -786,3 +786,35 @@ async def test_a_root_that_keeps_no_tools_has_no_bin() -> None:
     assert str(await run_line(fs, "echo a | wc -c", BOB)).strip() == "2"
     assert not await fs.exec_takes_input("/bin/grep", (), authority=SYSTEM)
     await fs.close()
+
+
+async def test_exec_of_a_directory_beneath_bin_is_the_wrong_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, _spied = _file_system(monkeypatch)
+    assert (await fs.mkdir("/bin/kit", authority=SYSTEM)).success
+    ran = await fs.exec("/bin/kit", [], authority=SYSTEM)
+    assert [error.kind for error in ran.errors] == [ErrorKind.wrong_kind]
+    await fs.close()
+
+
+async def test_exec_answers_a_failed_read_of_the_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.stat("/bin", authority=SYSTEM)).success
+
+    async def refusing(paths):
+        return classified(ErrorKind.backend_unavailable, BIN, detail="no read today")
+
+    monkeypatch.setattr(spied.storage, "stored_tools", refusing)
+    ran = await fs.exec("/bin/shout", ["--text", "x"], authority=SYSTEM)
+    assert [error.kind for error in ran.errors] == [ErrorKind.backend_unavailable]
+    await fs.close()
+
+
+async def test_a_move_or_copy_to_bin_on_a_root_that_keeps_no_tools_is_refused() -> None:
+    fs = AsyncVirtualFileSystem(storage=RecorderStorage(), permissions="read_write")
+    for answer in (
+        await fs.move("/a", "/bin/a", authority=SYSTEM),
+        await fs.copy("/a", "/bin/a", authority=SYSTEM),
+    ):
+        assert [error.kind for error in answer.errors] == [ErrorKind.invalid]
+        assert "no tool is kept" in answer.errors[0].message
+    await fs.close()
