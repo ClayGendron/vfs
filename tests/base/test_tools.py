@@ -258,18 +258,13 @@ async def test_rung_table_across_verbs_whole_paged_own_path_and_read_head() -> N
     st_read = await fs.stat("/bin/t_read", authority=ANN)
     assert st_read.success
     row_read = st_read.one()
-    assert (row_read.path, row_read.kind, row_read.source, row_read.mime_type) == (
-        Path("/bin/t_read"),
-        "file",
-        "text",
-        "text/plain",
-    )
+    assert (row_read.path, row_read.kind, row_read.source) == (Path("/bin/t_read"), "file", "text")
     assert row_read.size_bytes is not None and row_read.size_bytes > 0
     assert row_read.executable is True
     assert row_read.content is None
-    for forbidden in ("version", "vid", "created_at", "updated_at", "content_hash", "render_status", "data"):
-        assert getattr(row_read, forbidden) is None
-        assert forbidden not in row_read.populated
+    # A tool's row is a stored file's row: a version, a hash and the times of its write.
+    for stored in ("version", "vid", "created_at", "updated_at", "content_hash"):
+        assert getattr(row_read, stored) is not None
 
     # read at each rung.
     rd_none = await fs.read("/bin/t_none", authority=ANN)
@@ -288,8 +283,9 @@ async def test_rung_table_across_verbs_whole_paged_own_path_and_read_head() -> N
         fs.tree("/bin/t_read", columns=frozenset({"content"}), authority=ANN),
         fs.glob("*", paths=["/bin/t_read"], columns=frozenset({"content"}), authority=ANN),
     ):
+        # A listing carries no body, at /bin as at any file.
         col_res = await col_call
-        assert col_res.success and col_res.one().content == rd_read.one().content
+        assert col_res.success and col_res.one().content is None
 
     # ls /bin whole and limit=1.
     ls_whole = await fs.ls("/bin", authority=ANN)
@@ -375,11 +371,14 @@ async def test_hidden_tool_is_indistinguishable_from_absent_including_counts_fai
 
     fs_with.add_tool(_make_tool("secret", "Top secret manual.", spy))
     fs_with.add_tool(_make_tool("zzz_secret", "Trailing hidden manual.", spy))
+    # The hidden tools' entries are written by the start before any count begins.
+    assert (await fs_with.stat("/bin", authority=SYSTEM)).success
 
+    # Two storages stamp their own versions and times on the same entries, so those are left out.
     def _signature(res: Any) -> tuple[Any, ...]:
         return (
             res.success,
-            tuple(res.rows),
+            [row.model_dump(exclude={"vid", "created_at", "updated_at", "deleted_at"}) for row in res.rows],
             tuple((e.kind, e.path, e.message) for e in res.errors),
             getattr(res, "next_after", None),
         )
@@ -391,7 +390,6 @@ async def test_hidden_tool_is_indistinguishable_from_absent_including_counts_fai
         lambda f: f.tree("/bin/secret", authority=ANN),
         lambda f: f.glob("*", paths=["/bin/secret"], authority=ANN),
         lambda f: f.grep("secret", paths=["/bin/secret"], authority=ANN),
-        lambda f: f.search("secret", paths=["/bin/secret"], authority=ANN),
         lambda f: f.stat("/bin/secret/x", authority=ANN),
         lambda f: f.read("/bin/secret/x", authority=ANN),
         lambda f: f.ls("/bin/secret/x", authority=ANN),
@@ -419,6 +417,9 @@ async def test_hidden_tool_is_indistinguishable_from_absent_including_counts_fai
         res_without = await probe(fs_without)
         assert _signature(res_with) == _signature(res_without)
         assert len(rec_with.verbs()) == len(rec_without.verbs())
+    # The storage's scoped search answers a hidden file as an absent one, with one statement more at any path.
+    searched = [await f.search("secret", paths=["/bin/secret"], authority=ANN) for f in (fs_with, fs_without)]
+    assert _signature(searched[0]) == _signature(searched[1])
 
     # Deeper path beneath a tool the caller holds list on answers wrong_kind at /bin/<name> for every read verb.
     for deeper_call in (
@@ -449,24 +450,8 @@ async def test_hidden_tool_is_indistinguishable_from_absent_including_counts_fai
 
     visible_read = await sess_with.read("/bin/alpha")
     assert visible_read.success and "Visible tool." in (visible_read.one().content or "")
-    assert await _stamps(fs_with, sess_with, "/bin/alpha") == {}
-
-    # Failed rungs_at answers identically on both file systems with no rows.
-    async def _fail_rungs(*_args: Any, **_kwargs: Any) -> Rungs:
-        return Rungs(ops=(RUNGS_AT,), errors=[classified(ErrorKind.unavailable, Path("/"), detail="db down")])
-
-    monkeypatch.setattr(store_with, "rungs_at", _fail_rungs)
-    monkeypatch.setattr(store_without, "rungs_at", _fail_rungs)
-    for probe in (
-        lambda f: f.stat("/bin/secret", authority=ANN),
-        lambda f: f.read("/bin/secret", authority=ANN),
-        lambda f: f.ls("/bin", authority=ANN),
-        lambda f: f.grep("Top", paths=["/bin"], authority=ANN),
-    ):
-        res_with = await probe(fs_with)
-        res_without = await probe(fs_without)
-        assert not res_with.success and res_with.rows == ()
-        assert _signature(res_with) == _signature(res_without)
+    # A manual read in a session is stamped as any stored file is.
+    assert set(map(str, await _stamps(fs_with, sess_with, "/bin/alpha"))) == {"/bin/alpha"}
 
     assert spy == []
     await fs_with.close()
@@ -571,7 +556,7 @@ async def test_anonymous_caller_at_none_and_list_postures() -> None:
 
 
 async def test_mixed_batch_stat_and_read_group_catalogue_paths() -> None:
-    """Mutant: drop catalogue paths from batches or call rungs_at per target."""
+    """Mutant: drop the entries of /bin from a batch, or show a hidden one."""
     storage = InMemoryStorage()
     fs = AsyncVirtualFileSystem(storage=storage)
     assert (await fs.write(path="/docs/a.md", content="stored", parents=True, authority=SYSTEM)).success
@@ -580,28 +565,15 @@ async def test_mixed_batch_stat_and_read_group_catalogue_paths() -> None:
     assert (await fs.set_posture("/bin", "none", authority=SYSTEM)).success
     assert (await fs.grant("/bin/vis", "ann", "read", authority=SYSTEM)).success
 
-    calls = 0
-    real_rungs_at = storage.rungs_at
-
-    async def _counted_rungs_at(*args: Any, **kwargs: Any) -> Rungs:
-        nonlocal calls
-        calls += 1
-        return await real_rungs_at(*args, **kwargs)
-
-    storage.rungs_at = _counted_rungs_at  # type: ignore[method-assign]
-
     targets = ["/docs/a.md", "/bin/vis", "/bin/hid", "/bin/absent"]
     st = await fs.stat(paths=targets, authority=ANN)
-    assert calls == 1
     assert st.paths == ("/docs/a.md", "/bin/vis")
     assert [(e.kind, e.path) for e in st.errors] == [
         (ErrorKind.not_found, Path("/bin/hid")),
         (ErrorKind.not_found, Path("/bin/absent")),
     ]
 
-    calls = 0
     rd = await fs.read(paths=targets, authority=ANN)
-    assert calls == 1
     assert {str(r.path): r.content for r in rd.rows}["/docs/a.md"] == "stored"
     assert "Visible tool." in ({str(r.path): r.content for r in rd.rows}["/bin/vis"] or "")
     assert [(e.kind, e.path) for e in rd.errors] == [
@@ -612,52 +584,38 @@ async def test_mixed_batch_stat_and_read_group_catalogue_paths() -> None:
 
 
 async def test_unscoped_verbs_mounts_versions_range_version_and_locate() -> None:
-    """Mutant: leak tools into unscoped walks, mounts(), versions, or locate(exists=True)."""
+    """Mutant: hide stored entries from unscoped walks, mount /bin, or answer a tool's versions apart from a file's."""
     fs = AsyncVirtualFileSystem()
     fs.add_tool(_make_tool("word_count", "Count words in text."))
     assert (await fs.write(path="/docs/note.md", content="Count words here.", parents=True, authority=SYSTEM)).success
 
-    assert all(not str(p).startswith("/bin") for p in (await fs.glob("**", authority=SYSTEM)).paths)
-    assert all(not str(p).startswith("/bin") for p in (await fs.grep("Count", authority=SYSTEM)).paths)
+    # The entries of /bin are the root storage's rows, so the unscoped walks reach them.
+    assert Path("/bin/word_count") in (await fs.glob("**", authority=SYSTEM)).paths
+    assert Path("/bin/word_count") in (await fs.grep("Count words", authority=SYSTEM)).paths
 
     ls_root = await fs.ls("/", authority=SYSTEM)
     assert "/bin" in ls_root.paths and "/bin/word_count" not in ls_root.paths
     tree_root = await fs.tree("/", authority=SYSTEM)
-    assert "/bin" in tree_root.paths and "/bin/word_count" not in tree_root.paths
+    assert "/bin" in tree_root.paths and "/bin/word_count" in tree_root.paths
 
     assert all(m.path != Path("/bin") for m in fs.mounts())
 
     vers = await fs.versions("/bin/word_count", authority=SYSTEM)
-    assert not vers.success and [(e.kind, e.path) for e in vers.errors] == [
-        (ErrorKind.not_found, Path("/bin/word_count"))
-    ]
+    assert vers.success and [row.version for row in vers.rows] == [1]
 
     full_manual = (await fs.read("/bin/word_count", authority=SYSTEM)).one().content
     assert full_manual is not None
     sliced = await fs.read("/bin/word_count", range=(0, 11), authority=SYSTEM)
     assert sliced.success
     srow = sliced.one()
-    assert (srow.content, srow.range_start, srow.range_length, srow.range_verified) == (
-        full_manual[:11],
-        0,
-        11,
-        False,
-    )
+    assert (srow.content, srow.range_start, srow.range_length) == (full_manual[:11], 0, 11)
 
-    # verify=False ignored; columns naming data delivers nothing.
     assert (await fs.read("/bin/word_count", verify=False, authority=SYSTEM)).one().content == full_manual
-    data_only = (await fs.read("/bin/word_count", columns=frozenset({"data"}), authority=SYSTEM)).one()
-    assert data_only.data is None and "data" not in data_only.populated
+    assert (await fs.read("/bin/word_count", version=1, authority=SYSTEM)).one().content == full_manual
 
-    # version= answers not_found at the tool's path.
-    ver_read = await fs.read("/bin/word_count", version=1, authority=SYSTEM)
-    assert not ver_read.success and [(e.kind, e.path) for e in ver_read.errors] == [
-        (ErrorKind.not_found, Path("/bin/word_count"))
-    ]
-
-    # locate names the root mount; exists=True answers absent as the storage does.
+    # locate names the root mount, and the entry exists there.
     loc = await fs.locate("/bin/word_count", exists=True, authority=SYSTEM)
-    assert (loc.mount, loc.exists, loc.kind) == ("/", False, None)
+    assert (loc.mount, loc.exists, loc.kind) == ("/", True, "file")
     await fs.close()
 
 
@@ -701,15 +659,16 @@ async def test_grant_between_pages_modes_shadowed_rows_mutations_and_storage_cap
     at_contrib = (await fs.stat("/bin/a_tool", columns=mode_cols, authority=ANN)).one()
     assert (at_contrib.can_read, at_contrib.can_write, at_contrib.executable) == (True, False, True)
 
-    # Mutations at /bin/x are vfs.invalid; set_posture and grant succeed and report face paths.
+    # A caller's mutation beneath /bin is refused by the storage's cap, at contribute too; the system's is taken.
     for mut in (
-        fs.write(path="/bin/x", content="nope", authority=SYSTEM),
-        fs.edit("/bin/x", old="a", new="b", authority=SYSTEM),
-        fs.delete("/bin/x", authority=SYSTEM),
-        fs.mkdir("/bin/x", authority=SYSTEM),
+        fs.write(path="/bin/a_tool", content="nope", authority=ANN),
+        fs.edit("/bin/a_tool", old="First", new="Last", authority=ANN),
+        fs.delete("/bin/a_tool", authority=ANN),
+        fs.mkdir("/bin/a_tool/x", authority=ANN),
     ):
         res = await mut
-        assert not res.success and [e.kind for e in res.errors] == [ErrorKind.invalid]
+        assert not res.success and [e.kind for e in res.errors] == [ErrorKind.permission_denied], res.errors
+    assert (await fs.write(path="/bin/x", content="the system's", authority=SYSTEM)).success
 
     listed_grants = await fs.grants("/bin/a_tool", authority=SYSTEM)
     assert listed_grants.success
@@ -717,7 +676,7 @@ async def test_grant_between_pages_modes_shadowed_rows_mutations_and_storage_cap
     assert all(not g.path_prefix.startswith("/.vfs/") for g in (listed_grants.grants or ()))
     await fs.close()
 
-    # Shadowed root storage rows at /bin/x are hidden and never appear in tree / drained at limit=1.
+    # A root storage's own rows at /bin, written before it was a root.
     reused = InMemoryStorage()
     seeder = AsyncVirtualFileSystem()
     await seeder.add_mount(reused, "/stage", owned=False, authority=SYSTEM)
@@ -728,80 +687,27 @@ async def test_grant_between_pages_modes_shadowed_rows_mutations_and_storage_cap
 
     rooted = AsyncVirtualFileSystem(storage=reused)
     rooted.add_tool(_make_tool("real_tool", "Real tool."))
-    assert [e.kind for e in (await rooted.read("/bin/a", authority=SYSTEM)).errors] == [ErrorKind.not_found]
-    assert _tools_of((await rooted.ls("/bin", authority=SYSTEM)).paths) == ("/bin/real_tool",)
+    # Rows stored at /bin are no longer shadowed: they stand beside the tools as stored files.
+    assert (await rooted.read("/bin/a", authority=SYSTEM)).one().content == "a"
+    assert _tools_of((await rooted.ls("/bin", authority=SYSTEM)).paths) == (
+        "/bin/a",
+        "/bin/b",
+        "/bin/c",
+        "/bin/real_tool",
+    )
     whole_tree = await rooted.tree("/", authority=SYSTEM)
     drained_tree = await _drain_tree(rooted, "/", limit=1, authority=SYSTEM)
-    assert tuple(drained_tree) == whole_tree.rows
-    assert all(not str(r.path).startswith("/bin/") for r in whole_tree.rows)
+    assert [row.path for row in drained_tree] == [row.path for row in whole_tree.rows]
+    assert Path("/bin/a") in whole_tree.paths and Path("/bin/real_tool") in whole_tree.paths
     await rooted.close()
 
-    # Storage that declares no grant verb shows every tool.
-    class _NoGrantStorage:
-        name = "no-grants"
-        description = "Storage declaring no grant verbs."
-
-        def capabilities(self) -> frozenset[Op]:
-            return frozenset({"read", "stat", "ls", "tree", "glob", "grep"})
-
-        async def read(self, **_kwargs: Any) -> Rows[Any]:
-            return Rows(ops=("read",))
-
-        async def stat(self, **_kwargs: Any) -> Rows[Any]:
-            return Rows(ops=("stat",))
-
-        async def ls(self, **_kwargs: Any) -> Rows[Any]:
-            return Rows(ops=("ls",))
-
-        async def tree(self, **_kwargs: Any) -> Rows[Any]:
-            return Rows(ops=("tree",))
-
-        async def glob(self, **_kwargs: Any) -> Rows[Any]:
-            return Rows(ops=("glob",))
-
-        async def grep(self, **_kwargs: Any) -> Rows[Any]:
-            return Rows(ops=("grep",))
-
-    fs_open = AsyncVirtualFileSystem(storage=_NoGrantStorage())
-    with pytest.raises(ValueError, match="no tool is kept by this file system's root storage, _NoGrantStorage"):
+    # A root that keeps no tool entries has no /bin: it takes no tool, and exec of a shipped word answers 126.
+    fs_open = AsyncVirtualFileSystem(storage=RecorderStorage())
+    with pytest.raises(ValueError, match="no tool is kept by this file system's root storage, RecorderStorage"):
         fs_open.add_tool(_make_tool("open_tool", "Open."))
-    assert Path("/bin/wc") in (await fs_open.ls("/bin", authority=ANN)).paths
-    assert "wc" in ((await fs_open.read("/bin/wc", authority=ANN)).one().content or "")
+    ran = await fs_open.exec("/bin/wc", authority=ANN)
+    assert ran.exit_code == 126 and [e.kind for e in ran.errors] == [ErrorKind.unsupported]
     await fs_open.close()
-
-    # Storage that declares grant without rungs_at answers vfs.unsupported for registered and absent alike.
-    class _GrantsNoRungs(_NoGrantStorage):
-        name = "grants-no-rungs"
-
-        def capabilities(self) -> frozenset[Op]:
-            return frozenset({"read", "stat", "ls", "tree", "glob", "grep", "grant", "grants", "traverse", "search"})
-
-        async def grant(self, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
-            return Outcome(ops=("grant",))
-
-    fs_unsup = AsyncVirtualFileSystem(storage=_GrantsNoRungs())
-    for call in (
-        lambda: fs_unsup.ls("/bin", authority=ANN),
-        lambda: fs_unsup.stat("/bin", authority=ANON),
-        lambda: fs_unsup.stat("/bin/wc", authority=ANN),
-        lambda: fs_unsup.stat("/bin/absent", authority=ANN),
-        lambda: fs_unsup.stat(paths=["/bin/wc", "/bin/absent"], authority=ANN),
-        lambda: fs_unsup.read("/bin/wc", authority=ANN),
-        lambda: fs_unsup.read("/bin/absent", authority=ANN),
-        lambda: fs_unsup.glob("*", paths=["/bin"], authority=ANN),
-        lambda: fs_unsup.grep("Usage", paths=["/bin"], authority=ANN),
-        lambda: fs_unsup.traverse("outbound", "/bin", authority=ANON),
-        lambda: fs_unsup.traverse("outbound", "/bin/wc", authority=ANN),
-        lambda: fs_unsup.search("lines", paths=["/bin"], authority=ANN),
-    ):
-        res = await call()
-        assert not res.success and [e.kind for e in res.errors] == [ErrorKind.unsupported]
-    await fs_unsup.close()
-
-    # RecorderStorage answers rungs_at with read_write so kernel double tests see every tool.
-    rec_fs = AsyncVirtualFileSystem(storage=RecorderStorage())
-    assert Path("/bin/wc") in (await rec_fs.ls("/bin", authority=ANN)).paths
-    await rec_fs.close()
 
 
 async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_errors() -> None:
