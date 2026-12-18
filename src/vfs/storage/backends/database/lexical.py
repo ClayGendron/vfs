@@ -817,9 +817,31 @@ def _piece_range_arms(
             inside = and_(
                 _epochs_in(ranges.c.epoch, deltas, profile), ranges.c.entry_path > lo, ranges.c.entry_path < hi
             )
-            arms.append(_range_arm(ranges).select_from(pinned_join(rows, ranges, inside, profile)))
+            joined, at = _sought(rows, ranges, inside, ranges.c.entry_path, profile, name=f"{alias}_delta")
+            arms.append(_range_arm(at).select_from(joined))
         arms.append(_moved_arm(tables, rows, lambda moved: and_(moved > lo, moved < hi), base, deltas, profile))
     return arms
+
+
+def _sought(
+    rows: FromClause,
+    table: Table,
+    within: ColumnElement[bool],
+    order: ColumnElement[Any],
+    profile: DialectProfile,
+    *,
+    name: str,
+) -> tuple[FromClause, FromClause]:
+    """*rows* joined to the rows of *table* each one seeks *within*, and what the join's columns are read from.
+
+    Where the engine takes a lateral subquery the seek is one, ordered so
+    the planner cannot flatten it into a scan of every row of *table*
+    that it misjudges as few; elsewhere a pinned join drives it.
+    """
+    if profile.target_seek == "lateral":
+        sought = select(table).where(within).order_by(order).lateral(name)
+        return rows.join(sought, true()), sought
+    return pinned_join(rows, table, within, profile), table
 
 
 def _moved_arm(
@@ -839,8 +861,9 @@ def _moved_arm(
     drift, ranges = tables.lex_drift, tables.lex_entry_ranges
     at = ranges.alias("moved_at")
     into = and_(drift.c.epoch.in_([0, base]), within(drift.c.path))
-    on = and_(_epochs_in(at.c.epoch, [base, *deltas], profile), at.c.entry_id == drift.c.entry_id)
-    return _range_arm(at).select_from(pinned_join(pinned_join(rows, drift, into, profile), at, on, profile))
+    joined, moved = _sought(rows, drift, into, drift.c.path, profile, name="moved")
+    on = and_(_epochs_in(at.c.epoch, [base, *deltas], profile), at.c.entry_id == moved.c.entry_id)
+    return _range_arm(at).select_from(pinned_join(joined, at, on, profile))
 
 
 def _open_range_arm(
@@ -934,8 +957,9 @@ def _restated_range_arms(
         _moved_arm(tables, found, lambda moved: and_(*inside(moved)), base, deltas, profile),
     ]
     if deltas:
-        on = and_(_epochs_in(ranges.c.epoch, deltas, profile), *inside(ranges.c.entry_path))
-        arms.append(_range_arm(ranges).select_from(found.join(ranges, on)))
+        within = and_(_epochs_in(ranges.c.epoch, deltas, profile), *inside(ranges.c.entry_path))
+        joined, at = _sought(found, ranges, within, ranges.c.entry_path, profile, name="read_delta")
+        arms.append(_range_arm(at).select_from(joined))
     return arms
 
 

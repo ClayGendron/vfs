@@ -926,7 +926,8 @@ def test_a_reading_callers_lexical_statement_seeks_the_spans_it_restates_and_is_
         text, values = str(compiled), list(compiled.params.values())
         # The empty multirange a caller of no rows starts from, then the widened, sealed and joined pieces.
         assert text.count(f"{owner}vfs_path_multirange(") == 4 and "AS restated(r))" in text
-        assert text.count("FROM spans JOIN LATERAL") == 1 and text.count(f"FROM spans JOIN {owner}vfs_lex_drift") == 1
+        # The base's first and last numbers, then the moved files, each sought from the spans.
+        assert text.count("FROM spans JOIN LATERAL") == 2 and text.count(f"FROM {owner}vfs_lex_drift") == 1
         assert (
             text.count(f") - {owner}vfs_path_multirange(") == 1 and text.count(f") + {owner}vfs_path_multirange(") == 2
         )

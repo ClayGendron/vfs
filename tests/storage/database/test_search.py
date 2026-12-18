@@ -2982,8 +2982,8 @@ async def test_a_callers_reach_seeks_the_deltas_and_the_moved_files_inside_its_s
 ) -> None:
     """Guards: the planner hashing or scanning every delta range row, or every moved file, for one span.
 
-    bob reads one folder. The statistics are taken while the delta holds one file and nothing has moved, as a
-    day's writes outrun the engine's. After 300 files elsewhere are overwritten and a partial pass runs, and
+    bob reads one folder. The statistics are taken at the rebuild, before any delta or move, as a day's
+    writes outrun the engine's. After 300 files elsewhere are overwritten and a partial pass runs, and
     after 300 are moved, each statement that finds his numbers reads, from the range and moved tables, only
     the rows inside his folder: as many as before any change. Scans are refused, as at scale they cost most.
     """
@@ -3003,12 +3003,12 @@ async def test_a_callers_reach_seeks_the_deltas_and_the_moved_files_inside_its_s
             assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
             assert (await storage.grant(path=Path("/mine"), principal="bob", level="read", authority=SYSTEM)).success
             assert (await storage.rebuild()).success is True
-            await _refreshed(storage, {"/mine/m0.md": "kestrel lantern mine again\n"})
             tables = storage._host.tables
             async with storage._host.engine.begin() as conn:
                 for table in (tables.lex_entry_ranges, tables.lex_drift):
                     await conn.exec_driver_sql(f"ANALYZE {table.fullname}")
                     await conn.exec_driver_sql(f"ALTER TABLE {table.fullname} SET (autovacuum_enabled = false)")
+            await _refreshed(storage, {"/mine/m0.md": "kestrel lantern mine again\n"})
             if change == "overwrite":
                 await _refreshed(storage, {path: f"kestrel lantern again {path}\n" for path in team})
             elif change == "move":
