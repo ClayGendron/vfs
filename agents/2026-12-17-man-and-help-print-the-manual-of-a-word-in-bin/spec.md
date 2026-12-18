@@ -1,6 +1,6 @@
 # `man` and `help` print the manual of a word in `/bin`
 
-A draft, written on 2026-12-17 against the branch `claude/dreamy-clarke-8bngqn`, whose `src/` and `crates/` are those of spec 5's branch at `e47f0f02`. It is not reviewed, and nothing is built. It is work found while [part 7 of spec 6](../2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/part-7-every-wasiverse-word-is-listed-in-bin-with-its-manual.md) was written and reviewed, and it is outside that spec's parts. Part 7 does not wait for this: a word's manual is reached by `cat /bin/<word>` and `<word> --help`.
+A draft, written on 2026-12-17 against the branch `claude/dreamy-clarke-8bngqn`, whose `src/` and `crates/` are those of spec 5's branch at `e47f0f02`. It names no wasiverse commit; its claims about wasiverse were read on 2026-12-18 against wasiverse on `wasiverse-build` at `75c8eeb`, 266 commits after the `b79f2eb` its parent part 7 was checked against, by reading alone; no probe was run, and the text has not been reviewed since. It is not reviewed, and nothing is built. It is work found while [part 7 of spec 6](../2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/part-7-every-wasiverse-word-is-listed-in-bin-with-its-manual.md) was written and reviewed, and it is outside that spec's parts. Part 7 does not wait for this: a word's manual is reached by `cat /bin/<word>` and `<word> --help`.
 
 ## The outcome wanted
 
@@ -58,6 +58,7 @@ In: `crates/vfs-shell/src/programs/man.rs`, the `help` builtin in `crates/vfs-sh
 - Nothing was run for this spec beyond part 7's probe of today's two answers.
 - Whether a builtin of the machine can make a verb call where `help` runs was read no further than `man`'s `prog`, which can; `help` is a builtin and holds the shell, not a `Prog`.
 - How `man -k` and `help -d` treat a word of `/bin` was not read.
+- The one claim about wasiverse, that a wasiverse word has a manual `cat /bin/<word>` prints, rests on part 7. At `75c8eeb` wasiverse's specification 224 is built on `wasiverse-build` (`a6ea535`) and not released: each of the 31 names has a manual, 27 texts in all, readable by `manual(name)` whether or not the program is installed (READ, `crates/wasiverse-manifest/artifacts.toml`, `python/wasiverse/_artifacts.py:168-183`); no manual was read through vfs, and no probe was run again. That a word whose program is not installed answers "No manual entry" is part 7's choice to list no such word, not a limit of wasiverse's `manual`.
 
 ## Choices to confirm
 
