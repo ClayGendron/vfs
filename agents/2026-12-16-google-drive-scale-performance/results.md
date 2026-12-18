@@ -274,7 +274,7 @@ Each cell is regressions / improvements.
 |---|---|---|---|---|---|---|---|---|---|---|
 | `fresh` | 0 / 2 | 1 / 2 | 4 / 4 |  |  | 4 / 0 | 2 / 1 | 2 / 1 | 7 / 1 | 0 / 1 |
 | `glob` | 3 / 3 | 6 / 0 | 3 / 0 |  | 6 / 0 | 3 / 0 | 5 / 0 | 6 / 0 | 6 / 0 |  |
-| `graph` | 0 / 11 | 0 / 11 | 2 / 0 |  | 0 / 7 | 2 / 0 | 0 / 7 | 7 / 0 | 7 / 0 |  |
+| `graph` | 0 / 11 | 0 / 11 | 2 / 0 |  | 0 / 7 |  | 0 / 7 | 7 / 0 | 7 / 0 |  |
 | `grep` | 0 / 4 |  | 4 / 1 |  |  | 5 / 0 |  | 5 / 0 | 5 / 0 |  |
 | `group` | 0 / 1 | 0 / 1 | 0 / 1 |  |  | 0 / 1 | 0 / 1 | 0 / 1 | 0 / 1 | 0 / 1 |
 | `hostile` | 3 / 0 |  |  |  |  |  |  | 1 / 0 |  |  |
@@ -326,25 +326,11 @@ Each cell is regressions / improvements.
 
 Each cell is regressions / improvements.
 
-| Front | blocks | bytes_received | largest_flight_received | largest_flight_sent | round_trips | statements |
-|---|---|---|---|---|---|---|
-| `graph` | 0 / 1 | 0 / 5 | 6 / 0 | 4 / 0 | 0 / 12 | 0 / 12 |
-| `traverse` |  | 0 / 1 | 1 / 0 |  | 0 / 2 | 0 / 2 |
-| `vector` |  |  |  | 0 / 1 |  |  |
-
-```
-graph_meet_4_seeds_cluster_large                 largest_flight_received  57070 -> 113270 1.98x
-traverse_neighborhood_d2_gdrive_1000             largest_flight_received  6671 -> 13230 1.98x
-graph_neighborhood_d2_l128_cluster               largest_flight_received  263752 -> 522253 1.98x
-graph_neighborhood_d6_l128_cluster               largest_flight_received  263752 -> 522253 1.98x
-graph_neighborhood_d2_l128_hub                   largest_flight_sent      2852 -> 5646 1.98x
-graph_neighborhood_d6_l128_hub                   largest_flight_sent      2852 -> 5646 1.98x
-graph_neighborhood_d2_l128_cluster               largest_flight_sent      1818 -> 3578 1.97x
-graph_neighborhood_d6_l128_cluster               largest_flight_sent      1818 -> 3578 1.97x
-graph_meet_4_seeds_cluster                       largest_flight_received  25051 -> 47052 1.88x
-graph_neighborhood_d2_l10_cluster                largest_flight_received  11907 -> 13776 1.16x
-graph_neighborhood_d6_l10_cluster                largest_flight_received  11907 -> 13776 1.16x
-```
+| Front | blocks | bytes_received | largest_flight_sent | round_trips | statements |
+|---|---|---|---|---|---|
+| `graph` | 0 / 1 | 0 / 5 |  | 0 / 12 | 0 / 12 |
+| `traverse` |  | 0 / 1 |  | 0 / 2 | 0 / 2 |
+| `vector` |  |  | 0 / 1 |  |  |
 
 ### sqlite: `1bc11eba` against `29591618`
 

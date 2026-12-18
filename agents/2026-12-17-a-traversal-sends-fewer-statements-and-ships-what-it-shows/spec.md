@@ -97,7 +97,7 @@ Reviewed on 2026-12-18 between `e10c263e` and `687c3837`, with the fixes that fo
 - 4,500 random calls on SQLite, PostgreSQL 16 and the generic floor gave the base's answer in every field, and no leak.
 - Two guards no test held now have tests, each seen failing against its mutant. One docstring sentence and one comment were corrected.
 - On PostgreSQL 16 the fetch after the walk, with both ends named, reads up to 13 times the blocks on small lists (39 against 3) and at most twice on large ones. Three one-direction rows of the benchmark rise by 36 to 132 blocks, under the gate's floor. Accepted, with the reason in the record's finding 6.
-- The strict gate fails 11 lines on PostgreSQL, each the largest single flight of a `neighborhood` or `meet` row, because two statements' rows now travel in one flight. Round trips, bytes received and modelled network time fall on every one. No accepted entry was added; the lines wait for a ruling.
+- The strict gate failed 11 lines on PostgreSQL, each the largest single flight of a `neighborhood` or `meet` row, because two statements' rows now travel in one flight. Round trips, bytes received and modelled network time fall on every one. The 11 lines were accepted on review on 2026-12-18 as bounded entries of `bench/accepted.py`, and the gate passes on both engines with them.
 - Found on the base and written as specs of their own: a caller with whole read rights on PostgreSQL is served a generic plan from its sixth call on a connection, and two embed tests fail when coverage measures one module.
 
 ## Not checked

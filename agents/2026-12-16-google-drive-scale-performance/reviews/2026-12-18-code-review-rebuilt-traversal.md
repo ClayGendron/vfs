@@ -60,7 +60,7 @@ Against the base's result file `fb642216`, with the fixed head's result `08047ac
 
 The cause is the change's purpose: the two statements of a level, and their rows, now travel as one flight. On every one of these rows the round trips, the bytes received and the modelled network time fall, on all four network profiles. The extra round trips a large flight costs while the connection's window opens rise by 1 on four rows (the two `meet` rows and the two `l128_cluster` rows) and are inside the modelled times above. Over the 18 `traverse` and `graph` rows both files hold, the modelled cross-region time falls from 8,814 ms to 7,793 ms.
 
-No entry was added to `bench/accepted.py`. The 11 lines stay failing until a ruling: accept each with a bound, or change the rule so that the largest flight gates only where the round trips did not fall.
+The 11 lines were accepted on review on 2026-12-18 as entries of `bench/accepted.py`, each bounded about a tenth above the value measured at `08047ac4`; with them the gate exits 0 on both engines. The rule itself, the largest flight gating where the round trips fell, is left as it is and is a decision of the benchmark's spec.
 
 ## Checks that found nothing
 
