@@ -1,0 +1,14 @@
+== M6 mutant rc=1
+FAILED tests/storage/database/test_traverse.py::TestStatements::test_the_generic_floor_sends_one_hop_statement_per_direction_per_clause
+1 failed, 231 deselected in 0.51s
+== M6 tree rc=0
+1 passed, 231 deselected in 0.50s
+mutant import: /tmp/claude-0/s/369549116152/scratchpad/agents/fix139w/mut/vfs/storage/backends/database/traverse.py
+== M11 mutant rc=1
+FAILED tests/storage/database/test_traverse.py::test_the_induced_fetch_counts_its_type_list_against_the_binds[outbound-profile0-dialect0-32766]
+FAILED tests/storage/database/test_traverse.py::test_the_induced_fetch_counts_its_type_list_against_the_binds[outbound-profile1-dialect1-32767]
+FAILED tests/storage/database/test_traverse.py::test_the_induced_fetch_counts_its_type_list_against_the_binds[neighborhood-profile0-dialect0-32766]
+FAILED tests/storage/database/test_traverse.py::test_the_induced_fetch_counts_its_type_list_against_the_binds[neighborhood-profile1-dialect1-32767]
+4 failed, 228 deselected in 0.48s
+== M11 tree rc=0
+4 passed, 228 deselected in 0.36s
