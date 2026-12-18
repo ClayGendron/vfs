@@ -1,0 +1,12 @@
+=== pr138 outbound chain d12, system
+-- attempt 0: total 109 blocks, 18 statements, nodes 13 edges 12
+-- attempt 1: total 91 blocks, 5 statements, nodes 13 edges 12
+84 12 12 SELECT vfs_edges.source_id, vfs_edges.target_id, vfs_edges.edge_type, vfs_edges.weight, vfs_edges.distance, vfs_entries.entry_id, vfs_entries.content_hash, vfs_entries.created_at, vfs_entries.deleted_at, vfs_entries.everyone_level, vfs_entries.executable, vfs_entries.kind, vfs_entries.mime_type, vfs_entries.owner_id, vfs_entries.path, vfs_entries.render_status, vfs_entries.size_bytes, vfs
+4 1 1 SELECT vfs_entries.entry_id, vfs_entries.content_hash, vfs_entries.created_at, vfs_entries.deleted_at, vfs_entries.everyone_level, vfs_entries.executable, vfs_entries.kind, vfs_entries.mime_type, vfs_entries.owner_id, vfs_entries.path, vfs_entries.render_status, vfs_entries.size_bytes, vfs_entries.source, vfs_entries.updated_at, vfs_entries.version FROM vfs_entries WHERE vfs_entries.path IN 
+3 1 0 SELECT vfs_edges.source_id, vfs_edges.target_id, vfs_edges.edge_type, vfs_edges.weight, vfs_edges.distance FROM vfs_edges WHERE vfs_edges.source_id IN ($2::UUID) AND vfs_edges.edge_type != $1::VARCHAR
+=== pr139 outbound chain d12, system
+-- attempt 0: total 148 blocks, 18 statements, nodes 13 edges 12
+-- attempt 1: total 127 blocks, 5 statements, nodes 13 edges 12
+84 12 12 SELECT vfs_edges.source_id, vfs_edges.target_id, vfs_edges.edge_type, vfs_edges.weight, vfs_edges.distance, vfs_entries.entry_id, vfs_entries.content_hash, vfs_entries.created_at, vfs_entries.deleted_at, vfs_entries.everyone_level, vfs_entries.executable, vfs_entries.kind, vfs_entries.mime_type, vfs_entries.owner_id, vfs_entries.path, vfs_entries.render_status, vfs_entries.size_bytes, vfs
+39 1 0 SELECT vfs_edges.source_id, vfs_edges.target_id, vfs_edges.edge_type, vfs_edges.weight, vfs_edges.distance FROM vfs_edges WHERE vfs_edges.source_id IN ($2::UUID) AND vfs_edges.target_id IN ($3::UUID, $4::UUID, $5::UUID, $6::UUID, $7::UUID, $8::UUID, $9::UUID, $10::UUID, $11::UUID, $12::UUID, $13::UUID, $14::UUID, $15::UUID) AND vfs_edges.edge_type != $1::VARCHAR
+4 1 1 SELECT vfs_entries.entry_id, vfs_entries.content_hash, vfs_entries.created_at, vfs_entries.deleted_at, vfs_entries.everyone_level, vfs_entries.executable, vfs_entries.kind, vfs_entries.mime_type, vfs_entries.owner_id, vfs_entries.path, vfs_entries.render_status, vfs_entries.size_bytes, vfs_entries.source, vfs_entries.updated_at, vfs_entries.version FROM vfs_entries WHERE vfs_entries.path IN 

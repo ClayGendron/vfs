@@ -22,6 +22,7 @@ residue on an ephemeral-data stack, cleared by ``compose down``.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import os
 import shutil
@@ -51,12 +52,12 @@ from tests.support.partial_callers import BOB, SYSTEM
 from tests.support.plan_store import PlanBackend
 from tests.support.replay_contract import ReplayContract
 from tests.support.server_schemas import server_storage
-from tests.support.statements import is_statistics_statement
+from tests.support.statements import is_statistics_statement, recorded
 from tests.support.storage_contract import StorageContract
 from tests.support.vid_contract import VidContract
 from vfs.authority import Authority, Principal
 from vfs.embedding import HashEmbeddingProvider
-from vfs.models import Entry
+from vfs.models import Edge, Entry
 from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
@@ -1229,3 +1230,119 @@ class TestPostgresCallerOfManyGrants:
                 assert shown.isdisjoint({"/users/u001", "/users/u042", "/users/u043"})
             after_grep = await storage.grep(pattern="needle", authority=alice)
             assert after_grep.success is True and len(after_grep.rows) == 39
+
+
+_TRAVERSE_LEGS = [
+    pytest.param("sqlite", id="sqlite"),
+    pytest.param("VFS_TEST_POSTGRES_URL", id="postgres", marks=pytest.mark.postgres),
+]
+
+# A chain a → b → c → d → e, with x → b beside it: every level of a walk from a has its own nodes.
+_CHAIN: Final = ("/t/a.md", "/t/b.md", "/t/c.md", "/t/d.md", "/t/e.md")
+
+
+def _traverse_storage(leg: str) -> AbstractAsyncContextManager[DatabaseStorage]:
+    return _closing(InMemoryStorage()) if leg == "sqlite" else _server_storage(leg)
+
+
+async def _traverse_chain(storage: DatabaseStorage) -> None:
+    paths = (*_CHAIN, "/t/x.md")
+    assert (await storage.write(entries=[Entry(path=Path(p), content="x") for p in paths], parents=True)).success
+    pairs = [*itertools.pairwise(_CHAIN), ("/t/x.md", "/t/b.md")]
+    edges = [Edge(source=Path(a), target=Path(b), edge_type="refs") for a, b in pairs]
+    assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+
+
+def _selects(statements: list[str]) -> list[str]:
+    return [sql for sql in statements if sql.lstrip().upper().startswith(("SELECT", "WITH"))]
+
+
+def _hops(statements: list[str]) -> list[str]:
+    return [sql for sql in statements if "vfs_edges" in sql and "vfs_entries" in sql]
+
+
+class TestTraverseStatements:
+    """What a walk sends, counted by the statement spy on each engine: statements and rows, never a clock."""
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_a_level_that_follows_both_directions_is_one_hop_statement(self, leg: str) -> None:
+        """Guards: the two directions of a level sent as two statements, one round trip each."""
+        async with _traverse_storage(leg) as storage:
+            await _traverse_chain(storage)
+            walked = recorded(storage)
+            answer = await storage.traverse(method="neighborhood", path=Path(_CHAIN[0]), depth=3, limit=None)
+            assert {str(node.path): node.depth for node in answer.nodes} == {
+                "/t/a.md": 0,
+                "/t/b.md": 1,
+                "/t/c.md": 2,
+                "/t/x.md": 2,
+                "/t/d.md": 3,
+            }
+            assert len(_hops(walked)) == 3
+            walked.clear()
+            met = await storage.traverse(method="meet", paths=[Path(_CHAIN[0]), Path(_CHAIN[3])], depth=None)
+            assert {str(node.path) for node in met.nodes} == set(_CHAIN[:4])
+            assert len(_hops(walked)) == 2
+            walked.clear()
+            single = await storage.traverse(method="outbound", path=Path(_CHAIN[0]), depth=3, limit=None)
+            assert len(single.nodes) == 4 and len(_hops(walked)) == 3
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_the_default_call_beside_a_much_linked_node_fetches_only_the_edges_it_has_not_seen(
+        self, leg: str
+    ) -> None:
+        """Guards: the induced fetch selecting every edge of an unexpanded node and judging the far end in Python.
+
+        The leaf's two neighbours are unexpanded; the one edge between them is the only edge the hop
+        did not see, whichever way the walk goes, and the much-linked neighbour's 200 others are not shown.
+        """
+        async with _traverse_storage(leg) as storage:
+            leaf, linked, other = "/m/leaf.md", "/m/linked.md", "/m/other.md"
+            fan = [f"/m/f{i:03d}.md" for i in range(200)]
+            entries = [Entry(path=Path(p), content="x") for p in (leaf, linked, other, *fan)]
+            assert (await storage.write(entries=entries, parents=True)).success is True
+            pairs = [(linked, leaf), (other, leaf), (linked, other), *((linked, p) for p in fan)]
+            edges = [Edge(source=Path(a), target=Path(b), edge_type="refs") for a, b in pairs]
+            assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+            for method in ("neighborhood", "inbound"):
+                shipped = _Fetched(storage)
+                try:
+                    answer = await storage.traverse(method=method, path=Path(leaf))
+                finally:
+                    shipped.close()
+                assert [str(node.path) for node in answer.nodes] == [leaf, linked, other]
+                shown = {(str(edge.source), str(edge.target)) for edge in answer.edges}
+                assert shown == {(linked, leaf), (other, leaf), (linked, other)}
+                induced = [rows for sql, rows in shipped.statements if "vfs_edges" in sql and "vfs_entries" not in sql]
+                # Either way the hop from the leaf saw its own edges; linked → other is the one left.
+                assert induced == [1], method
+                assert len(_selects([sql for sql, _rows in shipped.statements])) == 3
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_a_neighborhood_walk_of_depth_three_is_five_statements(self, leg: str) -> None:
+        """Guards: a level or the induced fetch sent as one statement per direction."""
+        async with _traverse_storage(leg) as storage:
+            await _traverse_chain(storage)
+            walked = recorded(storage)
+            answer = await storage.traverse(method="neighborhood", path=Path(_CHAIN[0]), depth=3, limit=None)
+            assert len(answer.nodes) == 5 and len(answer.edges) == 4
+            assert len(_selects(walked)) == 5
+            walked.clear()
+            single = await storage.traverse(method="outbound", path=Path(_CHAIN[0]), depth=3, limit=None)
+            assert len(single.nodes) == 4 and len(_selects(walked)) == 5
+
+
+class _Fetched:
+    """The statements one storage issues and the rows each returned, recorded while open."""
+
+    def __init__(self, storage: DatabaseStorage) -> None:
+        self.statements: list[tuple[str, int]] = []
+        self._engine = storage._host.engine.sync_engine
+        event.listen(self._engine, "after_cursor_execute", self._after)
+
+    def _after(self, conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+        if not is_statistics_statement(statement):
+            self.statements.append((statement, len(getattr(cursor, "_rows", None) or ())))
+
+    def close(self) -> None:
+        event.remove(self._engine, "after_cursor_execute", self._after)
