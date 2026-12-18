@@ -333,6 +333,7 @@ def default(m: CorpusManifest) -> list[Workload]:
 
     The system actor walks from a leaf of the star, the star of 10 edges and the hub of 5,000; the
     reader of the region walks from the hub; the caller of 250 grants from its own file of about 15.
+    Both walk the neighbourhood of one of the hub's 5,000 neighbours, whose one hop reaches the hub.
     """
     reader = Authority.of(Principal(m.shapes["reader"]))
     leaf, star, hub = Path(shapes.narrow_file(0)), Path(f"{shapes.GRAPH}/star.md"), Path(f"{shapes.GRAPH}/hub.md")
@@ -343,10 +344,22 @@ def default(m: CorpusManifest) -> list[Workload]:
         ("hub_reader", hub, "reader", reader),
         ("own_gdrive_250", Path(m.traverse_seeds["gdrive_250"][0]), "gdrive_250", authority("gdrive_250")),
     ]
+    neighbour = Path(shapes.wide_file(0))
+    beside = [("system", authority("system")), ("reader", reader)]
     return [
         Workload(f"default_{method}_{label}", "default", caller, VERB_CALLS, _default(method, seed, who), ordered=False)
         for method in ("outbound", "inbound", "neighborhood")
         for label, seed, caller, who in seeds
+    ] + [
+        Workload(
+            f"default_neighborhood_hub_neighbour_{caller}",
+            "default",
+            caller,
+            VERB_CALLS,
+            _default("neighborhood", neighbour, who),
+            ordered=False,
+        )
+        for caller, who in beside
     ]
 
 
