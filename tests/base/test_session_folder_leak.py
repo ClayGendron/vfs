@@ -260,6 +260,7 @@ def test_every_op_has_a_case() -> None:
 @pytest.mark.parametrize("url_var", ENGINES)
 async def test_no_op_reaches_another_sessions_folder(url_var: str | None) -> None:
     async with world_on(url_var) as (fs, callers):
+        assert (await fs.stat("/bin", authority=SYSTEM)).success
         before = await everything(fs)
         for case in CASES:
             for caller, who in callers.items():

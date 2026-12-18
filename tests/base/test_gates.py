@@ -497,12 +497,15 @@ async def test_a_grammar_refusal_names_the_path_it_refused() -> None:
     for sent, reason in (
         ("/", "Cannot mutate root path"),
         ("/trash/x", "Cannot write beneath '/trash': vfs serves what is there"),
-        ("/bin/x", "Cannot write beneath '/bin': vfs serves what is there"),
-        ("/bin/../bin/x", "Cannot write beneath '/bin': vfs serves what is there"),
     ):
         error = (await fs.write(path=sent, content="x")).errors[0]
         assert (error.kind, error.path, error.data) == (ErrorKind.invalid, Path(sent), {"raw": sent}), sent
         assert reason in error.message
+    # /bin is no view: a root that keeps no tool entries refuses a write there by the kernel, at the resolved path.
+    for sent in ("/bin/x", "/bin/../bin/x"):
+        error = (await fs.write(path=sent, content="x")).errors[0]
+        assert (error.kind, error.path) == (ErrorKind.invalid, Path("/bin/x")), sent
+        assert "no tool is kept by this file system's root storage" in error.message
     for sent, reason in (
         ("/.vfs", META_INTERNAL),
         ("/.vfs/trash/x", "the trash of every mount is at /trash; `/.vfs/trash/x` is `/trash/x`"),

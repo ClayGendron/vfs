@@ -5733,13 +5733,6 @@ class AsyncVirtualFileSystem(Kernel):
         end is refused the same way however the mounts are laid out. The same edge twice in one batch
         is refused with ``invalid``. Letting the later one win would hide a mistake in the caller.
         """
-        ends = (
-            (source, target)
-            if edges is None
-            else [getattr(edge, end, None) for edge in edges for end in ("source", "target")]
-        )
-        if _sees_bin(ends):
-            await self._tools_ready()
         if not self._mounts:
             return refused(op, closed_error())
         listed: list[Edge] | None = None
@@ -5754,6 +5747,8 @@ class AsyncVirtualFileSystem(Kernel):
                 return Rows[EdgeChange](ops=(op,))
             call["edges"] = listed
             rows = [(e.source, e.target, e.edge_type, e.weight, e.distance) for e in listed]
+        if _sees_bin(end for edge_source, edge_target, *_ in rows for end in (edge_source, edge_target)):
+            await self._tools_ready()
 
         groups: dict[Path, tuple[Mount, list[Edge]]] = {}
         seen: set[tuple[Path, Path, str]] = set()

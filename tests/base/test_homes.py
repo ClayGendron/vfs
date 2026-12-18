@@ -33,7 +33,7 @@ ANN = Authority.of(Principal("ann"))
 BEN = Authority.of(Principal("ben"))
 CAT = Authority.of(Principal("cat"))
 PAIR = Authority.on_behalf_of({Principal("ann"), Principal("ben")}, actor=Principal("bot", kind="service"))
-VIEWS = ["/bin", "/dev", "/mcp", "/trash"]
+VIEWS = ["/dev", "/mcp", "/trash"]
 ANNS_FILES = {
     "/home/ann/notes.md": "a launch note",
     "/home/ann/q3/plan.md": "the launch plan",
@@ -114,7 +114,7 @@ async def test_an_owner_sees_its_home_whole_and_no_one_elses(drive: AsyncVirtual
 
 
 async def test_the_one_shared_a_file_sees_it_and_the_road_to_it(drive: AsyncVirtualFileSystem) -> None:
-    assert paths(await drive.ls("/", authority=BEN)) == ["/bin", "/dev", "/home", "/mcp", "/trash"]
+    assert paths(await drive.ls("/", authority=BEN)) == ["/dev", "/home", "/mcp", "/trash"]
     assert paths(await drive.ls("/home", authority=BEN)) == ["/home/ann", "/home/ben"]
     assert paths(await drive.ls("/home/ann", authority=BEN)) == ["/home/ann/q3"]
     assert paths(await drive.ls("/home/ann/q3", authority=BEN)) == ["/home/ann/q3/plan.md"]
@@ -275,13 +275,14 @@ async def test_a_root_that_keeps_no_homes_behaves_as_homes_off() -> None:
 
 
 async def test_an_unmade_home_is_listed_bare_and_nothing_is_written(fs: AsyncVirtualFileSystem) -> None:
+    assert (await fs.stat("/bin", authority=SYSTEM)).success
     statements = recorded(root_of(fs))
     stat = await fs.stat("/home/ann", authority=ANN)
     assert [(str(row.path), row.kind) for row in stat.rows] == [("/home/ann", "directory")]
     assert paths(await fs.ls("/home/ann", authority=ANN)) == []
     assert paths(await fs.ls("/home", authority=ANN)) == ["/home/ann"]
-    assert paths(await fs.ls("/", authority=ANN)) == ["/bin", "/dev", "/home", "/mcp", "/trash"]
-    assert paths(await fs.tree("/", authority=ANN)) == ["/bin", "/dev", "/home", "/home/ann", "/mcp", "/trash"]
+    assert paths(await fs.ls("/", authority=ANN)) == ["/dev", "/home", "/mcp", "/trash"]
+    assert paths(await fs.tree("/", authority=ANN)) == ["/dev", "/home", "/home/ann", "/mcp", "/trash"]
     assert paths(await fs.tree("/home", authority=ANN)) == ["/home/ann"]
     assert paths(await fs.glob("/*", authority=ANN)) == ["/home"]
     assert paths(await fs.glob("/home/*", authority=ANN)) == ["/home/ann"]
@@ -294,9 +295,9 @@ async def test_an_unmade_home_is_listed_bare_and_nothing_is_written(fs: AsyncVir
 
 async def test_a_page_of_the_root_keeps_the_bare_home_under_its_frontier(fs: AsyncVirtualFileSystem) -> None:
     first = await fs.ls("/", limit=2, authority=ANN)
-    assert paths(first) == ["/bin", "/dev"] and first.next_after is not None
+    assert paths(first) == ["/dev", "/home"] and first.next_after is not None
     second = await fs.ls("/", after=first.next_after, limit=2, authority=ANN)
-    assert paths(second) == ["/home", "/mcp"]
+    assert paths(second) == ["/mcp", "/trash"]
     paged = await fs.glob("/**", limit=1, authority=ANN)
     assert paths(paged) == ["/home"]
     rest = await fs.glob("/**", after=paged.next_after, authority=ANN)

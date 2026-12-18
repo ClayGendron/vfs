@@ -747,8 +747,8 @@ async def test_fanout_skips_incapable_terminal_with_info_record(op: str) -> None
 
 
 def _storages_only(op: str) -> dict[str, Any]:
-    """The keywords that leave the tools' manuals out of a search, so the storages' own rows are compared."""
-    return {"globs_not": NO_TOOLS} if op == "search" else {}
+    """The keywords that leave the tools' manuals out of a fanout, so the storages' own rows are compared."""
+    return {"globs_not": NO_TOOLS} if op in {"glob", "grep", "search"} else {}
 
 
 @pytest.mark.parametrize("op", ["glob", "grep", "search"])
