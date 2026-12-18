@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import io
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import event
 
+from tests.support.statements import is_statistics_statement
+from vfs import base as base_module
 from vfs.authority import Authority, Principal
 from vfs.command_line import EX_OK, CommandParser, exit_code, open_database, parse_principal_authority
 from vfs.storage.backends import SQLiteStorage
@@ -30,8 +33,14 @@ def test_a_name_is_stripped_before_it_is_compared_with_the_anonymous_name(padded
     assert {subject.sub for subject in parse_principal_authority("alice smith").subjects} == {"alice smith"}
 
 
-async def _statements_of_a_first_verb(url: str, *, opened: bool) -> list[str]:
-    """The statements a fresh SQLite database sees for one ``ls``, with or without the start-up check before it."""
+async def _statements_of_a_first_verb(
+    url: str, *, opened: bool, started: bool = False, monkeypatch: pytest.MonkeyPatch
+) -> tuple[list[str], list[str]]:
+    """The statements a SQLite database sees for one ``ls``, and those of the tools' start awaited before it.
+
+    The start's wait is unbounded here, so a slow machine cannot run the start beside the verb and reorder them.
+    """
+    monkeypatch.setattr(base_module, "TOOLS_START_WAIT_MS", 600_000)
     fs = kernel_from_url(url)
     storage = fs.mounts()[0].storage
     assert isinstance(storage, SQLiteStorage)
@@ -45,17 +54,65 @@ async def _statements_of_a_first_verb(url: str, *, opened: bool) -> list[str]:
         if opened:
             assert await open_database(fs) is None
             assert held and sum(held) == 0
+        before_start = len(statements)
+        if started:
+            await fs._tools_ready()
+        start = statements[before_start:]
         assert (await fs.cli("ls /", authority=Authority.of(Principal("alice")))).success
     finally:
         await fs.close()
-    return statements
+    return statements, start
 
 
-async def test_opening_the_database_adds_no_statement_to_a_command(tmp_path: FsPath) -> None:
+def _own(statements: list[str]) -> list[str]:
+    """*statements* without the planner-statistics pass's."""
+    return [statement for statement in statements if not is_statistics_statement(statement)]
+
+
+async def _warmed(url: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """*url* after one command has made its schema and stored the tools' entries."""
+    await _statements_of_a_first_verb(url, opened=True, monkeypatch=monkeypatch)
+    return url
+
+
+async def test_opening_the_database_adds_no_statement_to_a_command(
+    tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The start-up check is the first verb's own first touch, done earlier: the total of statements is unchanged."""
-    checked = await _statements_of_a_first_verb(f"sqlite+aiosqlite:///{tmp_path / 'a.db'}", opened=True)
-    unchecked = await _statements_of_a_first_verb(f"sqlite+aiosqlite:///{tmp_path / 'b.db'}", opened=False)
-    assert checked == unchecked
+    for state in ("fresh", "warm"):
+        urls = [f"sqlite+aiosqlite:///{tmp_path / f'{state}-{name}.db'}" for name in ("a", "b")]
+        if state == "warm":
+            urls = [await _warmed(url, monkeypatch) for url in urls]
+        checked, _ = await _statements_of_a_first_verb(urls[0], opened=True, monkeypatch=monkeypatch)
+        unchecked, _ = await _statements_of_a_first_verb(urls[1], opened=False, monkeypatch=monkeypatch)
+        # The fresh start's write sets off the planner-statistics pass, whose order of tables is SQLite's own.
+        assert _own(checked) == _own(unchecked), state
+        assert Counter(checked) == Counter(unchecked), state
+
+
+async def test_a_command_on_a_warm_database_pays_one_read_of_the_tools_entries(
+    tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every command is a new process and starts its tools: warm, that is one transaction of one read and no write."""
+    url = await _warmed(f"sqlite+aiosqlite:///{tmp_path / 'a.db'}", monkeypatch)
+    command, _ = await _statements_of_a_first_verb(url, opened=True, monkeypatch=monkeypatch)
+    started, start = await _statements_of_a_first_verb(url, opened=True, started=True, monkeypatch=monkeypatch)
+    assert len(start) == 2
+    assert start[0] == "BEGIN"
+    assert start[1].startswith("SELECT vfs_entries.path, vfs_entries.kind, vfs_entries.content_hash")
+    assert Counter(command) == Counter(started)
+
+
+async def test_a_command_on_a_fresh_database_writes_the_tools_entries_once(
+    tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first command writes every entry in its start; the next command's start writes none."""
+    url = f"sqlite+aiosqlite:///{tmp_path / 'a.db'}"
+    _, cold = await _statements_of_a_first_verb(url, opened=True, started=True, monkeypatch=monkeypatch)
+    _, warm = await _statements_of_a_first_verb(url, opened=True, started=True, monkeypatch=monkeypatch)
+    assert sum(statement.startswith("INSERT") for statement in cold) > 0
+    assert len(cold) == 35
+    assert not any(statement.startswith(("INSERT", "UPDATE", "DELETE")) for statement in warm)
 
 
 async def test_opening_the_database_names_a_raised_driver_error_without_the_password(

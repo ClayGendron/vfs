@@ -187,7 +187,7 @@ class TestToEntries:
         skill = Skill(name="pdf", description="d", resources=(resource,))
         assert skill.to_entries(at="/skills")[-1].path == "/skills/pdf/scripts/a/b.py"
 
-    async def test_written_skill_through_face_and_refused_beneath_view(self) -> None:
+    async def test_written_skill_through_face_and_refused_beneath_a_tools_entry(self) -> None:
         fs = AsyncVirtualFileSystem()
         system = Authority.system()
         skill = Skill(name="readme", description="read me")
@@ -197,9 +197,12 @@ class TestToEntries:
         stated = await fs.stat("/skills/readme", authority=system)
         assert stated.success and stated.one().kind == "directory"
 
+        # /bin/skills is the stored manual of the shell's word, a file, so nothing is made beneath it.
         refused_write = await fs.write(entries=skill.to_entries(at="/bin/skills"), parents=True, authority=system)
         assert refused_write.success is False
-        assert [e.kind for e in refused_write.errors] == [ErrorKind.invalid]
+        assert [e.kind for e in refused_write.errors] == [ErrorKind.wrong_kind] * 2
+        stated = await fs.stat("/bin/skills", authority=system)
+        assert stated.one().kind == "file"
         await fs.close()
 
 

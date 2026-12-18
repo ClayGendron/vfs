@@ -1012,6 +1012,9 @@ class AsyncVirtualFileSystem(Kernel):
         self._left_tool_tasks.cancel_all()
         for running in tuple(self._tools_running):
             running.cancel()
+        # A cancelled start ends its storage call first, so the storage is closed only after it.
+        if self._tools_running:
+            await asyncio.wait(tuple(self._tools_running), timeout=self._close_timeout)
         if self._tool_vectors is not None:
             self._tool_vectors.cancel()
         for budget in self._mcp_budgets.values():

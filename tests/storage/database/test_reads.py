@@ -1453,8 +1453,6 @@ class TestVidCost:
         assert (await storage.write(entries=entries, parents=True)).success is True
         edge = Edge(source=Path("/d/f0.txt"), target=Path("/d/f1.txt"), edge_type="cites")
         assert (await storage.mkedge(edges=[edge])).success is True
-        assert (await storage.rebuild()).success is True
-        await storage._host.settle_statistics()
         system = Authority.system()
         calls = {
             "stat": lambda: fs.stat(path="/d/f0.txt", authority=system),
@@ -1471,6 +1469,10 @@ class TestVidCost:
         assert (await calls["stat"]()).success is True
         first_stat = len(_own(statements))
         event.remove(storage._host.engine.sync_engine, "before_cursor_execute", statements.recorder)
+        # The start writes the tools' entries, so the rebuild indexes them as it indexes the files.
+        assert (await fs.stat(path="/bin", authority=system)).success is True
+        assert (await storage.rebuild()).success is True
+        await storage._host.settle_statistics()
         counts: dict[str, int] = {}
         for verb, call in calls.items():
             statements = _statements_of(storage)

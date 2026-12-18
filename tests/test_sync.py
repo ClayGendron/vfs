@@ -182,6 +182,7 @@ MANAGEMENT_CALLS: dict[str, Callable[[VirtualFileSystem], Any]] = {
     "remove_session": lambda fs: fs.remove_session("alice", "c", authority=Authority.system()),
     "add_mcp": lambda fs: fs.add_mcp("maps", "https://maps.example/mcp"),
     "remove_mcp": lambda fs: fs.remove_mcp("maps"),
+    "remove_tool": lambda fs: fs.remove_tool("shout"),
 }
 
 
@@ -999,6 +1000,7 @@ def test_the_management_allowlist_is_owned_by_ops() -> None:
         "remove_session",
         "add_mcp",
         "remove_mcp",
+        "remove_tool",
     }
     assert frozenset(expected) == MANAGEMENT_METHODS
     assert frozenset({"cli"}) == FRONT_METHODS
