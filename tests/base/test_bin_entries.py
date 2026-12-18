@@ -10,12 +10,15 @@ import pytest
 import vfs.base as base_module
 from tests.support.base_doubles import RecorderStorage
 from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, StoredTool, ToolText, VirtualFileSystem, tool
+from vfs.authority import Principal
 from vfs.base import TOOLS_RETRY_SECONDS
 from vfs.catalogue import differing, shipped_catalogue
 from vfs.models.version import measure_text
 from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, classified, refused
+from vfs.shell import run_line
 from vfs.storage import SupportsToolEntries, TransportError
+from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.tools import TOOLS_LOGGER
 
 BIN = Path("/bin")
@@ -439,3 +442,347 @@ def test_the_sync_class_removes_a_tool_on_its_loop() -> None:
         fs.add_tool(shout)
         fs.remove_tool("shout")
         assert fs.tools() == ()
+
+
+async def test_remove_tool_during_a_start_leaves_no_entry_live(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(base_module, "TOOLS_START_WAIT_MS", 10)
+    fs, spied = _file_system(monkeypatch)
+    spied.hold = asyncio.Event()
+    assert (await fs.stat("/bin", authority=SYSTEM)).errors[0].kind is ErrorKind.not_found
+    removing = asyncio.create_task(fs.remove_tool("shout"))
+    while not spied.hold.is_set() and not removing.done():
+        spied.hold.set()
+    await removing
+    assert "shout" not in fs._catalogue.entries
+    assert (await fs.stat("/bin/shout", authority=SYSTEM)).errors[0].kind is ErrorKind.not_found
+    assert (await fs.stat("/bin/grep", authority=SYSTEM)).success
+    await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# The routing: which calls await the start
+# ---------------------------------------------------------------------------
+
+SYSTEM = Authority.system()
+
+
+async def test_a_call_that_cannot_see_bin_starts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.write(path="/docs/a", content="a", parents=True, authority=SYSTEM)).success
+    assert (await fs.read("/docs/a", authority=SYSTEM)).success
+    assert (await fs.ls("/docs", authority=SYSTEM)).success
+    assert (spied.reads, spied.writes) == (0, 0)
+    assert fs._tools_start is None
+    await fs.close()
+
+
+async def test_the_first_call_that_can_see_bin_waits_on_one_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    answers = await asyncio.gather(*(fs.stat("/bin/shout", authority=SYSTEM) for _ in range(20)))
+    assert all(answer.success and answer.rows[0].path == "/bin/shout" for answer in answers)
+    assert (spied.reads, spied.writes) == (1, 1)
+    await fs.close()
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda fs: fs.ls("/", authority=SYSTEM), id="ls-root"),
+        pytest.param(lambda fs: fs.glob("/**/sh*", authority=SYSTEM), id="glob-unscoped"),
+        pytest.param(lambda fs: fs.grep("Shout", authority=SYSTEM), id="grep-unscoped"),
+        pytest.param(lambda fs: fs.search("shout a text", authority=SYSTEM), id="search-unscoped"),
+        pytest.param(lambda fs: fs.write(path="/bin/hi", content="echo hi", authority=SYSTEM), id="write"),
+        pytest.param(lambda fs: fs.edit("/bin/shout", "Shout", "Yell", authority=SYSTEM), id="edit"),
+        pytest.param(lambda fs: fs.chmod("/bin/shout", executable=False, authority=SYSTEM), id="chmod"),
+        pytest.param(lambda fs: fs.copy("/bin/shout", "/docs/shout", authority=SYSTEM), id="copy"),
+        pytest.param(lambda fs: fs.move("/bin/shout", "/docs/shout", authority=SYSTEM), id="move"),
+        pytest.param(lambda fs: fs.grant("/bin/shout", "bob", "read", authority=SYSTEM), id="grant"),
+    ],
+)
+async def test_every_verb_that_can_see_bin_awaits_the_start(monkeypatch: pytest.MonkeyPatch, call) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.mkdir("/docs", authority=SYSTEM)).success
+    answer = await call(fs)
+    assert answer.success, answer.errors
+    assert (spied.reads, spied.writes) == (1, 1)
+    await fs.close()
+
+
+async def test_exec_runs_a_marked_entry_by_its_function(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    ran = await fs.exec("/bin/shout", ["--text", "x"], authority=SYSTEM)
+    assert ran.success, ran.errors
+    assert ran.stdout.strip() == "X"
+    assert (spied.reads, spied.writes) == (2, 1)
+    await fs.close()
+
+
+async def test_a_restore_to_beneath_bin_awaits_the_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.write(path="/docs/r", content="echo r", parents=True, authority=SYSTEM)).success
+    assert (await fs.delete("/docs/r", authority=SYSTEM)).success
+    assert (spied.reads, spied.writes) == (0, 0)
+    restored = await fs.restore("/trash/docs/r", to="/bin/r", authority=SYSTEM)
+    assert restored.success, restored.errors
+    assert (spied.reads, spied.writes) == (1, 1)
+    await fs.close()
+
+
+async def test_a_system_write_before_any_read_is_not_written_over(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.write(path="/bin/hi", content="echo hi", authority=SYSTEM)).success
+    await fs._tools_ready()
+    assert (await fs.read("/bin/hi", authority=SYSTEM)).rows[0].content == "echo hi"
+    assert spied.writes == 1
+    await fs.close()
+
+
+async def test_a_read_verb_writes_nothing_in_its_own_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    order: list[str] = []
+    real_ls = spied.storage.ls
+
+    async def ls(**kwargs):
+        order.append(f"ls after {spied.writes} writes")
+        return await real_ls(**kwargs)
+
+    monkeypatch.setattr(spied.storage, "ls", ls)
+    assert (await fs.ls("/", authority=SYSTEM)).success
+    assert order == ["ls after 1 writes"]
+    await fs.close()
+
+
+async def test_only_the_entries_that_differ_are_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.stat("/bin", authority=SYSTEM)).success
+    changed = await spied.write_tools([ToolText("/bin/shout", "An older manual of shout.")])
+    assert changed.success
+    second = AsyncVirtualFileSystem(storage=spied.storage)
+    second.add_tool(shout)
+    assert (await second.stat("/bin", authority=SYSTEM)).success
+    assert (spied.reads, spied.writes) == (2, 2)
+    versions = await second.versions("/bin/shout", authority=SYSTEM)
+    assert len(versions.rows) == 3
+    await fs.close()
+    await second.close()
+
+
+async def test_no_start_removes_an_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.stat("/bin", authority=SYSTEM)).success
+    second = AsyncVirtualFileSystem(storage=spied.storage)
+    assert (await second.stat("/bin/shout", authority=SYSTEM)).success
+    assert spied.writes == 1
+    await fs.close()
+    await second.close()
+
+
+async def test_a_failed_start_answers_its_waiters_from_what_is_stored(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.stat("/bin", authority=SYSTEM)).success
+    second = AsyncVirtualFileSystem(storage=spied.storage)
+    second.add_tool(shout)
+    second.add_tool(_echo_tool())
+    spied.fail = classified(ErrorKind.backend_unavailable, BIN, detail="the disk is gone")
+    with caplog.at_level(logging.WARNING, logger=TOOLS_LOGGER.name):
+        listed, grep = await asyncio.gather(
+            second.ls("/", authority=SYSTEM), second.stat("/bin/grep", authority=SYSTEM)
+        )
+    assert listed.success and "/bin" in [row.path for row in listed.rows]
+    assert grep.success
+    messages = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(messages) == 1
+    assert "the disk is gone" in messages[0] and "1 entries not written" in messages[0]
+    await fs.close()
+    await second.close()
+
+
+async def test_a_caller_whose_deadline_passes_leaves_the_start_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    spied.hold = asyncio.Event()
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.01):
+            await fs.stat("/bin/shout", authority=SYSTEM)
+    assert fs._tools_start is not None and not fs._tools_start[1].done()
+    spied.hold.set()
+    assert (await fs.stat("/bin/shout", authority=SYSTEM)).success
+    assert (spied.reads, spied.writes) == (1, 1)
+    await fs.close()
+
+
+async def test_add_tool_is_written_by_the_next_call_that_can_see_bin(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.stat("/bin", authority=SYSTEM)).success
+    fs.add_tool(_echo_tool())
+    assert (spied.reads, spied.writes) == (1, 1)
+    assert (await fs.stat("/bin/echo_back", authority=SYSTEM)).success
+    assert (spied.reads, spied.writes) == (2, 2)
+    await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# What exec runs, and what a line runs
+# ---------------------------------------------------------------------------
+
+BOB = Authority.of(Principal("bob"))
+NOT_HERE = "the tool is not available in this process"
+
+
+async def _two_processes(tmp_path) -> tuple[AsyncVirtualFileSystem, AsyncVirtualFileSystem]:
+    first = AsyncVirtualFileSystem(storage=SQLiteStorage(path=tmp_path / "a.db"), permissions="read_write")
+    first.add_tool(shout)
+    assert (await first.stat("/bin/shout", authority=SYSTEM)).success
+    second = AsyncVirtualFileSystem(storage=SQLiteStorage(path=tmp_path / "a.db"), permissions="read_write")
+    return first, second
+
+
+async def test_exec_of_a_marked_entry_this_process_does_not_hold_answers_126(tmp_path) -> None:
+    first, second = await _two_processes(tmp_path)
+    for words in (["--text", "x"], ["--help"]):
+        ran = await second.exec("/bin/shout", words, authority=SYSTEM)
+        assert ran.exit_code == 126
+        assert [error.kind for error in ran.errors] == [ErrorKind.unsupported]
+        assert ran.stderr == f"shout: {NOT_HERE}\n"
+        assert ran.stdout == ""
+    await first.close()
+    await second.close()
+
+
+async def test_a_line_meets_the_same_refusal_and_goes_on(tmp_path) -> None:
+    first, second = await _two_processes(tmp_path)
+    out = await run_line(second, "shout --text x; echo after", BOB)
+    assert out is not None
+    assert "after" in str(out)
+    assert f"shout: {NOT_HERE}" in str(out)
+    await first.close()
+    await second.close()
+
+
+async def test_a_line_and_exec_differ_where_the_tables_hold_the_word(tmp_path) -> None:
+    first, second = await _two_processes(tmp_path)
+    second.add_tool(shout)
+    assert (await second.stat("/bin", authority=SYSTEM)).success
+    await first.remove_tool("shout")
+    ran = await second.exec("/bin/shout", ["--text", "x"], authority=SYSTEM)
+    assert ran.exit_code == 127
+    # A host's tool is no word of the tables: the line finds it on PATH, and so meets the same removal.
+    assert "shout: command not found" in str(await run_line(second, "shout --text x", BOB))
+    bare = AsyncVirtualFileSystem(storage=RecorderStorage(), permissions="read_write")
+    assert str(await run_line(bare, "echo a | wc -c", BOB)).strip() == "2"
+    grep = await bare.exec("/bin/grep", ["a"], stdin=b"a\n", authority=SYSTEM)
+    assert grep.exit_code == 126
+    await first.close()
+    await second.close()
+    await bare.close()
+
+
+async def test_exec_takes_input_follows_the_mark(tmp_path) -> None:
+    first, second = await _two_processes(tmp_path)
+
+    @tool
+    def count(text: str) -> int:
+        """Count the letters of a text."""
+        return len(text)
+
+    first.add_tool(count)
+    assert (await first.write(path="/bin/hi", content="cat", authority=SYSTEM)).success
+    assert await first.exec_takes_input("/bin/grep", (), authority=SYSTEM)
+    assert await first.exec_takes_input("/bin/hi", (), authority=SYSTEM)
+    assert await first.exec_takes_input("/bin/count", (), authority=SYSTEM)
+    assert not await first.exec_takes_input("/bin/count", ("--text", "abc"), authority=SYSTEM)
+    assert not await second.exec_takes_input("/bin/shout", (), authority=SYSTEM)
+    assert not await first.exec_takes_input("/bin", (), authority=SYSTEM)
+    assert not await first.exec_takes_input("/bin/absent", (), authority=SYSTEM)
+    assert (await first.set_posture("/bin/grep", "none", authority=SYSTEM)).success
+    assert not await first.exec_takes_input("/bin/grep", (), authority=BOB)
+    await first.close()
+    await second.close()
+
+
+async def test_an_unmarked_entry_beneath_bin_is_a_stored_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, _spied = _file_system(monkeypatch, permissions="read_write")
+    assert (await fs.write(path="/bin/hi", content="echo hi-script", executable=True, authority=SYSTEM)).success
+    ran = await fs.exec("/bin/hi", [], authority=BOB)
+    assert ran.exit_code == 0, ran.errors
+    assert ran.stdout == "hi-script\n"
+    await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# What a caller sees: /bin is a directory of the root storage
+# ---------------------------------------------------------------------------
+
+
+async def test_a_caller_cannot_write_beneath_bin_and_the_system_can(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, _spied = _file_system(monkeypatch, permissions="read_write")
+    assert (await fs.mkdir("/docs", authority=SYSTEM)).success
+    refused_calls = (
+        fs.write(path="/bin/grep", content="x", authority=BOB),
+        fs.delete("/bin/grep", authority=BOB),
+        fs.move("/bin/grep", "/docs/grep", authority=BOB),
+        fs.chmod("/bin/grep", executable=False, authority=BOB),
+    )
+    for answer in [await call for call in refused_calls]:
+        assert [error.kind for error in answer.errors] == [ErrorKind.permission_denied], answer.errors
+    assert (await fs.write(path="/bin/hi", content="echo hi", authority=SYSTEM)).success
+    await fs.close()
+
+
+async def test_a_manual_is_a_files_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, _spied = _file_system(monkeypatch)
+    row = (await fs.stat("/bin/grep", authority=SYSTEM)).rows[0]
+    assert row.kind == "file"
+    assert row.version == 1
+    assert row.content_hash == shipped_catalogue().entries["grep"].content_hash
+    assert row.created_at is not None and row.updated_at is not None
+    assert row.executable is True
+    assert (await fs.read("/bin/grep", authority=SYSTEM)).rows[0].content == shipped_catalogue().entries["grep"].manual
+    await fs.close()
+
+
+async def test_ls_tree_glob_grep_and_search_reach_bin_as_the_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, _spied = _file_system(monkeypatch)
+    assert (await fs.write(path="/notes/zebra.md", content="quantum zebra giraffe", parents=True)).success
+    listed = await fs.ls("/", authority=SYSTEM)
+    [bin_row] = [row for row in listed.rows if row.path == "/bin"]
+    assert bin_row.kind == "directory" and bin_row.created_at is not None
+    entries = {f"/bin/{name}" for name in shipped_catalogue().names} | {"/bin/shout"}
+    walked = await fs.tree("/", authority=SYSTEM)
+    assert entries <= {row.path for row in walked.rows}
+    globbed = await fs.glob("/**", authority=SYSTEM)
+    assert entries <= {row.path for row in globbed.rows}
+    grepped = await fs.grep("Usage", authority=SYSTEM)
+    assert any(hit.path.startswith("/bin/") for hit in grepped.rows)
+    ranked = await fs.search("count the lines of a file", authority=SYSTEM)
+    paths = [hit.path for hit in ranked.rows]
+    assert paths[0] == "/bin/wc"
+    assert "/notes/zebra.md" not in paths
+    await fs.close()
+
+
+async def test_a_grant_at_a_tool_is_stored_at_its_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.grant("/bin/shout", "bob", "read", authority=SYSTEM)).success
+    shown = await fs.grants("/bin/shout", authority=SYSTEM)
+    assert [row.path_prefix for row in shown.grants or () if row.principal_id == "bob"] == ["/bin/shout"]
+    stored = await spied.storage.grants(path=Path("/.vfs/bin"), authority=SYSTEM)
+    assert [row.path_prefix for row in stored.grants or () if row.principal_id == "bob"] == []
+    await fs.close()
+
+
+async def test_a_root_that_keeps_no_tools_has_no_bin() -> None:
+    fs = AsyncVirtualFileSystem(storage=RecorderStorage(), permissions="read_write")
+    listed = await fs.ls("/", authority=SYSTEM)
+    assert [row.path for row in listed.rows] == ["/dev", "/mcp", "/trash"]
+    ran = await fs.exec("/bin/grep", ["a"], authority=SYSTEM)
+    assert ran.exit_code == 126
+    assert [error.kind for error in ran.errors] == [ErrorKind.unsupported]
+    written = await fs.write(path="/bin/x", content="a", authority=SYSTEM)
+    assert [error.kind for error in written.errors] == [ErrorKind.invalid]
+    with pytest.raises(ValueError, match="RecorderStorage"):
+        fs.add_tool(shout)
+    assert str(await run_line(fs, "echo a | wc -c", BOB)).strip() == "2"
+    assert not await fs.exec_takes_input("/bin/grep", (), authority=SYSTEM)
+    await fs.close()

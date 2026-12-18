@@ -357,7 +357,6 @@ if TYPE_CHECKING:
     from vfs.vid import Vid, VidOrAbsent
 
 _log: Final = logging.getLogger(__name__)
-_tools_log: Final = TOOLS_LOGGER
 
 # The kinds that say a storage failed rather than refused, for which a retry may succeed; unavailable's children too.
 _STORAGE_FAILURES: Final = frozenset({ErrorKind.timeout, ErrorKind.cancelled, ErrorKind.internal})
@@ -367,10 +366,10 @@ TOOLS_START_WAIT_MS: Final = 1000
 
 TOOLS_RETRY_SECONDS: Final = 60
 """How long a start that failed waits before the next call that can see ``/bin`` tries it again."""
-NOT_IN_THIS_PROCESS: Final = "the tool is not available in this process"
-"""The words of ``exec`` at a tool's entry whose function this process does not hold."""
-NO_TOOLS_KEPT: Final = "no tool is kept by this file system's root storage"
-"""The words of ``exec`` beneath ``/bin`` on a root storage that keeps no tool entries."""
+# The words of exec at a tool's entry whose function this process does not hold.
+_NOT_IN_THIS_PROCESS: Final = "the tool is not available in this process"
+# The words of a refusal beneath /bin on a root storage that keeps no tool entries.
+_NO_TOOLS_KEPT: Final = "no tool is kept by this file system's root storage"
 # What exec asks of a path beneath /bin as its caller: its kind and whether the caller may read it.
 _EXEC_SEEN_COLUMNS: Final = frozenset({"kind", "can_read"})
 
@@ -1714,6 +1713,9 @@ class AsyncVirtualFileSystem(Kernel):
             root = self._mounts[ROOT]
         # A tool is registered only on a root that keeps tool entries, so the name found above narrows it.
         assert isinstance(root.storage, SupportsToolEntries)
+        # A start in flight may have read the entry as absent; its write must land before the delete.
+        if (start := self._tools_start) is not None and not start[1].done():
+            await asyncio.wait({start[1]})
         if not self._root_refuses_tools(root):
             asked = {"path": Path(f"/bin/{name}"), "cascade": False}
             _raise_unless_removed(await dispatch_storage(root.storage, "delete", _ADMIN_AUTHORITY, asked))
@@ -2610,6 +2612,8 @@ class AsyncVirtualFileSystem(Kernel):
         """Route a single-entry ``restore(path, to=...)`` onto one mount after validating both endpoints."""
         if not self._mounts:
             return refused("restore", closed_error())
+        if _sees_bin((to,)):
+            await self._tools_ready()
         src_full = self._resolve_face_path(path, mutation=True, verb="restore")
         if isinstance(src_full, ResultError):
             return refused("restore", src_full)
@@ -4164,7 +4168,7 @@ class AsyncVirtualFileSystem(Kernel):
         """
         storage = root_mount.storage
         if not isinstance(storage, SupportsToolEntries):
-            return _tool_not_here(full, NO_TOOLS_KEPT)
+            return _tool_not_here(full, _NO_TOOLS_KEPT)
         seen = await self.stat(str(full), columns=_EXEC_SEEN_COLUMNS, authority=authority)
         if not seen.success:
             return run_of(refused("exec", *seen.errors))
@@ -4182,7 +4186,7 @@ class AsyncVirtualFileSystem(Kernel):
         if entry is None or not entry.tool:
             return None
         found = self._catalogue.entries.get(full[len(BIN_HEAD) + 1 :])
-        return _tool_not_here(full, NOT_IN_THIS_PROCESS) if found is None else found
+        return _tool_not_here(full, _NOT_IN_THIS_PROCESS) if found is None else found
 
     async def _exec_script_streams(
         self,
@@ -4826,6 +4830,9 @@ class AsyncVirtualFileSystem(Kernel):
         full = self._resolve_face_path(path)
         if isinstance(full, ResultError):
             return refused(op, full)
+        # A grant at the root names a prefix and reads no entry, so only one at or beneath /bin waits.
+        if _at_or_beneath_bin(full):
+            await self._tools_ready()
         terminal = self._resolve_terminal(full)
         if (
             self._folder_keeper is not None
@@ -5454,6 +5461,8 @@ class AsyncVirtualFileSystem(Kernel):
         found = [path for end in ends if (path := resolve_path(end).path) is not None]
         if barred := [error for path in found if (error := self._no_bin_refusal(path)) is not None]:
             return refused(op, *barred)
+        if _sees_bin(end for pair in operations for end in (pair.src, pair.dest)):
+            await self._tools_ready()
         if not operations and not src_required and not dest_required:
             return Rows[Change](ops=(op,))
 
@@ -5625,6 +5634,8 @@ class AsyncVirtualFileSystem(Kernel):
             call["entries"] = rows
         if not rows and not if_vids:
             return Rows[Change](ops=("write",))
+        if _sees_bin(entry.path for entry in rows if isinstance(entry, Entry)):
+            await self._tools_ready()
 
         groups: dict[Path, tuple[Mount, list[Entry]]] = {}
         files: dict[Path, Site] = {}
@@ -5963,7 +5974,7 @@ class AsyncVirtualFileSystem(Kernel):
         root = self._mounts.get(ROOT)
         if root is None or isinstance(root.storage, SupportsToolEntries) or not _at_or_beneath_bin(path):
             return None
-        return classified(ErrorKind.invalid, path, detail=NO_TOOLS_KEPT)
+        return classified(ErrorKind.invalid, path, detail=_NO_TOOLS_KEPT)
 
     def _resolve_terminal(self, path: Path, listing: MountListing | None = None) -> ResolvedTerminal:
         """Return the :term:`mount` that holds ``path`` in ``listing``, and the path inside that mount.
@@ -6471,11 +6482,11 @@ class AsyncVirtualFileSystem(Kernel):
         try:
             stored = await storage.stored_tools([str(path) for path in catalogue.paths])
             if isinstance(stored, ResultError):
-                self._tools_not_stored(catalogue, stored.message, len(catalogue.names))
+                self._tools_not_stored(catalogue, stored.message, f"{len(catalogue.names)} entries of the catalogue")
                 return
             plan = differing(catalogue, stored)
             if plan.texts and self._root_refuses_tools(root):
-                _tools_log.warning(
+                TOOLS_LOGGER.warning(
                     "the root storage is not written by this file system: %d entries of /bin differ from its tools "
                     "and are answered as stored",
                     len(plan.texts),
@@ -6486,23 +6497,25 @@ class AsyncVirtualFileSystem(Kernel):
                 written = await storage.write_tools(plan.texts)
                 if not written.success:
                     cause = "; ".join(error.message for error in written.errors)
-                    self._tools_not_stored(catalogue, cause, len(plan.texts))
+                    self._tools_not_stored(catalogue, cause, f"{len(plan.texts)} entries not written")
                     return
         except Exception as exc:
-            self._tools_not_stored(catalogue, f"{type(exc).__name__}: {exc}", len(catalogue.names))
+            self._tools_not_stored(
+                catalogue, f"{type(exc).__name__}: {exc}", f"{len(catalogue.names)} entries of the catalogue"
+            )
             return
         if plan.over_scripts or plan.directories:
-            _tools_log.warning(
+            TOOLS_LOGGER.warning(
                 "the tools of /bin were stored over the unmarked files at %s and not at the directories at %s",
                 ", ".join(plan.over_scripts) or "no path",
                 ", ".join(plan.directories) or "no path",
             )
         self._tools_stored = catalogue
 
-    def _tools_not_stored(self, catalogue: Catalogue, cause: str, count: int) -> None:
-        """Record *catalogue*'s start as failed now, and log its cause and the count of entries not written."""
+    def _tools_not_stored(self, catalogue: Catalogue, cause: str, counted: str) -> None:
+        """Record *catalogue*'s start as failed now, and log its cause and *counted*, the entries it concerns."""
         self._tools_failed = (catalogue, self._tools_clock())
-        _tools_log.warning("the tools of /bin were not stored, %d entries not written: %s", count, cause)
+        TOOLS_LOGGER.warning("the tools of /bin were not stored, %s: %s", counted, cause)
 
     async def _check_shadowed_views(self, mount: Mount) -> None:
         """Warn once per database root storage for each live row stored at a root view's name.

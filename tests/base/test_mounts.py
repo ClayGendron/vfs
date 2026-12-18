@@ -1380,3 +1380,12 @@ async def test_ls_root_lists_views_mounts_and_session_tmp() -> None:
     assert (await fs.ls("/", authority=ann)).paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/trash")
     assert (await session.ls("/")).paths == ("/bin", "/data", "/dev", "/home", "/mcp", "/tmp", "/trash")
     await fs.close()
+
+
+@pytest.mark.parametrize("path", ["/bin", "/bin/x"])
+async def test_no_storage_is_mounted_at_bin(path: str) -> None:
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    with pytest.raises(MountError, match="bin"):
+        await fs.add_mount(InMemoryStorage(name="child"), path, parents=True, authority=Authority.system())
+    assert [mount.path for mount in fs.mounts()] == [Path("/")]
+    await fs.close()
