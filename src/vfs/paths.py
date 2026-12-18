@@ -17,7 +17,8 @@ face address (``/bin/...``, ``/mcp/...``) and its seam address beneath ``/.vfs``
 Examples:
 
     /src/auth.py                     file
-    /bin/publish                     tool in the /bin view (seam: /.vfs/bin/publish)
+    /bin/publish                     tool's entry, a file of the root storage
+    /mcp/gh/tools/x                  a server's tool in the /mcp view (seam: /.vfs/mcp/gh/tools/x)
     /dev/null                        stream in the /dev view
     /trash/src/auth.py               deleted /src/auth.py in /trash (seam: /.vfs/trash/src/auth.py)
 """
@@ -774,10 +775,10 @@ def resolve_seam_address(path: Path) -> ResolvedPath:
 
 
 def seam_address(path: str) -> Path:
-    """Map a face address beneath ``/bin`` or ``/mcp`` to its root-storage seam address beneath ``/.vfs``.
+    """Map a face address beneath ``/mcp`` to its root-storage seam address beneath ``/.vfs``.
 
-    ``/bin/publish`` maps to ``/.vfs/bin/publish`` and ``/mcp/gh/tools/x`` maps to
-    ``/.vfs/mcp/gh/tools/x``. Every other path returns itself unchanged as a :class:`Path`.
+    ``/mcp/gh/tools/x`` maps to ``/.vfs/mcp/gh/tools/x``. Every other path, ``/bin/publish`` among them,
+    returns itself unchanged as a :class:`Path`.
     """
     canonical = path if isinstance(path, Path) else Path(path)
     first = view_name(canonical)
@@ -787,11 +788,10 @@ def seam_address(path: str) -> Path:
 
 
 def face_address(path: str) -> Path:
-    """Map a root-storage seam address beneath ``/.vfs/bin`` or ``/.vfs/mcp`` back to its face address.
+    """Map a root-storage seam address beneath ``/.vfs/mcp`` back to its face address.
 
-    Inverse of :func:`seam_address`. ``/.vfs/bin/publish`` maps to ``/bin/publish``
-    and ``/.vfs/mcp/gh/tools/x`` maps to ``/mcp/gh/tools/x``. Every other path,
-    including ``/.vfs/trash/...``, returns itself unchanged as a :class:`Path`.
+    Inverse of :func:`seam_address`. ``/.vfs/mcp/gh/tools/x`` maps to ``/mcp/gh/tools/x``. Every other
+    path, including ``/.vfs/trash/...`` and ``/.vfs/bin/...``, returns itself unchanged as a :class:`Path`.
     """
     canonical = path if isinstance(path, Path) else Path(path)
     if not canonical.startswith(METADATA_ROOT + "/"):
@@ -872,7 +872,7 @@ def rebase_face_overflows(mount: Path, local: Path) -> bool:
 
 
 def is_seam_view_path(value: str) -> bool:
-    """Whether *value* is a root-storage seam view address beneath ``/.vfs/bin`` or ``/.vfs/mcp``."""
+    """Whether *value* is a root-storage seam view address beneath ``/.vfs/mcp``."""
     if not value.startswith(METADATA_ROOT + "/"):
         return False
     return _first_segment(value[len(METADATA_ROOT) :]) in _SEAM_VIEW_NAMES
@@ -890,8 +890,7 @@ def rebase_face_path(local: Path, mount: Path) -> Path:
 def unrebase_face_path(path: Path, mount: Path) -> Path:
     """Strip *mount* from a face *path*, inverting :func:`rebase_face_path` for live and trash paths.
 
-    Root seam-view translation (``/.vfs/bin/...`` and ``/.vfs/mcp/...`` to ``/bin/...`` and
-    ``/mcp/...``) is outbound-only so face tool paths stay unchanged under ``without_mount("/")``.
+    Root seam-view translation (``/.vfs/mcp/...`` to ``/mcp/...``) is outbound-only so face tool paths stay unchanged under ``without_mount("/")``.
     """
     whole = strip_face_trash_head(path)
     if whole is not None and (mount == "/" or whole == mount or whole.startswith(mount + "/")):

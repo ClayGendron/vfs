@@ -42,7 +42,7 @@ fs.add_tool(word_count)
 Close `/bin` with a posture of `"none"`, then grant each caller the rung they need on each tool:
 
 - `"list"` lets a caller see the tool's name in `ls /bin` and `stat /bin/<name>` as a bare file row, without reading its manual.
-- `"read"` lets a caller read the tool's manual at `/bin/<name>`, marks the tool executable (`x`) for that caller, and permits running it.
+- `"read"` lets a caller read the tool's manual at `/bin/<name>` and run the tool; the entry carries the executable bit (`x`) as stored.
 - `"contribute"` adds linking from the tool with an edge.
 
 A caller who holds `"none"` sees the exact same result as if the tool were never registered.
@@ -237,7 +237,7 @@ hidden = await fs.traverse(
 assert hidden.paths == ("/skills/count/SKILL.md",)
 ```
 
-A tool's node is the tool's own row, by the caller's rung, as `stat` of its path answers it: its manual's facts at `read`, a bare row at `list`. A tool the caller may not list is in no walk, and neither is anything reached only through it. An edge outlives a tool that is removed: no walk shows it while no tool has the name, and it returns when a tool of that name is registered again. `rmedge` removes such an edge for a caller who holds `contribute` at the tool's path, whether or not a tool has the name now:
+A tool's node is the tool's own row, a file of the root storage, by the caller's rung, as `stat` of its path answers it. A tool the caller may not list is in no walk, and neither is anything reached only through it. A caller holds at most `read` at a tool's path, so a caller links a file to a tool and never a tool to a file. An edge to a tool is an edge to a file: `remove_tool` moves the tool's entry to the trash, no walk shows the edge while the entry is deleted, and a restore of the entry by the system returns it. `rmedge` removes such an edge as it removes any edge, whether or not the entry is live:
 
 ```python
 await fs.remove_tool("word_count")
@@ -257,7 +257,7 @@ fs.add_tool(word_count)
 
 ## Step 9: Let an Agent Find a Tool
 
-An agent that has a task and no tool in mind searches, with the verb it already uses for files. A `search` that names no path ranks the manuals of the tools the caller may read beside the files, in one list; a tool's row is at the tool's own path and its one region is its manual. Scope it to `/bin` to rank the tools alone, and pass `globs_not=("/bin/**", "/mcp/**")` to rank the files alone:
+An agent that has a task and no tool in mind searches, with the verb it already uses for files. A tool's manual is a file of the root storage, so a `search` that names no path ranks the manuals the caller may read beside the files, in one list and by one index. Scope it to `/bin` to rank the tools alone, and pass `globs_not=("/bin/**", "/mcp/**")` to rank the files alone:
 
 ```python
 found = await fs.search(
@@ -280,11 +280,20 @@ assert not any(
 )
 ```
 
-`grep` and `glob` find a tool only when their `paths` name `/bin` or a path beneath it; one that names no path reads no manual. A caller needs `read` at a tool's path for `search` to rank it: a tool it may only list is found by `ls` and `glob` and never by `search`, and a tool below `read` changes no score, no count and no record of the answer.
+`grep` and `glob` reach `/bin` as any directory of the root storage: one that names no path reads the manuals the caller may read, and `globs_not=("/bin/**",)` leaves them out. A caller needs `read` at a tool's path for `search` and `grep` to find its text, as at any file.
 
-A manual is ranked by its words, with the lexical index's own tokenizer and BM25, and by its vector where the file system holds an embedder for tools. `tool_embedder=` names that provider; with none, the root storage's own embedder is used, and `tool_vectors=False` ranks manuals by their words alone. A manual's vector is made off every call by a task of the file system, so a search never waits on the provider: a manual is ranked by its words until its vector is made, and a search's `legs` say how many manuals had none.
+A manual is ranked as a file is: by its words from the moment its entry is written, and by its vector after the next index pass. `/bin` has no ranker of its own; `tool_embedder=` and `tool_vectors=` concern the tools of a connected server beneath `/mcp` alone.
 
-Where a mount answers too, the kernel's merge places every row by one BM25 over its region text and keeps each answerer's own order. A tool that matches the query by meaning alone and shares no word with it therefore keeps its place among the tools and is placed after every row that shares a word. A host that wants meaning to place a tool among files gives the file system a `rerankers=` stage of its own.
+## How a Tool's Entry Is Kept
+
+A tool is a file at `/bin/<name>` of the root storage, of `text/plain` with the executable bit set, whose text is its manual. Only the system writes beneath `/bin`: a caller holds at most `read` there, whatever the root's posture gives, and `read` at a tool's path runs it. A tree published at `read` therefore lets its readers run every tool they can read, and a host closes a tool by a posture or a grant at its path.
+
+- **The start.** A file system does no I/O when it is built. Each process writes, as the system, the manuals of its tools that differ from what is stored, before the first call that can see `/bin` (`ls /`, an unscoped `glob`, `grep` or `search`, any verb at or beneath `/bin`, `exec` there and a line's lookup on `PATH`). A second process of the same application finds nothing that differs and writes nothing. No start removes an entry, so a tool taken out of the code without `remove_tool` stays listed.
+- **A slow or failed start.** A call waits on the start at most one second, then is answered from what is stored while the start goes on. A start that fails logs one `WARNING` on the `vfs.tools` logger with its cause, is answered from what is stored, and is tried again after a minute or at the next `add_tool`. A root whose permission map or masked operations refuse a write at `/bin` is not written.
+- **Removing a tool.** `await fs.remove_tool(name)` waits for a start in flight, moves the entry to the trash for every process at once, then swaps the catalogue. It raises `ValueError` with the storage's words for a refusal and `ConnectionError` for a storage that failed, and leaves the tool registered when it raises.
+- **A tool this process does not hold.** `exec` of an entry whose function the process does not hold, written by a peer that registers more tools, answers status 126 with `NAME: the tool is not available in this process`, and so does a line that names it on `PATH`; the line goes on to its next command.
+- **A line and `exec`.** A line runs the shell's words and bash's builtins from its own tables, by the rights of their paths, and reads no entry; `exec` runs what is stored. On a root storage that keeps no tool entries, a line runs `grep` while `exec /bin/grep` answers 126, and while a start is slow or has failed, `exec` answers from what is stored. A host's tool is found by a line on `PATH`, by its stored entry, as `exec` finds it.
+- **A root that keeps no tool entries.** A root storage that is no `SupportsToolEntries` has no `/bin`: nothing is listed there, a write there is refused with `vfs.invalid`, and `add_tool` raises `ValueError` naming the storage's class.
 
 ## Operational Notes
 

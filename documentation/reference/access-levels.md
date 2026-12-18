@@ -70,6 +70,8 @@ A caller with exactly one subject also holds `read_write` at and beneath its [ho
 
 A root storage that keeps tools holds every caller but the system at `read` or below at and beneath `/bin` and `/mcp`, whatever the posture or any grant there or above gives. A named caller holding `read_write` at `/` writes, moves, deletes and destroys nothing there and sets no access there; only the system does. A posture or a grant there below `read` closes a tool to the callers it reaches, and one above `read` is kept as written and gives `read`.
 
+A tool's entry at `/bin/<name>` is a file of the root storage, and only the system writes beneath `/bin`: each process writes the manuals of its tools there as the system, and `remove_tool` moves an entry to the trash. `read` at a tool's path runs the tool, so a caller who holds `read` at `/` runs every tool unless a posture or a grant at `/bin` or the tool's path closes it. A grant or a posture at `/bin/<name>` is stored at that path.
+
 ## Who Holds a Level
 
 A level is given to a person, to a group, or to everyone.
