@@ -2265,42 +2265,25 @@ async def test_a_partial_search_builds_the_clause_fan_only_where_a_leg_reads_it(
         assert len(builds) == (1 if read_by_a_leg else 0)
 
 
-async def test_a_partial_callers_visible_corpus_seeks_the_docs_from_the_visible_set_on_sqlite(tmp_path: Any) -> None:
-    """Guards: the visible-corpus aggregate planned as a read of every doc row of the epoch with a probe of the
-    visible set, a cost in proportion to the corpus; it seeks the docs by entry from each visible row instead.
-    The base epoch's statistics are prefix sums, so the aggregate pinned is the delta epoch's."""
-    storage = DatabaseStorage(url=_url(tmp_path))
-    files = [Entry(path=Path(f"/d{n % 10}/f{n}.md"), content=f"lantern {n}\n") for n in range(200)]
-    files += [Entry(path=Path(f"/pub/p{n}.md"), content="lantern\n") for n in range(3)]
-    try:
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+async def test_a_partial_callers_search_after_a_partial_pass_counts_no_doc_rows(env_var: str | None) -> None:
+    """Guards: a partial caller's search counting the doc rows of the epochs it may see, which after a partial pass
+    read every doc row of a delta for each visible row, its cost following the caller's grants and the day's writes.
+    Under whole-corpus statistics no aggregate over the doc rows is issued, before a partial pass or after one."""
+    async with _engine_leg(env_var) as storage:
+        files = [Entry(path=Path(f"/d{n % 10}/f{n}.md"), content=f"lantern {n}\n") for n in range(200)]
+        files += [Entry(path=Path(f"/pub/p{n}.md"), content="lantern\n") for n in range(3)]
         assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
         assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
         assert (await storage.grant(path=Path("/pub"), principal="bob", level="read", authority=SYSTEM)).success
         assert (await storage.rebuild()).success is True
-        await _refreshed(storage, {f"/d{n % 10}/f{n}.md": f"lantern again {n}\n" for n in range(40)})
-        aggregates: list[tuple[str, Any]] = []
-
-        def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
-            if "count(*)" in statement and "vfs_lex_docs" in statement:
-                aggregates.append((statement, parameters))
-
-        engine = storage._host.engine.sync_engine
-        event.listen(engine, "before_cursor_execute", record)
-        try:
-            result = await storage.search(query="lantern", authority=BOB)
-        finally:
-            event.remove(engine, "before_cursor_execute", record)
-        assert result.success is True and len(result.rows) == 3, result.errors
-        [(statement, parameters)] = aggregates
-        async with storage._host.engine.connect() as conn:
-            plan = [str(row[-1]) for row in await conn.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)]
-        assert "SCAN visible" in plan, plan
-        outer = plan.index("SCAN visible")
-        [docs] = [line for line in plan if "vfs_lex_docs" in line]
-        assert docs == "SEARCH vfs_lex_docs USING INDEX ix_vfs_lex_docs_entry (epoch=? AND entry_id=?)", plan
-        assert plan.index(docs) > outer, plan
-    finally:
-        await storage.close()
+        for changed in (0, 40):
+            await _refreshed(storage, {f"/d{n % 10}/f{n}.md": f"lantern again {n}\n" for n in range(changed)})
+            with _recorded(storage) as statements:
+                result = await storage.search(query="lantern", authority=BOB)
+            assert result.success is True and len(result.rows) == 3, result.errors
+            aggregates = [sql for sql in statements if "count(*)" in sql and "vfs_lex_docs" in sql]
+            assert aggregates == [], (changed, aggregates)
 
 
 def _unpacked(value: Any) -> list[Any] | None:
