@@ -2179,6 +2179,61 @@ async def test_a_partial_callers_candidate_list_travels_in_slices_of_the_budget(
 
 
 @pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+async def test_a_partial_caller_is_scored_under_the_whole_corpus_statistics(
+    env_var: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: a partial caller's scores counted over the rows it may see, so a hidden row moves them.
+
+    bob reads two granted folders, one granted file, a public folder with a posture hole of ``none`` inside it and
+    a file he owns outside his grants; hidden files hold the same words. After a partial pass, every row bob is
+    returned carries the raw score the system caller's search gives the same row, and bob's rows are the system's
+    answer kept to the rows bob may read, in the same order: one corpus's statistics for every caller.
+    """
+    bob = Authority.of(Principal("bob"))
+    async with _engine_leg(env_var) as storage:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/o"), principal="bob", level="read_write", authority=SYSTEM)).success
+        own = Entry(path=Path("/o/own.md"), content="kestrel owned tern words\n")
+        assert (await storage.write(entries=[own], parents=True, authority=bob)).success is True
+        assert (await storage.revoke(path=Path("/o"), principal="bob", authority=SYSTEM)).success is True
+        files = {
+            **{f"/a/f{n}.md": "kestrel tern " * (n + 1) + "shared\n" for n in range(4)},
+            **{f"/b/f{n}.md": f"kestrel {'tern ' * n}other words {n}\n" for n in range(3)},
+            **{f"/c/f{n}.md": "kestrel lone\n" for n in range(2)},
+            **{f"/pub/p{n}.md": f"tern public {'kestrel ' * n}\n" for n in range(3)},
+            **{f"/pub/hole/s{n}.md": "kestrel tern tern secret\n" for n in range(3)},
+            **{f"/h/h{n}.md": "kestrel kestrel tern hidden\n" for n in range(6)},
+        }
+        entries = [Entry(path=Path(path), content=body) for path, body in files.items()]
+        assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+        for target in ("/a", "/c", "/b/f1.md"):
+            assert (await storage.grant(path=Path(target), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.set_posture(path=Path("/pub"), posture="read", authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/pub/hole"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.rebuild()).success is True
+        await _refreshed(
+            storage, {"/a/f0.md": "kestrel tern rewritten\n", "/h/h0.md": "tern tern hidden again\n", "/c/n.md": "tern"}
+        )
+        raw: dict[str, dict[str, float]] = {}
+        real = search_module._entries_for_chunks
+
+        async def recorded_scores(*args: Any, **kwargs: Any) -> Any:
+            hits, rows, completed = await real(*args, **kwargs)
+            raw[current] = {str(rows[entry_id]["path"]): hit.score for entry_id, hit in hits.items()}
+            return hits, rows, completed
+
+        monkeypatch.setattr(search_module, "_entries_for_chunks", recorded_scores)
+        answers: dict[str, Ranking] = {}
+        for current, authority in (("system", SYSTEM), ("bob", bob)):
+            answers[current] = await storage.search(query="kestrel tern", limit=50, authority=authority)
+            assert answers[current].success is True, answers[current].errors
+        visible = {"/o/own.md", *(p for p in files if p.startswith(("/a/", "/c/", "/pub/p"))), "/b/f1.md", "/c/n.md"}
+        assert set(raw["system"]) >= visible and set(raw["bob"]) == visible
+        assert {path: raw["system"][path] for path in visible} == raw["bob"]
+        assert _paths(answers["bob"]) == [path for path in _paths(answers["system"]) if path in visible]
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
 @pytest.mark.parametrize("hybrid", [False, True], ids=["lexical", "hybrid"])
 async def test_a_partial_search_builds_the_clause_fan_only_where_a_leg_reads_it(
     env_var: str | None, hybrid: bool, monkeypatch: pytest.MonkeyPatch
