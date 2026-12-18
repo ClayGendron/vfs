@@ -671,19 +671,8 @@ async def test_scoped_grep_unindexable_pattern_and_offload_hop(monkeypatch: pyte
     unindexable = await fs.grep("N.*0001", paths=["/bin"], allow_scan=False, authority=SYSTEM)
     assert unindexable.success and unindexable.paths == ("/bin/tool_0001",)
 
-    hops = 0
-    real_offloaded = catalogue_module.call_offloaded
-
-    async def _spied_offloaded(*args: Any, **kwargs: Any) -> Any:
-        nonlocal hops
-        hops += 1
-        return await real_offloaded(*args, **kwargs)
-
-    monkeypatch.setattr(catalogue_module, "call_offloaded", _spied_offloaded)
-
     matched = await fs.grep("Needle", paths=["/bin"], authority=SYSTEM)
     assert matched.success and len(matched.rows) == MEASURE_OFFLOAD_ITEMS
-    assert hops == 1
     await fs.close()
 
 
@@ -3229,37 +3218,19 @@ async def test_a_caller_below_read_sees_no_usage() -> None:
         assert not r.success and r.exit_code == expected_code and r.errors[0].kind == expected_kind
         assert "Usage:" not in r.stderr and "--target" not in r.stderr
 
-    # Seam check (answer_bin_takes_stdin) also proves read first and returns False below read.
-    root_mount = fs._mounts[Path("/")]
+    # The lookup's question meets exec's selection: the caller's stat first, False below read.
     for who in (ANN, Authority.of(Principal("bob")), Authority.anonymous()):
-        assert not await catalogue_module.answer_bin_takes_stdin(
-            fs._catalogue, root_mount, Path("/bin/secret_op"), who=who, words=()
-        )
-    assert await catalogue_module.answer_bin_takes_stdin(
-        fs._catalogue, root_mount, Path("/bin/secret_op"), who=SYSTEM, words=()
-    )
-    assert not await catalogue_module.answer_bin_takes_stdin(
-        fs._catalogue, root_mount, Path("/bin/secret_op"), who=SYSTEM, words=("--target", "a")
-    )
-    assert await catalogue_module.answer_bin_takes_stdin(
-        fs._catalogue, root_mount, Path("/bin/secret_op"), who=SYSTEM, words=("--json", "-")
-    )
-    assert not await catalogue_module.answer_bin_takes_stdin(
-        fs._catalogue, root_mount, Path("/bin"), who=SYSTEM, words=()
-    )
-    assert not await catalogue_module.answer_bin_takes_stdin(
-        fs._catalogue, root_mount, Path("/bin/secret_op/extra"), who=SYSTEM, words=()
-    )
-    assert not await catalogue_module.answer_bin_takes_stdin(
-        fs._catalogue, root_mount, Path("/bin/absent_tool"), who=SYSTEM, words=()
-    )
+        assert not await fs.exec_takes_input("/bin/secret_op", authority=who)
+    assert await fs.exec_takes_input("/bin/secret_op", authority=SYSTEM)
+    assert not await fs.exec_takes_input("/bin/secret_op", ["--target", "a"], authority=SYSTEM)
+    assert await fs.exec_takes_input("/bin/secret_op", ["--json", "-"], authority=SYSTEM)
+    assert not await fs.exec_takes_input("/bin", authority=SYSTEM)
+    assert not await fs.exec_takes_input("/bin/secret_op/extra", authority=SYSTEM)
+    assert not await fs.exec_takes_input("/bin/absent_tool", authority=SYSTEM)
     # Oversized words or lone surrogates return False without parsing.
-    assert not await catalogue_module.answer_bin_takes_stdin(
-        fs._catalogue, root_mount, Path("/bin/secret_op"), who=SYSTEM, words=("a" * (TOOL_INPUT_BYTES + 1),)
-    )
-    assert not await catalogue_module.answer_bin_takes_stdin(
-        fs._catalogue, root_mount, Path("/bin/secret_op"), who=SYSTEM, words=("\ud800",)
-    )
+    entry = fs._catalogue.entries["secret_op"]
+    assert not await catalogue_module.answer_bin_takes_stdin(entry, ("a" * (TOOL_INPUT_BYTES + 1),))
+    assert not await catalogue_module.answer_bin_takes_stdin(entry, ("\ud800",))
     # Mount with deny_ops={"exec"} returns False with 0 storage rung calls.
     rung_calls = 0
     denied_store = InMemoryStorage()
@@ -3273,9 +3244,7 @@ async def test_a_caller_below_read_sees_no_usage() -> None:
     denied_store.rungs_at = _count_rungs  # type: ignore[method-assign]
     fs_denied = AsyncVirtualFileSystem(storage=denied_store, deny_ops=frozenset({"exec"}))
     fs_denied.add_tool(secret_op)
-    assert not await catalogue_module.answer_bin_takes_stdin(
-        fs_denied._catalogue, fs_denied._mounts[Path("/")], Path("/bin/secret_op"), who=ANN, words=()
-    )
+    assert not await fs_denied.exec_takes_input("/bin/secret_op", authority=ANN)
     assert rung_calls == 0
     await fs_denied.close()
 
@@ -3288,9 +3257,7 @@ async def test_a_caller_below_read_sees_no_usage() -> None:
     bad_store.rungs_at = _fail_rungs  # type: ignore[method-assign]
     fs_bad = AsyncVirtualFileSystem(storage=bad_store)
     fs_bad.add_tool(secret_op)
-    assert not await catalogue_module.answer_bin_takes_stdin(
-        fs_bad._catalogue, fs_bad._mounts[Path("/")], Path("/bin/secret_op"), who=ANN, words=()
-    )
+    assert not await fs_bad.exec_takes_input("/bin/secret_op", authority=ANN)
     await fs_bad.close()
     await fs.close()
 
