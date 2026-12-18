@@ -35,6 +35,17 @@ At `AGENTS.md`'s reference deployment (10,000,000 files, 100,000,000 chunks, 1,0
 4. **Add an exact brute-force / narrow-scope vector bypass and filtered ANN strategy.** When the caller's total visible chunk count is below a declared threshold (e.g. `<= 4,000` chunks for narrow scopes or isolated users), evaluate exact cosine top-k via the existing Rust `crates/vfs-core/src/vectors.rs` kernel directly over the visible chunks rather than walking a 100M-row HNSW graph; above the threshold, keep pgvector `iterative_scan` with `max_scan_tuples` bounded and push the ordinal-interval filter `lex_ordinal BETWEEN lo AND hi` (or server-side span join) directly into the scan predicate.
 5. **Keep delta epochs on insertion-order IDs until the daily rebuild folds them.** Delta epochs hold at most 15 minutes to 24 hours of changed chunks (~1,250–1,000,000 chunks); checking delta chunks via the existing `visible_span_entries` path keeps incremental `refresh` O(dirty) without renumbering the base epoch.
 
+## Changed by the ruling of 2026-12-18
+
+Every caller is scored under the whole live index's statistics, as ruled in [the statistics spec](../../2026-12-17-the-statistics-a-callers-search-is-scored-under-are-ruled-before-the-chunk-numbering-is-repaired/spec.md), whose "What was built" records the repair. Four parts of this spec are superseded by it.
+
+- Decision 1: `vfs_lex_entry_ranges` holds `(epoch, entry_path, entry_id, ord_lo, ord_hi)`, one row a file for the base and for each delta epoch, with no chunk count, length or prefix sum; a span resolves to its first and last numbers by two seeks.
+- Decision 3: no statistics are counted over the caller's visible set. A caller's `n_docs`, `avg_dl` and `df` are the system caller's; `lexical_stats` is sent only to the system caller and to a file system merging its mounts in the process.
+- Decision 5: a delta epoch's files are reached by their path inside the caller's spans, through their rows in `vfs_lex_entry_ranges`, and a file moved since the base is reached by its new path through `vfs_lex_drift`; `visible_span_entries` is not read by search.
+- Choice 1: taken as neither; entry-level rows without prefix sums, keyed by `(epoch, entry_path)`.
+
+The full rebuild reads chunks joined to their entries in path order by keyset pages and holds no map of paths.
+
 ## Cost
 
 - **Per verb call (search is <10% of 150,000 calls/day ≈ 15,000/day)**: `visible_lexicon` drops from `O(visible_chunks)` `vfs_lex_docs` rows to `O(spans * log N)` seeks on `vfs_lex_entry_ranges` (~1,000 spans -> 1 SQL statement reading `<= 2,000` boundary rows instead of 1,000,000 chunk rows); block fetches drop proportionally to visible selectivity.
