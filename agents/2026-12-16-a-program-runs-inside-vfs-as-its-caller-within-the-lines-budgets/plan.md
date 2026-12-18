@@ -92,6 +92,10 @@ A program lends its caller nothing, as a shell word lends nothing. So every call
 | 2026-12-16 | Standard input is handed to a program as whole bytes, gathered before the run, up to a bound; it is not streamed. | 5 for the bound, 6 for the hand-over |
 | 2026-12-16 | A stored file imports the file beside it: in Python by a switch (wasiverse 223), in JavaScript, Perl and jq by each language's own rules (wasiverse 226). | 9 for Python, 11 for JavaScript; Perl and jq need no vfs decision beyond part 6 |
 | 2026-12-18 | Everything a program calls reaches vfs through the session its `exec` was made through and through the public verbs, so a rewind removes what a program was shown and puts back what it changed, as it does for a line. | 3 and 4 for the file calls, 6 for the router, 13 for the door, 14 for a run started again |
+| 2026-12-18 | A session is not required: `exec` of a served word made through no session runs. | 6 |
+| 2026-12-18 | `node` and `bun` in vfs match wasiverse's `node` and `bun`; vfs sets no compatibility of its own. | 11 |
+| 2026-12-18 | A package from npm is imported by its name. wasiverse supports it itself, and how a name is resolved is designed in wasiverse. | 11, as an ask of wasiverse |
+| 2026-12-18 | Part 11 waits: no JavaScript word is in `/bin` until a wasiverse release holds the package rule. | 11, and 6 for the words it leaves out |
 
 Spec 5 part 19's decisions 18 to 21 bind this work as rulings do. A wasiverse word is listed by the part that runs it and not before (18). It is listed where its files are in the store, and no verb call fetches a file (19). Its manual is one text per word, pinned in wasiverse's release (20). `sed` is the shell's until wasiverse's is run, and is removed from the library by the part that lists wasiverse's; no commit leaves a line without `sed` (21).
 
@@ -187,7 +191,7 @@ Parts 2 to 7, 9 and 11 are the core: the 0.1.0 promise is false without any of t
 - **Part 6 follows 3, 4 and 5.** It is the first part a caller can see: the first `exec` of a word. It serves the 30 wasiverse words whose names the shell does not hold; `sed`, the one name both hold (EXECUTED by the review's probe: of the 31 words only `sed` is in `library_programs()`), stays the shell's until part 8.
 - **Part 7 follows 6, and both reach `dev` together.** Part 6 makes `stat` and `exec` of a word's path answer, which is all a line's lookup needs (spec 5 part 9 decision 6); part 7 makes every other face answer, for the same 30 names. A commit on the work branch between them answers `stat /bin/jq` and leaves `jq` out of `ls /bin`; no such commit reaches `dev`.
 - **Part 8 follows 7.** It moves `sed` to wasiverse and removes the library's `sed` in one commit, so no commit gives `/bin/sed` two homes and no line is without `sed` (spec 5 part 19 decision 21).
-- **Parts 9 and 11 follow 6.** They do not depend on each other or on 7.
+- **Parts 9 and 11 follow 6.** They do not depend on each other or on 7. Ruled 2026-12-18: part 11 waits on wasiverse's package rule, and until its commit part 6 serves 26 words, the 30 less `js`, `node`, `bun` and `qjs` (part 11 decision 23; part 6 decision 1 as amended). Part 10's node script waits with it.
 - **Part 10 follows 6**, and runs a script by each of the four words once parts 9 and 11 hold `python3` and `node`.
 - **Part 12 follows 3, 4, 5 and 6.** It runs no catalogue program, but it reads part 6's conversion of a `Completed` to a `Run` and its rule for the environment and the directory.
 - **Part 13 follows 6.** Part 14 follows 13.
@@ -205,6 +209,7 @@ Parts 2 to 7, 9 and 11 are the core: the 0.1.0 promise is false without any of t
 
 - **A release on the package index holding 222 and 224** is waited on by the build of parts 2 and 6, and so by every part after them. Part 7 also needs 224. At `75c8eeb` both are built on `wasiverse-build` (`a6ea535`) and neither is released: no wasiverse is on the package index, and the repository has no `wasiverse-v0.1.0` tag.
 - **223** is waited on by part 9's sibling import. **225** by part 12. **226**, and a first build of the JavaScript program, by part 11. At `75c8eeb` all three are built on the branch, and wasiverse's builder has built and run the JavaScript program (226's Landing notes); what each part waits on is a release that holds them.
+- **A wasiverse specification of how a JavaScript package is imported by its name, built and released**, is waited on by part 11 alone (ruled 2026-12-18). None is written: wasiverse's newest specification at `0fac55c` is 235, and 226 decision 3 refuses a bare name. It is the one thing in this work that waits on a wasiverse design not yet made.
 - **Parts 3, 4, 5 and 13 rest on what wasiverse has built today.** Every part is specified now, quoting the decisions it relies on, and is built once vfs can install a release (choice 2). What wasiverse has built changed between `b79f2eb` and `75c8eeb` (the section above); each part states the shape it relies on at the commit it was read at.
 
 ## What each part owns
@@ -266,7 +271,7 @@ The second row is why a run's start is counted and pinned. The `sed` row, added 
 
 - **A program kept alive across calls**, such as a Python `Session` bound to a vfs session: not in this work. A run is one call (choice 9).
 - **Networking, processes and threads inside a program**: wasiverse refuses them (`docs/wasiverse/security.md:9`, `docs/wasiverse/guests.md:28` at `b79f2eb`; `docs/wasiverse/sandbox.md:91` at `75c8eeb`, where `guests.md` no longer exists), and vfs adds none.
-- **A `node_modules` search and a package layout for JavaScript**, and installing a Python package into the store: wasiverse 226's scope leaves them out (its decision 3, as built at `75c8eeb`), and so does this work.
+- **A `node_modules` search and a package layout for JavaScript**, and installing a Python package into the store: wasiverse 226's scope leaves them out (its decision 3, as built at `75c8eeb`), and so does this work. Changed 2026-12-18 by a ruling: a JavaScript package imported by its name is no longer left out. It is asked of wasiverse, which designs the rule (part 11's decision 22 and item 4 of its asks), and vfs still adds no resolver, search path or install step. Installing a Python package into the store stays out.
 - **A WebAssembly component**, as opposed to a core module: wasiverse runs core modules; `media.WASM` names only those (`src/vfs/models/media.py:114`).
 - **A manual for a stored module**: wasiverse 224's scope leaves it out; a module is a file and `cat` prints its bytes.
 - **The policy that asks, the stored job and the preview**: spec 3's second half. Part 14 uses them.
