@@ -46,7 +46,7 @@ The harness has its own tests under `bench/tests`. Written first, each seen fail
 - A comparison across differently built snapshots is labelled in the output.
 - The two new fronts each produce their rows on both engines at scale `small`.
 - A row whose largest flight doubled and whose round trips fell passes where its modelled time fell on every profile, and fails where it rose on one.
-- A row over its accepted bound fails the gate when the comparison's base is also over the floor's reach of it.
+- A row whose head count is over its accepted bound fails the gate, even where the rise against the comparison's base is under the rule's floor.
 
 ## Scope
 
