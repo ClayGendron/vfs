@@ -6,10 +6,22 @@ import asyncio
 import logging
 
 import pytest
+from sqlalchemy import select
 
 import vfs.base as base_module
 from tests.support.base_doubles import RecorderStorage
-from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, StoredTool, ToolText, VirtualFileSystem, tool
+from vfs import (
+    AsyncVirtualFileSystem,
+    Authority,
+    Decision,
+    InMemoryStorage,
+    Step,
+    StoredTool,
+    ToolText,
+    VirtualFileSystem,
+    policy,
+    tool,
+)
 from vfs.authority import Principal
 from vfs.base import TOOLS_RETRY_SECONDS
 from vfs.catalogue import differing, shipped_catalogue
@@ -255,6 +267,8 @@ async def test_a_call_waits_on_a_slow_start_at_most_its_bound(monkeypatch: pytes
 
 
 async def test_a_cancelled_caller_leaves_the_start_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The wait is made long, so a slow first touch of the schema cannot end it before the cancel.
+    monkeypatch.setattr(base_module, "TOOLS_START_WAIT_MS", 600_000)
     fs, spied = _file_system(monkeypatch)
     spied.hold = asyncio.Event()
     waiter = asyncio.create_task(fs._tools_ready())
@@ -450,12 +464,56 @@ async def test_remove_tool_during_a_start_leaves_no_entry_live(monkeypatch: pyte
     spied.hold = asyncio.Event()
     assert (await fs.stat("/bin", authority=SYSTEM)).errors[0].kind is ErrorKind.not_found
     removing = asyncio.create_task(fs.remove_tool("shout"))
-    while not spied.hold.is_set() and not removing.done():
-        spied.hold.set()
+    await asyncio.sleep(0)
+    assert not removing.done()
+    spied.hold.set()
     await removing
     assert "shout" not in fs._catalogue.entries
     assert (await fs.stat("/bin/shout", authority=SYSTEM)).errors[0].kind is ErrorKind.not_found
     assert (await fs.stat("/bin/grep", authority=SYSTEM)).success
+    await fs.close()
+
+
+@tool
+def other(text: str) -> str:
+    """Another tool."""
+    return text
+
+
+async def test_a_start_begun_during_a_removals_delete_writes_no_removed_entry_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    fs.add_tool(shout)
+    assert (await fs.stat("/bin/shout", authority=SYSTEM)).success
+    fs.add_tool(other)
+    delete_held, read_held = asyncio.Event(), asyncio.Event()
+    real_delete, real_read = storage.delete, storage.stored_tools
+
+    async def delete(**kwargs):
+        await delete_held.wait()
+        return await real_delete(**kwargs)
+
+    async def stored_tools(paths):
+        await read_held.wait()
+        return await real_read(paths)
+
+    monkeypatch.setattr(storage, "delete", delete)
+    monkeypatch.setattr(storage, "stored_tools", stored_tools)
+    monkeypatch.setattr(base_module, "TOOLS_START_WAIT_MS", 10)
+    removing = asyncio.create_task(fs.remove_tool("shout"))
+    await asyncio.sleep(0)
+    looking = asyncio.create_task(fs.stat("/bin/other", authority=SYSTEM))
+    await asyncio.sleep(0)
+    delete_held.set()
+    await removing
+    assert "shout" not in fs._catalogue.entries
+    read_held.set()
+    await looking
+    await asyncio.gather(*fs._tools_running)
+    assert (await fs.stat("/bin/shout", authority=SYSTEM)).errors[0].kind is ErrorKind.not_found
+    assert (await fs.stat("/bin/other", authority=SYSTEM)).success
     await fs.close()
 
 
@@ -646,6 +704,46 @@ async def test_exec_of_a_marked_entry_this_process_does_not_hold_answers_126(tmp
         assert [error.kind for error in ran.errors] == [ErrorKind.unsupported]
         assert ran.stderr == f"shout: {NOT_HERE}\n"
         assert ran.stdout == ""
+    await first.close()
+    await second.close()
+
+
+async def _logged_verbs(fs: AsyncVirtualFileSystem) -> list[str]:
+    store = fs._kernel_store
+    await store.drain()
+
+    async def _verbs(tx, calls=store.tables.calls) -> list[str]:
+        return [row.verb for row in (await tx.execute(select(calls.c.verb).order_by(calls.c.call_id))).all()]
+
+    return await store.query(_verbs)
+
+
+async def test_exec_beneath_bin_asks_no_policy_of_its_judgement_and_logs_no_call_of_it() -> None:
+    storage = InMemoryStorage()
+    first = AsyncVirtualFileSystem(storage=storage)
+    first.add_tool(shout)
+    assert (await first.stat("/bin/shout", authority=SYSTEM)).success
+    seen: list[tuple[str, str | None]] = []
+
+    @policy
+    async def no_stats(step: Step) -> Decision:
+        seen.append((step.verb, str(getattr(step, "path", None))))
+        return Decision.deny("no stats") if step.verb == "stat" else Decision.allow()
+
+    first.add_policy(no_stats)
+    before = await _logged_verbs(first)
+    ran = await first.exec("/bin/shout", ["--text", "x"])
+    assert (ran.exit_code, ran.stdout) == (0, "X")
+    assert seen == [("exec", "/bin/shout")]
+    assert await _logged_verbs(first) == [*before, "exec"]
+    second = AsyncVirtualFileSystem(storage=storage)
+    second.add_policy(no_stats)
+    seen.clear()
+    before = await _logged_verbs(second)
+    missing = await second.exec("/bin/shout", ["--text", "x"])
+    assert missing.exit_code == 126
+    assert seen == []
+    assert await _logged_verbs(second) == [*before, "exec"]
     await first.close()
     await second.close()
 

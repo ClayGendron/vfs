@@ -210,17 +210,22 @@ class StartPlan(NamedTuple):
     directories: tuple[str, ...]
 
 
-def differing(catalogue: Catalogue, stored: Mapping[str, StoredTool]) -> StartPlan:
+def differing(
+    catalogue: Catalogue, stored: Mapping[str, StoredTool], leaving: frozenset[str] = frozenset()
+) -> StartPlan:
     """The entries of *catalogue* that differ from what *stored* holds at their paths, in path order.
 
     An entry differs where no live row stands at its path, or where the row's hash, executable bit
     or mark is not the entry's. A directory at an entry's path is skipped and named; an unmarked
-    file there is written over and named. A stored path the catalogue does not hold is left.
+    file there is written over and named. A stored path the catalogue does not hold is left, and so is
+    every name in *leaving*, the names a removal is taking out.
     """
     texts: list[ToolText] = []
     over_scripts: list[str] = []
     directories: list[str] = []
     for name in catalogue.names:
+        if name in leaving:
+            continue
         entry = catalogue.entries[name]
         path = str(entry.face)
         row = stored.get(path)

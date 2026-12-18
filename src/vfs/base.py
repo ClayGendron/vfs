@@ -685,6 +685,9 @@ class AsyncVirtualFileSystem(Kernel):
         # The catalogue last stored, the start running and the catalogue whose start failed, with its instant.
         self._tools_stored: Catalogue | None = None
         self._tools_start: tuple[Catalogue, asyncio.Task[None]] | None = None
+        # Every start not yet done, and the names a removal in progress is taking out of /bin.
+        self._tools_running: set[asyncio.Task[None]] = set()
+        self._tools_removing: set[str] = set()
         self._tools_failed: tuple[Catalogue, int] | None = None
         self._tools_clock: Callable[[], int] = clock_millis
         self._shadowed_attempts = 0
@@ -1007,8 +1010,8 @@ class AsyncVirtualFileSystem(Kernel):
             self._rebuild_sorted_mounts()
             mcp_targets = self._mcp.drain_for_close()
         self._left_tool_tasks.cancel_all()
-        if self._tools_start is not None:
-            self._tools_start[1].cancel()
+        for running in tuple(self._tools_running):
+            running.cancel()
         if self._tool_vectors is not None:
             self._tool_vectors.cancel()
         for budget in self._mcp_budgets.values():
@@ -1704,6 +1707,8 @@ class AsyncVirtualFileSystem(Kernel):
         ``ValueError`` with the storage's words for a refusal. Raises ``TypeError`` for a name that is not
         a ``str``, and ``ValueError`` when the kernel is closed, the name is shipped with vfs, or no tool
         with *name* is registered, before anything is sent. A removed name may be registered again.
+        The removal first waits, with no bound, for every start of this process still running, so it waits
+        as long as such a start waits on the storage: behind a writer's lock, the length of that writer.
         """
         with self._tool_lock:
             if not self._mounts:
@@ -1713,14 +1718,19 @@ class AsyncVirtualFileSystem(Kernel):
             root = self._mounts[ROOT]
         # A tool is registered only on a root that keeps tool entries, so the name found above narrows it.
         assert isinstance(root.storage, SupportsToolEntries)
-        # A start in flight may have read the entry as absent; its write must land before the delete.
-        if (start := self._tools_start) is not None and not start[1].done():
-            await asyncio.wait({start[1]})
-        if not self._root_refuses_tools(root):
-            asked = {"path": Path(f"/bin/{name}"), "cascade": False}
-            _raise_unless_removed(await dispatch_storage(root.storage, "delete", _ADMIN_AUTHORITY, asked))
-        with self._tool_lock:
-            self._catalogue = self._catalogue.with_removed(name)
+        # A start that planned before the name was held as leaving must write before the delete;
+        # every start that plans after it leaves the name out, until the catalogue no longer holds it.
+        self._tools_removing.add(name)
+        try:
+            if running := set(self._tools_running):
+                await asyncio.wait(running)
+            if not self._root_refuses_tools(root):
+                asked = {"path": Path(f"/bin/{name}"), "cascade": False}
+                _raise_unless_removed(await dispatch_storage(root.storage, "delete", _ADMIN_AUTHORITY, asked))
+            with self._tool_lock:
+                self._catalogue = self._catalogue.with_removed(name)
+        finally:
+            self._tools_removing.discard(name)
 
     def _root_refuses_tools(self, root: Mount) -> bool:
         """Whether *root*'s permission map or its masked operations refuse a write at ``/bin``, for every caller."""
@@ -4165,11 +4175,18 @@ class AsyncVirtualFileSystem(Kernel):
 
         The caller's ``stat`` of the path is the judgement, and a caller below ``read`` is refused; the
         mark is then read as the system. A marked entry whose function this process does not hold is 126.
+        The ``stat`` is the storage's, asked under the exec's own call: no policy is asked and no call is logged.
         """
         storage = root_mount.storage
         if not isinstance(storage, SupportsToolEntries):
             return _tool_not_here(full, _NO_TOOLS_KEPT)
-        seen = await self.stat(str(full), columns=_EXEC_SEEN_COLUMNS, authority=authority)
+        await self._tools_ready()
+        if (gated := self._gate_entry(root_mount, "stat")) is not None:
+            return run_of(refused("exec", gated))
+        seen = await self._dispatch_read(
+            root_mount, "stat", Rows[EntryRow], path=full, columns=_EXEC_SEEN_COLUMNS, authority=authority
+        )
+        seen = shown_rights(seen, _EXEC_SEEN_COLUMNS, self._listing)
         if not seen.success:
             return run_of(refused("exec", *seen.errors))
         row = seen.rows[0]
@@ -6466,6 +6483,8 @@ class AsyncVirtualFileSystem(Kernel):
         if start is None or start[0] is not catalogue or start[1].done():
             start = (catalogue, asyncio.create_task(self._store_tools(root, root.storage, catalogue)))
             self._tools_start = start
+            self._tools_running.add(start[1])
+            start[1].add_done_callback(self._tools_running.discard)
         await asyncio.wait({start[1]}, timeout=TOOLS_START_WAIT_MS / 1000)
 
     async def _store_tools(self, root: Mount, storage: SupportsToolEntries, catalogue: Catalogue) -> None:
@@ -6479,7 +6498,9 @@ class AsyncVirtualFileSystem(Kernel):
             if isinstance(stored, ResultError):
                 self._tools_not_stored(catalogue, stored.message, f"{len(catalogue.names)} entries of the catalogue")
                 return
-            plan = differing(catalogue, stored)
+            held = self._catalogue.entries
+            leaving = frozenset(name for name in catalogue.names if name in self._tools_removing or name not in held)
+            plan = differing(catalogue, stored, leaving)
             if plan.texts and self._root_refuses_tools(root):
                 TOOLS_LOGGER.warning(
                     "the root storage is not written by this file system: %d entries of /bin differ from its tools "
@@ -6505,7 +6526,9 @@ class AsyncVirtualFileSystem(Kernel):
                 ", ".join(plan.over_scripts) or "no path",
                 ", ".join(plan.directories) or "no path",
             )
-        self._tools_stored = catalogue
+        # A start that left a name out stored less than its catalogue, so the next call starts again.
+        if not leaving:
+            self._tools_stored = catalogue
 
     def _tools_not_stored(self, catalogue: Catalogue, cause: str, counted: str) -> None:
         """Record *catalogue*'s start as failed now, and log its cause and *counted*, the entries it concerns."""
