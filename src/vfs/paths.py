@@ -309,8 +309,8 @@ class Path(str):
     def is_mutable_target(self) -> bool:
         """Namespace-grammar half of writability — NOT a permission check.
 
-        ``/``, the ``/.vfs`` root and every path beneath it, the five
-        root views (``/bin``, ``/dev``, ``/mcp``, ``/proc``, ``/trash``)
+        ``/``, the ``/.vfs`` root and every path beneath it, the four
+        root views (``/dev``, ``/mcp``, ``/proc``, ``/trash``)
         and paths beneath them, and paths longer than
         ``MAX_STORED_PATH_LENGTH`` (which leave no room for ``TRASH_ROOT``)
         are never mutable targets; every other path is. Use
@@ -464,7 +464,7 @@ def resolve_path(path: str, *, mutation: bool = False, verb: str | None = None) 
     routing or storage. Normalizes once, then validates the canonical form;
     ``mutation=True`` additionally authorizes the write (rejecting the root,
     the ``/.vfs`` meta root and every path beneath it outside the trash
-    view, and the five root views except ``restore`` and ``destroy`` beneath
+    view, and the four root views except ``restore`` and ``destroy`` beneath
     ``/trash``) for *verb*, the mutation the path serves:
     only a verb of :data:`TRASH_TARGET_VERBS` may name a path beneath the
     trash view's head, and with no verb none may. Returns the canonical path, or an error
@@ -1110,7 +1110,7 @@ def check_mutable_path(path: Path, *, verb: str | None = None) -> tuple[bool, st
     A namespace-grammar check, not a permission check: the root is
     refused, then the reserved-space rules of :func:`check_reserved_path`
     apply, so nothing beneath ``/.vfs`` outside the trash view and nothing
-    at or beneath the five root views (except ``restore`` and ``destroy``
+    at or beneath the four root views (except ``restore`` and ``destroy``
     beneath ``/trash``) is a target. Creating verbs (``write``, ``mkdir``,
     and untagged write targets) also require
     ``byte_length(path) <= MAX_STORED_PATH_LENGTH`` so that deleting the
@@ -1149,8 +1149,8 @@ def check_reserved_path(
     *head_ok* holds — ``destroy`` addresses it, nothing else may.
 
     When *at_root* is true (a path from the root of the file system),
-    each of the five root views (``/bin``, ``/dev``, ``/mcp``, ``/proc``,
-    ``/trash``) and every path beneath one is refused too, except
+    each of the four root views (``/dev``, ``/mcp``, ``/proc``, ``/trash``)
+    and every path beneath one is refused too, except
     ``restore`` and ``destroy`` beneath ``/trash`` and ``destroy`` at
     ``/trash`` while *head_ok* holds. Inside a mount (*at_root* false),
     those names are ordinary and only ``/.vfs`` is refused.

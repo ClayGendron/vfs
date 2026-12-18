@@ -35,7 +35,7 @@ SHIPPED_PATHS = tuple(Path(f"/bin/{word}") for word in shipped_words())
 ANON = Authority.anonymous()
 
 BARE = frozenset({"path", "kind"})
-VIEW_PATHS = ("/bin", "/dev", "/mcp", "/trash")
+VIEW_PATHS = ("/dev", "/mcp", "/trash")
 DEV_STREAMS = ("/dev/null", "/dev/stderr", "/dev/stdin", "/dev/stdout")
 
 
@@ -49,11 +49,12 @@ async def test_ls_root_shows_the_four_views_to_system_and_named_caller_under_non
     fs = AsyncVirtualFileSystem()
     assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
 
-    for who in (SYSTEM, ANN):
+    for who, stored in ((SYSTEM, ("/bin",)), (ANN, ())):
         listed = await fs.ls("/", authority=who)
         assert listed.success
-        assert listed.paths == ("/bin", "/dev", "/home", "/mcp", "/trash")
-        assert all((row.kind, row.populated) == ("directory", BARE) for row in listed.rows)
+        assert listed.paths == (*stored, "/dev", "/home", "/mcp", "/trash")
+        assert all((row.kind, row.populated) == ("directory", BARE) for row in listed.rows if row.path in VIEW_PATHS)
+        assert all(row.kind == "directory" for row in listed.rows)
 
     anon = await fs.ls("/", authority=ANON)
     assert anon.success is False
@@ -92,7 +93,16 @@ async def test_tree_root_lists_each_view_once_and_never_walks_beneath_it() -> No
 
     treed = await fs.tree("/", authority=SYSTEM)
     assert treed.success
-    assert treed.paths == ("/bin", "/dev", "/docs", "/docs/a.md", "/home", "/mcp", "/trash")
+    assert tuple(p for p in treed.paths if not p.startswith("/bin/")) == (
+        "/bin",
+        "/dev",
+        "/docs",
+        "/docs/a.md",
+        "/home",
+        "/mcp",
+        "/trash",
+    )
+    assert sorted(p for p in treed.paths if p.startswith("/bin/")) == sorted(SHIPPED_PATHS)
     for view in VIEW_PATHS:
         [row] = [r for r in treed.rows if r.path == view]
         assert (row.kind, row.populated) == ("directory", BARE)
@@ -126,7 +136,7 @@ async def test_ls_root_adds_no_storage_statement() -> None:
 
 
 async def test_mutations_at_views_are_refused_invalid_with_zero_statements() -> None:
-    """Mutant: drop the root-view grammar check, and writes beneath /bin reach storage."""
+    """Mutant: drop the root-view grammar check, and writes beneath /mcp reach storage."""
     storage = InMemoryStorage()
     fs = AsyncVirtualFileSystem(storage=storage)
     assert (await fs.write(path="/seed.txt", content="seed", authority=SYSTEM)).success
@@ -134,23 +144,23 @@ async def test_mutations_at_views_are_refused_invalid_with_zero_statements() -> 
 
     stmts = recorded(storage)
     calls = [
-        fs.write(path="/bin/x", content="x", parents=True, authority=SYSTEM),
-        fs.mkdir("/bin/x", parents=True, authority=SYSTEM),
-        fs.delete("/bin/x", authority=SYSTEM),
-        fs.move("/seed.txt", "/bin/x", authority=SYSTEM),
-        fs.copy("/seed.txt", "/bin/x", authority=SYSTEM),
-        fs.copy("/bin/x", "/copied.txt", authority=SYSTEM),
-        fs.copy("/bin/x", "/data/copied.txt", authority=SYSTEM),
-        fs.copy("/data/x", "/bin/x", authority=SYSTEM),
-        fs.edit("/bin/x", old="a", new="b", authority=SYSTEM),
-        fs.restore("/trash/bin/x", authority=SYSTEM),
-        fs.restore("/trash/seed.txt", to="/bin/x", authority=SYSTEM),
+        fs.write(path="/mcp/x", content="x", parents=True, authority=SYSTEM),
+        fs.mkdir("/mcp/x", parents=True, authority=SYSTEM),
+        fs.delete("/mcp/x", authority=SYSTEM),
+        fs.move("/seed.txt", "/mcp/x", authority=SYSTEM),
+        fs.copy("/seed.txt", "/mcp/x", authority=SYSTEM),
+        fs.copy("/mcp/x", "/copied.txt", authority=SYSTEM),
+        fs.copy("/mcp/x", "/data/copied.txt", authority=SYSTEM),
+        fs.copy("/data/x", "/mcp/x", authority=SYSTEM),
+        fs.edit("/mcp/x", old="a", new="b", authority=SYSTEM),
+        fs.restore("/trash/mcp/x", authority=SYSTEM),
+        fs.restore("/trash/seed.txt", to="/mcp/x", authority=SYSTEM),
     ]
     for coro in calls:
         res = await coro
         assert res.success is False
         assert [e.kind for e in res.errors] == [ErrorKind.invalid]
-        assert "Cannot write beneath '/bin': vfs serves what is there" in (res.error_message or "")
+        assert "Cannot write beneath '/mcp': vfs serves what is there" in (res.error_message or "")
     assert stmts == []
 
     # Inside a mount, /data/bin/x is ordinary (including copy out of it).
@@ -284,21 +294,21 @@ async def test_proc_and_empty_views_answer_single_batch_and_fanout_reads(monkeyp
 
     # locate(exists=True) answers views through the view layer with zero root-storage statements.
     stmts = recorded(storage)
-    loc_bin = await fs.locate("/bin", exists=True, authority=ANN)
     loc_dev = await fs.locate("/dev", exists=True, authority=ANN)
     loc_null = await fs.locate("/dev/null", exists=True, authority=ANN)
     loc_proc = await fs.locate("/proc", exists=True, authority=ANN)
     loc_sub = await fs.locate("/dev/null/sub", exists=True, authority=ANN)
-    assert (loc_bin.exists, loc_bin.kind, loc_bin.note) == (True, "directory", None)
     assert (loc_dev.exists, loc_dev.kind, loc_dev.note) == (True, "directory", None)
     assert (loc_null.exists, loc_null.kind, loc_null.note) == (True, "file", None)
     assert (loc_proc.exists, loc_proc.kind, loc_proc.note) == (False, None, None)
     assert loc_sub.exists is None and loc_sub.note is not None
     assert stmts == []
+    loc_bin = await fs.locate("/bin", exists=True, authority=ANN)
+    assert (loc_bin.exists, loc_bin.kind, loc_bin.note) == (True, "directory", None)
 
     # Batched view-only and mixed view + stored reads.
     batch_stat = await fs.stat(paths=["/dev/null", "/bin", "/proc"], authority=ANN)
-    assert batch_stat.paths == ("/dev/null", "/bin")
+    assert batch_stat.paths == ("/bin", "/dev/null")
     assert [(e.kind, e.path) for e in batch_stat.errors] == [(ErrorKind.not_found, Path("/proc"))]
 
     mixed_read = await fs.read(paths=["/dev/null", "/docs/a.md"], authority=SYSTEM)
@@ -313,7 +323,7 @@ async def test_proc_and_empty_views_answer_single_batch_and_fanout_reads(monkeyp
     for trav in (
         await fs.traverse("outbound", "/dev", authority=ANN),
         await fs.traverse("outbound", "/proc", authority=ANN),
-        await fs.traverse("outbound", paths=["/bin", "/dev/null"], authority=ANN),
+        await fs.traverse("outbound", paths=["/mcp", "/dev/null"], authority=ANN),
     ):
         assert trav.success and trav.nodes == () and trav.edges == ()
     assert stmts == []
@@ -341,13 +351,10 @@ async def test_proc_and_empty_views_answer_single_batch_and_fanout_reads(monkeyp
         paths=["/dev", "/dev/null", "/dev/null/sub", "/dev/missing", "/proc", "/bin", "/bin/missing"],
         authority=ANN,
     )
-    assert glob_multi.paths == ("/bin", *SHIPPED_PATHS, "/dev", *DEV_STREAMS)
-    assert [e.kind for e in glob_multi.errors] == [
-        ErrorKind.wrong_kind,
-        ErrorKind.not_found,
-        ErrorKind.not_found,
-        ErrorKind.not_found,
-    ]
+    assert sorted(glob_multi.paths) == sorted(("/bin", *SHIPPED_PATHS, "/dev", *DEV_STREAMS))
+    assert sorted(e.kind for e in glob_multi.errors) == sorted(
+        [ErrorKind.wrong_kind, ErrorKind.not_found, ErrorKind.not_found, ErrorKind.not_found]
+    )
     assert (await fs.grep("hello", paths=["/dev"], authority=ANN)).paths == ()
     assert (await fs.grep("hello", paths=["/dev", "/docs"], authority=SYSTEM)).paths == ("/docs/a.md",)
 
@@ -377,9 +384,9 @@ async def test_a_mixed_root_batch_rebases_each_path_once_to_split_it(op: str, mo
     per_size = []
     for size in (100, 200):
         calls = 0
-        paths = ["/bin", *(f"/d/f{i}.md" for i in range(size)), "/trash/bin/x.md"]
+        paths = ["/dev", *(f"/d/f{i}.md" for i in range(size)), "/trash/mcp/x.md"]
         answer = await getattr(fs, op)(paths=paths, authority=SYSTEM)
-        assert (ErrorKind.not_found, Path("/trash/bin/x.md")) in [(e.kind, e.path) for e in answer.errors]
+        assert (ErrorKind.not_found, Path("/trash/mcp/x.md")) in [(e.kind, e.path) for e in answer.errors]
         per_size.append(calls)
     # The gate rebases each path once and the split once more.
     assert per_size[1] - per_size[0] == 2 * 100, per_size
@@ -395,7 +402,7 @@ async def test_views_enforce_anonymous_posture_hop_budget_and_transport_errors()
     for coro, expected_paths in (
         (fs.ls("/dev", authority=ANON), [Path("/dev")]),
         (fs.stat("/dev/null", authority=ANON), [Path("/dev/null")]),
-        (fs.stat(paths=["/dev/null", "/bin"], authority=ANON), [Path("/dev/null"), Path("/bin")]),
+        (fs.stat(paths=["/dev/null", "/mcp"], authority=ANON), [Path("/dev/null"), Path("/mcp")]),
         (fs.glob("*", paths=["/dev"], authority=ANON), [Path("/dev")]),
         (fs.traverse("outbound", "/dev", authority=ANON), [Path("/dev")]),
         (fs.restore("/trash/a.md", authority=ANON), [Path("/trash/a.md")]),
@@ -429,8 +436,8 @@ async def test_views_enforce_anonymous_posture_hop_budget_and_transport_errors()
     for coro in (
         zero_hop.ls("/dev", authority=ANN),
         zero_hop.stat("/dev/null", authority=ANN),
-        zero_hop.stat(paths=["/dev/null", "/bin"], authority=ANN),
-        zero_hop.ls(paths=["/dev", "/bin"], authority=ANN),
+        zero_hop.stat(paths=["/dev/null", "/mcp"], authority=ANN),
+        zero_hop.ls(paths=["/dev", "/mcp"], authority=ANN),
     ):
         assert [e.kind for e in (await coro).errors] == [ErrorKind.budget_exhausted]
     await zero_hop.close()
@@ -464,20 +471,20 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
     reused = InMemoryStorage()
     setup = AsyncVirtualFileSystem()
     await setup.add_mount(reused, "/data", owned=False, authority=SYSTEM)
-    assert (await setup.write(path="/data/bin/x.md", content="hidden", parents=True, authority=SYSTEM)).success
-    assert (await setup.write(path="/data/bin/gone.md", content="gone", parents=True, authority=SYSTEM)).success
-    assert (await setup.delete("/data/bin/gone.md", authority=SYSTEM)).success
+    assert (await setup.write(path="/data/mcp/x.md", content="hidden", parents=True, authority=SYSTEM)).success
+    assert (await setup.write(path="/data/mcp/gone.md", content="gone", parents=True, authority=SYSTEM)).success
+    assert (await setup.delete("/data/mcp/gone.md", authority=SYSTEM)).success
     assert (await setup.write(path="/data/trash/delme.md", content="del", parents=True, authority=SYSTEM)).success
     assert (await setup.delete("/data/trash/delme.md", authority=SYSTEM)).success
-    assert (await setup.write(path="/data/bin-foo.md", content="sibling", authority=SYSTEM)).success
+    assert (await setup.write(path="/data/mcp-foo.md", content="sibling", authority=SYSTEM)).success
     assert (await setup.write(path="/data/docs/a.md", content="visible", parents=True, authority=SYSTEM)).success
     assert (await setup.write(path="/data/docs/gone.md", content="restorable", parents=True, authority=SYSTEM)).success
     assert (await setup.delete("/data/docs/gone.md", authority=SYSTEM)).success
     assert (
-        await setup.mkedge(source="/data/docs/a.md", target="/data/bin/x.md", edge_type="uses", authority=SYSTEM)
+        await setup.mkedge(source="/data/docs/a.md", target="/data/mcp/x.md", edge_type="uses", authority=SYSTEM)
     ).success
     assert (
-        await setup.mkedge(source="/data/bin/x.md", target="/data/docs/a.md", edge_type="back", authority=SYSTEM)
+        await setup.mkedge(source="/data/mcp/x.md", target="/data/docs/a.md", edge_type="back", authority=SYSTEM)
     ).success
     await setup.close()
 
@@ -500,7 +507,7 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
         assert not [r for r in caplog.records if r.levelno == logging.WARNING]
         assert (await transient.read("/docs/a.md", authority=SYSTEM)).success
     transient_warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert len(transient_warnings) == 2 and any("bin" in w for w in transient_warnings)
+    assert len(transient_warnings) == 2 and any("mcp" in w for w in transient_warnings)
     monkeypatch.undo()
     caplog.clear()
 
@@ -509,16 +516,16 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
     with caplog.at_level(logging.WARNING, logger="vfs.base"):
         first_read, second_concurrent = await asyncio.gather(
             fs.read("/docs/a.md", authority=SYSTEM),
-            fs.read("/bin-foo.md", authority=SYSTEM),
+            fs.read("/mcp-foo.md", authority=SYSTEM),
         )
     assert first_read.success and first_read.one().content == "visible"
     assert second_concurrent.success and second_concurrent.one().content == "sibling"
 
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 2
-    assert any("bin" in w and "mount this storage beneath the root to read it" in w for w in warnings)
+    assert any("mcp" in w and "mount this storage beneath the root to read it" in w for w in warnings)
 
-    # First call issued exactly one extra SQL statement for the five view names; subsequent calls issue none.
+    # First call issued exactly one extra SQL statement for the four view names; subsequent calls issue none.
     stmts.clear()
     second_read = await fs.read("/docs/a.md", authority=SYSTEM)
     assert second_read.success
@@ -532,36 +539,42 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
     assert first_count == steady_count + 1
 
     # Shadowed row is never shown through ls, tree, glob, grep, or traverse (nodes or edges).
-    ls_bin = await fs.ls("/bin", authority=SYSTEM)
-    assert ls_bin.success and ls_bin.paths == SHIPPED_PATHS
-    assert "/bin/x.md" not in (await fs.tree("/", authority=SYSTEM)).paths
-    assert (await fs.glob("**", authority=SYSTEM)).paths == ("/home", "/bin-foo.md", "/docs", "/docs/a.md")
+    ls_mcp = await fs.ls("/mcp", authority=SYSTEM)
+    assert ls_mcp.success and ls_mcp.paths == ()
+    assert "/mcp/x.md" not in (await fs.tree("/", authority=SYSTEM)).paths
+    unscoped = (await fs.glob("**", authority=SYSTEM)).paths
+    assert tuple(p for p in unscoped if p != "/bin" and not p.startswith("/bin/")) == (
+        "/home",
+        "/docs",
+        "/docs/a.md",
+        "/mcp-foo.md",
+    )
     assert (await fs.grep("hidden", authority=SYSTEM)).paths == ()
     walk_from_visible = await fs.traverse("outbound", "/docs/a.md", authority=SYSTEM)
     assert walk_from_visible.success and walk_from_visible.paths == ("/docs/a.md",) and walk_from_visible.edges == ()
-    walk_from_shadow = await fs.traverse("outbound", "/bin/x.md", authority=SYSTEM)
+    walk_from_shadow = await fs.traverse("outbound", "/mcp/x.md", authority=SYSTEM)
     assert walk_from_shadow.nodes == () and walk_from_shadow.edges == ()
-    assert [(e.kind, e.path) for e in walk_from_shadow.errors] == [(ErrorKind.not_found, "/bin/x.md")]
+    assert walk_from_shadow.errors == []
 
     # Neither old seam restore nor restore targeting a root view mutates shadowed rows in root storage.
-    assert [e.kind for e in (await fs.restore("/.vfs/trash/bin/gone.md", authority=SYSTEM)).errors] == [
+    assert [e.kind for e in (await fs.restore("/.vfs/trash/mcp/gone.md", authority=SYSTEM)).errors] == [
         ErrorKind.invalid
     ]
-    assert [e.kind for e in (await fs.restore("/trash/bin/gone.md", authority=SYSTEM)).errors] == [ErrorKind.invalid]
+    assert [e.kind for e in (await fs.restore("/trash/mcp/gone.md", authority=SYSTEM)).errors] == [ErrorKind.invalid]
     assert [e.kind for e in (await fs.restore("/trash/trash/delme.md", authority=SYSTEM)).errors] == [ErrorKind.invalid]
     assert [
-        e.kind for e in (await fs.restore("/trash/bin/gone.md", to="/docs/escaped.md", authority=SYSTEM)).errors
+        e.kind for e in (await fs.restore("/trash/mcp/gone.md", to="/docs/escaped.md", authority=SYSTEM)).errors
     ] == [ErrorKind.invalid]
     assert (await fs.ls("/trash", authority=SYSTEM)).paths == ("/trash/docs/gone.md",)
     assert (await fs.tree("/trash", authority=SYSTEM)).paths == ("/trash/docs/gone.md",)
     assert (await fs.glob("**", paths=("/trash",), authority=SYSTEM)).paths == ("/trash", "/trash/docs/gone.md")
     assert (await fs.grep("gone", paths=("/trash",), authority=SYSTEM)).paths == ()
     assert (await fs.search("gone", paths=("/trash",), authority=SYSTEM)).paths == ()
-    assert [e.kind for e in (await fs.stat("/trash/bin/gone.md", authority=SYSTEM)).errors] == [ErrorKind.not_found]
-    assert [e.kind for e in (await fs.read("/trash/bin/gone.md", authority=SYSTEM)).errors] == [ErrorKind.not_found]
-    mixed_stat = await fs.stat(paths=["/docs/a.md", "/trash/bin/gone.md"], authority=SYSTEM)
+    assert [e.kind for e in (await fs.stat("/trash/mcp/gone.md", authority=SYSTEM)).errors] == [ErrorKind.not_found]
+    assert [e.kind for e in (await fs.read("/trash/mcp/gone.md", authority=SYSTEM)).errors] == [ErrorKind.not_found]
+    mixed_stat = await fs.stat(paths=["/docs/a.md", "/trash/mcp/gone.md"], authority=SYSTEM)
     assert mixed_stat.paths == ("/docs/a.md",)
-    assert [(e.kind, e.path) for e in mixed_stat.errors] == [(ErrorKind.not_found, Path("/trash/bin/gone.md"))]
+    assert [(e.kind, e.path) for e in mixed_stat.errors] == [(ErrorKind.not_found, Path("/trash/mcp/gone.md"))]
     assert [e.kind for e in (await fs.restore("/trash/delme.md", authority=SYSTEM)).errors] == [ErrorKind.not_found]
     assert [e.kind for e in (await fs.restore("/trash/delme.md", to="/docs/escaped.md", authority=SYSTEM)).errors] == [
         ErrorKind.not_found
@@ -571,7 +584,7 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
     ]
     restored = await fs.restore(paths=["/trash/docs/gone.md"], authority=SYSTEM)
     assert restored.success and restored.paths == ("/docs/gone.md",)
-    assert (await reused.stat(path=Path("/bin/gone.md"), authority=SYSTEM)).success is False
+    assert (await reused.stat(path=Path("/mcp/gone.md"), authority=SYSTEM)).success is False
     assert (await reused.stat(path=Path("/trash/delme.md"), authority=SYSTEM)).success is False
 
     # Restore /docs/gone.md back to deleted before checking tree / paging expectation.
@@ -586,7 +599,16 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
         if page.next_after is None:
             break
         after = str(page.next_after)
-    assert tuple(drained_tree) == ("/bin", "/bin-foo.md", "/dev", "/docs", "/docs/a.md", "/home", "/mcp", "/trash")
+    assert tuple(p for p in drained_tree if not p.startswith("/bin/")) == (
+        "/bin",
+        "/dev",
+        "/docs",
+        "/docs/a.md",
+        "/home",
+        "/mcp",
+        "/mcp-foo.md",
+        "/trash",
+    )
     await transient.close()
     await fresh_fs.close()
     await fs.close()
@@ -623,8 +645,8 @@ async def test_callers_waiting_on_a_failing_shadowed_probe_share_its_attempt(mon
 
 
 @pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
-async def test_shadowed_probe_seeks_five_keys_whatever_the_corpus(env_var: str | None, tmp_path: pathlib.Path) -> None:
-    """Mutant: probe the five names by a pattern the engine cannot key, and the first call walks every row."""
+async def test_shadowed_probe_seeks_four_keys_whatever_the_corpus(env_var: str | None, tmp_path: pathlib.Path) -> None:
+    """Mutant: probe the four names by a pattern the engine cannot key, and the first call walks every row."""
     async with _root_storage(env_var, tmp_path) as storage:
         costs = []
         for start, end in ((0, 1_000), (1_000, 8_000)):
@@ -638,15 +660,20 @@ async def test_shadowed_probe_seeks_five_keys_whatever_the_corpus(env_var: str |
 async def test_unscoped_glob_and_grep_match_nothing_inside_a_view() -> None:
     """Mutant: match views in unscoped glob or grep, and /dev or deleted rows appear."""
     fs = AsyncVirtualFileSystem()
-    assert (await fs.write(path="/docs/a.md", content="needle", parents=True, authority=SYSTEM)).success
-    assert (await fs.write(path="/docs/gone.md", content="needle", authority=SYSTEM)).success
+    assert (await fs.write(path="/docs/a.md", content="quaggaroo", parents=True, authority=SYSTEM)).success
+    assert (await fs.write(path="/docs/gone.md", content="quaggaroo", authority=SYSTEM)).success
     assert (await fs.delete("/docs/gone.md", authority=SYSTEM)).success
 
     globbed = await fs.glob("**", authority=SYSTEM)
     assert globbed.success
-    assert globbed.paths == ("/home", "/docs", "/docs/a.md")
+    assert tuple(p for p in globbed.paths if p != "/bin" and not p.startswith("/bin/")) == (
+        "/home",
+        "/docs",
+        "/docs/a.md",
+    )
+    assert sorted(p for p in globbed.paths if p.startswith("/bin/")) == sorted(SHIPPED_PATHS)
 
-    grepped = await fs.grep("needle", authority=SYSTEM)
+    grepped = await fs.grep("quaggaroo", authority=SYSTEM)
     assert grepped.success
     assert grepped.paths == ("/docs/a.md",)
     await fs.close()

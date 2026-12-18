@@ -385,7 +385,7 @@ _BUSY_GUARDED_OPS: frozenset[Op] = frozenset({"delete", "restore", "destroy"})
 # Read verbs that the router answers directly for root views (/bin, /dev, /mcp, /proc, /trash).
 _VIEW_READ_OPS: Final[frozenset[Op]] = frozenset({"read", "stat", "ls", "tree", "versions", "traverse"})
 
-# The five view roots probed once per root storage for shadowed live rows.
+# The four view roots probed once per root storage for shadowed live rows.
 _SHADOWED_VIEW_PATHS: Final[tuple[Path, ...]] = tuple(Path(f"/{name}") for name in sorted(VIEW_ROOT_NAMES))
 
 # The kernel's own storage calls for a mount change (the mount-point check
@@ -6078,7 +6078,7 @@ class AsyncVirtualFileSystem(Kernel):
         on directory creation, or ``chmod`` on an executable write) among its capabilities, the
         refusal is ``unsupported`` and names the mount's path. The paths are then taken in turn,
         the read paths first. Under an ``op`` that changes something, each path must stay out of
-        the reserved space — ``.vfs`` on every mount and the five root views on the root mount —
+        the reserved space — ``.vfs`` on every mount and the four root views on the root mount —
         or the refusal is ``invalid`` at the path the caller sent. A written path must then pass
         every permission map from ``/`` down. A trash path is judged at the live path beneath its
         head and refused at the trash address. The first check that fails is the refusal.
