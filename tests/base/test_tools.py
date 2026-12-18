@@ -61,7 +61,6 @@ from vfs import tool_context as tool_context_module
 from vfs import tool_input as tool_input_module
 from vfs.call_ids import current_call
 from vfs.catalogue import (
-    CATALOGUE_SLICE,
     TOOL_CHECK_OFFLOAD_BYTES,
     TOOL_CHECK_OFFLOAD_VALUES,
     TOOL_INPUT_BYTES,
@@ -96,6 +95,7 @@ if TYPE_CHECKING:
     from vfs.tool_context import VerbHost
 
 SYSTEM = Authority.system()
+CATALOGUE_SLICE = 256
 ANN = Authority.of(Principal("ann"))
 ANON = Authority.anonymous()
 BARE = frozenset({"path", "kind"})
