@@ -2944,3 +2944,33 @@ async def test_a_rebuild_reads_its_chunks_in_path_order_by_pages_and_never_by_a_
         held[files] = list(held_paths)
     assert listed[16] == listed[64], listed
     assert held == {16: [False], 64: [False]}, held
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+async def test_an_owners_reach_receives_a_row_a_folder_and_never_a_row_a_file(env_var: str | None) -> None:
+    """Guards: the reach sending one row for every file the caller owns outside its grants.
+
+    dave owns ten files and then a hundred in one folder he holds no grant on. The statements that find his
+    numbers receive as many rows either way, and his search still answers from his own files.
+    """
+    dave = Authority.of(Principal("dave"))
+    received: dict[int, list[int]] = {}
+    for owned in (10, 100):
+        async with _engine_leg(env_var) as storage:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+            assert (
+                await storage.grant(path=Path("/dave"), principal="dave", level="read_write", authority=SYSTEM)
+            ).success
+            assert (await storage.grant(path=Path("/g"), principal="dave", level="read", authority=SYSTEM)).success
+            shared = [Entry(path=Path(f"/g/x{n}.txt"), content=f"zebra shared {n}\n") for n in range(3)]
+            assert (await storage.write(entries=shared, parents=True, authority=SYSTEM)).success
+            mine = [Entry(path=Path(f"/dave/d/f{n:03d}.txt"), content=f"zebra mine {n}\n") for n in range(owned)]
+            assert (await storage.write(entries=mine, parents=True, authority=dave)).success
+            assert (await storage.revoke(path=Path("/dave"), principal="dave", authority=SYSTEM)).success
+            assert (await storage.rebuild()).success is True
+            with _shipped(storage) as shipped:
+                found = await storage.search(query="zebra mine", limit=5, authority=dave)
+            assert found.success is True and len(found.rows) == 5, found.errors
+            assert all(path.startswith("/dave/d/") for path in _paths(found)), _paths(found)
+            received[owned] = [rows for sql, rows in shipped if "vfs_lex_entry_ranges" in sql]
+    assert received[10] == received[100], received

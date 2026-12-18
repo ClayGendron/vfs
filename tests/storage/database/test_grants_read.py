@@ -908,9 +908,9 @@ def test_a_reading_callers_lexical_statement_seeks_the_spans_it_restates_and_is_
     """Guards the lexical read of a caller whose grants its statement reads: what it seeks, and what rides in.
 
     The spans the rows cover and what a relabel in flight widens, less the sealed region, and then a folder
-    joined inside it, are one multirange of the type the mount's schema holds, each range sought at its first
-    and its last entry. None of ann's prefixes is sent, and her own files are read beside the spans and never
-    twice. A caller sent its pieces reads no grant and restates nothing.
+    joined inside it, are one multirange of the type the mount's schema holds, restated once, each range sought
+    at its first and its last entry and at the files moved into it. None of ann's prefixes is sent, and her own
+    files are read beside the spans and never twice. A caller sent its pieces reads no grant and restates nothing.
     """
     many = [GrantRow("ann", f"/docs/d{n:02d}", "read") for n in range(SENT_RANGES + 1)]
     opened = [GrantRow(EVERYONE_NAME, "/", "none"), GrantRow(EVERYONE_NAME, "/open", "read")]
@@ -925,11 +925,12 @@ def test_a_reading_callers_lexical_statement_seeks_the_spans_it_restates_and_is_
         compiled = lexical_module._reach_stmt(tables, POSTGRESQL, 1, (), view).compile(dialect=postgresql.dialect())
         text, values = str(compiled), list(compiled.params.values())
         # The empty multirange a caller of no rows starts from, then the widened, sealed and joined pieces.
-        assert text.count(f"{owner}vfs_path_multirange(") == 4 and "AS restated(r) JOIN LATERAL" in text
+        assert text.count(f"{owner}vfs_path_multirange(") == 4 and "AS restated(r))" in text
+        assert text.count("FROM spans JOIN LATERAL") == 1 and text.count(f"FROM spans JOIN {owner}vfs_lex_drift") == 1
         assert (
             text.count(f") - {owner}vfs_path_multirange(") == 1 and text.count(f") + {owner}vfs_path_multirange(") == 2
         )
-        assert text.count("lower_inc(restated.r)") == 2 and text.count("upper_inc(restated.r)") == 2
+        assert text.count("lower_inc(spans.r)") == 3 and text.count("upper_inc(spans.r)") == 3
         assert f"FROM {owner}vfs_principal_closure" in text
         assert not any("/docs/d" in str(value) for value in values), values
         assert "/tmp/ann/s1/" in values and "/open/" in values and "/tmp/" in values

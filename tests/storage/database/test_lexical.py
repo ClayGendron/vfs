@@ -5,7 +5,6 @@ probe, the batch budgets, and the BM25 fidelity referees on sqlite.
 
 from __future__ import annotations
 
-import inspect
 from functools import partial
 from typing import Any
 
@@ -264,15 +263,14 @@ class TestBuild:
     def test_the_build_page_reads_no_entry_flag(self) -> None:
         """Guards: the build's page given back the entry terms, so the lexical feed re-tests the flags the
         posting scan already read, or a list of entries, so it grows a statement a page of them."""
-        assert "profile" not in inspect.signature(lexical_store.lexical_scan_page).parameters
         tables = build_vfs_tables()
         flags = ("chunked", "indexable", "encoded", "deleted_at", "indexed_epoch")
-        for after in (None, PageKey("/a", 0, None), PageKey("/a", 0, 3)):
-            page = lexical_store.lexical_scan_page(tables, after)
-            for dialect in (sqlite.dialect(), postgresql.dialect()):
-                sql = str(page.compile(dialect=dialect))
+        for profile, dialect in ((SQLITE, sqlite.dialect()), (POSTGRESQL, postgresql.dialect())):
+            for after in (None, PageKey("/a", 0, None), PageKey("/a", 0, 3)):
+                sql = str(lexical_store.lexical_scan_page(tables, profile, after).compile(dialect=dialect))
                 assert "vfs_chunks" in sql and "vfs_entries" in sql, (dialect.name, sql)
                 assert not any(flag in sql for flag in flags) and " IN (" not in sql, (dialect.name, sql)
+                assert ("LATERAL" in sql) == (profile is POSTGRESQL), (dialect.name, sql)
 
     async def test_the_build_cpu_hops_through_the_offload_pool(self, tmp_path, monkeypatch) -> None:
         hops: list[str] = []
@@ -623,7 +621,7 @@ class TestDeltaStatistics:
 
 
 class TestDriftTracking:
-    async def test_record_moved_handles_upsert_generic_and_empty(self, tmp_path) -> None:
+    async def test_record_moved_keeps_a_row_there_and_writes_nothing_on_the_generic_floor(self, tmp_path) -> None:
         storage = await _seeded(tmp_path)
         tables, host = storage._host.tables, storage._host
         statements: list[str] = []
@@ -641,14 +639,15 @@ class TestDriftTracking:
             # The upsert path keeps a row already there, within a call and across calls.
             await lexical_store.record_moved(session, tables, SQLITE, 30, [(e1, "/x"), (e1, "/x"), (e2, "/y")])
             await lexical_store.record_moved(session, tables, SQLITE, 30, [(e2, "/y"), (e1, "/z")])
-            # The generic floor probes the rows there and inserts only the missing ones.
-            await lexical_store.record_moved(session, tables, GENERIC, 30, [(e2, "/y"), (e3, "/w")])
+            # The generic floor sends no range, so it records nothing.
+            statements.clear()
             await lexical_store.record_moved(session, tables, GENERIC, 30, [(e3, "/w")])
+            assert statements == []
             await session.commit()
         drift = tables.lex_drift
         async with host.engine.connect() as conn:
             rows = (await conn.execute(select(drift.c.entry_id, drift.c.path).where(drift.c.epoch == 0))).all()
-        assert sorted(tuple(row) for row in rows) == [(e1, "/x"), (e1, "/z"), (e2, "/y"), (e3, "/w")]
+        assert sorted(tuple(row) for row in rows) == [(e1, "/x"), (e1, "/z"), (e2, "/y")]
         await storage.close()
 
     async def test_only_a_path_change_records_a_row_and_a_rebuild_seals_then_reclaims_it(self, tmp_path) -> None:
@@ -680,8 +679,11 @@ class TestDriftTracking:
         sql = str(sealed.compile(dialect=postgresql.dialect()))
         assert "DELETE FROM vfs_lex_drift" in sql and "RETURNING" in sql and "ON CONFLICT DO NOTHING" in sql
         moved, cleared = lexical_store._sealing_statements(drift, SQLITE, 4)
-        assert str(moved.compile(dialect=sqlite.dialect())).startswith("INSERT INTO vfs_lex_drift")
+        sql = str(moved.compile(dialect=sqlite.dialect()))
+        assert sql.startswith("INSERT INTO vfs_lex_drift") and "ON CONFLICT DO NOTHING" in sql
         assert str(cleared.compile(dialect=sqlite.dialect())).startswith("DELETE FROM vfs_lex_drift")
+        (dropped,) = lexical_store._sealing_statements(drift, GENERIC, 4)
+        assert str(dropped.compile(dialect=sqlite.dialect())).startswith("DELETE FROM vfs_lex_drift")
 
     async def test_reconcile_drift_returns_early_when_drifted_entries_not_in_base(self, tmp_path) -> None:
         storage = await _seeded(tmp_path)

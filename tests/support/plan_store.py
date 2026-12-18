@@ -457,7 +457,7 @@ async def chunk_page_statements(storage: DatabaseStorage) -> dict[str, str]:
     host = storage._host
     after = await _median_chunk_id(storage)
     pages = {
-        "build": lexical_scan_page(host.tables, await _median_page_key(storage, after)),
+        "build": lexical_scan_page(host.tables, host.profile, await _median_page_key(storage, after)),
         "embed": unembedded_page(host.tables, after, EMBED_PAGE_ROWS, _PLAN_REFUSAL_KEY, host.profile),
     }
     return {page: _literal(storage, statement) for page, statement in pages.items()}

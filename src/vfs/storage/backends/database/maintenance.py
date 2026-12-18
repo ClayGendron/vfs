@@ -568,7 +568,9 @@ async def _gram_phases(context: MaintenanceContext, tables: VFSTables, lost: asy
         return lease_lost_result()
     bounds = outside_tmp(tables.entry, context.host.profile, keeps_folders=context.host.keeps_folders)
     result = await context.execute_maintenance(
-        "rebuild", lambda session: build_epoch(session, tables, state, offload_pool(), bounds), Maintenance
+        "rebuild",
+        lambda session: build_epoch(session, tables, state, offload_pool(), context.host.profile, bounds),
+        Maintenance,
     )
     if not result.success or state.epoch is None:
         return with_notes(result, notes)

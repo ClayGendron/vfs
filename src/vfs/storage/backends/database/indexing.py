@@ -408,6 +408,7 @@ async def build_epoch(
     tables: VFSTables,
     state: RebuildState,
     executor: Executor,
+    profile: DialectProfile,
     index_bounds: Sequence[ColumnElement[bool]] = (),
 ) -> Maintenance:
     """Build the full posting set under a fresh epoch, or no-op.
@@ -464,7 +465,7 @@ async def build_epoch(
         covered = await _post_epoch(session, tables, scan, epoch, executor)
         state.covered = list(covered.items())
         await seam("rebuild:before-lexical")
-        await build_lexical_epoch(session, tables, epoch, executor, covered)
+        await build_lexical_epoch(session, tables, epoch, executor, profile, covered)
         await session.execute(
             insert(tables.gram_epochs),
             [{"epoch": epoch, "format_version": INDEX_FORMAT_VERSION, "options_hash": index_options_hash()}],

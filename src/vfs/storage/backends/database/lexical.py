@@ -215,29 +215,16 @@ async def record_moved(
     its new path, in inserts of three binds a row chunked by the
     membership budget; a row already there is kept. A search reads the
     rows inside its spans, so a file moved into them is still reached by
-    its old number. No statement is issued for no file.
+    its old number. No statement is issued for no file, nor on the
+    generic floor, whose search sends no range and so reads no row here.
     """
     rows = list(dict.fromkeys(moved))
-    if not rows:
+    if not rows or profile.range_source is None:
         return
-    drift = tables.lex_drift
-    if profile.arbitration == "upsert":
-        upsert = upsert_constructor(profile)
-        for chunk in chunked(rows, max(1, membership_budget // len(_DRIFT_KEY))):
-            values = [{"epoch": 0, "path": path, "entry_id": entry_id} for entry_id, path in chunk]
-            await session.execute(upsert(drift).values(values).on_conflict_do_nothing(index_elements=_DRIFT_KEY))
-        return
-    for chunk in chunked(rows, membership_budget):
-        ids = [entry_id for entry_id, _path in chunk]
-        probe = select(drift.c.entry_id, drift.c.path).where(
-            drift.c.epoch == 0, membership(drift.c.entry_id, ids, profile)
-        )
-        held = {(row.entry_id, row.path) for row in await session.execute(probe)}
-        missing = [
-            {"epoch": 0, "path": path, "entry_id": entry_id} for entry_id, path in chunk if (entry_id, path) not in held
-        ]
-        if missing:
-            await session.execute(insert(drift), missing)
+    drift, upsert = tables.lex_drift, upsert_constructor(profile)
+    for chunk in chunked(rows, max(1, membership_budget // len(_DRIFT_KEY))):
+        values = [{"epoch": 0, "path": path, "entry_id": entry_id} for entry_id, path in chunk]
+        await session.execute(upsert(drift).values(values).on_conflict_do_nothing(index_elements=_DRIFT_KEY))
 
 
 async def seal_moved(session: AsyncSession, tables: VFSTables, profile: DialectProfile, base: int | None) -> None:
@@ -259,23 +246,20 @@ def _sealing_statements(drift: Table, profile: DialectProfile, base: int | None)
 
     On PostgreSQL one statement deletes the unsealed rows and inserts them
     under *base*, so a row committed meanwhile stays unsealed and is never
-    dropped. Elsewhere an insert and a delete run in one transaction:
-    SQLite's single writer lets no other write between them, and the
-    generic floor reads no row of this table to answer a search.
+    dropped. On SQLite an insert and a delete run in one transaction,
+    which its single writer lets no other write enter. The generic floor
+    holds no row to seal.
     """
     unsealed = drift.c.epoch == 0
-    if base is None:
+    if base is None or profile.range_source is None:
         return [delete(drift).where(unsealed)]
+    upsert = upsert_constructor(profile)
     if profile.name == "postgresql":
         sealed = delete(drift).where(unsealed).returning(drift.c.path, drift.c.entry_id).cte("sealed")
         moved = select(literal(base), sealed.c.path, sealed.c.entry_id)
-        return [upsert_constructor(profile)(drift).from_select(list(_DRIFT_KEY), moved).on_conflict_do_nothing()]
-    kept = drift.alias("kept")
-    held = select(kept.c.entry_id).where(
-        kept.c.epoch == base, kept.c.path == drift.c.path, kept.c.entry_id == drift.c.entry_id
-    )
-    moved = select(literal(base), drift.c.path, drift.c.entry_id).where(unsealed, ~held.exists())
-    return [insert(drift).from_select(list(_DRIFT_KEY), moved), delete(drift).where(unsealed)]
+        return [upsert(drift).from_select(list(_DRIFT_KEY), moved).on_conflict_do_nothing()]
+    moved = select(literal(base), drift.c.path, drift.c.entry_id).where(unsealed)
+    return [upsert(drift).from_select(list(_DRIFT_KEY), moved).on_conflict_do_nothing(), delete(drift).where(unsealed)]
 
 
 # ---------------------------------------------------------------------------
@@ -288,6 +272,7 @@ async def build_lexical_epoch(
     tables: VFSTables,
     epoch: int,
     executor: Executor,
+    profile: DialectProfile,
     covered: Container[str],
 ) -> None:
     """Stream every covered chunk in ascending ``(entry.path, chunk_index)`` order and write the epoch's row sets.
@@ -305,7 +290,7 @@ async def build_lexical_epoch(
     the caller's stale-snapshot redrive owns that.
     """
     builder = lexical_builder()
-    batches = _path_ordered_batches(session, tables, covered)
+    batches = _path_ordered_batches(session, tables, profile, covered)
     await _fed_path_ordered(session, tables, epoch, executor, builder, batches)
     n_docs, avg_dl = await call_offloaded(executor, builder.finish)
     stats = {"epoch": epoch, "n_docs": n_docs, "avg_dl": avg_dl, "k1": BM25_K1, "b": BM25_B}
@@ -382,14 +367,16 @@ def _base_term_idfs_stmt(df: Table, base: int, probe: Sequence[str], profile: Di
     return select(df.c.term, df.c.idf).where(df.c.epoch == base, membership(df.c.term, probe, profile))
 
 
-def lexical_scan_page(tables: VFSTables, after: PageKey | None) -> Select[Any]:
+def lexical_scan_page(tables: VFSTables, profile: DialectProfile, after: PageKey | None) -> Select[Any]:
     """The build scan's next keyset page past *after*, in ``(path, name generation, chunk index)`` order.
 
     A page of entries is sought on the entry table's ``(path,
     name_generation)`` key, tombstones included, and each one's chunks
-    are joined by entry id; an entry with no chunk gives one row with
-    none, so every page ends where its last row says. No entry flag is
-    read: the feed keeps the entries the posting scan covered.
+    are sought by entry id, laterally where the engine takes it so the
+    planner never hashes the whole chunk table for one page; an entry
+    with no chunk gives one row with none, so every page ends where its
+    last row says. No entry flag is read: the feed keeps the entries the
+    posting scan covered.
     """
     entry, chunks = tables.entry, tables.chunks
     entries = select(entry.c.entry_id, entry.c.path, entry.c.name_generation)
@@ -398,14 +385,20 @@ def lexical_scan_page(tables: VFSTables, after: PageKey | None) -> Select[Any]:
         key = tuple_(entry.c.path, entry.c.name_generation)
         entries = entries.where(key > bound if after.chunk_index is None else key >= bound)
     page = entries.order_by(entry.c.path, entry.c.name_generation).limit(_PATH_PAGE_ENTRIES).subquery("page")
-    rows = select(
-        page.c.path, page.c.name_generation, chunks.c.chunk_index, chunks.c.id, page.c.entry_id, chunks.c.content
-    ).select_from(page.outerjoin(chunks, chunks.c.entry_id == page.c.entry_id))
+    own: FromClause = chunks
+    joined = page.outerjoin(chunks, chunks.c.entry_id == page.c.entry_id)
+    if profile.target_seek == "lateral":
+        seek = select(chunks.c.id, chunks.c.chunk_index, chunks.c.content).where(chunks.c.entry_id == page.c.entry_id)
+        # Its order keeps the planner from flattening the seek into a hash of the whole chunk table.
+        own = seek.order_by(chunks.c.chunk_index).lateral("own")
+        joined = page.outerjoin(own, true())
+    rows = select(page.c.path, page.c.name_generation, own.c.chunk_index, own.c.id, page.c.entry_id, own.c.content)
+    rows = rows.select_from(joined)
     if after is not None and after.chunk_index is not None:
         # The page starts at the entry it stopped in, so its chunks already read are passed over.
         past = tuple_(page.c.path, page.c.name_generation) > bound
-        rows = rows.where(or_(past, chunks.c.chunk_index > after.chunk_index))
-    return rows.order_by(page.c.path, page.c.name_generation, chunks.c.chunk_index).limit(_SCAN_PAGE_ROWS)
+        rows = rows.where(or_(past, own.c.chunk_index > after.chunk_index))
+    return rows.order_by(page.c.path, page.c.name_generation, own.c.chunk_index).limit(_SCAN_PAGE_ROWS)
 
 
 # ---------------------------------------------------------------------------
@@ -730,7 +723,10 @@ def _beside_spans_stmt(
 ) -> Any | None:
     """The numbers of the regions everyone reads outside the caller's spans and of its own files beside them.
 
-    ``None`` when the caller holds neither, so no statement is issued.
+    The caller's own files are summed in the engine to one interval a
+    folder and epoch, so the rows received follow the folders it owns
+    files in, not the files. ``None`` when the caller holds neither, so
+    no statement is issued.
     """
     ranges, entry = tables.lex_entry_ranges, tables.entry
     arms = _piece_range_arms(tables, extra, base, deltas, profile, alias="extra")
@@ -749,7 +745,8 @@ def _beside_spans_stmt(
             conds.append(not_(in_pieces(entry.c.path, span_pieces, profile)))
         if (owned.points, owned.opens) != FULL_PIECES_TUPLE:
             conds.append(in_pieces(entry.c.path, owned, profile))
-        arms.append(_range_arm(ranges).select_from(pinned_join(entry, ranges, on_own, profile)).where(*conds))
+        owned_in = select(*_folder_columns(ranges)).select_from(pinned_join(entry, ranges, on_own, profile))
+        arms.append(owned_in.where(*conds).group_by(entry.c.parent_id, ranges.c.epoch))
     if not arms:
         return None
     return arms[0] if len(arms) == 1 else union_all(*arms)
@@ -776,6 +773,22 @@ def _range_arm(at: FromClause) -> Select[Any]:
         at.c.epoch.label("ep"),
         sa_cast(at.c.ord_lo, BigInteger).label("n1"),
         sa_cast(at.c.ord_hi, BigInteger).label("n2"),
+    )
+
+
+def _folder_columns(ranges: Table) -> tuple[ColumnElement[Any], ...]:
+    """A range arm's columns for one folder's files in one epoch: their first number and their last.
+
+    The interval may hold files of others in the folder, which the judge
+    refuses; it never misses one of the folder's own.
+    """
+    return (
+        literal(_RANGE_ARM).label("arm"),
+        sa_cast(null(), Text).label("t1"),
+        sa_cast(null(), Text).label("t2"),
+        ranges.c.epoch.label("ep"),
+        sa_cast(func.min(ranges.c.ord_lo), BigInteger).label("n1"),
+        sa_cast(func.max(ranges.c.ord_hi), BigInteger).label("n2"),
     )
 
 
@@ -885,9 +898,13 @@ def _open_range_arm(
 def _restated_range_arms(
     tables: VFSTables, read: GrantsRead, base: int, deltas: Sequence[int], profile: DialectProfile
 ) -> list[Select[Any]]:
-    """The numbers of each span the statement restates from the caller's grants, and of the files moved into it."""
+    """The numbers of each span the statement restates from the caller's grants, and of the files moved into it.
+
+    The spans are restated once, in a common table every arm reads.
+    """
     ranges = tables.lex_entry_ranges
-    found = restated_spans(read)
+    restated = restated_spans(read)
+    found = select(restated.c.r).cte("spans")
     lo, hi = collate(func.lower(found.c.r), "C"), collate(func.upper(found.c.r), "C")
 
     def inside(path: ColumnElement[Any]) -> list[ColumnElement[bool]]:
@@ -962,12 +979,12 @@ def _merge_intervals(raw: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
 
 
 async def _path_ordered_batches(
-    session: AsyncSession, tables: VFSTables, covered: Container[str]
+    session: AsyncSession, tables: VFSTables, profile: DialectProfile, covered: Container[str]
 ) -> AsyncIterator[list[tuple[int, str, str, str]]]:
     """Every chunk of *covered* entries in ascending ``(entry.path, chunk_index)`` order, in byte-bounded batches."""
     batcher: ByteBatcher[tuple[int, str, str, str]] = ByteBatcher(_path_doc_size, _TOKENIZE_BATCH_BYTES)
     after: PageKey | None = None
-    while rows := (await session.execute(lexical_scan_page(tables, after))).all():
+    while rows := (await session.execute(lexical_scan_page(tables, profile, after))).all():
         for row in rows:
             if row.id is not None and row.entry_id in covered:
                 full = batcher.add((int(row.id), row.entry_id, row.path, row.content))
