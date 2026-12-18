@@ -748,6 +748,18 @@ async def test_exec_beneath_bin_asks_no_policy_of_its_judgement_and_logs_no_call
     await second.close()
 
 
+async def test_exec_beneath_bin_on_a_root_that_answers_no_stat_is_refused_by_the_gate() -> None:
+    class _NoStat(InMemoryStorage):
+        def capabilities(self):
+            return super().capabilities() - {"stat"}
+
+    fs = AsyncVirtualFileSystem(storage=_NoStat())
+    ran = await fs.exec("/bin/echo", ["hi"], authority=SYSTEM)
+    assert (ran.exit_code, [error.kind for error in ran.errors]) == (126, [ErrorKind.unsupported])
+    assert ran.stdout == ""
+    await fs.close()
+
+
 async def test_a_line_meets_the_same_refusal_and_goes_on(tmp_path) -> None:
     first, second = await _two_processes(tmp_path)
     out = await run_line(second, "shout --text x; echo after", BOB)
