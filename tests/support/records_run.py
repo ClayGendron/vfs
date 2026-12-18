@@ -77,6 +77,10 @@ async def build_records_run(
         # Day 1: posture, grants, membership, batch write, read, edit, search, shell line, refusals, dropped write.
         assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
 
+        # A closed root closes /bin with it: the host gives its callers the words of a line back.
+        _set_clock(clock, datetime(2026, 12, 1, 9, 0, 30, tzinfo=UTC))
+        assert (await fs.set_posture("/bin", "read", authority=SYSTEM)).success
+
         _set_clock(clock, datetime(2026, 12, 1, 9, 1, tzinfo=UTC))
         assert (await fs.grant("/reports", "alice@example.com", "read_write", authority=SYSTEM)).success
 

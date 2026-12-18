@@ -244,7 +244,7 @@ day        | actor             | calls
 2026-12-01 | alice@example.com | 4
 2026-12-01 | bob@example.com   | 5
 2026-12-01 | carol@example.com | 1
-2026-12-01 | system            | 12
+2026-12-01 | system            | 13
 2026-12-02 | agent-7           | 1
 2026-12-02 | alice@example.com | 3
 2026-12-02 | system            | 2

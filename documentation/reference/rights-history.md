@@ -89,10 +89,10 @@ SELECT revision, verb, path_prefix, group_id, level,
 ```text
 revision | verb          | path_prefix | group_id  | level      | previous_level | actor
 ---------+---------------+-------------+-----------+------------+----------------+-------
-3        | grant         | /reports    | NULL      | read_write | NULL           | system
-4        | grant         | /drafts     | NULL      | read_write | NULL           | system
-7        | add_member    | NULL        | group:eng | NULL       | NULL           | system
-13       | remove_member | NULL        | group:eng | NULL       | NULL           | system
+5        | grant         | /reports    | NULL      | read_write | NULL           | system
+6        | grant         | /drafts     | NULL      | read_write | NULL           | system
+9        | add_member    | NULL        | group:eng | NULL       | NULL           | system
+15       | remove_member | NULL        | group:eng | NULL       | NULL           | system
 ```
 
 ### Every change made for one principal
@@ -110,9 +110,9 @@ SELECT h.revision, h.verb, h.path_prefix, h.principal_id,
 ```text
 revision | verb   | path_prefix    | principal_id    | level | actor
 ---------+--------+----------------+-----------------+-------+------------------
-10       | grant  | /reports       | bob@example.com | read  | alice@example.com
-11       | grant  | /reports/notes | bob@example.com | read  | agent-7
-12       | revoke | /reports       | bob@example.com | NULL  | alice@example.com
+12       | grant  | /reports       | bob@example.com | read  | alice@example.com
+13       | grant  | /reports/notes | bob@example.com | read  | agent-7
+14       | revoke | /reports       | bob@example.com | NULL  | alice@example.com
 ```
 
 ### The rights in force at a past revision
@@ -153,6 +153,7 @@ SELECT NULL, principal_id, group_id, NULL
 path_prefix    | principal_id      | group_id  | level
 ---------------+-------------------+-----------+-----------
 /              | *                 | NULL      | none
+/.vfs/bin      | *                 | NULL      | read
 /drafts        | alice@example.com | NULL      | read_write
 /reports       | alice@example.com | NULL      | read_write
 /reports       | bob@example.com   | NULL      | read
@@ -177,6 +178,7 @@ SELECT g.path_prefix, g.principal_id, g.level,
 path_prefix    | principal_id      | level      | actor   | actor_kind | provenance  | source_identity
 ---------------+-------------------+------------+---------+------------+-------------+----------------
 /              | *                 | none       | system  | system     | system      | NULL
+/.vfs/bin      | *                 | read       | system  | system     | system      | NULL
 /drafts        | alice@example.com | read_write | system  | system     | system      | NULL
 /reports       | alice@example.com | read_write | system  | system     | system      | NULL
 /reports/notes | bob@example.com   | read       | agent-7 | service    | constructed | NULL
@@ -213,6 +215,7 @@ SELECT path_prefix, principal_id, level
 path_prefix | principal_id      | level
 ------------+-------------------+-----------
 /           | *                 | none
+/.vfs/bin   | *                 | read
 /drafts     | alice@example.com | read_write
 /reports    | alice@example.com | read_write
 /reports    | bob@example.com   | read

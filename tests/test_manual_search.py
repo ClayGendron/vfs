@@ -30,6 +30,7 @@ from vfs.models.vector_codec import pack_vector
 from vfs.paths import Path
 from vfs.results.preview import select_preview
 from vfs.storage.ranking import SCORE_DECIMALS, Convex, min_max, unit_cosine
+from vfs.tools import shipped_words
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -199,10 +200,10 @@ async def test_the_term_index_is_built_once_a_snapshot(monkeypatch: pytest.Monke
     assert built == []
     first = await fs.search("sends word3", paths=["/bin"])
     second = await fs.search("sends word3", paths=["/bin"])
-    assert built == [10_050]
+    assert built == [10_000 + len(shipped_words())]
     assert first.paths == second.paths
     assert fs._catalogue.with_added(_numbered_tool(10_000)) is not None
-    assert built == [10_050]
+    assert built == [10_000 + len(shipped_words())]
     await fs.close()
 
 

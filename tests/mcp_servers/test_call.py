@@ -1793,6 +1793,9 @@ async def test_exec_admission_help_policy_and_hop_budget_edges(monkeypatch: pyte
         assert (await fs.exec("/mcp/srv/bogus", authority=ANN)).errors[0].kind is ErrorKind.not_found
         r_read_dir = await fs.exec("/mcp/srv", authority=bob)
         assert (r_read_dir.exit_code, r_read_dir.errors[0].kind) == (126, ErrorKind.unsupported)
+        # A named caller below list at the head is told nothing stands there.
+        cy = Authority.of(Principal("cy"))
+        assert (await fs.exec("/mcp", authority=cy)).errors[0].kind is ErrorKind.not_found
 
         # --help with stdin refused, --help with policy allowed and denied.
         r_help_stdin = await fs.exec("/mcp/srv/tools/act", ["--help"], stdin=b"x", authority=bob)

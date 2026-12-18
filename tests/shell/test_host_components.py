@@ -125,7 +125,9 @@ async def test_open_file_cache_shares_and_evicts_and_program_runner_runs() -> No
     assert (kind2, payload2) == ("data", (b"def", True))
     assert not cache._opens
     runner = ProgramRunner(log)
-    assert runner is not None
+    # A name no table of the host holds is not found, whatever words the line was handed.
+    no_caller: Any = None
+    assert await runner.start(no_caller, {"name": "no-such-program"}) == ("error", "not_found")
 
 
 async def test_caller_rights_and_copy_move_laws_hold_on_vfs_host() -> None:
