@@ -20,6 +20,7 @@ EXECUTED by the pull request gate, the `test (3.13)` leg, the only leg that runs
 
 | Head | The examples step |
 |---|---|
+| `828dd075` | passed (the run is green) |
 | `c68d0057` | 1 failed, 47 passed |
 | `f8658684` | 48 passed |
 | `5402f88e` | 1 failed, 47 passed |
@@ -27,11 +28,11 @@ EXECUTED by the pull request gate, the `test (3.13)` leg, the only leg that runs
 - Both failures are the same: `docs/how-to/share-a-folder-with-grants.md`, the fence at line 16, the first of its page, fails with `PytestUnhandledThreadExceptionWarning`. The thread is aiosqlite's `_connection_worker_thread`, and its error is `RuntimeError: Event loop is closed`, raised when the thread hands a result to a loop that has been closed.
 - `f8658684` and `5402f88e` hold the same `src/`, `tests/`, `docs/` and `conftest.py`; they differ in files under `agents/` only. The suite itself passed on all three heads, 14,933 tests on the last, at 100% coverage.
 - Six runs of the same command on a development machine at `c68d0057`: 48 passed each time.
-- No run of the gate on the three other open branches of the stack shows the failure, in 8 runs that reached the step.
+- No run of the gate on the three other open branches of the stack shows the failure, in the 7 green runs of their `Tests` workflow since 2026-12-16.
 
 ## The problem
 
-A pull request whose change is right goes red about as often as not on this branch, and the only remedy is to run the job again. The failure is reported at the first example of the next page, so it names a page that did nothing wrong. The gate's worth is that red means a fault in the change; a red that means a thread's timing teaches readers to run it again without reading it.
+A pull request whose change is right went red on two of its last three runs on this branch, and the only remedy is to run the job again. The failure is reported at the first example of the next page, so it names a page that did nothing wrong. The gate's worth is that red means a fault in the change; a red that means a thread's timing teaches readers to run it again without reading it.
 
 ## Decisions
 
@@ -54,7 +55,7 @@ In: `conftest.py` at the repository root; a page under `docs/` only where the tr
 ## Not checked
 
 - Which page's thread it is. The second binding of `fs` in `run-calls-as-a-principal.md` is a candidate read from the source, not a traced cause.
-- Why the failure shows on one branch of the stack and not the others. The examples and the harness are the same on all of them; the count of runs is small (2 of 3 against 0 of 8).
+- Why the failure shows on one branch of the stack and not the others. The examples and the harness are the same on all of them; the count of runs is small (2 of 4 against 0 of 7).
 - Python versions other than 3.13, which no leg runs the examples on.
 
 ## One line
