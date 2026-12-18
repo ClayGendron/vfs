@@ -10,7 +10,7 @@ One builder works alone on a quiet machine, then one reviewer that did not write
 
 | Branch | Pull request | Head | State |
 |---|---|---|---|
-| `perf/google-drive-scale-performance` | 137, into `dev` | `8ec2fb58` | Reviewed and repaired. Its `conformance (postgres 18)` check reads cancelled and needs the failed job run again. |
+| `perf/google-drive-scale-performance` | 137, into `dev` | `8ec2fb58` | Reviewed and repaired; every check green. |
 | `perf/arch-1-grant-materialization` | 138, onto 137 | `1b55afef` | Redesigned as grants read through the principal closure, schema 42. Reviewed as landing; every check green. Its title and description still describe the stored-rows design. |
 | `perf/arch-2-recursive-cte-traverse` | 139, onto 138 | `fced7269` | Rebuilt as the smaller change to the level-by-level walk, schema 42. Reviewed as landing; the strict benchmark gate passes on both engines with 11 entries accepted on review. The run on `fced7269` had not finished; `5402f88e`, the same code, was green on 12 of 13 checks and red on `test (3.13)` at the documentation examples step, a flake written as a spec. Its title still describes the recursive statement and schema 43. |
 | `perf/arch-3-path-ordered-search` | 140, onto 139 | `6f672981` | Another builder's. Reviewed only. It is schema 44 on a base it expects at 43; pull request 139 is now at 42, so it must merge its base and renumber. |
