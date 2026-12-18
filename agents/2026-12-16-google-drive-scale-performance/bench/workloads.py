@@ -10,11 +10,11 @@ import itertools
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from vfs import Authority, ByteRange, Entry, Path, Principal, ScopeChannel
+from vfs import Authority, ByteRange, Entry, Path, Principal, ResolvedPair, ScopeChannel
 
 from . import shapes
 from .corpus import EMBED_DIM, GDRIVE_PROFILES
-from .gate import GROUP_RUNG, LADDER_VERBS, ladder_name, rung_label
+from .gate import AFTER_CHANGES, AFTER_RUNGS, GROUP_RUNG, LADDER_VERBS, after_name, ladder_name, rung_label
 from .meter import Workload
 
 if TYPE_CHECKING:
@@ -38,15 +38,26 @@ PARTIAL_PASS = "Partial index pass"
 REBUILD = "Full rebuild"
 
 
+AFTER_WRITTEN = 1_000
+AFTER_MARK = "aftersearchrevised"
+"""The word each overwritten body starts with, which no file of the corpus holds."""
+AFTER_VECTOR_QUERY = "qzxjvk wvpqzr"
+"""Words no file holds: the lexical leg finds nothing, and the vector leg ranks alone."""
+
+
 @dataclass(frozen=True)
 class FrontPlan:
-    """A front: its workloads, the database they run on, and a step run once before the first of them."""
+    """A front: its workloads, the database they run on, and a step run once before the first of them.
+
+    The step runs on a storage with the embedder when ``setup_embedder``, as a partial pass that embeds.
+    """
 
     name: str
     workloads: Callable[[CorpusManifest], list[Workload]]
     empty: bool = False
     embed_dim: int = EMBED_DIM
     setup: Callable[[DatabaseStorage], Awaitable[Any]] | None = None
+    setup_embedder: bool = False
 
 
 def authority(profile: str) -> Authority:
@@ -487,6 +498,69 @@ def group(m: CorpusManifest) -> list[Workload]:
     ]
 
 
+def aftersearch(change: str) -> Callable[[CorpusManifest], list[Workload]]:
+    """A lexical, a vector and a hybrid search by the 1- and 1,000-grant rungs, after one day's change.
+
+    The front's setup has already made the change to 1,000 team files no ladder caller sees, or none,
+    and run the partial index pass over it, so each search answers the same in every such front.
+    """
+
+    def workloads(m: CorpusManifest) -> list[Workload]:
+        out = []
+        for n in AFTER_RUNGS:
+            rung = rung_label(n)
+            who = Authority.of(Principal(m.shapes["rungs"][rung]["principal"]))
+            searches = {
+                "lexical": (shapes.COMMON_WORDS, False),
+                "vector": (AFTER_VECTOR_QUERY, True),
+                "hybrid": (shapes.COMMON_WORDS, True),
+            }
+            out += [
+                Workload(
+                    after_name(change, search, rung),
+                    f"aftersearch_{change}",
+                    rung,
+                    ORGANIC,
+                    _search(who, query=query),
+                    embedder=embedder,
+                )
+                for search, (query, embedder) in searches.items()
+            ]
+        return out
+
+    return workloads
+
+
+async def _after_none(s: DatabaseStorage) -> None:
+    await _checked(s.refresh())
+
+
+async def _after_overwrite(s: DatabaseStorage) -> None:
+    """Rewrite the body of 1,000 hidden team files at their own paths, then run the partial pass."""
+    found = await s.read(paths=[Path(p) for p in await _hidden_team_files(s)], authority=_SYSTEM)
+    if not found.success or len(found.rows) != AFTER_WRITTEN:
+        raise RuntimeError(f"reading the files to overwrite failed: {found.errors[:2]}")
+    entries = [Entry(path=row.path, content=f"/* {AFTER_MARK} */\n{row.content}") for row in found.rows]
+    await _checked(s.write(entries=entries, authority=_SYSTEM))
+    await _checked(s.refresh())
+
+
+async def _after_move(s: DatabaseStorage) -> None:
+    """Rename 1,000 hidden team files within their own directories, then run the partial pass."""
+    moves = [ResolvedPair(Path(p), Path("{}/moved_{}".format(*p.rsplit("/", 1)))) for p in await _hidden_team_files(s)]
+    await _checked(s.move(operations=moves, authority=_SYSTEM))
+    await _checked(s.refresh())
+
+
+async def _hidden_team_files(s: DatabaseStorage) -> list[str]:
+    """1,000 team files spread evenly through every team, none of them the snapshot's unindexed overlay."""
+    listed = await s.glob(patterns=("/teams/**",), kind="file", authority=_SYSTEM)
+    paths = sorted(str(row.path) for row in listed.rows if "/overlay_" not in str(row.path))
+    if not listed.success or len(paths) < AFTER_WRITTEN:
+        raise RuntimeError(f"{len(paths)} team files where {AFTER_WRITTEN} are written: {listed.errors[:2]}")
+    return [paths[i * len(paths) // AFTER_WRITTEN] for i in range(AFTER_WRITTEN)]
+
+
 VECTOR_PAGE, VECTOR_DIM = 4_096, 1_536
 _SYSTEM = Authority.system()
 
@@ -510,6 +584,11 @@ FRONTS: dict[str, FrontPlan] = {
         FrontPlan("hostile", hostile, setup=lambda s: s.refresh()),
         FrontPlan("vector", vector, empty=True, embed_dim=VECTOR_DIM),
         FrontPlan("group", group),
+        FrontPlan("aftersearch_0", aftersearch("0"), setup=_after_none, setup_embedder=True),
+        *(
+            FrontPlan(f"aftersearch_{change}", aftersearch(change), setup=setup, setup_embedder=True)
+            for change, setup in zip(AFTER_CHANGES, (_after_overwrite, _after_move), strict=True)
+        ),
     )
 }
 ALL_FRONTS = tuple(FRONTS)

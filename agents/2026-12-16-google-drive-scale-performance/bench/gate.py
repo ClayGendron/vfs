@@ -103,6 +103,18 @@ def ladder_name(verb: str, rung: str, mode: Literal["cold", "warm"]) -> str:
     return f"ladder_{verb}_{rung}_{mode}"
 
 
+AFTER_CHANGES = ("overwrite_1000", "move_1000")
+"""The day's changes a search is measured after, each beside the same search after none (``"0"``)."""
+AFTER_SEARCHES = ("lexical", "vector", "hybrid")
+AFTER_RUNGS = (1, 1_000)
+"""The rungs that search after the writes; their grants lie on the ladder, outside every file written."""
+
+
+def after_name(change: str, search: str, rung: str) -> str:
+    """The workload of one search by one rung after one day's change, or after none."""
+    return f"aftersearch_{change}_{search}_{rung}"
+
+
 @dataclass(frozen=True)
 class Shape:
     """The product of one count over ``top`` divided by its product over ``bottom``, at most ``bound``.
@@ -151,6 +163,19 @@ SHAPES: tuple[Shape, ...] = (
         Shape(f"{verb}_spills_nothing_{rung}", (ladder_name(verb, rung, "warm"),), (), "temp_blocks_written", 0)
         for verb in ("search_vector", "search_lexical")
         for rung in (*(rung_label(n) for n in RUNGS), GROUP_RUNG)
+    ),
+    # A search's cost follows its answer, not the files written beside it since the last rebuild.
+    *(
+        Shape(
+            f"{after_name(change, search, rung_label(n))}_vs_0",
+            (after_name(change, search, rung_label(n)),),
+            (after_name("0", search, rung_label(n)),),
+            "engine_work",
+            1.5,
+        )
+        for change in AFTER_CHANGES
+        for search in AFTER_SEARCHES
+        for n in AFTER_RUNGS
     ),
     # Linear work doubles when its input doubles; the control's doubling cancels the machine.
     Shape(
