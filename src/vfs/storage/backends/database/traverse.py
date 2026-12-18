@@ -349,9 +349,9 @@ async def hop(
     The statement filters reached far rows directly through the view's row
     predicate (folding hidden directories into the same query under a
     partial named view) and every row passes ``holds`` at ``list``. Both
-    directions of a chunk go as one statement, so a level is one round
-    trip. Hidden directories reached across the hop are checked in one
-    batched road probe; dialects without a range source fall back to one
+    directions of a frontier chunk go as one statement; a level sends one
+    per chunk, then one batched road probe if a hidden directory reached
+    must be confirmed. Dialects without a range source fall back to one
     statement per direction, the clause fan and the separate
     directories-only probe.
     """
@@ -597,6 +597,8 @@ async def induced_edges(
             return found, True
         for mapping in (await session.execute(statement)).mappings():
             edge = _edge_of(mapping)
+            # SQL filtered both ends on the single statement; on the chunked ones this judges
+            # the far end, and holds only edges among kept nodes, however many rows arrive.
             if edge.source_id in kept and edge.target_id in kept:
                 found.append(edge)
     return found, False
