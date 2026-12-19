@@ -5,6 +5,7 @@ probe, the batch budgets, and the BM25 fidelity referees on sqlite.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
@@ -648,6 +649,26 @@ class TestDriftTracking:
         async with host.engine.connect() as conn:
             rows = (await conn.execute(select(drift.c.entry_id, drift.c.path).where(drift.c.epoch == 0))).all()
         assert sorted(tuple(row) for row in rows) == [(e1, "/x"), (e1, "/z"), (e2, "/y")]
+        await storage.close()
+
+    async def test_the_engine_side_recorders_send_nothing_for_no_file_nor_on_the_generic_floor(self, tmp_path) -> None:
+        storage = await _seeded(tmp_path)
+        tables, host = storage._host.tables, storage._host
+        statements: list[str] = []
+        held = "01ARZ3NDEKTSV4RRFFQ69G5FA1"
+
+        @event.listens_for(host.engine.sync_engine, "before_cursor_execute")
+        def record(conn, cursor, statement, parameters, context, executemany) -> None:
+            statements.append(statement)
+
+        async with host.session_factory() as session:
+            for profile, roots in ((SQLITE, []), (GENERIC, [held])):
+                at = datetime.now(UTC)
+                await lexical_store.record_trashed_beneath(session, tables, profile, 30, roots, at)
+                await lexical_store.record_indexed(session, tables, profile, 30, roots)
+            assert statements == []
+            await lexical_store.record_indexed(session, tables, SQLITE, 30, [held])
+            assert [sql.split()[0] for sql in statements] == ["BEGIN", "INSERT"]
         await storage.close()
 
     async def test_a_pass_a_delete_and_a_move_record_where_base_numbers_are_stale_and_a_rebuild_reclaims_them(
