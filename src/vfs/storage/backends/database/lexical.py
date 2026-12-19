@@ -370,34 +370,43 @@ def _base_term_idfs_stmt(df: Table, base: int, probe: Sequence[str], profile: Di
 def lexical_scan_page(tables: VFSTables, profile: DialectProfile, after: PageKey | None) -> Select[Any]:
     """The build scan's next keyset page past *after*, in ``(path, name generation, chunk index)`` order.
 
-    A page of entries is sought on the entry table's ``(path,
-    name_generation)`` key, tombstones included, and each one's chunks
-    are sought by entry id, laterally where the engine takes it so the
-    planner never hashes the whole chunk table for one page; an entry
-    with no chunk gives one row with none, so every page ends where its
-    last row says. No entry flag is read: the feed keeps the entries the
-    posting scan covered.
+    Entries are sought on the entry table's ``(path, name_generation)``
+    key, tombstones included, and each one's chunks on the chunk key
+    ``(entry_id, chunk_index)``; an entry with no chunk gives one row
+    with none, so every page ends where its last row says. Where the
+    engine takes a lateral subquery a page of entries is sought first and
+    each one's chunks laterally, so the planner never hashes the whole
+    chunk table for one page; elsewhere the entries drive the chunk key
+    directly, an order every SQLite version reads with no sort. No entry
+    flag is read: the feed keeps the entries the posting scan covered.
     """
     entry, chunks = tables.entry, tables.chunks
-    entries = select(entry.c.entry_id, entry.c.path, entry.c.name_generation)
+    key = tuple_(entry.c.path, entry.c.name_generation)
+    since: list[ColumnElement[bool]] = []
+    bound: ColumnElement[Any] | None = None
+    stopped_in: int | None = None
     if after is not None:
         bound = tuple_(literal(after.path, entry.c.path.type), literal(after.generation, entry.c.name_generation.type))
-        key = tuple_(entry.c.path, entry.c.name_generation)
-        entries = entries.where(key > bound if after.chunk_index is None else key >= bound)
+        stopped_in = after.chunk_index
+        since.append(key > bound if stopped_in is None else key >= bound)
+    if profile.target_seek != "lateral":
+        joined = entry.outerjoin(chunks, chunks.c.entry_id == entry.c.entry_id)
+        rows = select(entry.c.path, entry.c.name_generation, chunks.c.chunk_index, chunks.c.id, entry.c.entry_id)
+        rows = rows.add_columns(chunks.c.content).select_from(joined).where(*since)
+        if bound is not None and stopped_in is not None:
+            # The page starts at the entry it stopped in, so its chunks already read are passed over.
+            rows = rows.where(or_(key > bound, chunks.c.chunk_index > stopped_in))
+        return rows.order_by(entry.c.path, entry.c.name_generation, chunks.c.chunk_index).limit(_SCAN_PAGE_ROWS)
+    entries = select(entry.c.entry_id, entry.c.path, entry.c.name_generation).where(*since)
     page = entries.order_by(entry.c.path, entry.c.name_generation).limit(_PATH_PAGE_ENTRIES).subquery("page")
-    own: FromClause = chunks
-    joined = page.outerjoin(chunks, chunks.c.entry_id == page.c.entry_id)
-    if profile.target_seek == "lateral":
-        seek = select(chunks.c.id, chunks.c.chunk_index, chunks.c.content).where(chunks.c.entry_id == page.c.entry_id)
-        # Its order keeps the planner from flattening the seek into a hash of the whole chunk table.
-        own = seek.order_by(chunks.c.chunk_index).lateral("own")
-        joined = page.outerjoin(own, true())
+    seek = select(chunks.c.id, chunks.c.chunk_index, chunks.c.content).where(chunks.c.entry_id == page.c.entry_id)
+    # Its order keeps the planner from flattening the seek into a hash of the whole chunk table.
+    own = seek.order_by(chunks.c.chunk_index).lateral("own")
     rows = select(page.c.path, page.c.name_generation, own.c.chunk_index, own.c.id, page.c.entry_id, own.c.content)
-    rows = rows.select_from(joined)
-    if after is not None and after.chunk_index is not None:
-        # The page starts at the entry it stopped in, so its chunks already read are passed over.
+    rows = rows.select_from(page.outerjoin(own, true()))
+    if bound is not None and stopped_in is not None:
         past = tuple_(page.c.path, page.c.name_generation) > bound
-        rows = rows.where(or_(past, own.c.chunk_index > after.chunk_index))
+        rows = rows.where(or_(past, own.c.chunk_index > stopped_in))
     return rows.order_by(page.c.path, page.c.name_generation, own.c.chunk_index).limit(_SCAN_PAGE_ROWS)
 
 

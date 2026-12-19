@@ -1000,8 +1000,7 @@ class TestPlannerStatistics:
         build = plans["build"].splitlines()
         assert any(line.startswith("SEARCH vfs_entries USING INDEX") for line in build), build
         assert not any(line.startswith(("SCAN vfs_entries", "SCAN vfs_chunks")) for line in build), build
-        sorts = [line for line in build if "TEMP B-TREE" in line]
-        assert sorts in ([], ["USE TEMP B-TREE FOR LAST TERM OF ORDER BY"]), build
+        assert not any("TEMP B-TREE" in line or "CO-ROUTINE" in line for line in build), build
         embed = plans["embed"].splitlines()
         probes = [
             step

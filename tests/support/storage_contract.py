@@ -2106,9 +2106,10 @@ class StorageContract:
         embed step's taking the other shape than its profile declares — SQLite joining the entries, a
         per-page filter build, or Postgres taking the probe its JIT turns into a regression.
 
-        The build's page seeks a page of entries on their path key and each
-        one's chunks on the chunk entry-id key, reads no flag, and sorts at
-        most the chunks of one entry at a time. Of the embed step's,
+        The build's page seeks entries on their path key and each one's
+        chunks on a chunk key led by the entry id, and reads no flag; on
+        SQLite, of any version, it sorts nothing, and on Postgres at most
+        the chunks of one entry at a time. Of the embed step's,
         a profile that declares the probe reads it and no filter step; one that
         keeps the join reads the join, Postgres as the chunk primary-key range
         and no subplan, and the others' plans are what the landing notes read
@@ -2135,8 +2136,7 @@ class StorageContract:
                 elif plan_store.engine == "sqlite":
                     assert any(line.startswith("SEARCH vfs_entries USING INDEX") for line in lines), plan
                     assert not any(line.startswith(("SCAN vfs_entries", "SCAN vfs_chunks")) for line in lines), plan
-                    sorts = [line for line in lines if "TEMP B-TREE" in line]
-                    assert sorts in ([], ["USE TEMP B-TREE FOR LAST TERM OF ORDER BY"]), plan
+                    assert not any("TEMP B-TREE" in line or "CO-ROUTINE" in line for line in lines), plan
                 continue
             if plan_store.probes:
                 assert "JOIN" not in statement, statement
