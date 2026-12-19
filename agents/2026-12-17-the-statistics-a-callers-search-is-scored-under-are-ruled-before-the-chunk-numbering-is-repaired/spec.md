@@ -31,7 +31,7 @@ At the reference deployment 50,000 files change on a working day and 1,000,000 i
 
 ## The ruling
 
-On 2026-12-18 the person directing the work ruled whole-corpus statistics for the first release, v0.1.0, and holds that it is not a security issue; the ruling is revisited if a reason to disagree is found. What it accepts, stated plainly: a caller's score for a visible document depends on hidden documents, so a caller who can write a document holding a rare term, and search for it, can learn whether any hidden document holds that term, one yes or no for each probe, repeatable. It reveals no hidden row, path, text or count beyond that.
+On 2026-12-18 the person directing the work ruled whole-corpus statistics for the first release, v0.1.0, and holds that it is not a security issue; the ruling is revisited if a reason to disagree is found. What it accepts, stated plainly: a caller's score for a visible document depends on hidden documents, so a caller who can read one document holding a term learns, from one search and with no write, a graded estimate of how many hidden documents hold that term. The review of 2026-12-19 measured it on SQLite: the relative score of a visible file read 0.172, 0.194, 0.212 and 0.315 with 0, 1, 2 and 10 hidden files holding the term, and the order of the answer flipped at 100. It reveals no hidden row, path or text, and not the exact count, which the withheld `lexical_stats` would give. The ruling was confirmed again on 2026-12-19 on this premise. A store whose callers must learn nothing of each other, such as two organizations, is two storages, since statistics are counted a storage at a time.
 
 ## Decisions
 
