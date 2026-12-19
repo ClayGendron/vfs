@@ -91,6 +91,8 @@ LADDER_VERBS = ("stat", "read", "ls", "glob", "grep", "search_vector", "search_l
 RUNGS = (1, 10, 100, 1_000, 10_000)
 """Direct grants held by each caller of the ladder, tenfold apart; a group of 20 holding 1,000 is the last rung."""
 GROUP_RUNG = "group1000"
+SCATTER_RUNG = "scatter5000"
+"""A caller of 5,000 single-file grants, no two adjacent in path order, so no two of its spans merge."""
 
 
 def rung_label(grants: int) -> str:
@@ -108,6 +110,13 @@ AFTER_CHANGES = ("overwrite_1000", "move_1000")
 AFTER_SEARCHES = ("lexical", "vector", "hybrid")
 AFTER_RUNGS = (1, 1_000)
 """The rungs that search after the writes; their grants lie on the ladder, outside every file written."""
+AFTER_PASSES = (1, 32)
+"""Partial passes run before a search, each over a few files no ladder caller sees, each its own delta epoch."""
+
+
+def passes_change(passes: int) -> str:
+    """The change of the front that runs *passes* partial passes before its searches."""
+    return f"passes_{passes}"
 
 
 def after_name(change: str, search: str, rung: str) -> str:
@@ -162,7 +171,7 @@ SHAPES: tuple[Shape, ...] = (
     *(
         Shape(f"{verb}_spills_nothing_{rung}", (ladder_name(verb, rung, "warm"),), (), "temp_blocks_written", 0)
         for verb in ("search_vector", "search_lexical")
-        for rung in (*(rung_label(n) for n in RUNGS), GROUP_RUNG)
+        for rung in (*(rung_label(n) for n in RUNGS), GROUP_RUNG, SCATTER_RUNG)
     ),
     # A search's cost follows its answer, not the files written beside it since the last rebuild.
     *(
@@ -174,6 +183,19 @@ SHAPES: tuple[Shape, ...] = (
             1.5,
         )
         for change in AFTER_CHANGES
+        for search in AFTER_SEARCHES
+        for n in AFTER_RUNGS
+    ),
+    # Nor does it follow how many delta epochs stand beside the base since the last rebuild.
+    *(
+        Shape(
+            f"{after_name(passes_change(many), search, rung_label(n))}_vs_{passes_change(few)}",
+            (after_name(passes_change(many), search, rung_label(n)),),
+            (after_name(passes_change(few), search, rung_label(n)),),
+            "engine_work",
+            1.5,
+        )
+        for few, many in (AFTER_PASSES,)
         for search in AFTER_SEARCHES
         for n in AFTER_RUNGS
     ),

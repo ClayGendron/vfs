@@ -2,11 +2,12 @@
 
 Each is a region of its own under ``/shapes``, so the workloads of the original corpus and their
 counts do not move. A wide directory and a narrow one; a graph with a hub, two dense clusters of
-different sizes, a chain and a small star; a ladder of callers holding 1 to 10,000 direct grants, and
-a group of 20 members holding 1,000 through the group, one of whom owns 5 files spread through each
-directory. Every rung's first grant is the ladder's common directory, so each read verb aimed there
-returns the same answer at every rung; the other grants are single files that never merge into fewer
-ranges. Hostile and control files for the term interner are generated at run time, as are the pages
+different sizes, a chain and a small star; a ladder of callers holding 1 to 10,000 direct grants; a
+caller of 5,000 single-file grants no two of which are adjacent in path order; and a group of 20
+members holding 1,000 through the group, one of whom owns 5 files spread through each directory.
+Every rung's first grant is the ladder's common directory, so each read verb aimed there returns the
+same answer at every rung; the other grants are single files that never merge into fewer ranges.
+Hostile and control files for the term interner are generated at run time, as are the pages
 of the wide vector write.
 """
 
@@ -22,7 +23,7 @@ from sqlalchemy import update
 
 from vfs import Authority, Edge, Entry, Path
 
-from .gate import GROUP_RUNG, RUNGS, rung_label
+from .gate import GROUP_RUNG, RUNGS, SCATTER_RUNG, rung_label
 
 if TYPE_CHECKING:
     from vfs.storage.backends.database import DatabaseStorage
@@ -48,6 +49,7 @@ COMMON, COMMON_FILES = "/shapes/ladder/common", 10
 COMMON_WORDS = "zephyr quartz beacon"
 """Words only the common files hold, so a grep or a search for them answers the same at every rung."""
 GROUP, GROUP_MEMBERS, GROUP_GRANTS = "group:ladder", 20, 1_000
+SCATTER_GRANTS = 5_000
 OWNER = "ladder-m01"
 """A member of the group who owns 5 files spread through each of the wide and the narrow directory."""
 OWNED = 5
@@ -99,18 +101,25 @@ def rung_principal(rung: str) -> str:
 
 
 def rung_paths(rung: str) -> list[str]:
-    """The paths one rung holds grants on: single files spread evenly, then the common directory."""
+    """The paths one rung holds grants on: single files spread evenly, then the common directory.
+
+    The scattered rung holds every other file of the ladder, so no two of its files are adjacent in
+    path order and no two of their chunk intervals merge.
+    """
     if rung == GROUP_RUNG:
         files = [ladder_file(i) for i in range(5, LADDER_FILES, LADDER_FILES // GROUP_GRANTS)]
         return [*files[: GROUP_GRANTS - 1], COMMON]
+    if rung == SCATTER_RUNG:
+        files = [ladder_file(i) for i in range(1, LADDER_FILES, 2)]
+        return [*files[: SCATTER_GRANTS - 1], COMMON]
     others = int(rung[1:]) - 1
     files = [ladder_file(i) for i in range(0, LADDER_FILES, max(1, LADDER_FILES // max(1, others)))]
     return [*files[:others], COMMON]
 
 
 def all_rungs() -> list[str]:
-    """Every rung of the ladder, the group last."""
-    return [rung_label(n) for n in RUNGS] + [GROUP_RUNG]
+    """Every rung of the ladder, then the scattered rung, the group last."""
+    return [*(rung_label(n) for n in RUNGS), SCATTER_RUNG, GROUP_RUNG]
 
 
 # ---------------------------------------------------------------------------

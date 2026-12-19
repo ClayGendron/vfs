@@ -14,7 +14,17 @@ from vfs import Authority, ByteRange, Entry, Path, Principal, ResolvedPair, Scop
 
 from . import shapes
 from .corpus import EMBED_DIM, GDRIVE_PROFILES
-from .gate import AFTER_CHANGES, AFTER_RUNGS, GROUP_RUNG, LADDER_VERBS, after_name, ladder_name, rung_label
+from .gate import (
+    AFTER_CHANGES,
+    AFTER_PASSES,
+    AFTER_RUNGS,
+    GROUP_RUNG,
+    LADDER_VERBS,
+    after_name,
+    ladder_name,
+    passes_change,
+    rung_label,
+)
 from .meter import Workload
 
 if TYPE_CHECKING:
@@ -41,6 +51,8 @@ REBUILD = "Full rebuild"
 AFTER_WRITTEN = 1_000
 AFTER_MARK = "aftersearchrevised"
 """The word each overwritten body starts with, which no file of the corpus holds."""
+PASS_FILES = 4
+"""Hidden team files each partial pass of a passes front overwrites, none of them twice."""
 AFTER_VECTOR_QUERY = "qzxjvk wvpqzr"
 """Words no file holds: the lexical leg finds nothing, and the vector leg ranks alone."""
 
@@ -552,6 +564,23 @@ async def _after_move(s: DatabaseStorage) -> None:
     await _checked(s.refresh())
 
 
+def _after_passes(passes: int) -> Callable[[DatabaseStorage], Awaitable[None]]:
+    """Run *passes* partial passes, each over its own few hidden team files, so as many delta epochs stand."""
+
+    async def setup(s: DatabaseStorage) -> None:
+        hidden = await _hidden_team_files(s)
+        for n in range(passes):
+            paths = [Path(p) for p in hidden[n * PASS_FILES : (n + 1) * PASS_FILES]]
+            found = await s.read(paths=paths, authority=_SYSTEM)
+            if not found.success or len(found.rows) != PASS_FILES:
+                raise RuntimeError(f"reading the files of pass {n} failed: {found.errors[:2]}")
+            entries = [Entry(path=row.path, content=f"/* {AFTER_MARK} {n} */\n{row.content}") for row in found.rows]
+            await _checked(s.write(entries=entries, authority=_SYSTEM))
+            await _checked(s.refresh())
+
+    return setup
+
+
 async def _hidden_team_files(s: DatabaseStorage) -> list[str]:
     """1,000 team files spread evenly through every team, none of them the snapshot's unindexed overlay."""
     listed = await s.glob(patterns=("/teams/**",), kind="file", authority=_SYSTEM)
@@ -588,6 +617,15 @@ FRONTS: dict[str, FrontPlan] = {
         *(
             FrontPlan(f"aftersearch_{change}", aftersearch(change), setup=setup, setup_embedder=True)
             for change, setup in zip(AFTER_CHANGES, (_after_overwrite, _after_move), strict=True)
+        ),
+        *(
+            FrontPlan(
+                f"aftersearch_{passes_change(n)}",
+                aftersearch(passes_change(n)),
+                setup=_after_passes(n),
+                setup_embedder=True,
+            )
+            for n in AFTER_PASSES
         ),
     )
 }
