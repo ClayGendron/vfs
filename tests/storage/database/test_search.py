@@ -3092,6 +3092,11 @@ async def _crowd_trashed(storage: DatabaseStorage) -> None:
     assert (await storage.delete(path=Path("/team/h"), authority=SYSTEM)).success is True
 
 
+async def _crowd_trashed_file_by_file(storage: DatabaseStorage) -> None:
+    paths = [Path(f"/team/h/f{n:03d}.txt") for n in range(_CROWD)]
+    assert (await storage.delete(paths=paths, authority=SYSTEM)).success is True
+
+
 async def _crowd_overwritten(storage: DatabaseStorage) -> None:
     bodies = {f"/team/h/f{n:03d}.txt": f"bravo {n}\n" for n in range(_CROWD)}
     entries = [Entry(path=Path(path), content=body) for path, body in bodies.items()]
@@ -3111,27 +3116,34 @@ _CROWD = 60
 CROWDS = {
     "moved_out": _crowd_moved_out,
     "trashed": _crowd_trashed,
+    "trashed_file_by_file": _crowd_trashed_file_by_file,
     "overwritten": _crowd_overwritten,
     "moved_into_a_sibling": _crowd_moved_into_a_sibling,
     "trashed_in_a_sibling": _crowd_trashed_in_a_sibling,
 }
 
 
+# An overwritten body is served by the overlay until a partial pass posts it, so it crowds only after one.
+_CROWD_CASES = [
+    pytest.param(crowd, partial_pass, id=f"{crowd}-{'refreshed' if partial_pass else 'dirty'}")
+    for crowd in CROWDS
+    for partial_pass in (False, True)
+    if partial_pass or crowd != "overwritten"
+]
+
+
 @pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
-@pytest.mark.parametrize("partial_pass", [False, True], ids=["dirty", "refreshed"])
-@pytest.mark.parametrize("crowd", list(CROWDS))
+@pytest.mark.parametrize(("crowd", "partial_pass"), _CROWD_CASES)
 async def test_numbers_that_left_a_callers_span_never_crowd_its_answer(
     env_var: str | None, partial_pass: bool, crowd: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Guards: a span's interval keeping the numbers of files that left it, which outrank its own and fill the window.
 
     bob reads ``/team``: eight weak matches, beside sixty strong ones numbered inside his span at the rebuild and
-    then moved out, trashed or overwritten, or numbered outside it and then moved into ``/team.bak``, a hidden
-    sibling his span's interval runs past. He is answered five rows and no truncation, before a partial pass and
-    after one; an overwrite is the index's news only once the pass has posted it.
+    then moved out, trashed as a folder or file by file, or overwritten, or numbered outside it and then moved into
+    ``/team.bak``, a hidden sibling his span's interval runs past. He is answered five rows and no truncation,
+    before a partial pass and after one; an overwrite is the index's news only once the pass has posted it.
     """
-    if crowd == "overwritten" and not partial_pass:
-        pytest.skip("an overwritten body is served by the overlay until a partial pass posts it")
     monkeypatch.setattr(search_module, "FUSION_K", _SMALL_WINDOW)
     async with _engine_leg(env_var) as storage:
         files = {f"/team/v{n}.txt": _WEAK for n in range(8)} | {"/team.bak/keep.txt": "other\n"}
