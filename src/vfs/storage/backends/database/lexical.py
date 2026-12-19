@@ -12,17 +12,18 @@ During a full rebuild, chunks stream in ascending bytewise
 the entry-id slices the posting scan covered), receiving dense 1-based
 ``lex_ordinal`` ids so every subtree path span maps to one contiguous
 ordinal interval. Each file's first and last number land in
-``vfs_lex_entry_ranges`` keyed by its path, so a partial caller's spans
-resolve to intervals in two index seeks a span, and the base posting
-blocks that overlap none of them are never fetched. Delta epochs keep
+``vfs_lex_entry_ranges`` keyed by its path, so a partial caller's pieces
+resolve to intervals by index seeks, one a path and two a subtree, and
+the base posting blocks that overlap none of them are never fetched. Delta epochs keep
 insertion-order ``chunk_id`` postings until the next full rebuild folds
 them, and write the same range rows, which a search reads by file. A
 file whose base numbers no longer say where or what it is, moved,
 trashed, or indexed again by a delta, is recorded in ``vfs_lex_drift``
-under each path where that matters (:func:`record_stale`); a span reads
-the rows inside it once, cuts their base numbers out of its interval
-and adds the live numbers of the files it may read, so a file is
-reached where it now is, and its old numbers crowd no answer.
+under each path where that matters (:func:`record_stale`); a search
+reads the rows inside each of its hulls once, cuts their base numbers
+out of its intervals and adds the live numbers of the files it may
+read, so a file is reached where it now is, and its old numbers crowd
+no answer.
 
 The build's CPU — tokenizing each batch, fixing the statistics, and
 assembling every drained row — hops through the process's offload pool
@@ -1177,8 +1178,9 @@ def _hulls(found: Pieces) -> list[Span]:
     ``p`` up to the range's end, which holds the siblings that sort
     between them, such as ``p.bak``; another point is a closed span of
     itself, and another open range a span from its low bound, which it
-    holds too. Each is a superset of the pieces, and the rows inside are
-    judged, or tested against the pieces, before they count.
+    holds too. Each is a superset of the pieces: the stale rows are
+    sought once a hull, and a stale row's file is added only where the
+    pieces hold its path.
     """
     subtrees = dict(found.opens)
     joined: set[str] = set()
