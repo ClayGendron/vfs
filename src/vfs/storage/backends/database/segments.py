@@ -40,7 +40,7 @@ from vfs.paths import Path
 from vfs.results import ErrorKind, Maintenance, ResultError, Severity, classified
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.dialects import chunked
-from vfs.storage.backends.database.lexical import record_moved
+from vfs.storage.backends.database.lexical import record_stale
 from vfs.storage.backends.database.membership import locked_lookup, membership
 
 if TYPE_CHECKING:
@@ -101,10 +101,11 @@ async def move_postings(
 ) -> None:
     """Apply the posting delta for rewritten paths: ``(entry_id, old, new)`` rows, and record each move for search.
 
-    Every path change passes here, so each moved file is recorded under
-    its new path for the lexical index (see
-    :func:`~vfs.storage.backends.database.lexical.record_moved`), whose
-    base still numbers it where it was.
+    Every path change passes here, so each moved file is recorded stale
+    for the lexical index under the path it left and the one it took
+    (see :func:`~vfs.storage.backends.database.lexical.record_stale`),
+    since the base still numbers it where it was: a search cuts those
+    numbers where it left, and adds them where it now is.
 
     Per row the delta is set arithmetic on the ancestor names — segments
     shared by both paths are untouched. A row whose delta is exactly one
@@ -116,7 +117,8 @@ async def move_postings(
     predicates chunk by the declared budget.
     """
     segments = tables.segments
-    await record_moved(session, tables, profile, membership_budget, [(eid, new) for eid, _old, new in moves])
+    stale = [(entry_id, path) for entry_id, old, new in moves for path in (old, new)]
+    await record_stale(session, tables, profile, membership_budget, stale)
     updates: dict[tuple[str, str], list[str]] = {}
     removals: dict[str, list[str]] = {}
     additions: list[dict[str, str]] = []

@@ -16,11 +16,13 @@ ordinal interval. Each file's first and last number land in
 resolve to intervals in two index seeks a span, and the base posting
 blocks that overlap none of them are never fetched. Delta epochs keep
 insertion-order ``chunk_id`` postings until the next full rebuild folds
-them, and write the same range rows, which a span reads by path. A file
-moved after the base was built keeps its number where its old path was;
-the move records it in ``vfs_lex_drift`` under its new path
-(:func:`record_moved`), and a span reads the rows inside it, so its new
-place still reaches it and no other caller reads its row.
+them, and write the same range rows, which a search reads by file. A
+file whose base numbers no longer say where or what it is, moved,
+trashed, or indexed again by a delta, is recorded in ``vfs_lex_drift``
+under each path where that matters (:func:`record_stale`); a span reads
+the rows inside it once, cuts their base numbers out of its interval
+and adds the live numbers of the files it may read, so a file is
+reached where it now is, and its old numbers crowd no answer.
 
 The build's CPU — tokenizing each batch, fixing the statistics, and
 assembling every drained row — hops through the process's offload pool
@@ -36,16 +38,17 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from sqlalchemy import (
     ARRAY,
     BigInteger,
-    Integer,
     Text,
     and_,
     any_,
     bindparam,
+    case,
     collate,
     delete,
     func,
     insert,
     literal,
+    literal_column,
     not_,
     null,
     or_,
@@ -70,18 +73,19 @@ from vfs.models.lexical import (
     select_blocks,
 )
 from vfs.offload import call_offloaded
+from vfs.ops import RUNGS
 from vfs.storage.backends.database.bulk import bulk_insert_tuples
 from vfs.storage.backends.database.dialects import chunked, upsert_constructor
 from vfs.storage.backends.database.membership import live_chunks, membership
 from vfs.storage.backends.database.ranges import (
     FULL_PIECES_TUPLE,
+    NO_PIECES,
     in_pieces,
     in_restated_grants,
     one_of,
-    open_rows,
     pinned_join,
-    point_rows,
-    restated_spans,
+    restated_hulls,
+    span_rows,
 )
 from vfs.storage.grants import (
     LEVEL_RANK,
@@ -99,6 +103,7 @@ from vfs.storage.grants import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Container, Iterable, Mapping, Sequence
     from concurrent.futures import Executor
+    from datetime import datetime
 
     from sqlalchemy import Column, ColumnElement, Delete, FromClause, Insert, Select, Table
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -106,7 +111,7 @@ if TYPE_CHECKING:
     from vfs.models.lexical import LexicalBuilder
     from vfs.models.rows import VFSTables
     from vfs.storage.backends.database.dialects import DialectProfile
-    from vfs.storage.backends.database.ranges import GrantsRead
+    from vfs.storage.backends.database.ranges import GrantsRead, Span
     from vfs.storage.backends.database.rights import Visibility
 
 # One tokenize call's content payload (chars as the byte proxy): bounds a
@@ -185,7 +190,8 @@ class Reach(NamedTuple):
 
     ``base`` holds ``lex_ordinal`` ranges of the base epoch, ``deltas``
     chunk-id ranges of its published deltas. Together they hold every
-    number the caller may read, and perhaps some it may not.
+    number the caller may read, and perhaps some it may not: never a
+    stale number inside a span, which a search cuts out.
     """
 
     base: tuple[tuple[int, int], ...]
@@ -198,27 +204,31 @@ class Reach(NamedTuple):
 
 
 # ---------------------------------------------------------------------------
-# Files moved since the base was built
+# Files whose base numbers are stale
 # ---------------------------------------------------------------------------
 
 
-async def record_moved(
+async def record_stale(
     session: AsyncSession,
     tables: VFSTables,
     profile: DialectProfile,
     membership_budget: int,
-    moved: Sequence[tuple[str, str]],
+    stale: Sequence[tuple[str, str]],
 ) -> None:
-    """Record each ``(entry_id, new path)`` as a file whose base number no longer lies where it is.
+    """Record each ``(entry_id, path)`` as a file whose base number no longer says where or what it is there.
 
-    One ``vfs_lex_drift`` row a file, unsealed (epoch ``0``) and keyed by
-    its new path, in inserts of three binds a row chunked by the
-    membership budget; a row already there is kept. A search reads the
-    rows inside its spans, so a file moved into them is still reached by
-    its old number. No statement is issued for no file, nor on the
-    generic floor, whose search sends no range and so reads no row here.
+    One ``vfs_lex_drift`` row a file and path, unsealed (epoch ``0``), in
+    inserts of three binds a row chunked by the membership budget; a row
+    already there is kept. A move records the file under the path it
+    left and the one it took, a delete under the path it was deleted
+    at, and a delta under the path it indexed the file at. A search
+    reads the rows inside its spans: it cuts each file's base numbers
+    where its row is, and adds the live numbers of each file it may
+    read where its row is. No statement is issued for no file, nor on
+    the generic floor, whose search sends no range and so reads no row
+    here.
     """
-    rows = list(dict.fromkeys(moved))
+    rows = list(dict.fromkeys(stale))
     if not rows or profile.range_source is None:
         return
     drift, upsert = tables.lex_drift, upsert_constructor(profile)
@@ -227,12 +237,40 @@ async def record_moved(
         await session.execute(upsert(drift).values(values).on_conflict_do_nothing(index_elements=_DRIFT_KEY))
 
 
-async def seal_moved(session: AsyncSession, tables: VFSTables, profile: DialectProfile, base: int | None) -> None:
+async def record_trashed_beneath(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    roots: Sequence[str],
+    at: datetime,
+) -> None:
+    """Record every file a delete stamped at *at* beneath the directories *roots* name, in the engine.
+
+    One insert a chunk of roots reads the rows the delete stamped with
+    each root and its time, through the trash-root key, so no row
+    passes through the process; directories hold no number and are
+    left out. Nothing is issued for no root, nor on the generic floor.
+    """
+    if not roots or profile.range_source is None:
+        return
+    entry, drift, upsert = tables.entry, tables.lex_drift, upsert_constructor(profile)
+    for chunk in chunked(list(roots), membership_budget):
+        trashed = select(literal(0), entry.c.path, entry.c.entry_id).where(
+            membership(entry.c.trash_root_id, chunk, profile),
+            entry.c.deleted_at == at,
+            entry.c.kind != "directory",
+        )
+        await session.execute(upsert(drift).from_select(list(_DRIFT_KEY), trashed).on_conflict_do_nothing())
+
+
+async def seal_stale(session: AsyncSession, tables: VFSTables, profile: DialectProfile, base: int | None) -> None:
     """Move the unsealed rows onto *base*, the epoch a rebuild about to start replaces, in the engine.
 
-    A rebuild numbers every file where it then lies, so the rows written
-    before it began serve only the base it replaces; those written while
-    it builds stay unsealed for its publish to relabel. No row passes
+    A rebuild numbers every file where it then lies and as it then is,
+    so the rows written before it began serve only the base it replaces
+    and its deltas; those written while it builds stay unsealed for its
+    publish to relabel. No row passes
     through the process, and the statements are the last of their
     transaction, so the rows they lock are held for its commit. With no
     *base* the rows are dropped.
@@ -242,7 +280,7 @@ async def seal_moved(session: AsyncSession, tables: VFSTables, profile: DialectP
 
 
 def _sealing_statements(drift: Table, profile: DialectProfile, base: int | None) -> list[Delete | Insert]:
-    """The statements :func:`seal_moved` issues on *profile*'s engine.
+    """The statements :func:`seal_stale` issues on *profile*'s engine.
 
     On PostgreSQL one statement deletes the unsealed rows and inserts them
     under *base*, so a row committed meanwhile stays unsealed and is never
@@ -312,8 +350,10 @@ async def build_lexical_delta(
 
     The chunk ids are read with their entries' paths by membership slices
     of the entry ids and sorted; each entry's first and last chunk id
-    are its ``lex_entry_ranges`` row, which a partial caller's search
-    seeks by path. Their content is read by slices of those ids in order,
+    are its ``lex_entry_ranges`` row, and each entry is recorded stale
+    where it lies (:func:`record_stale`), chunks or none, since its base
+    numbers no longer say what it holds: a partial caller's search
+    finds the record by path and the row by the file. Their content is read by slices of those ids in order,
     so the builder sees strictly increasing ids and no entry flag is read. Every block's bound is
     taken under the base's mean length and, per term, the base's idf where
     the base holds the term, else ``idf(df, base_n + delta_n)``: the scale
@@ -324,17 +364,22 @@ async def build_lexical_delta(
     chunks, entry, df, stats = tables.chunks, tables.entry, tables.lex_df, tables.lex_stats
     ids: list[int] = []
     spans: dict[str, tuple[str, int, int]] = {}
+    at: dict[str, str] = {}
     for entry_ids in chunked(list(posted), membership_budget):
         held = (
-            select(chunks.c.id, chunks.c.entry_id, entry.c.path)
-            .select_from(chunks.join(entry, entry.c.entry_id == chunks.c.entry_id))
-            .where(membership(chunks.c.entry_id, entry_ids, profile))
+            select(chunks.c.id, entry.c.entry_id, entry.c.path)
+            .select_from(entry.outerjoin(chunks, chunks.c.entry_id == entry.c.entry_id))
+            .where(membership(entry.c.entry_id, entry_ids, profile))
         )
         for chunk_id, entry_id, path in await session.execute(held):
+            at[entry_id] = path
+            if chunk_id is None:
+                continue
             ids.append(chunk_id)
             _path, lo, hi = spans.get(entry_id, (path, chunk_id, chunk_id))
             spans[entry_id] = (path, min(lo, chunk_id), max(hi, chunk_id))
     ids.sort()
+    await record_stale(session, tables, profile, membership_budget, list(at.items()))
     range_rows = [(epoch, path, entry_id, lo, hi) for entry_id, (path, lo, hi) in spans.items()]
     for page in chunked(range_rows, _LEXICAL_INSERT_ROWS):
         await bulk_insert_tuples(session, tables.lex_entry_ranges, _RANGE_COLUMNS, list(page))
@@ -669,83 +714,101 @@ async def visible_reach(
 ) -> Reach | None:
     """The numbers a partial caller's lexical leg may score in the live set, or ``None`` on the generic floor.
 
-    Each live epoch keeps one row a file in ``vfs_lex_entry_ranges``,
-    keyed by its path, holding the first and last number of its chunks.
-    The base numbers its chunks in path order, so each of the caller's
-    spans is one interval, found by two index seeks; a delta numbers
-    them by chunk id, so a span reads the delta's rows inside it. The
-    regions everyone may read and the caller's own files beside its
-    spans are added the same way, and so are the files whose number
-    no longer lies where the file now is. The intervals may hold a
-    number the caller cannot read, since every hit is judged against
-    its live row before it is returned; they never miss one it can.
-    The generic floor sends no range bind, so there every hit is
+    The base numbers its chunks in path order, and keeps one row a file
+    in ``vfs_lex_entry_ranges``, keyed by its path, with the first and
+    last number of its chunks. Each of the caller's spans is one hull,
+    a grant's prefix and its subtree, so its base numbers are one
+    interval, from the first file's in it to the last's, found by two
+    index seeks. The stale-number table holds a row for every file
+    whose base number no longer says where and what the file is: moved
+    in or out, trashed, or indexed again in a delta. One seek a span
+    reads the rows inside it: each one's base numbers there are cut out
+    of the interval, and each file the caller may read where its row
+    says is added back by its live numbers, a delta's chunk ids where a
+    delta indexed it last. The regions everyone may read and the
+    caller's own files beside its spans are added the same way.
+
+    The engine merges the intervals of each kind, so the rows received
+    follow the merged runs, not the spans or the files. The intervals
+    may hold a number the caller cannot read, since every hit is judged
+    against its live row before it is returned; they never miss one it
+    can. The generic floor sends no range bind, so there every hit is
     judged instead and ``None`` restricts nothing.
     """
     if profile.range_source is None:
         return None
-    base, deltas = live[0], live[1:]
     postures: dict[str, GrantLevel] = {}
     found: list[tuple[int, int, int]] = []
-    for row in await session.execute(_reach_stmt(tables, profile, base, deltas, view)):
-        if row.arm == _POSTURE_ARM:
-            postures[str(row.t1)] = row.t2
+    for row in await session.execute(_reach_stmt(tables, profile, live, view)):
+        if row.k == _POSTURE:
+            postures[str(row.prefix)] = RUNGS[int(row.n1)]
         else:
-            found.append((int(row.ep), int(row.n1), int(row.n2)))
+            found.append((int(row.k), int(row.n1), int(row.n2)))
     rights = view.rights
     everyone = _everyone_spans(postures, rights.need, rights.sealed)
-    extra = pieces(subtract(everyone, rights.spans)) if everyone else Pieces((), ())
-    beside = _beside_spans_stmt(tables, profile, base, deltas, view, extra)
+    extra = pieces(subtract(everyone, rights.spans)) if everyone else NO_PIECES
+    beside = _beside_spans_stmt(tables, profile, live, view, extra)
     if beside is not None:
-        found.extend((int(row.ep), int(row.n1), int(row.n2)) for row in await session.execute(beside))
-    on_base = _merge_intervals((lo, hi) for epoch, lo, hi in found if epoch == base)
-    on_deltas = _merge_intervals((lo, hi) for epoch, lo, hi in found if epoch != base)
-    return Reach(tuple(on_base), tuple(on_deltas))
+        found.extend((int(row.k), int(row.n1), int(row.n2)) for row in await session.execute(beside))
+    return _reach_of(found)
 
 
-# The arms of the reach statements, told apart by their first column.
-_POSTURE_ARM: Final = 0
-_RANGE_ARM: Final = 1
+# The kinds of the reach statements' rows, told apart by their first column: a posture row, a span's
+# base interval, a stale file's base numbers cut from it, a held file's base numbers, a held file's chunk ids.
+_POSTURE: Final = 0
+_SPANNED: Final = 1
+_CUT: Final = 2
+_ADDED: Final = 3
+_DELTA: Final = 4
+
+# The posture rows' levels and their ranks, spelled in the statement text: a closed vocabulary.
+_LEVEL_TEXT: Final = {level: literal_column(f"'{level}'", Text) for level in RUNGS}
+_RANK_TEXT: Final = {level: literal_column(str(int(LEVEL_RANK[level])), BigInteger) for level in RUNGS}
 
 
-def _reach_stmt(tables: VFSTables, profile: DialectProfile, base: int, deltas: Sequence[int], view: Visibility) -> Any:
-    """The posture rows and the numbers of each of the caller's spans and of the files moved into them: no entry row.
+def _reach_stmt(tables: VFSTables, profile: DialectProfile, live: Sequence[int], view: Visibility) -> Any:
+    """The posture rows, and the merged numbers of the caller's spans, cut and added: no entry row.
 
-    The spans are sent as pieces, or, where the caller's statements read
+    The spans are sent as hulls, or, where the caller's statements read
     its grants themselves (:attr:`~vfs.storage.backends.database.rights.Visibility.grants_read`),
     restated by the statement from the grants and never sent.
     """
     grants = tables.grants
-    arms: list[Select[Any]] = [
-        _arm(_POSTURE_ARM, t1=grants.c.path_prefix, t2=grants.c.level).where(grants.c.principal_id == EVERYONE_NAME),
-    ]
+    rank = case(*((grants.c.level == _LEVEL_TEXT[level], _RANK_TEXT[level]) for level in RUNGS))
+    posture = select(
+        literal(_POSTURE).label("k"),
+        sa_cast(grants.c.path_prefix, Text).label("prefix"),
+        sa_cast(rank, BigInteger).label("n1"),
+        sa_cast(null(), BigInteger).label("n2"),
+    ).where(grants.c.principal_id == EVERYONE_NAME)
     read = view.grants_read
     if read is not None:
-        arms.extend(_restated_range_arms(tables, read, base, deltas, profile))
+        arms = _restated_arms(tables, read, live, profile)
     else:
-        arms.extend(_piece_range_arms(tables, view.rights.span_pieces(), base, deltas, profile, alias="spans"))
-    return union_all(*arms)
+        arms = _piece_arms(tables, view.rights.span_pieces(), live, profile, name="spans")
+    return union_all(posture, _merged(arms)) if arms else posture
 
 
 def _beside_spans_stmt(
-    tables: VFSTables, profile: DialectProfile, base: int, deltas: Sequence[int], view: Visibility, extra: Pieces
-) -> Any | None:
-    """The numbers of the regions everyone reads outside the caller's spans and of its own files beside them.
+    tables: VFSTables, profile: DialectProfile, live: Sequence[int], view: Visibility, extra: Pieces
+) -> Select[Any] | None:
+    """The merged numbers of the regions everyone reads outside the caller's spans and of its own files beside them.
 
     The caller's own files are summed in the engine to one interval a
-    folder and epoch, so the rows received follow the folders it owns
-    files in, not the files. ``None`` when the caller holds neither, so
-    no statement is issued.
+    folder and epoch, so the rows read follow the folders it owns files
+    in, not the files. ``None`` when the caller holds neither, so no
+    statement is issued.
     """
     ranges, entry = tables.lex_entry_ranges, tables.entry
-    arms = _piece_range_arms(tables, extra, base, deltas, profile, alias="extra")
+    arms = _piece_arms(tables, extra, live, profile, name="extra")
     rights, read = view.rights, view.grants_read
     span_pieces = rights.span_pieces()
     grouped: dict[Pieces, list[str]] = {}
     for owner, owned in rights.owner_road_pieces():
         if owned.points or owned.opens:
             grouped.setdefault(owned, []).append(owner)
-    on_own = and_(ranges.c.entry_id == entry.c.entry_id, _epochs_in(ranges.c.epoch, [base, *deltas], profile))
+    on_own = and_(ranges.c.entry_id == entry.c.entry_id, _epochs_in(ranges.c.epoch, live, profile))
+    kind = case((ranges.c.epoch == live[0], literal(_ADDED)), else_=literal(_DELTA))
     for owned, owners in grouped.items():
         conds: list[ColumnElement[bool]] = [one_of(entry.c.owner_id, owners, profile)]
         if read is not None:
@@ -754,82 +817,198 @@ def _beside_spans_stmt(
             conds.append(not_(in_pieces(entry.c.path, span_pieces, profile)))
         if (owned.points, owned.opens) != FULL_PIECES_TUPLE:
             conds.append(in_pieces(entry.c.path, owned, profile))
-        owned_in = select(*_folder_columns(ranges)).select_from(pinned_join(entry, ranges, on_own, profile))
+        owned_in = select(
+            kind.label("k"),
+            sa_cast(func.min(ranges.c.ord_lo), BigInteger).label("n1"),
+            sa_cast(func.max(ranges.c.ord_hi), BigInteger).label("n2"),
+        ).select_from(pinned_join(entry, ranges, on_own, profile))
         arms.append(owned_in.where(*conds).group_by(entry.c.parent_id, ranges.c.epoch))
-    if not arms:
-        return None
-    return arms[0] if len(arms) == 1 else union_all(*arms)
+    return _merged(arms) if arms else None
 
 
-def _arm(arm: int, *, t1: ColumnElement[Any], t2: ColumnElement[Any]) -> Select[Any]:
-    """A posture arm over the reach's columns, its number columns typed ``NULL``."""
-    return select(
-        literal(arm).label("arm"),
-        sa_cast(t1, Text).label("t1"),
-        sa_cast(t2, Text).label("t2"),
-        sa_cast(null(), Integer).label("ep"),
-        sa_cast(null(), BigInteger).label("n1"),
-        sa_cast(null(), BigInteger).label("n2"),
-    )
-
-
-def _range_arm(at: FromClause) -> Select[Any]:
-    """A range arm over the reach's columns: the epoch and the first and last numbers of *at*'s rows."""
-    return select(
-        literal(_RANGE_ARM).label("arm"),
-        sa_cast(null(), Text).label("t1"),
-        sa_cast(null(), Text).label("t2"),
-        at.c.epoch.label("ep"),
-        sa_cast(at.c.ord_lo, BigInteger).label("n1"),
-        sa_cast(at.c.ord_hi, BigInteger).label("n2"),
-    )
-
-
-def _folder_columns(ranges: Table) -> tuple[ColumnElement[Any], ...]:
-    """A range arm's columns for one folder's files in one epoch: their first number and their last.
-
-    The interval may hold files of others in the folder, which the judge
-    refuses; it never misses one of the folder's own.
-    """
-    return (
-        literal(_RANGE_ARM).label("arm"),
-        sa_cast(null(), Text).label("t1"),
-        sa_cast(null(), Text).label("t2"),
-        ranges.c.epoch.label("ep"),
-        sa_cast(func.min(ranges.c.ord_lo), BigInteger).label("n1"),
-        sa_cast(func.max(ranges.c.ord_hi), BigInteger).label("n2"),
-    )
-
-
-def _piece_range_arms(
-    tables: VFSTables, found: Pieces, base: int, deltas: Sequence[int], profile: DialectProfile, *, alias: str
+def _piece_arms(
+    tables: VFSTables, found: Pieces, live: Sequence[int], profile: DialectProfile, *, name: str
 ) -> list[Select[Any]]:
-    """The numbers of *found* in every live epoch, and of each file moved into it since the base was built.
-
-    A point is its file's row in each epoch; an open range is its first
-    and last file's base numbers and the deltas' rows inside it.
-    """
+    """The arms of :func:`_span_arms` over *found*'s hulls, sent as rows of one bind; none for no piece."""
+    if not (found.points or found.opens):
+        return []
     source = profile.range_source
     assert source is not None
-    ranges = tables.lex_entry_ranges
-    live = [base, *deltas]
-    arms: list[Select[Any]] = []
-    if found.points:
-        rows, path = point_rows(found.points, source, alias=f"{alias}_pts")
-        on = and_(_epochs_in(ranges.c.epoch, live, profile), ranges.c.entry_path == path)
-        arms.append(_range_arm(ranges).select_from(pinned_join(rows, ranges, on, profile)))
-        arms.append(_moved_arm(tables, rows, lambda moved: moved == path, base, deltas, profile))
-    if found.opens:
-        rows, lo, hi = open_rows(found.opens, source)
-        arms.append(_open_range_arm(ranges, rows, lo, hi, base, profile, name=f"{alias}_bounds"))
-        if deltas:
-            inside = and_(
-                _epochs_in(ranges.c.epoch, deltas, profile), ranges.c.entry_path > lo, ranges.c.entry_path < hi
-            )
-            joined, at = _sought(rows, ranges, inside, ranges.c.entry_path, profile, name=f"{alias}_delta")
-            arms.append(_range_arm(at).select_from(joined))
-        arms.append(_moved_arm(tables, rows, lambda moved: and_(moved > lo, moved < hi), base, deltas, profile))
-    return arms
+    rows, lo, hi, closed = span_rows(_hulls(found), source, alias=f"{name}_hulls")
+
+    def inside(path: ColumnElement[Any]) -> list[ColumnElement[bool]]:
+        return [path >= lo, path <= hi, or_(closed, path < hi)]
+
+    return _span_arms(tables, profile, live, rows, inside, lambda path: in_pieces(path, found, profile), name=name)
+
+
+def _restated_arms(
+    tables: VFSTables, read: GrantsRead, live: Sequence[int], profile: DialectProfile
+) -> list[Select[Any]]:
+    """The arms of :func:`_span_arms` over the hulls the statement restates from the caller's grants.
+
+    The hulls are restated once, in a common table every arm reads.
+    """
+    found = select(restated_hulls(read).c.r).cte("spans")
+    lo, hi = collate(func.lower(found.c.r), "C"), collate(func.upper(found.c.r), "C")
+
+    def inside(path: ColumnElement[Any]) -> list[ColumnElement[bool]]:
+        # The closed bounds lead the seek; an open end costs one row read past it.
+        lower = or_(func.lower_inc(found.c.r), path > lo)
+        upper = or_(func.upper_inc(found.c.r), path < hi)
+        return [path >= lo, path <= hi, lower, upper]
+
+    held = partial(_restated_held, read=read, profile=profile)
+    return _span_arms(tables, profile, live, found, inside, held, name="read")
+
+
+def _restated_held(path: ColumnElement[Any], *, read: GrantsRead, profile: DialectProfile) -> ColumnElement[bool]:
+    """*path* lies in the caller's own pieces as *read* restates them."""
+    return in_restated_grants(path, read, profile)[0]
+
+
+def _span_arms(
+    tables: VFSTables,
+    profile: DialectProfile,
+    live: Sequence[int],
+    spans: FromClause,
+    inside: Callable[[ColumnElement[Any]], list[ColumnElement[bool]]],
+    held: Callable[[ColumnElement[Any]], ColumnElement[bool]],
+    *,
+    name: str,
+) -> list[Select[Any]]:
+    """Each span's base interval, the stale numbers inside it cut, and the live numbers of the files it holds.
+
+    The stale rows are sought once a span, by path, whatever the number
+    of live deltas. A stale file's base numbers where its row is are
+    cut, matched on the file so a number another file took is kept; a
+    file live where its row is, indexed, and *held* by the caller is
+    added by the newest live epoch's numbers, sought by the file.
+    """
+    base = live[0]
+    ranges, drift = tables.lex_entry_ranges, tables.lex_drift
+    within = and_(drift.c.epoch.in_([0, base]), *inside(drift.c.path))
+    joined, at = _sought(spans, drift, within, drift.c.path, profile, name=f"{name}_sought")
+    stale = (
+        select(at.c.path.label("stale_path"), at.c.entry_id.label("stale_id"))
+        .select_from(joined)
+        .cte(f"{name}_stale")
+        .prefix_with("MATERIALIZED", dialect="sqlite")
+    )
+    cut_at = ranges.alias(f"{name}_cut")
+    on_cut = and_(
+        cut_at.c.epoch == base, cut_at.c.entry_path == stale.c.stale_path, cut_at.c.entry_id == stale.c.stale_id
+    )
+    cut = select(literal(_CUT).label("k"), _number(cut_at.c.ord_lo, "n1"), _number(cut_at.c.ord_hi, "n2"))
+    return [
+        _spanned_arm(ranges, spans, inside, base, profile, name=f"{name}_bounds"),
+        cut.select_from(pinned_join(stale, cut_at, on_cut, profile)),
+        _added_arm(tables, profile, live, stale, name=name).where(held(stale.c.stale_path)),
+    ]
+
+
+def _added_arm(
+    tables: VFSTables, profile: DialectProfile, live: Sequence[int], stale: FromClause, *, name: str
+) -> Select[Any]:
+    """The newest live numbers of each file live and indexed where a stale row says it is: a seek a row.
+
+    Where the engine takes a lateral subquery the file and then its
+    newest range row are each one, so the stale rows drive both seeks
+    whatever the planner believes of their number; elsewhere pinned
+    joins drive them, the newest epoch found by a seek of its own.
+    """
+    ranges, entry, base = tables.lex_entry_ranges, tables.entry, live[0]
+    here = (
+        entry.c.entry_id == stale.c.stale_id,
+        entry.c.path == stale.c.stale_path,
+        entry.c.deleted_at.is_(None),
+        entry.c.encoded,
+    )
+    added_at = ranges.alias(f"{name}_add")
+    in_live = _epochs_in(added_at.c.epoch, live, profile)
+    if profile.target_seek == "lateral":
+        found = select(entry.c.entry_id).where(*here).limit(1).lateral(f"{name}_live")
+        newest = (
+            select(added_at.c.epoch, added_at.c.ord_lo, added_at.c.ord_hi)
+            .where(added_at.c.entry_id == found.c.entry_id, in_live)
+            .order_by(added_at.c.epoch.desc())
+            .limit(1)
+            .lateral(f"{name}_newest")
+        )
+        joined: FromClause = stale.join(found, true()).join(newest, true())
+        epoch, lo, hi = newest.c.epoch, newest.c.ord_lo, newest.c.ord_hi
+    else:
+        newest_at = ranges.alias(f"{name}_n")
+        newest_epoch = (
+            select(func.max(newest_at.c.epoch))
+            .where(newest_at.c.entry_id == entry.c.entry_id, _epochs_in(newest_at.c.epoch, live, profile))
+            .correlate(entry)
+            .scalar_subquery()
+        )
+        on_added = and_(added_at.c.entry_id == entry.c.entry_id, added_at.c.epoch == newest_epoch)
+        joined = pinned_join(pinned_join(stale, entry, and_(*here), profile), added_at, on_added, profile)
+        epoch, lo, hi = added_at.c.epoch, added_at.c.ord_lo, added_at.c.ord_hi
+    kind = case((epoch == base, literal(_ADDED)), else_=literal(_DELTA))
+    return select(kind.label("k"), _number(lo, "n1"), _number(hi, "n2")).select_from(joined)
+
+
+def _spanned_arm(
+    ranges: Table,
+    spans: FromClause,
+    inside: Callable[[ColumnElement[Any]], list[ColumnElement[bool]]],
+    base: int,
+    profile: DialectProfile,
+    *,
+    name: str,
+) -> Select[Any]:
+    """Each span's first file's first base number and last file's last: two index seeks a span."""
+    first_at, last_at = ranges.alias(f"{name}_f"), ranges.alias(f"{name}_l")
+    first = select(first_at.c.ord_lo).where(first_at.c.epoch == base, *inside(first_at.c.entry_path))
+    last = select(last_at.c.ord_hi).where(last_at.c.epoch == base, *inside(last_at.c.entry_path))
+    first = first.order_by(first_at.c.entry_path.asc()).limit(1)
+    last = last.order_by(last_at.c.entry_path.desc()).limit(1)
+    if profile.target_seek == "lateral":
+        found, ended = first.lateral(f"{name}_lo"), last.lateral(f"{name}_hi")
+        columns = (literal(_SPANNED).label("k"), _number(found.c.ord_lo, "n1"), _number(ended.c.ord_hi, "n2"))
+        return select(*columns).select_from(spans.join(found, true()).join(ended, true()))
+    bounds = (
+        select(
+            first.correlate(spans).scalar_subquery().label("n1"), last.correlate(spans).scalar_subquery().label("n2")
+        )
+        .select_from(spans)
+        .cte(name)
+        .prefix_with("MATERIALIZED", dialect="sqlite")
+    )
+    columns = (literal(_SPANNED).label("k"), _number(bounds.c.n1, "n1"), _number(bounds.c.n2, "n2"))
+    return select(*columns).where(bounds.c.n1.isnot(None))
+
+
+def _merged(arms: Sequence[Select[Any]]) -> Select[Any]:
+    """The rows of *arms*, ``(k, n1, n2)``, merged in the engine into one row a run of each kind's intervals.
+
+    A running maximum of the ends before each row, in number order, says
+    whether the row starts a run, and a running count of the starts
+    numbers the runs: one window each, the same on every engine that
+    takes a range bind.
+    """
+    raw = (arms[0] if len(arms) == 1 else union_all(*arms)).subquery("raw")
+    prior = func.max(raw.c.n2).over(partition_by=raw.c.k, order_by=(raw.c.n1, raw.c.n2), rows=(None, -1))
+    starts = case((raw.c.n1 <= prior + 1, literal(0)), else_=literal(1))
+    flagged = select(raw.c.k, raw.c.n1, raw.c.n2, starts.label("starts")).subquery("flagged")
+    order = (flagged.c.n1, flagged.c.n2)
+    run = func.sum(flagged.c.starts).over(partition_by=flagged.c.k, order_by=order, rows=(None, 0))
+    runs = select(flagged.c.k, flagged.c.n1, flagged.c.n2, run.label("run")).subquery("runs")
+    return select(
+        runs.c.k,
+        sa_cast(null(), Text).label("prefix"),
+        _number(func.min(runs.c.n1), "n1"),
+        _number(func.max(runs.c.n2), "n2"),
+    ).group_by(runs.c.k, runs.c.run)
+
+
+def _number(value: ColumnElement[Any], label: str) -> ColumnElement[Any]:
+    """*value* typed as a number column of the reach rows, so every arm of a union agrees."""
+    return sa_cast(value, BigInteger).label(label)
 
 
 def _sought(
@@ -853,135 +1032,35 @@ def _sought(
     return pinned_join(rows, table, within, profile), table
 
 
-def _moved_arm(
-    tables: VFSTables,
-    rows: FromClause,
-    within: Callable[[ColumnElement[Any]], ColumnElement[bool]],
-    base: int,
-    deltas: Sequence[int],
-    profile: DialectProfile,
-) -> Select[Any]:
-    """The live numbers of each file moved since the base was built whose new path is *within* each of *rows*.
+def _hulls(found: Pieces) -> list[Span]:
+    """*found* as hulls, sorted and disjoint: each point joined to the open range of its subtree.
 
-    The moved rows are sought by epoch and path, then each one's numbers
-    by its entry id, so the rows read follow the files moved into the
-    caller's paths and never those moved anywhere else.
+    A point ``p`` and the open range from ``p/`` become one span from
+    ``p`` up to the range's end, which holds the siblings that sort
+    between them, such as ``p.bak``; another point is a closed span of
+    itself, and another open range a span from its low bound, which it
+    holds too. Each is a superset of the pieces, and the rows inside are
+    judged, or tested against the pieces, before they count.
     """
-    drift, ranges = tables.lex_drift, tables.lex_entry_ranges
-    at = ranges.alias("moved_at")
-    into = and_(drift.c.epoch.in_([0, base]), within(drift.c.path))
-    joined, moved = _sought(rows, drift, into, drift.c.path, profile, name="moved")
-    on = and_(_epochs_in(at.c.epoch, [base, *deltas], profile), at.c.entry_id == moved.c.entry_id)
-    return _range_arm(at).select_from(pinned_join(joined, at, on, profile))
-
-
-def _open_range_arm(
-    ranges: Table,
-    rows: FromClause,
-    lo: ColumnElement[Any],
-    hi: ColumnElement[Any],
-    base: int,
-    profile: DialectProfile,
-    *,
-    name: str,
-) -> Select[Any]:
-    """Each open range's first file's first base number and last file's last: two index seeks a range."""
-    first_at, last_at = ranges.alias("rf"), ranges.alias("rl")
-
-    def inside(at: FromClause) -> tuple[ColumnElement[bool], ...]:
-        return (at.c.epoch == base, at.c.entry_path > lo, at.c.entry_path < hi)
-
-    if profile.target_seek == "lateral":
-        first = select(first_at.c.ord_lo).where(*inside(first_at)).order_by(first_at.c.entry_path.asc()).limit(1)
-        last = select(last_at.c.ord_hi).where(*inside(last_at)).order_by(last_at.c.entry_path.desc()).limit(1)
-        found, ended = first.lateral(f"{name}_f"), last.lateral(f"{name}_l")
-        joined = rows.join(found, true()).join(ended, true())
-        return select(*_bounded_columns(base, found.c.ord_lo, ended.c.ord_hi)).select_from(joined)
-    first_path = (
-        select(first_at.c.entry_path)
-        .where(*inside(first_at))
-        .order_by(first_at.c.entry_path.asc())
-        .limit(1)
-        .correlate(rows)
-        .scalar_subquery()
-    )
-    last_path = (
-        select(last_at.c.entry_path)
-        .where(*inside(last_at))
-        .order_by(last_at.c.entry_path.desc())
-        .limit(1)
-        .correlate(rows)
-        .scalar_subquery()
-    )
-    bounds = (
-        select(first_path.label("p_lo"), last_path.label("p_hi"))
-        .select_from(rows)
-        .cte(name)
-        .prefix_with("MATERIALIZED", dialect="sqlite")
-    )
-    first_row, last_row = ranges.alias("f_row"), ranges.alias("l_row")
-    on_first = and_(first_row.c.epoch == base, first_row.c.entry_path == bounds.c.p_lo)
-    on_last = and_(last_row.c.epoch == base, last_row.c.entry_path == bounds.c.p_hi)
-    joined = pinned_join(pinned_join(bounds, first_row, on_first, profile), last_row, on_last, profile)
-    arm = select(*_bounded_columns(base, first_row.c.ord_lo, last_row.c.ord_hi)).select_from(joined)
-    return arm.where(bounds.c.p_lo.isnot(None))
-
-
-def _restated_range_arms(
-    tables: VFSTables, read: GrantsRead, base: int, deltas: Sequence[int], profile: DialectProfile
-) -> list[Select[Any]]:
-    """The numbers of each span the statement restates from the caller's grants, and of the files moved into it.
-
-    The spans are restated once, in a common table every arm reads.
-    """
-    ranges = tables.lex_entry_ranges
-    restated = restated_spans(read)
-    found = select(restated.c.r).cte("spans")
-    lo, hi = collate(func.lower(found.c.r), "C"), collate(func.upper(found.c.r), "C")
-
-    def inside(path: ColumnElement[Any]) -> list[ColumnElement[bool]]:
-        # The closed bounds lead the seek; an open end costs one row read past it.
-        lower = or_(func.lower_inc(found.c.r), path > lo)
-        upper = or_(func.upper_inc(found.c.r), path < hi)
-        return [path >= lo, path <= hi, lower, upper]
-
-    first_at, last_at = ranges.alias("rf"), ranges.alias("rl")
-    first = (
-        select(first_at.c.ord_lo)
-        .where(first_at.c.epoch == base, *inside(first_at.c.entry_path))
-        .order_by(first_at.c.entry_path.asc())
-        .limit(1)
-        .lateral("f_read")
-    )
-    last = (
-        select(last_at.c.ord_hi)
-        .where(last_at.c.epoch == base, *inside(last_at.c.entry_path))
-        .order_by(last_at.c.entry_path.desc())
-        .limit(1)
-        .lateral("l_read")
-    )
-    joined = found.join(first, true()).join(last, true())
-    arms = [
-        select(*_bounded_columns(base, first.c.ord_lo, last.c.ord_hi)).select_from(joined),
-        _moved_arm(tables, found, lambda moved: and_(*inside(moved)), base, deltas, profile),
-    ]
-    if deltas:
-        within = and_(_epochs_in(ranges.c.epoch, deltas, profile), *inside(ranges.c.entry_path))
-        joined, at = _sought(found, ranges, within, ranges.c.entry_path, profile, name="read_delta")
-        arms.append(_range_arm(at).select_from(joined))
-    return arms
-
-
-def _bounded_columns(base: int, lo: ColumnElement[Any], hi: ColumnElement[Any]) -> tuple[ColumnElement[Any], ...]:
-    """A range arm's columns for an interval of the base from *lo* to *hi*."""
-    return (
-        literal(_RANGE_ARM).label("arm"),
-        sa_cast(null(), Text).label("t1"),
-        sa_cast(null(), Text).label("t2"),
-        sa_cast(literal(base), Integer).label("ep"),
-        sa_cast(lo, BigInteger).label("n1"),
-        sa_cast(hi, BigInteger).label("n2"),
-    )
+    subtrees = dict(found.opens)
+    joined: set[str] = set()
+    raw: list[Span] = []
+    for point in found.points:
+        below = point.rstrip("/") + "/"
+        if below in subtrees:
+            joined.add(below)
+            raw.append((point, subtrees[below], False))
+        else:
+            raw.append((point, point, True))
+    raw.extend((lo, hi, False) for lo, hi in found.opens if lo not in joined)
+    merged: list[Span] = []
+    for lo, hi, closed in sorted(raw):
+        if merged and lo <= merged[-1][1]:
+            _lo, end, shut = merged[-1]
+            merged[-1] = (_lo, max(end, hi), (shut and end >= hi) or (closed and hi >= end))
+        else:
+            merged.append((lo, hi, closed))
+    return merged
 
 
 def _everyone_spans(postures: Mapping[str, GrantLevel], need: Rank, sealed: RangeSet) -> RangeSet:
@@ -994,6 +1073,16 @@ def _everyone_spans(postures: Mapping[str, GrantLevel], need: Rank, sealed: Rang
     return subtract(merged, sealed) if sealed else merged
 
 
+def _reach_of(found: Iterable[tuple[int, int, int]]) -> Reach:
+    """The reach the rows *found* say: the spans' base intervals less the cut numbers, then the added ones."""
+    kinds: dict[int, list[tuple[int, int]]] = {_SPANNED: [], _CUT: [], _ADDED: [], _DELTA: []}
+    for kind, lo, hi in found:
+        kinds[kind].append((lo, hi))
+    kept = _without(_merge_intervals(kinds[_SPANNED]), _merge_intervals(kinds[_CUT]))
+    base = _merge_intervals([*kept, *kinds[_ADDED]])
+    return Reach(tuple(base), tuple(_merge_intervals(kinds[_DELTA])))
+
+
 def _merge_intervals(raw: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
     """Sort inclusive ``(lo, hi)`` intervals and coalesce overlapping or adjacent runs."""
     merged: list[tuple[int, int]] = []
@@ -1004,6 +1093,25 @@ def _merge_intervals(raw: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
         else:
             merged.append((lo, hi))
     return merged
+
+
+def _without(kept: Sequence[tuple[int, int]], cuts: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The numbers of *kept* that no interval of *cuts* holds; both sorted, disjoint and inclusive."""
+    out: list[tuple[int, int]] = []
+    first = 0
+    for lo, hi in kept:
+        while first < len(cuts) and cuts[first][1] < lo:
+            first += 1
+        at, start = first, lo
+        while at < len(cuts) and cuts[at][0] <= hi:
+            cut_lo, cut_hi = cuts[at]
+            if cut_lo > start:
+                out.append((start, cut_lo - 1))
+            start = max(start, cut_hi + 1)
+            at += 1
+        if start <= hi:
+            out.append((start, hi))
+    return out
 
 
 # ---------------------------------------------------------------------------

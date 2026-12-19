@@ -87,7 +87,7 @@ from vfs.storage.backends.database.dialects import (
     statement_budget,
     supports_values_update,
 )
-from vfs.storage.backends.database.lexical import build_lexical_delta, build_lexical_epoch, seal_moved
+from vfs.storage.backends.database.lexical import build_lexical_delta, build_lexical_epoch, seal_stale
 from vfs.storage.backends.database.links import LinkOutcome, LinkWork, extract_link_work, publish_links
 from vfs.storage.backends.database.membership import live_chunks, membership, rare
 from vfs.storage.backends.database.reads import kind_membership
@@ -332,7 +332,7 @@ async def chunk_dirty(
     cursor.done, cursor.next_links = len(fresh) < wanted and not cursor.next_pending, cursor.links
     if not kept:
         if verb == "rebuild" and cursor.done:
-            await seal_moved(session, tables, profile, await current_epoch(session, tables))
+            await seal_stale(session, tables, profile, await current_epoch(session, tables))
         return Maintenance(ops=(verb,))
     dirty = (
         select(
@@ -394,7 +394,7 @@ async def chunk_dirty(
     cursor.next_links = LinkOutcome(*(total + count for total, count in zip(cursor.links, links, strict=True)))
     cursor.next_resplit = work.resplit_ids
     if verb == "rebuild" and cursor.done:
-        await seal_moved(session, tables, profile, await current_epoch(session, tables))
+        await seal_stale(session, tables, profile, await current_epoch(session, tables))
     return Maintenance(ops=(verb,))
 
 
@@ -626,7 +626,7 @@ async def publish_epoch(
     if result.rowcount != 1:
         detail = f"rebuild lost the index publish race for epoch {state.epoch}"
         return refused("rebuild", classified(ErrorKind.conflict, detail=detail))
-    # Files moved while this epoch built serve it as they served the one it replaces.
+    # Files recorded stale while this epoch built serve it as they served the one it replaces.
     await session.execute(update(tables.lex_drift).where(tables.lex_drift.c.epoch == 0).values(epoch=state.epoch))
     return Maintenance(ops=("rebuild",))
 

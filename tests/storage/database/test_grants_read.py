@@ -580,7 +580,9 @@ async def test_sqlite_is_sent_a_callers_pieces_and_reads_no_grant_outside_the_re
                 await _read_verbs(storage, who)
             texts[caller] = [sql for sql, _ in seen]
             assert [sql for sql in texts[caller] if "vfs_principal_closure" in sql] == [], caller
-            assert [sql for sql in texts[caller] if "vfs_grants" in sql and "vfs_entries" in sql] == [], caller
+            # The reach reads everyone's posture rows beside the entries, and never one of the caller's rows.
+            beside = [params for sql, params in seen if "vfs_grants" in sql and "vfs_entries" in sql]
+            assert all(caller not in repr(params) for params in beside), caller
             assert sum("json_each" in sql for sql in texts[caller]) >= 2, caller
             for rung in READ_RUNGS:
                 async with _viewed(storage, who, rung) as (_, view):
@@ -907,10 +909,11 @@ def test_a_range_engine_reads_the_grants_of_one_named_caller_of_many_ranges_and_
 def test_a_reading_callers_lexical_statement_seeks_the_spans_it_restates_and_is_sent_none_of_them() -> None:
     """Guards the lexical read of a caller whose grants its statement reads: what it seeks, and what rides in.
 
-    The spans the rows cover and what a relabel in flight widens, less the sealed region, and then a folder
+    The hulls the rows cover and what a relabel in flight widens, less the sealed region, and then a folder
     joined inside it, are one multirange of the type the mount's schema holds, restated once, each range sought
-    at its first and its last entry and at the files moved into it. None of ann's prefixes is sent, and her own
-    files are read beside the spans and never twice. A caller sent its pieces reads no grant and restates nothing.
+    at its first and its last entry and at the stale rows inside it, however many deltas are live. None of
+    ann's prefixes is sent, an entry is read only where a stale row names it, and her own files are read beside
+    the spans and never twice. A caller sent its pieces reads no grant and restates nothing.
     """
     many = [GrantRow("ann", f"/docs/d{n:02d}", "read") for n in range(SENT_RANGES + 1)]
     opened = [GrantRow(EVERYONE_NAME, "/", "none"), GrantRow(EVERYONE_NAME, "/open", "read")]
@@ -922,11 +925,11 @@ def test_a_reading_callers_lexical_statement_seeks_the_spans_it_restates_and_is_
     mount = build_vfs_tables(schema="mount")
     in_mount = Visibility(in_session.resolution, "read", mount, POSTGRESQL, 900, 900, owner="ann")
     for tables, view, owner in ((TABLES, in_session, ""), (mount, in_mount, "mount.")):
-        compiled = lexical_module._reach_stmt(tables, POSTGRESQL, 1, (), view).compile(dialect=postgresql.dialect())
+        compiled = lexical_module._reach_stmt(tables, POSTGRESQL, (1,), view).compile(dialect=postgresql.dialect())
         text, values = str(compiled), list(compiled.params.values())
         # The empty multirange a caller of no rows starts from, then the widened, sealed and joined pieces.
         assert text.count(f"{owner}vfs_path_multirange(") == 4 and "AS restated(r))" in text
-        # The base's first and last numbers, then the moved files, each sought from the spans.
+        # The stale rows, then the base's first and last numbers, each sought from the spans.
         assert text.count("FROM spans JOIN LATERAL") == 2 and text.count(f"FROM {owner}vfs_lex_drift") == 1
         assert (
             text.count(f") - {owner}vfs_path_multirange(") == 1 and text.count(f") + {owner}vfs_path_multirange(") == 2
@@ -935,18 +938,19 @@ def test_a_reading_callers_lexical_statement_seeks_the_spans_it_restates_and_is_
         assert f"FROM {owner}vfs_principal_closure" in text
         assert not any("/docs/d" in str(value) for value in values), values
         assert "/tmp/ann/s1/" in values and "/open/" in values and "/tmp/" in values
-        assert f"{owner}vfs_entries" not in text
-        beside = lexical_module._beside_spans_stmt(tables, POSTGRESQL, 1, (), view, Pieces((), ()))
+        on_stale = f"WHERE {owner}vfs_entries.entry_id = read_stale.stale_id"
+        assert text.count(f"FROM {owner}vfs_entries") == 1 and text.count(on_stale) == 1
+        beside = lexical_module._beside_spans_stmt(tables, POSTGRESQL, (1,), view, Pieces((), ()))
         assert beside is not None
         owned = beside.compile(dialect=postgresql.dialect())
         assert f"FROM {owner}vfs_principal_closure" in str(owned) and "owner_id" in str(owned)
         assert not any("/docs/d" in str(value) for value in owned.params.values())
-        # With a delta live, its rows inside the spans are sought from them too.
-        delta = str(lexical_module._reach_stmt(tables, POSTGRESQL, 1, (2,), view).compile(dialect=postgresql.dialect()))
-        assert delta.count("FROM spans JOIN LATERAL") == 3 and delta.count(f"FROM {owner}vfs_lex_drift") == 1
+        # With a delta live, the spans are sought no more: the stale rows lead to the delta's numbers.
+        delta = lexical_module._reach_stmt(tables, POSTGRESQL, (1, 2), view).compile(dialect=postgresql.dialect())
+        assert str(delta).count("FROM spans JOIN LATERAL") == 2 and str(delta).count(f"FROM {owner}vfs_lex_drift") == 1
     sent = _view_of(many[:-1])
     assert sent.grants_read is None
-    text = str(lexical_module._reach_stmt(TABLES, POSTGRESQL, 1, (), sent).compile(dialect=postgresql.dialect()))
+    text = str(lexical_module._reach_stmt(TABLES, POSTGRESQL, (1,), sent).compile(dialect=postgresql.dialect()))
     assert "restated" not in text and "vfs_principal_closure" not in text
 
 

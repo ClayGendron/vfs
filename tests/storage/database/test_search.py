@@ -64,7 +64,7 @@ from vfs.storage.backends.database.rights import (
 )
 from vfs.storage.backends.database.seams import installed
 from vfs.storage.backends.memory import InMemoryStorage
-from vfs.storage.grants import GrantRow, pieces
+from vfs.storage.grants import GrantRow, Pieces, pieces
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Generator, Sequence
@@ -2541,8 +2541,9 @@ class TestPathOrderedOrdinals:
         finally:
             await storage.close()
 
-    async def test_dialect_range_and_vector_builders_compile_on_sqlite_and_postgres(self, tmp_path: Any) -> None:
-        """_reach_stmt, _beside_spans_stmt and _exact_vectors_stmt compile per dialect, with a delta beside the base."""
+    async def test_the_reach_builders_seek_one_hull_a_grant_and_merge_in_the_engine(self, tmp_path: Any) -> None:
+        """_reach_stmt and _beside_spans_stmt compile per dialect, with a delta beside the base: one hull a grant,
+        sought for its first and last base number and for the stale rows inside it, merged by a window."""
         storage = DatabaseStorage(url=_url(tmp_path))
         try:
             assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
@@ -2564,26 +2565,41 @@ class TestPathOrderedOrdinals:
                 view_pg = Visibility(
                     resolved, "read", tables, POSTGRESQL, host.membership_budget, host.parameter_budget
                 )
-                sq_sql = str(
-                    lexical_module._reach_stmt(tables, SQLITE, 1, (2,), view_sq).compile(dialect=sqlite.dialect())
+                sq = lexical_module._reach_stmt(tables, SQLITE, (1, 2), view_sq).compile(dialect=sqlite.dialect())
+                pg = lexical_module._reach_stmt(tables, POSTGRESQL, (1, 2), view_pg).compile(
+                    dialect=postgresql.dialect()
                 )
-                pg_sql = str(
-                    lexical_module._reach_stmt(tables, POSTGRESQL, 1, (2,), view_pg).compile(
-                        dialect=postgresql.dialect()
-                    )
-                )
-                assert "MATERIALIZED" in sq_sql and "vfs_lex_entry_ranges" in sq_sql
-                assert "LATERAL" in pg_sql and "vfs_lex_entry_ranges" in pg_sql
-                assert "vfs_entries" not in sq_sql and "vfs_entries" not in pg_sql
+                sq_sql, pg_sql = str(sq), str(pg)
+                hulls = [["/d", "/d0", 0], ["/one.txt", "/one.txt0", 0]]
+                assert json.dumps(hulls) in sq.params.values()
+                lists = [value for value in pg.params.values() if isinstance(value, list)]
+                assert ["/d", "/one.txt"] in lists and ["/d0", "/one.txt0"] in lists
+                for sql in (sq_sql, pg_sql):
+                    assert sql.count("FROM vfs_lex_drift") <= 1 and sql.count("vfs_lex_drift") >= 1
+                    assert sql.count("OVER (PARTITION BY raw.k") == 1 and "GROUP BY runs.k, runs.run" in sql
+                assert "MATERIALIZED" in sq_sql and "LATERAL" in pg_sql
                 extra_p = pieces((("/pub/", "/pub0"), ("/solo.txt", "/solo.txt\x00")))
-                beside_sq = lexical_module._beside_spans_stmt(tables, SQLITE, 1, (2,), view_sq, extra_p)
-                beside_pg = lexical_module._beside_spans_stmt(tables, POSTGRESQL, 1, (2,), view_pg, extra_p)
+                beside_sq = lexical_module._beside_spans_stmt(tables, SQLITE, (1, 2), view_sq, extra_p)
+                beside_pg = lexical_module._beside_spans_stmt(tables, POSTGRESQL, (1, 2), view_pg, extra_p)
                 assert beside_sq is not None and beside_pg is not None
                 ext_sq = str(beside_sq.compile(dialect=sqlite.dialect()))
                 ext_pg = str(beside_pg.compile(dialect=postgresql.dialect()))
             assert "UNION ALL" in ext_sq and "LATERAL" in ext_pg
         finally:
             await storage.close()
+
+    def test_hulls_join_a_point_to_its_subtree_and_cuts_leave_what_no_cut_holds(self) -> None:
+        """A point beside its subtree's open range is one half-open hull; any other piece is a hull of its own,
+        overlapping hulls merge, and an interval less its cuts keeps every number no cut holds."""
+        found = Pieces(("/", "/a", "/a/x", "/b"), (("/", "0"), ("/a/", "/a/m"), ("/a/n", "/a0")))
+        assert lexical_module._hulls(found) == [("/", "0", False)]
+        apart = Pieces(("/a", "/c"), (("/a/", "/a0"), ("/b/", "/b0")))
+        assert lexical_module._hulls(apart) == [("/a", "/a0", False), ("/b/", "/b0", False), ("/c", "/c", True)]
+        nested = Pieces(("/a", "/a0"), (("/a/", "/a0"),))
+        assert lexical_module._hulls(nested) == [("/a", "/a0", True)]
+        without = lexical_module._without
+        assert without([(1, 10), (20, 30)], [(0, 2), (5, 6), (9, 21), (30, 40)]) == [(3, 4), (7, 8), (22, 29)]
+        assert without([(1, 10)], []) == [(1, 10)] and without([(5, 6)], [(1, 2), (8, 9)]) == [(5, 6)]
 
     async def test_an_owner_floor_reaches_its_file_beside_a_delta_without_the_term(self, tmp_path: Any) -> None:
         """An owner floor beside a sealed /tmp reaches the owned file, and a delta holding no query term is skipped."""
@@ -3119,6 +3135,7 @@ async def test_numbers_that_left_a_callers_span_never_crowd_its_answer(
     monkeypatch.setattr(search_module, "FUSION_K", _SMALL_WINDOW)
     async with _engine_leg(env_var) as storage:
         files = {f"/team/v{n}.txt": _WEAK for n in range(8)} | {"/team.bak/keep.txt": "other\n"}
+        files |= {"/secret/keep.txt": "other\n"}
         strong = {"moved_into_a_sibling": "/secret/s", "trashed_in_a_sibling": "/team.bak/t"}.get(crowd, "/team/h")
         files |= {f"{strong}/f{n:03d}.txt": _STRONG for n in range(_CROWD)}
         entries = [Entry(path=Path(path), content=body) for path, body in files.items()]
@@ -3226,17 +3243,19 @@ async def test_a_search_during_a_rebuild_reaches_a_file_moved_in_before_it_began
         assert (await storage.move(operations=pair, authority=SYSTEM)).success is True
         dirty = [Entry(path=Path("/team/dirty.txt"), content="dirty\n")]
         assert (await storage.write(entries=dirty, authority=SYSTEM)).success is True
-        during: list[list[str]] = []
+        during: list[tuple[list[str], int]] = []
 
         async def observe() -> None:
             found = await storage.search(query="kestrel", limit=10, authority=BOB)
-            assert found.success is True, found.errors
-            during.append(_paths(found)[:1])
+            assert found.success is True and found.legs is not None, found.errors
+            during.append((_paths(found)[:1], found.legs["lexical"]["hits"]))
 
         with installed("rebuild:before-publish", observe):
             assert (await storage.rebuild()).success is True
         after = await storage.search(query="kestrel", limit=10, authority=BOB)
-        assert during == [["/team/in.txt"]] and _paths(after)[:1] == ["/team/in.txt"], (during, _paths(after))
+        assert after.legs is not None
+        lexical = after.legs["lexical"]["hits"]
+        assert during == [(["/team/in.txt"], 1)] and (_paths(after)[:1], lexical) == (["/team/in.txt"], 1), during
 
 
 def _scan_blocks(plan: Any, tables: tuple[str, ...]) -> int:
@@ -3293,3 +3312,117 @@ async def test_a_callers_reach_reads_as_many_blocks_after_eight_partial_passes_a
                     total += _scan_blocks(plan, ("vfs_lex_entry_ranges", "vfs_lex_drift"))
             read[passes] = total
     assert read[8] == read[1], read
+
+
+def _scans_of(plan: Any, tables: tuple[str, ...]) -> list[tuple[str, str, int, int]]:
+    """Each scan of *tables* in a JSON plan: its table, node type, heap fetches and blocks, executed or not."""
+    nodes = plan if isinstance(plan, list) else [plan]
+    found: list[tuple[str, str, int, int]] = []
+    for node in nodes:
+        inner = node.get("Plan", node)
+        if inner.get("Relation Name") in tables:
+            blocks = int(inner.get("Shared Hit Blocks", 0)) + int(inner.get("Shared Read Blocks", 0))
+            found.append((inner["Relation Name"], str(inner["Node Type"]), int(inner.get("Heap Fetches", 0)), blocks))
+        found.extend(_scans_of(inner.get("Plans", []), tables))
+    return found
+
+
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+async def test_a_rebuild_leaves_a_callers_reach_reading_its_indexes_alone(env_var: str) -> None:
+    """Guards: a fresh epoch's range rows on pages no vacuum has marked, so every seek of the reach visits the heap.
+
+    After a rebuild, with the planner's statistics absent and then gathered, and then with files moved into
+    bob's folder, each scan of the range table in the statements that find his numbers reads its index alone
+    and fetches no heap row, and the stale table is read by its index once it holds a row.
+    """
+    team = {f"/team/t{n:03d}.md": f"kestrel lantern team {n}\n" for n in range(300)}
+    mine = {f"/mine/m{n}.md": f"kestrel lantern mine {n}\n" for n in range(5)}
+    captured: list[tuple[str, Any]] = []
+
+    def grab(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+        if "vfs_lex_entry_ranges" in statement:
+            captured.append((statement, parameters))
+
+    async with _engine_leg(env_var) as storage:
+        entries = [Entry(path=Path(path), content=body) for path, body in {**team, **mine}.items()]
+        assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/mine"), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.rebuild()).success is True
+        tables = storage._host.tables
+        scans: dict[str, list[tuple[str, str, int, int]]] = {}
+        for stage in ("absent", "gathered", "moved"):
+            if stage == "moved":
+                pairs = [ResolvedPair(Path(f"/team/t{n:03d}.md"), Path(f"/mine/t{n:03d}.md")) for n in range(50)]
+                pairs += [ResolvedPair(Path(f"/team/t{n:03d}.md"), Path(f"/away/t{n:03d}.md")) for n in range(50, 300)]
+                assert (await storage.mkdir(path=Path("/away"), authority=SYSTEM)).success is True
+                assert (await storage.move(operations=pairs, authority=SYSTEM)).success is True
+            if stage != "absent":
+                async with storage._host.engine.begin() as conn:
+                    for table in (tables.lex_entry_ranges, tables.lex_drift):
+                        await conn.exec_driver_sql(f"ANALYZE {table.fullname}")
+            captured.clear()
+            engine = storage._host.engine.sync_engine
+            event.listen(engine, "before_cursor_execute", grab)
+            try:
+                found = await storage.search(query="kestrel lantern", limit=10, authority=BOB)
+            finally:
+                event.remove(engine, "before_cursor_execute", grab)
+            assert found.success is True and len(found.rows) == (10 if stage == "moved" else 5), found.errors
+            async with storage._host.engine.connect() as conn:
+                for statement, parameters in captured:
+                    explained = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement
+                    plan = (await conn.exec_driver_sql(explained, parameters)).scalar_one()
+                    scans.setdefault(stage, []).extend(_scans_of(plan, ("vfs_lex_entry_ranges", "vfs_lex_drift")))
+        for stage, seen in scans.items():
+            ranges = [(node, heap) for table, node, heap, _ in seen if table == "vfs_lex_entry_ranges"]
+            assert ranges and all(scan == ("Index Only Scan", 0) for scan in ranges), (stage, seen)
+            # An empty stale table is planned as a scan of its no pages; one holding rows is sought.
+            stale = [(node, blocks) for table, node, _, blocks in seen if table == "vfs_lex_drift"]
+            assert all(node != "Seq Scan" or blocks == 0 for node, blocks in stale), (stage, seen)
+            assert stage != "moved" or (stale and all(node != "Seq Scan" for node, _ in stale)), (stage, seen)
+
+
+async def test_a_rebuild_sends_the_profiles_settling_statements_and_carries_a_failure_as_a_warning(
+    tmp_path: Any,
+) -> None:
+    """Guards: the settling statements never sent, or a failed one failing a rebuild whose index is published.
+
+    A profile's statement is sent for the range table after the reclaim; one that fails leaves the rebuild a
+    success that carries one warning naming it.
+    """
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        entries = [Entry(path=Path(f"/f{n}.md"), content=f"kestrel {n}\n") for n in range(3)]
+        assert (await storage.write(entries=entries, authority=SYSTEM)).success is True
+        real = storage._host._profile
+        sent: list[str] = []
+
+        def grab(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+            if statement.startswith("ANALYZE"):
+                sent.append(statement)
+
+        engine = storage._host.engine.sync_engine
+        event.listen(engine, "before_cursor_execute", grab)
+        try:
+            storage._host._profile = replace(real, rebuild_settling=("ANALYZE {table}",))
+            settled = await storage.rebuild()
+            assert (
+                await storage.write(entries=[Entry(path=Path("/g.md"), content="kestrel lantern\n")], authority=SYSTEM)
+            ).success
+            storage._host._profile = replace(real, rebuild_settling=("ANALYZE {table}", "DELETE FROM no_{table}"))
+            unsettled = await storage.rebuild()
+        finally:
+            storage._host._profile = real
+            event.remove(engine, "before_cursor_execute", grab)
+        assert settled.success is True and settled.errors == [], settled.errors
+        assert [statement for statement in sent if statement.startswith("ANALYZE vfs_")] == [
+            "ANALYZE vfs_lex_entry_ranges"
+        ] * 2
+        assert unsettled.success is True
+        warnings = [error for error in unsettled.errors if "settling statement" in error.message]
+        assert len(warnings) == 1, unsettled.errors
+        (warning,) = warnings
+        assert warning.severity == Severity.warning and "DELETE FROM no_vfs_lex_entry_ranges" in warning.message
+    finally:
+        await storage.close()

@@ -621,7 +621,7 @@ class TestDeltaStatistics:
 
 
 class TestDriftTracking:
-    async def test_record_moved_keeps_a_row_there_and_writes_nothing_on_the_generic_floor(self, tmp_path) -> None:
+    async def test_record_stale_keeps_a_row_there_and_writes_nothing_on_the_generic_floor(self, tmp_path) -> None:
         storage = await _seeded(tmp_path)
         tables, host = storage._host.tables, storage._host
         statements: list[str] = []
@@ -634,14 +634,14 @@ class TestDriftTracking:
             statements.append(statement)
 
         async with host.session_factory() as session:
-            await lexical_store.record_moved(session, tables, SQLITE, 30, [])
+            await lexical_store.record_stale(session, tables, SQLITE, 30, [])
             assert statements == []
             # The upsert path keeps a row already there, within a call and across calls.
-            await lexical_store.record_moved(session, tables, SQLITE, 30, [(e1, "/x"), (e1, "/x"), (e2, "/y")])
-            await lexical_store.record_moved(session, tables, SQLITE, 30, [(e2, "/y"), (e1, "/z")])
+            await lexical_store.record_stale(session, tables, SQLITE, 30, [(e1, "/x"), (e1, "/x"), (e2, "/y")])
+            await lexical_store.record_stale(session, tables, SQLITE, 30, [(e2, "/y"), (e1, "/z")])
             # The generic floor sends no range, so it records nothing.
             statements.clear()
-            await lexical_store.record_moved(session, tables, GENERIC, 30, [(e3, "/w")])
+            await lexical_store.record_stale(session, tables, GENERIC, 30, [(e3, "/w")])
             assert statements == []
             await session.commit()
         drift = tables.lex_drift
@@ -650,23 +650,28 @@ class TestDriftTracking:
         assert sorted(tuple(row) for row in rows) == [(e1, "/x"), (e1, "/z"), (e2, "/y")]
         await storage.close()
 
-    async def test_only_a_path_change_records_a_row_and_a_rebuild_seals_then_reclaims_it(self, tmp_path) -> None:
+    async def test_a_pass_a_delete_and_a_move_record_where_base_numbers_are_stale_and_a_rebuild_reclaims_them(
+        self, tmp_path
+    ) -> None:
         storage = await _seeded(tmp_path)
         tables, host = storage._host.tables, storage._host
         drift = tables.lex_drift
 
         async def held() -> list[tuple[int, str]]:
             async with host.engine.connect() as conn:
-                return [tuple(row) for row in await conn.execute(select(drift.c.epoch, drift.c.path))]
+                return sorted(tuple(row) for row in await conn.execute(select(drift.c.epoch, drift.c.path)))
 
         assert (await storage.write(entries=[Entry(path=Path("/new.txt"), content="fresh delta words\n")])).success
         assert (await storage.write(entries=[Entry(path=Path("/a.py"), content="replaced alpha words\n")])).success
-        assert (await storage.refresh()).success
-        assert (await storage.delete(paths=[Path("/new.txt")])).success
+        # A write records nothing: the pass that posts it records where it indexed each file.
         assert await held() == []
-        moved = [ResolvedPair(src=Path("/a.py"), dest=Path("/a_moved.py"))]
+        assert (await storage.refresh()).success
+        assert await held() == [(0, "/a.py"), (0, "/new.txt")]
+        assert (await storage.delete(paths=[Path("/b.py")])).success
+        assert await held() == [(0, "/a.py"), (0, "/b.py"), (0, "/new.txt")]
+        moved = [ResolvedPair(src=Path("/c.md"), dest=Path("/c_moved.md"))]
         assert (await storage.move(operations=moved)).success
-        assert await held() == [(0, "/a_moved.py")]
+        assert await held() == [(0, "/a.py"), (0, "/b.py"), (0, "/c.md"), (0, "/c_moved.md"), (0, "/new.txt")]
         assert (await storage.rebuild()).success
         assert await held() == []
         await storage.close()
@@ -704,8 +709,8 @@ class TestDriftTracking:
             )
         ).success
         async with host.engine.connect() as conn:
-            drifted = (await conn.execute(select(tables.lex_drift.c.entry_id))).scalars().all()
-        assert len(drifted) == 1
+            drifted = (await conn.execute(select(tables.lex_drift.c.path))).scalars().all()
+        assert sorted(drifted) == ["/delta.py", "/delta_moved.py"]
         res = await storage.search(query="PostingsBuilder", limit=5, authority=bob)
         assert res.success is True
         assert [str(hit.path) for hit in res.rows] == ["/a.py"]

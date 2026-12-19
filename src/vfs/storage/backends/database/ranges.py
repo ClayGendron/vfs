@@ -60,6 +60,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from sqlalchemy import (
     ARRAY,
+    Boolean,
     Text,
     and_,
     any_,
@@ -117,6 +118,9 @@ _FENCE: Final = literal_column("0")
 
 NO_PIECES: Final = Pieces((), ())
 """No path at all."""
+
+Span = tuple[str, str, bool]
+"""Paths from a low bound, inclusive, up to a high one, inclusive when the flag is set and exclusive when not."""
 
 
 class GrantsRead(NamedTuple):
@@ -369,16 +373,23 @@ def held_between(read: GrantsRead, lo: ColumnElement[Any], hi: ColumnElement[Any
     return _held_where(read, [prefix > lo, prefix < hi])
 
 
-def restated_spans(read: GrantsRead) -> FromClause:
-    """The caller's spans as *read* restates them, one range of paths a row in column ``r``, sorted and disjoint.
+def restated_hulls(read: GrantsRead) -> FromClause:
+    """The caller's spans as *read* restates them, one hull a grant, one range of paths a row in column ``r``.
 
-    The rows' covers and the widened pieces, less the sealed ones, and
-    then the joined ones, as :func:`in_restated_grants` tests them: one
-    multirange the executor builds once, so a statement can seek each of
-    its ranges without being sent the caller's pieces.
+    A grant's hull runs from its prefix up to, and not including, the
+    prefix with a ``0`` for its trailing ``/``: the prefix, its subtree,
+    and the siblings that sort between them, such as ``P.bak``. The
+    widened pieces are added, the sealed ones taken out and the joined
+    ones added, in the resolver's order, so the ranges hold every path
+    the caller may read and perhaps some it may not: a statement seeks
+    each once without being sent the caller's pieces, and tests what it
+    must hold exactly with :func:`in_restated_grants`.
     """
     schema = read.grants.schema
-    spans = func.coalesce(_multirange(read, None), _PathMultirange((), schema))
+    held = _held(read, None).subquery("mine")
+    stem = func.rtrim(held.c.prefix, _SLASH, type_=Text)
+    hulls = func.range_agg(_PathRange(held.c.prefix, stem.concat(_ZERO), "[)", schema))
+    spans = func.coalesce(select(hulls).select_from(held).scalar_subquery(), _PathMultirange((), schema))
     if read.widened.points or read.widened.opens:
         spans = spans.op("+")(_pieces_multirange(read.widened, schema))
     if read.sealed.points or read.sealed.opens:
@@ -499,6 +510,22 @@ def open_rows(opens: Sequence[Open], source: RangeSource) -> tuple[FromClause, C
         return rows, collate(rows.c.lo, "C"), collate(rows.c.hi, "C")
     rows = func.json_each(json.dumps([list(pair) for pair in opens])).table_valued("value", name=_OPENS_ALIAS)
     return rows, func.json_extract(rows.c.value, "$[0]"), func.json_extract(rows.c.value, "$[1]")
+
+
+def span_rows(
+    spans: Sequence[Span], source: RangeSource, *, alias: str
+) -> tuple[FromClause, ColumnElement[Any], ColumnElement[Any], ColumnElement[Any]]:
+    """*spans* as rows from one bind (three on Postgres), and the columns of each bound and of its closed flag."""
+    if source == "unnest":
+        lows = bindparam(None, [lo for lo, _hi, _closed in spans], type_=ARRAY(Text))
+        highs = bindparam(None, [hi for _lo, hi, _closed in spans], type_=ARRAY(Text))
+        shut = bindparam(None, [closed for _lo, _hi, closed in spans], type_=ARRAY(Boolean))
+        rows = func.unnest(lows, highs, shut).table_valued("lo", "hi", "closed", name=alias).render_derived()
+        return rows, collate(rows.c.lo, "C"), collate(rows.c.hi, "C"), rows.c.closed
+    packed = json.dumps([[lo, hi, int(closed)] for lo, hi, closed in spans])
+    rows = func.json_each(packed).table_valued("value", name=alias)
+    value = rows.c.value
+    return rows, func.json_extract(value, "$[0]"), func.json_extract(value, "$[1]"), func.json_extract(value, "$[2]")
 
 
 # ---------------------------------------------------------------------------

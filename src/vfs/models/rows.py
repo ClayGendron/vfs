@@ -73,6 +73,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     MetaData,
+    PrimaryKeyConstraint,
     SmallInteger,
     String,
     Table,
@@ -934,21 +935,24 @@ def build_vfs_tables(
         schema=schema,
         sqlite_with_rowid=False,
     )
-    # Each file's first and last chunk number in an epoch, keyed by its path at the build.
+    # Each file's first and last chunk number in an epoch, keyed by its path at the build. Both keys carry
+    # the numbers on Postgres, so a seek reads its index alone, as SQLite's key B-tree already holds the row.
     lex_entry_ranges = Table(
         "vfs_lex_entry_ranges",
         metadata,
-        Column("epoch", Integer, primary_key=True, autoincrement=False),
-        Column("entry_path", BytewiseString(MAX_PATH_LENGTH), primary_key=True),
+        Column("epoch", Integer, nullable=False, autoincrement=False),
+        Column("entry_path", BytewiseString(MAX_PATH_LENGTH), nullable=False),
         Column("entry_id", ULIDKey(), nullable=False),
         Column("ord_lo", BigInteger, nullable=False),
         Column("ord_hi", BigInteger, nullable=False),
+        PrimaryKeyConstraint("epoch", "entry_path", postgresql_include=["entry_id", "ord_lo", "ord_hi"]),
         # Led by the file, so a read that seeks an epoch's rows by path can reach them only through the key.
-        Index("ix_vfs_lex_entry_ranges_entry", "entry_id", "epoch"),
+        Index("ix_vfs_lex_entry_ranges_entry", "entry_id", "epoch", postgresql_include=["ord_lo", "ord_hi"]),
         schema=schema,
         sqlite_with_rowid=False,
     )
-    # Files moved since a base was built, under their new path: epoch 0 until a rebuild seals or relabels it.
+    # Files whose base numbers are stale, under each path where a search must cut or add them: moved in or out,
+    # trashed, or indexed again by a delta. Epoch 0 until a rebuild seals or relabels it.
     lex_drift = Table(
         "vfs_lex_drift",
         metadata,

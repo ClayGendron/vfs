@@ -628,7 +628,7 @@ async def _apply_move(
     if occupant is not None and (
         error := await tombstone_roots(
             call.session,
-            call.entry,
+            call.tables,
             call.profile,
             call.parameter_budget,
             call.membership_budget,
