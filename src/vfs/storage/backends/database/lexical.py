@@ -1437,6 +1437,4 @@ def _in_live(column: ColumnElement[Any], live: Sequence[int], profile: DialectPr
 
 def _epochs_in(column: ColumnElement[Any], epochs: Sequence[int], profile: DialectProfile) -> ColumnElement[bool]:
     """*column* is one of *epochs*, in one bound value however long the live set grows."""
-    if len(epochs) == 1:
-        return column == epochs[0]
     return _chunk_id_membership(column, epochs, profile)
