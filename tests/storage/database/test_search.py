@@ -3056,3 +3056,240 @@ def _rows_read_from(plan: Any, tables: tuple[str, ...]) -> int:
             total += int(inner.get("Rows Removed by Filter", 0))
         total += _rows_read_from(inner.get("Plans", []), tables)
     return total
+
+
+# ---------------------------------------------------------------------------
+# Numbers a span holds that are no longer its files'
+# ---------------------------------------------------------------------------
+
+# A probe window this small lets a few dozen hidden numbers fill it: the window is the fusion depth, then four times it.
+_SMALL_WINDOW = 10
+_WEAK = "alpha " + " ".join(f"filler{n}" for n in range(40)) + "\n"
+_STRONG = "alpha alpha alpha\n"
+
+
+async def _crowd_moved_out(storage: DatabaseStorage) -> None:
+    assert (await storage.move(operations=[ResolvedPair(Path("/team/h"), Path("/secret/h"))], authority=SYSTEM)).success
+
+
+async def _crowd_trashed(storage: DatabaseStorage) -> None:
+    assert (await storage.delete(path=Path("/team/h"), authority=SYSTEM)).success is True
+
+
+async def _crowd_overwritten(storage: DatabaseStorage) -> None:
+    bodies = {f"/team/h/f{n:03d}.txt": f"bravo {n}\n" for n in range(_CROWD)}
+    entries = [Entry(path=Path(path), content=body) for path, body in bodies.items()]
+    assert (await storage.write(entries=entries, authority=SYSTEM)).success is True
+
+
+async def _crowd_moved_into_a_sibling(storage: DatabaseStorage) -> None:
+    pair = [ResolvedPair(Path("/secret/s"), Path("/team.bak/s"))]
+    assert (await storage.move(operations=pair, authority=SYSTEM)).success is True
+
+
+async def _crowd_trashed_in_a_sibling(storage: DatabaseStorage) -> None:
+    assert (await storage.delete(path=Path("/team.bak/t"), authority=SYSTEM)).success is True
+
+
+_CROWD = 60
+CROWDS = {
+    "moved_out": _crowd_moved_out,
+    "trashed": _crowd_trashed,
+    "overwritten": _crowd_overwritten,
+    "moved_into_a_sibling": _crowd_moved_into_a_sibling,
+    "trashed_in_a_sibling": _crowd_trashed_in_a_sibling,
+}
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+@pytest.mark.parametrize("partial_pass", [False, True], ids=["dirty", "refreshed"])
+@pytest.mark.parametrize("crowd", list(CROWDS))
+async def test_numbers_that_left_a_callers_span_never_crowd_its_answer(
+    env_var: str | None, partial_pass: bool, crowd: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: a span's interval keeping the numbers of files that left it, which outrank its own and fill the window.
+
+    bob reads ``/team``: eight weak matches, beside sixty strong ones numbered inside his span at the rebuild and
+    then moved out, trashed or overwritten, or numbered outside it and then moved into ``/team.bak``, a hidden
+    sibling his span's interval runs past. He is answered five rows and no truncation, before a partial pass and
+    after one; an overwrite is the index's news only once the pass has posted it.
+    """
+    if crowd == "overwritten" and not partial_pass:
+        pytest.skip("an overwritten body is served by the overlay until a partial pass posts it")
+    monkeypatch.setattr(search_module, "FUSION_K", _SMALL_WINDOW)
+    async with _engine_leg(env_var) as storage:
+        files = {f"/team/v{n}.txt": _WEAK for n in range(8)} | {"/team.bak/keep.txt": "other\n"}
+        strong = {"moved_into_a_sibling": "/secret/s", "trashed_in_a_sibling": "/team.bak/t"}.get(crowd, "/team/h")
+        files |= {f"{strong}/f{n:03d}.txt": _STRONG for n in range(_CROWD)}
+        entries = [Entry(path=Path(path), content=body) for path, body in files.items()]
+        assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/team"), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.rebuild()).success is True
+        await CROWDS[crowd](storage)
+        if partial_pass:
+            assert (await storage.refresh()).success is True
+        found = await storage.search(query="alpha", limit=5, authority=BOB)
+        assert found.success is True, found.errors
+        assert [e.data for e in found.errors if e.kind == ErrorKind.truncated] == []
+        assert len(found.rows) == 5 and all(path.startswith("/team/v") for path in _paths(found)), _paths(found)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+async def test_a_rename_inside_a_callers_folder_sends_its_reach_the_same_rows_however_many_files_moved(
+    env_var: str | None,
+) -> None:
+    """Guards: the reach sending a row for every file renamed inside the caller's own folder until the rebuild.
+
+    A folder of 1,000 files and one of 10,000 are renamed inside bob's folder. The statements that find his
+    numbers receive as many rows either way, at most two more than with nothing renamed: one run cut where the
+    files were numbered and one run where they now are.
+    """
+    received: dict[int, int] = {}
+    for renamed in (0, 1_000, 10_000):
+        async with _engine_leg(env_var) as storage:
+            files = {"/team/v.txt": "alpha beta\n", "/team/archive/keep.txt": "kept\n"}
+            files |= {f"/team/proj/f{n:05d}.txt": f"gamma {n}\n" for n in range(renamed)}
+            entries = [Entry(path=Path(path), content=body) for path, body in files.items()]
+            for start in range(0, len(entries), 5_000):
+                written = await storage.write(entries=entries[start : start + 5_000], parents=True, authority=SYSTEM)
+                assert written.success is True, written.errors
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            assert (await storage.grant(path=Path("/team"), principal="bob", level="read", authority=SYSTEM)).success
+            assert (await storage.rebuild()).success is True
+            if renamed:
+                pair = [ResolvedPair(Path("/team/proj"), Path("/team/archive/proj"))]
+                assert (await storage.move(operations=pair, authority=SYSTEM)).success is True
+            with _shipped(storage) as shipped:
+                found = await storage.search(query="alpha", limit=10, authority=BOB)
+            assert found.success is True and _paths(found)[:1] == ["/team/v.txt"], found.errors
+            received[renamed] = sum(rows for sql, rows in shipped if "vfs_lex_entry_ranges" in sql)
+    assert received[1_000] == received[10_000] <= received[0] + 2, received
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+async def test_files_moved_out_of_a_callers_folder_are_never_ranked_for_it(
+    env_var: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: a search ranking, resolving and judging the numbers of every file moved out of the caller's folder.
+
+    200 and then 400 matching files move out of bob's folder, and a partial pass runs. His search ranks the
+    twelve matches he may read, once, whichever number moved: the rows it resolves and judges follow his
+    folder, not the files that left it.
+    """
+    monkeypatch.setattr(search_module, "FUSION_K", 50)
+    real = search_module._entries_for_chunks
+    ranked: list[int] = []
+
+    async def counted(session: Any, tables: Any, live: Any, ranking: Any, *args: Any, **kwargs: Any) -> Any:
+        ranked.append(len(ranking))
+        return await real(session, tables, live, ranking, *args, **kwargs)
+
+    monkeypatch.setattr(search_module, "_entries_for_chunks", counted)
+    seen: dict[int, list[int]] = {}
+    for moved in (200, 400):
+        async with _engine_leg(env_var) as storage:
+            files = {f"/team/v{n:02d}.txt": "alpha beta\n" for n in range(12)}
+            files |= {f"/team/h/f{n:04d}.txt": "alpha gamma\n" for n in range(moved)}
+            files |= {"/out/x.txt": "x\n"}
+            entries = [Entry(path=Path(path), content=body) for path, body in files.items()]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            assert (await storage.grant(path=Path("/team"), principal="bob", level="read", authority=SYSTEM)).success
+            assert (await storage.rebuild()).success is True
+            pair = [ResolvedPair(Path("/team/h"), Path("/out/h"))]
+            assert (await storage.move(operations=pair, authority=SYSTEM)).success is True
+            assert (await storage.refresh()).success is True
+            ranked.clear()
+            found = await storage.search(query="alpha", limit=10, authority=BOB)
+            assert found.success is True and len(found.rows) == 10, found.errors
+            seen[moved] = list(ranked)
+    assert seen == {200: [12], 400: [12]}, seen
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+async def test_a_search_during_a_rebuild_reaches_a_file_moved_in_before_it_began(env_var: str | None) -> None:
+    """Guards: the search reading only the unsealed stale rows, so a rebuild's seal hides every earlier move.
+
+    A file moves into bob's folder after the rebuild; a second rebuild seals that record onto the base it
+    replaces, and a search before it publishes still finds the file, as does one after.
+    """
+    async with _engine_leg(env_var) as storage:
+        files = {"/team/a.txt": "other\n", "/secret/in.txt": "kestrel arriving\n"}
+        entries = [Entry(path=Path(path), content=body) for path, body in files.items()]
+        assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/team"), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.rebuild()).success is True
+        pair = [ResolvedPair(Path("/secret/in.txt"), Path("/team/in.txt"))]
+        assert (await storage.move(operations=pair, authority=SYSTEM)).success is True
+        dirty = [Entry(path=Path("/team/dirty.txt"), content="dirty\n")]
+        assert (await storage.write(entries=dirty, authority=SYSTEM)).success is True
+        during: list[list[str]] = []
+
+        async def observe() -> None:
+            found = await storage.search(query="kestrel", limit=10, authority=BOB)
+            assert found.success is True, found.errors
+            during.append(_paths(found)[:1])
+
+        with installed("rebuild:before-publish", observe):
+            assert (await storage.rebuild()).success is True
+        after = await storage.search(query="kestrel", limit=10, authority=BOB)
+        assert during == [["/team/in.txt"]] and _paths(after)[:1] == ["/team/in.txt"], (during, _paths(after))
+
+
+def _scan_blocks(plan: Any, tables: tuple[str, ...]) -> int:
+    """The shared blocks every scan of *tables* in a JSON plan touched, over all its loops."""
+    nodes = plan if isinstance(plan, list) else [plan]
+    total = 0
+    for node in nodes:
+        inner = node.get("Plan", node)
+        if inner.get("Relation Name") in tables:
+            total += int(inner.get("Shared Hit Blocks", 0)) + int(inner.get("Shared Read Blocks", 0))
+        total += _scan_blocks(inner.get("Plans", []), tables)
+    return total
+
+
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+async def test_a_callers_reach_reads_as_many_blocks_after_eight_partial_passes_as_after_one(env_var: str) -> None:
+    """Guards: the reach seeking each span once for every live delta, its work growing through a working day.
+
+    A partial pass runs every fifteen minutes, so a span's seeks into each delta's range rows grow by evening.
+    After one partial pass over a file outside bob's folder, and after eight, the statements that find his
+    numbers read as many blocks of the range and stale tables: one seek of the stale rows a span.
+    """
+    mine = {f"/mine/m{n}.md": f"kestrel lantern mine {n}\n" for n in range(5)}
+    read: dict[int, int] = {}
+    captured: list[tuple[str, Any]] = []
+
+    def grab(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+        if "vfs_lex_entry_ranges" in statement:
+            captured.append((statement, parameters))
+
+    for passes in (1, 8):
+        async with _engine_leg(env_var) as storage:
+            files = {**mine, **{f"/team/t{n}.md": f"kestrel lantern team {n}\n" for n in range(8)}}
+            entries = [Entry(path=Path(path), content=body) for path, body in files.items()]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+            assert (await storage.grant(path=Path("/mine"), principal="bob", level="read", authority=SYSTEM)).success
+            assert (await storage.rebuild()).success is True
+            for n in range(passes):
+                await _refreshed(storage, {f"/team/t{n}.md": f"kestrel lantern again {n}\n"})
+            captured.clear()
+            engine = storage._host.engine.sync_engine
+            event.listen(engine, "before_cursor_execute", grab)
+            try:
+                found = await storage.search(query="kestrel lantern", limit=10, authority=BOB)
+            finally:
+                event.remove(engine, "before_cursor_execute", grab)
+            assert found.success is True and sorted(_paths(found)) == sorted(mine), found.errors
+            async with storage._host.engine.connect() as conn:
+                total = 0
+                for statement, parameters in captured:
+                    explained = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement
+                    plan = (await conn.exec_driver_sql(explained, parameters)).scalar_one()
+                    total += _scan_blocks(plan, ("vfs_lex_entry_ranges", "vfs_lex_drift"))
+            read[passes] = total
+    assert read[8] == read[1], read
