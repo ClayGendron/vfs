@@ -1,0 +1,3 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+sqlite owned=1000 answer=10 trunc=[] stmts=15 received_rows=3033 received_reprbytes=415975 owner_stmts=3 max_placeholders~ 2001
+sqlite owned=10000 answer=10 trunc=[] stmts=12 received_rows=21174 received_reprbytes=1345538 owner_stmts=3 max_placeholders~ 20001

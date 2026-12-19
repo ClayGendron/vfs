@@ -1,0 +1,2 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+pg owned=100000 answer=10 trunc=[] stmts=18 received_rows=202581 received_reprbytes=10888866 blocks=442497 rows=202581 owner_stmt(blocks,rows)=[(240907, 1), (5669, 1000), (29239, 3998), (165798, 196002)] max_placeholders~ 32668

@@ -1,0 +1,6 @@
+
+tests/storage/database/test_search.py:3368: AssertionError
+=========================== short test summary info ============================
+FAILED tests/storage/database/test_search.py::test_hidden_files_between_a_callers_own_files_never_crowd_its_answer[None]
+FAILED tests/storage/database/test_search.py::test_hidden_files_between_a_callers_own_files_never_crowd_its_answer[postgres]
+2 failed, 2 passed, 221 deselected in 5.71s
