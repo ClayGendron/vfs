@@ -1,6 +1,6 @@
 # A search answer names no query term that only a hidden file holds
 
-A draft, written on 2026-12-18 on the branch `perf/arch-3-path-ordered-search` after its repair under the whole-corpus ruling. It is not reviewed, and nothing is built. The ruling and its limits are in [the statistics spec](../2026-12-17-the-statistics-a-callers-search-is-scored-under-are-ruled-before-the-chunk-numbering-is-repaired/spec.md).
+A draft, written on 2026-12-18 on the branch `perf/arch-3-path-ordered-search` after its repair under the whole-corpus ruling, ruled on 2026-12-19 (only matched terms) and built the same day on that branch; "What was built" says what was and what was not. It is not reviewed. The ruling and its limits are in [the statistics spec](../2026-12-17-the-statistics-a-callers-search-is-scored-under-are-ruled-before-the-chunk-numbering-is-repaired/spec.md).
 
 ## The outcome wanted
 
@@ -49,6 +49,16 @@ In: the `legs` of a ranked search on the database storage. Out: the score channe
 
 - **Withhold `terms`, or name only the terms of the rows returned.** Taken: withhold, the same rule as `lexical_stats` and no work per hit. The other option keeps the field useful to a caller but needs each returned row's term frequencies, which the leg does not keep.
 
+## What was built
+
+Built on 2026-12-19 at `90d01208`, under the ruling of 2026-12-19, which took the other option of the choice above: a caller other than the system is named only the query terms that some row it was sent holds; the system caller keeps every term the index holds.
+
+- `search.py`, `_terms_held`: for a caller with a view, each present term is kept only when the text of a row of the answer holds it, counted by the index's own tokenizer on the chunk text and overlay bodies the answer already carries. No statement is added.
+- The test `test_an_answer_names_to_a_partial_caller_only_the_terms_a_row_it_was_sent_holds` in `tests/storage/database/test_search.py`, on SQLite and PostgreSQL 16, was seen failing first: bob, reading `/pub`, and an anonymous caller, reading `/open`, are named `["common"]` for `common zanzibar` and for `common qwertyuiop`, and `["common", "words"]` for `common words`; the system caller is named `["common", "zanzibar"]`.
+- The docstring of `Ranking.legs` in `src/vfs/results/ranking.py` says the same.
+
+Not built: the tests through the file system, the MCP reply and a caller in a session, and the test of the kernel's merge of two mounts. Each passes `legs` through unchanged, as read at `90d01208`; none was executed. The fields of decision 1's "Not checked" were not traced.
+
 ## One line
 
-Under whole-corpus statistics the lexical leg's list of query terms present names terms only hidden files hold, so it is withheld from every caller but the system, as the statistics are.
+Under whole-corpus statistics the lexical leg's list of query terms named terms only hidden files hold; as built, a caller other than the system is named only the terms a row it was sent holds.

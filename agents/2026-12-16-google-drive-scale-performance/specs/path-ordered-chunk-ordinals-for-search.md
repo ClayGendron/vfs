@@ -46,6 +46,17 @@ Every caller is scored under the whole live index's statistics, as ruled in [the
 
 The full rebuild reads chunks joined to their entries in path order by keyset pages and holds no map of paths.
 
+## Changed by the rulings of 2026-12-19
+
+Four more parts are superseded; the statistics spec's decision 4 and its "What was built" record the repair.
+
+- Decision 4: the exact vector bypass is removed. It ran only between a full rebuild and the first partial pass, and no benchmark search took it; [its spec](../../2026-12-18-the-exact-vector-path-serves-a-partial-caller-on-a-working-day/spec.md) records what would make it worth building. The `exact_vector_threshold` dialect field goes with it, and choice 2 with it.
+- Decision 5: `vfs_lex_drift` is the one path-keyed record of every file whose base numbers are stale: moved in and moved out (old and new path), trashed, and posted by a partial pass under a new body. A span seeks the stale rows inside it once, cuts each one's base numbers out of the span's interval, and adds back the newest numbers of a file live there, so the seeks a span costs do not grow with the delta epochs.
+- Decision 1: a span is one hull a grant, from the prefix up to the prefix with `0` for its trailing `/`, sought by two index seeks; on PostgreSQL both of the range table's keys cover `ord_lo` and `ord_hi`, so the seeks read no heap, and the full rebuild vacuums the table after it reclaims old epochs. The intervals are merged in the engine by a window over number order on both engines.
+- The lexical leg's `legs["lexical"]["terms"]` names, for a caller other than the system, only the query terms some row it was sent holds.
+
+A hull also holds the siblings that sort between a prefix and its subtree, such as `P.bak`; their files numbered at the rebuild are not cut, and enough strong matches among them truncate the caller's answer. That is [its own spec](../../2026-12-19-a-hidden-sibling-under-a-grants-hull-never-crowds-its-callers-answer/spec.md).
+
 ## Cost
 
 - **Per verb call (search is <10% of 150,000 calls/day ≈ 15,000/day)**: `visible_lexicon` drops from `O(visible_chunks)` `vfs_lex_docs` rows to `O(spans * log N)` seeks on `vfs_lex_entry_ranges` (~1,000 spans -> 1 SQL statement reading `<= 2,000` boundary rows instead of 1,000,000 chunk rows); block fetches drop proportionally to visible selectivity.

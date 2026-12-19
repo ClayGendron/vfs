@@ -1,6 +1,6 @@
 # A caller's reach costs no more than the blocks it skips
 
-A draft, written on 2026-12-18 on the branch `perf/arch-3-path-ordered-search` after its repair under the whole-corpus ruling. It is not reviewed, and nothing is built. It is finding 7 of the review record `reviews/2026-12-17-code-review-path-ordered-search.md` in the work directory `agents/2026-12-16-google-drive-scale-performance/`, measured again on the repaired change as [the statistics spec](../2026-12-17-the-statistics-a-callers-search-is-scored-under-are-ruled-before-the-chunk-numbering-is-repaired/spec.md) asks.
+A draft, written on 2026-12-18 on the branch `perf/arch-3-path-ordered-search` after its repair under the whole-corpus ruling, ruled on 2026-12-19 and built in part the same day; "What was built" says which part. It is not reviewed. It is finding 7 of the review record `reviews/2026-12-17-code-review-path-ordered-search.md` in the work directory `agents/2026-12-16-google-drive-scale-performance/`, measured again on the repaired change as [the statistics spec](../2026-12-17-the-statistics-a-callers-search-is-scored-under-are-ruled-before-the-chunk-numbering-is-repaired/spec.md) asks.
 
 ## The outcome wanted
 
@@ -59,6 +59,25 @@ In: the reach statement and the decision to read it. Out: the vector leg, whose 
 ## Choices to confirm
 
 - **Budget by span count or by an estimate of numbers reached.** Taken: span count, known before any statement. The other needs the reach to be read first, which is the cost it would avoid.
+
+## What was built
+
+Ruled on 2026-12-19: the reach is read for every caller, with no budget, since a narrow caller's search without it judges the top 1,000 and then 4,000 whole-corpus hits and truncates its answer, so decision 1 is not built and its choice is withdrawn. Decision 2 is built on both engines, with three more changes from the same direction:
+
+- Each grant is one hull, from its prefix up to the prefix with `0` for its trailing `/`, sought by two index seeks; the hulls are merged in the engine by a running maximum over number order and a running count of run starts, so the client receives one row a run of numbers. The reach row's always-null columns are gone: `(k, prefix, n1, n2)`.
+- On PostgreSQL both keys of `vfs_lex_entry_ranges` carry `ord_lo` and `ord_hi` (`INCLUDE`), and the full rebuild runs `VACUUM (TRUNCATE false)` on the table after it reclaims old epochs (`DialectProfile.rebuild_settling`, run by `EngineHost.settle_rebuilt` outside a transaction; a failure is a warning in the rebuild's answer), so the seeks are index-only. `test_a_rebuild_leaves_a_callers_reach_reading_its_indexes_alone` pins it on PostgreSQL 16, 18 and 19 with statistics absent and gathered; it fails on a heap fetch with the vacuum removed.
+- The stale-number table is sought once a span, whatever the delta epochs (the statistics spec's decision 4).
+
+EXECUTED by the benchmark at `33742422` on PostgreSQL 16, warm lexical search: blocks, bytes received.
+
+| Grants | Base `fced7269` | `bf4e125a` | Head |
+|---|---|---|---|
+| 1 | 4,552, 150,159 | 333, 144,029 | 328, 143,745 |
+| 1,000 | 8,638, 150,159 | 11,368, 199,109 | 6,342, 186,772 |
+| 10,000 | 71,942, 150,159 | 110,672, 695,452 | 60,646, 143,745 |
+| 5,000 scattered | not measured | 45,494, 419,703 | 30,476, 359,277 |
+
+The blocks are at or under the base at every rung. The bytes at 1,000 single-file grants, and on the scattered rung, follow the runs: those grants never merge, so the client receives one row a grant, about 37 bytes each. On SQLite the merge costs more steps than it saves; that is [its own spec](../2026-12-19-sqlite-merges-a-callers-reach-in-no-more-steps-than-it-seeks/spec.md). A hull also holds the siblings between a prefix and its subtree; that is [its own spec](../2026-12-19-a-hidden-sibling-under-a-grants-hull-never-crowds-its-callers-answer/spec.md).
 
 ## One line
 
