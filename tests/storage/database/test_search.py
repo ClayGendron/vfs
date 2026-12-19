@@ -628,7 +628,7 @@ class TestProbes:
         monkeypatch.setattr(search_module, "chunk_ranking", spied)
         result = await storage.search(query="tokens", limit=10)
         [record] = [e for e in result.errors if e.kind == ErrorKind.truncated]
-        assert depths == [1, search_module.PROBE_DEEPEN] and record.data["window"] == depths[-1], (depths, record)
+        assert depths == [1, search_module.PROBE_DEEPEN] and record.data == {"window": depths[-1], "found": 4}, record
         await storage.close()
 
     async def test_a_narrow_rung_with_a_full_window_records_it(
