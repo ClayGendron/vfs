@@ -2546,7 +2546,7 @@ class TestPathOrderedOrdinals:
 
     async def test_the_reach_builders_seek_one_hull_a_grant_and_merge_in_the_engine(self, tmp_path: Any) -> None:
         """_reach_stmt and _beside_spans_stmt compile per dialect, with a delta beside the base: one hull a grant
-        sought for the stale rows inside it, each piece for its base numbers, merged by a window."""
+        sought for the stale rows inside it, each piece for its base numbers, merged by one window."""
         storage = DatabaseStorage(url=_url(tmp_path))
         try:
             assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
@@ -2581,7 +2581,7 @@ class TestPathOrderedOrdinals:
                 assert ["/d", "/one.txt"] in lists and ["/d0", "/one.txt0"] in lists
                 for sql in (sq_sql, pg_sql):
                     assert sql.count("FROM vfs_lex_drift") <= 1 and sql.count("vfs_lex_drift") >= 1
-                    assert sql.count("OVER (PARTITION BY raw.k") == 1 and "GROUP BY runs.k, runs.run" in sql
+                    assert sql.count("OVER (PARTITION BY raw.k") == 1 and "GROUP BY" not in sql
                 assert "MATERIALIZED" in sq_sql and "LATERAL" in pg_sql
                 extra_p = pieces((("/pub/", "/pub0"), ("/solo.txt", "/solo.txt\x00")))
                 beside_sq = lexical_module._beside_spans_stmt(tables, SQLITE, (1, 2), view_sq, extra_p)
@@ -2590,6 +2590,48 @@ class TestPathOrderedOrdinals:
                 ext_sq = str(beside_sq.compile(dialect=sqlite.dialect()))
                 ext_pg = str(beside_pg.compile(dialect=postgresql.dialect()))
             assert "UNION ALL" in ext_sq and "LATERAL" in ext_pg
+        finally:
+            await storage.close()
+
+    async def test_the_reach_sorts_its_numbers_once_on_sqlite(self, tmp_path: Any) -> None:
+        """Guards: a merge that sorts every arm's row three times, two windows and a grouping, and a subtree's
+        bounds read from the bind at each seek, which SQLite then sorts once a piece.
+
+        bob holds twenty single files and a folder; the reach statement's plan on SQLite holds one temporary
+        b-tree, the merge's one window, and the answer is the merged runs his grants cover: his folder's file and
+        his first file are numbered side by side, so they are one run.
+        """
+        storage = DatabaseStorage(url=_url(tmp_path))
+        try:
+            files = {f"/g/f{n:02d}.txt": f"kestrel {n}\n" for n in range(40)} | {"/d/x.txt": "kestrel d\n"}
+            entries = [Entry(path=Path(path), content=body) for path, body in files.items()]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            for granted in ["/d", *(f"/g/f{n:02d}.txt" for n in range(0, 40, 2))]:
+                assert (
+                    await storage.grant(path=Path(granted), principal="bob", level="read", authority=SYSTEM)
+                ).success
+            assert (await storage.rebuild()).success is True
+            host = storage._host
+            tables = host.tables
+            async with host.session_factory() as session:
+                resolved = await resolve_authority(
+                    session, tables, host.profile, host.membership_budget, BOB, cache=RightsCache()
+                )
+                assert isinstance(resolved, Resolution)
+                view = Visibility(resolved, "read", tables, SQLITE, host.membership_budget, host.parameter_budget)
+                pointer = await indexing_module.current_epoch(session, tables)
+                live = await indexing_module.live_set(session, tables, pointer)
+                statement = lexical_module._reach_stmt(tables, SQLITE, live, view)
+                compiled = statement.compile(dialect=sqlite.dialect(), compile_kwargs={"render_postcompile": True})
+                binds = tuple(compiled.params[name] for name in compiled.positiontup or ())
+                connection = await session.connection()
+                plan = await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {compiled}", binds)
+                details = [str(row[3]) for row in plan]
+                reach = await lexical_module.visible_reach(session, tables, SQLITE, live, view)
+            assert sum("TEMP B-TREE" in detail for detail in details) == 1, details
+            assert reach is not None and reach.deltas == ()
+            assert reach.ordinals == 21 and reach.base == ((1, 2), *((n, n) for n in range(4, 41, 2))), reach
         finally:
             await storage.close()
 

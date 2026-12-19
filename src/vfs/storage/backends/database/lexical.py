@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 from functools import partial
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from sqlalchemy import (
@@ -790,18 +791,20 @@ async def visible_reach(
     if profile.range_source is None:
         return None
     postures: dict[str, GrantLevel] = {}
-    found: list[tuple[int, int, int]] = []
+    edges: list[tuple[int, int, int | None]] = []
     for row in await session.execute(_reach_stmt(tables, profile, live, view)):
         if row.k == _POSTURE:
             postures[str(row.prefix)] = RUNGS[int(row.n1)]
         else:
-            found.append((int(row.k), int(row.n1), int(row.n2)))
+            edges.append((int(row.k), int(row.n1), None if row.n2 is None else int(row.n2)))
+    found = _runs(edges)
     rights = view.rights
     everyone = _everyone_spans(postures, rights.need, rights.sealed)
     extra = pieces(subtract(everyone, rights.spans)) if everyone else NO_PIECES
     beside = _beside_spans_stmt(tables, profile, live, view, extra)
     if beside is not None:
-        found.extend((int(row.k), int(row.n1), int(row.n2)) for row in await session.execute(beside))
+        rows = await session.execute(beside)
+        found.extend(_runs((int(row.k), int(row.n1), None if row.n2 is None else int(row.n2)) for row in rows))
     return _reach_of(found)
 
 
@@ -815,6 +818,15 @@ _DELTA: Final = 4
 
 # Added to an epoch so the live set's test reads the value and is no seek of a key; spelled, so it binds nothing.
 _ZERO: Final = literal_column("0", BigInteger)
+
+# A number past every chunk's, which closes each kind's last run in the merge.
+_PAST: Final = literal_column(str(2**63 - 1), BigInteger)
+
+# One row of each kind past every number: the merge's last row of the kind, whose prior end closes its last run.
+_LAST_ROWS: Final = tuple(
+    select(literal_column(str(kind), BigInteger).label("k"), _PAST.label("n1"), _PAST.label("n2"))
+    for kind in (1, 2, 3, 4)
+)
 
 # The posture rows' levels and their ranks, spelled in the statement text: a closed vocabulary.
 _LEVEL_TEXT: Final = {level: literal_column(f"'{level}'", Text) for level in RUNGS}
@@ -907,11 +919,13 @@ def _piece_arms(
         bounds.append(_pointed_arm(ranges, points, at, base, profile, name=f"{name}_point"))
     if found.opens:
         opens, open_lo, open_hi = open_rows(found.opens, source, alias=f"{name}_opens")
+        bounded = select(open_lo.label("lo"), open_hi.label("hi")).select_from(opens)
+        each = bounded.cte(f"{name}_opened").prefix_with("MATERIALIZED", dialect="sqlite")
 
-        def between(path: ColumnElement[Any]) -> list[ColumnElement[bool]]:
-            return [path > open_lo, path < open_hi]
+        def between(rows: FromClause, path: ColumnElement[Any]) -> list[ColumnElement[bool]]:
+            return [path > rows.c.lo, path < rows.c.hi]
 
-        bounds.append(_spanned_arm(ranges, opens, between, base, profile, name=f"{name}_bounds"))
+        bounds.append(_spanned_arm(ranges, each, between, base, profile, name=f"{name}_bounds"))
     held = partial(in_pieces, found=found, profile=profile)
     return _span_arms(tables, profile, live, rows, inside, held, bounds, name=name)
 
@@ -939,11 +953,11 @@ def _restated_arms(
     one_path = func.lower(exact.c.r) == func.upper(exact.c.r)
     points = select(exact.c.r).where(one_path).subquery("exact_points")
     ranged = select(exact.c.r).where(not_(one_path)).subquery("exact_ranged")
-    ranged_lo, ranged_hi = collate(func.lower(ranged.c.r), "C"), collate(func.upper(ranged.c.r), "C")
 
-    def between(path: ColumnElement[Any]) -> list[ColumnElement[bool]]:
-        lower = or_(func.lower_inc(ranged.c.r), path > ranged_lo)
-        upper = or_(func.upper_inc(ranged.c.r), path < ranged_hi)
+    def between(rows: FromClause, path: ColumnElement[Any]) -> list[ColumnElement[bool]]:
+        ranged_lo, ranged_hi = collate(func.lower(rows.c.r), "C"), collate(func.upper(rows.c.r), "C")
+        lower = or_(func.lower_inc(rows.c.r), path > ranged_lo)
+        upper = or_(func.upper_inc(rows.c.r), path < ranged_hi)
         return [path >= ranged_lo, path <= ranged_hi, lower, upper]
 
     ranges, base = tables.lex_entry_ranges, live[0]
@@ -1067,55 +1081,67 @@ def _pointed_arm(
 def _spanned_arm(
     ranges: Table,
     spans: FromClause,
-    inside: Callable[[ColumnElement[Any]], list[ColumnElement[bool]]],
+    inside: Callable[[FromClause, ColumnElement[Any]], list[ColumnElement[bool]]],
     base: int,
     profile: DialectProfile,
     *,
     name: str,
 ) -> Select[Any]:
-    """Each span's first file's first base number and last file's last: two index seeks a span."""
+    """Each span's first file's first base number and last file's last: two index seeks a span, one where it is empty.
+
+    *inside* says, for a source of span rows, that a path lies in the span
+    of its row. Where the engine takes no lateral subquery the first seek
+    is taken for every span and kept in a table of its own, and the last
+    only for a span whose first found a row.
+    """
     first_at, last_at = ranges.alias(f"{name}_f"), ranges.alias(f"{name}_l")
-    first = select(first_at.c.ord_lo).where(first_at.c.epoch == base, *inside(first_at.c.entry_path))
-    last = select(last_at.c.ord_hi).where(last_at.c.epoch == base, *inside(last_at.c.entry_path))
-    first = first.order_by(first_at.c.entry_path.asc()).limit(1)
-    last = last.order_by(last_at.c.entry_path.desc()).limit(1)
+
+    def first(rows: FromClause) -> Select[Any]:
+        sought = select(first_at.c.ord_lo).where(first_at.c.epoch == base, *inside(rows, first_at.c.entry_path))
+        return sought.order_by(first_at.c.entry_path.asc()).limit(1)
+
+    def last(rows: FromClause) -> Select[Any]:
+        sought = select(last_at.c.ord_hi).where(last_at.c.epoch == base, *inside(rows, last_at.c.entry_path))
+        return sought.order_by(last_at.c.entry_path.desc()).limit(1)
+
     if profile.target_seek == "lateral":
-        found, ended = first.lateral(f"{name}_lo"), last.lateral(f"{name}_hi")
+        found, ended = first(spans).lateral(f"{name}_lo"), last(spans).lateral(f"{name}_hi")
         columns = (literal(_SPANNED).label("k"), _number(found.c.ord_lo, "n1"), _number(ended.c.ord_hi, "n2"))
         return select(*columns).select_from(spans.join(found, true()).join(ended, true()))
+    opened = select(*spans.c, first(spans).correlate(spans).scalar_subquery().label("n1")).select_from(spans)
+    started = opened.cte(f"{name}_started").prefix_with("MATERIALIZED", dialect="sqlite")
+    ends = last(started).correlate(started).scalar_subquery().label("n2")
     bounds = (
-        select(
-            first.correlate(spans).scalar_subquery().label("n1"), last.correlate(spans).scalar_subquery().label("n2")
-        )
-        .select_from(spans)
+        select(started.c.n1, ends)
+        .where(started.c.n1.isnot(None))
         .cte(name)
         .prefix_with("MATERIALIZED", dialect="sqlite")
     )
     columns = (literal(_SPANNED).label("k"), _number(bounds.c.n1, "n1"), _number(bounds.c.n2, "n2"))
-    return select(*columns).where(bounds.c.n1.isnot(None))
+    return select(*columns)
 
 
 def _merged(arms: Sequence[Select[Any]]) -> Select[Any]:
-    """The rows of *arms*, ``(k, n1, n2)``, merged in the engine into one row a run of each kind's intervals.
+    """The rows of *arms*, ``(k, n1, n2)``, as one row a run of each kind's intervals: where it starts, and where
+    the run before it ended.
 
-    A running maximum of the ends before each row, in number order, says
-    whether the row starts a run, and a running count of the starts
-    numbers the runs: one window each, the same on every engine that
-    takes a range bind.
+    One window, in number order, takes the largest end before each row;
+    a row past it by more than one starts a run. A last row of each
+    kind, past every number, carries the last run's end, so the rows
+    received follow the merged runs and :func:`_runs` pairs them: the
+    same on every engine that takes a range bind.
     """
-    raw = (arms[0] if len(arms) == 1 else union_all(*arms)).subquery("raw")
-    prior = func.max(raw.c.n2).over(partition_by=raw.c.k, order_by=(raw.c.n1, raw.c.n2), rows=(None, -1))
-    starts = case((raw.c.n1 <= prior + 1, literal(0)), else_=literal(1))
-    flagged = select(raw.c.k, raw.c.n1, raw.c.n2, starts.label("starts")).subquery("flagged")
-    order = (flagged.c.n1, flagged.c.n2)
-    run = func.sum(flagged.c.starts).over(partition_by=flagged.c.k, order_by=order, rows=(None, 0))
-    runs = select(flagged.c.k, flagged.c.n1, flagged.c.n2, run.label("run")).subquery("runs")
-    return select(
-        runs.c.k,
+    raw = union_all(*arms, *_LAST_ROWS).subquery("raw")
+    prior = func.max(raw.c.n2).over(partition_by=raw.c.k, order_by=raw.c.n1, rows=(None, -1))
+    edges = select(raw.c.k, raw.c.n1, prior.label("prior")).subquery("edges")
+    starts = or_(edges.c.prior.is_(None), edges.c.n1 > edges.c.prior + 1)
+    columns = (
+        edges.c.k,
         sa_cast(null(), Text).label("prefix"),
-        _number(func.min(runs.c.n1), "n1"),
-        _number(func.max(runs.c.n2), "n2"),
-    ).group_by(runs.c.k, runs.c.run)
+        _number(edges.c.n1, "n1"),
+        _number(edges.c.prior, "n2"),
+    )
+    return select(*columns).where(starts)
 
 
 def _number(value: ColumnElement[Any], label: str) -> ColumnElement[Any]:
@@ -1183,6 +1209,24 @@ def _everyone_spans(postures: Mapping[str, GrantLevel], need: Rank, sealed: Rang
         return NO_SPANS
     merged = normalise(spans)
     return subtract(merged, sealed) if sealed else merged
+
+
+def _runs(edges: Iterable[tuple[int, int, int | None]]) -> list[tuple[int, int, int]]:
+    """The runs the merge's rows say (:func:`_merged`), ``(kind, lo, hi)``: a row's start to the next row's prior.
+
+    Each kind's rows are put in number order; its last row, past every
+    number, starts no run.
+    """
+    by_kind: dict[int, list[tuple[int, int | None]]] = {}
+    for kind, start, prior in edges:
+        by_kind.setdefault(kind, []).append((start, prior))
+    found: list[tuple[int, int, int]] = []
+    for kind, rows in by_kind.items():
+        rows.sort(key=lambda row: row[0])
+        for (start, _prior), (_next, end) in pairwise(rows):
+            assert end is not None
+            found.append((kind, start, end))
+    return found
 
 
 def _reach_of(found: Iterable[tuple[int, int, int]]) -> Reach:
