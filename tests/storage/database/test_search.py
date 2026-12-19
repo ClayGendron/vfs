@@ -3535,15 +3535,19 @@ def _scans_of(plan: Any, tables: tuple[str, ...]) -> list[tuple[str, str, int, i
 
 _UNREAD = range(20_000)
 
+# The scans that seek an index; which one the planner takes rests on pages other transactions keep unmarked.
+_INDEX_SEEKS = frozenset({"Index Only Scan", "Index Scan"})
+
 
 @pytest.mark.parametrize("env_var", ENGINE_LEGS)
 async def test_a_rebuild_leaves_a_callers_reach_reading_its_indexes_alone(env_var: str) -> None:
-    """Guards: a fresh epoch's range rows on pages no vacuum has marked, so every seek of the reach visits the heap.
+    """Guards: a rebuild leaving its range rows unsettled, so the reach scans the range table whole.
 
     Beside 20,000 range rows of an epoch no search reads, after a rebuild, with the planner's statistics absent
     and then gathered, and then with files moved into bob's folder beside a working day's 20,000 stale rows
-    elsewhere, each scan of the range table in the statements that find his numbers reads its index alone and
-    fetches no heap row, and the stale table is read by its index once it holds rows.
+    elsewhere, each scan of the range table in the statements that find his numbers is a seek of its index, and
+    the stale table is read by its index once it holds rows. Whether a seek visits the heap is left unpinned:
+    other transactions in a shared database decide it, by holding back the pages a vacuum marks.
     """
     team = {f"/team/t{n:03d}.md": f"kestrel lantern team {n}\n" for n in range(300)}
     mine = {f"/mine/m{n}.md": f"kestrel lantern mine {n}\n" for n in range(5)}
@@ -3596,8 +3600,8 @@ async def test_a_rebuild_leaves_a_callers_reach_reading_its_indexes_alone(env_va
                     plan = (await conn.exec_driver_sql(explained, parameters)).scalar_one()
                     scans.setdefault(stage, []).extend(_scans_of(plan, ("vfs_lex_entry_ranges", "vfs_lex_drift")))
         for stage, seen in scans.items():
-            ranges = [(node, heap) for table, node, heap, _ in seen if table == "vfs_lex_entry_ranges"]
-            assert ranges and all(scan == ("Index Only Scan", 0) for scan in ranges), (stage, seen)
+            ranges = [node for table, node, _, _ in seen if table == "vfs_lex_entry_ranges"]
+            assert ranges and all(node in _INDEX_SEEKS for node in ranges), (stage, seen)
             # An empty stale table is planned as a scan of its no pages; one holding rows is sought.
             stale = [(node, blocks) for table, node, _, blocks in seen if table == "vfs_lex_drift"]
             assert all(node != "Seq Scan" or blocks == 0 for node, blocks in stale), (stage, seen)
