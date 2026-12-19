@@ -124,6 +124,16 @@ The base ran the passes fronts on its own schema-42 snapshot; `bf4e125a` ran the
 
 On PostgreSQL the ladder's lexical search is under the base at 1,000 and 10,000 grants, and every search after the day's writes is within the bound. On SQLite the engine's merge costs more steps than it saves, [its own spec](../2026-12-19-sqlite-merges-a-callers-reach-in-no-more-steps-than-it-seeks/spec.md). The 1-grant lexical search after 32 passes fails its shape check on both engines (1.80 and 1.61 against 1.5), from statistics read one row an epoch and an arm that seeks once an epoch, [its own spec](../2026-12-19-a-search-reads-as-much-beside-32-delta-epochs-as-beside-one/spec.md). The full rebuild issues 155 statements on PostgreSQL, where the base issued 121, and 508 on SQLite, where the base issued 540. No entry of `bench/accepted.py` was added.
 
+## What was built on 2026-12-19, second pass
+
+Built on `perf/arch-3-path-ordered-search` from `73ee7cef` to `7c31e857`, schema 43 in number; `vfs_lex_df` gained the index `ix_vfs_lex_df_term (term, epoch, df)`, and the benchmark's snapshots were rebuilt. Each item is its own spec, with its figures and the test seen failing first.
+
+- **A hidden sibling never crowds.** A grant's base numbers are sought over exactly what it covers, the path and its subtree, never the hull that holds `P.bak` and `P-x`; a resident sibling of sixty strong matches no longer truncates bob's answer on either engine. [Its spec](../2026-12-19-a-hidden-sibling-under-a-grants-hull-never-crowds-its-callers-answer/spec.md).
+- **Delta epochs.** The statistics are summed over the live set in the engine on a term-led key, and a stale file's newest numbers are one seek; a search reads the same rows and statements after 32 passes as after one, on both engines, and every `aftersearch_passes_32` shape check passes. The index costs the full rebuild 1.29 times the blocks on PostgreSQL and a partial pass of large files up to 1.95 times, a choice to confirm. [Its spec](../2026-12-19-a-search-reads-as-much-beside-32-delta-epochs-as-beside-one/spec.md).
+- **SQLite's merge.** One window and one sort, in the same SQL on both engines: the 10,000-grant lexical search takes 1,210,300 steps where `73ee7cef` took 2,420,100 and the base 872,500, and the 1,000-grant search 138,200 against 268,900 and 134,100. A client merge on SQLite alone was measured and not built. [Its spec](../2026-12-19-sqlite-merges-a-callers-reach-in-no-more-steps-than-it-seeks/spec.md).
+
+On PostgreSQL 16 the warm lexical search reads 359, 6,397 and 60,853 blocks at 1, 1,000 and 10,000 grants, against the base's 4,552, 8,638 and 71,942. No entry of `bench/accepted.py` was added.
+
 ## One line
 
 Every caller is scored under the whole index's statistics, which are never exported to a caller but the system; the path-ordered numbers stay for skipping blocks, and every file whose base numbers are stale is recorded under its path, so a search cuts them from its own spans with one seek a span.

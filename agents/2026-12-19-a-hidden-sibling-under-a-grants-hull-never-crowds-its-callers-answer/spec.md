@@ -1,6 +1,6 @@
 # A hidden sibling under a grant's hull never crowds its caller's answer
 
-A draft, written on 2026-12-19 on the branch `perf/arch-3-path-ordered-search` during its repair under the rulings of 2026-12-19. It is not reviewed, and nothing is built.
+A draft, written on 2026-12-19 on the branch `perf/arch-3-path-ordered-search` during its repair under the rulings of 2026-12-19. It is not reviewed. Its outcome was built the same day, in another form than decision 1; see the last section.
 
 ## The outcome wanted
 
@@ -60,3 +60,25 @@ In: the spanned seek, the hulls a caller's pieces and grants make, and their tes
 ## Choices to confirm
 
 - Whether a truncation caused by hidden numbers should instead widen the window until visible hits fill it, as an alternative to exact seeks.
+
+## What was built on 2026-12-19
+
+Built on `perf/arch-3-path-ordered-search` in `159e5102` and `7c31e857`, from `73ee7cef`. The outcome holds on both engines. Decision 1 was built in another form, decisions 2 and 3 as written, and the counted test of one seek a grant was not written.
+
+- **Exact pieces.** A caller's base numbers are sought over exactly what its grants cover: the granted path `P` by equality on the range table's `(epoch, entry_path)` key, and its subtree as the open range strictly between `P/` and `rtrim(P, '/') || '0'`. A sibling such as `P.bak` or `P-x` lies in neither. Stale rows are still sought over the hulls, since each stale row is cut or added by its own entry. On PostgreSQL a caller of more than eight open pieces is restated in the engine: `restated_pieces` in `ranges.py` applies the widened, sealed and joined pieces to the exact multirange, so a sealed piece inside a grant stays out, and `restated_hulls` keeps the hulls for the stale seeks.
+- **Each grant keeps its head.** Overlapping hulls are no longer the bounds of a seek; each exact piece is a seek of its own, and the engine's merge folds overlapping numbers.
+- **Tests seen failing on `73ee7cef` first.** The crowd test gained a resident sibling `/team.bak` and `/team-x` of sixty strong matches numbered at the rebuild, at a window of 10: its 8 new cases failed across both engines, and bob is now answered five rows under `/team/` with no truncation. `test_a_hidden_sibling_never_crowds_a_caller_whose_statements_read_its_grants` gives bob ten more grants, so PostgreSQL takes the restated path; it failed 4 of 4 on `73ee7cef`, and a mutant that raises in the restated arms fails only its PostgreSQL cases. The grants-read shape test pins the restated statement's exact pieces and hulls.
+- **Cost.** A grant costs a point seek, a subtree seek and a stale seek over its hull, whether it names a file or a folder. Decision 1's single seek for a file grant was not built.
+
+Warm lexical search on the benchmark's small snapshot, rebuilt at `ba3831d1`: blocks on PostgreSQL 16 and steps on SQLite. Every column issues 17 statements, and the head receives under 300 bytes more than `73ee7cef`.
+
+| Grants | Base `fced7269` | `73ee7cef`, same snapshot | Head `5eb2c775` |
+|---|---|---|---|
+| 1, PostgreSQL | 4,552 | 327 | 359 |
+| 1,000, PostgreSQL | 8,638 | 6,341 | 6,397 |
+| 10,000, PostgreSQL | 71,942 | 60,645 | 60,853 |
+| 5,000 scattered, PostgreSQL | not measured | 30,475 | 30,598 |
+| 1, SQLite | 48,600 | 6,400 | 6,700 |
+
+Not built: the counted test that a caller of 1,000 single-file grants seeks the range table once a grant, and a plan test of the exact pieces on PostgreSQL 18 and 19; the crowd and reach plan tests were run there.
+

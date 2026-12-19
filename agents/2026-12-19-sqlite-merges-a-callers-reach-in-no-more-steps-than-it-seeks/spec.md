@@ -1,6 +1,6 @@
 # SQLite merges a caller's reach in no more steps than it seeks
 
-A draft, written on 2026-12-19 on the branch `perf/arch-3-path-ordered-search` during its repair under the rulings of 2026-12-19. It is not reviewed, and nothing is built.
+A draft, written on 2026-12-19 on the branch `perf/arch-3-path-ordered-search` during its repair under the rulings of 2026-12-19. It is not reviewed. It was built in part the same day, and its outcome is not met at 10,000 grants; see the last section.
 
 ## The outcome wanted
 
@@ -58,3 +58,25 @@ In: the reach statement on SQLite. Out: the reach on PostgreSQL, which is at or 
 ## Choices to confirm
 
 - Merge on the client on SQLite (decision 1), or keep the engine merge on both engines and accept the steps on SQLite.
+
+## What was built on 2026-12-19
+
+Built on `perf/arch-3-path-ordered-search` in `5eb2c775`, from `ba3831d1`, with the merge kept in the engine on both engines in the same SQL. Decision 1 was not built: it is a path for SQLite alone. Decision 2 was built in another form.
+
+- **One sort.** The arms, with one sentinel row of each kind, are read in one window: each row carries the largest end among the earlier rows of its kind, and the statement returns only the rows that start a run, each with the end of the run before it. The client pairs each start with the next row's prior end (`_runs` in `lexical.py`). There is no grouping and no second window.
+- **The span seeks.** On SQLite each span's first base number is sought once into a materialized table, and the last only for a span whose first seek found a row; an empty subtree costs one seek.
+- **Test seen failing on `ba3831d1` first.** `test_the_reach_sorts_its_numbers_once_on_sqlite`: the reach statement's plan holds one temporary B-tree; it held 6 before.
+
+Warm lexical search on SQLite 3.53.1, steps of the whole search, the small snapshot rebuilt at `ba3831d1`; statements are 17 in every column.
+
+| Grants | Base `fced7269` | `73ee7cef`, same snapshot | Head `5eb2c775` |
+|---|---|---|---|
+| 1 | 48,600 | 6,400 | 6,700 |
+| 1,000 | 134,100 | 268,900 | 138,200 |
+| 10,000 | 872,500 | 2,420,100 | 1,210,300 |
+| 5,000, scattered | not measured | 1,305,100 | 650,100 |
+
+The outcome is not met: 1.03 times the base at 1,000 grants and 1.39 at 10,000. On PostgreSQL 16 the blocks are within 0.5% of `73ee7cef`'s on the same snapshot, and the sentinel rows add 288 bytes received.
+
+- **A client merge, measured by a scratch script on a copy of the snapshot.** With the arms sent unmerged, the reach statement takes 560,234 steps at 10,000 grants against 1,051,652 merged, and 56,234 at 1,000 against 113,663. The whole search would then take about 695,000 steps at 10,000 grants, 0.80 of the base, and about 78,000 at 1,000, 0.58; the client would receive 10,000 and 1,000 rows where it receives about 12.
+
