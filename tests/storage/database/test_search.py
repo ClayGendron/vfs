@@ -3339,13 +3339,17 @@ def _scans_of(plan: Any, tables: tuple[str, ...]) -> list[tuple[str, str, int, i
     return found
 
 
+_UNREAD = range(20_000)
+
+
 @pytest.mark.parametrize("env_var", ENGINE_LEGS)
 async def test_a_rebuild_leaves_a_callers_reach_reading_its_indexes_alone(env_var: str) -> None:
     """Guards: a fresh epoch's range rows on pages no vacuum has marked, so every seek of the reach visits the heap.
 
-    After a rebuild, with the planner's statistics absent and then gathered, and then with files moved into
-    bob's folder, each scan of the range table in the statements that find his numbers reads its index alone
-    and fetches no heap row, and the stale table is read by its index once it holds a row.
+    Beside 20,000 range rows of an epoch no search reads, after a rebuild, with the planner's statistics absent
+    and then gathered, and then with files moved into bob's folder beside a working day's 20,000 stale rows
+    elsewhere, each scan of the range table in the statements that find his numbers reads its index alone and
+    fetches no heap row, and the stale table is read by its index once it holds rows.
     """
     team = {f"/team/t{n:03d}.md": f"kestrel lantern team {n}\n" for n in range(300)}
     mine = {f"/mine/m{n}.md": f"kestrel lantern mine {n}\n" for n in range(5)}
@@ -3360,8 +3364,15 @@ async def test_a_rebuild_leaves_a_callers_reach_reading_its_indexes_alone(env_va
         assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
         assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
         assert (await storage.grant(path=Path("/mine"), principal="bob", level="read", authority=SYSTEM)).success
-        assert (await storage.rebuild()).success is True
         tables = storage._host.tables
+        # Range rows of an epoch no search reads, so a scan of the table costs more than the seeks would.
+        unread = [
+            {"epoch": 999_999, "entry_path": f"/zz/f{n:05d}.md", "entry_id": f"{n:026d}", "ord_lo": n, "ord_hi": n}
+            for n in _UNREAD
+        ]
+        async with storage._host.engine.begin() as conn:
+            await conn.execute(tables.lex_entry_ranges.insert(), unread)
+        assert (await storage.rebuild()).success is True
         scans: dict[str, list[tuple[str, str, int, int]]] = {}
         for stage in ("absent", "gathered", "moved"):
             if stage == "moved":
@@ -3369,6 +3380,10 @@ async def test_a_rebuild_leaves_a_callers_reach_reading_its_indexes_alone(env_va
                 pairs += [ResolvedPair(Path(f"/team/t{n:03d}.md"), Path(f"/away/t{n:03d}.md")) for n in range(50, 300)]
                 assert (await storage.mkdir(path=Path("/away"), authority=SYSTEM)).success is True
                 assert (await storage.move(operations=pairs, authority=SYSTEM)).success is True
+                # A working day's stale rows elsewhere, so a scan of the table costs more than the seeks would.
+                day = [{"path": f"/elsewhere/f{n:05d}.md", "epoch": 0, "entry_id": f"{n:026d}"} for n in _UNREAD]
+                async with storage._host.engine.begin() as conn:
+                    await conn.execute(tables.lex_drift.insert(), day)
             if stage != "absent":
                 async with storage._host.engine.begin() as conn:
                     for table in (tables.lex_entry_ranges, tables.lex_drift):
