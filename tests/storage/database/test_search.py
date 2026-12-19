@@ -612,6 +612,25 @@ class TestProbes:
         assert "scope probe budget" in record.message
         await storage.close()
 
+    async def test_a_truncation_records_the_window_its_last_probe_ranked(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: the record naming the window a probe after the last would have ranked, four times the real one."""
+        storage = await _indexed(tmp_path)
+        monkeypatch.setattr(search_module, "FUSION_K", 1)
+        real = search_module.chunk_ranking
+        depths: list[int] = []
+
+        async def spied(*args: Any, **kwargs: Any) -> Any:
+            depths.append(args[5])
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(search_module, "chunk_ranking", spied)
+        result = await storage.search(query="tokens", limit=10)
+        [record] = [e for e in result.errors if e.kind == ErrorKind.truncated]
+        assert depths == [1, search_module.PROBE_DEEPEN] and record.data["window"] == depths[-1], (depths, record)
+        await storage.close()
+
     async def test_a_narrow_rung_with_a_full_window_records_it(
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -387,7 +387,8 @@ async def search_rows(
         is_scoped = scoped is not None
         if has_work:
             depth, window_full = FUSION_K, False
-            for _probe in range(2):
+            for probe in range(2):
+                depth = FUSION_K * PROBE_DEEPEN**probe
                 ranking = await chunk_ranking(
                     session, tables, live, stats, present, depth, scoped, profile, membership_budget, reach
                 )
@@ -410,7 +411,6 @@ async def search_rows(
                 short = window_full and len(hits) < limit
                 if not short or is_scoped or deadline.expired():
                     break
-                depth *= PROBE_DEEPEN
             if window_full and len(hits) < limit:
                 reason = "candidate window" if is_scoped else "scope probe budget"
                 truncations.append((reason, {"window": depth, "found": len(hits)}))
