@@ -863,10 +863,12 @@ def _beside_spans_stmt(
     """The merged numbers of the regions everyone reads outside the caller's spans and of its own files beside them.
 
     Each of the caller's own files lends its own interval, sought through
-    the owner's index, so no file between two it owns lends a number; the
-    merge folds the files whose numbers are adjacent into one run, so the
-    rows received follow the runs and the rows read the files. ``None``
-    when the caller holds neither, so no statement is issued.
+    the owner's index, so no file between two it owns lends a number. A
+    trashed file lends none, wherever it was numbered: no span holds its
+    numbers, so nothing else would cut them. The merge folds the files
+    whose numbers are adjacent into one run, so the rows received follow
+    the runs and the rows read the files. ``None`` when the caller holds
+    neither, so no statement is issued.
     """
     ranges, entry = tables.lex_entry_ranges, tables.entry
     arms = _piece_arms(tables, extra, live, profile, name="extra")
@@ -879,7 +881,7 @@ def _beside_spans_stmt(
     on_own = and_(ranges.c.entry_id == entry.c.entry_id, *_in_live(ranges.c.epoch, live, profile))
     kind = case((ranges.c.epoch == live[0], literal(_ADDED)), else_=literal(_DELTA))
     for owned, owners in grouped.items():
-        conds: list[ColumnElement[bool]] = [one_of(entry.c.owner_id, owners, profile)]
+        conds: list[ColumnElement[bool]] = [one_of(entry.c.owner_id, owners, profile), entry.c.deleted_at.is_(None)]
         if read is not None:
             conds.append(not_(in_restated_grants(entry.c.path, read, profile)[0]))
         elif span_pieces.points or span_pieces.opens:

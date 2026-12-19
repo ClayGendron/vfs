@@ -3377,6 +3377,39 @@ async def test_hidden_files_between_a_callers_own_files_never_crowd_its_answer(
     assert unreadable == [] and reach.ordinals == len(mine) and reach.deltas == (), reach
 
 
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+@pytest.mark.parametrize("indexed", ["rebuilt", "in_a_delta"])
+@pytest.mark.parametrize("partial_pass", [False, True], ids=["dirty", "refreshed"])
+async def test_a_callers_own_trashed_files_never_crowd_its_answer(
+    env_var: str | None, indexed: str, partial_pass: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: the reach adding the numbers of every file the caller owns outside its spans, trashed ones too.
+
+    bob owns twelve weak matches in ``/drop`` and sixty strong ones in ``/drop/m``, numbered by the rebuild or
+    by a partial pass after it; his grant is revoked, so he reads only what he owns, and the system trashes the
+    strong ones. He is answered ten rows and no truncation, before a partial pass and after one.
+    """
+    monkeypatch.setattr(search_module, "FUSION_K", _SMALL_WINDOW)
+    async with _engine_leg(env_var) as storage:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/drop"), principal="bob", level="read_write", authority=SYSTEM)).success
+        mine = [Entry(path=Path(f"/drop/a{n:02d}.txt"), content=_WEAK) for n in range(12)]
+        doomed = [Entry(path=Path(f"/drop/m/f{n:03d}.txt"), content=_STRONG) for n in range(_CROWD)]
+        assert (await storage.write(entries=mine, parents=True, authority=BOB)).success is True
+        if indexed == "in_a_delta":
+            assert (await storage.rebuild()).success is True
+        assert (await storage.write(entries=doomed, parents=True, authority=BOB)).success is True
+        assert (await storage.revoke(path=Path("/drop"), principal="bob", authority=SYSTEM)).success is True
+        assert (await (storage.rebuild() if indexed == "rebuilt" else storage.refresh())).success is True
+        assert (await storage.delete(path=Path("/drop/m"), authority=SYSTEM)).success is True
+        if partial_pass:
+            assert (await storage.refresh()).success is True
+        found = await storage.search(query="alpha", limit=10, authority=BOB)
+        assert found.success is True, found.errors
+        assert [e.data for e in found.errors if e.kind == ErrorKind.truncated] == []
+        assert len(found.rows) == 10 and all(path.startswith("/drop/a") for path in _paths(found)), _paths(found)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
 async def test_a_rename_inside_a_callers_folder_sends_its_reach_the_same_rows_however_many_files_moved(
