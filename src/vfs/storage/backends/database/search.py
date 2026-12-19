@@ -359,12 +359,15 @@ async def search_rows(
     live = await live_set(session, tables, epoch)
     await seam("search:after-pointer-read")
     reach: Reach | None = None
-    if view is not None and epoch is not None:
-        reach = await visible_reach(session, tables, profile, live, view)
-    # A caller whose reach holds no delta number ranks no delta, so reads no delta's summary rows.
+    partial = view if epoch is not None else None
+    # Beside a delta the reach says whether the deltas' summary rows are read; alone, it is read once a term is held.
+    if partial is not None and len(live) > 1:
+        reach = await visible_reach(session, tables, profile, live, partial)
     deltas = reach is None or bool(reach.deltas)
     stats = await lexical_stats(session, tables, profile, live, terms, membership_budget, deltas=deltas)
     present = [term for term in terms if term in stats.terms]
+    if partial is not None and len(live) == 1 and present:
+        reach = await visible_reach(session, tables, profile, live, partial)
 
     hits: dict[EntryId, _Hit] = {}
     rows: dict[EntryId, RowMapping] = {}

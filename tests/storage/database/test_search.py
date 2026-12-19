@@ -2231,6 +2231,29 @@ async def test_a_partial_search_builds_the_clause_fan_only_where_a_leg_reads_it(
 
 
 @pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+async def test_a_partial_search_whose_words_no_file_holds_reads_no_reach(env_var: str | None) -> None:
+    """Guards: the reach read on every partial search, where no query term is in the index and no leg ranks by it.
+
+    bob reads two of four folders. A hybrid search whose words no file holds sends none of the statements that
+    find his numbers, which a search whose words a file holds sends, and answers his two files from the vector leg.
+    """
+    async with _engine_leg(env_var, embedder=HashEmbeddingProvider(16)) as storage:
+        files = [Entry(path=Path(f"/f{n}/doc.md"), content=f"lantern {n}\n") for n in range(4)]
+        assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        for folder in ("/f0", "/f2"):
+            assert (await storage.grant(path=Path(folder), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.rebuild()).success is True
+        reached: dict[str, int] = {}
+        for query in ("lantern", "quokka zephyr"):
+            with _recorded(storage) as statements:
+                result = await storage.search(query=query, authority=BOB)
+            assert result.success is True and sorted(_paths(result)) == ["/f0/doc.md", "/f2/doc.md"], result.errors
+            reached[query] = sum(1 for sql in statements if "vfs_lex_entry_ranges" in sql)
+    assert reached["quokka zephyr"] == 0 < reached["lantern"], reached
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
 async def test_a_storage_sends_its_statistics_to_the_system_caller_alone(env_var: str | None) -> None:
     """Guards: the statistics export sent to every caller, so a df counts documents the caller cannot read.
 
