@@ -869,6 +869,13 @@ def _beside_spans_stmt(
     whose numbers are adjacent into one run, so the rows received follow
     the runs and the rows read the files. ``None`` when the caller holds
     neither, so no statement is issued.
+
+    The cost is linear in the caller's own files outside its spans: each
+    is read, and where hidden files interleave them in path order each is
+    a run and a row received, whatever the search returns. The ways
+    forward are a table of each owner's number runs, written by the
+    rebuild and kept by the partial passes, or the owner carried beside
+    each number in the postings, so no owned file is sought at all.
     """
     ranges, entry = tables.lex_entry_ranges, tables.entry
     arms = _piece_arms(tables, extra, live, profile, name="extra")
