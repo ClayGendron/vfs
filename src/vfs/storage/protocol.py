@@ -533,7 +533,9 @@ class SupportsRankedSearch(Protocol):
 
     The answer is a :class:`~vfs.results.Ranking`: the router's merge of
     several mounts reads its ``legs`` and ``lexical_stats``, and an
-    answer of another class raises there.
+    answer of another class raises there. A storage holds
+    ``lexical_stats`` only for the system caller and inside the router's
+    merge (:func:`~vfs.storage.ranking.sends_statistics`).
     """
 
     async def search(

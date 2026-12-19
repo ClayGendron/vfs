@@ -508,13 +508,23 @@ pub fn decode_summary(blob: &[u8]) -> Result<(Vec<i64>, Vec<f64>), LexicalError>
     Ok((firsts, maxes))
 }
 
+/// Whether any inclusive interval in sorted, disjoint `intervals` overlaps `[lo, hi]`.
+#[inline]
+fn range_overlaps_intervals(intervals: &[(i64, i64)], lo: i64, hi: i64) -> bool {
+    let idx = intervals.partition_point(|&(_, end)| end < lo);
+    idx < intervals.len() && intervals[idx].0 <= hi
+}
+
 /// The block numbers of a term that can still change a top-k.
 ///
 /// A block competes when its maximum (plus `rest`, the summed maxima of
 /// the other terms not yet fetched) clears `theta` on its own, or when
 /// the best-scored candidate inside its id range would cross `theta`
 /// with that lift. `candidates` is sorted, `scores` aligned with it; a
-/// candidate before the first block lies in no block.
+/// candidate before the first block lies in no block. When
+/// `visible_intervals` is given (sorted, disjoint inclusive `[lo, hi]`
+/// ranges), any block whose `[first_id, next_first - 1]` cannot overlap
+/// any visible interval is pruned before checking `theta`.
 pub fn competing_blocks(
     first_ids: &[i64],
     max_weights: &[f64],
@@ -522,7 +532,11 @@ pub fn competing_blocks(
     scores: &[f64],
     theta: f64,
     rest: f64,
+    visible_intervals: Option<&[(i64, i64)]>,
 ) -> Vec<usize> {
+    if visible_intervals.is_some_and(<[(i64, i64)]>::is_empty) {
+        return Vec::new();
+    }
     let mut best = vec![f64::NEG_INFINITY; first_ids.len()];
     if !first_ids.is_empty() {
         for (&candidate, &score) in candidates.iter().zip(scores) {
@@ -536,6 +550,13 @@ pub fn competing_blocks(
     }
     let mut out = Vec::new();
     for (block, (&max, &lift)) in max_weights.iter().zip(&best).enumerate() {
+        if let Some(intervals) = visible_intervals {
+            let block_lo = first_ids[block];
+            let block_hi = first_ids.get(block + 1).map_or(i64::MAX, |&next| next - 1);
+            if !range_overlaps_intervals(intervals, block_lo, block_hi) {
+                continue;
+            }
+        }
         if max + rest >= theta || lift + max + rest >= theta {
             out.push(block);
         }
@@ -548,13 +569,18 @@ pub fn competing_blocks(
 /// the input order. Terms are taken in descending maximum (ties by input
 /// position), each with `rest` the summed maxima of the terms after it —
 /// the ones the caller has not fetched yet. A summary without blocks has
-/// maximum zero and names nothing.
+/// maximum zero and names nothing. When `visible_intervals` is given,
+/// blocks outside all visible intervals are skipped.
 pub fn select_blocks(
     summaries: &[(&[i64], &[f64])],
     candidates: &[i64],
     scores: &[f64],
     theta: f64,
+    visible_intervals: Option<&[(i64, i64)]>,
 ) -> Vec<Vec<usize>> {
+    if visible_intervals.is_some_and(<[(i64, i64)]>::is_empty) {
+        return vec![Vec::new(); summaries.len()];
+    }
     let maxima: Vec<f64> =
         summaries.iter().map(|(_, maxes)| maxes.iter().copied().fold(0.0, f64::max)).collect();
     let mut order: Vec<usize> = (0..summaries.len()).collect();
@@ -563,7 +589,7 @@ pub fn select_blocks(
     for (position, &term) in order.iter().enumerate() {
         let rest = order[position + 1..].iter().map(|&later| maxima[later]).fold(0.0, |acc, m| acc + m);
         let (firsts, maxes) = summaries[term];
-        out[term] = competing_blocks(firsts, maxes, candidates, scores, theta, rest);
+        out[term] = competing_blocks(firsts, maxes, candidates, scores, theta, rest, visible_intervals);
     }
     out
 }
@@ -1001,9 +1027,21 @@ pub struct ScoreBlock<'a> {
 
 /// Rank the documents of `blocks` by BM25: top `k` as `(id, score)`,
 /// `score DESC, id ASC`. `candidates`, when given, is a sorted id set the
-/// result is restricted to. Blocks that cannot lift any document into the
-/// top-k are skipped without a full decode.
-pub fn score(blocks: &[ScoreBlock<'_>], idfs: &[f64], avg_dl: f64, k: usize, candidates: Option<&[i64]>) -> Vec<(i64, f64)> {
+/// result is restricted to; `visible_intervals`, when given, is a sorted,
+/// disjoint slice of inclusive `[lo, hi]` ranges the result is restricted
+/// to. Blocks outside all visible intervals or unable to lift any document
+/// into the top-k are skipped without a full decode.
+pub fn score(
+    blocks: &[ScoreBlock<'_>],
+    idfs: &[f64],
+    avg_dl: f64,
+    k: usize,
+    candidates: Option<&[i64]>,
+    visible_intervals: Option<&[(i64, i64)]>,
+) -> Vec<(i64, f64)> {
+    if k == 0 || visible_intervals.is_some_and(<[(i64, i64)]>::is_empty) {
+        return Vec::new();
+    }
     // Terms by descending maximum (ties by index), blocks in given order.
     let mut term_bound: Vec<f64> = vec![f64::NEG_INFINITY; idfs.len()];
     for block in blocks {
@@ -1029,6 +1067,14 @@ pub fn score(blocks: &[ScoreBlock<'_>], idfs: &[f64], avg_dl: f64, k: usize, can
         for block in blocks.iter().filter(|b| b.term == term) {
             ids.clear();
             decode_ids(block.doc_ids, &mut scratch, &mut ids);
+            let Some(&last_id) = ids.last() else {
+                continue;
+            };
+            if let Some(intervals) = visible_intervals
+                && !range_overlaps_intervals(intervals, ids[0], last_id)
+            {
+                continue;
+            }
             if theta > 0.0 && block.bound + remaining < theta {
                 let lift = block.bound + remaining;
                 let competes = ids.iter().any(|id| partial.get(id).is_some_and(|&p| p + lift >= theta));
@@ -1040,14 +1086,30 @@ pub fn score(blocks: &[ScoreBlock<'_>], idfs: &[f64], avg_dl: f64, k: usize, can
             dls.clear();
             decode_varints(block.tfs, &mut tfs);
             decode_varints(block.dls, &mut dls);
-            for ((&id, &tf), &dl) in ids.iter().zip(&tfs).zip(&dls) {
-                if !admits(id) {
-                    continue;
+            if let Some(intervals) = visible_intervals {
+                let mut iv = intervals.partition_point(|&(_, end)| end < ids[0]);
+                for ((&id, &tf), &dl) in ids.iter().zip(&tfs).zip(&dls) {
+                    while iv < intervals.len() && intervals[iv].1 < id {
+                        iv += 1;
+                    }
+                    if iv >= intervals.len() {
+                        break;
+                    }
+                    if id < intervals[iv].0 || !admits(id) {
+                        continue;
+                    }
+                    *partial.entry(id).or_insert(0.0) += term_weight(tf as f64, dl as f64, avg_dl, term_idf);
                 }
-                *partial.entry(id).or_insert(0.0) += term_weight(tf as f64, dl as f64, avg_dl, term_idf);
+            } else {
+                for ((&id, &tf), &dl) in ids.iter().zip(&tfs).zip(&dls) {
+                    if !admits(id) {
+                        continue;
+                    }
+                    *partial.entry(id).or_insert(0.0) += term_weight(tf as f64, dl as f64, avg_dl, term_idf);
+                }
             }
         }
-        if partial.len() >= k && k > 0 {
+        if partial.len() >= k {
             let mut scores: Vec<f64> = partial.values().copied().collect();
             let nth = scores.len() - k;
             let (_, kth, _) = scores.select_nth_unstable_by(nth, |a, b| a.partial_cmp(b).unwrap());
@@ -1279,14 +1341,14 @@ mod tests {
                 })
             })
             .collect();
-        let full = score(&blocks, &idfs, drained.avg_dl, 10, None);
+        let full = score(&blocks, &idfs, drained.avg_dl, 10, None, None);
         assert_eq!(full.len(), 4);
         assert!(full.windows(2).all(|w| w[0].1 >= w[1].1));
-        let top1 = score(&blocks, &idfs, drained.avg_dl, 1, None);
+        let top1 = score(&blocks, &idfs, drained.avg_dl, 1, None, None);
         assert_eq!(top1, vec![full[0]]);
-        let only = score(&blocks, &idfs, drained.avg_dl, 10, Some(&[3, 4]));
+        let only = score(&blocks, &idfs, drained.avg_dl, 10, Some(&[3, 4]), None);
         assert_eq!(only.iter().map(|r| r.0).collect::<Vec<_>>(), [3]);
-        assert_eq!(score(&blocks, &idfs, drained.avg_dl, 0, None), vec![]);
+        assert_eq!(score(&blocks, &idfs, drained.avg_dl, 0, None, None), vec![]);
     }
 
     #[test]
@@ -1316,17 +1378,17 @@ mod tests {
     fn competing_blocks_lift_by_the_best_candidate_inside() {
         let firsts = [1i64, 129, 257, 385];
         let maxes = [0.5f64, 2.0, 0.5, 0.5];
-        assert_eq!(competing_blocks(&firsts, &maxes, &[], &[], 0.0, 0.0), vec![0, 1, 2, 3]);
+        assert_eq!(competing_blocks(&firsts, &maxes, &[], &[], 0.0, 0.0, None), vec![0, 1, 2, 3]);
         let candidates = [130i64, 300];
         let scores = [0.1f64, 1.7];
-        assert_eq!(competing_blocks(&firsts, &maxes, &candidates, &scores, 2.1, 0.0), vec![1, 2]);
-        assert_eq!(competing_blocks(&firsts, &maxes, &candidates, &scores, 2.25, 0.0), Vec::<usize>::new());
-        assert_eq!(competing_blocks(&firsts, &maxes, &candidates, &scores, 2.25, 0.3), vec![1, 2]);
+        assert_eq!(competing_blocks(&firsts, &maxes, &candidates, &scores, 2.1, 0.0, None), vec![1, 2]);
+        assert_eq!(competing_blocks(&firsts, &maxes, &candidates, &scores, 2.25, 0.0, None), Vec::<usize>::new());
+        assert_eq!(competing_blocks(&firsts, &maxes, &candidates, &scores, 2.25, 0.3, None), vec![1, 2]);
         // A candidate before the first block lies in no block; one on a
         // boundary belongs to the block it starts.
-        assert_eq!(competing_blocks(&[100], &[1.0], &[5], &[9.0], 5.0, 0.0), Vec::<usize>::new());
-        assert_eq!(competing_blocks(&[100], &[1.0], &[100], &[9.0], 5.0, 0.0), vec![0]);
-        assert_eq!(competing_blocks(&[], &[], &[1], &[1.0], 0.0, 0.0), Vec::<usize>::new());
+        assert_eq!(competing_blocks(&[100], &[1.0], &[5], &[9.0], 5.0, 0.0, None), Vec::<usize>::new());
+        assert_eq!(competing_blocks(&[100], &[1.0], &[100], &[9.0], 5.0, 0.0, None), vec![0]);
+        assert_eq!(competing_blocks(&[], &[], &[1], &[1.0], 0.0, 0.0, None), Vec::<usize>::new());
     }
 
     #[test]
@@ -1337,11 +1399,74 @@ mod tests {
         let a: (&[i64], &[f64]) = (&[1, 129], &[2.0, 1.0]);
         let b: (&[i64], &[f64]) = (&[1], &[0.5]);
         let c: (&[i64], &[f64]) = (&[], &[]);
-        let selected = select_blocks(&[b, a, c], &[130], &[0.1], 2.4);
+        let selected = select_blocks(&[b, a, c], &[130], &[0.1], 2.4, None);
         // a's block 1: 1.0 + 0.5 rest < 2.4 alone, lifted 0.1 + 1.0 + 0.5 < 2.4 -> out;
         // a's block 0: 2.0 + 0.5 >= 2.4 -> in. b's block 0: 0.5 < 2.4, lift 0.1 -> out.
         assert_eq!(selected, vec![Vec::<usize>::new(), vec![0], Vec::<usize>::new()]);
-        assert_eq!(select_blocks(&[], &[1], &[1.0], 0.0), Vec::<Vec<usize>>::new());
+        assert_eq!(select_blocks(&[], &[1], &[1.0], 0.0, None), Vec::<Vec<usize>>::new());
+    }
+
+    #[test]
+    fn interval_pruned_select_score_and_count_match_explicit_candidates() {
+        let mut acc = LexicalAccumulator::new();
+        for id in 1..=512i64 {
+            let body = match id % 4 {
+                0 => "alpha beta alpha",
+                1 => "alpha gamma",
+                2 => "beta delta",
+                _ => "gamma delta alpha",
+            };
+            acc.add_doc(id, body).unwrap();
+        }
+        let (drained, summaries, rows) = drain(acc);
+        let alpha_sum = summaries.iter().find(|s| s.term == "alpha").unwrap();
+        let beta_sum = summaries.iter().find(|s| s.term == "beta").unwrap();
+        let (a_firsts, a_maxes) = decode_summary(&alpha_sum.blocks).unwrap();
+        let (b_firsts, b_maxes) = decode_summary(&beta_sum.blocks).unwrap();
+        // Two disjoint intervals with a hole carved in the middle, skipping middle blocks.
+        let intervals = [(10i64, 40i64), (350i64, 420i64)];
+        let picked = select_blocks(
+            &[(&a_firsts, &a_maxes), (&b_firsts, &b_maxes)],
+            &[],
+            &[],
+            0.0,
+            Some(&intervals),
+        );
+        // Alpha has 384 postings (3 blocks): firsts are 1, 172, 342 -> block 1 [172..341] must be pruned.
+        assert!(!picked[0].contains(&1), "middle block outside intervals must be skipped: {:?}", picked[0]);
+        assert!(picked[0].contains(&0) && picked[0].contains(&2));
+        // Empty visible intervals select nothing and score nothing.
+        assert_eq!(
+            select_blocks(&[(&a_firsts, &a_maxes)], &[], &[], 0.0, Some(&[])),
+            vec![Vec::<usize>::new()]
+        );
+
+        let terms = ["alpha", "beta"];
+        let idfs = [alpha_sum.idf, beta_sum.idf];
+        let bounds: HashMap<&str, f64> = summaries.iter().map(|s| (s.term.as_str(), s.max_weight)).collect();
+        let blocks: Vec<ScoreBlock> = rows
+            .iter()
+            .filter_map(|r| {
+                terms.iter().position(|t| *t == r.term).map(|term| ScoreBlock {
+                    term,
+                    bound: bounds[r.term.as_str()],
+                    doc_ids: &r.doc_ids,
+                    tfs: &r.tfs,
+                    dls: &r.dls,
+                })
+            })
+            .collect();
+        let explicit: Vec<i64> = (10..=40).chain(350..=420).collect();
+        let by_intervals = score(&blocks, &idfs, drained.avg_dl, 25, None, Some(&intervals));
+        let by_candidates = score(&blocks, &idfs, drained.avg_dl, 25, Some(&explicit), None);
+        assert_eq!(by_intervals, by_candidates);
+        // Intersection of candidates and visible_intervals must match set intersection.
+        let narrow = [12i64, 25, 200, 360, 415, 500];
+        let both = score(&blocks, &idfs, drained.avg_dl, 25, Some(&narrow), Some(&intervals));
+        let narrow_vis = [12i64, 25, 360, 415];
+        assert_eq!(both, score(&blocks, &idfs, drained.avg_dl, 25, Some(&narrow_vis), None));
+        assert_eq!(score(&blocks, &idfs, drained.avg_dl, 25, None, Some(&[])), vec![]);
+
     }
 
     #[test]

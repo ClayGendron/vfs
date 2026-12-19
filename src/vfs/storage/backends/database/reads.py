@@ -95,7 +95,7 @@ from vfs.storage.backends.database.rights import RIGHTS_FIELDS
 from vfs.storage.backends.database.slices import cut_projection_columns
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from concurrent.futures import Executor
 
     from sqlalchemy import ColumnElement, FromClause, Table
@@ -364,7 +364,7 @@ def observe(mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> Entr
     return EntryRow.model_construct(_fields_set=set(values), **{**_ENTRY_ROW_DEFAULTS, **values})
 
 
-def vid_of(mint: VidMint, mapping: RowMapping) -> Vid:
+def vid_of(mint: VidMint, mapping: Mapping[Any, Any]) -> Vid:
     """The vid of a fetched row: its id's stored bytes where it selected them, else its id's text, at its version."""
     if ENTRY_KEY in mapping:
         return mint.mint(mapping[ENTRY_KEY], mapping["version"])

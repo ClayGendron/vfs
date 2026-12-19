@@ -1346,3 +1346,105 @@ class _Fetched:
 
     def close(self) -> None:
         event.remove(self._engine, "after_cursor_execute", self._after)
+
+
+@pytest.mark.postgres
+class TestPostgresPathOrderedSearch:
+    """Path-ordered ordinals, posture-hole isolation and drift on Postgres."""
+
+    async def test_postgres_hole_isolation_and_drift_reconciliation(self) -> None:
+        bob = Authority.of(Principal("bob"))
+        async with server_storage("VFS_TEST_POSTGRES_URL", embedder=HashEmbeddingProvider(16)) as storage:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+            assert (await storage.set_posture(path=Path("/shared"), posture="read", authority=SYSTEM)).success
+            assert (await storage.set_posture(path=Path("/shared/hole"), posture="none", authority=SYSTEM)).success
+            assert (
+                await storage.grant(path=Path("/solo.txt"), principal="bob", level="read", authority=SYSTEM)
+            ).success
+            entries = [
+                Entry(path=Path("/shared/a_before.txt"), content="kestrel lantern alpha\n"),
+                Entry(path=Path("/shared/hole/secret.txt"), content="kestrel lantern secret hidden\n"),
+                Entry(path=Path("/shared/z_after.txt"), content="kestrel lantern omega\n"),
+                Entry(path=Path("/solo.txt"), content="kestrel lantern solo\n"),
+                Entry(path=Path("/vault/hidden.txt"), content="kestrel lantern vault\n"),
+            ]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success
+            assert (await storage.rebuild()).success
+
+            # 1. The posture hole never leaks, and the vector leg answers by its statement.
+            executed: list[str] = []
+
+            def on_exec(_conn: Any, _cur: Any, stmt: str, _params: Any, _ctx: Any, _em: Any) -> None:
+                executed.append(stmt)
+
+            event.listen(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+            try:
+                found = await storage.search(query="kestrel lantern", limit=10, authority=bob)
+            finally:
+                event.remove(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+            assert found.success is True
+            assert sorted(str(o.path) for o in found.rows) == [
+                "/shared/a_before.txt",
+                "/shared/z_after.txt",
+                "/solo.txt",
+            ]
+            assert found.lexical_stats is None
+            assert [s for s in executed if "<=>" in s]
+
+            # 2. Post-rebuild move, destroy, and delta refresh keep the visible hits exact on Postgres.
+            assert (
+                await storage.move(
+                    operations=[
+                        ResolvedPair(Path("/shared/a_before.txt"), Path("/vault/out.txt")),
+                        ResolvedPair(Path("/vault/hidden.txt"), Path("/shared/in.txt")),
+                    ],
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (await storage.delete(path=Path("/solo.txt"), authority=SYSTEM)).success
+            assert (await storage.destroy(path=Path("/.vfs/trash/solo.txt"), authority=SYSTEM)).success
+            assert (
+                await storage.write(
+                    entries=[Entry(path=Path("/shared/z_after.txt"), content="kestrel lantern refreshed\n")],
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (await storage.refresh()).success
+
+            after = await storage.search(query="kestrel lantern", limit=10, authority=bob)
+            assert after.success is True
+            assert sorted(str(o.path) for o in after.rows) == ["/shared/in.txt", "/shared/z_after.txt"]
+            assert after.lexical_stats is None
+
+            # 3. Full rebuild clears prior drift; copy(replace=True) + move to hidden /vault never returns the canary.
+            assert (
+                await storage.write(
+                    entries=[
+                        Entry(path=Path("/shared/copy_victim.txt"), content="kestrel pg_secret_canary unique\n"),
+                        Entry(path=Path("/vault/replacer.txt"), content="plain replacement text\n"),
+                    ],
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (await storage.rebuild()).success
+            tables = storage._host.tables
+            async with storage._host.engine.connect() as conn:
+                assert (await conn.execute(select(tables.lex_drift))).all() == []
+            assert (
+                await storage.copy(
+                    operations=[ResolvedPair(Path("/vault/replacer.txt"), Path("/shared/copy_victim.txt"))],
+                    replace=True,
+                    authority=SYSTEM,
+                )
+            ).success
+            assert (
+                await storage.move(
+                    operations=[ResolvedPair(Path("/shared/copy_victim.txt"), Path("/vault/copy_hidden.txt"))],
+                    authority=SYSTEM,
+                )
+            ).success
+            leak_check = await storage.search(query="pg_secret_canary", authority=bob)
+            assert leak_check.success is True
+            assert leak_check.legs is not None and leak_check.legs["lexical"]["hits"] == 0
+            assert "/vault/copy_hidden.txt" not in [str(o.path) for o in leak_check.rows]
+            assert leak_check.lexical_stats is None

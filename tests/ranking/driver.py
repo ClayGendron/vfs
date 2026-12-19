@@ -73,13 +73,15 @@ async def load_corpus(storage: DatabaseStorage, corpus: Corpus) -> Loaded:
     indexed = await storage.rebuild()
     assert indexed.success is True, indexed.errors
     tables = storage._host.tables
-    entry, chunks, index_state = tables.entry, tables.chunks, tables.index_state
+    entry, docs, index_state = tables.entry, tables.lex_docs, tables.index_state
     async with storage._host.engine.connect() as conn:
         epoch = (await conn.execute(select(index_state.c.current_gram_epoch))).scalar_one()
-        located = select(chunks.c.id, entry.c.path).select_from(
-            chunks.join(entry, entry.c.entry_id == chunks.c.entry_id)
+        located = (
+            select(docs.c.lex_ordinal, entry.c.path)
+            .select_from(docs.join(entry, entry.c.entry_id == docs.c.entry_id))
+            .where(docs.c.epoch == epoch)
         )
-        path_of = {row.id: row.path for row in await conn.execute(located)}
+        path_of = {int(row.lex_ordinal): row.path for row in await conn.execute(located)}
     return Loaded(storage, corpus, epoch, path_of)
 
 

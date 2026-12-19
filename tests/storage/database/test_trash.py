@@ -1280,7 +1280,8 @@ class TestScale:
         moved = await counted(lambda: fs.move("/m0", "/m0-moved", authority=system))
         # A directory's move ends with one seek for a live row beneath its old path; a file restore skips set updates.
         # Each named delete/restore adds 3 inserts (vfs_trash_history, subjects, entries); non-replacing move adds 0.
-        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (15, 11, 15, 11, 12, 12, 19)
+        # A delete adds one insert more, recording the file's stale base numbers for the lexical index.
+        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (15, 12, 15, 12, 12, 12, 21)
         await fs.close()
 
     async def test_a_batch_of_targets_deletes_and_restores_in_a_flat_number_of_statements(self, tmp_path) -> None:
@@ -1826,9 +1827,9 @@ class TestRequiredVid:
 
     @pytest.mark.parametrize(
         ("shape", "count"),
-        # A cascade's count holds the seek for a live row left beneath its stamp;
-        # each system delete adds 2 trash-history inserts (change + entries; 0 subjects).
-        [("file", 6), ("cascade", 8), ("empty-without-cascade", 8)],
+        # A cascade's count holds the seek for a live row left beneath its stamp; each system delete adds 2
+        # trash-history inserts (change + entries; 0 subjects) and 1 insert recording the stale files it stamped.
+        [("file", 7), ("cascade", 9), ("empty-without-cascade", 9)],
     )
     async def test_a_required_vid_adds_no_statement(self, shape: str, count: int, tmp_path) -> None:
         """Mutation guarded: a key that reads the row again, or binds itself into the claim."""

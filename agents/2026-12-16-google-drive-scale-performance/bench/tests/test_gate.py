@@ -313,6 +313,27 @@ SHAPE_CASES = [
         "ladder_search_vector_g00010_warm",
         2,
     ),
+    (
+        "aftersearch_overwrite_1000_lexical_g00001_vs_0",
+        "engine_work",
+        "aftersearch_overwrite_1000_lexical_g00001",
+        "aftersearch_0_lexical_g00001",
+        1.5,
+    ),
+    (
+        "aftersearch_passes_32_lexical_g01000_vs_passes_1",
+        "engine_work",
+        "aftersearch_passes_32_lexical_g01000",
+        "aftersearch_passes_1_lexical_g01000",
+        1.5,
+    ),
+    (
+        "aftersearch_move_1000_vector_g01000_vs_0",
+        "engine_work",
+        "aftersearch_move_1000_vector_g01000",
+        "aftersearch_0_vector_g01000",
+        1.5,
+    ),
 ]
 
 
@@ -348,7 +369,13 @@ def test_a_slow_call_fails_the_graph_size_check() -> None:
 
 
 @pytest.mark.parametrize(
-    ("verb", "rung"), [("search_vector", "g00001"), ("search_lexical", "g10000"), ("search_vector", "group1000")]
+    ("verb", "rung"),
+    [
+        ("search_vector", "g00001"),
+        ("search_lexical", "g10000"),
+        ("search_vector", "group1000"),
+        ("search_lexical", "scatter5000"),
+    ],
 )
 def test_ranked_search_spills_nothing_at_any_rung(verb: str, rung: str) -> None:
     name = f"{verb}_spills_nothing_{rung}"
@@ -435,3 +462,24 @@ def test_an_accepted_shape_passes() -> None:
     verdicts = check_shapes(_wide(9.0), _wide(1.0), accepted=accepted)
     assert _kinds(verdicts)[("wide_glob_prefix", "engine_work")] == "accepted"
     assert not failed(verdicts)
+
+
+def test_every_search_after_writes_is_checked_against_the_same_search_after_none() -> None:
+    shapes = {s.name: s for s in SHAPES}
+    for change in ("overwrite_1000", "move_1000"):
+        for search in ("lexical", "vector", "hybrid"):
+            for rung in ("g00001", "g01000"):
+                shape = shapes[f"aftersearch_{change}_{search}_{rung}_vs_0"]
+                assert shape.top == (f"aftersearch_{change}_{search}_{rung}",)
+                assert shape.bottom == (f"aftersearch_0_{search}_{rung}",)
+                assert (shape.count, shape.bound) == ("engine_work", 1.5)
+
+
+def test_every_search_after_32_partial_passes_is_checked_against_the_same_search_after_one() -> None:
+    shapes = {s.name: s for s in SHAPES}
+    for search in ("lexical", "vector", "hybrid"):
+        for rung in ("g00001", "g01000"):
+            shape = shapes[f"aftersearch_passes_32_{search}_{rung}_vs_passes_1"]
+            assert shape.top == (f"aftersearch_passes_32_{search}_{rung}",)
+            assert shape.bottom == (f"aftersearch_passes_1_{search}_{rung}",)
+            assert (shape.count, shape.bound) == ("engine_work", 1.5)

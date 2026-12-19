@@ -1,0 +1,5 @@
+   ('step1:regrant', 8, 'SHORT', 0, 8, [{'window': 32, 'found': 0}])
+   ('step2:movehidden', 3, 'SHORT', 0, 3, [{'window': 32, 'found': 0}])
+   ('step2:movehidden', 8, 'SHORT', 0, 8, [{'window': 32, 'found': 0}])
+   ('step3:movedir', 3, 'SHORT', 0, 3, [{'window': 32, 'found': 0}])
+   ('step3:movedir', 8, 'SHORT', 0, 8, [{'window': 32, 'found': 0}])

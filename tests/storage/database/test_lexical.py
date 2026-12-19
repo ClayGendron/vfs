@@ -5,7 +5,7 @@ probe, the batch budgets, and the BM25 fidelity referees on sqlite.
 
 from __future__ import annotations
 
-import inspect
+from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
@@ -18,16 +18,18 @@ from tests.support.loop_ticks import LoopTicker
 from tests.support.oracles.lexical import pure_score_blocks, pure_tokenize
 from tests.support.oracles.postings import decode_postings, decode_varints
 from tests.support.statements import is_statistics_statement
+from vfs.authority import Authority, Principal
 from vfs.models import Entry
 from vfs.models import lexical as lexical_model
 from vfs.models.lexical import BM25_B, BM25_K1, SummaryRow, decode_summary, idf, term_weight
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import Path
 from vfs.results import ErrorKind
+from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, indexing
 from vfs.storage.backends.database import lexical as lexical_store
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE
-from vfs.storage.backends.database.lexical import TermStatistics, lexical_stats
+from vfs.storage.backends.database.lexical import PageKey, TermStatistics, lexical_stats
 from vfs.storage.backends.database.seams import installed
 
 BODIES = {
@@ -83,12 +85,29 @@ async def _seed_lexical_rows(storage: DatabaseStorage, epoch: int) -> None:
                 }
             ],
         )
-        await conn.execute(tables.lex_docs.insert(), [{"epoch": epoch, "chunk_id": 1, "entry_id": "0" * 26, "dl": 1}])
+        await conn.execute(
+            tables.lex_docs.insert(), [{"epoch": epoch, "chunk_id": 1, "entry_id": "0" * 26, "dl": 1, "lex_ordinal": 1}]
+        )
+        await conn.execute(
+            tables.lex_entry_ranges.insert(),
+            [
+                {
+                    "epoch": epoch,
+                    "entry_path": "/seeded.txt",
+                    "entry_id": "0" * 26,
+                    "ord_lo": 1,
+                    "ord_hi": 1,
+                    "entry_dl": 1,
+                    "prefix_chunks": 1,
+                    "prefix_dl": 1,
+                }
+            ],
+        )
 
 
 def _lexical_tables(storage: DatabaseStorage) -> tuple[Any, ...]:
     tables = storage._host.tables
-    return (tables.lex_docs, tables.lex_postings, tables.lex_df, tables.lex_stats)
+    return (tables.lex_docs, tables.lex_entry_ranges, tables.lex_postings, tables.lex_df, tables.lex_stats)
 
 
 class _Observed:
@@ -242,14 +261,17 @@ class TestBuild:
         assert dfs["rows"] == 2  # df counts the two live bodies only
         await storage.close()
 
-    def test_the_build_page_reads_the_chunk_table_alone(self) -> None:
+    def test_the_build_page_reads_no_entry_flag(self) -> None:
         """Guards: the build's page given back the entry terms, so the lexical feed re-tests the flags the
-        posting scan already read."""
-        assert "profile" not in inspect.signature(lexical_store.lexical_scan_page).parameters
-        page = lexical_store.lexical_scan_page(build_vfs_tables(), after=1_000)
-        for dialect in (sqlite.dialect(), postgresql.dialect()):
-            sql = str(page.compile(dialect=dialect))
-            assert "vfs_chunks" in sql and "vfs_entries" not in sql, (dialect.name, sql)
+        posting scan already read, or a list of entries, so it grows a statement a page of them."""
+        tables = build_vfs_tables()
+        flags = ("chunked", "indexable", "encoded", "deleted_at", "indexed_epoch")
+        for profile, dialect in ((SQLITE, sqlite.dialect()), (POSTGRESQL, postgresql.dialect())):
+            for after in (None, PageKey("/a", 0, None), PageKey("/a", 0, 3)):
+                sql = str(lexical_store.lexical_scan_page(tables, profile, after).compile(dialect=dialect))
+                assert "vfs_chunks" in sql and "vfs_entries" in sql, (dialect.name, sql)
+                assert not any(flag in sql for flag in flags) and " IN (" not in sql, (dialect.name, sql)
+                assert ("LATERAL" in sql) == (profile is POSTGRESQL), (dialect.name, sql)
 
     async def test_the_build_cpu_hops_through_the_offload_pool(self, tmp_path, monkeypatch) -> None:
         hops: list[str] = []
@@ -313,7 +335,7 @@ class TestFingerprint:
         await storage.close()
 
     def test_the_declared_format_version(self) -> None:
-        assert indexing.INDEX_FORMAT_VERSION == 4
+        assert indexing.INDEX_FORMAT_VERSION == 5
         assert "tokenizer=1" in lexical_model.options_fingerprint()
 
 
@@ -431,6 +453,7 @@ class TestBatchBudgets:
             by_table.setdefault(table, []).append(rows)
         assert by_table["vfs_lex_stats"] == [1]
         assert by_table["vfs_lex_docs"] == [2, 1]  # three chunks at a budget of two
+        assert by_table["vfs_lex_entry_ranges"] == [2, 1]
         assert all(rows <= 2 for rows in by_table["vfs_lex_df"]) and len(by_table["vfs_lex_df"]) > 1
         assert all(rows <= 2 for rows in by_table["vfs_lex_postings"]) and len(by_table["vfs_lex_postings"]) > 1
         await storage.close()
@@ -462,8 +485,10 @@ class TestBatchBudgets:
                 pages.append(statement)
 
         assert (await storage.rebuild()).success is True
-        assert len(pages) == len(BODIES) + 1  # one row per page plus the empty page
-        assert all("LIMIT" in p and "vfs_chunks.id >" in p for p in pages)
+        async with storage._host.engine.connect() as conn:
+            rows = (await conn.execute(select(func.count()).select_from(storage._host.tables.entry))).scalar_one()
+        assert len(pages) == rows + 1  # one row per page, a file's chunk or an entry with none, plus the empty page
+        assert all("LIMIT" in p and "(vfs_entries.path, vfs_entries.name_generation) >" in p for p in pages[1:])
         await storage.close()
 
     def test_the_declared_budgets(self) -> None:
@@ -537,23 +562,30 @@ class TestDeltaStatistics:
             slots = (await session.execute(select(df.c.epoch, df.c.term, df.c.idf, df.c.blocks))).all()
             blocks = (await session.execute(select(postings))).all()
         assert len(live) == 3 and stats.avg_dl == (await _corpus(storage, 1))[1]
+        base_epoch = live[0]
         held = [row for row in slots if row.term in present]
-        index = {(row.epoch, row.term): position for position, row in enumerate(held)}
-        maxima = {(row.epoch, row.term): decode_summary(bytes(row.blocks)).max_weights for row in slots}
-        oracle_blocks = [
-            lexical_model.ScoreBlock(
-                index[(row.epoch, row.term)],
-                maxima[(row.epoch, row.term)][row.block_no],
-                bytes(row.doc_ids),
-                bytes(row.tfs),
-                bytes(row.dls),
-            )
-            for row in blocks
-            if (row.epoch, row.term) in index
-        ]
-        idfs = [row.idf for row in held]
         assert len(held) > len(present)  # a term held by more than one segment is more than one slot
-        assert ranked == pure_score_blocks(oracle_blocks, idfs, stats.avg_dl, 10)
+        maxima = {(row.epoch, row.term): decode_summary(bytes(row.blocks)).max_weights for row in slots}
+
+        def oracle_for(is_base: bool) -> list[lexical_store.SegmentHit]:
+            seg = [row for row in held if (row.epoch == base_epoch) is is_base]
+            idx = {(row.epoch, row.term): pos for pos, row in enumerate(seg)}
+            seg_blocks = [
+                lexical_model.ScoreBlock(
+                    idx[(row.epoch, row.term)],
+                    maxima[(row.epoch, row.term)][row.block_no],
+                    bytes(row.doc_ids),
+                    bytes(row.tfs),
+                    bytes(row.dls),
+                )
+                for row in blocks
+                if (row.epoch, row.term) in idx
+            ]
+            hits = pure_score_blocks(seg_blocks, [row.idf for row in seg], stats.avg_dl, 10)
+            return [lexical_store.SegmentHit(is_base, doc_id, score) for doc_id, score in hits]
+
+        expected = sorted(oracle_for(True) + oracle_for(False), key=lambda h: (-h.score, not h.is_base, h.doc_id))[:10]
+        assert ranked == expected
         await storage.close()
 
     def test_a_slot_bound_fetches_a_superset_of_the_flat_bound(self) -> None:
@@ -587,3 +619,120 @@ class TestDeltaStatistics:
         assert "json_each" in sq_sql and "CROSS JOIN" in sq_sql
         assert "ANY (" in pg_sql
         assert " IN (" in gen_sql and "json_each" not in gen_sql and "ANY (" not in gen_sql
+
+
+class TestDriftTracking:
+    async def test_record_stale_keeps_a_row_there_and_writes_nothing_on_the_generic_floor(self, tmp_path) -> None:
+        storage = await _seeded(tmp_path)
+        tables, host = storage._host.tables, storage._host
+        statements: list[str] = []
+        e1 = "01ARZ3NDEKTSV4RRFFQ69G5FA1"
+        e2 = "01ARZ3NDEKTSV4RRFFQ69G5FA2"
+        e3 = "01ARZ3NDEKTSV4RRFFQ69G5FA3"
+
+        @event.listens_for(host.engine.sync_engine, "before_cursor_execute")
+        def record(conn, cursor, statement, parameters, context, executemany) -> None:
+            statements.append(statement)
+
+        async with host.session_factory() as session:
+            await lexical_store.record_stale(session, tables, SQLITE, 30, [])
+            assert statements == []
+            # The upsert path keeps a row already there, within a call and across calls.
+            await lexical_store.record_stale(session, tables, SQLITE, 30, [(e1, "/x"), (e1, "/x"), (e2, "/y")])
+            await lexical_store.record_stale(session, tables, SQLITE, 30, [(e2, "/y"), (e1, "/z")])
+            # The generic floor sends no range, so it records nothing.
+            statements.clear()
+            await lexical_store.record_stale(session, tables, GENERIC, 30, [(e3, "/w")])
+            assert statements == []
+            await session.commit()
+        drift = tables.lex_drift
+        async with host.engine.connect() as conn:
+            rows = (await conn.execute(select(drift.c.entry_id, drift.c.path).where(drift.c.epoch == 0))).all()
+        assert sorted(tuple(row) for row in rows) == [(e1, "/x"), (e1, "/z"), (e2, "/y")]
+        await storage.close()
+
+    async def test_the_engine_side_recorders_send_nothing_for_no_file_nor_on_the_generic_floor(self, tmp_path) -> None:
+        storage = await _seeded(tmp_path)
+        tables, host = storage._host.tables, storage._host
+        statements: list[str] = []
+        held = "01ARZ3NDEKTSV4RRFFQ69G5FA1"
+
+        @event.listens_for(host.engine.sync_engine, "before_cursor_execute")
+        def record(conn, cursor, statement, parameters, context, executemany) -> None:
+            statements.append(statement)
+
+        async with host.session_factory() as session:
+            for profile, roots in ((SQLITE, []), (GENERIC, [held])):
+                at = datetime.now(UTC)
+                await lexical_store.record_trashed_beneath(session, tables, profile, 30, roots, at)
+                await lexical_store.record_indexed(session, tables, profile, 30, roots)
+            assert statements == []
+            await lexical_store.record_indexed(session, tables, SQLITE, 30, [held])
+            assert [sql.split()[0] for sql in statements] == ["BEGIN", "INSERT"]
+        await storage.close()
+
+    async def test_a_pass_a_delete_and_a_move_record_where_base_numbers_are_stale_and_a_rebuild_reclaims_them(
+        self, tmp_path
+    ) -> None:
+        storage = await _seeded(tmp_path)
+        tables, host = storage._host.tables, storage._host
+        drift = tables.lex_drift
+
+        async def held() -> list[tuple[int, str]]:
+            async with host.engine.connect() as conn:
+                return sorted(tuple(row) for row in await conn.execute(select(drift.c.epoch, drift.c.path)))
+
+        assert (await storage.write(entries=[Entry(path=Path("/new.txt"), content="fresh delta words\n")])).success
+        assert (await storage.write(entries=[Entry(path=Path("/a.py"), content="replaced alpha words\n")])).success
+        # A write records nothing: the pass that posts it records where it indexed each file.
+        assert await held() == []
+        assert (await storage.refresh()).success
+        assert await held() == [(0, "/a.py"), (0, "/new.txt")]
+        assert (await storage.delete(paths=[Path("/b.py")])).success
+        assert await held() == [(0, "/a.py"), (0, "/b.py"), (0, "/new.txt")]
+        moved = [ResolvedPair(src=Path("/c.md"), dest=Path("/c_moved.md"))]
+        assert (await storage.move(operations=moved)).success
+        assert await held() == [(0, "/a.py"), (0, "/b.py"), (0, "/c.md"), (0, "/c_moved.md"), (0, "/new.txt")]
+        assert (await storage.rebuild()).success
+        assert await held() == []
+        await storage.close()
+
+    def test_sealing_is_one_statement_on_postgres_and_two_elsewhere(self) -> None:
+        drift = build_vfs_tables().lex_drift
+        (dropped,) = lexical_store._sealing_statements(drift, POSTGRESQL, None)
+        assert str(dropped.compile(dialect=postgresql.dialect())).startswith("DELETE FROM vfs_lex_drift")
+        (sealed,) = lexical_store._sealing_statements(drift, POSTGRESQL, 4)
+        sql = str(sealed.compile(dialect=postgresql.dialect()))
+        assert "DELETE FROM vfs_lex_drift" in sql and "RETURNING" in sql and "ON CONFLICT DO NOTHING" in sql
+        moved, cleared = lexical_store._sealing_statements(drift, SQLITE, 4)
+        sql = str(moved.compile(dialect=sqlite.dialect()))
+        assert sql.startswith("INSERT INTO vfs_lex_drift") and "ON CONFLICT DO NOTHING" in sql
+        assert str(cleared.compile(dialect=sqlite.dialect())).startswith("DELETE FROM vfs_lex_drift")
+        (dropped,) = lexical_store._sealing_statements(drift, GENERIC, 4)
+        assert str(dropped.compile(dialect=sqlite.dialect())).startswith("DELETE FROM vfs_lex_drift")
+
+    async def test_reconcile_drift_returns_early_when_drifted_entries_not_in_base(self, tmp_path) -> None:
+        storage = await _seeded(tmp_path)
+        tables, host = storage._host.tables, storage._host
+        system = Authority.system()
+        bob = Authority.of(Principal("bob"))
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=system)).success
+        assert (await storage.grant(path=Path("/a.py"), principal="bob", level="read", authority=system)).success
+        assert (await storage.grant(path=Path("/delta.py"), principal="bob", level="read", authority=system)).success
+        # A delta-only file moved: its row finds its numbers in the delta, not in the base.
+        assert (
+            await storage.write(entries=[Entry(path=Path("/delta.py"), content="delta_only_token\n")], authority=system)
+        ).success
+        assert (await storage.refresh()).success
+        assert (
+            await storage.move(
+                operations=[ResolvedPair(src=Path("/delta.py"), dest=Path("/delta_moved.py"))], authority=system
+            )
+        ).success
+        async with host.engine.connect() as conn:
+            drifted = (await conn.execute(select(tables.lex_drift.c.path))).scalars().all()
+        assert sorted(drifted) == ["/delta.py", "/delta_moved.py"]
+        res = await storage.search(query="PostingsBuilder", limit=5, authority=bob)
+        assert res.success is True
+        assert [str(hit.path) for hit in res.rows] == ["/a.py"]
+        await storage.close()

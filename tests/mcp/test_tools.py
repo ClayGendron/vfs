@@ -352,6 +352,18 @@ async def test_non_pageable_verb_schemas_and_dispatch_enforce_wire_ceilings(
     assert [call["limit"] for call in seen_search] == [5]
 
 
+async def test_a_search_reply_over_the_wire_holds_no_statistics(
+    verbs_fs: AsyncVirtualFileSystem, verbs_app: Any
+) -> None:
+    """Guards the export of a df over the wire: a named caller's search reply carries ``legs`` and no statistics."""
+    [root] = verbs_fs.mounts()
+    assert isinstance(root.storage, InMemoryStorage) and (await root.storage.rebuild()).success
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
+        reply = (await session.call_tool("search", {"query": "v1 other", "limit": 5})).structured_content
+    assert reply is not None and reply["rows"] and "legs" in reply
+    assert "lexical_stats" not in reply
+
+
 async def test_a_wire_bound_refusal_names_its_field_as_every_other_refusal_of_an_argument_does(
     verbs_app: Any,
 ) -> None:

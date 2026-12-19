@@ -1330,6 +1330,8 @@ class TestHiddenRoadCost:
         for deleted in (0, _DELETED):
             async with _engine_storage(engine, tmp_path / str(deleted)) as storage:
                 await _hidden_world(storage, deleted)
+                # The plan the steps follow depends on whether the statistics pass has run.
+                await storage._host.settle_statistics()
                 costs.append(await _listing_cost(storage, monkeypatch, verb))
         (answered, statements, returned, steps), (answered_after, statements_after, returned_after, steps_after) = costs
         assert (answered, statements, returned) == (answered_after, statements_after, returned_after)

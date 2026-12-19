@@ -305,18 +305,22 @@ def score_blocks(
     k: int,
     *,
     candidates: Sequence[int] | None = None,
+    visible_intervals: Sequence[tuple[int, int]] | None = None,
 ) -> list[tuple[int, float]]:
     """BM25 top-``k`` over fetched blocks as ``(chunk_id, score)``,
     ``score DESC, chunk_id ASC`` — from the engine.
 
     ``idfs`` is indexed by each block's ``term``; ``candidates``, when
-    given, is a sorted id sequence the ranking is restricted to. The
-    engine accumulates in a fixed order (terms by descending bound, then
-    block order, then posting order), so its sums are reproducible and
-    the oracle's match them.
+    given, is a sorted id sequence the ranking is restricted to;
+    ``visible_intervals``, when given, is a sorted, disjoint sequence of
+    inclusive ``(lo, hi)`` ordinal ranges the ranking is restricted to.
+    The engine accumulates in a fixed order (terms by descending bound,
+    then block order, then posting order), so its sums are reproducible
+    and the oracle's match them.
     """
     raw = None if candidates is None else _packed("q", candidates)
-    return extension().lexical_score(list(blocks), list(idfs), avg_dl, k, raw)
+    packed_intervals = None if visible_intervals is None else _packed_intervals(visible_intervals)
+    return extension().lexical_score(list(blocks), list(idfs), avg_dl, k, raw, packed_intervals)
 
 
 def select_blocks(
@@ -324,6 +328,8 @@ def select_blocks(
     candidates: Sequence[int],
     scores: Sequence[float],
     theta: float,
+    *,
+    visible_intervals: Sequence[tuple[int, int]] | None = None,
 ) -> list[list[int]]:
     """Per term, the block numbers that can still change a top-k — from the engine.
 
@@ -334,16 +340,21 @@ def select_blocks(
     maximum) clears ``theta`` — the current k-th score, ``0.0`` while
     fewer than k candidates exist — on its own, or when the best-scored
     candidate inside its id range would cross ``theta`` with that lift.
+    When ``visible_intervals`` is given (sorted, disjoint inclusive
+    ``(lo, hi)`` ranges), any block whose ordinal span does not overlap
+    a visible interval is pruned before checking ``theta``.
     ``candidates`` is sorted with ``scores`` aligned; each lies in at
     most one block per term, so the answer is bounded by their count.
     The arrays cross the seam packed, once per query, and are read in
     place on the other side.
     """
+    packed_intervals = None if visible_intervals is None else _packed_intervals(visible_intervals)
     return extension().select_blocks(
         [(summary.first_ids.tobytes(), summary.max_weights.tobytes()) for summary in summaries],
         _packed("q", candidates),
         _packed("d", scores),
         theta,
+        packed_intervals,
     )
 
 
@@ -357,6 +368,15 @@ def _packed(code: str, values: Sequence[int] | Sequence[float]) -> bytes:
     if isinstance(values, array) and values.typecode == code:
         return values.tobytes()
     return array(code, values).tobytes()
+
+
+def _packed_intervals(intervals: Sequence[tuple[int, int]]) -> bytes:
+    """Pack ``(lo, hi)`` inclusive int64 ranges as interleaved native-endian bytes."""
+    flat = array("q")
+    for lo, hi in intervals:
+        flat.append(lo)
+        flat.append(hi)
+    return flat.tobytes()
 
 
 def _append_varint(out: bytearray, value: int) -> None:

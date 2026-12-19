@@ -277,7 +277,7 @@ class TestSeamGate:
         """Guards: a binding surface added without bumping the seam. The version and the surface it names are
         pinned side by side, so a new surface is added to this list in the same change that bumps the version.
         """
-        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 23
+        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 24
         assert callable(_native.hash_embedding) and callable(_native.hash_embedding_batch)
         assert callable(_native.line_diff_stats) and callable(_native.line_diff_stats_batch)
         assert _native.DIFF_MAX_EDIT_DISTANCE == 4_096 and _native.DIFF_MAX_CHANGED_BYTES == 2 * 1024 * 1024
@@ -653,6 +653,55 @@ class TestLexicalKernels:
             assert select_blocks(summaries, candidates, scores, theta) == oracle_select_blocks(
                 raw, candidates, scores, theta
             )
+
+    def test_interval_pruned_select_score_and_count_match_oracles(self) -> None:
+        """Interval-pruned block selection and BM25 scoring match the pure oracles bit-for-bit."""
+        rng = random.Random(144)
+        for _ in range(100):
+            raw = []
+            for _term in range(rng.randint(1, 5)):
+                count = rng.randint(0, 30)
+                firsts = sorted(rng.sample(range(1, 10_000), count))
+                raw.append((firsts, [rng.random() * 5 for _ in range(count)]))
+            summaries = [decode_summary(encode_summary(firsts, maxes)) for firsts, maxes in raw]
+            candidates = sorted(rng.sample(range(0, 10_500), rng.randint(0, 30)))
+            scores = [rng.random() * 8 for _ in candidates]
+            theta = rng.random() * 6
+            pts = sorted(rng.sample(range(1, 10_500), rng.randint(0, 8) * 2))
+            intervals = [(pts[i], pts[i + 1]) for i in range(0, len(pts), 2)]
+            assert select_blocks(
+                summaries, candidates, scores, theta, visible_intervals=intervals
+            ) == oracle_select_blocks(raw, candidates, scores, theta, visible_intervals=intervals)
+
+        # Score parity across a spanning multi-block corpus with holes and candidate intersection.
+        builder = _native.LexicalBuilder()
+        builder.add_docs(LEXICAL_CORPORA["spanning"])
+        (_n, avg_dl), summaries_map, rows = _drain_lexical(builder)
+        ids = [doc_id for doc_id, _ in LEXICAL_CORPORA["spanning"]]
+        mid = len(ids) // 2
+        interval_sets: list[list[tuple[int, int]]] = [
+            [],
+            [(ids[0], ids[10]), (ids[mid], ids[-10])],
+            [(ids[5], ids[5]), (ids[128], ids[140]), (ids[-20], ids[-1])],
+        ]
+        for query in ("shared filler2", "run xx filler4 filler1"):
+            blocks, idfs = _score_blocks_for(query, summaries_map, rows)
+            for intervals in interval_sets:
+                for candidates in (None, ids[::2], ids[:0]):
+                    expected = pure_score_blocks(
+                        blocks, idfs, avg_dl, 15, candidates=candidates, visible_intervals=intervals
+                    )
+                    assert (
+                        score_blocks(blocks, idfs, avg_dl, 15, candidates=candidates, visible_intervals=intervals)
+                        == expected
+                    )
+
+    def test_invalid_visible_intervals_are_refused(self) -> None:
+        with pytest.raises(ValueError, match="whole int64 pairs"):
+            _native.lexical_score([], [], 1.0, 1, None, b"\x00" * 8)
+        for bad in ([(10, 5)], [(1, 10), (10, 20)], [(20, 30), (1, 10)]):
+            with pytest.raises(ValueError, match="sorted, disjoint, and non-empty"):
+                score_blocks([], [], 1.0, 1, visible_intervals=bad)
 
 
 class TestLexicalBuilderContract:

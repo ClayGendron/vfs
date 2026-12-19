@@ -342,6 +342,18 @@ class DialectProfile:
     a rival writer may need a second attempt during it, and the named
     direction, one table per pass above a declared size, has no cap.
 
+    ``rebuild_settling`` holds the statements a rebuild sends, outside
+    any transaction, for the range table a partial caller's reach
+    seeks once a span, once the old epochs are reclaimed, formatted
+    with the table's quoted name. Postgres reads an index alone only on
+    pages its visibility map marks all-visible, which a fresh epoch's
+    rows are not until a vacuum passes: its ``VACUUM (TRUNCATE false)``
+    marks them, under a lock that leaves reads and writes running, and
+    with no truncation, whose lock would make reads wait. The stale
+    table holds a day's rows written after it, so its own vacuum is
+    the engine's. SQLite's key B-tree holds every row, so it, and the
+    generic floor, send none.
+
     ``rarity_hint`` names the engine's planner hint for a term that is
     rarely true, a function wrapping the term that costs nothing to
     evaluate — SQLite's ``unlikely()``. The overlay fetch's ``NOT
@@ -443,6 +455,7 @@ class DialectProfile:
     scope_facts_beside_fan: bool = False
     folded_residual: bool = False
     statistics_listing: str | None = None
+    rebuild_settling: tuple[str, ...] = ()
     rarity_hint: str | None = None
     probe_entry_filter: bool = False
     live_index_hint: str | None = None
@@ -582,6 +595,7 @@ POSTGRESQL: Final = DialectProfile(
     creates_schema=True,
     # Measured: the lateral join seeks once a target at a full chunk, where the scalar form scans the table.
     target_seek="lateral",
+    rebuild_settling=("VACUUM (TRUNCATE false) {table}",),
     bytewise_keys=True,
     oldest_server=(15,),
     claim_lock_wait_ms=1_000,

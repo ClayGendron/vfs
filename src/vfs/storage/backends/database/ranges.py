@@ -60,6 +60,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from sqlalchemy import (
     ARRAY,
+    Boolean,
     Text,
     and_,
     any_,
@@ -109,11 +110,17 @@ _SLASH: Final = literal_column("'/'", Text)
 _ZERO: Final = literal_column("'0'", Text)
 _LEVELS: Final = {level: literal_column(f"'{level}'") for level in GRANTABLE_LEVELS}
 
+# PostgreSQL names a range type's multirange by putting "multirange" where its name says "range".
+_PATH_MULTIRANGE_TYPE: Final = PATH_RANGE_TYPE.replace("range", "multirange")
+
 # ``OFFSET 0`` keeps a subquery whole on Postgres: the planner plans it alone and cannot flatten or turn it.
 _FENCE: Final = literal_column("0")
 
 NO_PIECES: Final = Pieces((), ())
 """No path at all."""
+
+Span = tuple[str, str, bool]
+"""Paths from a low bound, inclusive, up to a high one, inclusive when the flag is set and exclusive when not."""
 
 
 class GrantsRead(NamedTuple):
@@ -238,7 +245,7 @@ def hole_free(path: ColumnElement[Any], holes: Pieces, profile: DialectProfile) 
     return and_(*terms)
 
 
-_FULL_PIECES_TUPLE: tuple[tuple[str, ...], tuple[tuple[str, str], ...]] = (("/",), (("/", "0"),))
+FULL_PIECES_TUPLE: tuple[tuple[str, ...], tuple[tuple[str, str], ...]] = (("/",), (("/", "0"),))
 
 
 def in_pieces(path: ColumnElement[Any], found: Pieces, profile: DialectProfile) -> ColumnElement[bool]:
@@ -322,7 +329,7 @@ def row_visible(
     full_owners: list[str] = []
     partial_groups: dict[Pieces, list[str]] = {}
     for owner, found in owner_pieces:
-        if (found.points, found.opens) == _FULL_PIECES_TUPLE:
+        if (found.points, found.opens) == FULL_PIECES_TUPLE:
             full_owners.append(owner)
         elif found.points or found.opens:
             partial_groups.setdefault(found, []).append(owner)
@@ -332,7 +339,7 @@ def row_visible(
         terms.append(entry.c.everyone_level >= need)
         binds += 1
     if full_owners:
-        terms.append(_one_of(entry.c.owner_id, full_owners, profile))
+        terms.append(one_of(entry.c.owner_id, full_owners, profile))
         binds += 1
     if include_directories:
         terms.append(entry.c.kind == "directory")
@@ -342,10 +349,10 @@ def row_visible(
         binds += 1 + _hole_free_binds(holes, profile)
     for found, owners in partial_groups.items():
         pred, pred_binds = in_pieces_counted(entry.c.path, found, profile)
-        terms.append(and_(_one_of(entry.c.owner_id, owners, profile), pred))
+        terms.append(and_(one_of(entry.c.owner_id, owners, profile), pred))
         binds += 1 + pred_binds
     if read is not None:
-        pred, pred_binds = _in_restated_grants(entry.c.path, read, profile)
+        pred, pred_binds = in_restated_grants(entry.c.path, read, profile)
         terms.append(pred)
         binds += pred_binds
     elif span_pieces.points or span_pieces.opens:
@@ -364,6 +371,38 @@ def held_between(read: GrantsRead, lo: ColumnElement[Any], hi: ColumnElement[Any
     """
     prefix = read.grants.c.path_prefix
     return _held_where(read, [prefix > lo, prefix < hi])
+
+
+def restated_hulls(read: GrantsRead) -> FromClause:
+    """The caller's spans as *read* restates them, one hull a grant, one range of paths a row in column ``r``.
+
+    A grant's hull runs from its prefix up to, and not including, the
+    prefix with a ``0`` for its trailing ``/``: the prefix, its subtree,
+    and the siblings that sort between them, such as ``P.bak``. The
+    widened pieces are added, the sealed ones taken out and the joined
+    ones added, in the resolver's order, so the ranges hold every path
+    the caller may read and perhaps some it may not: a statement seeks
+    each once without being sent the caller's pieces, and tests what it
+    must hold exactly with :func:`in_restated_grants`.
+    """
+    schema = read.grants.schema
+    held = _held(read, None).subquery("mine")
+    stem = func.rtrim(held.c.prefix, _SLASH, type_=Text)
+    hulls = func.range_agg(_PathRange(held.c.prefix, stem.concat(_ZERO), "[)", schema))
+    return _restated(read, select(hulls).select_from(held).scalar_subquery(), name="restated")
+
+
+def restated_pieces(read: GrantsRead) -> FromClause:
+    """The caller's pieces as *read* restates them, exactly, one range of paths a row in column ``r``.
+
+    Each grant is its prefix, a range of one path, and its subtree, the
+    paths from the prefix and a ``/`` up to the prefix and a ``0``; no
+    sibling that sorts between them, such as ``P.bak``, is held. The
+    widened, sealed and joined pieces are applied as by
+    :func:`restated_hulls`, so the ranges are the caller's own pieces,
+    sorted and disjoint.
+    """
+    return _restated(read, _multirange(read, None), name="exact")
 
 
 def range_counts(entry: Table, opens: Sequence[Open], profile: DialectProfile) -> Select[Any]:
@@ -430,6 +469,27 @@ def _render_path_range(element: _PathRange, compiler: SQLCompiler, **kw: Any) ->
     return f"{owner}{PATH_RANGE_TYPE}({lower}, {upper}, '{element.bounds}')"
 
 
+class _PathMultirange(ColumnElement[Any]):
+    """Ranges of paths as one multirange of the grants table's schema: ``vfs_path_multirange(r1, r2, ...)``."""
+
+    type = NullType()
+    _traverse_internals = [  # noqa: RUF012
+        ("ranges", InternalTraversal.dp_clauseelement_tuple),
+        ("schema", InternalTraversal.dp_string),
+    ]
+
+    def __init__(self, ranges: tuple[_PathRange, ...], schema: str | None) -> None:
+        self.ranges = ranges
+        self.schema = schema
+
+
+@compiles(_PathMultirange)
+def _render_path_multirange(element: _PathMultirange, compiler: SQLCompiler, **kw: Any) -> str:
+    owner = "" if element.schema is None else f"{compiler.preparer.quote_schema(element.schema)}."
+    ranges = ", ".join(compiler.process(found, **kw) for found in element.ranges)
+    return f"{owner}{_PATH_MULTIRANGE_TYPE}({ranges})"
+
+
 # ---------------------------------------------------------------------------
 # The range-source rows
 # ---------------------------------------------------------------------------
@@ -447,15 +507,33 @@ def point_rows(
     return rows, rows.c.value
 
 
-def open_rows(opens: Sequence[Open], source: RangeSource) -> tuple[FromClause, ColumnElement[Any], ColumnElement[Any]]:
+def open_rows(
+    opens: Sequence[Open], source: RangeSource, *, alias: str = _OPENS_ALIAS
+) -> tuple[FromClause, ColumnElement[Any], ColumnElement[Any]]:
     """*opens* as rows from one bind (two on Postgres), and the columns holding each bound."""
     if source == "unnest":
         lows = bindparam(None, [lo for lo, _ in opens], type_=ARRAY(Text))
         highs = bindparam(None, [hi for _, hi in opens], type_=ARRAY(Text))
-        rows = func.unnest(lows, highs).table_valued("lo", "hi", name=_OPENS_ALIAS).render_derived()
+        rows = func.unnest(lows, highs).table_valued("lo", "hi", name=alias).render_derived()
         return rows, collate(rows.c.lo, "C"), collate(rows.c.hi, "C")
-    rows = func.json_each(json.dumps([list(pair) for pair in opens])).table_valued("value", name=_OPENS_ALIAS)
+    rows = func.json_each(json.dumps([list(pair) for pair in opens])).table_valued("value", name=alias)
     return rows, func.json_extract(rows.c.value, "$[0]"), func.json_extract(rows.c.value, "$[1]")
+
+
+def span_rows(
+    spans: Sequence[Span], source: RangeSource, *, alias: str
+) -> tuple[FromClause, ColumnElement[Any], ColumnElement[Any], ColumnElement[Any]]:
+    """*spans* as rows from one bind (three on Postgres), and the columns of each bound and of its closed flag."""
+    if source == "unnest":
+        lows = bindparam(None, [lo for lo, _hi, _closed in spans], type_=ARRAY(Text))
+        highs = bindparam(None, [hi for _lo, hi, _closed in spans], type_=ARRAY(Text))
+        shut = bindparam(None, [closed for _lo, _hi, closed in spans], type_=ARRAY(Boolean))
+        rows = func.unnest(lows, highs, shut).table_valued("lo", "hi", "closed", name=alias).render_derived()
+        return rows, collate(rows.c.lo, "C"), collate(rows.c.hi, "C"), rows.c.closed
+    packed = json.dumps([[lo, hi, int(closed)] for lo, hi, closed in spans])
+    rows = func.json_each(packed).table_valued("value", name=alias)
+    value = rows.c.value
+    return rows, func.json_extract(value, "$[0]"), func.json_extract(value, "$[1]"), func.json_extract(value, "$[2]")
 
 
 # ---------------------------------------------------------------------------
@@ -560,7 +638,7 @@ def _range_select(
     return select(*columns).select_from(pinned_join(rows, entry, on, profile))
 
 
-def _one_of(column: ColumnElement[Any], values: Sequence[str], profile: DialectProfile) -> ColumnElement[bool]:
+def one_of(column: ColumnElement[Any], values: Sequence[str], profile: DialectProfile) -> ColumnElement[bool]:
     """*column* matches one of *values*: one bound value however many there are."""
     if len(values) == 1:
         return column == values[0]
@@ -589,7 +667,7 @@ def _free_of(path: ColumnElement[Any], found: Pieces, profile: DialectProfile) -
 _HELD_BINDS: Final = 2
 
 
-def _in_restated_grants(
+def in_restated_grants(
     path: ColumnElement[Any], read: GrantsRead, profile: DialectProfile
 ) -> tuple[ColumnElement[bool], int]:
     """*path* lies in the caller's own pieces as *read* restates them, and the values the term binds.
@@ -677,6 +755,26 @@ def _multirange(read: GrantsRead, scope: str | None) -> ScalarSelect[Any]:
     points = func.range_agg(_PathRange(prefix, prefix, "[]", schema))
     beneath = func.range_agg(_PathRange(stem.concat(_SLASH), stem.concat(_ZERO), "[)", schema))
     return select(points.op("+")(beneath)).select_from(held).scalar_subquery()
+
+
+def _restated(read: GrantsRead, covers: ColumnElement[Any], *, name: str) -> FromClause:
+    """*covers*, a multirange of the caller's grants, with the resolver's three differences applied, unnested."""
+    schema = read.grants.schema
+    spans = func.coalesce(covers, _PathMultirange((), schema))
+    if read.widened.points or read.widened.opens:
+        spans = spans.op("+")(_pieces_multirange(read.widened, schema))
+    if read.sealed.points or read.sealed.opens:
+        spans = spans.op("-")(_pieces_multirange(read.sealed, schema))
+    if read.joined.points or read.joined.opens:
+        spans = spans.op("+")(_pieces_multirange(read.joined, schema))
+    return func.unnest(spans).table_valued("r").render_derived(name=name)
+
+
+def _pieces_multirange(found: Pieces, schema: str | None) -> _PathMultirange:
+    """*found* as one multirange: each point a closed range of itself, each open range open at both ends."""
+    points = [_PathRange(literal(point, Text), literal(point, Text), "[]", schema) for point in found.points]
+    opens = [_PathRange(literal(lo, Text), literal(hi, Text), "()", schema) for lo, hi in found.opens]
+    return _PathMultirange((*points, *opens), schema)
 
 
 def _granted(entry: Table, read: GrantsRead, scope: str | None, extra: Sequence[ColumnElement[bool]]) -> Select[Any]:

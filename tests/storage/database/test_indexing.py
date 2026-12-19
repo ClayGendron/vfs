@@ -1774,7 +1774,8 @@ class TestIndexLease:
             session = _MatchingSession(sqlite.dialect())
             state = indexing.RebuildState(token="THE-TOKEN", previous_epoch=previous, epoch=4)
             await indexing.publish_epoch(cast("AsyncSession", session), tables, SQLITE, 2_000, 1_000, state)
-            [(cas, _params)] = session.calls
+            [(cas, _params), (drift_seal, _drift_params)] = session.calls
+            assert "vfs_lex_drift" in str(drift_seal.compile(dialect=sqlite.dialect()))
             for dialect in (sqlite.dialect(), postgresql.dialect()):
                 compiled = cas.compile(dialect=dialect)
                 assert "lease_holder IS NULL" not in str(compiled), (dialect.name, compiled)

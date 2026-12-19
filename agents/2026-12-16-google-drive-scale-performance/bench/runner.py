@@ -128,7 +128,7 @@ async def run(args: argparse.Namespace) -> int:
             await front.open()
             try:
                 if plan.setup is not None:
-                    await plan.setup((await front.storage(counted=False, embedder=False)).storage)
+                    await plan.setup((await front.storage(counted=False, embedder=plan.setup_embedder)).storage)
                 for workload in chosen:
                     record = await measure(workload, front)
                     records.append(record)

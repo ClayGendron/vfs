@@ -421,8 +421,7 @@ async def test_glob_and_tree_name_list_rows_bare_and_grep_and_search_never_searc
     assert _paths(grepped) == ["/pub/faq.md"] and grepped.errors == []
     searched = await storage.search(query="lantern", authority=BOB)
     assert _paths(searched) == ["/pub/faq.md"]
-    stats = searched.lexical_stats or {}
-    assert stats["n_docs"] == 1 and stats["terms"]["lantern"]["df"] == 1
+    assert searched.lexical_stats is None  # a partial caller is sent no statistics
 
 
 async def test_ls_of_a_list_file_and_of_a_list_directory(storage: InMemoryStorage) -> None:
