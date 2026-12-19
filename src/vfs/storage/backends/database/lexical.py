@@ -83,8 +83,11 @@ from vfs.storage.backends.database.ranges import (
     in_pieces,
     in_restated_grants,
     one_of,
+    open_rows,
     pinned_join,
+    point_rows,
     restated_hulls,
+    restated_pieces,
     span_rows,
 )
 from vfs.storage.grants import (
@@ -732,14 +735,16 @@ async def visible_reach(
 
     The base numbers its chunks in path order, and keeps one row a file
     in ``vfs_lex_entry_ranges``, keyed by its path, with the first and
-    last number of its chunks. Each of the caller's spans is one hull,
-    a grant's prefix and its subtree, so its base numbers are one
-    interval, from the first file's in it to the last's, found by two
-    index seeks. The stale-number table holds a row for every file
-    whose base number no longer says where and what the file is: moved
-    in or out, trashed, or indexed again in a delta. One seek a span
-    reads the rows inside it: each one's base numbers there are cut out
-    of the interval, and each file the caller may read where its row
+    last number of its chunks. Each of the caller's pieces is sought
+    exactly: a path by one index seek, and a range, such as a grant's
+    subtree, by two, from the first file's number in it to the last's.
+    A sibling that sorts between a grant's prefix and its subtree, such
+    as ``P.bak``, lends the intervals none of its numbers. The
+    stale-number table holds a row for every file whose base number no
+    longer says where and what the file is: moved in or out, trashed,
+    or indexed again in a delta. One seek a hull, a grant's prefix up
+    to its subtree's end, reads the rows inside it: each one's base
+    numbers are cut out of the intervals, and each file the caller may read where its row
     says is added back by its live numbers, a delta's chunk ids where a
     delta indexed it last. The regions everyone may read and the
     caller's own files beside its spans are added the same way.
@@ -845,7 +850,13 @@ def _beside_spans_stmt(
 def _piece_arms(
     tables: VFSTables, found: Pieces, live: Sequence[int], profile: DialectProfile, *, name: str
 ) -> list[Select[Any]]:
-    """The arms of :func:`_span_arms` over *found*'s hulls, sent as rows of one bind; none for no piece."""
+    """The arms of :func:`_span_arms` over *found*, its pieces sent as rows of a bind each; none for no piece.
+
+    The base numbers are sought over the pieces exactly, so a sibling
+    such as ``P.bak`` that sorts between a point ``P`` and its subtree
+    lends the interval none of its numbers; the stale rows are sought
+    once a hull (:func:`_hulls`).
+    """
     if not (found.points or found.opens):
         return []
     source = profile.range_source
@@ -855,17 +866,34 @@ def _piece_arms(
     def inside(path: ColumnElement[Any]) -> list[ColumnElement[bool]]:
         return [path >= lo, path <= hi, or_(closed, path < hi)]
 
-    return _span_arms(tables, profile, live, rows, inside, lambda path: in_pieces(path, found, profile), name=name)
+    ranges, base = tables.lex_entry_ranges, live[0]
+    bounds: list[Select[Any]] = []
+    if found.points:
+        points, at = point_rows(found.points, source, alias=f"{name}_points")
+        bounds.append(_pointed_arm(ranges, points, at, base, profile, name=f"{name}_point"))
+    if found.opens:
+        opens, open_lo, open_hi = open_rows(found.opens, source, alias=f"{name}_opens")
+
+        def between(path: ColumnElement[Any]) -> list[ColumnElement[bool]]:
+            return [path > open_lo, path < open_hi]
+
+        bounds.append(_spanned_arm(ranges, opens, between, base, profile, name=f"{name}_bounds"))
+    held = partial(in_pieces, found=found, profile=profile)
+    return _span_arms(tables, profile, live, rows, inside, held, bounds, name=name)
 
 
 def _restated_arms(
     tables: VFSTables, read: GrantsRead, live: Sequence[int], profile: DialectProfile
 ) -> list[Select[Any]]:
-    """The arms of :func:`_span_arms` over the hulls the statement restates from the caller's grants.
+    """The arms of :func:`_span_arms` over the pieces the statement restates from the caller's grants.
 
-    The hulls are restated once, in a common table every arm reads.
+    The base numbers are sought over the exact pieces (:func:`restated_pieces`),
+    a path at a time where a piece is one path, and the stale rows once
+    a hull (:func:`restated_hulls`); each is restated once, in a common
+    table its arms read.
     """
     found = select(restated_hulls(read).c.r).cte("spans")
+    exact = select(restated_pieces(read).c.r).cte("exact")
     lo, hi = collate(func.lower(found.c.r), "C"), collate(func.upper(found.c.r), "C")
 
     def inside(path: ColumnElement[Any]) -> list[ColumnElement[bool]]:
@@ -874,8 +902,24 @@ def _restated_arms(
         upper = or_(func.upper_inc(found.c.r), path < hi)
         return [path >= lo, path <= hi, lower, upper]
 
+    one_path = func.lower(exact.c.r) == func.upper(exact.c.r)
+    points = select(exact.c.r).where(one_path).subquery("exact_points")
+    ranged = select(exact.c.r).where(not_(one_path)).subquery("exact_ranged")
+    ranged_lo, ranged_hi = collate(func.lower(ranged.c.r), "C"), collate(func.upper(ranged.c.r), "C")
+
+    def between(path: ColumnElement[Any]) -> list[ColumnElement[bool]]:
+        lower = or_(func.lower_inc(ranged.c.r), path > ranged_lo)
+        upper = or_(func.upper_inc(ranged.c.r), path < ranged_hi)
+        return [path >= ranged_lo, path <= ranged_hi, lower, upper]
+
+    ranges, base = tables.lex_entry_ranges, live[0]
+    at = collate(func.lower(points.c.r), "C")
+    bounds = [
+        _pointed_arm(ranges, points, at, base, profile, name="read_point"),
+        _spanned_arm(ranges, ranged, between, base, profile, name="read_bounds"),
+    ]
     held = partial(_restated_held, read=read, profile=profile)
-    return _span_arms(tables, profile, live, found, inside, held, name="read")
+    return _span_arms(tables, profile, live, found, inside, held, bounds, name="read")
 
 
 def _restated_held(path: ColumnElement[Any], *, read: GrantsRead, profile: DialectProfile) -> ColumnElement[bool]:
@@ -890,12 +934,14 @@ def _span_arms(
     spans: FromClause,
     inside: Callable[[ColumnElement[Any]], list[ColumnElement[bool]]],
     held: Callable[[ColumnElement[Any]], ColumnElement[bool]],
+    bounds: Sequence[Select[Any]],
     *,
     name: str,
 ) -> list[Select[Any]]:
-    """Each span's base interval, the stale numbers inside it cut, and the live numbers of the files it holds.
+    """The base intervals *bounds* seek, the stale numbers inside each hull of *spans* cut, and the live numbers of
+    the files the caller holds.
 
-    The stale rows are sought once a span, by path, whatever the number
+    The stale rows are sought once a hull, by path, whatever the number
     of live deltas. A stale file's base numbers where its row is are
     cut, matched on the file so a number another file took is kept; a
     file live where its row is, indexed, and *held* by the caller is
@@ -917,7 +963,7 @@ def _span_arms(
     )
     cut = select(literal(_CUT).label("k"), _number(cut_at.c.ord_lo, "n1"), _number(cut_at.c.ord_hi, "n2"))
     return [
-        _spanned_arm(ranges, spans, inside, base, profile, name=f"{name}_bounds"),
+        *bounds,
         cut.select_from(pinned_join(stale, cut_at, on_cut, profile)),
         _added_arm(tables, profile, live, stale, name=name).where(held(stale.c.stale_path)),
     ]
@@ -966,6 +1012,21 @@ def _added_arm(
         epoch, lo, hi = added_at.c.epoch, added_at.c.ord_lo, added_at.c.ord_hi
     kind = case((epoch == base, literal(_ADDED)), else_=literal(_DELTA))
     return select(kind.label("k"), _number(lo, "n1"), _number(hi, "n2")).select_from(joined)
+
+
+def _pointed_arm(
+    ranges: Table, rows: FromClause, at: ColumnElement[Any], base: int, profile: DialectProfile, *, name: str
+) -> Select[Any]:
+    """Each path *at* names, its own base numbers: one index seek a path, and no row where no file was numbered."""
+    own_at = ranges.alias(name)
+    on = and_(own_at.c.epoch == base, own_at.c.entry_path == at)
+    if profile.target_seek == "lateral":
+        own = select(own_at.c.ord_lo, own_at.c.ord_hi).where(on).limit(1).lateral(f"{name}_own")
+        joined: FromClause = rows.join(own, true())
+        lo, hi = own.c.ord_lo, own.c.ord_hi
+    else:
+        joined, lo, hi = pinned_join(rows, own_at, on, profile), own_at.c.ord_lo, own_at.c.ord_hi
+    return select(literal(_SPANNED).label("k"), _number(lo, "n1"), _number(hi, "n2")).select_from(joined)
 
 
 def _spanned_arm(

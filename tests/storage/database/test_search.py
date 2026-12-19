@@ -2542,8 +2542,8 @@ class TestPathOrderedOrdinals:
             await storage.close()
 
     async def test_the_reach_builders_seek_one_hull_a_grant_and_merge_in_the_engine(self, tmp_path: Any) -> None:
-        """_reach_stmt and _beside_spans_stmt compile per dialect, with a delta beside the base: one hull a grant,
-        sought for its first and last base number and for the stale rows inside it, merged by a window."""
+        """_reach_stmt and _beside_spans_stmt compile per dialect, with a delta beside the base: one hull a grant
+        sought for the stale rows inside it, each piece for its base numbers, merged by a window."""
         storage = DatabaseStorage(url=_url(tmp_path))
         try:
             assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
@@ -2572,6 +2572,8 @@ class TestPathOrderedOrdinals:
                 sq_sql, pg_sql = str(sq), str(pg)
                 hulls = [["/d", "/d0", 0], ["/one.txt", "/one.txt0", 0]]
                 assert json.dumps(hulls) in sq.params.values()
+                assert json.dumps(["/d", "/one.txt"]) in sq.params.values()
+                assert json.dumps([["/d/", "/d0"], ["/one.txt/", "/one.txt0"]]) in sq.params.values()
                 lists = [value for value in pg.params.values() if isinstance(value, list)]
                 assert ["/d", "/one.txt"] in lists and ["/d0", "/one.txt0"] in lists
                 for sql in (sq_sql, pg_sql):
@@ -3112,6 +3114,10 @@ async def _crowd_trashed_in_a_sibling(storage: DatabaseStorage) -> None:
     assert (await storage.delete(path=Path("/team.bak/t"), authority=SYSTEM)).success is True
 
 
+async def _crowd_resident(_storage: DatabaseStorage) -> None:
+    return None
+
+
 _CROWD = 60
 CROWDS = {
     "moved_out": _crowd_moved_out,
@@ -3120,8 +3126,18 @@ CROWDS = {
     "overwritten": _crowd_overwritten,
     "moved_into_a_sibling": _crowd_moved_into_a_sibling,
     "trashed_in_a_sibling": _crowd_trashed_in_a_sibling,
+    "resident_in_a_sibling": _crowd_resident,
+    "resident_in_a_dashed_sibling": _crowd_resident,
 }
 
+
+# Where each crowd's strong matches are numbered at the rebuild, when not inside the caller's folder.
+_CROWD_HOMES = {
+    "moved_into_a_sibling": "/secret/s",
+    "trashed_in_a_sibling": "/team.bak/t",
+    "resident_in_a_sibling": "/team.bak/r",
+    "resident_in_a_dashed_sibling": "/team-x/r",
+}
 
 # An overwritten body is served by the overlay until a partial pass posts it, so it crowds only after one.
 _CROWD_CASES = [
@@ -3141,14 +3157,15 @@ async def test_numbers_that_left_a_callers_span_never_crowd_its_answer(
 
     bob reads ``/team``: eight weak matches, beside sixty strong ones numbered inside his span at the rebuild and
     then moved out, trashed as a folder or file by file, or overwritten, or numbered outside it and then moved into
-    ``/team.bak``, a hidden sibling his span's interval runs past. He is answered five rows and no truncation,
-    before a partial pass and after one; an overwrite is the index's news only once the pass has posted it.
+    ``/team.bak``, or numbered at the rebuild in ``/team.bak`` or ``/team-x`` and never changed: hidden siblings
+    that sort between ``/team`` and ``/team/``. He is answered five rows and no truncation, before a partial pass
+    and after one; an overwrite is the index's news only once the pass has posted it.
     """
     monkeypatch.setattr(search_module, "FUSION_K", _SMALL_WINDOW)
     async with _engine_leg(env_var) as storage:
         files = {f"/team/v{n}.txt": _WEAK for n in range(8)} | {"/team.bak/keep.txt": "other\n"}
         files |= {"/secret/keep.txt": "other\n"}
-        strong = {"moved_into_a_sibling": "/secret/s", "trashed_in_a_sibling": "/team.bak/t"}.get(crowd, "/team/h")
+        strong = _CROWD_HOMES.get(crowd, "/team/h")
         files |= {f"{strong}/f{n:03d}.txt": _STRONG for n in range(_CROWD)}
         entries = [Entry(path=Path(path), content=body) for path, body in files.items()]
         assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
@@ -3158,6 +3175,33 @@ async def test_numbers_that_left_a_callers_span_never_crowd_its_answer(
         await CROWDS[crowd](storage)
         if partial_pass:
             assert (await storage.refresh()).success is True
+        found = await storage.search(query="alpha", limit=5, authority=BOB)
+        assert found.success is True, found.errors
+        assert [e.data for e in found.errors if e.kind == ErrorKind.truncated] == []
+        assert len(found.rows) == 5 and all(path.startswith("/team/v") for path in _paths(found)), _paths(found)
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+@pytest.mark.parametrize("sibling", ["/team.bak", "/team-x"])
+async def test_a_hidden_sibling_never_crowds_a_caller_whose_statements_read_its_grants(
+    env_var: str | None, sibling: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: a grant's reach running from ``/team`` up to ``/team0`` past the siblings that sort between them.
+
+    bob reads ``/team`` and ten files elsewhere, more open ranges than a statement is sent, so on PostgreSQL his
+    statements read his grants themselves. Sixty strong matches numbered at the rebuild in a hidden sibling never
+    take the window from his eight weak ones: he is answered five rows and no truncation.
+    """
+    monkeypatch.setattr(search_module, "FUSION_K", _SMALL_WINDOW)
+    async with _engine_leg(env_var) as storage:
+        files = {f"/team/v{n}.txt": _WEAK for n in range(8)} | {f"/other/o{n}.txt": "other\n" for n in range(10)}
+        files |= {f"{sibling}/r/f{n:03d}.txt": _STRONG for n in range(_CROWD)}
+        entries = [Entry(path=Path(path), content=body) for path, body in files.items()]
+        assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        for granted in ["/team", *(f"/other/o{n}.txt" for n in range(10))]:
+            assert (await storage.grant(path=Path(granted), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.rebuild()).success is True
         found = await storage.search(query="alpha", limit=5, authority=BOB)
         assert found.success is True, found.errors
         assert [e.data for e in found.errors if e.kind == ErrorKind.truncated] == []

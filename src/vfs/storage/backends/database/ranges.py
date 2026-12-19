@@ -389,14 +389,20 @@ def restated_hulls(read: GrantsRead) -> FromClause:
     held = _held(read, None).subquery("mine")
     stem = func.rtrim(held.c.prefix, _SLASH, type_=Text)
     hulls = func.range_agg(_PathRange(held.c.prefix, stem.concat(_ZERO), "[)", schema))
-    spans = func.coalesce(select(hulls).select_from(held).scalar_subquery(), _PathMultirange((), schema))
-    if read.widened.points or read.widened.opens:
-        spans = spans.op("+")(_pieces_multirange(read.widened, schema))
-    if read.sealed.points or read.sealed.opens:
-        spans = spans.op("-")(_pieces_multirange(read.sealed, schema))
-    if read.joined.points or read.joined.opens:
-        spans = spans.op("+")(_pieces_multirange(read.joined, schema))
-    return func.unnest(spans).table_valued("r").render_derived(name="restated")
+    return _restated(read, select(hulls).select_from(held).scalar_subquery(), name="restated")
+
+
+def restated_pieces(read: GrantsRead) -> FromClause:
+    """The caller's pieces as *read* restates them, exactly, one range of paths a row in column ``r``.
+
+    Each grant is its prefix, a range of one path, and its subtree, the
+    paths from the prefix and a ``/`` up to the prefix and a ``0``; no
+    sibling that sorts between them, such as ``P.bak``, is held. The
+    widened, sealed and joined pieces are applied as by
+    :func:`restated_hulls`, so the ranges are the caller's own pieces,
+    sorted and disjoint.
+    """
+    return _restated(read, _multirange(read, None), name="exact")
 
 
 def range_counts(entry: Table, opens: Sequence[Open], profile: DialectProfile) -> Select[Any]:
@@ -501,14 +507,16 @@ def point_rows(
     return rows, rows.c.value
 
 
-def open_rows(opens: Sequence[Open], source: RangeSource) -> tuple[FromClause, ColumnElement[Any], ColumnElement[Any]]:
+def open_rows(
+    opens: Sequence[Open], source: RangeSource, *, alias: str = _OPENS_ALIAS
+) -> tuple[FromClause, ColumnElement[Any], ColumnElement[Any]]:
     """*opens* as rows from one bind (two on Postgres), and the columns holding each bound."""
     if source == "unnest":
         lows = bindparam(None, [lo for lo, _ in opens], type_=ARRAY(Text))
         highs = bindparam(None, [hi for _, hi in opens], type_=ARRAY(Text))
-        rows = func.unnest(lows, highs).table_valued("lo", "hi", name=_OPENS_ALIAS).render_derived()
+        rows = func.unnest(lows, highs).table_valued("lo", "hi", name=alias).render_derived()
         return rows, collate(rows.c.lo, "C"), collate(rows.c.hi, "C")
-    rows = func.json_each(json.dumps([list(pair) for pair in opens])).table_valued("value", name=_OPENS_ALIAS)
+    rows = func.json_each(json.dumps([list(pair) for pair in opens])).table_valued("value", name=alias)
     return rows, func.json_extract(rows.c.value, "$[0]"), func.json_extract(rows.c.value, "$[1]")
 
 
@@ -747,6 +755,19 @@ def _multirange(read: GrantsRead, scope: str | None) -> ScalarSelect[Any]:
     points = func.range_agg(_PathRange(prefix, prefix, "[]", schema))
     beneath = func.range_agg(_PathRange(stem.concat(_SLASH), stem.concat(_ZERO), "[)", schema))
     return select(points.op("+")(beneath)).select_from(held).scalar_subquery()
+
+
+def _restated(read: GrantsRead, covers: ColumnElement[Any], *, name: str) -> FromClause:
+    """*covers*, a multirange of the caller's grants, with the resolver's three differences applied, unnested."""
+    schema = read.grants.schema
+    spans = func.coalesce(covers, _PathMultirange((), schema))
+    if read.widened.points or read.widened.opens:
+        spans = spans.op("+")(_pieces_multirange(read.widened, schema))
+    if read.sealed.points or read.sealed.opens:
+        spans = spans.op("-")(_pieces_multirange(read.sealed, schema))
+    if read.joined.points or read.joined.opens:
+        spans = spans.op("+")(_pieces_multirange(read.joined, schema))
+    return func.unnest(spans).table_valued("r").render_derived(name=name)
 
 
 def _pieces_multirange(found: Pieces, schema: str | None) -> _PathMultirange:
