@@ -220,8 +220,9 @@ async def record_stale(
     One ``vfs_lex_drift`` row a file and path, unsealed (epoch ``0``), in
     inserts of three binds a row chunked by the membership budget; a row
     already there is kept. A move records the file under the path it
-    left and the one it took, a delete under the path it was deleted
-    at, and a delta under the path it indexed the file at. A search
+    left and the one it took, and a delete under the path it was
+    deleted at; a delta's publish records each file it posted where it
+    lies (:func:`record_indexed`). A search
     reads the rows inside its spans: it cuts each file's base numbers
     where its row is, and adds the live numbers of each file it may
     read where its row is. No statement is issued for no file, nor on
@@ -262,6 +263,27 @@ async def record_trashed_beneath(
             entry.c.kind != "directory",
         )
         await session.execute(upsert(drift).from_select(list(_DRIFT_KEY), trashed).on_conflict_do_nothing())
+
+
+async def record_indexed(
+    session: AsyncSession, tables: VFSTables, profile: DialectProfile, membership_budget: int, posted: Sequence[str]
+) -> None:
+    """Record each file a delta posted, chunks or none, where it lies as the delta goes live, in the engine.
+
+    Its base numbers no longer say what it holds, so a search cuts them
+    and adds the delta's. One insert a chunk of entry ids reads their
+    paths through the entry key, in the publish's own transaction, so
+    the record and the delta's numbers go live together, and at the
+    publish's read-committed level, where a row a rival records at once
+    is kept, never a serialization failure. Nothing is issued for no
+    file, nor on the generic floor.
+    """
+    if not posted or profile.range_source is None:
+        return
+    entry, drift, upsert = tables.entry, tables.lex_drift, upsert_constructor(profile)
+    for chunk in chunked(list(posted), membership_budget):
+        indexed = select(literal(0), entry.c.path, entry.c.entry_id).where(membership(entry.c.entry_id, chunk, profile))
+        await session.execute(upsert(drift).from_select(list(_DRIFT_KEY), indexed).on_conflict_do_nothing())
 
 
 async def seal_stale(session: AsyncSession, tables: VFSTables, profile: DialectProfile, base: int | None) -> None:
@@ -350,10 +372,9 @@ async def build_lexical_delta(
 
     The chunk ids are read with their entries' paths by membership slices
     of the entry ids and sorted; each entry's first and last chunk id
-    are its ``lex_entry_ranges`` row, and each entry is recorded stale
-    where it lies (:func:`record_stale`), chunks or none, since its base
-    numbers no longer say what it holds: a partial caller's search
-    finds the record by path and the row by the file. Their content is read by slices of those ids in order,
+    are its ``lex_entry_ranges`` row, which a partial caller's search
+    seeks by the file once the publish records it stale
+    (:func:`record_indexed`). Their content is read by slices of those ids in order,
     so the builder sees strictly increasing ids and no entry flag is read. Every block's bound is
     taken under the base's mean length and, per term, the base's idf where
     the base holds the term, else ``idf(df, base_n + delta_n)``: the scale
@@ -364,22 +385,17 @@ async def build_lexical_delta(
     chunks, entry, df, stats = tables.chunks, tables.entry, tables.lex_df, tables.lex_stats
     ids: list[int] = []
     spans: dict[str, tuple[str, int, int]] = {}
-    at: dict[str, str] = {}
     for entry_ids in chunked(list(posted), membership_budget):
         held = (
-            select(chunks.c.id, entry.c.entry_id, entry.c.path)
-            .select_from(entry.outerjoin(chunks, chunks.c.entry_id == entry.c.entry_id))
-            .where(membership(entry.c.entry_id, entry_ids, profile))
+            select(chunks.c.id, chunks.c.entry_id, entry.c.path)
+            .select_from(chunks.join(entry, entry.c.entry_id == chunks.c.entry_id))
+            .where(membership(chunks.c.entry_id, entry_ids, profile))
         )
         for chunk_id, entry_id, path in await session.execute(held):
-            at[entry_id] = path
-            if chunk_id is None:
-                continue
             ids.append(chunk_id)
             _path, lo, hi = spans.get(entry_id, (path, chunk_id, chunk_id))
             spans[entry_id] = (path, min(lo, chunk_id), max(hi, chunk_id))
     ids.sort()
-    await record_stale(session, tables, profile, membership_budget, list(at.items()))
     range_rows = [(epoch, path, entry_id, lo, hi) for entry_id, (path, lo, hi) in spans.items()]
     for page in chunked(range_rows, _LEXICAL_INSERT_ROWS):
         await bulk_insert_tuples(session, tables.lex_entry_ranges, _RANGE_COLUMNS, list(page))

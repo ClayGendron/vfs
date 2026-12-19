@@ -87,7 +87,7 @@ from vfs.storage.backends.database.dialects import (
     statement_budget,
     supports_values_update,
 )
-from vfs.storage.backends.database.lexical import build_lexical_delta, build_lexical_epoch, seal_stale
+from vfs.storage.backends.database.lexical import build_lexical_delta, build_lexical_epoch, record_indexed, seal_stale
 from vfs.storage.backends.database.links import LinkOutcome, LinkWork, extract_link_work, publish_links
 from vfs.storage.backends.database.membership import live_chunks, membership, rare
 from vfs.storage.backends.database.reads import kind_membership
@@ -642,8 +642,9 @@ async def publish_delta(
     """Make a delta live, or only its kept flips when nothing was posted, in one transaction.
 
     Kept entries flip version-guarded; posted ones flip the same way and are stamped with the delta whether or
-    not their flag lands; their old ``vfs_lex_docs`` rows leave the live set, so a replaced chunk id resolves to
-    no entry; the delta is marked published; the generation moves in a compare-and-set on the base and the lease
+    not their flag lands, and are recorded stale where they lie, so a partial caller's search cuts their base
+    numbers; their old ``vfs_lex_docs`` rows leave the live set, so a replaced chunk id resolves to no entry;
+    the delta is marked published; the generation moves in a compare-and-set on the base and the lease
     holder, the index-state row last. A miss is the publish race, not retryable, rolled back whole.
     """
     entry, index, docs = tables.entry, tables.index_state, tables.lex_docs
@@ -652,6 +653,7 @@ async def publish_delta(
     if state.epoch is not None:
         await flip(state.posted, assignments={"encoded": True}, stamp={"indexed_epoch": state.epoch})
         posted = [entry_id for entry_id, _version in state.posted]
+        await record_indexed(session, tables, profile, membership_budget, posted)
         for epochs, ids in live_chunks(await live_set(session, tables, state.base), posted, membership_budget):
             where = (membership(docs.c.epoch, epochs, profile), membership(docs.c.entry_id, ids, profile))
             await session.execute(delete(docs).where(*where))
