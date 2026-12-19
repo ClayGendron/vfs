@@ -2212,8 +2212,6 @@ async def test_a_partial_search_builds_the_clause_fan_only_where_a_leg_reads_it(
         for folder in ("/f0", "/f2"):
             assert (await storage.grant(path=Path(folder), principal="bob", level="read", authority=SYSTEM)).success
         assert (await storage.rebuild()).success is True
-        # Above the exact bypass's threshold, so the vector leg reads through SQL as the pin counts.
-        monkeypatch.setattr(storage._host, "_profile", replace(storage._host.profile, exact_vector_threshold=0))
         real = rights_module.visibility_clauses
         builds: list[int] = []
 
@@ -2555,18 +2553,6 @@ class TestPathOrderedOrdinals:
                 ext_sq = str(beside_sq.compile(dialect=sqlite.dialect()))
                 ext_pg = str(beside_pg.compile(dialect=postgresql.dialect()))
             assert "UNION ALL" in ext_sq and "LATERAL" in ext_pg
-            vec_sq = str(
-                search_module._exact_vectors_stmt(tables, SQLITE, 1, [(1, 10)], true(), ()).compile(
-                    dialect=sqlite.dialect()
-                )
-            )
-            vec_pg = str(
-                search_module._exact_vectors_stmt(tables, POSTGRESQL, 1, [(1, 10)], true(), ()).compile(
-                    dialect=postgresql.dialect()
-                )
-            )
-            assert "json_each" in vec_sq and "CAST(" in vec_sq
-            assert "ANY (" in vec_pg and "CAST(" not in vec_pg
         finally:
             await storage.close()
 
@@ -2692,11 +2678,8 @@ class TestPathOrderedOrdinals:
             assert (await storage.rebuild()).success
             async with storage._host.engine.connect() as conn:
                 assert (await conn.execute(select(tables.lex_drift))).all() == []
-            # Clean post-rebuild search uses exact cosine bypass (0 vec_distance_cosine SQL) and zero drift reconcile.
-            with _recorded(storage) as stmts:
-                clean = await storage.search(query="kestrel", authority=bob)
+            clean = await storage.search(query="kestrel", authority=bob)
             assert clean.success and _paths(clean) == ["/shared/keep.txt"]
-            assert not [s for s in stmts if "vec_distance_cosine" in s]
             # 4. A no-op rebuild with zero dirty entries still seals pre-build drift onto the live epoch safely.
             assert (
                 await storage.move(

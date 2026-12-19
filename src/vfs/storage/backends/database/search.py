@@ -65,14 +65,10 @@ The **vector leg** is one in-engine statement on every supported
 dialect — ``ORDER BY <cosine distance> LIMIT k`` with the scope
 predicate inside it, only the distance function's spelling varying
 (:mod:`~vfs.storage.backends.database.distance`) — over the chunks of
-live, chunked entries that carry a vector. When a partial caller's wide
-search reaches at most the dialect's ``exact_vector_threshold`` base
-chunks (within the wire-byte cap) on a clean base epoch, the leg reads
-those chunks directly through their ordinal intervals and ranks exact
-cosine top-k in the Rust kernel (:func:`~vfs.models.vector.cosine_topk`). Above
-the threshold the leg takes the same ladder as the lexical one (an
-allow-list narrows it to per-chunk statements merged client-side; a wide
-scope fetches, gates, and deepens once).
+live, chunked entries that carry a vector. The leg takes the same
+ladder as the lexical one (an allow-list narrows it to per-chunk
+statements merged client-side; a wide scope fetches, gates, and deepens
+once).
 
 Entries out: each leg aggregates to entries by its best chunk (MaxP)
 and is normalised to the unit interval by its own law — cosine by its
@@ -85,13 +81,12 @@ with their line bounds and text.
 
 from __future__ import annotations
 
-import json
 import math
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from pydantic_core import PydanticUndefined
-from sqlalchemy import LargeBinary, and_, cast, func, select, text
+from sqlalchemy import LargeBinary, cast, select, text
 
 from vfs.batching import byte_chunked
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
@@ -106,7 +101,6 @@ from vfs.models.lexical import (
     term_weight,
     tokenize,
 )
-from vfs.models.vector import cosine_topk, pack_vector
 from vfs.offload import CONTENT_BYTE_BUDGET, call_offloaded, judge_rows, wall_truncation
 from vfs.paths import Path
 from vfs.pattern_matching import PatternError, compile_gates
@@ -166,7 +160,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from concurrent.futures import Executor
 
-    from sqlalchemy import ColumnElement, Select
+    from sqlalchemy import ColumnElement
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -193,9 +187,6 @@ SCOPE_ID_BUDGET: Final = 5_000
 
 PROBE_DEEPEN: Final = 4
 """The wide rung's second probe scores this many times the fusion depth."""
-
-# Wire-byte ceiling for the narrow-scope Rust exact-cosine bypass so high-dim vectors never bloat transfer.
-_EXACT_VECTOR_WIRE_BYTES: Final = 512 * 1024
 
 # Switch integer membership from plain IN to a single array/JSON bind above this list width.
 _SINGLE_BIND_THRESHOLD: Final = 32
@@ -437,10 +428,6 @@ async def search_rows(
             executor,
             deadline,
             view,
-            epoch=epoch,
-            live=live,
-            overlay_empty=overlay_empty,
-            reach=reach,
         )
         if not completed:
             _record_wall(truncations)
@@ -674,152 +661,8 @@ async def _entries_for_chunks(
 
 
 # ---------------------------------------------------------------------------
-# The vector leg — in-engine ANN/exact or narrow-scope Rust exact cosine
+# The vector leg — in-engine ANN or exact
 # ---------------------------------------------------------------------------
-
-
-def _exact_vectors_stmt(
-    tables: VFSTables,
-    profile: DialectProfile,
-    epoch: int,
-    base_intervals: Sequence[tuple[int, int]],
-    kinds_predicate: ColumnElement[bool],
-    pushdown_terms: Sequence[ColumnElement[bool]],
-) -> Select[Any]:
-    """Fetch visible base-epoch ``(chunk_id, embedding)`` through ``ix_vfs_lex_docs_ord`` for Rust ``cosine_topk``."""
-    docs, chunks, entry = tables.lex_docs, tables.chunks, tables.entry
-    emb_col: Any = (
-        cast(chunks.c.embedding, LargeBinary).label("emb")
-        if profile.vector_distance == "exact"
-        else chunks.c.embedding.label("emb")
-    )
-    if profile.range_source == "unnest":
-        # Expand bounded intervals to ordinals so Postgres sees exact cardinality instead of ~11% per-range estimates.
-        ordinals = [ordinal for lo, hi in base_intervals for ordinal in range(lo, hi + 1)]
-        joined = docs.join(chunks, chunks.c.id == docs.c.chunk_id).join(entry, entry.c.entry_id == chunks.c.entry_id)
-        return (
-            select(chunks.c.id.label("chunk_id"), emb_col)
-            .select_from(joined)
-            .where(
-                docs.c.epoch == epoch,
-                _chunk_id_membership(docs.c.lex_ordinal, ordinals, profile),
-                chunks.c.embedding.isnot(None),
-                entry.c.chunked,
-                kinds_predicate,
-                *pushdown_terms,
-            )
-        )
-    iv = func.json_each(json.dumps([[lo, hi] for lo, hi in base_intervals])).table_valued("value", name="v_iv")
-    lo_col, hi_col = func.json_extract(iv.c.value, "$[0]"), func.json_extract(iv.c.value, "$[1]")
-    on_docs = and_(docs.c.epoch == epoch, docs.c.lex_ordinal >= lo_col, docs.c.lex_ordinal <= hi_col)
-    joined = (
-        pinned_join(iv, docs, on_docs, profile)
-        .join(chunks, chunks.c.id == docs.c.chunk_id)
-        .join(entry, entry.c.entry_id == chunks.c.entry_id)
-    )
-    return (
-        select(chunks.c.id.label("chunk_id"), emb_col)
-        .select_from(joined)
-        .where(chunks.c.embedding.isnot(None), entry.c.chunked, kinds_predicate, *pushdown_terms)
-    )
-
-
-async def _exact_vector_leg(
-    session: AsyncSession,
-    tables: VFSTables,
-    vector: VectorLeg,
-    depth: int,
-    limit: int,
-    fetched: frozenset[str],
-    scope: _Gates,
-    profile: DialectProfile,
-    membership_budget: int,
-    executor: Executor,
-    deadline: Deadline,
-    view: Visibility,
-    epoch: int,
-    base_intervals: Sequence[tuple[int, int]],
-) -> tuple[dict[EntryId, _Hit], dict[EntryId, RowMapping], bool]:
-    """Exact cosine over the base chunks the caller's intervals reach, in Rust, then the rows of the best judged.
-
-    The window deepens until it holds *limit* admitted entries or every
-    chunk reached; the intervals hold at most the dialect's threshold.
-    """
-    if not any(vector.query):
-        return {}, {}, True
-    chunks, entry = tables.chunks, tables.entry
-    kinds = kind_membership(entry)
-    stmt = _exact_vectors_stmt(tables, profile, epoch, base_intervals, kinds.predicate, scope.pushdown.terms)
-    fetched_vecs = (await session.execute(stmt)).all()
-    if not fetched_vecs:
-        return {}, {}, True
-    zero_vec = b"\x00" * (len(vector.query) * 4)
-    ids: list[int] = []
-    packed_parts: list[bytes] = []
-    for row in fetched_vecs:
-        raw = bytes(row.emb) if isinstance(row.emb, (bytes, bytearray, memoryview)) else pack_vector(list(row.emb))
-        if raw == zero_vec:
-            continue
-        ids.append(int(row.chunk_id))
-        packed_parts.append(raw)
-    if not ids:
-        return {}, {}, True
-    scored = [
-        (cid, float(score))
-        for cid, score in cosine_topk(vector.query, ids, b"".join(packed_parts), len(ids))
-        if math.isfinite(score)
-    ]
-    entry_cols = [
-        chunks.c.id.label("chunk_id"),
-        *(entry.c[field] for field in _CANDIDATE_FIELD_NAMES),
-    ]
-    joined = chunks.join(entry, entry.c.entry_id == chunks.c.entry_id)
-    finished = True
-    window = depth
-    top: list[tuple[int, float]] = []
-    by_chunk: dict[int, RowMapping] = {}
-    verdicts: dict[EntryId, int | None] = {}
-
-    def passes(mapping: RowMapping) -> bool:
-        return scope.admits(mapping, verdicts[mapping["entry_id"]]) and view.holds(mapping, view.need)
-
-    # The intervals may hold chunks the caller cannot read, so the window deepens until the answer fills.
-    while True:
-        top = scored[:window]
-        missing = [cid for cid, _ in top if cid not in by_chunk]
-        if missing:
-            if len(missing) > _SINGLE_BIND_THRESHOLD:
-                meta = (
-                    select(*entry_cols).select_from(joined).where(_chunk_id_membership(chunks.c.id, missing, profile))
-                )
-                for m in (await session.execute(meta)).mappings():
-                    by_chunk[int(m["chunk_id"])] = m
-            else:
-                for chunk in chunked(missing, membership_budget):
-                    meta = select(*entry_cols).select_from(joined).where(membership(chunks.c.id, chunk, profile))
-                    for m in (await session.execute(meta)).mappings():
-                        by_chunk[int(m["chunk_id"])] = m
-        present_rows = [by_chunk[cid] for cid, _ in top if cid in by_chunk]
-        verdicts, completed = await scope.judge(executor, present_rows, deadline)
-        finished = finished and completed
-        admitted = {m["entry_id"] for m in present_rows if passes(m)}
-        if len(admitted) >= limit or len(scored) <= window or deadline.expired():
-            break
-        window *= PROBE_DEEPEN
-    hits: dict[EntryId, _Hit] = {}
-    rows: dict[EntryId, RowMapping] = {}
-    for cid, similarity in ((c, s) for c, s in top if c in by_chunk):
-        mapping = by_chunk[cid]
-        entry_id = mapping["entry_id"]
-        if entry_id not in rows and not passes(mapping):
-            continue
-        hit = hits.get(entry_id)
-        if hit is None:
-            hits[entry_id] = _Hit(similarity, [(cid, similarity)])
-            rows[entry_id] = mapping
-        else:
-            hit.chunks.append((cid, similarity))
-    return hits, rows, finished
 
 
 async def _vector_leg(
@@ -837,11 +680,6 @@ async def _vector_leg(
     executor: Executor,
     deadline: Deadline,
     view: Visibility | None = None,
-    *,
-    epoch: int | None = None,
-    live: Sequence[int] = (),
-    overlay_empty: bool = False,
-    reach: Reach | None = None,
 ) -> tuple[dict[EntryId, _Hit], dict[EntryId, RowMapping], bool]:
     """The *depth* nearest chunks by cosine, resolved to admitted entries and MaxP'd.
 
@@ -853,45 +691,12 @@ async def _vector_leg(
     version. A narrow allow-list runs it once per id chunk and merges the lists client-side (a per-chunk top-k is not
     the union's, so every chunk's list is kept whole); a wide scope runs it once, gates the rows it fetched, and deepens
     once when the gate leaves fewer entries than asked. Scores are similarities (``1 - distance``), best first. Under a
-    partial *view*, clean base-epoch wide queries whose reached base chunk count and vector wire bytes stay within the
-    dialect's exact-cosine bypass thresholds rank in Rust via :func:`cosine_topk`. Otherwise a wide read on an engine
-    that fences the visible set (the profile's ``range_fence``) joins it once, the set computed before any chunk is
-    ranked; elsewhere each statement runs once per visibility clause — the distance is computed only on rows a clause
-    admits — and the lists merge by distance. On Postgres the joined set is misestimated and the planner sorts every
-    chunk before the join, so it keeps the clauses. Each ranked set is judged against the gates in one hop, and the
-    flag says whether every hop judged all its entries before the wall.
+    partial *view* a wide read on an engine that fences the visible set (the profile's ``range_fence``) joins it once,
+    the set computed before any chunk is ranked; otherwise each statement runs once per visibility clause — the
+    distance is computed only on rows a clause admits — and the lists merge by distance. On Postgres the joined set
+    is misestimated and the planner sorts every chunk before the join, so it keeps the clauses. Each ranked set is
+    judged against the gates in one hop, and the flag says whether every hop judged all its entries before the wall.
     """
-    narrow = allow is not None and len(allow) <= SCOPE_ID_BUDGET
-    clean_base = view is not None and reach is not None and epoch is not None and overlay_empty and len(live) == 1
-    if clean_base and reach is not None and not reach.base:
-        return {}, {}, True
-    if (
-        not narrow
-        and clean_base
-        and view is not None
-        and reach is not None
-        and epoch is not None
-        and profile.exact_vector_threshold > 0
-        and reach.ordinals <= profile.exact_vector_threshold
-        and reach.ordinals * len(vector.query) * 4 <= _EXACT_VECTOR_WIRE_BYTES
-    ):
-        return await _exact_vector_leg(
-            session,
-            tables,
-            vector,
-            depth,
-            limit,
-            fetched,
-            scope,
-            profile,
-            membership_budget,
-            executor,
-            deadline,
-            view,
-            epoch,
-            reach.base,
-        )
-
     chunks, entry = tables.chunks, tables.entry
     if vector.prelude is not None:
         await session.execute(text(vector.prelude))
@@ -902,6 +707,7 @@ async def _vector_leg(
         *(entry.c[field] for field in _CANDIDATE_FIELD_NAMES),
     ]
     kinds = kind_membership(entry)
+    narrow = allow is not None and len(allow) <= SCOPE_ID_BUDGET
     # Where the engine fences the visible set, a wide partial read joins it once; elsewhere a
     # planner may sort every chunk before the join, so each clause keeps its own bounded sort.
     visible = None if view is None or narrow or profile.range_fence is None else view.entries()
