@@ -358,10 +358,12 @@ async def search_rows(
     epoch, overlay_empty = snapshot.pointer, snapshot.overlay_empty
     live = await live_set(session, tables, epoch)
     await seam("search:after-pointer-read")
-    stats = await lexical_stats(session, tables, profile, live, terms, membership_budget)
     reach: Reach | None = None
     if view is not None and epoch is not None:
         reach = await visible_reach(session, tables, profile, live, view)
+    # A caller whose reach holds no delta number ranks no delta, so reads no delta's summary rows.
+    deltas = reach is None or bool(reach.deltas)
+    stats = await lexical_stats(session, tables, profile, live, terms, membership_budget, deltas=deltas)
     present = [term for term in terms if term in stats.terms]
 
     hits: dict[EntryId, _Hit] = {}

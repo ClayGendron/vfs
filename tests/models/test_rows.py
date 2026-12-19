@@ -655,6 +655,8 @@ class TestBuildVFSTables:
         assert [c.name for c in by_name["ix_vfs_lex_docs_ord"].columns] == ["epoch", "lex_ordinal"]
         range_indexes = {str(index.name): index for index in tables.lex_entry_ranges.indexes}
         assert [c.name for c in range_indexes["ix_vfs_lex_entry_ranges_entry"].columns] == ["entry_id", "epoch"]
+        df_indexes = {str(index.name): index for index in tables.lex_df.indexes}
+        assert [c.name for c in df_indexes["ix_vfs_lex_df_term"].columns] == ["term", "epoch", "df"]
         for column in (
             tables.lex_df.c.idf,
             tables.lex_df.c.max_weight,

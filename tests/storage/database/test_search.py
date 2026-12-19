@@ -1918,7 +1918,10 @@ class TestLiveSet:
         await storage.close()
 
     async def test_many_segments_issue_bounded_statements(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Guards: the live set's epoch slice put back at ``budget - 1``, so a long live set leaves one term a probe."""
+        """Guards: a statistics probe whose binds grow with the live set, so a long live set leaves few terms a probe.
+
+        The live set is one bound value beside its two ends, so twenty terms at a budget of sixteen are two probes.
+        """
         storage = InMemoryStorage()
         base = [Entry(path=Path("/s/base.txt"), content="kestrel base\n")]
         assert (await storage.write(entries=base, parents=True)).success
@@ -1934,8 +1937,8 @@ class TestLiveSet:
         with _recorded(storage) as statements:
             found = await storage.search(query=query)
         assert found.success is True and found.rows, found.errors
-        probes = [sql for sql in statements if "FROM vfs_lex_df" in sql and "vfs_lex_df.epoch IN" in sql]
-        assert len(probes) == 15, len(probes)
+        probes = [sql for sql in statements if "FROM vfs_lex_df" in sql and "vfs_lex_df.term IN" in sql]
+        assert len(probes) == 2, len(probes)
         await storage.close()
 
     async def test_a_zero_mean_length_never_fails_a_search(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2802,6 +2805,42 @@ async def test_a_callers_search_reads_the_same_rows_however_many_files_changed_o
                 counts[(change, changed)] = (len(shipped), sum(rows for _sql, rows in shipped))
     for change in ("overwrite", "move"):
         assert counts[(change, 1)] == counts[(change, STALE_CHANGED)], (change, counts)
+
+
+# The statement that reads the live set returns one row an epoch: it is the list every other read is told.
+_LIVE_SET_READ = "SELECT vfs_gram_epochs.epoch FROM"
+_SCHEMA_NAME = re.compile(r"vfs_t_[0-9a-f]+\.")
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+async def test_a_callers_search_reads_as_much_beside_32_delta_epochs_as_beside_one(env_var: str | None) -> None:
+    """Guards: statistics read a row an epoch, and a stale file's newest numbers sought once an epoch.
+
+    bob reads one folder; each partial pass posts one hidden file holding the query's words, so 1 or 32 delta
+    epochs stand beside the base. His search sends the same statements, and each the same rows, but the live
+    set's own read, which returns its epochs.
+    """
+    team = {f"/team/t{n:02d}.md": f"kestrel lantern team {n}\n" for n in range(32)}
+    mine = {f"/mine/m{n}.md": f"kestrel lantern mine {n}\n" for n in range(5)}
+    shipped_at: dict[int, list[tuple[str, int]]] = {}
+    for passes in (1, 32):
+        async with _engine_leg(env_var) as storage:
+            entries = [Entry(path=Path(path), content=body) for path, body in {**team, **mine}.items()]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+            assert (await storage.grant(path=Path("/mine"), principal="bob", level="read", authority=SYSTEM)).success
+            assert (await storage.rebuild()).success is True
+            for n in range(passes):
+                await _refreshed(storage, {f"/team/t{n:02d}.md": f"kestrel lantern again {n}\n"})
+            with _shipped(storage) as shipped:
+                found = await storage.search(query="kestrel lantern", limit=10, authority=BOB)
+            assert found.success is True and sorted(_paths(found)) == sorted(mine), found.errors
+            shipped_at[passes] = [(_SCHEMA_NAME.sub("", " ".join(sql.split()))[:40], rows) for sql, rows in shipped]
+            live = [rows for sql, rows in shipped_at[passes] if sql.startswith(_LIVE_SET_READ)]
+            assert live == [passes + 1], shipped_at[passes]
+    one = [(sql, rows) for sql, rows in shipped_at[1] if not sql.startswith(_LIVE_SET_READ)]
+    many = [(sql, rows) for sql, rows in shipped_at[32] if not sql.startswith(_LIVE_SET_READ)]
+    assert one == many, (one, many)
 
 
 # The verbs that change a path, a tombstone, a body or a right, each from the same store.

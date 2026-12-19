@@ -140,6 +140,9 @@ class PageKey(NamedTuple):
     chunk_index: int | None
 
 
+# The values one test of a live set of more than one epoch binds (:func:`_in_live`): its two ends and the set.
+_LIVE_BINDS: Final = 3
+
 _DOC_COLUMNS: Final = ("epoch", "chunk_id", "entry_id", "dl", "lex_ordinal")
 _RANGE_COLUMNS: Final = ("epoch", "entry_path", "entry_id", "ord_lo", "ord_hi")
 _DRIFT_KEY: Final = ("epoch", "path", "entry_id")
@@ -173,7 +176,8 @@ class TermStatistics(NamedTuple):
 
     ``slots`` holds each probed term's summary row in every live segment
     that has it, ``(epoch, row)`` in epoch order, each a term of its own to
-    the scorer. ``terms`` maps each term present in any segment to its first
+    the scorer; or, where no delta is ranked, its row in the first segment
+    alone. ``terms`` maps each term present in any segment to its first
     slot's row with ``df`` summed over the live set; a term absent from the
     corpus is absent from both. ``n_docs`` sums every segment's count;
     ``avg_dl``, ``k1`` and ``b`` are the base's, which every slot was
@@ -486,33 +490,60 @@ async def lexical_stats(
     live: Sequence[int],
     terms: Sequence[str],
     membership_budget: int,
+    *,
+    deltas: bool = True,
 ) -> TermStatistics:
-    """Summary rows for *terms* in every segment of *live*, the base first: chunked membership probes on
-    ``lex_df`` and the live set's ``lex_stats`` rows, each statement spending one budget on both lists.
+    """Summary rows for *terms* in the segments of *live*, the base first, and the live set's corpus: two reads.
 
-    A live set whose base has no statistics row (none, or never built)
-    answers zero documents; the caller decides what an empty corpus means.
+    With *deltas* every segment's row of each term is read, for a
+    ranking that reads the deltas' blocks; without, each term's row in
+    the first segment that holds it, its ``df`` summed over the live set
+    in the engine, so the rows read follow the query's terms and not the
+    passes since the rebuild. The terms are probed by chunked membership
+    on the ``(term, epoch)`` key, one range of it a term. The corpus is
+    one row: the base's mean length and weights, and the live set's
+    document count summed in the engine. A live set whose base has no
+    statistics row (none, or never built) answers zero documents; the
+    caller decides what an empty corpus means.
     """
     df, stats = tables.lex_df, tables.lex_stats
     slots: dict[str, list[tuple[int, SummaryRow]]] = {}
-    for epochs, probe in live_chunks(live, list(dict.fromkeys(terms)), membership_budget):
-        columns = (df.c.epoch, df.c.term, df.c.df, df.c.idf, df.c.max_weight, df.c.blocks)
-        lookup = select(*columns).where(membership(df.c.epoch, epochs, profile), membership(df.c.term, probe, profile))
-        for row in await session.execute(lookup):
+    spent = _LIVE_BINDS if len(live) > 1 else 1
+    probes = chunked(list(dict.fromkeys(terms)), max(1, membership_budget - spent)) if live else []
+    for probe in probes:
+        for row in await session.execute(_summary_rows(df, profile, live, probe, deltas=deltas)):
             summary = SummaryRow(row.term, row.df, row.idf, row.max_weight, bytes(row.blocks))
             slots.setdefault(row.term, []).append((row.epoch, summary))
-    corpus: dict[int, Any] = {}
-    for epochs in chunked(list(live), membership_budget):
-        stmt = select(stats.c.epoch, stats.c.n_docs, stats.c.avg_dl, stats.c.k1, stats.c.b)
-        rows = await session.execute(stmt.where(membership(stats.c.epoch, epochs, profile)))
-        corpus.update((row.epoch, row) for row in rows)
     for held in slots.values():
         held.sort(key=lambda slot: slot[0])
     found = {term: held[0][1]._replace(df=sum(row.df for _, row in held)) for term, held in slots.items()}
-    base = corpus.get(live[0]) if live else None
+    if not live:
+        return TermStatistics(found, 0, 0.0, BM25_K1, BM25_B, slots)
+    documents = select(func.sum(stats.c.n_docs)).where(*_in_live(stats.c.epoch, live, profile)).scalar_subquery()
+    corpus = select(stats.c.avg_dl, stats.c.k1, stats.c.b, documents.label("n_docs")).where(stats.c.epoch == live[0])
+    base = (await session.execute(corpus)).one_or_none()
     if base is None:
         return TermStatistics(found, 0, 0.0, BM25_K1, BM25_B, slots)
-    return TermStatistics(found, sum(row.n_docs for row in corpus.values()), base.avg_dl, base.k1, base.b, slots)
+    return TermStatistics(found, int(base.n_docs), base.avg_dl, base.k1, base.b, slots)
+
+
+def _summary_rows(
+    df: Table, profile: DialectProfile, live: Sequence[int], probe: Sequence[str], *, deltas: bool
+) -> Select[Any]:
+    """The summary rows :func:`lexical_stats` reads for *probe*: every live segment's, or each term's first, summed."""
+    columns = (df.c.idf, df.c.max_weight, df.c.blocks)
+    in_live = _in_live(df.c.epoch, live, profile)
+    if deltas:
+        return select(df.c.epoch, df.c.term, df.c.df, *columns).where(membership(df.c.term, probe, profile), *in_live)
+    first, total = func.min(df.c.epoch).label("first"), func.sum(df.c.df).label("total")
+    held = select(df.c.term, first, total).where(membership(df.c.term, probe, profile), *in_live)
+    summed = held.group_by(df.c.term).subquery("summed")
+    row = df.alias("first_row")
+    on = and_(row.c.epoch == summed.c.first, row.c.term == summed.c.term)
+    picked = (row.c.idf, row.c.max_weight, row.c.blocks)
+    return select(row.c.epoch, row.c.term, summed.c.total.label("df"), *picked).select_from(
+        pinned_join(summed, row, on, profile)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -782,6 +813,9 @@ _CUT: Final = 2
 _ADDED: Final = 3
 _DELTA: Final = 4
 
+# Added to an epoch so the live set's test reads the value and is no seek of a key; spelled, so it binds nothing.
+_ZERO: Final = literal_column("0", BigInteger)
+
 # The posture rows' levels and their ranks, spelled in the statement text: a closed vocabulary.
 _LEVEL_TEXT: Final = {level: literal_column(f"'{level}'", Text) for level in RUNGS}
 _RANK_TEXT: Final = {level: literal_column(str(int(LEVEL_RANK[level])), BigInteger) for level in RUNGS}
@@ -828,7 +862,7 @@ def _beside_spans_stmt(
     for owner, owned in rights.owner_road_pieces():
         if owned.points or owned.opens:
             grouped.setdefault(owned, []).append(owner)
-    on_own = and_(ranges.c.entry_id == entry.c.entry_id, _epochs_in(ranges.c.epoch, live, profile))
+    on_own = and_(ranges.c.entry_id == entry.c.entry_id, *_in_live(ranges.c.epoch, live, profile))
     kind = case((ranges.c.epoch == live[0], literal(_ADDED)), else_=literal(_DELTA))
     for owned, owners in grouped.items():
         conds: list[ColumnElement[bool]] = [one_of(entry.c.owner_id, owners, profile)]
@@ -987,12 +1021,11 @@ def _added_arm(
         entry.c.encoded,
     )
     added_at = ranges.alias(f"{name}_add")
-    in_live = _epochs_in(added_at.c.epoch, live, profile)
     if profile.target_seek == "lateral":
         found = select(entry.c.entry_id).where(*here).limit(1).lateral(f"{name}_live")
         newest = (
             select(added_at.c.epoch, added_at.c.ord_lo, added_at.c.ord_hi)
-            .where(added_at.c.entry_id == found.c.entry_id, in_live)
+            .where(added_at.c.entry_id == found.c.entry_id, *_in_live(added_at.c.epoch, live, profile))
             .order_by(added_at.c.epoch.desc())
             .limit(1)
             .lateral(f"{name}_newest")
@@ -1002,8 +1035,10 @@ def _added_arm(
     else:
         newest_at = ranges.alias(f"{name}_n")
         newest_epoch = (
-            select(func.max(newest_at.c.epoch))
-            .where(newest_at.c.entry_id == entry.c.entry_id, _epochs_in(newest_at.c.epoch, live, profile))
+            select(newest_at.c.epoch)
+            .where(newest_at.c.entry_id == entry.c.entry_id, *_in_live(newest_at.c.epoch, live, profile))
+            .order_by(newest_at.c.epoch.desc())
+            .limit(1)
             .correlate(entry)
             .scalar_subquery()
         )
@@ -1340,6 +1375,18 @@ def _chunk_id_membership(
         return column == any_(ids_param)
     u_rows = func.json_each(json.dumps(list(chunk_ids))).table_valued("value", name="u_ids")
     return column.in_(select(u_rows.c.value).select_from(u_rows))
+
+
+def _in_live(column: ColumnElement[Any], live: Sequence[int], profile: DialectProfile) -> list[ColumnElement[bool]]:
+    """*column* is an epoch of *live*: one range of a key from the base to the newest delta, the set tested on each row.
+
+    The test is on the column's value as an expression, so no engine
+    seeks the key once an epoch of the set. A set of one epoch is that
+    epoch, one bound value.
+    """
+    if len(live) == 1:
+        return [column == live[0]]
+    return [column >= live[0], column <= live[-1], _epochs_in(column + _ZERO, live, profile)]
 
 
 def _epochs_in(column: ColumnElement[Any], epochs: Sequence[int], profile: DialectProfile) -> ColumnElement[bool]:

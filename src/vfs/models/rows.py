@@ -985,6 +985,8 @@ def build_vfs_tables(
         Column("idf", Double, nullable=False),
         Column("max_weight", Double, nullable=False),
         Column("blocks", LargeBinary(), nullable=False),
+        # Led by the term, so a search sums a term's counts over every live epoch in one range of it.
+        Index("ix_vfs_lex_df_term", "term", "epoch", "df"),
         schema=schema,
         sqlite_with_rowid=False,
     )
