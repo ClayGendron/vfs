@@ -73,3 +73,19 @@ Every `aftersearch_passes_32` shape check passes on both engines. On PostgreSQL 
 
 - Keep the term-led index on `vfs_lex_df` and its write cost, or keep the deltas' summary rows in a table of their own keyed `(term, epoch)`, written by a partial pass and emptied by the rebuild, so the rebuild writes no term-led tree; a pass would still write one row a term it touches into that table. The second is not measured.
 
+
+## Remainder from the final review of 2026-12-19
+
+The final code review of the branch at `2aebf095` measured the choice above (its major 2). This section adds its figures to the choice rather than a spec of its own, since the choice already names the alternative. Nothing here was built; it waits for a ruling.
+
+- EXECUTED by the benchmark on PostgreSQL 16 at the base `fced7269`, at `33742422` before the index, and at the head. Full rebuild: 4,756,137, 5,319,571 and 6,881,648 blocks; 538, 567 and 655 MB of WAL. A partial pass of 2 large files: 2,441,439, 2,450,084 and 4,322,285 blocks; 130, 135 and 200 MB. A partial pass of 200 files: 1,881,046, 1,890,841 and 1,994,447 blocks; 18.1, 18.4 and 22.4 MB. The index is 2,683 pages over 497,822 rows.
+- What the index saves: beside 32 deltas the 1-grant search reads 663 → 396 blocks and the 1,000-grant search 9,677 → 8,434; beside one delta it saves nothing.
+- At the reference deployment, about 15,000 searches a day save at most about 19 million blocks; the 96 daily partial passes and the rebuild at 10 million files add, by linear extrapolation, about 60 to 120 million and up to about 390 million blocks, and gigabytes of WAL. The index costs more on the index path than it saves on the search path, and the index path is the multiplier the reference deployment warns of.
+- **The direction the review gives, as a decision to rule.** Remove `ix_vfs_lex_df_term` and read the deltas' statistics from a term-led table of delta summary rows only, keyed `(term, epoch)`, written by a partial pass and emptied by the rebuild, so the rebuild writes no term-led tree. The base's rows are read by the existing `(epoch, term)` key, one seek a term.
+- **Outcome to count.** On PostgreSQL 16 the full rebuild and the 2-file partial pass read within 1.05 of `33742422`'s blocks and WAL (5,319,571 blocks and 567 MB; 2,450,084 blocks and 135 MB), and every `aftersearch_passes_32` shape check still passes on both engines. A counted test: a search after 32 passes reads as many statistics rows as after one, on both engines, as today.
+- **A second effect to weigh.** Where the reach holds no delta number a search reads each term's summed row through the term-led index, so it never fetches the deltas' summary rows. That is why a partial search beside a delta reads its reach before its statistics; with a cheap term-led delta table the statistics could be read first and the reach skipped when no query term is held, beside a delta as alone. Since `7e7c67c4` the reach is skipped only where the base stands alone.
+
+Two further costs of the change as a whole, from the same review, belong beside the index's:
+
+- **The full rebuild (minor 6).** EXECUTED: statements 121 → 155, round trips 563 → 606, blocks 1.45 times the base's on PostgreSQL 16; 65.5 → 68.7 million steps on SQLite. Of the 1.45, the index explains 1.29 (above); the rest, the path-ordered pages and the stale table's seal and reclaim, is not isolated.
+- **The system caller's search (minor 4).** EXECUTED: `search_hybrid_unscoped_system` reads 5,441 → 7,263 blocks on PostgreSQL 16 against the base. Its cause is not isolated: the system caller reads no reach, so the candidates are the statistics read and the path-ordered posting blocks.
