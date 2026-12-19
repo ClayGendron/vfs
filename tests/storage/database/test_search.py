@@ -3061,8 +3061,9 @@ async def test_a_rebuild_reads_its_chunks_in_path_order_by_pages_and_never_by_a_
 async def test_an_owners_reach_receives_a_row_a_folder_and_never_a_row_a_file(env_var: str | None) -> None:
     """Guards: the reach sending one row for every file the caller owns outside its grants.
 
-    dave owns ten files and then a hundred in one folder he holds no grant on. The statements that find his
-    numbers receive as many rows either way, and his search still answers from his own files.
+    dave owns ten files and then a hundred in one folder he holds no grant on, numbered side by side. The
+    statements that find his numbers receive as many rows either way, one a run of adjacent numbers, and his
+    search still answers from his own files.
     """
     dave = Authority.of(Principal("dave"))
     received: dict[int, list[int]] = {}
@@ -3287,6 +3288,51 @@ async def test_a_hidden_sibling_never_crowds_a_caller_whose_statements_read_its_
         assert found.success is True, found.errors
         assert [e.data for e in found.errors if e.kind == ErrorKind.truncated] == []
         assert len(found.rows) == 5 and all(path.startswith("/team/v") for path in _paths(found)), _paths(found)
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+async def test_hidden_files_between_a_callers_own_files_never_crowd_its_answer(
+    env_var: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: the reach summing a caller's own files of a folder to one interval that holds every file between them.
+
+    bob writes twelve weak matches in ``/drop``, six sorting before sixty strong hidden ones and six after; his
+    grant is revoked, so he reads only what he owns. After a rebuild he is answered ten rows and no truncation,
+    and every number his reach sends is a number of one of his own files.
+    """
+    monkeypatch.setattr(search_module, "FUSION_K", _SMALL_WINDOW)
+    real = search_module.visible_reach
+    sent: list[Any] = []
+
+    async def spied(*args: Any, **kwargs: Any) -> Any:
+        reach = await real(*args, **kwargs)
+        sent.append(reach)
+        return reach
+
+    monkeypatch.setattr(search_module, "visible_reach", spied)
+    async with _engine_leg(env_var) as storage:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/drop"), principal="bob", level="read_write", authority=SYSTEM)).success
+        mine = [f"/drop/{side}{n:02d}.txt" for side in "az" for n in range(6)]
+        owned = [Entry(path=Path(p), content=_WEAK) for p in mine]
+        written = await storage.write(entries=owned, parents=True, authority=BOB)
+        assert written.success is True, written.errors
+        hidden = [Entry(path=Path(f"/drop/m{n:03d}.txt"), content=_STRONG) for n in range(_CROWD)]
+        assert (await storage.write(entries=hidden, authority=SYSTEM)).success is True
+        assert (await storage.revoke(path=Path("/drop"), principal="bob", authority=SYSTEM)).success is True
+        assert (await storage.rebuild()).success is True
+        found = await storage.search(query="alpha", limit=10, authority=BOB)
+        assert found.success is True, found.errors
+        assert [e.data for e in found.errors if e.kind == ErrorKind.truncated] == []
+        assert len(found.rows) == 10 and set(_paths(found)) <= set(mine), _paths(found)
+        tables = storage._host.tables
+        docs, entry = tables.lex_docs, tables.entry
+        numbered = select(docs.c.lex_ordinal, entry.c.path).join(entry, entry.c.entry_id == docs.c.entry_id)
+        async with storage._host.engine.connect() as conn:
+            owner_of = {int(n): str(path) for n, path in (await conn.execute(numbered)).all() if n is not None}
+    (reach,) = sent
+    unreadable = [n for lo, hi in reach.base for n in range(lo, hi + 1) if owner_of.get(n) not in mine]
+    assert unreadable == [] and reach.ordinals == len(mine) and reach.deltas == (), reach
 
 
 @pytest.mark.slow

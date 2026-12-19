@@ -862,10 +862,11 @@ def _beside_spans_stmt(
 ) -> Select[Any] | None:
     """The merged numbers of the regions everyone reads outside the caller's spans and of its own files beside them.
 
-    The caller's own files are summed in the engine to one interval a
-    folder and epoch, so the rows read follow the folders it owns files
-    in, not the files. ``None`` when the caller holds neither, so no
-    statement is issued.
+    Each of the caller's own files lends its own interval, sought through
+    the owner's index, so no file between two it owns lends a number; the
+    merge folds the files whose numbers are adjacent into one run, so the
+    rows received follow the runs and the rows read the files. ``None``
+    when the caller holds neither, so no statement is issued.
     """
     ranges, entry = tables.lex_entry_ranges, tables.entry
     arms = _piece_arms(tables, extra, live, profile, name="extra")
@@ -885,12 +886,8 @@ def _beside_spans_stmt(
             conds.append(not_(in_pieces(entry.c.path, span_pieces, profile)))
         if (owned.points, owned.opens) != FULL_PIECES_TUPLE:
             conds.append(in_pieces(entry.c.path, owned, profile))
-        owned_in = select(
-            kind.label("k"),
-            sa_cast(func.min(ranges.c.ord_lo), BigInteger).label("n1"),
-            sa_cast(func.max(ranges.c.ord_hi), BigInteger).label("n2"),
-        ).select_from(pinned_join(entry, ranges, on_own, profile))
-        arms.append(owned_in.where(*conds).group_by(entry.c.parent_id, ranges.c.epoch))
+        owned_in = select(kind.label("k"), _number(ranges.c.ord_lo, "n1"), _number(ranges.c.ord_hi, "n2"))
+        arms.append(owned_in.select_from(pinned_join(entry, ranges, on_own, profile)).where(*conds))
     return _merged(arms) if arms else None
 
 
