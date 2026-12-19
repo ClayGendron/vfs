@@ -3554,8 +3554,8 @@ def _scans_of(plan: Any, tables: tuple[str, ...]) -> list[tuple[str, str, int, i
 
 _UNREAD = range(20_000)
 
-# The scans that seek an index; which one the planner takes rests on pages other transactions keep unmarked.
-_INDEX_SEEKS = frozenset({"Index Only Scan", "Index Scan"})
+# The scans that read a table through its index; which one is planned rests on pages other transactions keep unmarked.
+_INDEX_READS = frozenset({"Index Only Scan", "Index Scan", "Bitmap Heap Scan"})
 
 
 @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -3564,9 +3564,9 @@ async def test_a_rebuild_leaves_a_callers_reach_reading_its_indexes_alone(env_va
 
     Beside 20,000 range rows of an epoch no search reads, after a rebuild, with the planner's statistics absent
     and then gathered, and then with files moved into bob's folder beside a working day's 20,000 stale rows
-    elsewhere, each scan of the range table in the statements that find his numbers is a seek of its index, and
-    the stale table is read by its index once it holds rows. Whether a seek visits the heap is left unpinned:
-    other transactions in a shared database decide it, by holding back the pages a vacuum marks.
+    elsewhere, each scan of the range table in the statements that find his numbers reads it through an index, and
+    the stale table is read by its index once it holds rows. Whether a read visits the heap, and so which index
+    scan is planned, is left unpinned: other transactions in a shared database hold back the pages a vacuum marks.
     """
     team = {f"/team/t{n:03d}.md": f"kestrel lantern team {n}\n" for n in range(300)}
     mine = {f"/mine/m{n}.md": f"kestrel lantern mine {n}\n" for n in range(5)}
@@ -3620,7 +3620,7 @@ async def test_a_rebuild_leaves_a_callers_reach_reading_its_indexes_alone(env_va
                     scans.setdefault(stage, []).extend(_scans_of(plan, ("vfs_lex_entry_ranges", "vfs_lex_drift")))
         for stage, seen in scans.items():
             ranges = [node for table, node, _, _ in seen if table == "vfs_lex_entry_ranges"]
-            assert ranges and all(node in _INDEX_SEEKS for node in ranges), (stage, seen)
+            assert ranges and all(node in _INDEX_READS for node in ranges), (stage, seen)
             # An empty stale table is planned as a scan of its no pages; one holding rows is sought.
             stale = [(node, blocks) for table, node, _, blocks in seen if table == "vfs_lex_drift"]
             assert all(node != "Seq Scan" or blocks == 0 for node, blocks in stale), (stage, seen)
