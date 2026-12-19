@@ -2259,6 +2259,35 @@ async def test_a_storage_sends_its_statistics_to_the_system_caller_alone(env_var
 
 
 @pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+async def test_an_answer_names_to_a_partial_caller_only_the_terms_a_row_it_was_sent_holds(env_var: str | None) -> None:
+    """Guards: the lexical leg's list of query terms naming one that only a file the caller cannot read holds.
+
+    bob reads ``/pub``, and anonymous reads ``/open``; only a hidden file holds ``zanzibar``, and no file holds
+    ``qwertyuiop``. Each is answered the same terms for both queries, and a term of a row it was sent is named;
+    the system caller is named every term the index holds.
+    """
+    async with _engine_leg(env_var) as storage:
+        files = {"/pub/a.txt": "common words\n", "/open/o.txt": "common words\n", "/secret/s.txt": "zanzibar\n"}
+        entries = [Entry(path=Path(path), content=body) for path, body in files.items()]
+        assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/open"), posture="read", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/pub"), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.rebuild()).success is True
+
+        async def terms(query: str, who: Authority, globs: tuple[str, ...] = ()) -> list[str]:
+            found = await storage.search(query=query, globs=globs, authority=who)
+            assert found.success is True and found.legs is not None, found.errors
+            return list(found.legs["lexical"]["terms"])
+
+        for who, globs in ((BOB, ()), (Authority.anonymous(), ("/open/**",))):
+            assert await terms("common zanzibar", who, globs) == ["common"]
+            assert await terms("common qwertyuiop", who, globs) == ["common"]
+            assert await terms("common words", who, globs) == ["common", "words"]
+        assert await terms("common zanzibar", SYSTEM) == ["common", "zanzibar"]
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
 async def test_a_partial_callers_search_after_a_partial_pass_counts_no_doc_rows(env_var: str | None) -> None:
     """Guards: a partial caller's search counting the doc rows of the epochs it may see, which after a partial pass
     read every doc row of a delta for each visible row, its cost following the caller's grants and the day's writes.

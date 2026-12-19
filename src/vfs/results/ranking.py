@@ -26,7 +26,9 @@ class Ranking(Rows[SearchHit]):
     ``legs`` says what each leg of the ranking did: the lexical leg, the
     vector leg, how the two were fused, and, after a merge of several
     mounts, what the merge did under ``merge`` and each mount's own legs
-    under ``mounts``. ``lexical_stats`` is the corpus statistics the
+    under ``mounts``. The lexical leg's ``terms`` names the query terms
+    the index holds; to a caller who may not read every row, only those
+    a row of its answer holds. ``lexical_stats`` is the corpus statistics the
     lexical leg scored against (``n_docs``, ``avg_dl`` and each term's
     ``df`` and ``idf``) over the whole index, which a merge of several
     mounts sums so that every mount's rows are scored against one

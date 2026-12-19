@@ -535,8 +535,9 @@ async def search_rows(
         "terms": {term: {"df": stats.terms[term].df, "idf": stats.terms[term].idf} for term in present},
     }
     sent = export if sends_statistics else None
+    named = present if view is None else await _terms_held(executor, present, ordered, fused.chunks, sources)
     legs: dict[str, Any] = {
-        "lexical": {"hits": len(hits), "terms": present},
+        "lexical": {"hits": len(hits), "terms": named},
         "vector": None
         if vector is None
         else {"tier": vector.tier, "model": vector.model_id, "depth": vector_depth, "hits": len(vector_hits)},
@@ -1109,6 +1110,33 @@ def _observe(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+async def _terms_held(
+    executor: Executor,
+    present: Sequence[str],
+    ordered: Sequence[tuple[EntryId, float]],
+    chunks: Mapping[EntryId, Sequence[tuple[ChunkId, float]]],
+    sources: _Sources,
+) -> list[str]:
+    """The *present* terms some row of the answer holds, in query order: the ones a partial caller is named.
+
+    Every caller is scored under the whole index's statistics, so a term
+    the index holds may be held only by a file the caller cannot read.
+    Each answered row's text already in hand, its ranked chunks or its
+    live body, is counted for the terms by the engine's own tokenizer.
+    """
+    texts: list[tuple[int, str]] = []
+    for entry_id, _score in ordered:
+        for chunk_id, _chunk_score in chunks[entry_id]:
+            if chunk_id < 0:
+                texts.append((len(texts), sources.bodies[entry_id]))
+            elif chunk_id in sources.chunks:
+                texts.append((len(texts), sources.chunks[chunk_id]["content"]))
+    if not texts or not present:
+        return []
+    counted = await call_offloaded(executor, partial(overlay_postings, texts, present, budget=None))
+    return [term for term, postings in zip(present, counted.postings, strict=True) if postings]
 
 
 def _record_wall(truncations: list[tuple[str, dict[str, Any] | None]]) -> None:
