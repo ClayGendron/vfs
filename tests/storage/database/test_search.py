@@ -3572,6 +3572,23 @@ async def test_a_callers_reach_reads_as_many_blocks_after_eight_partial_passes_a
     assert read[8] == read[1], read
 
 
+# A plan node's rows a loop: those it returned, and those its filter or a bitmap's recheck removed.
+_READ_KEYS = ("Actual Rows", "Rows Removed by Filter", "Rows Removed by Index Recheck")
+
+
+def _rows_read(plan: Any, table: str) -> int:
+    """The rows every scan of *table* in a JSON plan read: those it returned and those its filters removed."""
+    nodes = plan if isinstance(plan, list) else [plan]
+    total = 0
+    for node in nodes:
+        inner = node.get("Plan", node)
+        if inner.get("Relation Name") == table:
+            seen = sum(float(inner.get(key, 0)) for key in _READ_KEYS)
+            total += round(seen * float(inner.get("Actual Loops", 0)))
+        total += _rows_read(inner.get("Plans", []), table)
+    return total
+
+
 def _scans_of(plan: Any, tables: tuple[str, ...]) -> list[tuple[str, str, int, int]]:
     """Each scan of *tables* in a JSON plan: its table, node type, heap fetches and blocks, executed or not."""
     nodes = plan if isinstance(plan, list) else [plan]
@@ -3587,19 +3604,23 @@ def _scans_of(plan: Any, tables: tuple[str, ...]) -> list[tuple[str, str, int, i
 
 _UNREAD = range(20_000)
 
+# The range rows a search of bob's may read: his folder's files and those moved in, each a few times, far under 20,000.
+_READ_BOUND = 1_000
+
 # The scans that read a table through its index; which one is planned rests on pages other transactions keep unmarked.
 _INDEX_READS = frozenset({"Index Only Scan", "Index Scan", "Bitmap Heap Scan"})
 
 
 @pytest.mark.parametrize("env_var", ENGINE_LEGS)
 async def test_a_rebuild_leaves_a_callers_reach_reading_its_indexes_alone(env_var: str) -> None:
-    """Guards: a rebuild leaving its range rows unsettled, so the reach scans the range table whole.
+    """Guards: a rebuild leaving its range rows unsettled, or a span's seek that reads the base epoch whole.
 
-    Beside 20,000 range rows of an epoch no search reads, after a rebuild, with the planner's statistics absent
-    and then gathered, and then with files moved into bob's folder beside a working day's 20,000 stale rows
-    elsewhere, each scan of the range table in the statements that find his numbers reads it through an index, and
-    the stale table is read by its index once it holds rows. Whether a read visits the heap, and so which index
-    scan is planned, is left unpinned: other transactions in a shared database hold back the pages a vacuum marks.
+    Beside 20,000 range rows of an epoch no search reads and, after a rebuild, 20,000 of the base epoch sorting
+    after bob's folder, with the planner's statistics absent and then gathered, and then with files moved into
+    bob's folder beside a working day's 20,000 stale rows elsewhere, each scan of the range table in the
+    statements that find his numbers reads it through an index, together at most 1,000 rows a search, and the
+    stale table is read by its index once it holds rows. Whether a read visits the heap, and so which index scan
+    is planned, is left unpinned: other transactions in a shared database hold back the pages a vacuum marks.
     """
     team = {f"/team/t{n:03d}.md": f"kestrel lantern team {n}\n" for n in range(300)}
     mine = {f"/mine/m{n}.md": f"kestrel lantern mine {n}\n" for n in range(5)}
@@ -3623,7 +3644,15 @@ async def test_a_rebuild_leaves_a_callers_reach_reading_its_indexes_alone(env_va
         async with storage._host.engine.begin() as conn:
             await conn.execute(tables.lex_entry_ranges.insert(), unread)
         assert (await storage.rebuild()).success is True
+        # Base rows past bob's folder in path order: a span's last seek that cannot seek by path reads them all.
+        ranges = tables.lex_entry_ranges
+        async with storage._host.engine.begin() as conn:
+            base = (await conn.execute(select(func.max(ranges.c.epoch)).where(ranges.c.epoch != 999_999))).scalar_one()
+            await conn.execute(
+                ranges.insert(), [{**row, "epoch": base, "entry_path": f"/zz{row['entry_path']}"} for row in unread]
+            )
         scans: dict[str, list[tuple[str, str, int, int]]] = {}
+        read: dict[str, int] = {}
         for stage in ("absent", "gathered", "moved"):
             if stage == "moved":
                 pairs = [ResolvedPair(Path(f"/team/t{n:03d}.md"), Path(f"/mine/t{n:03d}.md")) for n in range(50)]
@@ -3651,6 +3680,7 @@ async def test_a_rebuild_leaves_a_callers_reach_reading_its_indexes_alone(env_va
                     explained = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + statement
                     plan = (await conn.exec_driver_sql(explained, parameters)).scalar_one()
                     scans.setdefault(stage, []).extend(_scans_of(plan, ("vfs_lex_entry_ranges", "vfs_lex_drift")))
+                    read[stage] = read.get(stage, 0) + _rows_read(plan, "vfs_lex_entry_ranges")
         for stage, seen in scans.items():
             ranges = [node for table, node, _, _ in seen if table == "vfs_lex_entry_ranges"]
             assert ranges and all(node in _INDEX_READS for node in ranges), (stage, seen)
@@ -3658,6 +3688,7 @@ async def test_a_rebuild_leaves_a_callers_reach_reading_its_indexes_alone(env_va
             stale = [(node, blocks) for table, node, _, blocks in seen if table == "vfs_lex_drift"]
             assert all(node != "Seq Scan" or blocks == 0 for node, blocks in stale), (stage, seen)
             assert stage != "moved" or (stale and all(node != "Seq Scan" for node, _ in stale)), (stage, seen)
+        assert all(rows <= _READ_BOUND for rows in read.values()), read
 
 
 async def test_a_rebuild_sends_the_profiles_settling_statements_and_carries_a_failure_as_a_warning(
