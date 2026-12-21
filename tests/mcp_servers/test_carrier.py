@@ -89,7 +89,7 @@ async def test_no_redirect_carries_the_header_elsewhere(monkeypatch: pytest.Monk
     cred = Credential.bearer(SECRET)
 
     # A 307 to the same path with a trailing slash is followed by the SDK and carries the header.
-    home, slash = RecordingServer(), RecordingServer()
+    home = RecordingServer()
 
     def _to_slash(request: httpx2.Request, _body: Any) -> httpx2.Response | None:
         if request.url.path == "/mcp":
@@ -108,7 +108,6 @@ async def test_no_redirect_carries_the_header_elsewhere(monkeypatch: pytest.Monk
         await fs.close()
     followed = [entry for entry in home.seen if entry.url == "https://maps.example/mcp/"]
     assert len(followed) == 1 and _carried(home.seen)
-    assert slash.seen == []
 
     # A 307 to another host is not followed, and the other host receives nothing.
     home, other = RecordingServer(), RecordingServer()
@@ -125,7 +124,7 @@ async def test_no_redirect_carries_the_header_elsewhere(monkeypatch: pytest.Monk
     assert other.seen == [] and _carried(home.seen)
 
     # The SDK's upgrade from http to https on loopback is followed by the SDK and stopped by the carrier.
-    home, upgraded = RecordingServer(), RecordingServer()
+    home = RecordingServer()
     home.override["tools/call"] = status(307, location="https://127.0.0.1/mcp")
     router = _Router({("127.0.0.1", None): home})
     monkeypatch.setattr(transport_module, "build_http_transport", lambda: router)
@@ -137,7 +136,7 @@ async def test_no_redirect_carries_the_header_elsewhere(monkeypatch: pytest.Monk
         assert called.errors[0].message.endswith(transport_module.REDIRECT_DETAIL)
     finally:
         await fs.close()
-    assert upgraded.seen == [] and all(entry.url.startswith("http://127.0.0.1/") for entry in home.seen)
+    assert all(entry.url.startswith("http://127.0.0.1/") for entry in home.seen)
 
     # A 307 from 127.0.0.1:8000 to localhost:8000 is not followed.
     home, named = RecordingServer(), RecordingServer()
