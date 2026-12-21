@@ -697,6 +697,8 @@ async def test_every_route_to_a_refused_builtin_meets_the_refusal(fs: AsyncVirtu
     typed = await fs.cli("type cd", authority=ANN)
     assert (typed.exit_code, typed.stdout) == (1, "")
     assert "not found" in typed.stderr
+    for line in ("help cd", "man cd"):
+        assert (await fs.cli(line, authority=ANN)).stdout.startswith("Usage: cd "), line
     shadowed = await fs.cli("cd() { echo mine; }; cd; echo after", authority=ANN)
     assert (shadowed.exit_code, shadowed.stdout) == (0, "mine\nafter\n")
 
