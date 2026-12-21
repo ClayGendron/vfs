@@ -636,9 +636,14 @@ def _nearest(
 
 
 def _packed(index: TermIndex, vectors: ManualVectors) -> PackedVectors:
-    """The held vectors of *index*'s manuals as one buffer, read again only when the store has changed."""
+    """The held vectors of *index*'s manuals as one buffer, read again only when the store has changed.
+
+    It may run on a pool's thread beside the loop that lands a batch, so the store's generation is read
+    first: a batch that lands during the read leaves the buffer behind the store, and it is read again.
+    """
     packed = index.packed
-    if packed.generation == vectors.generation and packed.store == id(vectors):
+    generation = vectors.generation
+    if packed.generation == generation and packed.store == id(vectors):
         return packed
     ids: list[int] = []
     parts: list[bytes] = []
@@ -648,7 +653,7 @@ def _packed(index: TermIndex, vectors: ManualVectors) -> PackedVectors:
             ids.append(position)
             parts.append(vector)
     packed.generation, packed.store, packed.ids, packed.buffer = (
-        vectors.generation,
+        generation,
         id(vectors),
         tuple(ids),
         b"".join(parts),

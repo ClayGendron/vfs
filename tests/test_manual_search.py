@@ -110,6 +110,36 @@ def test_the_vector_leg_reads_the_kernels_order() -> None:
     assert list(score_vectors(query, [0, 1, 2, 3], buffer, readable, depth=2)) == [kernel[0][0], kernel[1][0]]
 
 
+async def test_a_batch_that_lands_while_the_buffer_is_read_is_in_the_next_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutant: mark a buffer with the store's state after the read, which counts a batch it does not hold."""
+    index = _index(MANUALS)
+    first, *rest = index.facts
+    vectors = ManualVectors(_Capped())
+    vectors.want(lambda: {first.key: first.region})
+    await vectors.settled()
+    read = vectors.held
+
+    def landing(key: str) -> bytes | None:
+        """What the store holds, a batch of the first two manuals landing as the read reaches the last."""
+        if key == rest[-1].key:
+            vectors._held[first.key] = pack_vector([1.0, 0.0])
+            vectors._held[rest[0].key] = pack_vector([0.0, 1.0])
+            vectors.generation += 1
+        return read(key)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(vectors, "held", landing)
+        during = manual_search._packed(index, vectors)
+    assert during.ids == (0,)
+    during_generation = during.generation
+    after = manual_search._packed(index, vectors)
+    assert after.ids == (0, 1)
+    assert after.buffer == pack_vector([1.0, 0.0]) + pack_vector([0.0, 1.0])
+    assert (during_generation, after.generation) == (vectors.generation - 1, vectors.generation)
+
+
 def test_the_two_legs_are_fused_by_the_even_split() -> None:
     words = {0: 3.0, 1: 1.0, 2: 2.0}
     vectors = {0: 0.2, 1: 0.9, 3: 0.6}
