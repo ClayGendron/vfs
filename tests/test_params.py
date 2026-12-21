@@ -34,6 +34,7 @@ from vfs.session_guard import GuardedVerbs, SessionGuard
 from vfs.storage.backends.database.backend import DatabaseStorage
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
 from vfs.sync import Session, VirtualFileSystem
+from vfs.tool_context import AsyncToolContext, ToolContext, VerbHost
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -131,6 +132,17 @@ def test_the_version_preconditions_are_gone_from_every_face_and_the_table() -> N
             if verb is not None:
                 assert gone.isdisjoint(inspect.signature(verb).parameters), (face.__name__, op)
     assert {spec.name for spec in PARAMS["write"]} >= {"if_vid", "if_vids", "if_absent"}
+
+
+def test_columns_is_annotated_alike_on_every_face() -> None:
+    """Breaks if one face's type is narrower than the shapes the gate admits, which a type checker then refuses."""
+    faces = (AsyncVirtualFileSystem, VirtualFileSystem, AsyncSession, Session, VerbHost, AsyncToolContext, ToolContext)
+    taking = [op for op, specs in PARAMS.items() if any(spec.name == "columns" for spec in specs)]
+    assert len(taking) == 8
+    for op in taking:
+        for face in faces:
+            annotation = inspect.signature(getattr(face, op)).parameters["columns"].annotation
+            assert annotation == "AbstractSet[str] | Sequence[str] | None", (face.__name__, op)
 
 
 _THE_ELEVEN = frozenset(
