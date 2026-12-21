@@ -46,10 +46,12 @@ from vfs.authority import (
     authority_from_token,
 )
 from vfs.models import Edge, Entry, EntryRow
+from vfs.ops import RUNGS
 from vfs.paths import TRASH_ROOT, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.results import ErrorKind, Grants, Outcome, ResultError, Rows, Rungs, Severity
 from vfs.storage import (
+    HOLDS,
     RUNGS_AT,
     CopyCall,
     DestroyCall,
@@ -80,7 +82,7 @@ from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database.labels import Relabeller, mark_relabel
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.memory import InMemoryStorage
-from vfs.storage.grants import GRANTABLE_LEVELS, LEVEL_RANK, MAX_GROUP_DEPTH, GrantLevel, GrantRow, Rights
+from vfs.storage.grants import LEVEL_RANK, MAX_GROUP_DEPTH, GrantLevel, GrantRow, Rights
 from vfs.storage.replace import EditOperation
 from vfs.vid import ABSENT
 
@@ -1382,6 +1384,47 @@ class GrantsContract:
         assert {row.principal_id for row in _granted(listed)} == {"*", "ann", "bob", "carol"}
 
     @needs("grant", "set_posture")
+    async def test_holds_at_none_succeeds_for_every_caller(self, storage: GrantsBackend) -> None:
+        """Asking ``holds`` for ``none`` succeeds on a ready storage for every caller and path.
+
+        Guards: routing ``level="none"`` through ``Resolution.at`` (raises ``KeyError``) or gating
+        anonymous or sealed callers beneath a ``none`` posture or sealed ``/tmp``.
+        """
+        await _world(storage)
+        assert (await storage.set_posture(path=Path("/sealed"), posture="none", authority=SYSTEM)).success is True
+        probes = [
+            Path("/pub/readme.md"),
+            Path("/absent/nowhere.md"),
+            Path("/sealed/secret.md"),
+            Path("/eng/spec.md"),
+        ]
+        callers: tuple[Authority | None, ...] = (SYSTEM, None, BOB, ANN, ANON, PAIR)
+        for caller in callers:
+            for path in probes:
+                result = await storage.holds(path=path, level="none", authority=caller)
+                assert type(result) is Outcome
+                assert result.success is True, (caller, path, result.errors)
+                assert result.ops == (HOLDS,)
+                assert result.errors == []
+
+        if isinstance(storage, SupportsSessionFolders):
+            storage.keep_session_folders()
+            in_session = ANN.in_session("/tmp/ann/s1")
+            sealed_paths = [
+                Path("/tmp"),
+                Path("/tmp/ann/s1"),
+                Path("/tmp/ann/s1/work.txt"),
+                Path("/tmp/bob/s2/other.txt"),
+            ]
+            for caller in (*callers, in_session):
+                for path in sealed_paths:
+                    result = await storage.holds(path=path, level="none", authority=caller)
+                    assert type(result) is Outcome
+                    assert result.success is True, (caller, path, result.errors)
+                    assert result.ops == (HOLDS,)
+                    assert result.errors == []
+
+    @needs("grant", "set_posture")
     async def test_rungs_at_maps_each_distinct_path_to_its_highest_rung(self, storage: GrantsBackend) -> None:
         steps = [
             await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM),
@@ -1432,7 +1475,7 @@ class GrantsContract:
             assert list(answered.rungs.items()) == expected_sys
 
     @needs("grant", "set_posture")
-    async def test_rungs_at_agrees_with_holds_at_every_grantable_rung(self, storage: GrantsBackend) -> None:
+    async def test_rungs_at_agrees_with_holds_at_every_rung(self, storage: GrantsBackend) -> None:
         await _world(storage)
         steps = [
             await storage.set_posture(path=Path("/.vfs/bin"), posture="list", authority=SYSTEM),
@@ -1470,7 +1513,7 @@ class GrantsContract:
             assert answered.success is True and answered.rungs is not None
             for path in probes:
                 rung = answered.rungs[path]
-                for level in GRANTABLE_LEVELS:
+                for level in RUNGS:
                     held = await storage.holds(path=path, level=level, authority=caller)
                     assert held.success is (LEVEL_RANK[rung] >= LEVEL_RANK[level]), (caller, path, level, rung)
 
@@ -1490,7 +1533,7 @@ class GrantsContract:
                 assert answered.success is True and answered.rungs is not None
                 for path in session_probes:
                     rung = answered.rungs[path]
-                    for level in GRANTABLE_LEVELS:
+                    for level in RUNGS:
                         held = await storage.holds(path=path, level=level, authority=caller)
                         assert held.success is (LEVEL_RANK[rung] >= LEVEL_RANK[level]), (caller, path, level, rung)
             session_rungs = (await storage.rungs_at(paths=session_probes, authority=in_session)).rungs
