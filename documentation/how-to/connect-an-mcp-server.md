@@ -33,7 +33,7 @@ await fs.add_mcp("local", ["python", "-m", "my_mcp_server"])
 assert fs.mcp_servers() == ("local", "maps")
 ```
 
-For a child process, the first word is resolved once when registered via `shutil.which` and made absolute via `os.path.abspath`, so later reconnects start the exact same executable. The child receives only the host's `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, and `USER` environment variables, runs in the host's working directory, and writes its standard error straight to the host's own terminal (not into any VFS log).
+For a child process, the first word is resolved once when registered via `shutil.which` and made absolute via `os.path.abspath`, so later reconnects start the exact same executable. A command that is not found raises `ValueError`, and nothing is started. The child receives only the host's `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, and `USER` environment variables, runs in the host's working directory, and writes its standard error straight to the host's own terminal (not into any VFS log).
 
 `add_mcp` connects and completes the first snapshot walk before it returns. A connection or initial walk that fails raises `ConnectionError` with one of five fixed phrases (`could not be started`, `could not be reached`, `did not answer in time`, `sent a list that was rejected`, or `speaks no protocol this client does`) and no underlying cause attached. The wait is bounded by `MCP_CONNECT_MS` (30 seconds), leaving the client of a failed attempt included. Disconnect with `await fs.remove_mcp(name)`; leaving a server's client takes at most five seconds, and a session `DELETE` the server holds open past that is abandoned. Inspect connected names in sorted order with `fs.mcp_servers()`.
 
@@ -209,9 +209,9 @@ from vfs import Credential, CredentialRequest
 # One secret for every caller: a bearer token, or a header
 # the server names.
 await fs.add_mcp(
-    "maps",
-    "https://maps.example/mcp",
-    credentials=Credential.bearer(maps_token),
+    "traffic",
+    "https://traffic.example/mcp",
+    credentials=Credential.bearer(traffic_token),
 )
 await fs.add_mcp(
     "weather",

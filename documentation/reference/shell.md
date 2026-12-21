@@ -67,7 +67,7 @@ So a command's non-zero status is not a failure of the call. `grep` with no matc
 ```python
 result = await fs.cli("cat /nope | wc -l", authority=alice)
 assert result.success and result.exit_code == 0
-assert result.statuses == [[1, 0]]
+assert result.statuses == ((1, 0),)
 ```
 
 The call fails when the line did not run to its end: it did not parse, it holds a refused word, or a budget, the deadline or a cancel ended it. A caller who wants a failing command to fail the call checks `exit_code`, or starts the line with `set -e`.

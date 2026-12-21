@@ -38,8 +38,9 @@ Even when `/` is set to `"read"`, a nested anonymous write posture still blocks 
 ```python
 # Root is read-only, but /inbox allows anonymous writes —
 # serve() refuses to start.
-await fs.set_posture("/", "read", authority=system)
-await fs.set_posture("/inbox", "add", authority=system)
+demo = AsyncVirtualFileSystem()
+await demo.set_posture("/", "read", authority=system)
+await demo.set_posture("/inbox", "add", authority=system)
 ```
 
 To expose an intentionally open mount (for a local demo or a public dropbox), pass `allow_open=True`. VFS logs one warning per open binding under `vfs.mcp` and still refuses to start if the router's default authority is `Authority.system()`.
@@ -61,13 +62,16 @@ verifier = PyJWTVerifier(
 )
 
 store = SQLiteStorage(path="vfs.db", posture="none")
-async with AsyncVirtualFileSystem(storage=store) as fs:
+fs = AsyncVirtualFileSystem(storage=store)
+try:
     await serve(
         fs, transport="http", token_verifier=verifier
     )
+finally:
+    await fs.close()
 ```
 
-**Your application owns `fs`.** `serve()` never closes the router when the server stops or is cancelled; manage its lifetime with `async with fs:` or an explicit `await fs.close()`.
+**Your application owns `fs`.** `serve()` never closes the router when the server stops or is cancelled; close it yourself with `await fs.close()`.
 
 ### Two HTTP Endpoints
 
@@ -107,6 +111,8 @@ To run the endpoints under an ASGI server you already operate, build the applica
 ```python
 from vfs.mcp import HttpTransport, http_app
 
+store = SQLiteStorage(path="vfs.db", posture="none")
+fs = AsyncVirtualFileSystem(storage=store)
 app = await http_app(fs, HttpTransport(token_verifier=verifier))
 async with app.lifespan():
     ...  # hand `app` to your ASGI server here
@@ -130,13 +136,16 @@ from vfs.mcp import serve
 alice = Authority.of(Principal("alice"))
 store = SQLiteStorage(path="vfs.db", posture="none")
 
-async with AsyncVirtualFileSystem(storage=store) as fs:
+fs = AsyncVirtualFileSystem(storage=store)
+try:
     await serve(
         fs,
         transport="stdio",
         authority=alice,
         tools="cli",
     )
+finally:
+    await fs.close()
 ```
 
 When `authority` names a person directly (`Authority.of(Principal("alice"))`), `serve()` wraps it with the `service:mcp` actor automatically. To name a custom service actor on stdio, pass `Authority.on_behalf_of({Principal("alice")}, actor=Principal("my-client", kind="service"))`.

@@ -14,7 +14,7 @@ The examples use three people, Ann, Ben and Cat. Each Python block is one notebo
 
 ## Step 1: Close the Root
 
-Create the file system and close its root, so that nobody may read or write anything the host has not granted. This is the posture a deployment that holds real data wants.
+Create the file system and close its root, so that nobody may read or write anything the host has not granted. This is the posture a deployment that holds real data wants. The shell's words, such as `echo` and `ls`, are files of `/bin`, so closing the root closes them too, and the second posture gives them back to everyone.
 
 ```python
 from vfs import Authority, Principal, VirtualFileSystem
@@ -22,6 +22,7 @@ from vfs import Authority, Principal, VirtualFileSystem
 fs = VirtualFileSystem()
 system = Authority.system()
 fs.set_posture("/", "none", authority=system)
+fs.set_posture("/bin", "read", authority=system)
 
 ann = Authority.of(Principal("ann"))
 ben = Authority.of(Principal("ben"))
