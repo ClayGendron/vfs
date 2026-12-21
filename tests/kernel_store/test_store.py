@@ -1610,3 +1610,60 @@ async def test_the_format_moves_by_one_and_a_store_at_the_last_refuses(
         assert "vfs_call_claims" in err.message
     finally:
         await reopened.close()
+
+
+@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+async def test_warm_confirm_opens_one_pooled_connection_once_and_query_once_reuses_it(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Warming the confirm engine pays the first connect and dialect init once, leaving one idle connection."""
+    store = stores()
+    await store.ensure_ready()
+    assert store._confirm_core is None
+
+    await store.warm_confirm()
+    confirms = store._confirm_core
+    assert confirms is not None
+    pool = confirms.engine.sync_engine.pool
+    assert isinstance(pool, AsyncAdaptedQueuePool)
+    assert (pool.checkedin(), pool.checkedout()) == (1, 0)
+
+    # A second warm_confirm is a no-op and opens no additional connection.
+    await store.warm_confirm()
+    assert (pool.checkedin(), pool.checkedout()) == (1, 0)
+
+    # query_once reuses the warm connection without growing the pool.
+    assert await store.query_once(_one, deadline=Deadline.after(30)) == 1
+    assert (pool.checkedin(), pool.checkedout()) == (1, 0)
+
+
+@pytest.mark.parametrize("place", [IN_MEMORY], indirect=True)
+async def test_warm_confirm_in_memory_keeps_single_connection_with_no_second_engine(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """In-memory stores share one StaticPool connection, so warm_confirm creates no confirm engine."""
+    store = stores()
+    await store.ensure_ready()
+    await store.warm_confirm()
+    assert store._confirm_core is None
+    await store.warm_confirm()
+    assert store._confirm_core is None
+
+
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+async def test_warm_confirm_classifies_a_failed_connect_as_unavailable(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """A driver failure while warming the confirm engine surfaces as KernelStoreUnavailable."""
+    store = stores()
+    await store.ensure_ready()
+    confirm, _gate = store._ensure_confirm_core()
+
+    @event.listens_for(confirm.engine.sync_engine, "do_connect")
+    def _broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("network unreachable")
+
+    with pytest.raises(KernelStoreUnavailable) as refused:
+        await store.warm_confirm()
+    assert refused.value.error.kind is ErrorKind.unavailable
+    assert store._confirm_warmed is False

@@ -72,6 +72,7 @@ async def _saved(fs: AsyncVirtualFileSystem) -> World:
         assert (await fs.grant("/", holder, "read_write", authority=SYSTEM)).success
     session = await fs.session("thread-7", principal="ann")
     run = await session.cli(LONG)
+    assert len(run.saved) == 1, (run.exit_code, run.errors)
     (saved,) = run.saved
     stem = saved.path.rsplit("/", 1)[1].removesuffix(".stdout.txt")
     world = World(fs, session, saved.path, stem)

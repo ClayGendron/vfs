@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import random
+import weakref
 from typing import TYPE_CHECKING, Any, Final, TypeVar
 
 from sqlalchemy import event, func, inspect, select
@@ -95,6 +96,9 @@ restores the value it lowered.
 
 # The connection record's note of the busy_timeout a BEGIN lowered, which the next checkout restores.
 _LOWERED_FROM: Final = "vfs_busy_timeout_lowered_from"
+
+# The connection record's finalizer closing a newly created async DBAPI connection if connect listeners abort.
+_CONNECT_CLEANUP: Final = "vfs_connect_cleanup"
 
 
 # ---------------------------------------------------------------------------
@@ -168,6 +172,8 @@ class EngineCore:
         self.session_factory = sessions
         if self._profile.name == "sqlite":
             _install_sqlite_transaction_control(bind, self._profile, vector=vector)
+        if bind.dialect.is_async and bind.dialect.has_terminate:
+            _install_abandoned_connect_cleanup(bind)
         self._retry_attempts = retry_attempts
         self._retry_base_delay = retry_base_delay
 
@@ -393,3 +399,27 @@ def _lower_busy_timeout(dbapi_connection: Any, info: dict[Any, Any], cap: int) -
             info.setdefault(_LOWERED_FROM, int(current))
     finally:
         cursor.close()
+
+
+def _close_abandoned_connection(dbapi_connection: Any) -> None:
+    """Force-close an async DBAPI connection whose ``connect`` listeners did not finish.
+
+    SQLAlchemy's ``_ConnectionRecord.__connect`` creates the DBAPI connection and then
+    dispatches ``connect`` listeners (codec setup, dialect initialization, session settings)
+    without cleaning up the connection if a cancellation or error aborts that dispatch.
+    Calling ``_terminate_force_close()`` closes the underlying driver connection synchronously
+    so no socket or worker thread is leaked when the unpooled record is collected.
+    """
+    dbapi_connection._terminate_force_close()
+
+
+def _install_abandoned_connect_cleanup(sync_engine: Engine) -> None:
+    """Close any newly created async DBAPI connection if ``connect`` listeners abort before pooling."""
+
+    @event.listens_for(sync_engine, "connect", insert=True)
+    def _arm_connect_cleanup(dbapi_connection, record) -> None:  # noqa: ANN001
+        record.info[_CONNECT_CLEANUP] = weakref.finalize(record, _close_abandoned_connection, dbapi_connection)
+
+    @event.listens_for(sync_engine, "connect")
+    def _disarm_connect_cleanup(_dbapi_connection, record) -> None:  # noqa: ANN001
+        record.info.pop(_CONNECT_CLEANUP).detach()

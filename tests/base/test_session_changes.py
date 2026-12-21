@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import event, func, select
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 import vfs.base
 from tests.support.kernel_store import SteppedClock, statements_of
@@ -29,10 +30,12 @@ from vfs.results import ErrorKind, ResultError, classified
 from vfs.session_records import SESSION_CLOSE_GRACE
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.storage.session_changes import Filing
 from vfs.turns import NO_TURN
 
 if TYPE_CHECKING:
+    import pathlib
     from collections.abc import AsyncIterator, Sequence
 
     from vfs.session import AsyncSession
@@ -576,5 +579,35 @@ async def test_the_destroy_pass_ends_an_expired_sessions_record_from_its_marker(
         assert await record(storage) == [(kept, 0, "made", "/young.md")]
         assert await markers(fs) == 0
         assert (await fs.stat("/old.md", authority=SYSTEM)).success
+    finally:
+        await fs.close()
+
+
+async def test_first_session_change_warms_confirm_engine_before_entering_storage_transaction(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first change through a session warms the confirm pool outside the storage write transaction."""
+    storage = SQLiteStorage(path=tmp_path / "root.db")
+    fs = AsyncVirtualFileSystem(storage=storage, log=False)
+    try:
+        session = await fs.session("s1", authority=SYSTEM)
+        assert fs._kernel_store._confirm_core is None
+
+        seen_at_write: list[tuple[bool, int]] = []
+        real_write = storage.write
+
+        async def _observe_write(*args: Any, **kwargs: Any) -> Any:
+            confirms = fs._kernel_store._confirm_core
+            if confirms is None:
+                seen_at_write.append((False, 0))
+            else:
+                pool = confirms.engine.sync_engine.pool
+                assert isinstance(pool, AsyncAdaptedQueuePool)
+                seen_at_write.append((True, pool.checkedin()))
+            return await real_write(*args, **kwargs)
+
+        monkeypatch.setattr(storage, "write", _observe_write)
+        assert (await session.write(path="/a.md", content="hello\n")).success
+        assert seen_at_write == [(True, 1)]
     finally:
         await fs.close()

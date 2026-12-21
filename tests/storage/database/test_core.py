@@ -8,6 +8,9 @@ host's own lifecycle is pinned in ``test_engine.py``.
 
 from __future__ import annotations
 
+import asyncio
+import gc
+import os
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -298,6 +301,66 @@ class TestTheHost:
         async with host.session_factory() as session:
             assert session.sync_session.expire_on_commit is False
         await host.close()
+
+
+async def test_a_connection_abandoned_mid_connect_is_force_closed(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When dialect.initialize is cancelled mid-connect, the newly opened DBAPI connection is force-closed."""
+    core = EngineCore(url=_file_url(tmp_path), vector=False)
+    closed: list[Any] = []
+    real_close = core_module._close_abandoned_connection
+
+    def _spy_close(dbapi_connection: Any) -> None:
+        closed.append(dbapi_connection)
+        real_close(dbapi_connection)
+
+    monkeypatch.setattr(core_module, "_close_abandoned_connection", _spy_close)
+    bind = core.engine.sync_engine
+
+    def _abort(*_args: Any, **_kwargs: Any) -> None:
+        raise asyncio.CancelledError("connect aborted")
+
+    monkeypatch.setattr(bind.dialect, "initialize", _abort)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            async with core.engine.connect():
+                pass
+    finally:
+        await core.close()
+    gc.collect()
+    assert len(closed) == 1
+    # Wait for the stopped aiosqlite worker thread to finish closing before dropping the last reference.
+    raw = closed[0].driver_connection
+    raw._thread.join(timeout=5.0)
+    closed.clear()
+    gc.collect()
+
+
+@pytest.mark.postgres
+async def test_a_postgres_connection_abandoned_mid_connect_leaves_no_unclosed_asyncpg_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancelling asyncpg connect mid-handshake closes the socket instead of leaking a ResourceWarning."""
+    url = os.environ.get("VFS_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("VFS_TEST_POSTGRES_URL is not set")
+    core = EngineCore(url=url, vector=False)
+    bind = core.engine.sync_engine
+
+    def _abort(*_args: Any, **_kwargs: Any) -> None:
+        raise asyncio.CancelledError("connect aborted")
+
+    monkeypatch.setattr(bind.dialect, "initialize", _abort)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            async with core.engine.connect():
+                pass
+    finally:
+        await core.close()
+    gc.collect()
+    await asyncio.sleep(0)
+    gc.collect()
 
 
 # ---------------------------------------------------------------------------

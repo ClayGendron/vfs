@@ -6667,6 +6667,8 @@ class AsyncVirtualFileSystem(Kernel):
 
         try:
             life = await store.query(standing)
+            if life is not None:
+                await store.warm_confirm()
         except KernelStoreUnavailable as failure:
             return failure.error
         if life is None:
