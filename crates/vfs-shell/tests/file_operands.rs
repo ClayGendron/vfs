@@ -39,9 +39,19 @@ fn run(source: &str, stdin: &[u8], fails: impl Fn(&Request) -> bool) -> (Ran, Me
 }
 
 fn run_on(
+    host: MemoryHost,
+    source: &str,
+    stdin: &[u8],
+    fails: impl Fn(&Request) -> bool,
+) -> (Ran, MemoryHost) {
+    run_on_error(host, source, stdin, HostError::Io, fails)
+}
+
+fn run_on_error(
     mut host: MemoryHost,
     source: &str,
     stdin: &[u8],
+    error: HostError,
     fails: impl Fn(&Request) -> bool,
 ) -> (Ran, MemoryHost) {
     let mut config = host.config();
@@ -66,7 +76,7 @@ fn run_on(
         }
         for (key, request) in step.requests {
             let reply = if fails(&request) {
-                Reply::Error(HostError::Io)
+                Reply::Error(error)
             } else {
                 host.answer_keyed(&key, &request)
             };
@@ -413,4 +423,128 @@ fn the_reference_host_replaces_a_file_only_on_a_marked_transfer() {
             assert_eq!(host.file("/w/tree/broken/b.txt"), Some(&b"beta\n"[..]));
         }
     }
+}
+
+#[test]
+fn commands_report_non_absence_stat_errors() {
+    let cases = [
+        (HostError::Io, "Input/output error"),
+        (HostError::TimedOut, "Connection timed out"),
+        (
+            HostError::TemporarilyUnavailable,
+            "Resource temporarily unavailable",
+        ),
+    ];
+    let commands = [
+        "ls x.txt",
+        "cd x.txt",
+        "stat x.txt",
+        "date -r x.txt",
+        "chmod u+r x.txt",
+        "cp x.txt fresh.txt",
+        "mv x.txt fresh.txt",
+        "touch -c x.txt",
+        "grep x x.txt",
+        "find x.txt",
+        "find . -size +0c",
+    ];
+    for (error, phrase) in cases {
+        for source in commands {
+            let (ran, _) = run_on_error(world(), source, b"", error, stat_of("/w/x.txt"));
+            assert_ne!(ran.status, 0, "{error:?} / {source}: stderr={}", ran.stderr);
+            assert!(
+                ran.stderr.contains(phrase),
+                "{error:?} / {source}: expected {phrase:?} in {:?}",
+                ran.stderr
+            );
+            assert!(
+                !ran.stderr.contains("No such file or directory"),
+                "{error:?} / {source}: unexpected ENOENT in {:?}",
+                ran.stderr
+            );
+        }
+
+        let (ran_file, _) = run_on_error(world(), "file x.txt", b"", error, stat_of("/w/x.txt"));
+        assert_eq!(ran_file.status, 0, "{error:?}: stderr={}", ran_file.stderr);
+        assert!(ran_file.stderr.is_empty(), "{error:?}: {}", ran_file.stderr);
+        assert!(
+            ran_file
+                .stdout
+                .contains(&format!("cannot open `x.txt' ({phrase})")),
+            "{error:?}: stdout={:?}",
+            ran_file.stdout
+        );
+
+        for test_cmd in ["test -e x.txt", "[ -e x.txt ]", "[[ -e x.txt ]]"] {
+            let (ran_test, _) = run_on_error(world(), test_cmd, b"", error, stat_of("/w/x.txt"));
+            assert_eq!(ran_test.status, 1, "{error:?} / {test_cmd}");
+            assert!(ran_test.stdout.is_empty(), "{error:?} / {test_cmd}");
+            assert!(ran_test.stderr.is_empty(), "{error:?} / {test_cmd}");
+        }
+    }
+
+    // chmod keeps "Operation not permitted" on PermissionDenied.
+    let (ran_chmod, _) = run_on_error(
+        world(),
+        "chmod u+r x.txt",
+        b"",
+        HostError::PermissionDenied,
+        stat_of("/w/x.txt"),
+    );
+    assert_eq!(ran_chmod.status, 1);
+    assert!(
+        ran_chmod.stderr.contains("Operation not permitted"),
+        "{:?}",
+        ran_chmod.stderr
+    );
+
+    // ls -la falls back to unshown (d--x--x--x, no r/w) on .. when parent stat fails.
+    let (ran_ls, _) = run_on_error(
+        world(),
+        "ls -la tree/broken",
+        b"",
+        HostError::Io,
+        stat_of("/w/tree"),
+    );
+    assert_eq!(ran_ls.status, 0, "stderr={}", ran_ls.stderr);
+    assert!(
+        ran_ls.stdout.contains("d--x--x--x directory .."),
+        "{:?}",
+        ran_ls.stdout
+    );
+    assert!(
+        !ran_ls.stdout.contains("drwxrwxrwx directory .."),
+        "{:?}",
+        ran_ls.stdout
+    );
+
+    // tree prints [error opening dir] and exits 2 when root stat fails.
+    let (ran_tree, _) = run_on_error(
+        world(),
+        "tree x.txt",
+        b"",
+        HostError::Io,
+        stat_of("/w/x.txt"),
+    );
+    assert_eq!(ran_tree.status, 2);
+    assert!(
+        ran_tree.stdout.contains("[error opening dir]"),
+        "{:?}",
+        ran_tree.stdout
+    );
+
+    // cd CDPATH skips absent entries and fails immediately on a non-miss stat error.
+    let (ran_cdpath, _) = run_on_error(
+        world(),
+        "CDPATH=/nope:/w/tree cd broken",
+        b"",
+        HostError::Io,
+        stat_of("/w/tree/broken"),
+    );
+    assert_eq!(ran_cdpath.status, 1);
+    assert!(
+        ran_cdpath.stderr.contains("Input/output error"),
+        "{:?}",
+        ran_cdpath.stderr
+    );
 }

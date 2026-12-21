@@ -409,6 +409,10 @@ pub enum HostError {
     Busy,
     /// A move or link across mount boundaries: `EXDEV`.
     CrossDevice,
+    /// The operation's deadline passed before it finished: `ETIMEDOUT`.
+    TimedOut,
+    /// A runtime budget was exhausted before the operation could run: `EAGAIN`.
+    TemporarilyUnavailable,
 }
 
 impl Request {
@@ -454,6 +458,8 @@ impl HostError {
         HostError::Io,
         HostError::Busy,
         HostError::CrossDevice,
+        HostError::TimedOut,
+        HostError::TemporarilyUnavailable,
     ];
 
     /// Canonical wire name of this error.
@@ -470,6 +476,8 @@ impl HostError {
             HostError::Io => "io",
             HostError::Busy => "busy",
             HostError::CrossDevice => "cross_device",
+            HostError::TimedOut => "timed_out",
+            HostError::TemporarilyUnavailable => "temporarily_unavailable",
         }
     }
 
@@ -487,6 +495,8 @@ impl HostError {
             "io" => HostError::Io,
             "busy" => HostError::Busy,
             "cross_device" => HostError::CrossDevice,
+            "timed_out" => HostError::TimedOut,
+            "temporarily_unavailable" => HostError::TemporarilyUnavailable,
             _ => return None,
         })
     }
@@ -505,6 +515,8 @@ impl HostError {
             HostError::Io => "Input/output error",
             HostError::Busy => "Device or resource busy",
             HostError::CrossDevice => "Invalid cross-device link",
+            HostError::TimedOut => "Connection timed out",
+            HostError::TemporarilyUnavailable => "Resource temporarily unavailable",
         }
     }
 }
