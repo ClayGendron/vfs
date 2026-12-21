@@ -59,8 +59,13 @@ def _failure(result: Outcome) -> tuple[ErrorKind | str, str | None]:
 
 async def test_an_edge_to_a_tool_is_an_edge_to_a_file() -> None:
     fs, storage = await _closed()
-    assert (await fs.grant("/bin/grep", "ann", "read", authority=SYSTEM)).success
     edge: dict[str, Any] = {"source": "/docs/a.md", "target": "/bin/grep", "edge_type": "uses"}
+    # A word the caller may not list answers as a name no word has, and no edge is made at it.
+    for target in ("/bin/grep", "/bin/nope"):
+        refused = await fs.mkedge(source="/docs/a.md", target=target, edge_type="uses", authority=ANN)
+        assert _failure(refused) == (ErrorKind.not_found, "/bin")
+    assert _walked(await fs.traverse("outbound", "/docs/a.md", authority=SYSTEM)) == ({"/docs/a.md": 0}, [])
+    assert (await fs.grant("/bin/grep", "ann", "read", authority=SYSTEM)).success
     assert (await fs.mkedge(**edge, authority=ANN)).success
     assert await _meta_rows(storage) == []
     walked = await fs.traverse("outbound", "/docs/a.md", authority=ANN)

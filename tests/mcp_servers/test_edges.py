@@ -10,7 +10,7 @@ from sqlalchemy import select
 from tests.mcp_servers.test_directory import FakeOwner
 from tests.support.mcp_http import RecordingServer
 from tests.support.per_caller import CountingStore, HeldServer, list_by_caller
-from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal
+from vfs import AsyncVirtualFileSystem, Authority, Decision, Entry, InMemoryStorage, MkedgeStep, Principal, policy
 from vfs.mcp_servers import owner as owner_module
 from vfs.mcp_servers import transport as transport_module
 from vfs.mcp_servers.snapshot import build_snapshot
@@ -20,6 +20,8 @@ from vfs.results import ErrorKind, Graph, Outcome, Rows, classified
 from vfs.tool_edges import TOOL_END_DETAIL
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     import pytest
 
     from vfs.mcp_servers.snapshot import ServerSnapshot
@@ -137,6 +139,73 @@ async def test_a_servers_tool_is_an_end() -> None:
     owner._snapshot = _snapshot("geocode", "distance")
     assert _walked(await fs.traverse("outbound", "/docs/a.md", authority=ANN)) == ({"/docs/a.md": 0, TOOL: 1}, uses)
     assert [row.status for row in (await fs.rmedge(**edge, authority=ANN)).rows] == ["deleted"]
+    await fs.close()
+
+
+async def test_a_servers_tool_and_a_file_of_another_mount_are_cross_mount() -> None:
+    fs, storage, _owner = await _closed()
+    await fs.add_mount(InMemoryStorage(), "/data", authority=SYSTEM)
+    assert (await fs.write(path="/data/x.md", content="x", authority=SYSTEM)).success
+    for source, target in (("/data/x.md", TOOL), (TOOL, "/data/x.md")):
+        crossed = await fs.mkedge(source=source, target=target, edge_type="uses", authority=SYSTEM)
+        assert _failure(crossed) == (ErrorKind.cross_mount, source)
+    assert await _anchors(storage) == []
+    await fs.close()
+
+
+async def test_a_batch_of_edges_to_a_servers_tools_asks_one_rights_question() -> None:
+    fs, storage, _owner = await _closed()
+    files = [Entry(path=Path(f"/docs/{n}.md"), content="x") for n in range(300)]
+    assert (await fs.write(entries=files, authority=SYSTEM)).success
+    assert (await fs.grant("/mcp/maps", "ann", "list", authority=SYSTEM)).success
+    asked: list[int] = []
+    ask = storage.rungs_at
+
+    async def counted(*, paths: Sequence[Path], authority: Authority | None = None) -> Any:
+        asked.append(len(paths))
+        return await ask(paths=paths, authority=authority)
+
+    cast("Any", storage).rungs_at = counted
+    ends = (Path(TOOL), Path("/mcp/maps/tools/distance"))
+    batch = [Edge(source=file.path, target=ends[n % 2], edge_type="uses") for n, file in enumerate(files)]
+    made = await fs.mkedge(batch, authority=ANN)
+    assert made.success and len(made.rows) == 300, made.errors[:3]
+    assert len(asked) == 1
+    await fs.close()
+
+
+async def test_a_policy_is_shown_a_servers_tool_at_its_own_path() -> None:
+    seen: list[tuple[str, str]] = []
+
+    @policy
+    async def watch(step: MkedgeStep) -> Decision:
+        seen.append((str(step.source), str(step.target)))
+        return Decision.allow()
+
+    fs, _storage, _owner = await _closed()
+    assert (await fs.grant(TOOL, "ann", "list", authority=SYSTEM)).success
+    fs.add_policy(watch)
+    assert (await fs.mkedge(source="/docs/a.md", target=TOOL, edge_type="uses", authority=ANN)).success
+    assert seen == [("/docs/a.md", TOOL)]
+    await fs.close()
+
+
+async def test_a_servers_anchor_is_shown_by_no_verb() -> None:
+    fs, storage, _owner = await _closed()
+    assert (await fs.mkedge(source="/docs/a.md", target=TOOL, edge_type="uses", authority=SYSTEM)).success
+    assert await _anchors(storage) == ["/.vfs/mcp/maps/tools/geocode"]
+    answers: list[Rows[Any]] = [
+        await fs.ls("/", authority=SYSTEM),
+        await fs.tree("/", authority=SYSTEM),
+        await fs.glob("**", authority=SYSTEM),
+        await fs.glob("**/geocode", authority=SYSTEM),
+        await fs.grep("geocode", authority=SYSTEM),
+        await fs.search("geocode", authority=SYSTEM),
+    ]
+    for answer in answers:
+        assert answer.success, answer.errors
+        assert not [row for row in answer.rows if str(row.path).startswith("/.vfs")], answer.ops
+    assert _failure(await fs.stat("/.vfs/mcp/maps/tools/geocode", authority=SYSTEM))[0] == ErrorKind.invalid
     await fs.close()
 
 
