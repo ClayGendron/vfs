@@ -873,10 +873,12 @@ class SupportsToolEntries(Protocol):
     """Optional: a root storage that keeps the entries of tools beneath ``/bin`` and ``/mcp``.
 
     The kernel calls ``keep_tools`` once, on its root storage, and no caller's verb reaches it.
-    From then on no authority but the system holds a rung above ``read`` at or beneath either
-    of :data:`TOOL_HEADS`, whatever the posture or a grant there or above gives; below ``read``
-    the posture and the grants decide as they do everywhere. A storage mounted anywhere else is
-    never told, and a ``bin`` directory in it is an ordinary directory.
+    From then on no authority but the system holds a rung above ``read`` at or beneath ``/bin``,
+    whatever the posture or a grant there or above gives; below ``read`` the posture and the
+    grants decide as they do everywhere. The storage holds its own ``/mcp`` in the same way, which
+    holds no connected server: the kernel keeps the rights of ``/mcp`` at ``/.vfs/mcp``, by the
+    ordinary rules. A storage mounted anywhere else is never told, and a ``bin`` directory in it
+    is an ordinary directory.
     """
 
     def keep_tools(self) -> None:

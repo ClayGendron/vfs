@@ -4,7 +4,7 @@ A plan, written on 2026-12-17 against the work branch at `be4169d3`, where the n
 
 ## The outcome wanted
 
-When the four parts are built, a tool is a file in every way a caller can see. Its manual is one row of the root storage at the tool's path. `ls /bin`, `cat /bin/grep`, `search`, `glob`, `grep`, `mkedge` and `traverse` answer it because the storage answers it, by the same code that answers any file. One rule decides who may use it: the posture and the grants of its path, for every caller, and `read` runs it. Only the system writes beneath `/bin` and `/mcp`. A process writes the manuals it registers when they differ from what is stored, and a search has one index to ask.
+When the four parts are built, a tool is a file in every way a caller can see. Its manual is one row of the root storage at the tool's path. `ls /bin`, `cat /bin/grep`, `search`, `glob`, `grep`, `mkedge` and `traverse` answer it because the storage answers it, by the same code that answers any file. One rule decides who may use it: the posture and the grants of its path, for every caller, and `read` runs it. Only the system writes beneath `/bin` and `/mcp`. A process writes the manuals it registers when they differ from what is stored, and a search has one index to ask. Built, and changed on 2026-12-21: until part 5 is built this holds at `/bin` alone, since the rights of `/mcp` are stored at `/.vfs/mcp`, where a caller holding `read_write` may grant and set a posture.
 
 ## The parts
 
