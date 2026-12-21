@@ -52,6 +52,8 @@ A refused verb reads as the error a Unix tool would see:
 | `unsupported` | `Operation not supported` |
 | `busy` | `Device or resource busy` |
 | `unavailable` and every kind beneath it: the store or its backend failed, a body failed its check, a commit did not answer | `Input/output error` |
+| `timeout` | `Connection timed out` |
+| `budget_exhausted` (except `budget_exhausted.truncated`) | `Resource temporarily unavailable` |
 | any other kind | `Invalid argument` |
 
 A kind beneath one in the table reads as that one. The status stays the command's own, 1 for a failed redirection or `cat`. A write that answers `unavailable.in_doubt` may have landed: the line prints `Input/output error`, and the warning on the result says the write is in doubt, so read the file before you write it again. `rm -rf` of a mount point, or of a directory that holds one, prints `rm: cannot remove '/mnt': Device or resource busy`, exits 1 and removes nothing.

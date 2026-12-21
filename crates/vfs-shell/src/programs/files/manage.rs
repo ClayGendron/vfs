@@ -126,19 +126,28 @@ async fn copy_or_move(prog: &mut Prog<'_>, parsed: Parsed, moving: bool) -> Resu
             continue;
         }
         let found = if source.is_empty() {
-            None
+            Ok(None)
         } else {
             prog.stat(&source).await?
         };
-        let Some((kind, _, _)) = found else {
-            prog.err(&format!(
-                "cannot stat '{}': {}",
-                source,
-                describe(HostError::NotFound)
-            ))
-            .await?;
-            status = 1;
-            continue;
+        let (kind, _, _) = match found {
+            Ok(Some(entry)) => entry,
+            Ok(None) => {
+                prog.err(&format!(
+                    "cannot stat '{}': {}",
+                    source,
+                    describe(HostError::NotFound)
+                ))
+                .await?;
+                status = 1;
+                continue;
+            }
+            Err(error) => {
+                prog.err(&format!("cannot stat '{}': {}", source, describe(error)))
+                    .await?;
+                status = 1;
+                continue;
+            }
         };
         if kind == EntryKind::Directory && !moving && !recursive {
             prog.err(&format!("-r not specified; omitting directory '{source}'"))
@@ -821,8 +830,17 @@ pub async fn touch(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     }
     let mut status = 0;
     for operand in operands {
-        if no_create && prog.stat(&operand).await?.is_none() {
-            continue;
+        if no_create {
+            match prog.stat(&operand).await? {
+                Ok(None) => continue,
+                Ok(Some(_)) => {}
+                Err(error) => {
+                    prog.err(&format!("cannot touch '{}': {}", operand, describe(error)))
+                        .await?;
+                    status = 1;
+                    continue;
+                }
+            }
         }
         let path = prog.abs(&operand);
         if let Err(error) = done_or(prog, Request::Touch { path }).await? {

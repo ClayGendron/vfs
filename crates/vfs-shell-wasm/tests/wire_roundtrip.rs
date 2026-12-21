@@ -282,6 +282,8 @@ fn every_host_error_reads_back_as_itself() {
         HostError::Io,
         HostError::Busy,
         HostError::CrossDevice,
+        HostError::TimedOut,
+        HostError::TemporarilyUnavailable,
     ];
     for error in every {
         // A variant added to the enum and not to this list fails to compile here.
@@ -296,7 +298,9 @@ fn every_host_error_reads_back_as_itself() {
             | HostError::Unsupported
             | HostError::Io
             | HostError::Busy
-            | HostError::CrossDevice => {}
+            | HostError::CrossDevice
+            | HostError::TimedOut
+            | HostError::TemporarilyUnavailable => {}
         }
     }
     let replies: Vec<(RequestKey, Reply)> = (0u32..)
@@ -310,6 +314,16 @@ fn every_host_error_reads_back_as_itself() {
     assert_eq!(
         HostError::CrossDevice.message(),
         "Invalid cross-device link"
+    );
+    assert_eq!(HostError::TimedOut.as_wire(), "timed_out");
+    assert_eq!(HostError::TimedOut.message(), "Connection timed out");
+    assert_eq!(
+        HostError::TemporarilyUnavailable.as_wire(),
+        "temporarily_unavailable"
+    );
+    assert_eq!(
+        HostError::TemporarilyUnavailable.message(),
+        "Resource temporarily unavailable"
     );
 }
 

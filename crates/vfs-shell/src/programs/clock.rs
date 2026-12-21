@@ -20,8 +20,8 @@
 //! `inf`, summing its operands as GNU's does; it takes no option. Inside `timeout`, a wait ends
 //! where the timeout's interval does.
 
-use super::{OptKey, Parsed, Prog, usage};
-use crate::machine::{Flow, Reply, Request};
+use super::{OptKey, Parsed, Prog, describe, usage};
+use crate::machine::{Flow, HostError, Reply, Request};
 
 /// GNU's status for a misuse of either.
 const USAGE: i32 = 1;
@@ -94,10 +94,17 @@ pub async fn date(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     }
     let mut nanos = 0;
     let at = if let Some(file) = reference {
-        let Some(entry) = prog.stat_entry(&file).await? else {
-            prog.err(&format!("{file}: No such file or directory"))
-                .await?;
-            return Ok(USAGE);
+        let entry = match prog.stat_entry(&file).await? {
+            Ok(Some(entry)) => entry,
+            Ok(None) => {
+                prog.err(&format!("{file}: {}", describe(HostError::NotFound)))
+                    .await?;
+                return Ok(USAGE);
+            }
+            Err(error) => {
+                prog.err(&format!("{file}: {}", describe(error))).await?;
+                return Ok(USAGE);
+            }
         };
         let Some(micros) = entry.modified else {
             prog.err(&format!("the host keeps no modified time for {file}"))

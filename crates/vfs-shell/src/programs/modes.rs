@@ -178,8 +178,9 @@ pub async fn chmod(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 }
             }
             Effect::Keep => match prog.stat(&operand).await? {
-                Some(_) => Ok(()),
-                None => Err(HostError::NotFound),
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => Err(HostError::NotFound),
+                Err(error) => Err(error),
             },
         };
         if let Err(error) = outcome {

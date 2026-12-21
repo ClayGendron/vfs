@@ -30,9 +30,9 @@
 use super::Prog;
 use super::clock::{file_time, split_micros};
 use super::modes::Mode;
-use super::{OptKey, Parsed, usage};
+use super::{OptKey, Parsed, describe, usage};
 use crate::machine::pattern::{MatchOptions, Pattern};
-use crate::machine::{EntryKind, Flow};
+use crate::machine::{EntryKind, Flow, HostError};
 
 const USAGE: i32 = 1;
 
@@ -65,13 +65,23 @@ pub async fn stat(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     }
     let mut status = 0;
     for operand in operands {
-        let Some(entry) = prog.stat_entry(&operand).await? else {
-            prog.err(&format!(
-                "cannot statx '{operand}': No such file or directory"
-            ))
-            .await?;
-            status = 1;
-            continue;
+        let entry = match prog.stat_entry(&operand).await? {
+            Ok(Some(entry)) => entry,
+            Ok(None) => {
+                prog.err(&format!(
+                    "cannot statx '{operand}': {}",
+                    describe(HostError::NotFound)
+                ))
+                .await?;
+                status = 1;
+                continue;
+            }
+            Err(error) => {
+                prog.err(&format!("cannot statx '{operand}': {}", describe(error)))
+                    .await?;
+                status = 1;
+                continue;
+            }
         };
         let (mode, size) = (entry.mode, entry.size);
         let kind_name = match mode.kind {
@@ -202,13 +212,17 @@ pub async fn file(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
         .unwrap_or(0);
     for operand in &operands {
         let described = match prog.stat(operand).await? {
-            None => format!("cannot open `{operand}' (No such file or directory)"),
-            Some((EntryKind::Directory, _, _)) => {
+            Ok(None) => format!(
+                "cannot open `{operand}' ({})",
+                describe(HostError::NotFound)
+            ),
+            Err(error) => format!("cannot open `{operand}' ({})", describe(error)),
+            Ok(Some((EntryKind::Directory, _, _))) => {
                 if mime { "inode/directory" } else { "directory" }.to_owned()
             }
-            Some(_) => match prog.file(operand).await? {
+            Ok(Some(_)) => match prog.file(operand).await? {
                 Ok(bytes) => describe_bytes(&bytes, mime),
-                Err(error) => format!("cannot open `{operand}' ({})", error.message()),
+                Err(error) => format!("cannot open `{operand}' ({})", describe(error)),
             },
         };
         let line = if brief {
@@ -301,16 +315,17 @@ pub async fn tree(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut errors = false;
     for root in operands {
         prog.out(root.as_bytes()).await?;
-        // As tree's own source: a missing root is an error, and a file root counts as a file.
+        // As tree's own source: a missing or unreadable root is an error, and a file root counts as a file.
         match prog.stat(&root).await? {
-            Some((EntryKind::Directory, _, _)) => {}
-            found => {
+            Ok(Some((EntryKind::Directory, _, _))) => {}
+            Ok(Some(_)) => {
                 prog.out(b"  [error opening dir]\n").await?;
-                if found.is_some() {
-                    files = files.saturating_add(1);
-                } else {
-                    errors = true;
-                }
+                files = files.saturating_add(1);
+                continue;
+            }
+            Ok(None) | Err(_) => {
+                prog.out(b"  [error opening dir]\n").await?;
+                errors = true;
                 continue;
             }
         }
