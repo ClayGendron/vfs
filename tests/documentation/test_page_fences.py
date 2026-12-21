@@ -10,6 +10,7 @@ input.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -22,7 +23,9 @@ from mcp.server.lowlevel.server import Server
 from mcp import Client
 from tests.support.pages import fences, run_python_fences
 from tests.support.tokens import public_pem
-from vfs import AsyncVirtualFileSystem, Authority, Principal
+from vfs import AsyncVirtualFileSystem, Authority, Principal, tool
+from vfs.mcp.serve import _check_open_postures
+from vfs.mcp.verb_tool import verb_tools
 from vfs.mcp_servers import owner as owner_module
 
 if TYPE_CHECKING:
@@ -30,8 +33,10 @@ if TYPE_CHECKING:
 
 DOCUMENTATION: Final = Path(__file__).resolve().parents[2] / "documentation"
 
+SYSTEM: Final = Authority.system()
 ALICE: Final = Authority.of(Principal("alice"))
 ANN: Final = Authority.of(Principal("ann"))
+ANON: Final = Authority.anonymous()
 
 PAGES: Final = (
     "how-to/give-each-caller-a-home.md",
@@ -55,6 +60,47 @@ def test_every_python_fence_of_the_page_runs(name: str, tmp_path: Path, monkeypa
     for transport in ("_serve_stdio", "_serve_http"):
         monkeypatch.setattr(serve_module, transport, _served)
     assert run_python_fences(page, _left_to_the_reader(name)) == []
+
+
+def test_the_page_lists_the_verbs_that_are_served() -> None:
+    page = (DOCUMENTATION / "how-to/expose-over-mcp.md").read_text(encoding="utf-8")
+    [listed] = re.findall(r"^- \*\*`/mcp/verbs`\*\* exposes [^(]*\(([^)]*)\)", page, flags=re.MULTILINE)
+    served = verb_tools(AsyncVirtualFileSystem().capabilities(), revision="2025-06-18")
+    assert sorted(re.findall(r"`(\w+)`", listed)) == sorted(made.name for made in served)
+
+
+def test_the_file_system_the_page_serves_runs_a_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    page = (DOCUMENTATION / "how-to/expose-over-mcp.md").read_text(encoding="utf-8")
+    first = next(block for block in fences(page) if block.language == "python")
+    asked = 'run = await fs.cli("echo ready", authority=alice)\nassert run.stdout == "ready\\n", run.stderr'
+    monkeypatch.chdir(tmp_path)
+    assert run_python_fences(f"```python\n{first.body}\n{asked}\n```", {"alice": ALICE}) == []
+
+
+async def test_a_posture_at_a_tools_own_path_closes_it_and_leaves_the_shell() -> None:
+    @tool
+    def shout(text: str) -> str:
+        return text.upper()
+
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(shout)
+    assert (await fs.write(path="/a.md", content="hello\n", authority=SYSTEM)).success
+    assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+    line = "cat /a.md; shout hi"
+    # The tree's read opens the tool to a caller with no name.
+    assert (await fs.cli(line, authority=ANON)).stdout == "hello\nHI"
+    with pytest.raises(ValueError, match="/bin/shout"):
+        await _check_open_postures(fs, allow_open=False)
+    assert (await fs.set_posture("/bin/shout", "list", authority=SYSTEM)).success
+    await _check_open_postures(fs, allow_open=False)
+    for caller in (ALICE, ANON):
+        run = await fs.cli(line, authority=caller)
+        assert (run.stdout, run.exit_code) == ("hello\n", 126), caller
+    # At /bin itself the same posture takes the shell's words as well.
+    assert (await fs.set_posture("/bin", "list", authority=SYSTEM)).success
+    run = await fs.cli("cat /a.md", authority=ALICE)
+    assert (run.stdout, run.exit_code) == ("", 126)
+    await fs.close()
 
 
 # ---------------------------------------------------------------------------

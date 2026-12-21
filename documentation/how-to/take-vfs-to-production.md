@@ -115,7 +115,7 @@ Finally, two loggers write a server's URL, query string included. The SDK logs t
 
 ### A Server That Needs a Credential
 
-A [credential](../reference/glossary.md#credential) is written in one header of a request to the one origin you registered, and in no path, row, reply, error or log record. Six facts bound what that promises.
+A [credential](../reference/glossary.md#credential) is written in one header of a request to the one origin you registered, and in no path, row, reply, error or log record. Seven facts bound what that promises.
 
 - **The echo search finds the exact text only.** A reply that holds a credential its connection carried is withheld. A server that returns the credential encoded, in base64 or split across fields, is not caught.
 - **Python cannot wipe a string.** A credential lives in memory until the connection that carries it is dropped.
@@ -139,6 +139,6 @@ Upgrade every process on a store before you run `rebuild`. A process older than 
 - **You kept the records with the files.** A database mounted beneath a memory root keeps only its files, and VFS warns once when that is the shape.
 - **You chose the engine for the load.** SQLite for a local application, Postgres for long batches and many writers.
 - **You scheduled the retention pass.** `destroy`, run once a day as the system actor beside `rebuild`, removes what has expired from the trash and the kernel's records including the call log, and nothing is removed until it runs.
-- **You closed `/bin` before granting tools.** Setting a `"none"` posture on `/bin` ensures tools are invisible and uncallable until granted.
+- **You closed a tool before granting it.** A `"none"` posture at `/bin/<name>` keeps the tool from callers who were granted nothing, and leaves them the shell.
 - **You bounded and isolated connected MCP servers.** You closed `/mcp`, treated server descriptions as peer text, trusted connected servers with reply sizing, and kept the SDK's transport logger above `INFO`.
 - **You rebuild after an upgrade.** Until the rebuild publishes, a `grep` that reads the index may answer `unavailable`.
