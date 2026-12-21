@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from vfs.mcp_servers import owner as owner_module
 from vfs.mcp_servers.carrier import Carrier
 from vfs.mcp_servers.owner import CallOutcome
-from vfs.mcp_servers.pool import MCP_CALLER_CONNECTIONS, Answered, CallerPool, PoolRefusal
+from vfs.mcp_servers.pool import LOST_DETAIL, MCP_CALLER_CONNECTIONS, Answered, CallerPool, PoolRefusal
 from vfs.mcp_servers.snapshot import ResourceReadResult
 from vfs.mcp_servers.transport import (
     HttpTarget,
@@ -27,6 +27,7 @@ from vfs.mcp_servers.transport import (
     resolve_server_target,
     validate_add_mcp_args,
 )
+from vfs.results import ErrorKind
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
@@ -447,9 +448,12 @@ class CallerServers(Mapping[str, "ServerOwner | CallerOwner"]):
     async def open(self, name: str, deadline: Deadline) -> CallerOwner | PoolRefusal:
         """Open, or join the open of, this caller's connection to the server *name*, and count it in use.
 
-        The credential the open asked for is the one the operation's first request carries.
+        The credential the open asked for is the one the operation's first request carries. A server
+        removed before its open starts is answered as a lost connection.
         """
-        pool = self._pools[name]
+        pool = self._pools.get(name)
+        if pool is None:
+            return PoolRefusal(ErrorKind.backend_unavailable, 126, LOST_DETAIL)
         opened = await pool.open(self._who, deadline)
         if isinstance(opened, PoolRefusal):
             return opened

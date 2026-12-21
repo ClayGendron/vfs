@@ -513,6 +513,35 @@ async def test_a_server_removed_while_the_store_is_asked_is_sent_nothing(monkeyp
         await fs.close()
 
 
+async def test_a_server_removed_before_a_read_opens_it_answers_an_error_and_raises_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hold = asyncio.Event()
+    store = CountingStore(hold=hold)
+    fs, server = await _mail(monkeypatch, store)
+    ann, other = _who("ann"), "/mcp/other/tools/act"
+    try:
+        # A batch opens the servers it names one after another, so the second goes while the first is asked for.
+        await fs.add_mcp("other", "https://other.example/mcp", credentials=CountingStore())
+        reading = asyncio.create_task(fs.read(paths=[TOOL, other], authority=ann))
+        await _settled(lambda: store.asked)
+        await fs.remove_mcp("other")
+        hold.set()
+        answer = await reading
+        assert [(error.path, error.kind) for error in answer.errors] == [(other, ErrorKind.backend_unavailable)]
+
+        # The same for one path, whose rights are asked before its server is opened.
+        await fs.add_mcp("other", "https://other.example/mcp", credentials=CountingStore())
+        listing = asyncio.create_task(fs.ls("/mcp/other/tools", authority=ann))
+        await asyncio.sleep(0)
+        await fs.remove_mcp("other")
+        listed = await listing
+        assert not listed.success and server.rpc_seen("tools/call") == []
+    finally:
+        hold.set()
+        await fs.close()
+
+
 async def test_a_caller_whose_own_token_the_store_answers_ends_the_connection_that_carried_it() -> None:
     pool, made = _pool(_StoreWithNoRejected())
     ann = _who("ann")
