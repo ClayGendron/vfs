@@ -357,6 +357,20 @@ class TestManifestHead:
         assert manifest_head(at_limit) == ManifestHead("a", "b")
         assert manifest_head(_closing_at(SKILL_FRONTMATTER_BYTES + 1)) is None
 
+    def test_a_text_with_a_lone_surrogate_is_read_and_raises_nothing(self) -> None:
+        lone = "\ud800"
+        fault = [("frontmatter", "not_yaml")]
+        for text in (_manifest(f"name: a\ndescription: {lone}"), _manifest(f"name: a\ndescription: b\nx: {lone}")):
+            assert manifest_head(text) is None
+            assert [(f.field, f.code) for f in manifest_faults(text)] == fault
+        assert manifest_head(_manifest("name: a\ndescription: b", lone)) == ManifestHead("a", "b")
+        assert [f.code for f in manifest_faults(f"---{lone}\n")] == ["not_opened"]
+        assert [f.code for f in manifest_faults(f"---\nname: a{lone}\n")] == ["not_closed"]
+        # A lone surrogate is three bytes, as every other character of its range is.
+        within = "---\nx: " + lone * ((SKILL_FRONTMATTER_BYTES - 13) // 3) + "\n"
+        assert [f.code for f in manifest_faults(within + "---\n")] == ["not_yaml"]
+        assert [f.code for f in manifest_faults(within + lone + "\n---\n")] == ["too_long"]
+
     def test_frontmatter_unclosed_reads_the_fences_alone(self) -> None:
         unclosed = (
             "---\nname: a\n",

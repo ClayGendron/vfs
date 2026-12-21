@@ -341,7 +341,7 @@ def _read_manifest(
     """One reading of *text*: the head where no field is at fault, and every fault found."""
     if text.startswith("\ufeff"):
         return None, (ManifestFault("file", "byte_order_mark", "begins with a byte-order mark; remove it"),)
-    located = _frontmatter(text, max(len(text.encode()), size_bytes or 0))
+    located = _frontmatter(text, max(_size(text), size_bytes or 0))
     if isinstance(located, ManifestFault):
         return None, (located,)
     try:
@@ -362,10 +362,10 @@ def _frontmatter(text: str, size: int) -> str | ManifestFault:
     lines = text.split("\n")
     if lines[0].removesuffix("\r") != _FENCE:
         return ManifestFault("frontmatter", "not_opened", "the first line must be `---`")
-    spent = len(lines[0].encode()) + 1
+    spent = _size(lines[0]) + 1
     # The last piece of a split ends with no line feed, so it is no whole line and closes nothing.
     for index, line in enumerate(lines[1:-1], start=1):
-        spent += len(line.encode()) + 1
+        spent += _size(line) + 1
         if spent > SKILL_FRONTMATTER_BYTES:
             return _TOO_LONG
         if line.removesuffix("\r") == _FENCE:
@@ -373,6 +373,11 @@ def _frontmatter(text: str, size: int) -> str | ManifestFault:
     if size > SKILL_FRONTMATTER_BYTES:
         return _TOO_LONG
     return ManifestFault("frontmatter", "not_closed", "no line `---` closes it")
+
+
+def _size(text: str) -> int:
+    """The bytes of *text* as UTF-8, a lone surrogate, which no loader reads, counted as three."""
+    return len(text.encode("utf-8", "surrogatepass"))
 
 
 def _not_yaml(exc: Exception, front: str) -> ManifestFault:
