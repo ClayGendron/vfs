@@ -7,6 +7,10 @@ merge. A walk from a path the face refuses, and an edge from a static view, meet
 
 from __future__ import annotations
 
+from typing import Any, cast
+
+import pytest
+
 from tests.mcp_servers.test_directory import FakeOwner, _install_fake, _maps_snapshot
 from vfs import AsyncVirtualFileSystem, Authority, ErrorKind
 from vfs import deadline as vfs_deadline
@@ -58,3 +62,32 @@ async def test_an_edge_from_a_static_view_is_refused_at_its_source() -> None:
         assert [(error.kind, error.path) for error in made.errors] == [(ErrorKind.invalid, "/dev/null")]
     finally:
         await fs.close()
+
+
+async def test_a_glob_across_a_server_and_a_static_view_honors_max_count() -> None:
+    fs = AsyncVirtualFileSystem()
+    try:
+        _install_fake(fs, FakeOwner(_maps_snapshot("maps")))
+        found = await fs.glob("*", paths=("/dev", "/mcp/maps/tools"), max_count=1, authority=SYSTEM)
+        assert found.success, found.errors
+        assert len(found.rows) == 1
+    finally:
+        await fs.close()
+
+
+async def test_an_overlong_mcp_grant_path_that_overflows_its_seam_address_is_refused() -> None:
+    fs = AsyncVirtualFileSystem()
+    try:
+        overlong = "/mcp/" + "/".join(["a" * 200] * 5) + "/" + "b" * 10
+        refused = await fs.grant(overlong, "ann", "read", authority=SYSTEM)
+        assert refused.success is False
+        assert [(error.kind, str(error.path)) for error in refused.errors] == [(ErrorKind.invalid, overlong)]
+    finally:
+        await fs.close()
+
+
+def test_tool_embedder_and_tool_vectors_reject_wrong_types() -> None:
+    with pytest.raises(TypeError, match="tool_embedder"):
+        AsyncVirtualFileSystem(tool_embedder=cast("Any", "bad"))
+    with pytest.raises(TypeError, match="tool_vectors"):
+        AsyncVirtualFileSystem(tool_vectors=cast("Any", "yes"))

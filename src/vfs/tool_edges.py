@@ -278,8 +278,6 @@ async def _open_servers(tools: Tools, ends: Sequence[ToolEnd], rungs: Mapping[Pa
     servers = tools.servers
     named: dict[str, list[ToolEnd]] = {}
     for end in ends:
-        if view_name(end.face) != "mcp":
-            continue
         server = parse_mcp_path(end.face).server
         if server not in servers and servers.acts_as_caller(server):
             named.setdefault(server, []).append(end)

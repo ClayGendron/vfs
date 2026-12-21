@@ -351,3 +351,54 @@ async def test_a_provider_whose_estimate_raises_waits_as_a_failed_batch(caplog: 
     assert [record.getMessage() for record in caplog.records] == [
         "the tool embedder failed (RuntimeError); manuals are ranked by their words until it answers"
     ]
+
+
+async def test_manual_vectors_ignores_overlapping_and_backoff_wants_and_doubles_backoff() -> None:
+    now = [0.0]
+    provider = _Capped()
+    provider.fail_batches = {1, 2}
+    vectors = ManualVectors(provider, clock=lambda: now[0])
+    # First want starts the task; a second want before it finishes is a no-op.
+    vectors.want(lambda: {"k1": "ab"})
+    vectors.want(lambda: {"k1": "ab"})
+    await vectors.settled()
+    assert len(provider.batches) == 1
+    # Before the retry window elapses, want() returns immediately without calling the provider.
+    vectors.want(lambda: {"k1": "ab"})
+    assert len(provider.batches) == 1
+    # After the first retry window, a second consecutive failure doubles the backoff window.
+    now[0] += manual_search.EMBED_RETRY_FIRST_S
+    vectors.want(lambda: {"k1": "ab"})
+    await vectors.settled()
+    assert len(provider.batches) == 2
+    now[0] += manual_search.EMBED_RETRY_FIRST_S
+    vectors.want(lambda: {"k1": "ab"})
+    assert len(provider.batches) == 2
+
+
+async def test_rank_parts_warns_and_falls_back_to_words_when_query_embed_raises() -> None:
+    class _FailingQuery(_Capped):
+        async def embed_query(self, text: str) -> list[float]:
+            raise RuntimeError("embedder down")
+
+    provider = _FailingQuery()
+    vectors = ManualVectors(provider)
+    index = _index(MANUALS)
+    vectors.want(lambda: {fact.key: fact.region for fact in index.facts})
+    await vectors.settled()
+    part = manual_search.ManualPart(
+        index=index,
+        readable={0: True, 1: True, 2: True},
+        vectors=vectors,
+        pending=lambda: {},
+    )
+    search = manual_search.HeadSearch(
+        query="send email",
+        depth=10,
+        merged=False,
+        columns=None,
+        query_vector=QueryVector(provider, "send email"),
+    )
+    ranked = await manual_search.rank_parts([part], search)
+    assert ranked.rows
+    assert any(manual_search.EMBEDDER_SILENT in error.message for error in ranked.errors)

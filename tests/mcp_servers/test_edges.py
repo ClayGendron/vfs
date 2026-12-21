@@ -14,9 +14,9 @@ from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal
 from vfs.mcp_servers import owner as owner_module
 from vfs.mcp_servers import transport as transport_module
 from vfs.mcp_servers.snapshot import build_snapshot
-from vfs.models import Edge
+from vfs.models import Change, Edge
 from vfs.paths import Path
-from vfs.results import ErrorKind, Graph, Outcome
+from vfs.results import ErrorKind, Graph, Outcome, Rows, classified
 from vfs.tool_edges import TOOL_END_DETAIL
 
 if TYPE_CHECKING:
@@ -254,3 +254,125 @@ async def test_an_edge_batch_opens_each_per_caller_server_once_under_one_bound(
     finally:
         server.release.set()
         await fs.close()
+
+
+async def test_a_hidden_servers_tool_prunes_recomputed_walks_and_meetings() -> None:
+    fs, _storage, owner = await _closed()
+    try:
+        for path in ("/docs/c.md", "/docs/x.md", "/docs/y.md"):
+            assert (await fs.write(path=path, content=path, parents=True, authority=SYSTEM)).success
+        assert (await fs.grant("/mcp/maps", "ann", "list", authority=SYSTEM)).success
+        # Multiple edges sharing TOOL reuse its existing anchor; files connect both directly and through TOOL.
+        edges = [
+            Edge(source=Path("/docs/a.md"), target=Path("/docs/b.md"), edge_type="cites"),
+            Edge(source=Path("/docs/a.md"), target=Path(TOOL), edge_type="uses"),
+            Edge(source=Path(TOOL), target=Path("/docs/c.md"), edge_type="uses"),
+            Edge(source=Path(TOOL), target=Path("/docs/b.md"), edge_type="uses"),
+            Edge(source=Path("/docs/x.md"), target=Path(TOOL), edge_type="uses"),
+            Edge(source=Path("/docs/y.md"), target=Path(TOOL), edge_type="uses"),
+        ]
+        assert (await fs.mkedge(edges[:2], authority=SYSTEM)).success
+        assert (await fs.mkedge(edges[2:], authority=SYSTEM)).success
+        # Drop geocode from the server's snapshot: the storage still reaches the anchor, so shown_walk prunes it.
+        owner._snapshot = _snapshot("distance")
+        # Outbound and inbound walks keep live file edges while pruning everything reached only through hidden TOOL.
+        assert _walked(await fs.traverse("outbound", "/docs/a.md", authority=ANN)) == (
+            {"/docs/a.md": 0, "/docs/b.md": 1},
+            [("/docs/a.md", "cites", "/docs/b.md")],
+        )
+        assert _walked(await fs.traverse("inbound", "/docs/b.md", authority=ANN)) == (
+            {"/docs/b.md": 0, "/docs/a.md": 1},
+            [("/docs/a.md", "cites", "/docs/b.md")],
+        )
+        # Seeds connected only through hidden TOOL no longer meet; direct meetings survive while lone seeds drop.
+        assert _walked(await fs.traverse("meet", paths=["/docs/x.md", "/docs/y.md"], authority=ANN)) == ({}, [])
+        assert _walked(await fs.traverse("meet", paths=["/docs/a.md", "/docs/b.md", "/docs/x.md"], authority=ANN)) == (
+            {"/docs/a.md": 0, "/docs/b.md": 0},
+            [("/docs/a.md", "cites", "/docs/b.md")],
+        )
+    finally:
+        await fs.close()
+
+
+async def test_servers_tool_edges_and_walks_handle_unreadable_grants_anchor_errors_and_view_seeds() -> None:
+    fs, storage, _owner = await _closed()
+    try:
+        # Mixed refused tool seed and router view seed combines both refusals at their face paths.
+        mixed = await fs.traverse("outbound", paths=["/mcp/maps/tools/nope", "/dev/null"], authority=ANON)
+        assert mixed.success is False
+        assert [(e.kind, str(e.path)) for e in mixed.errors] == [
+            (ErrorKind.unauthenticated, "/mcp/maps/tools/nope"),
+            (ErrorKind.unauthenticated, "/dev/null"),
+        ]
+        # rmedge on an absent /mcp edge rewrites the storage's seam target back to the tool's face address.
+        missing = await fs.rmedge(source="/docs/a.md", target=TOOL, edge_type="uses", authority=SYSTEM)
+        assert missing.success and not missing.rows
+        assert missing.errors and missing.errors[0].data is not None
+        assert missing.errors[0].data["vfs.target"] == TOOL
+        # A storage error at /.vfs during rmedge is rewritten by at_face to the matching tool end's face path.
+        real_rmedge = storage.rmedge
+
+        async def _err_meta(**kwargs: Any) -> Any:
+            answered = await real_rmedge(**kwargs)
+            meta_err = answered.errors[0].model_copy(update={"path": Path("/.vfs")})
+            return answered.model_copy(update={"errors": [meta_err]})
+
+        cast("Any", storage).rmedge = _err_meta
+        meta_rm = await fs.rmedge(source="/docs/a.md", target=TOOL, edge_type="uses", authority=SYSTEM)
+        assert meta_rm.errors and str(meta_rm.errors[0].path) == TOOL
+        cast("Any", storage).rmedge = real_rmedge
+        # A traverse warning naming /.vfs passes through _errors_at_face with no explicit tool ends.
+        real_traverse = storage.traverse
+
+        async def _warn_seam(**kwargs: Any) -> Graph:
+            answered = await real_traverse(**kwargs)
+            seam_warning = (
+                Outcome.model_validate(missing.model_dump()).errors[0].model_copy(update={"path": Path("/.vfs")})
+            )
+            return answered.model_copy(update={"errors": [*answered.errors, seam_warning]})
+
+        cast("Any", storage).traverse = _warn_seam
+        warned = await fs.traverse("outbound", "/docs/a.md", authority=SYSTEM)
+        assert warned.errors and str(warned.errors[0].path) == "/.vfs"
+        cast("Any", storage).traverse = real_traverse
+        # An anchor write failure refuses mkedge with that error.
+        real_write = storage.write
+
+        async def _fail_anchor(**kwargs: Any) -> Any:
+            entries = kwargs.get("entries") or ()
+            if any(str(entry.path).startswith("/.vfs/mcp/") for entry in entries):
+                err = classified(ErrorKind.backend_unavailable, Path("/.vfs/mcp/maps/tools/geocode"), detail="anchor")
+                return Rows[Change](ops=("write",), errors=[err])
+            return await real_write(**kwargs)
+
+        cast("Any", storage).write = _fail_anchor
+        failed_anchor = await fs.mkedge(source="/docs/a.md", target=TOOL, edge_type="uses", authority=SYSTEM)
+        assert failed_anchor.success is False
+        cast("Any", storage).write = real_write
+    finally:
+        await fs.close()
+
+    # A root storage that keeps grants without SupportsRungsAt refuses both mkedge and traverse on /mcp tools.
+    class _OpaqueGrantsStorage:
+        name = "opaque"
+        description = "opaque grants"
+
+        def __init__(self, inner: InMemoryStorage) -> None:
+            self.stat = inner.stat
+            self.read = inner.read
+            self.ls = inner.ls
+            self.tree = inner.tree
+            self.glob = inner.glob
+            self.grep = inner.grep
+            self.capabilities = inner.capabilities
+            self.close = inner.close
+
+    opaque = AsyncVirtualFileSystem(storage=cast("Any", _OpaqueGrantsStorage(InMemoryStorage())), homes=False)
+    try:
+        cast("Any", opaque._mcp.servers)["maps"] = FakeOwner(_snapshot("geocode"))
+        mk_refused = await opaque.mkedge(source="/docs/a.md", target=TOOL, edge_type="uses", authority=ANN)
+        assert _failure(mk_refused) == (ErrorKind.unsupported, "/")
+        walk_refused = await opaque.traverse("outbound", TOOL, authority=ANN)
+        assert _failure(walk_refused) == (ErrorKind.unsupported, "/")
+    finally:
+        await opaque.close()
