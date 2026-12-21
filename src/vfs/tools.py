@@ -27,8 +27,7 @@ from typing import TYPE_CHECKING, Any, Final, overload
 from pydantic import (
     BaseModel,
     ConfigDict,
-    PydanticInvalidForJsonSchema,
-    PydanticSchemaGenerationError,
+    PydanticUserError,
     TypeAdapter,
     create_model,
 )
@@ -74,6 +73,9 @@ _SHADOW_WARNING_RE: Final = r'Field name ".*" shadows an attribute in parent "Ba
 
 # Pydantic warning emitted when a field default is dropped because it is not JSON-serializable.
 _DEFAULT_WARNING_RE: Final = r"Default value .* is not JSON serializable"
+
+# What Pydantic raises for a type it cannot write a schema for; its own errors all share one parent.
+_SCHEMA_ERRORS: Final = (PydanticUserError, TypeError, ValueError)
 
 # Shared logger for host tool execution and background tool threads/tasks ("vfs.tools").
 TOOLS_LOGGER: Final = logging.getLogger(__name__)
@@ -264,6 +266,12 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
         else:
             fields[param_name] = (hints[param_name], param.default)
             is_field = isinstance(param.default, FieldInfo)
+            if is_field and param.default.default_factory is not None:
+                msg = (
+                    f"tool {descriptor.name!r}: parameter {param_name!r} uses default_factory, "
+                    "which a tool does not take; give the default itself"
+                )
+                raise TypeError(msg)
             has_default[param_name] = not (is_field and param.default.is_required())
             if is_field and has_default[param_name]:
                 field_defaults.add(param_name)
@@ -430,7 +438,7 @@ def _resolve_hints(tool_name: str, hint_target: Any, sig: inspect.Signature) -> 
     """Resolve all annotations on *hint_target*; on failure name the first failing parameter or return."""
     target = inspect.unwrap(hint_target)
     try:
-        return typing.get_type_hints(target, include_extras=True)
+        hints = typing.get_type_hints(target, include_extras=True)
     except Exception:
         raw_annotations = _raw_annotations(target)
         globalns = getattr(target, "__globals__", None)
@@ -449,6 +457,14 @@ def _resolve_hints(tool_name: str, hint_target: Any, sig: inspect.Signature) -> 
                 msg = f"tool {tool_name!r}: cannot resolve the return annotation: {exc}"
                 raise TypeError(msg) from exc
         return resolved
+    for param_name in sig.parameters:
+        if param_name not in hints:
+            msg = (
+                f"tool {tool_name!r}: parameter {param_name!r} is in the signature but has no annotation "
+                "on the function itself; a decorator that sets __signature__ sets __annotations__ too"
+            )
+            raise TypeError(msg)
+    return hints
 
 
 def _resolve_one_hint(name: str, annotation: Any, globalns: dict[str, Any] | None) -> Any:
@@ -558,7 +574,7 @@ def _build_input_schema(
             warnings.filterwarnings("ignore", message=_DEFAULT_WARNING_RE, category=UserWarning)
             model = create_model(tool_name, __config__=config, **fields)
             schema = model.model_json_schema(schema_generator=_ToolJsonSchema)
-    except (PydanticSchemaGenerationError, PydanticInvalidForJsonSchema, TypeError, ValueError) as orig_exc:
+    except _SCHEMA_ERRORS as orig_exc:
         failing = _first_failing_parameter(tool_name, config, fields, param_names)
         msg = f"tool {tool_name!r}: Pydantic cannot build a schema for parameter {failing!r}: {orig_exc}"
         raise TypeError(msg) from orig_exc
@@ -577,7 +593,7 @@ def _first_failing_parameter(
                 warnings.filterwarnings("ignore", message=_DEFAULT_WARNING_RE, category=UserWarning)
                 probe = create_model(tool_name, __config__=config, **{param_name: fields[param_name]})
                 probe.model_json_schema(schema_generator=_ToolJsonSchema)
-        except (PydanticSchemaGenerationError, PydanticInvalidForJsonSchema, TypeError, ValueError):
+        except _SCHEMA_ERRORS:
             return param_name
     return param_names[0]  # pragma: no cover
 
@@ -604,9 +620,11 @@ def _build_output_schema(hints: Mapping[str, Any]) -> dict[str, Any] | None:
     if "return" not in hints:
         return None
     try:
-        schema = TypeAdapter(hints["return"]).json_schema(schema_generator=_ToolJsonSchema)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=_DEFAULT_WARNING_RE, category=UserWarning)
+            schema = TypeAdapter(hints["return"]).json_schema(schema_generator=_ToolJsonSchema)
         _compact_json(schema)
-    except (PydanticSchemaGenerationError, PydanticInvalidForJsonSchema, TypeError, ValueError):
+    except _SCHEMA_ERRORS:
         return None
     return schema
 

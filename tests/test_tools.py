@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import inspect
 import json
 import logging
 import pathlib
@@ -541,6 +542,81 @@ async def test_install_time_hint_and_schema_resolution_and_refusals() -> None:
 
     # Failed add_tool calls leave tools() unchanged.
     assert [t.name for t in fs.tools()] == ["_forward_ref_tool", "_opaque_return"]
+    await fs.close()
+
+
+class _Dangling(BaseModel):
+    """A model that names a type defined nowhere."""
+
+    later: _DefinedNowhere  # noqa: F821  # ty: ignore[unresolved-reference]
+
+
+class _RawDefault(BaseModel):
+    """A model with a default that no JSON schema can hold."""
+
+    blob: bytes = b"\xff"
+
+
+@tool
+def _dangling_param(good: int, bad: _Dangling) -> int:
+    """A parameter whose model is not complete."""
+    return good
+
+
+@tool
+def _dangling_return() -> _Dangling:
+    """A return whose model is not complete."""
+    raise NotImplementedError
+
+
+@tool
+def _raw_default_return() -> _RawDefault:
+    """A return whose schema leaves a default out."""
+    return _RawDefault()
+
+
+def _signature_only(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """A decorator that copies a function's signature and not its annotations."""
+
+    def call(*args: Any, **kwargs: Any) -> Any:
+        return fn(*args, **kwargs)
+
+    call.__signature__ = inspect.signature(fn)  # ty: ignore[missing-attribute]
+    return call
+
+
+async def test_a_refusal_at_install_names_the_parameter_and_the_cause() -> None:
+    """Mutant: leak Pydantic's or a dict's own error, or call a default factory a default no JSON can hold."""
+    made: Any = Field(default_factory=list)
+
+    @tool
+    def factory(hosts: list[str] = made) -> int:
+        return len(hosts)
+
+    def _signed(text: str, limit: int) -> str:
+        return text
+
+    signed = tool(name="signed")(_signature_only(_signed))
+    fs = AsyncVirtualFileSystem()
+    for bad, message in (
+        (factory, "tool 'factory': parameter 'hosts' uses default_factory, which a tool does not take; "),
+        (_dangling_param, "tool '_dangling_param': Pydantic cannot build a schema for parameter 'bad': "),
+        (signed, "tool 'signed': parameter 'text' is in the signature but has no annotation on the function itself"),
+    ):
+        with pytest.raises(TypeError) as refused:
+            fs.add_tool(bad)
+        assert str(refused.value).startswith(message)
+    assert fs.tools() == ()
+
+    # A return Pydantic cannot express, or can only express in part, installs with no warning and no error.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        fs.add_tool(_dangling_return)
+        fs.add_tool(_raw_default_return)
+    manual = (await fs.read("/bin/_dangling_return", authority=SYSTEM)).one().content
+    assert manual is not None and "Output schema:" not in manual
+    manual = (await fs.read("/bin/_raw_default_return", authority=SYSTEM)).one().content
+    assert manual is not None and "Output schema:" in manual
     await fs.close()
 
 

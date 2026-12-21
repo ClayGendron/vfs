@@ -1691,8 +1691,9 @@ class AsyncVirtualFileSystem(Kernel):
         Pydantic schema and manual are compiled before the catalogue snapshot is swapped, so a
         failed call leaves the catalogue unchanged. Raises ``TypeError`` for a non-``Tool``, an
         unresolvable annotation, an unsupported parameter type, or a default that cannot be
-        written as JSON; raises ``ValueError`` for a closed kernel, a name clash, or a root storage
-        that keeps no tool entries, one with no ``write_tools``, naming its class.
+        written as JSON or is a ``default_factory``; raises ``ValueError`` for a closed kernel, a
+        name clash, or a root storage that keeps no tool entries, one with no ``write_tools``,
+        naming its class.
         """
         with self._tool_lock:
             if not self._mounts:
