@@ -1,6 +1,6 @@
 # Give an Agent a Tool
 
-This guide shows how to register a Python function as a [tool](../reference/glossary.md#tool) on a file system, close `/bin` so tools are hidden by default, grant one caller access to a tool, read its [manual](../reference/glossary.md#manual), and call it with `exec`.
+This guide shows how to register a Python function as a [tool](../reference/glossary.md#tool) on a file system, close the tool so nobody sees it by default, grant one caller access to it, read its [manual](../reference/glossary.md#manual), and call it with `exec`.
 
 ## Step 1: Decorate a Function with `@tool`
 
@@ -37,9 +37,9 @@ fs = AsyncVirtualFileSystem()
 fs.add_tool(word_count)
 ```
 
-## Step 3: Close `/bin` and Grant Access to One Caller
+## Step 3: Close the Tool and Grant Access to One Caller
 
-Close `/bin` with a posture of `"none"`, then grant each caller the rung they need on each tool:
+Where no posture was set, every caller holds every tool. Close the tool with a posture of `"none"` at its own path, then grant each caller the rung they need on it:
 
 - `"list"` lets a caller see the tool's name in `ls /bin` and `stat /bin/<name>` as a bare file row, without reading its manual.
 - `"read"` lets a caller read the tool's manual at `/bin/<name>` and run the tool; the entry carries the executable bit (`x`) as stored. No caller other than the system holds above `"read"` beneath `/bin`.
@@ -51,17 +51,24 @@ system = Authority.system()
 ada = Authority.of(Principal("ada"))
 bob = Authority.of(Principal("bob"))
 
-await fs.set_posture("/bin", "none", authority=system)
+await fs.set_posture(
+    "/bin/word_count", "none", authority=system
+)
 await fs.grant(
     "/bin/word_count", "ada", "read", authority=system
 )
 
-# Ada sees and reads word_count; Bob sees nothing in /bin.
-ada_ls = await fs.ls("/bin", authority=ada)
-bob_ls = await fs.ls("/bin", authority=bob)
-assert ada_ls.paths == ("/bin/word_count",)
-assert bob_ls.paths == ()
+# Ada sees word_count; Bob sees the shell's words without it.
+ada_sees = await fs.stat("/bin/word_count", authority=ada)
+bob_sees = await fs.stat("/bin/word_count", authority=bob)
+assert ada_sees.success and not bob_sees.success
+
+# Both keep the shell.
+bob_line = await fs.cli("echo ready", authority=bob)
+assert bob_line.stdout == "ready\n"
 ```
+
+**A posture of `"none"` at `/bin` itself closes the shell too.** `ls`, `cat`, `cd` and `echo` are files of `/bin` as the tool is, so every line a caller runs then answers `command not found` until each word is given back. Close `/bin` as a whole only for callers who are to run tools and nothing else.
 
 `/bin` also lists every word the shell runs itself, such as `grep`, `sort` and `search`, each with its manual. A word is held as a host's tool is, by every caller, named or not: `read` at its path runs it. A posture at `/bin` decides the host's tools and the shell's words together, and a posture or a grant at one word's path, such as `"read"` at `/bin/wc`, opens or closes that word alone. A grant or a revoke at a word's path is taken. A host that closes its root closes the shell too, and gives it back by a posture or a grant of `"read"` at `/bin`. A short spelling is its own word: `trav` is held at `/bin/trav`, so close it beside `/bin/traverse`. Where no posture was set, every caller holds every word.
 
@@ -95,13 +102,9 @@ Output schema:
 
 ## Step 5: Call the Tool with `exec`
 
-Grant `read` at `/bin/word_count` to run the tool. You can call it with words (options and positional operands), with connected `stdin`, with `arguments=`, or with `--json` followed by the JSON object text (or `--json -` to read the JSON object from `stdin`). Pass `--help` as the first word at `read` to print the manual without running host code:
+The grant of `read` at `/bin/word_count` lets Ada run the tool. Call it with words (options and positional operands), with connected `stdin`, with `arguments=`, or with `--json` followed by the JSON object text (or `--json -` to read the JSON object from `stdin`). Pass `--help` as the first word at `read` to print the manual without running host code:
 
 ```python
-await fs.grant(
-    "/bin/word_count", "ada", "read", authority=system
-)
-
 # Words, arguments=, and stdin bind through one table.
 by_words = await fs.exec(
     "/bin/word_count",

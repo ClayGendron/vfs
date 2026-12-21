@@ -4319,7 +4319,8 @@ class AsyncVirtualFileSystem(Kernel):
         The call returns a :class:`Grants` whose ``grants`` names the grant removed, with no level. The
         caller must hold ``read_write`` at ``path`` and everywhere beneath it, as for :meth:`grant`,
         because the grant reaches that far. A grant that is not there is a warning and not a failure.
-        A revoke at the path of a word the shell runs itself, or beneath one, is refused ``invalid``.
+        A revoke at the path of a word the shell runs itself, such as ``/bin/grep``, is taken as one at a
+        host's tool is.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """

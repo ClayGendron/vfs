@@ -97,9 +97,9 @@ schedule.close()
 
 On SQLite the pass shares the file's one writer with your writes, so run a long pass while the file is quiet. Postgres has no such wait.
 
-## Step 7: Close `/bin` Before Giving Agents Tools
+## Step 7: Close a Tool Before Giving It to Some Agents Alone
 
-Because a new file system gives everyone `read_write` at `/`, and `read` at a [tool](../reference/glossary.md#tool)'s path both shows its manual and runs it, any caller holding `read` or above at `/` can call every tool unless `/bin` has its own posture. Before registering tools for agents, close `/bin` with `set_posture("/bin", "none", authority=Authority.system())` and grant `read` (to inspect the manual and run) or `list` (to see the tool's name alone) per tool and principal. A posture of `list` at `/bin` lets a caller list the tools and not run them or find them by `search`, which ranks only the manuals a caller may read.
+Because a new file system gives everyone `read_write` at `/`, and `read` at a [tool](../reference/glossary.md#tool)'s path both shows its manual and runs it, any caller holding `read` or above at `/` can call every tool that has no posture of its own. Before registering a tool for some callers alone, close it with `set_posture("/bin/<name>", "none", authority=Authority.system())`, which is taken before the tool is added, and grant `read` (to inspect the manual and run) or `list` (to see the tool's name alone) per principal. A posture at `/bin` itself also decides the shell's own words, which are files there: `"none"` takes `ls`, `cat` and `cd` from every caller, and `"list"` lets a caller list the tools and the words and run none of them.
 
 ## Step 8: Treat Connected MCP Servers as Untrusted Peer Text
 
