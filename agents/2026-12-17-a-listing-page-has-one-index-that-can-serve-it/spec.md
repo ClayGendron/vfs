@@ -4,7 +4,7 @@ A draft, written on 2026-12-17 and revised on 2026-12-21 against `a-tool-is-a-fi
 
 ## The outcome wanted
 
-A page of `ls` on Postgres is planned onto `ix_vfs_entries_live_children` and onto no other index, whatever the statistics or index creation order say, while whole-name globs such as `**/SKILL.md` keep an index-only / zero-sort seek in `path` order through `ix_vfs_entries_live_name`.
+A page of `ls` on Postgres is planned onto `ix_vfs_entries_live_children` and onto no other index, whatever the statistics or index creation order say, while whole-name globs such as `**/SKILL.md` keep a zero-sort index seek in `path` order through `ix_vfs_entries_live_name`.
 
 ## Builds on
 
@@ -49,24 +49,24 @@ Reason: both Postgres and SQLite seek a composite index `(length(name), name, pa
 
 ### 4. Bump `SCHEMA_FORMAT_VERSION` from 43 to 44.
 
-In `src/vfs/models/rows.py:150`, increment `SCHEMA_FORMAT_VERSION` from `43` to `44` and update tests pinning the schema format version or `LIVE_NAME_INDEX` columns (`tests/models/test_rows.py`, `tests/storage/database/test_statistics.py`). Reason: changing an index's key definition alters the provisioned schema DDL, and pre-release stores are rejected cleanly on mismatch rather than silently running with the old `(name, path)` index.
+In `src/vfs/models/rows.py:150`, increment `SCHEMA_FORMAT_VERSION` from `43` to `44` and update tests pinning the schema format version, bind ceilings, or `LIVE_NAME_INDEX` expressions (`tests/models/test_rows.py:272,684-689` inspecting `index.expressions` or `CreateIndex` DDL since `index.columns` omits functional expressions, `tests/storage/database/test_versions.py:303`, `tests/storage/database/test_statistics.py:939-966`, `tests/storage/database/test_reads.py:546,1424`, `tests/storage/database/test_grep.py:1516`, and `tests/support/cursor_contract.py:156`). Reason: changing an index's key definition alters the provisioned schema DDL, and pre-release stores are rejected cleanly on mismatch rather than silently running with the old `(name, path)` index.
 
 ### 5. Restore the `LIVE_CHILDREN_INDEX`-only pin and add an OID-order tail-cursor scan regression test on Postgres.
 
-In `tests/support/cursor_contract.py`, restore `test_an_ls_page_reads_around_its_tombstones` to require `LIVE_CHILDREN_INDEX` alone (no `LIVE_NAME_INDEX`) on SQLite, Postgres (`asyncpg`), and Postgres (`psycopg`), and add a Postgres regression test that explicitly enforces `oid(ix_vfs_entries_live_children) < oid(ix_vfs_entries_live_name)`, runs `VACUUM (ANALYZE)`, writes later-named rows into another directory without re-analysing, pages from the tail cursor, and asserts `LIVE_CHILDREN_INDEX` alone and `visited <= 11`. Reason: without controlling for index creation order and post-`ANALYZE` tail writes, ~50% of runs would pass by luck even if the tie returned.
+In `tests/support/cursor_contract.py`, restore `test_an_ls_page_reads_around_its_tombstones` to require `LIVE_CHILDREN_INDEX` alone (no `LIVE_NAME_INDEX`) on SQLite, Postgres (`asyncpg`), and Postgres (`psycopg`), and add a Postgres regression test (placed on a Postgres-only class beside `TestPostgresNameGlobPlan` in `tests/storage/test_conformance.py`, keeping `TestPostgresPsycopgConformance.__bases__ == TestPostgresConformance.__bases__ == POSTGRES_CONTRACTS` intact at `:266`) that explicitly enforces `oid(ix_vfs_entries_live_children) < oid(ix_vfs_entries_live_name)`, runs `VACUUM (ANALYZE)`, writes later-named rows into another directory without re-analysing, pages from the tail cursor, and asserts `LIVE_CHILDREN_INDEX` alone and `visited <= 11`. Reason: without controlling for index creation order and post-`ANALYZE` tail writes, ~50% of runs would pass by luck even if the tie returned.
 
 ## Tests
 
 Each is written first and seen failing before the code change, and verified across `TestSqliteConformance`, `TestPostgresConformance`, and `TestPostgresPsycopgConformance`:
 
 - `tests/storage/test_conformance.py::TestSqliteConformance::test_an_ls_page_reads_around_its_tombstones`, `TestPostgresConformance::test_an_ls_page_reads_around_its_tombstones`, and `TestPostgresPsycopgConformance::test_an_ls_page_reads_around_its_tombstones`: every page reads `LIVE_CHILDREN_INDEX` alone and visits at most 11 rows on Postgres.
-- `tests/storage/test_conformance.py::TestPostgresConformance::test_tail_ls_page_never_scans_live_name_index_after_stale_analyze` (and `TestPostgresPsycopgConformance`): drops and recreates `ix_vfs_entries_live_name` after `ix_vfs_entries_live_children` so `oid(live_children) < oid(live_name)`, runs `VACUUM (ANALYZE)`, inserts later-named rows into another directory, lists from the tail cursor, and asserts `LIVE_CHILDREN_INDEX` alone and `visited <= 11` (seen failing on `6d7d7138` with `ix_vfs_entries_live_name` and `> 100` rows visited).
-- `tests/storage/test_conformance.py::TestPostgresConformance::test_whole_name_glob_seeks_live_name_index` (and SQLite / psycopg counterparts, plus `tests/storage/database/test_reads.py` and `tests/storage/database/test_grep.py`): `glob("**/SKILL.md")` and `grep` with a whole-name glob seek `ix_vfs_entries_live_name` in `path` order on both SQLite and Postgres, including non-ASCII filenames where `len(name)` matches SQL `length(name)`.
-- `tests/models/test_rows.py` and `tests/storage/database/test_statistics.py`: updated for `SCHEMA_FORMAT_VERSION = 44` and `LIVE_NAME_INDEX` key `(length(name), name, path)`.
+- `tests/storage/test_conformance.py::TestPostgresNameGlobPlan::test_tail_ls_page_never_scans_live_name_index_after_stale_analyze` (covering Postgres `asyncpg` and `psycopg` via `ENGINE_LEGS` or class fixtures without altering `POSTGRES_CONTRACTS` bases): drops and recreates `ix_vfs_entries_live_name` after `ix_vfs_entries_live_children` so `oid(live_children) < oid(live_name)`, runs `VACUUM (ANALYZE)`, inserts later-named rows into another directory, lists from the tail cursor, and asserts `LIVE_CHILDREN_INDEX` alone and `visited <= 11` (seen failing on `6d7d7138` with `ix_vfs_entries_live_name` and `> 100` rows visited).
+- `tests/storage/test_conformance.py::TestPostgresNameGlobPlan` (and SQLite counterparts in `tests/storage/database/test_reads.py` and `tests/storage/database/test_grep.py`): `glob("**/SKILL.md")` and `grep` with a whole-name glob seek `ix_vfs_entries_live_name` in `path` order on both SQLite and Postgres, including non-ASCII filenames (`café.md`, `🚀.md`) where `len(name)` matches SQL `length(name)`.
+- `tests/models/test_rows.py`, `tests/storage/database/test_versions.py`, `tests/storage/database/test_statistics.py`, `tests/storage/database/test_reads.py`, and `tests/storage/database/test_grep.py`: updated for `SCHEMA_FORMAT_VERSION = 44`, `ARM_FIXED_BINDS = 10`, `CHANNEL_ARM_BINDS = 4`, and `LIVE_NAME_INDEX` expressions `(length(name), name, path)`.
 
 ## Scope
 
-In: `src/vfs/models/rows.py`, `src/vfs/storage/backends/database/reads.py`, `tests/support/cursor_contract.py`, `tests/models/test_rows.py`, `tests/storage/database/test_reads.py`, `tests/storage/database/test_grep.py`, `tests/storage/database/test_statistics.py`, and `tests/storage/test_conformance.py`.
+In: `src/vfs/models/rows.py`, `src/vfs/storage/backends/database/reads.py`, `tests/support/cursor_contract.py`, `tests/models/test_rows.py`, `tests/storage/database/test_versions.py`, `tests/storage/database/test_reads.py`, `tests/storage/database/test_grep.py`, `tests/storage/database/test_statistics.py`, and `tests/storage/test_conformance.py`.
 
 Out: `listings.py` (already optimal once only one index matches `ORDER BY name`), `folded_terms` in `likes.py` (case-folded globs remain separate), and tree/glob paging (already ordered by `path`).
 
