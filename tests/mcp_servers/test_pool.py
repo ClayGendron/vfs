@@ -513,6 +513,26 @@ async def test_a_server_removed_while_the_store_is_asked_is_sent_nothing(monkeyp
         await fs.close()
 
 
+async def test_opens_that_fail_side_by_side_are_one_failure_of_the_server() -> None:
+    now = [100.0]
+    gate = asyncio.Event()
+    pool, made = _pool(CountingStore(), owner={"outcome": "failed", "gate": gate}, clock=lambda: now[0])
+    first = [asyncio.create_task(pool.open(_who(f"caller-{number}"), _soon())) for number in range(8)]
+    await _settled(lambda: len(made) == 8)
+    gate.set()
+    assert {_refused(answer).detail for answer in await asyncio.gather(*first)} == {UNREACHABLE_DETAIL}
+
+    # The server is tried again after the first wait, and only a failure of that attempt doubles it.
+    for wait in (0.25, 0.5, 1.0):
+        opened = len(made)
+        now[0] += wait - 0.001
+        assert _refused(await pool.open(_who("dan"), _soon())).detail == UNREACHABLE_DETAIL
+        assert len(made) == opened
+        now[0] += 0.001
+        assert _refused(await pool.open(_who("dan"), _soon())).detail == UNREACHABLE_DETAIL
+        assert len(made) == opened + 1
+
+
 async def test_a_server_removed_before_a_read_opens_it_answers_an_error_and_raises_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

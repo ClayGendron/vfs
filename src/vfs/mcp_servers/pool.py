@@ -572,6 +572,7 @@ class CallerPool(Generic[_O]):
         return entry
 
     async def _run_open(self, entry: _Entry[_O], owner: _O) -> str:
+        began = self._clock()
         try:
             await owner.start()
         except asyncio.CancelledError:
@@ -590,9 +591,11 @@ class CallerPool(Generic[_O]):
                     return "refused"
                 self._forget(entry)
                 return "refused_unseen"
-            self._server_at = self._clock() + self._server_backoff_ms / 1000.0
-            self._server_backoff_ms = min(self._server_backoff_ms * 2, _BACKOFF_MAX_MS)
-            self._server_failed = True
+            # Opens that ran beside one that has failed already are the same failure, and lengthen no wait.
+            if began >= self._server_at:
+                self._server_at = self._clock() + self._server_backoff_ms / 1000.0
+                self._server_backoff_ms = min(self._server_backoff_ms * 2, _BACKOFF_MAX_MS)
+                self._server_failed = True
             self._forget(entry)
             return "failed"
         entry.opening = None
