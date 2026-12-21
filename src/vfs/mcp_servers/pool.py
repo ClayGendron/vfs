@@ -613,8 +613,9 @@ class CallerPool(Generic[_O]):
     async def _await_open(
         self, entry: _Entry[_O], answered: Answered, deadline: Deadline, *, starter: bool
     ) -> tuple[_O, Answered] | PoolRefusal:
-        opening = entry.opening
-        assert opening is not None
+        opening, task = entry.opening, asyncio.current_task()
+        assert opening is not None and task is not None
+        cancels_before = task.cancelling()
         entry.uses += 1
         try:
             try:
@@ -627,7 +628,8 @@ class CallerPool(Generic[_O]):
             except asyncio.CancelledError:
                 if starter:
                     entry.starter_waiting = False
-                if opening.cancelled():
+                # The open's own cancellation is a lost connection; a request to end this operation is not.
+                if opening.cancelled() and task.cancelling() == cancels_before:
                     return PoolRefusal(ErrorKind.backend_unavailable, 126, LOST_DETAIL)
                 raise
         finally:

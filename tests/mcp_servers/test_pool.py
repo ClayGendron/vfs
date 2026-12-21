@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 from dataclasses import dataclass
 from functools import partial
@@ -555,6 +556,35 @@ async def test_a_server_removed_while_the_store_is_asked_is_sent_nothing(monkeyp
         assert server.seen == [], "a removed server is sent nothing"
     finally:
         await fs.close()
+
+
+async def test_an_operation_cancelled_as_its_open_is_cancelled_stays_cancelled() -> None:
+    ann = _who("ann")
+    pool, made = _pool(CountingStore(), owner={"gate": asyncio.Event()})
+    opening = asyncio.create_task(pool.open(ann, _soon()))
+    await _settled(lambda: made)
+    started = pool._entries[_key(ann)].opening
+    assert started is not None
+    # The request arrives in the loop turn in which the open's own cancellation reaches the operation.
+    started.add_done_callback(lambda _done: opening.cancel())
+    pool.signal_stop()
+    with pytest.raises(asyncio.CancelledError):
+        await opening
+
+    # A request the operation's task took before it asked the pool is no request to end the operation.
+    pool, made = _pool(CountingStore(), owner={"gate": asyncio.Event()})
+
+    async def _went_on() -> object:
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.Event().wait()
+        return await pool.open(ann, _soon())
+
+    earlier = asyncio.create_task(_went_on())
+    await asyncio.sleep(0)
+    earlier.cancel()
+    await _settled(lambda: made)
+    pool.signal_stop()
+    assert _refused(await earlier).detail == LOST_DETAIL
 
 
 async def test_opens_that_fail_side_by_side_are_one_failure_of_the_server() -> None:
