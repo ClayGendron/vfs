@@ -108,7 +108,7 @@ class KeptApart(NamedTuple):
 
 
 NOTHING_KEPT: Final = KeptApart()
-"""A storage that keeps neither, as every mount but a kernel's root is."""
+"""A storage that keeps none of them, as every mount but a kernel's root is."""
 
 
 ASSUMED_KEY: Final = "vfs_assumed_rows"
@@ -384,13 +384,14 @@ def outside_tmp(entry: FromClause, profile: DialectProfile, *, keeps_folders: bo
 
 
 def outside_kept(entry: FromClause, profile: DialectProfile, kept: KeptApart) -> list[ColumnElement[bool]]:
-    """The terms that leave out every row beneath ``/tmp``, ``/home`` and the tool heads, one for each kept.
+    """The terms that leave out ``/tmp``, ``/home`` and the tool heads with every row beneath, one for each kept.
 
     A named caller's retention pass judges no right per row, so it carries them and destroys
-    nothing a session or a home holds; the system's pass carries none. Each term compares a path
-    the statement already reads.
+    nothing a session, a home or a tool head holds, the deleted head itself with what went with
+    it included; the system's pass carries none. Each term compares a path the statement
+    already reads.
     """
-    return [not_(descendants(entry.c.path, root, profile)) for root in kept.roots()]
+    return [not_(or_(entry.c.path == root, descendants(entry.c.path, root, profile))) for root in kept.roots()]
 
 
 def descendant_filter(entry: Table, root: str, profile: DialectProfile) -> ColumnElement[bool]:

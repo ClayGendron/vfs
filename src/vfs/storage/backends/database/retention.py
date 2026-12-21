@@ -277,8 +277,8 @@ async def run_retention(
     committed and their rows, warnings, orphan counts, and history counts are
     returned beside the failing slice's error (with zero counts from the
     failing slice). With *kept* a named caller's pass reads no posture
-    row the storage wrote for ``/tmp`` or ``/home`` and destroys no root
-    beneath either it keeps.
+    row at or beneath ``/tmp``, ``/home`` or a tool head it keeps and
+    destroys no root there.
     """
     utc = as_utc(instant)
     fence = EARLIEST_UTC if (utc - EARLIEST_UTC) < ORPHAN_AGE_FENCE else utc - ORPHAN_AGE_FENCE

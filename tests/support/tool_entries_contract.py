@@ -342,6 +342,14 @@ class ToolEntriesContract:
             ]
             assert all(r.success for r in done), [r.errors for r in done]
 
+    async def test_a_posture_closes_a_tool_to_a_posture_and_never_to_a_grant_above_it(
+        self, storage: StorageBackend
+    ) -> None:
+        store = await _open_world(storage)
+        assert (await store.set_posture(path=Path("/bin/a"), posture="none", authority=SYSTEM)).success
+        held = [(await store.rungs_at(paths=[Path("/bin/a")], authority=who)).rungs for who in (ANN, BOB)]
+        assert held == [{"/bin/a": "read"}, {"/bin/a": "none"}], "ann holds a grant at the root"
+
     async def test_the_cap_holds_from_keep_tools_on(self, storage: StorageBackend) -> None:
         store = await _open_world(storage, keeping=False)
         assert (await store.write(entries=[Entry(path=Path("/bin/x"), content="1")], authority=ANN)).success
@@ -370,7 +378,7 @@ class ToolEntriesContract:
         kept = await store.stat(path=Path("/.vfs/trash/bin/a"), authority=SYSTEM)
         assert kept.success is True, kept.errors
 
-    async def test_the_cap_costs_no_statement(self, storage: StorageBackend) -> None:
+    async def test_the_cap_costs_a_subtree_delete_two_reads_and_nothing_else(self, storage: StorageBackend) -> None:
         """A caller whose compile is not whole, counted cold and then warm, without the cap and with it.
 
         A write and a ``rungs_at`` send what they send without it; a subtree delete sends two reads

@@ -625,8 +625,8 @@ async def destroy_plan(
     runs the sliced retention pass instead, which judges each slice under the same cutoff rule; this
     branch answers the same refusals in one bounded read, writing nothing and taking no lock, as a
     pre-flight must. It stays beside the trash-path branch so ``judge_destroy`` has one plan to ask.
-    With *kept* a named caller's plan reads no posture row the storage wrote for ``/tmp`` or
-    ``/home`` and no expired root beneath either it keeps, as its slices destroy none.
+    With *kept* a named caller's plan reads no posture row at or beneath ``/tmp``, ``/home`` or a
+    tool head it keeps and no expired root there, as its slices destroy none.
     """
     entry = tables.entry
     open_only = not authority.is_system
@@ -693,11 +693,11 @@ async def destroy_expired_roots(
     When *cutoff* is a callable, it is awaited inside the serialized
     transaction after authorization and posture checks pass, and a
     refusal it answers in place of a cutoff refuses the slice. With
-    *kept* a named caller's slice reads no posture row the storage
-    wrote for ``/tmp`` or ``/home`` and takes no root beneath either it
-    keeps; what a session deleted stays until the system authority's
-    pass or the end of its folder, and what a home deleted until the
-    system authority's pass.
+    *kept* a named caller's slice reads no posture row at or beneath
+    ``/tmp``, ``/home`` or a tool head it keeps and takes no root there;
+    what a session deleted stays until the system authority's pass or
+    the end of its folder, and what a home or a tool head deleted until
+    the system authority's pass.
     """
     if limit < 1:
         raise ValueError(f"limit must be at least 1, got {limit}")

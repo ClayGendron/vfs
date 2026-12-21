@@ -75,7 +75,7 @@ write success: 1 file
 /home/ann/q3/
 ```
 
-The first time any caller makes a home, VFS also closes `/home` to everyone with one posture row, written as the system. That row is what keeps each home private. A host may replace it, and a host sets any posture beneath `/home` as the system: a caller who tries is refused, and shares by a grant instead.
+Before any caller but the system makes a path at or beneath `/home`, VFS closes `/home` to everyone with one posture row, written as the system. A directory you made there yourself is closed by it too. That row is what keeps each home private. A host may replace it, and a host sets any posture beneath `/home` as the system: a caller who tries is refused, and shares by a grant instead.
 
 ## Step 3: Share One Folder
 

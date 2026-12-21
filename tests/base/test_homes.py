@@ -236,6 +236,24 @@ async def test_a_named_callers_retention_leaves_homes_and_the_systems_takes_them
         await kernel.close()
 
 
+@pytest.mark.parametrize("head", ["/bin", "/home"])
+async def test_a_named_callers_retention_leaves_a_head_the_system_deleted_whole(head: str) -> None:
+    kernel = AsyncVirtualFileSystem(storage=InMemoryStorage(trash_days=0), log=False)
+    try:
+        assert (await kernel.write(path="/home/ben/a.md", content="a", authority=BEN)).success
+        assert (await kernel.set_posture("/home", "read_write", authority=SYSTEM)).success
+        assert (await kernel.delete(head, authority=SYSTEM)).success
+        await deleted_file(kernel, "/docs/a.txt")
+
+        named = await kernel.destroy(authority=ANN)
+
+        assert paths(named) == ["/trash/docs/a.txt"], named.errors
+        assert (await kernel.stat(f"/trash{head}", authority=SYSTEM)).success
+        assert f"/trash{head}" in paths(await kernel.destroy(authority=SYSTEM))
+    finally:
+        await kernel.close()
+
+
 # ---------------------------------------------------------------------------
 # A file system that keeps no homes
 # ---------------------------------------------------------------------------

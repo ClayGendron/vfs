@@ -3144,6 +3144,51 @@ class GrantsContract:
         assert (await storage.write(entries=[Entry(path=Path("/home/bob/b.md"), content="b")], authority=BOB)).success
         assert await _home_postures(storage) == ["read"], "a host's posture at /home is left as it is"
 
+    @needs("write", "set_posture", "mkdir", "read")
+    @pytest.mark.parametrize("posture", ["read_write", "none"])
+    async def test_a_home_that_stands_before_the_seal_is_sealed_by_its_callers_first_write(
+        self, storage: GrantsBackend, posture: GrantLevel
+    ) -> None:
+        await _keeping_homes(storage)
+        assert (await storage.set_posture(path=Path("/"), posture=posture, authority=SYSTEM)).success
+        assert (await storage.mkdir(path=Path("/home/bob"), parents=True, authority=SYSTEM)).success
+        assert await _home_postures(storage) == [], "a directory the system makes seals nothing by itself"
+        secret = [Entry(path=Path("/home/bob/secret.md"), content="s")]
+        assert (await storage.write(entries=secret, authority=BOB)).success
+        assert await _home_postures(storage) == ["none"]
+        for other in (ANN, Authority.anonymous()):
+            hidden = await storage.read(path=Path("/home/bob/secret.md"), authority=other)
+            assert _kind(hidden) in {ErrorKind.not_found, ErrorKind.unauthenticated}, hidden.errors
+            assert (await storage.write(entries=secret, authority=other)).success is False
+
+    @needs("write", "set_posture", "mkdir", "move", "copy", "restore", "delete")
+    @pytest.mark.parametrize("verb", ["write", "write beneath", "mkdir", "move", "copy", "restore"])
+    async def test_on_an_open_root_home_is_sealed_before_another_caller_makes_a_path_in_it(
+        self, storage: GrantsBackend, verb: str
+    ) -> None:
+        await _keeping_homes(storage)
+        assert (await storage.set_posture(path=Path("/"), posture="read_write", authority=SYSTEM)).success
+        drop = [Entry(path=Path(f"/drop/{name}"), content=name) for name in ("f", "r")]
+        assert (await storage.write(entries=drop, parents=True, authority=ANN)).success
+        assert (await storage.delete(path=Path("/drop/r"), authority=ANN)).success
+        home, onto = Path("/home"), [ResolvedPair(src=Path("/drop/f"), dest=Path("/home"))]
+        beneath = [Entry(path=Path("/home/bob/x"), content="x")]
+        calls: dict[str, Callable[[Authority], Awaitable[Rows[Change]]]] = {
+            "write": lambda who: storage.write(entries=[Entry(path=home, content="x")], authority=who),
+            "write beneath": lambda who: storage.write(entries=beneath, parents=True, authority=who),
+            "mkdir": lambda who: storage.mkdir(path=Path("/home/bob"), parents=True, authority=who),
+            "move": lambda who: storage.move(operations=onto, authority=who),
+            "copy": lambda who: storage.copy(operations=onto, authority=who),
+            "restore": lambda who: storage.restore(path=Path("/drop/r"), to=home, authority=who),
+        }
+        for who in (Authority.anonymous(), ANN):
+            assert (await calls[verb](who)).success is False
+            assert await _home_postures(storage) == ["none"]
+            assert await _standing(storage, "/home") == {"/home": None}
+        first = await storage.write(entries=[Entry(path=Path("/home/bob/a.md"), content="a")], authority=BOB)
+        assert first.success is True, first.errors
+        assert (await _standing(storage, "/home"))["/home/bob"] == "bob"
+
     @needs("write", "set_posture", "mkdir", "move", "copy", "restore", "delete")
     async def test_the_verbs_that_make_a_home(self, storage: GrantsBackend) -> None:
         await _keeping_homes(storage)
