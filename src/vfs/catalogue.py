@@ -754,7 +754,7 @@ def _check_and_prepare(
         )
         return _invalid_arguments_run(entry.name, face, issues, option_labels=option_labels)
     except ToolError as exc:
-        converted = _tool_error_run(entry.name, face, str(exc))
+        converted = _tool_error_run(entry.name, face, exc)
         if converted.failed_tb is not None:
             return _CheckFailed(converted.failed_tb)
         return converted.run
@@ -788,7 +788,7 @@ def _run_plain_body(
         returned = entry.descriptor.function(**kwargs)
         is_awaitable = inspect.isawaitable(returned)
     except ToolError as exc:
-        return _BodyOutcome(converted=_tool_error_run(entry.name, face, str(exc)))
+        return _BodyOutcome(converted=_tool_error_run(entry.name, face, exc))
     except BaseException:
         return _BodyOutcome(failed_tb=_format_safe_traceback())
     finally:
@@ -838,7 +838,7 @@ async def _run_async_and_convert(
                 return _BodyOutcome(reraise_kb=exc)
             return _BodyOutcome(failed_tb=_format_safe_traceback())
         except ToolError as exc:
-            return _BodyOutcome(converted=_tool_error_run(entry.name, face, str(exc)))
+            return _BodyOutcome(converted=_tool_error_run(entry.name, face, exc))
         except BaseException:
             return _BodyOutcome(failed_tb=_format_safe_traceback())
         if inspect.iscoroutine(value):  # awaited once only: closed here, its conversion then answers `tool failed`
@@ -897,6 +897,18 @@ async def _run_async_and_convert(
 
 
 def _needs_conversion_offload(value: Any, *, value_cap: int, char_cap: int) -> bool:
+    """Whether an async tool's return is converted off the loop: it reaches a cap, or it cannot be read.
+
+    Reading a field runs host code, which may raise. Such a return is sent off the loop with the large ones,
+    since the conversion reads it again inside its own handler and answers what a plain tool's return would.
+    """
+    try:
+        return _reaches_a_cap(value, value_cap=value_cap, char_cap=char_cap)
+    except Exception:
+        return True
+
+
+def _reaches_a_cap(value: Any, *, value_cap: int, char_cap: int) -> bool:
     """Count values and string/bytes lengths in an async tool's return to decide whether to convert off-loop.
 
     The walk enters a dict, a list, a tuple, a set, a frozenset, a model's fields and a dataclass's fields, takes
@@ -1037,12 +1049,16 @@ def _invalid_arguments_run(
     )
 
 
-def _tool_error_run(tool_name: str, face: Path, message: str) -> _ConvertedRun:
-    """Build a status-1 ``Run`` for a tool's domain ``ToolError`` bounded by ``TOOL_OUTPUT_BYTES``."""
-    stderr = message if message.endswith("\n") else f"{message}\n"
+def _tool_error_run(tool_name: str, face: Path, error: ToolError) -> _ConvertedRun:
+    """Build a status-1 ``Run`` for a tool's domain ``ToolError`` bounded by ``TOOL_OUTPUT_BYTES``.
+
+    The words are host code's: an error whose text cannot be read, or written as UTF-8, is a failed tool.
+    """
     try:
+        message = str(error)
+        stderr = message if message.endswith("\n") else f"{message}\n"
         stderr_bytes = stderr.encode("utf-8")
-    except UnicodeEncodeError:
+    except Exception:
         return _ConvertedRun(_tool_failed_run(tool_name), failed_tb=_format_safe_traceback())
     if len(stderr_bytes) > TOOL_OUTPUT_BYTES:
         detail = f"{tool_name}: tool ran, but its output exceeded {TOOL_OUTPUT_BYTES} bytes and was dropped"

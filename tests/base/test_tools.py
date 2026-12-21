@@ -1956,6 +1956,60 @@ async def test_an_async_return_the_walk_cannot_size_is_converted_off_the_loop(
     await fs.close()
 
 
+class _HalfBuilt(BaseModel):
+    a: int
+    b: int
+
+
+@dataclasses.dataclass
+class _Unset:
+    a: int
+    b: int = dataclasses.field(init=False)
+
+
+@dataclasses.dataclass
+class _Detached:
+    """A row whose field raises when it is read, as a mapped row's does once its session is closed."""
+
+    a: int
+
+    def __getattribute__(self, name: str) -> Any:
+        if name == "a":
+            msg = "not bound to a session"
+            raise RuntimeError(msg)
+        return super().__getattribute__(name)
+
+
+async def test_an_async_return_whose_field_cannot_be_read_is_answered() -> None:
+    """Mutant: read a return's fields on the loop with no handler, so the call and its whole line raise."""
+
+    @tool
+    async def looked_up(kind: str) -> Any:
+        shapes = {"half_built": _HalfBuilt.model_construct(a=1), "unset": _Unset(1), "detached": _Detached(1)}
+        return {"row": shapes[kind]}
+
+    @tool
+    def looked_up_plain(kind: str) -> Any:
+        shapes = {"half_built": _HalfBuilt.model_construct(a=1), "unset": _Unset(1), "detached": _Detached(1)}
+        return {"row": shapes[kind]}
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(looked_up)
+    fs.add_tool(looked_up_plain)
+    for kind, code, out in (
+        ("half_built", 0, '{"row":{"a":1}}\n'),
+        ("unset", 1, ""),
+        ("detached", 1, ""),
+    ):
+        for name in ("looked_up", "looked_up_plain"):
+            r = await fs.exec(f"/bin/{name}", [kind], authority=ANN)
+            assert r.success and (r.exit_code, r.stdout) == (code, out), (name, kind)
+            assert r.stderr == ("" if code == 0 else f"{name}: tool failed\n"), (name, kind)
+        line = await fs.cli(f"looked_up {kind}; echo after=$?", authority=ANN)
+        assert line.stdout.endswith(f"after={code}\n"), kind
+    await fs.close()
+
+
 async def test_a_policy_judges_an_object_checked_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """Mutant: skip the policies when the check of a large object runs on a tool thread, in any input shape."""
     checks_off_loop = 0
@@ -2918,6 +2972,48 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
 
 
 @pytest.mark.filterwarnings("error::RuntimeWarning")
+class _MuteToolError(ToolError):
+    """A domain error whose own words cannot be read."""
+
+    def __str__(self) -> str:
+        msg = "no words"
+        raise RuntimeError(msg)
+
+
+async def test_a_tool_error_whose_words_cannot_be_read_is_a_failed_tool(caplog: pytest.LogCaptureFixture) -> None:
+    """Mutant: read a ToolError's text outside the handler, so ``exec`` raises what its ``__str__`` raised."""
+
+    def _refuse(v: str) -> str:
+        raise _MuteToolError
+
+    def _checked_impl(v: str) -> str:
+        return v
+
+    checked = _annotated_tool(
+        _checked_impl, {"v": Annotated[str, AfterValidator(_refuse)], "return": str}, name="mute_check"
+    )
+
+    @tool
+    def mute_plain() -> str:
+        raise _MuteToolError
+
+    @tool
+    async def mute_async() -> str:
+        raise _MuteToolError
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    for t in (checked, mute_plain, mute_async):
+        fs.add_tool(t)
+    for name, words in (("mute_check", ["x"]), ("mute_plain", []), ("mute_async", [])):
+        caplog.clear()
+        with caplog.at_level(logging.ERROR, logger="vfs.tools"):
+            r = await fs.exec(f"/bin/{name}", words, authority=ANN)
+        assert r.success and (r.exit_code, r.stdout, r.stderr) == (1, "", f"{name}: tool failed\n")
+        logged = [rec.getMessage() for rec in caplog.records if rec.name == "vfs.tools"]
+        assert len(logged) == 1 and name in logged[0] and "no words" in logged[0]
+    await fs.close()
+
+
 async def test_an_async_tool_returning_a_coroutine_closes_it_and_fails() -> None:
     """Mutant: hand an async body's returned coroutine to conversion unclosed, so it is never awaited."""
 
