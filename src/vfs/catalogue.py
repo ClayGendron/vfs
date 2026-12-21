@@ -765,7 +765,8 @@ def _check_and_prepare(
     except BaseException:
         return _CheckFailed(_format_safe_traceback())
 
-    kwargs = {field_name: getattr(validated, field_name) for field_name in validated.model_fields_set}
+    handed = validated.model_fields_set | entry.field_defaults
+    kwargs = {field_name: getattr(validated, field_name) for field_name in handed}
     if not build_step_object:
         step_obj = None
     elif isinstance(parsed_json_obj, dict):

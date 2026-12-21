@@ -3530,6 +3530,40 @@ async def test_the_check_names_the_option() -> None:
     await fs.close()
 
 
+async def test_a_default_written_as_a_field_reaches_the_function_as_its_value() -> None:
+    """Mutant: hand the function the ``Field(...)`` object itself, or replace a plain default with a model's copy."""
+    kept: list[str] = []
+    hosts_field: Any = Field(["a"])
+    seen: list[Any] = []
+
+    @tool
+    def retry(
+        times: int = Field(5, ge=0, description="How many times."),
+        hosts: list[str] = hosts_field,
+        note: str = "plain",
+        shared: list[str] = kept,
+    ) -> str:
+        seen.append((times, list(hosts), note, shared is kept))
+        hosts.append("b")
+        return str(times)
+
+    @tool
+    def needed(times: int = Field(description="No default.")) -> str:
+        return str(times)
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(retry)
+    fs.add_tool(needed)
+    assert (await fs.exec("/bin/retry", authority=ANN)).stdout == "5"
+    assert (await fs.exec("/bin/retry", ["--times", "2"], authority=ANN)).stdout == "2"
+    assert (await fs.exec("/bin/retry", arguments={"hosts": ["z"]}, authority=ANN)).stdout == "5"
+    # The author's list is copied for each call, so an append in one call is not the next call's default.
+    assert seen == [(5, ["a"], "plain", True), (2, ["a"], "plain", True), (5, ["z"], "plain", True)]
+    refused = await fs.exec("/bin/needed", authority=ANN)
+    assert refused.exit_code == 2 and refused.stderr == "needed: times (--times): missing\n"
+    await fs.close()
+
+
 async def test_the_manual_shows_usage_and_spellings() -> None:
     """Mutant: omit Usage/Input lines, option spellings, --no- flags, (by --json only), or named stdin marker."""
 

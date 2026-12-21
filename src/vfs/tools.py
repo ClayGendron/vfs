@@ -201,7 +201,12 @@ def tool(
 
 @dataclass(frozen=True, slots=True)
 class CompiledTool:
-    """A compiled host tool stored inside one file system's catalogue snapshot."""
+    """A compiled host tool stored inside one file system's catalogue snapshot.
+
+    ``field_defaults`` names the parameters whose default in the signature is a Pydantic ``Field(...)``
+    with a default of its own. Python would hand the function the ``Field`` object, so an ``exec`` hands
+    it the model's value for these; every other argument left out is the function's own default.
+    """
 
     descriptor: Tool
     name: str
@@ -213,6 +218,7 @@ class CompiledTool:
     manual: str
     content_hash: str
     context_param: str | None = None
+    field_defaults: frozenset[str] = frozenset()
 
 
 def check_tool_name_available(name: str, existing: Collection[str]) -> None:
@@ -249,6 +255,7 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
     param_names = tuple(name for name in sig.parameters if name != context_param)
     fields: dict[str, Any] = {}
     has_default: dict[str, bool] = {}
+    field_defaults: set[str] = set()
     for param_name in param_names:
         param = sig.parameters[param_name]
         if param.default is inspect.Parameter.empty:
@@ -256,7 +263,10 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
             has_default[param_name] = False
         else:
             fields[param_name] = (hints[param_name], param.default)
-            has_default[param_name] = not (isinstance(param.default, FieldInfo) and param.default.is_required())
+            is_field = isinstance(param.default, FieldInfo)
+            has_default[param_name] = not (is_field and param.default.is_required())
+            if is_field and has_default[param_name]:
+                field_defaults.add(param_name)
 
     model, input_schema = _build_input_schema(descriptor.name, fields, param_names)
     props = input_schema.get("properties", {})
@@ -279,6 +289,7 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
         manual=manual,
         content_hash=measure_text(manual).content_hash,
         context_param=context_param,
+        field_defaults=frozenset(field_defaults),
     )
 
 
