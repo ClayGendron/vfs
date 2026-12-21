@@ -99,7 +99,7 @@ Written on 2026-12-21 with the amended plan. Every finding is taken, each with t
 - L10: the bullet is the fix text, and the line is added to the ten specs under "Found with no spec", dated 2026-12-21 and ending "Spec 9".
 - L11: the name is added.
 
-After the review, on 2026-12-21, the plan's choice 6 was ruled: spec 7 has one branch, and the branch of the first pull request is restarted from `dev` under its own name. The choice is removed from the plan, the ruling is in its table of rulings, and its first paragraph names the branch. The dated branch this review was read on is removed.
+After the review, on 2026-12-21, the plan's choice 6 was ruled: spec 7 has one branch, and the branch of the first pull request is restarted from `dev` under its own name. The choice is removed from the plan, the ruling is in its table of rulings, and its first paragraph names the branch. The dated branch this review was read on holds nothing this branch lacks and is no longer used.
 
 ## Verdict
 
