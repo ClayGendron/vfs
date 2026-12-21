@@ -2293,13 +2293,15 @@ def _join_edges(cwd: str, edges: Sequence[Edge] | None) -> _Join[Sequence[Edge] 
     """Join relative ``Edge`` ends against *cwd*, each on its own, without copying a batch that holds none.
 
     An end is relative as an entry's path is (see :func:`_join_entries`), and a batch is joined in
-    one hop to the offload pool at the same size.
+    one hop to the offload pool at the same size. The verb takes any iterable, so one that is no
+    sequence is read here, once, and handed on as the list it held.
     """
-    if edges is None or isinstance(edges, (str, bytes)) or not isinstance(edges, Sequence):
+    if edges is None or isinstance(edges, (str, bytes)) or not isinstance(edges, Iterable):
         return _Join(edges)
-    if not any(isinstance(item, Edge) and _may_be_relative_edge(item) for item in edges):
-        return _Join(edges)
-    return _join_batch(edges, lambda item: _joined_edge(cwd, item))
+    batch = edges if isinstance(edges, Sequence) else list(edges)
+    if not any(isinstance(item, Edge) and _may_be_relative_edge(item) for item in batch):
+        return _Join(batch)
+    return _join_batch(batch, lambda item: _joined_edge(cwd, item))
 
 
 def _join_batch(batch: Sequence[Any], join_one: Callable[[Any], Any]) -> _Join[Any]:
@@ -2401,42 +2403,31 @@ def _join_pairs(
     cwd: str,
     pairs: Sequence[TwoPathOperation | tuple[str, str]] | None,
 ) -> Sequence[TwoPathOperation | tuple[str, str]] | None:
-    """Join relative ``(src, dest)`` pairs against *cwd* in one pass without copying all-absolute sequences."""
-    if pairs is None or isinstance(pairs, (str, bytes)) or not isinstance(pairs, Sequence):
+    """Join relative ``(src, dest)`` pairs against *cwd* in one pass without copying all-absolute sequences.
+
+    A pair is each shape the verb takes for one: a ``TwoPathOperation``, or a tuple or a list of two.
+    The verb takes any iterable of them, so one that is no sequence is read here, once, and handed on
+    as the list it held.
+    """
+    if pairs is None or isinstance(pairs, (str, bytes)) or not isinstance(pairs, Iterable):
         return pairs
-    needs_copy = any(
-        (
-            isinstance(item, TwoPathOperation)
-            and (
-                (isinstance(item.src, str) and not item.src.startswith("/"))
-                or (isinstance(item.dest, str) and not item.dest.startswith("/"))
-            )
-        )
-        or (
-            isinstance(item, tuple)
-            and len(item) == 2
-            and (
-                (isinstance(item[0], str) and not item[0].startswith("/"))
-                or (isinstance(item[1], str) and not item[1].startswith("/"))
-            )
-        )
-        for item in pairs
-    )
-    if not needs_copy:
-        return pairs
-    out: list[Any] = []
-    for item in pairs:
-        if isinstance(item, TwoPathOperation):
-            ns = _join_path(cwd, item.src)
-            nd = _join_path(cwd, item.dest)
-            out.append(TwoPathOperation(ns, nd) if (ns != item.src or nd != item.dest) else item)
-        elif isinstance(item, tuple) and len(item) == 2:
-            ns = _join_path(cwd, item[0])
-            nd = _join_path(cwd, item[1])
-            out.append((ns, nd) if (ns != item[0] or nd != item[1]) else item)
-        else:
-            out.append(item)
-    return out
+    batch: Sequence[Any] = pairs if isinstance(pairs, Sequence) else list(pairs)
+    if not any(_is_relative_pair(item) for item in batch):
+        return batch
+    return [_joined_pair(cwd, item) if _is_relative_pair(item) else item for item in batch]
+
+
+def _is_relative_pair(item: object) -> bool:
+    """Whether *item* has the shape of a pair and a relative end."""
+    if not isinstance(item, (tuple, list)) or len(item) != 2:
+        return False
+    return any(isinstance(end, str) and not end.startswith("/") for end in item)
+
+
+def _joined_pair(cwd: str, item: Sequence[str]) -> TwoPathOperation | tuple[str, str]:
+    """The pair *item* with each end joined against *cwd*, a ``TwoPathOperation`` where it was one."""
+    src, dest = (_join_path(cwd, end) for end in item)
+    return TwoPathOperation(src, dest) if isinstance(item, TwoPathOperation) else (src, dest)
 
 
 def _join_vid_map(

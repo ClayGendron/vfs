@@ -103,6 +103,10 @@ BARE = frozenset({"path", "kind"})
 SHIPPED_PATHS = tuple(Path(f"/bin/{word}") for word in shipped_words())
 
 
+# The keyword each verb that takes pairs or edges takes its batch by.
+_BATCH_OF = {"mkedge": "edges", "rmedge": "edges", "copy": "copies", "move": "moves"}
+
+
 def _tools_of(paths: tuple[Path, ...]) -> tuple[Path, ...]:
     """The paths of a listing less the words vfs ships, which every named caller is shown."""
     return tuple(path for path in paths if path not in SHIPPED_PATHS)
@@ -4406,6 +4410,67 @@ async def test_a_relative_edge_end_follows_the_working_directory() -> None:
     r = await fs.exec("/bin/link_plain", cwd="/work", authority=SYSTEM)
     assert r.success, r.stderr
     assert json.loads(r.stdout) == [True, True]
+    await fs.close()
+
+
+def _batch_of(shape: str, items: list[Any], reads: list[str]) -> Any:
+    """*items* as a batch of *shape*; one that can be read once notes each reading in *reads*."""
+
+    def once() -> Iterator[Any]:
+        reads.append(shape)
+        yield from items
+
+    return {"list": lambda: items, "generator": once, "view": lambda: dict(enumerate(items)).values()}[shape]()
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+@pytest.mark.parametrize("shape", ["list", "generator", "view"])
+async def test_every_batch_of_pairs_and_edges_a_verb_takes_follows_the_working_directory(
+    shape: str, is_async: bool
+) -> None:
+    """Mutant: join tuples of a sequence alone, or read a generator to join it and hand on an empty one."""
+    reads: list[str] = []
+
+    def batches() -> list[tuple[str, Any]]:
+        edges = [Edge(source="a.md", target="b.md", edge_type="links")]
+        return [
+            ("mkedge", _batch_of(shape, edges, reads)),
+            ("rmedge", _batch_of(shape, edges, reads)),
+            ("copy", _batch_of(shape, [["a.md", "c.md"], ("a.md", "d.md")], reads)),
+            ("move", _batch_of(shape, [["a.md", "m.md"], TwoPathOperation("b.md", "/n.md")], reads)),
+        ]
+
+    def told(verb: str, answer: Any) -> list[str]:
+        assert answer.success and not answer.errors, answer.errors
+        return [verb, *(str(path) for row in answer.rows for path in (row.path, getattr(row, "target", None)) if path)]
+
+    @tool
+    async def batch_async(ctx: AsyncToolContext) -> list[list[str]]:
+        return [told(verb, await getattr(ctx, verb)(**{_BATCH_OF[verb]: batch})) for verb, batch in batches()]
+
+    @tool
+    def batch_plain(ctx: ToolContext) -> list[list[str]]:
+        return [told(verb, getattr(ctx, verb)(**{_BATCH_OF[verb]: batch})) for verb, batch in batches()]
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(batch_async)
+    fs.add_tool(batch_plain)
+    # The same names at the root, so a pair or an end left unjoined acts there and refuses nothing.
+    for path in ("/a.md", "/b.md", "/work/a.md", "/work/b.md"):
+        assert (await fs.write(path=path, content=path, parents=True, authority=SYSTEM)).success
+    r = await fs.exec(f"/bin/batch_{'async' if is_async else 'plain'}", cwd="/work", authority=SYSTEM)
+    assert r.success and r.exit_code == 0, r.stderr
+    assert json.loads(r.stdout) == [
+        ["mkedge", "/work/a.md", "/work/b.md"],
+        ["rmedge", "/work/a.md", "/work/b.md"],
+        ["copy", "/work/c.md", "/work/d.md"],
+        ["move", "/work/m.md", "/n.md"],
+    ]
+    left = await fs.glob("/**/*.md", authority=SYSTEM)
+    at_work = {"/work/c.md", "/work/d.md", "/work/m.md"}
+    assert {str(row.path) for row in left.rows} == {"/a.md", "/b.md", "/n.md"} | at_work
+    assert (await fs.read("/n.md", authority=SYSTEM)).one().content == "/work/b.md"
+    assert reads == (["generator"] * 4 if shape == "generator" else [])
     await fs.close()
 
 
