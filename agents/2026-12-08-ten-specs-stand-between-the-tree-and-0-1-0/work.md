@@ -181,6 +181,7 @@ The inventory and the check found these. No directory owns them, but for the two
 - A decision of the sync session twin is recorded on a closed pull request only, about twenty specs' first paragraphs say "not built" of work that is on `dev`, and a tokenizer change can lose search results until the next rebuild. Spec 10 for the first two, spec 9 for the third.
 - Added 2026-12-12: a principal holds a `sub` and no display name, and three pages of designs not yet built already pass one. Ruled on 2026-12-12: a principal has an id and an optional display name, a reply prints the name where there is one and the id where there is none, the name is never an identity, and it holds nothing a path refuses and no space. [A directory](../2026-12-12-a-principal-has-an-id-and-an-optional-display-name-that-a-reply-prints/spec.md) owns it and is not written out. Spec 10 for the public name; spec 2's tables and spec 3's denial and cancel print a principal.
 - Added 2026-12-12: the trash keeps a deleted file 90 days by default, where a session, a row of the call log and a row of a history are each kept a year. Ruled on 2026-12-12: a year is the standard lifetime before anything is destroyed for good, the trash included. [A directory](../2026-12-12-a-deleted-file-is-kept-a-year-before-it-is-destroyed-for-good/spec.md) owns it. Spec 7, whose retention is built.
+- Added 2026-12-21: a path deleted, written again and deleted again holds two deleted rows, and only the newest can be listed, read or restored; an application's Undo of the first delete restores the wrong file. Ruled on 2026-12-21: the fix is in 0.1.0, and the application using vfs is not required to keep a key for a deletion. [A directory](../2026-12-21-every-deletion-of-a-path-is-listed-and-restorable/spec.md) owns it: every deletion is listed in the trash, the older ones under a dated name, and each is restored by its path. It supersedes the parked draft of a restore that names a vid, and it leaves two things to directories of their own, neither ruled into 0.1.0: [grep and search over older deleted rows](../2026-12-21-grep-and-search-in-the-trash-reach-every-deleted-row/spec.md) and [the versions of a deleted file at its trash path](../2026-12-21-the-versions-of-a-deleted-file-are-listed-at-its-trash-path/spec.md). Spec 7.
 
 ## What waits until after 0.1.0
 
@@ -191,7 +192,7 @@ Twenty-five open directories follow the release; [folded.md](folded.md) lists ea
 - A crash injected at every mutating statement. The roadmap's cut list moves it out and keeps the pin on a batch with one bad row.
 - The verbs the kernel derives for a backend that only reads and writes. The build can follow, but its two open choices fix a backend's smallest surface, so they are ruled with spec 10's protocols.
 - A key list sent as one bound array. It changes no name; spec 9's statement pins are written for the builder of today and change with it.
-- A served vfs mounted at a path of another, a session narrowed by a profile, and a restore that names a version.
+- A served vfs mounted at a path of another, and a session narrowed by a profile. A restore that names a version waited here until 2026-12-21, when the need behind it was ruled into 0.1.0 under spec 7 as a deletion restored by its path.
 
 ## Choices that need the owner's ruling
 

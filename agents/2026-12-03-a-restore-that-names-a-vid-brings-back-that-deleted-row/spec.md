@@ -1,6 +1,6 @@
 # A restore that names a vid brings back that deleted row, newest or not
 
-A draft, written on 2026-12-03 from the amendment of that day to [the deletes spec](../2026-11-24-a-deleted-row-gives-up-its-path/spec.md), whose decision 9 keeps a vid given to `restore` as a guard and leaves the choice of a row by its vid to this spec. The facts were read or run on `dev` at `bd9bc4d1`. It is not reviewed, and nothing is built. It serves no roadmap story. It waits on the second landing of the deletes spec: before that landing a path holds at most one deleted row, and there is nothing to choose among.
+Superseded on 2026-12-21 by [every deletion of a path is listed and restorable](../2026-12-21-every-deletion-of-a-path-is-listed-and-restorable/spec.md), which reaches an older deleted row by a dated trash path and keeps a vid as a guard; this draft is kept for its facts and is not to be built. A draft, written on 2026-12-03 from the amendment of that day to [the deletes spec](../2026-11-24-a-deleted-row-gives-up-its-path/spec.md), whose decision 9 keeps a vid given to `restore` as a guard and leaves the choice of a row by its vid to this spec. The facts were read or run on `dev` at `bd9bc4d1`. It is not reviewed, and nothing is built. It serves no roadmap story. It waits on the second landing of the deletes spec: before that landing a path holds at most one deleted row, and there is nothing to choose among.
 
 ## The outcome wanted
 

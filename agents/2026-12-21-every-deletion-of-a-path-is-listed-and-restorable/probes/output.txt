@@ -1,0 +1,66 @@
+== p01.py
+delete 1: success=True rows=[{'path': '/a.md', 'status': 'deleted', 'version': '1', 'vid': '7ec2163048cbfc041093', 'deleted_at': '2026-12-21 15:23:48.234388+00:00'}] errors=[]
+trash after delete 1: success=True rows=[{'path': '/.vfs/trash/a.md', 'version': '2', 'vid': 'dc502b8118014363b69a', 'deleted_at': '2026-12-21 15:23:48.234388'}] errors=[]
+delete 2: success=True rows=[{'path': '/a.md', 'status': 'deleted', 'version': '1', 'vid': 'be2a96a611a028592daa', 'deleted_at': '2026-12-21 15:23:48.286845+00:00'}] errors=[]
+ls trash: success=True rows=[{'path': '/.vfs/trash/a.md', 'version': '2', 'vid': '1882cd7856ce41ea0eb1', 'deleted_at': '2026-12-21 15:23:48.286845'}] errors=[]
+stat trash: success=True rows=[{'path': '/.vfs/trash/a.md', 'version': '2', 'vid': '1882cd7856ce41ea0eb1', 'deleted_at': '2026-12-21 15:23:48.286845'}] errors=[]
+read trash: success=True rows=[{'path': '/.vfs/trash/a.md', 'version': '2', 'vid': '1882cd7856ce41ea0eb1', 'deleted_at': '2026-12-21 15:23:48.286845', 'content': 'two\n'}] errors=[]
+versions trash: False [('vfs.not_found', 'Not found')]
+grep one in trash: success=False rows=[] errors=[('vfs.invalid', "Invalid: grep glob '/.vfs/trash': the view's head is a directory, not a pattern; scope beneath it with '/.vfs/trash/**'")]
+grep two in trash: success=False rows=[] errors=[('vfs.invalid', "Invalid: grep glob '/.vfs/trash': the view's head is a directory, not a pattern; scope beneath it with '/.vfs/trash/**'")]
+restore if_vid=delete1 vid: success=False rows=[] errors=[('vfs.conflict', 'Conflict: the vid required is not the vid of what is stored')]
+restore plain: success=True rows=[{'path': '/a.md', 'status': 'created', 'version': '3', 'vid': '0f3f58b1c04539aefaaf'}] errors=[]
+read live: success=True rows=[{'path': '/a.md', 'version': '3', 'vid': '0f3f58b1c04539aefaaf', 'content': 'two\n'}] errors=[]
+versions live: True [(1, 'be2a96a611a028592daa')]
+ls trash after restore: success=True rows=[{'path': '/.vfs/trash/a.md', 'version': '2', 'vid': 'dc502b8118014363b69a', 'deleted_at': '2026-12-21 15:23:48.234388'}] errors=[]
+delete /d: success=True rows=[{'path': '/d', 'status': 'deleted', 'version': '3', 'vid': '40e6beb003914b1b3934', 'deleted_at': '2026-12-21 15:23:48.510880+00:00'}] errors=[]
+stat trash /d before: success=True rows=[{'path': '/.vfs/trash/d', 'version': '4', 'vid': '7a2f3f89d22a063cde37', 'deleted_at': '2026-12-21 15:23:48.510880'}] errors=[]
+restore member to /g.md: success=True rows=[{'path': '/g.md', 'status': 'created', 'version': '2', 'vid': 'fec4b059b3b5785b0faa'}] errors=[]
+stat trash /d after: success=True rows=[{'path': '/.vfs/trash/d', 'version': '4', 'vid': '7a2f3f89d22a063cde37', 'deleted_at': '2026-12-21 15:23:48.510880'}] errors=[]
+ls trash /d: success=True rows=[{'path': '/.vfs/trash/d/f.md', 'version': '1', 'vid': '0fd430cefc7b24bd6301', 'deleted_at': '2026-12-21 15:23:48.510880'}] errors=[]
+== p02.py
+grep one: success=False rows=[] errors=[('vfs.not_found', 'Not found')]
+grep two: success=False rows=[] errors=[('vfs.not_found', 'Not found')]
+glob: success=True rows=[('/.vfs/trash/a.md', '97d30adf2abb4ce4d5dc', '2026-12-21 15:23:49.668254')] errors=[]
+tree: success=True rows=[('/.vfs/trash/a.md', '97d30adf2abb4ce4d5dc', '2026-12-21 15:23:49.668254')] errors=[]
+union of a listing with itself: 1
+a listing less itself: 0
+page: ['/.vfs/trash/a.md'] next_after: None
+== p03.py
+grep one globs: success=True rows=[] errors=[]
+grep one paths file: success=True rows=[] errors=[]
+grep two globs: success=True rows=[('/.vfs/trash/a.md', '2026-12-21 15:23:50.874366')] errors=[]
+grep two paths file: success=True rows=[('/.vfs/trash/a.md', '2026-12-21 15:23:50.874366')] errors=[]
+search alpha: success=True rows=[] errors=[]
+search beta: success=True rows=[('/.vfs/trash/a.md', '2026-12-21 15:23:50.874366')] errors=[]
+== p05.py
+/a.md      2026-12-21 15:23:52.200105 older
+/a.md      2026-12-21 15:23:52.364955 older
+/a.md      2026-12-21 15:23:52.407917 newest
+/d         2026-12-21 15:23:52.479563 older
+/d         2026-12-21 15:23:52.557461 newest
+/d/f.md    2026-12-21 15:23:52.479563 newest
+/d/g.md    2026-12-21 15:23:52.557461 newest
+plan, listing: ['SEARCH e USING COVERING INDEX ix_vfs_entries_trashed_path (path>?)', 'CORRELATED SCALAR SUBQUERY 1', 'SEARCH n USING COVERING INDEX ix_vfs_entries_trashed_path (path=? AND deleted_at>?)']
+plan, resume: ['SEARCH e USING COVERING INDEX ix_vfs_entries_trashed_path (path>?)']
+plan, one deletion's rows: ['SEARCH e USING INDEX ix_vfs_entries_trash_root_path (trash_root_id=? AND path>? AND path<?)']
+resumed after the second /a.md: [('/a.md', '52.407917'), ('/d', '52.479563'), ('/d', '52.557461'), ('/d/f.md', '52.479563'), ('/d/g.md', '52.557461')]
+after a forced tie: /a.md 52.364955 tied twin
+after a forced tie: /a.md 52.364955 older
+after a forced tie: /a.md 52.407917 newest
+== p06.py
+grep one: rows=[] errors=[]
+grep two: rows=[('/.vfs/trash/a.md', 2)] errors=[]
+search alpha: rows=[] errors=[]
+search beta: rows=[('/.vfs/trash/a.md', 2)] errors=[]
+glob: rows=[('/.vfs/trash/a.md', 2)] errors=[]
+ls: rows=[('/.vfs/trash/a.md', 2)] errors=[]
+== p04.py memory
+stamps of /a.md: ['20261221T152355549376Z', '20261221T152355658908Z', '20261221T152355687984Z'] distinct: 3
+/a.md at 20261221T152355549376Z: rows=1 root=True
+/a.md at 20261221T152355658908Z: rows=1 root=True
+/a.md at 20261221T152355687984Z: rows=1 root=True
+/d/f.md at the stamp of /d: rows=1 member=True
+plan, point: ['SEARCH vfs_entries USING INDEX ix_vfs_entries_trashed_path (path=? AND deleted_at=?)']
+plan, listing: ['SEARCH e USING COVERING INDEX ix_vfs_entries_trashed_path (path>?)', 'CORRELATED SCALAR SUBQUERY 1', 'SEARCH n USING COVERING INDEX ix_vfs_entries_trashed_path (path=? AND deleted_at>?)', 'USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY']
+listing: [('/a.md', True), ('/a.md', False), ('/a.md', False), ('/d', True), ('/d/f.md', True)]
