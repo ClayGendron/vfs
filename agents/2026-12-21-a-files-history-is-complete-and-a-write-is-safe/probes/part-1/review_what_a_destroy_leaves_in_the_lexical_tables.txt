@@ -1,0 +1,52 @@
+== 1. two files written, no rebuild yet
+   rows naming the file or its term: {'lex_docs(entry_id)': 0, 'lex_postings(term)': 0, 'lex_df(term)': 0, 'chunks(entry_id)': 0, 'entries(entry_id)': 1}
+   rows by (epoch, count): {'lex_docs': [], 'lex_postings': [], 'lex_df': [], 'grams': []}
+   lex_stats (epoch, n_docs): []
+   index_state: [{'id': 1, 'current_gram_epoch': None, 'index_generation': 0, 'lease_holder': None, 'lease_heartbeat': None}]
+   rebuild: True
+== 2. after rebuild()
+   rows naming the file or its term: {'lex_docs(entry_id)': 1, 'lex_postings(term)': 1, 'lex_df(term)': 1, 'chunks(entry_id)': 1, 'entries(entry_id)': 1}
+   rows by (epoch, count): {'lex_docs': [(1, 2)], 'lex_postings': [(1, 4)], 'lex_df': [(1, 4)], 'grams': [(1, 32)]}
+   lex_stats (epoch, n_docs): [(1, 2)]
+   index_state: [{'id': 1, 'current_gram_epoch': 1, 'index_generation': 1, 'lease_holder': None, 'lease_heartbeat': None}]
+   search live: success=True rows=['/a.md', '/keep.md'] errors=[]
+   delete: success=True rows=['/a.md'] errors=[]
+== 3. after delete('/a.md')
+   rows naming the file or its term: {'lex_docs(entry_id)': 1, 'lex_postings(term)': 1, 'lex_df(term)': 1, 'chunks(entry_id)': 1, 'entries(entry_id)': 1}
+   rows by (epoch, count): {'lex_docs': [(1, 2)], 'lex_postings': [(1, 4)], 'lex_df': [(1, 4)], 'grams': [(1, 32)]}
+   lex_stats (epoch, n_docs): [(1, 2)]
+   index_state: [{'id': 1, 'current_gram_epoch': 1, 'index_generation': 1, 'lease_holder': None, 'lease_heartbeat': None}]
+   rebuild: True
+== 4. after rebuild(), the file in the trash
+   rows naming the file or its term: {'lex_docs(entry_id)': 1, 'lex_postings(term)': 1, 'lex_df(term)': 1, 'chunks(entry_id)': 1, 'entries(entry_id)': 1}
+   rows by (epoch, count): {'lex_docs': [(1, 2)], 'lex_postings': [(1, 4)], 'lex_df': [(1, 4)], 'grams': [(1, 32)]}
+   lex_stats (epoch, n_docs): [(1, 2)]
+   index_state: [{'id': 1, 'current_gram_epoch': 1, 'index_generation': 1, 'lease_holder': None, 'lease_heartbeat': None}]
+   search trash: success=True rows=['/.vfs/trash/a.md'] errors=[]
+   destroy: success=True rows=['/.vfs/trash/a.md'] errors=[]
+== 5. after destroy('/.vfs/trash/a.md')
+   rows naming the file or its term: {'lex_docs(entry_id)': 1, 'lex_postings(term)': 1, 'lex_df(term)': 1, 'chunks(entry_id)': 0, 'entries(entry_id)': 0}
+   rows by (epoch, count): {'lex_docs': [(1, 2)], 'lex_postings': [(1, 4)], 'lex_df': [(1, 4)], 'grams': [(1, 32)]}
+   lex_stats (epoch, n_docs): [(1, 2)]
+   index_state: [{'id': 1, 'current_gram_epoch': 1, 'index_generation': 1, 'lease_holder': None, 'lease_heartbeat': None}]
+   search trash: success=False rows=[] errors=[('vfs.not_found', 'Not found')]
+   search all: success=True rows=['/keep.md'] errors=[]
+   rebuild: True
+== 6. after one more rebuild()
+   rows naming the file or its term: {'lex_docs(entry_id)': 1, 'lex_postings(term)': 1, 'lex_df(term)': 1, 'chunks(entry_id)': 0, 'entries(entry_id)': 0}
+   rows by (epoch, count): {'lex_docs': [(1, 2)], 'lex_postings': [(1, 4)], 'lex_df': [(1, 4)], 'grams': [(1, 32)]}
+   lex_stats (epoch, n_docs): [(1, 2)]
+   index_state: [{'id': 1, 'current_gram_epoch': 1, 'index_generation': 1, 'lease_holder': None, 'lease_heartbeat': None}]
+   rebuild: True
+== 7. after a second rebuild()
+   rows naming the file or its term: {'lex_docs(entry_id)': 1, 'lex_postings(term)': 1, 'lex_df(term)': 1, 'chunks(entry_id)': 0, 'entries(entry_id)': 0}
+   rows by (epoch, count): {'lex_docs': [(1, 2)], 'lex_postings': [(1, 4)], 'lex_df': [(1, 4)], 'grams': [(1, 32)]}
+   lex_stats (epoch, n_docs): [(1, 2)]
+   index_state: [{'id': 1, 'current_gram_epoch': 1, 'index_generation': 1, 'lease_holder': None, 'lease_heartbeat': None}]
+   rebuild: True
+== 8. after an unrelated write and rebuild()
+   rows naming the file or its term: {'lex_docs(entry_id)': 0, 'lex_postings(term)': 0, 'lex_df(term)': 0, 'chunks(entry_id)': 0, 'entries(entry_id)': 0}
+   rows by (epoch, count): {'lex_docs': [(2, 2)], 'lex_postings': [(2, 4)], 'lex_df': [(2, 4)], 'grams': [(2, 28)]}
+   lex_stats (epoch, n_docs): [(2, 2)]
+   index_state: [{'id': 1, 'current_gram_epoch': 2, 'index_generation': 2, 'lease_holder': None, 'lease_heartbeat': None}]
+   search all: success=True rows=['/keep.md', '/other.md'] errors=[]
