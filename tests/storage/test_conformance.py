@@ -33,6 +33,7 @@ import pytest
 from sqlalchemy import event, func, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.schema import CreateIndex
 
 from tests.ranking.corpora import vfs_native
 from tests.ranking.driver import load_corpus
@@ -49,14 +50,14 @@ from tests.support.mode_contract import ModeContract
 from tests.support.partial_callers import BOB, SYSTEM
 from tests.support.plan_store import PlanBackend
 from tests.support.replay_contract import ReplayContract
-from tests.support.server_schemas import server_storage
+from tests.support.server_schemas import DRIVER_LEGS, server_storage
 from tests.support.statements import is_statistics_statement
 from tests.support.storage_contract import StorageContract
 from tests.support.tool_entries_contract import ToolEntriesContract
 from tests.support.vid_contract import VidContract
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Entry
-from vfs.models.rows import LIVE_NAME_INDEX
+from vfs.models.rows import LIVE_CHILDREN_INDEX, LIVE_NAME_INDEX
 from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
@@ -1063,8 +1064,8 @@ def _rows_read(nodes: list[dict[str, Any]]) -> float:
 
 
 @pytest.mark.slow
-@pytest.mark.postgres
 class TestPostgresNameGlobPlan:
+    @pytest.mark.postgres
     async def test_a_page_of_a_name_glob_reads_rows_by_the_page(self) -> None:
         """Guards: a glob for one name off the live name index, a walk of another index's every entry and a
         sort, so a listing costs by the corpus; the mutant is the index left out of the schema."""
@@ -1074,6 +1075,110 @@ class TestPostgresNameGlobPlan:
             scans = [node for node in nodes if node.get("Relation Name") == "vfs_entries"]
             assert [node.get("Index Name") for node in scans] == [LIVE_NAME_INDEX], nodes
             assert not any(node["Node Type"] == "Sort" for node in nodes), nodes
+
+    @pytest.mark.parametrize("env_var", DRIVER_LEGS)
+    async def test_tail_ls_page_never_scans_live_name_index_after_stale_analyze(self, env_var: str) -> None:
+        """Guards: a tail-cursor ls page breaking an exact cost tie onto the live-name index when
+        oid(live_children) < oid(live_name) and scanning every later-named row written since ANALYZE."""
+        async with _server_storage(env_var) as storage:
+            assert (await storage.first_touch()).success is True
+            table = storage._host.tables.entry
+            schema = table.schema
+            assert schema is not None
+            [name_index] = [ix for ix in table.indexes if ix.name == LIVE_NAME_INDEX]
+            create_ddl = str(CreateIndex(name_index).compile(dialect=storage._host.engine.dialect))
+            async with storage._host.engine.connect() as conn:
+                conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+                await conn.exec_driver_sql(f'DROP INDEX "{schema}"."{LIVE_NAME_INDEX}"')
+                await conn.exec_driver_sql(create_ddl)
+                children_oid = (
+                    await conn.exec_driver_sql(f"SELECT to_regclass('{schema}.{LIVE_CHILDREN_INDEX}')::oid::bigint")
+                ).scalar_one()
+                name_oid = (
+                    await conn.exec_driver_sql(f"SELECT to_regclass('{schema}.{LIVE_NAME_INDEX}')::oid::bigint")
+                ).scalar_one()
+                assert children_oid < name_oid, (children_oid, name_oid)
+                await conn.exec_driver_sql(f"ALTER TABLE {table.fullname} SET (autovacuum_enabled = false)")
+            entries = [Entry(path=Path(f"/d/f{n:05d}.txt"), content="x") for n in range(1_000)]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            assert (await storage.delete(paths=[Path(f"/d/f{n:05d}.txt") for n in range(900)])).success is True
+            async with storage._host.engine.connect() as conn:
+                conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+                await conn.exec_driver_sql(f"VACUUM (ANALYZE) {table.fullname}")
+            later = [Entry(path=Path(f"/o/g{n:05d}.txt"), content="x") for n in range(2_000)]
+            assert (await storage.write(entries=later, parents=True, authority=SYSTEM)).success is True
+            captured: list[Captured] = []
+
+            def capture(conn, cursor, statement, parameters, context, executemany) -> None:
+                if statement.startswith("SELECT") and "LIMIT" in statement.upper():
+                    captured.append((statement, parameters, ()))
+
+            engine = storage._host.engine
+            event.listen(engine.sync_engine, "before_cursor_execute", capture)
+            try:
+                page = await storage.ls(path=Path("/d"), after=Path("/d/f00998.txt"), limit=10, authority=SYSTEM)
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", capture)
+            assert page.success is True and [str(p) for p in page.paths] == ["/d/f00999.txt"]
+            assert len(captured) == 1, [statement for statement, _, _ in captured]
+            nodes = _nodes(await _explain(storage, captured[0]))
+            scans = [node for node in nodes if node.get("Relation Name") == "vfs_entries"]
+            assert [node.get("Index Name") for node in scans] == [LIVE_CHILDREN_INDEX], nodes
+            assert _rows_read(nodes) <= 11, (_rows_read(nodes), nodes)
+
+    @pytest.mark.postgres
+    async def test_non_ascii_name_glob_and_grep_seek_live_name_index_in_path_order(self) -> None:
+        """Guards: whole-name globs and scan-tier grep losing the live-name index seek or sorting,
+        including multi-byte filenames where Python len(name) must match PostgreSQL length(name)."""
+        files = [Entry(path=Path(f"/r{n % 100:03d}/f{n:05d}.md"), content="filler body") for n in range(2_000)]
+        files += [
+            Entry(path=Path("/r001/s1/SKILL.md"), content="needle body"),
+            Entry(path=Path("/r002/s2/SKILL.md"), content="needle body"),
+            Entry(path=Path("/r001/s1/café.md"), content="needle body"),
+            Entry(path=Path("/r002/s2/café.md"), content="needle body"),
+            Entry(path=Path("/r003/s3/cafe.md"), content="needle body"),
+            Entry(path=Path("/r001/s1/🚀.md"), content="needle body"),
+            Entry(path=Path("/r002/s2/🚀.md"), content="needle body"),
+            Entry(path=Path("/r003/s3/🚀.txt"), content="needle body"),
+        ]
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+            async with storage._host.engine.begin() as conn:
+                await conn.exec_driver_sql("ANALYZE")
+            captured: list[Captured] = []
+
+            def capture(conn, cursor, statement, parameters, context, executemany) -> None:
+                if statement.startswith("SELECT") and "vfs_entries.name = " in statement and "LIMIT" in statement:
+                    captured.append((statement, parameters, ()))
+
+            entry_name_len = f"length({storage._host.tables.entry.fullname}.name)"
+            engine = storage._host.engine
+            event.listen(engine.sync_engine, "before_cursor_execute", capture)
+            try:
+                for name, expected in (
+                    ("SKILL.md", ["/r001/s1/SKILL.md", "/r002/s2/SKILL.md"]),
+                    ("café.md", ["/r001/s1/café.md", "/r002/s2/café.md"]),
+                    ("🚀.md", ["/r001/s1/🚀.md", "/r002/s2/🚀.md"]),
+                ):
+                    captured.clear()
+                    globbed = await storage.glob(patterns=(f"**/{name}",), kind="file", limit=5)
+                    assert globbed.success is True and [str(r.path) for r in globbed.rows] == expected, name
+                    assert len(captured) == 1 and entry_name_len in captured[0][0], (name, captured)
+                    glob_nodes = _nodes(await _explain(storage, captured[0]))
+                    glob_scans = [node for node in glob_nodes if node.get("Relation Name") == "vfs_entries"]
+                    assert [node.get("Index Name") for node in glob_scans] == [LIVE_NAME_INDEX], glob_nodes
+                    assert not any(node["Node Type"] == "Sort" for node in glob_nodes), glob_nodes
+
+                    captured.clear()
+                    grepped = await storage.grep(pattern="needle", globs=(f"**/{name}",), allow_scan=True)
+                    assert grepped.success is True and [str(r.path) for r in grepped.rows] == expected, name
+                    assert len(captured) == 1 and entry_name_len in captured[0][0], (name, captured)
+                    grep_nodes = _nodes(await _explain(storage, captured[0]))
+                    grep_scans = [node for node in grep_nodes if node.get("Relation Name") == "vfs_entries"]
+                    assert [node.get("Index Name") for node in grep_scans] == [LIVE_NAME_INDEX], grep_nodes
+                    assert not any(node["Node Type"] == "Sort" for node in grep_nodes), grep_nodes
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", capture)
 
 
 async def _lexical_build_beyond_a_page(env_var: str) -> None:

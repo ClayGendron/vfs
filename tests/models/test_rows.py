@@ -267,9 +267,9 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
 
-    def test_the_schema_format_is_43(self) -> None:
-        # Adds the tool column: the mark only the system's write of tools sets.
-        assert SCHEMA_FORMAT_VERSION == 43
+    def test_the_schema_format_is_44(self) -> None:
+        # Keys the live-name index on (length(name), name, path) so ls never ties onto it.
+        assert SCHEMA_FORMAT_VERSION == 44
 
     def test_the_family_holds_the_session_changes_table_its_key_and_its_one_index(self, tables: VFSTables) -> None:
         changes = tables.session_changes
@@ -676,19 +676,39 @@ class TestBuildVFSTables:
         assert not any("origin" in name or "restore" in name for name in by_name)
 
     def test_the_listing_indexes_hold_one_side_of_the_tombstone_each(self, tables: VFSTables) -> None:
-        # A live listing page seeks the live rows alone; the tombstone index never offers it a seek.
+        # A live listing page seeks the live rows alone; the tombstone index never offers it a seek,
+        # and the live-name index leads with length(name) so ORDER BY name never ties onto it.
         by_name = {str(index.name): index for index in tables.entry.indexes}
         sides = {
-            "ix_vfs_entries_live_children": (["parent_id", "name"], "deleted_at IS NULL"),
-            "ix_vfs_entries_live_path": (["path"], "deleted_at IS NULL"),
-            LIVE_NAME_INDEX: (["name", "path"], "deleted_at IS NULL"),
-            "ix_vfs_entries_deleted_at": (["deleted_at"], "deleted_at IS NOT NULL"),
+            "ix_vfs_entries_live_children": (
+                ["vfs_entries.parent_id", "vfs_entries.name"],
+                "deleted_at IS NULL",
+                "(parent_id, name)",
+            ),
+            "ix_vfs_entries_live_path": (
+                ["vfs_entries.path"],
+                "deleted_at IS NULL",
+                "(path)",
+            ),
+            LIVE_NAME_INDEX: (
+                ["length(vfs_entries.name)", "vfs_entries.name", "vfs_entries.path"],
+                "deleted_at IS NULL",
+                "(length(name), name, path)",
+            ),
+            "ix_vfs_entries_deleted_at": (
+                ["vfs_entries.deleted_at"],
+                "deleted_at IS NOT NULL",
+                "(deleted_at)",
+            ),
         }
-        for name, (columns, predicate) in sides.items():
+        dialects = {"sqlite": sqlite.dialect(), "postgresql": postgresql.dialect()}
+        for name, (expressions, predicate, key_sql) in sides.items():
             index = by_name[name]
-            assert [c.name for c in index.columns] == columns
-            for dialect in ("sqlite", "postgresql"):
-                assert str(index.dialect_options[dialect]["where"]) == predicate, (name, dialect)
+            assert [str(expr) for expr in index.expressions] == expressions
+            for dialect_name, dialect in dialects.items():
+                assert str(index.dialect_options[dialect_name]["where"]) == predicate, (name, dialect_name)
+                ddl = str(CreateIndex(index).compile(dialect=dialect))
+                assert ddl == f"CREATE INDEX {name} ON vfs_entries {key_sql} WHERE {predicate}", (name, dialect_name)
 
     def test_the_stamps_and_the_marks_carry_a_revision(self, tables: VFSTables) -> None:
         # One stamp per principal ever named by an admin write, keyed by

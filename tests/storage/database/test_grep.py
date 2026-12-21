@@ -28,7 +28,7 @@ from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.deadline import WALL_TIME_CAUSE, Deadline
 from vfs.models import CONTENT_KINDS, Entry, EntryRow, GrepHit
-from vfs.models.rows import build_vfs_tables
+from vfs.models.rows import LIVE_NAME_INDEX, build_vfs_tables
 from vfs.offload import offload_pool
 from vfs.paths import Path
 from vfs.pattern_matching import ScopeChannel, compile_filter, compile_verifier
@@ -1508,12 +1508,16 @@ class TestChannelFacts:
         assert self._facts(()) == (None, 0)
 
     def test_the_disjunction_charges_its_true_bind_width(self) -> None:
-        # An ext arm spends the pair (ext value, dot-suffix name); a
-        # name arm spends one — the count the executed statement pays.
+        # An ext arm spends the pair (ext value, dot-suffix name); a whole literal name spends
+        # its length and equality pair, while a stem prefix spends one LIKE bind.
         _, ext_binds = self._facts(("*.py",))
         assert ext_binds == 2
         _, mixed_binds = self._facts(("*.py", "**/Makefile"))
-        assert mixed_binds == 3
+        assert mixed_binds == 4
+        _, prefix_binds = self._facts(("test_*.py",))
+        assert prefix_binds == 3
+        _, exact_ext_binds = self._facts(("SKILL.md",))
+        assert exact_ext_binds == 4
 
     def test_an_ext_arm_carries_the_dotfile_rescue(self) -> None:
         sql = self._sql(("*.py",))
@@ -1523,8 +1527,12 @@ class TestChannelFacts:
 
     def test_a_name_literal_arm_pins_equality(self) -> None:
         sql = self._sql(("**/Makefile",))
+        assert "length(vfs_entries.name) = 8" in sql
         assert "= 'Makefile'" in sql
         assert "LIKE" not in sql
+        unicode_sql = self._sql(("**/café.md", "**/🚀.md"))
+        assert "length(vfs_entries.name) = 7" in unicode_sql and "= 'café.md'" in unicode_sql
+        assert "length(vfs_entries.name) = 4" in unicode_sql and "= '🚀.md'" in unicode_sql
 
     def test_arms_union_and_facts_conjoin(self) -> None:
         sql = self._sql(("*.py", "**/Makefile"))
@@ -1537,6 +1545,51 @@ class TestChannelFacts:
         sql = self._sql(("test_*.py",), profile)
         assert "LIKE 'test\\_%'" in sql
         assert "ESCAPE" in sql
+
+    async def test_grep_with_whole_name_glob_seeks_live_name_index_in_path_order(self, tmp_path: Any) -> None:
+        """Guards: whole-name globs in scan-tier grep losing the live-name index seek or sorting,
+        including multi-byte filenames where character length differs from UTF-8 byte length."""
+        files = {f"/r{i % 20:02d}/f{i:04d}.md": "filler body" for i in range(400)}
+        files |= {
+            "/a/SKILL.md": "needle body",
+            "/b/c/SKILL.md": "needle body",
+            "/a/café.md": "needle body",
+            "/b/c/café.md": "needle body",
+            "/a/cafe.md": "needle body",
+            "/a/🚀.md": "needle body",
+            "/b/c/🚀.md": "needle body",
+        }
+        storage = await _fresh(tmp_path, files)
+        await storage._host.settle_statistics()
+        recorded: list[tuple[str, Any]] = []
+
+        def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+            if statement.startswith("SELECT") and "vfs_entries" in statement and "LIMIT" in statement:
+                recorded.append((statement, parameters))
+
+        engine = storage._host.engine.sync_engine
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            for name, expected in (
+                ("SKILL.md", ["/a/SKILL.md", "/b/c/SKILL.md"]),
+                ("café.md", ["/a/café.md", "/b/c/café.md"]),
+                ("🚀.md", ["/a/🚀.md", "/b/c/🚀.md"]),
+            ):
+                recorded.clear()
+                result = await storage.grep(pattern="needle", globs=(f"**/{name}",), allow_scan=True)
+                assert result.success is True, result.errors
+                assert [str(hit.path) for hit in result.rows] == expected, name
+                [(statement, params)] = recorded
+                assert "length(vfs_entries.name) = ?" in statement and len(name) in params, (name, params)
+                async with storage._host.session_factory() as session:
+                    conn = await session.connection(execution_options={"vfs_no_begin": True})
+                    plan = (await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, params)).all()
+                details = [str(row[-1]) for row in plan]
+                assert any(LIVE_NAME_INDEX in detail for detail in details), (name, details)
+                assert not any("TEMP B-TREE" in detail for detail in details), (name, details)
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+            await storage.close()
 
 
 class TestLadderPricing:
@@ -1713,20 +1766,21 @@ class TestPushdownBindAccounting:
         mutant sizes the arm chunk on the whole parameter budget, not on what the widest packed group leaves."""
         storage = await partial_store(0)
         globs = tuple(f"/pub/g{n:02}/*.md" for n in range(40))
-        monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: 56))
+        budget = 58
+        monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: budget))
         statements = _scan_statements(monkeypatch)
         made = _packings(monkeypatch)
         result = await storage.grep(pattern="lantern", globs=globs, authority=BOB)
         assert result.success is True, result.errors
         [groups] = made
-        _assert_one_group_each(statements, groups, 56)
+        _assert_one_group_each(statements, groups, budget)
         host = storage._host
         spend = max(group.binds for group in groups)
         kinds = kind_membership(host.tables.entry)
         per_arm = ARM_FIXED_BINDS + ext_membership(host.tables.entry, frozenset(), host.membership_budget).binds
         per_arm += kinds.binds
-        reserved = math.ceil(len(globs) / arm_budget(host.profile, 56 - spend, per_arm))
-        assert reserved != math.ceil(len(globs) / arm_budget(host.profile, 56, per_arm))
+        reserved = math.ceil(len(globs) / arm_budget(host.profile, budget - spend, per_arm))
+        assert reserved != math.ceil(len(globs) / arm_budget(host.profile, budget, per_arm))
         assert len(statements) == len(groups) * reserved
         await storage.close()
 

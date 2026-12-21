@@ -251,7 +251,12 @@ async def _own_tables_listed(storage: DatabaseStorage) -> list[str]:
 def _literal(statement: str, parameters: Sequence[Any]) -> str:
     literal = statement
     for value in parameters:
-        literal = literal.replace("?", "'" + str(value).replace("'", "''") + "'", 1)
+        rendered = (
+            str(value)
+            if isinstance(value, int) and not isinstance(value, bool)
+            else "'" + str(value).replace("'", "''") + "'"
+        )
+        literal = literal.replace("?", rendered, 1)
     return literal
 
 

@@ -68,6 +68,7 @@ from sqlalchemy import (
     Uuid,
     event,
     false,
+    func,
     text,
 )
 from ulid import ULID
@@ -147,12 +148,12 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 43
+SCHEMA_FORMAT_VERSION: Final = 44
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
 LIVE_PATH_INDEX: Final = "ix_vfs_entries_live_path"
-# The live rows by name, in path order: a glob for one whole name seeks it and reads no other row.
+# The live rows by name length, name, and path: exact-name globs seek it in path order without serving ORDER BY name.
 LIVE_NAME_INDEX: Final = "ix_vfs_entries_live_name"
 
 # ULIDs render as 26 Crockford-base32 characters.
@@ -433,6 +434,7 @@ def build_vfs_tables(
     # never bodies, so a metadata write never rewrites content. The
     # UNIQUE(parent_id, name_generation, name) key arbitrates concurrent creates;
     # ``path`` is the regenerable cache nothing references.
+    name_col = Column("name", BytewiseString(MAX_SEGMENT_LENGTH), nullable=False)
     entry = Table(
         "vfs_entries",
         metadata,
@@ -443,7 +445,7 @@ def build_vfs_tables(
         Column("parent_id", ULIDKey()),
         Column("external_id", String(1024)),
         Column("path", BytewiseString(MAX_PATH_LENGTH), nullable=False),
-        Column("name", BytewiseString(MAX_SEGMENT_LENGTH), nullable=False),
+        name_col,
         Column("kind", String(32), nullable=False, index=True),
         Column("version", BigInteger),
         # The version number at which this entry's current body started (NULL on directories).
@@ -528,7 +530,8 @@ def build_vfs_tables(
         # A listing page seeks the live rows alone, so a tombstone in its range costs no read.
         Index(LIVE_CHILDREN_INDEX, "parent_id", "name", **_on_side(trashed=False)),
         Index(LIVE_PATH_INDEX, "path", **_on_side(trashed=False)),
-        Index(LIVE_NAME_INDEX, "name", "path", **_on_side(trashed=False)),
+        # Leading with length(name) keeps ORDER BY name off this index while exact-name globs keep path order.
+        Index(LIVE_NAME_INDEX, func.length(name_col), "name", "path", **_on_side(trashed=False)),
         # The newest deleted row at a path is the last entry for it here, the generation breaking a tie,
         # and the second index leads to the newest one caller owns there.
         Index("ix_vfs_entries_trashed_path", "path", "deleted_at", "name_generation", **_on_side(trashed=True)),
