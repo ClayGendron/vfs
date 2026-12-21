@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+from collections import UserList
 from collections.abc import Callable, Mapping
 from dataclasses import MISSING, FrozenInstanceError, dataclass, field, fields
 from pathlib import Path as FilePath
@@ -646,3 +647,30 @@ def test_a_ten_thousand_entry_step_copies_no_entry(monkeypatch: pytest.MonkeyPat
     assert len(step.reach) == 10_000
     assert all(step.entries[i] is entries[i] for i in range(10_000))
     assert copies == 0
+
+
+def test_str_set_step_fields_coerce_sets_and_sequences_to_frozenset() -> None:
+    """Mutant: reallocate an existing frozenset or fail to normalize dict_keys, UserList, or duplicate sequences."""
+    alice = Authority.of(Principal("alice"))
+    existing = frozenset({"content", "size_bytes"})
+    step_existing = steps_module.build("read", {"path": "/a.md", "columns": existing}, authority=alice)
+    assert isinstance(step_existing, steps_module.ReadStep)
+    assert step_existing.columns is existing
+
+    step_none = steps_module.build("read", {"path": "/a.md", "columns": None}, authority=alice)
+    assert isinstance(step_none, steps_module.ReadStep)
+    assert step_none.columns is None
+
+    for raw, expected in (
+        ({"content", "size_bytes"}, existing),
+        ({"content": 1, "size_bytes": 2}.keys(), existing),
+        (["content", "content", "size_bytes"], existing),
+        (("content", "size_bytes"), existing),
+        (UserList(["content", "content", "size_bytes"]), existing),
+        ([], frozenset()),
+        ({}.keys(), frozenset()),
+        (UserList(), frozenset()),
+    ):
+        step = steps_module.build("read", {"path": "/a.md", "columns": raw}, authority=alice)
+        assert isinstance(step, steps_module.ReadStep)
+        assert type(step.columns) is frozenset and step.columns == expected

@@ -65,7 +65,7 @@ ParamKind = Literal[
     "vid",  # a vid, the 20 characters a result carries, or the mark ABSENT
     "vids",  # mapping of a path to the vid required there, or to the mark ABSENT
     "str_seq",  # tuple or list of str; str/bytes/iterables rejected
-    "str_set",  # frozenset/set/tuple/list of str
+    "str_set",  # set or sequence of str (excluding str/bytes)
     "str_map",  # mapping of str to str
     "path_seq",  # tuple or list of str naming a batch's entries; an empty one is an empty batch
     "entries",  # model kinds: declared for drift/schema, validated
@@ -1041,7 +1041,7 @@ def _convert_field(spec: ParamSpec, row_name: str, raw: object) -> object:
     if kind == "str_seq":
         return tuple(cast("Iterable[str]", raw))
     if kind == "str_set":
-        return frozenset(cast("Iterable[str]", raw))
+        return raw if isinstance(raw, frozenset) else frozenset(cast("Iterable[str]", raw))
     if kind == "pairs":
         return tuple(
             TwoPathOperation(src=str(_canonical_path(pair.src)), dest=str(_canonical_path(pair.dest)))

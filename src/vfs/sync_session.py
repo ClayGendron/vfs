@@ -16,6 +16,7 @@ from vfs.session import AsyncSession
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
+    from collections.abc import Set as AbstractSet
 
     from vfs.authority import Authority
     from vfs.models import Edge, Entry
@@ -212,7 +213,7 @@ class Session:
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
         verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
         version: int | None = None,
@@ -234,7 +235,7 @@ class Session:
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return self._result("stat", Rows[EntryRow], self._session.stat, path, paths, columns=columns)
 
@@ -255,7 +256,7 @@ class Session:
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return self._result(
             "ls", Rows[EntryRow], self._session.ls, path, paths, after=after, limit=limit, columns=columns
@@ -268,7 +269,7 @@ class Session:
         *,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return self._result(
             "tree", Rows[EntryRow], self._session.tree, path, max_depth, after=after, limit=limit, columns=columns
@@ -471,7 +472,7 @@ class Session:
         max_count: int | None = None,
         after: str | None = None,
         limit: int | None = None,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[EntryRow]:
         return self._result(
             "glob",
@@ -508,7 +509,7 @@ class Session:
         output_mode: GrepOutputMode = "lines",
         max_count: int | None = None,
         allow_scan: bool = False,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Rows[GrepHit]:
         return self._result(
             "grep",
@@ -542,7 +543,7 @@ class Session:
         ext_not: tuple[str, ...] = (),
         globs: tuple[str, ...] = (),
         globs_not: tuple[str, ...] = (),
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Ranking:
         return self._result(
             "search",
@@ -569,7 +570,7 @@ class Session:
         edge_types_not: tuple[str, ...] = (),
         minimal: bool = False,
         limit: int | None = TRAVERSE_LIMIT_DEFAULT,
-        columns: frozenset[str] | None = None,
+        columns: AbstractSet[str] | Sequence[str] | None = None,
     ) -> Graph:
         return self._result(
             "traverse",
