@@ -21,6 +21,7 @@ from mcp.shared.exceptions import MCPError
 from pydantic import BaseModel
 
 from mcp import Client
+from tests.support.mcp_http import RecordingServer, json_reply, ok
 from vfs import AsyncVirtualFileSystem, Authority, Principal
 from vfs.deadline import Deadline
 from vfs.mcp_servers import call as call_module
@@ -1991,3 +1992,39 @@ async def test_a_cancellation_during_a_leave_passes_through() -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
     assert exit_cancelled == ["cancelled"]
+
+
+def _goes_away(request: httpx2.Request, _body: Any) -> httpx2.Response:
+    raise httpx2.ConnectError("connection refused", request=request)
+
+
+async def test_a_read_that_meets_a_dying_connection_is_answered_and_not_left_to_its_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uris = [f"maps://doc-{number}" for number in range(3)]
+
+    def _lists(request: httpx2.Request, body: Any) -> httpx2.Response:
+        resources = [{"uri": uri, "name": "doc", "mimeType": "text/plain"} for uri in uris]
+        return json_reply(request, ok(body["id"], {"resources": resources}))
+
+    # A batch reads one body after another; with one place, reads side by side wait for it.
+    async def _batch(fs: AsyncVirtualFileSystem, paths: list[str]) -> list[Any]:
+        return list((await fs.read(paths=paths, authority=Authority.system())).errors)
+
+    async def _side_by_side(fs: AsyncVirtualFileSystem, paths: list[str]) -> list[Any]:
+        reads = await asyncio.gather(*(fs.read(path, authority=Authority.system()) for path in paths))
+        return [error for read in reads for error in read.errors]
+
+    for read_all, places in ((_batch, MCP_IN_FLIGHT), (_side_by_side, 1)):
+        server = RecordingServer()
+        server.override["resources/list"] = _lists
+        monkeypatch.setattr(transport_module, "build_http_transport", lambda server=server: server)
+        fs = AsyncVirtualFileSystem(shell_budgets={"deadline_ms": 3_000})
+        try:
+            await fs.add_mcp("maps", "https://maps.example/mcp", in_flight=places)
+            for rpc in ("resources/read", "server/discover", "initialize"):
+                server.override[rpc] = _goes_away
+            errors = await read_all(fs, [f"/mcp/maps/resources/{resource_id_of(uri)}" for uri in uris])
+            assert [error.kind for error in errors] == [ErrorKind.backend_unavailable] * 3
+        finally:
+            await fs.close()

@@ -796,13 +796,18 @@ class ServerOwner:
                 self._wake_event.clear()
                 await self._wake_event.wait()
         finally:
+            # Nothing serves a request queued from here on, so a later read or call reconnects instead.
+            self._connected = False
             for task in list(subtasks):
                 task.cancel()
-            if subtasks:
-                await asyncio.gather(*subtasks, return_exceptions=True)
-            for cmd in list(active_cmds):
-                _fail_disconnected_cmd(cmd)
-            self._fail_pending_cmds()
+            try:
+                if subtasks:
+                    await asyncio.gather(*subtasks, return_exceptions=True)
+            finally:
+                # The SDK cancels this task again while it waits, and what is queued is answered all the same.
+                for cmd in list(active_cmds):
+                    _fail_disconnected_cmd(cmd)
+                self._fail_pending_cmds()
 
     def _fail_pending_cmds(self) -> None:
         while self._pending_cmds:
