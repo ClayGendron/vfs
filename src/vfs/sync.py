@@ -132,8 +132,8 @@ class VirtualFileSystem(Kernel):
     ``homes`` gives each named caller a home beneath ``/home``, as on :class:`~vfs.base.AsyncVirtualFileSystem`: on
     by default, and off with ``homes=False``.
 
-    ``tool_embedder`` and ``tool_vectors`` say how ``search`` ranks a tool's manual by its vector, as on
-    :class:`~vfs.base.AsyncVirtualFileSystem`.
+    ``tool_embedder`` and ``tool_vectors`` say how ``search`` ranks connected MCP servers' tool manuals
+    under ``/mcp`` by their vectors, as on :class:`~vfs.base.AsyncVirtualFileSystem`.
     """
 
     __slots__ = ("_calls", "_closed", "_fs", "_loop", "_thread", "_warned")

@@ -578,7 +578,7 @@ class SessionGuard:
         return self._fs.hop_budget()
 
     async def _shell_words_held(self, *, authority: Authority) -> frozenset[str] | list[ResultError]:
-        """The underlying file system's answer of which words vfs ships *authority* holds at ``contribute``."""
+        """The underlying file system's answer of which words vfs ships *authority* holds at ``read``."""
         return await self._fs._shell_words_held(authority=authority)
 
     def keeps_homes(self) -> bool:

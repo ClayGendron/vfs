@@ -42,8 +42,7 @@ fs.add_tool(word_count)
 Close `/bin` with a posture of `"none"`, then grant each caller the rung they need on each tool:
 
 - `"list"` lets a caller see the tool's name in `ls /bin` and `stat /bin/<name>` as a bare file row, without reading its manual.
-- `"read"` lets a caller read the tool's manual at `/bin/<name>` and run the tool; the entry carries the executable bit (`x`) as stored.
-- `"contribute"` adds linking from the tool with an edge.
+- `"read"` lets a caller read the tool's manual at `/bin/<name>` and run the tool; the entry carries the executable bit (`x`) as stored. No caller other than the system holds above `"read"` beneath `/bin`.
 
 A caller who holds `"none"` sees the exact same result as if the tool were never registered.
 
@@ -57,13 +56,11 @@ await fs.grant(
     "/bin/word_count", "ada", "read", authority=system
 )
 
-# Ada sees and reads the tool.
-# Bob sees the shell's own words alone.
+# Ada sees and reads word_count; Bob sees nothing in /bin.
 ada_ls = await fs.ls("/bin", authority=ada)
 bob_ls = await fs.ls("/bin", authority=bob)
-assert "/bin/word_count" in ada_ls.paths
-assert "/bin/word_count" not in bob_ls.paths
-assert "/bin/grep" in bob_ls.paths
+assert ada_ls.paths == ("/bin/word_count",)
+assert bob_ls.paths == ()
 ```
 
 `/bin` also lists every word the shell runs itself, such as `grep`, `sort` and `search`, each with its manual. A word is held as a host's tool is, by every caller, named or not: `read` at its path runs it. A posture at `/bin` decides the host's tools and the shell's words together, and a posture or a grant at one word's path, such as `"read"` at `/bin/wc`, opens or closes that word alone. A grant or a revoke at a word's path is taken. A host that closes its root closes the shell too, and gives it back by a posture or a grant of `"read"` at `/bin`. A short spelling is its own word: `trav` is held at `/bin/trav`, so close it beside `/bin/traverse`. Where no posture was set, every caller holds every word.
@@ -199,7 +196,7 @@ Set `deadline=` (in seconds) on `@tool` when a tool needs a shorter or longer ce
 
 ## Step 8: Link a Skill to the Tool It Uses
 
-An edge may name a tool at `/bin/<name>` as either end, and a connected server's tool at `/mcp/<server>/tools/<name>` too ([Connect an MCP Server](connect-an-mcp-server.md) says how). Link a skill's `SKILL.md` to the tool it uses with `mkedge`, and a walk from either finds the other: outbound from the skill reaches the tool, and inbound from the tool reaches every file that links to it. A tool end needs what a file end needs in its place: `contribute` at the tool's path to link from it, and `list` to link to it. Ada holds `contribute` at the skill and `contribute` at the tool:
+An edge may name a tool at `/bin/<name>` as either end, and a connected server's tool at `/mcp/<server>/tools/<name>` too ([Connect an MCP Server](connect-an-mcp-server.md) says how). Link a skill's `SKILL.md` to the tool it uses with `mkedge`, and a walk from either finds the other: outbound from the skill reaches the tool, and inbound from the tool reaches every file that links to it. A tool end needs what a file end needs in its place: `contribute` at the tool's path to link from it (beneath `/bin`, only the system holds above `read`), and `list` to link to it. Ada holds `contribute` at the skill and `read` at the tool:
 
 ```python
 await fs.write(

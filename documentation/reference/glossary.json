@@ -216,7 +216,7 @@
   },
   {
     "term": "View",
-    "summary": "A reserved root name (bin, dev, mcp, proc, trash) answered directly by the kernel and stored in no storage.",
+    "summary": "A reserved root name (dev, mcp, proc, trash) answered directly by the kernel and stored in no storage.",
     "types": []
   }
 ]

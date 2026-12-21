@@ -110,7 +110,7 @@ That second manifest holds `name: Tidy Notes` and no `description`. The check pr
 | `file` | holds no SKILL.md | The directory holds no manifest you may see. Write one, or check another directory. |
 | `file` | is not text; write it as text | Write the manifest again with `content=`. |
 | `file` | is beneath /tmp, where no skill is kept | Store the skill outside a session's folder. |
-| `file` | is not where a skill is kept | The path is beneath a view of the root, such as `/trash` or `/bin`. Check the skill where it is stored. |
+| `file` | is not where a skill is kept | The path is beneath a view of the root, such as `/trash` or `/mcp`. Check the skill where it is stored. |
 | `file` | begins with a byte-order mark; remove it | Save the file without the mark. |
 | `file` | is at `/`, which has no name a skill can take | Move the manifest into a directory named as the skill. |
 | `frontmatter` | the first line must be `---` | Begin the file with a line `---`. |

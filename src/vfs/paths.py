@@ -7,12 +7,12 @@ content only — files and directories; derived per-file metadata (chunks,
 versions, edges) is entry-scoped and addressed by owning file + discriminator,
 never by a path.
 
-The root reserves seven Unix names (:data:`RESERVED_ROOT_NAMES`): ``bin``,
-``dev``, ``mcp``, ``proc`` and ``trash`` are views answered by the router and
-stored in no storage, while ``home`` and ``tmp`` are held by the root storage.
+The root reserves seven Unix names (:data:`RESERVED_ROOT_NAMES`): ``dev``,
+``mcp``, ``proc`` and ``trash`` are views answered by the router and stored in
+no storage, while ``bin``, ``home`` and ``tmp`` are held by the root storage.
 Inside a mount those names are ordinary. ``/.vfs`` is each storage's own tree
 at the seam; :func:`seam_address` and :func:`face_address` map between a view's
-face address (``/bin/...``, ``/mcp/...``) and its seam address beneath ``/.vfs``.
+face address (``/mcp/...``) and its seam address beneath ``/.vfs``.
 
 Examples:
 
@@ -764,7 +764,7 @@ def view_write_refusal(name: str) -> str:
 
 
 def resolve_seam_address(path: Path) -> ResolvedPath:
-    """Resolve *path* to its root-storage seam address under ``/.vfs`` when it lies in ``/bin`` or ``/mcp``.
+    """Resolve *path* to its root-storage seam address under ``/.vfs`` when it lies in ``/mcp``.
 
     Non-raising counterpart to :func:`seam_address` for callers that surface
     overlong seam translations as ``invalid`` errors instead of raising.

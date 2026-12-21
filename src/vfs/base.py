@@ -381,7 +381,7 @@ _hop_budget: ContextVar[int | None] = ContextVar("vfs_hop_budget", default=None)
 # delete removes it, restore lands on it, destroy removes what was deleted there.
 _BUSY_GUARDED_OPS: frozenset[Op] = frozenset({"delete", "restore", "destroy"})
 
-# Read verbs that the router answers directly for root views (/bin, /dev, /mcp, /proc, /trash).
+# Read verbs that the router answers directly for root views (/dev, /mcp, /proc, /trash).
 _VIEW_READ_OPS: Final[frozenset[Op]] = frozenset({"read", "stat", "ls", "tree", "versions", "traverse"})
 
 # The four view roots probed once per root storage for shadowed live rows.
@@ -587,6 +587,10 @@ class AsyncVirtualFileSystem(Kernel):
     processes on one database the shorter wins. It is a floor too: only ``destroy`` of the root's trash ends a
     session past its lifetime, and until one does the session is found and used as any other. Anything but ``None``
     or a ``timedelta`` above zero raises ``ValueError``.
+
+    ``tool_embedder`` and ``tool_vectors`` control vector ranking for connected MCP servers' tool manuals under
+    ``/mcp`` (by default using the root storage's embedder when ``tool_vectors`` is true); manuals under ``/bin``
+    are stored files of the root storage and are embedded by the storage's own index pass.
 
     A ``storage`` that cannot be read or is a kernel, a reranker with no ``rerank`` method, a ``log`` or ``log_text``
     that is not a ``bool``, or a ``log_lifetime`` that is neither a ``timedelta`` nor ``None`` raises ``TypeError``. A
@@ -2833,13 +2837,15 @@ class AsyncVirtualFileSystem(Kernel):
         ``cross_mount``. The same edge given twice in one call is refused with ``invalid``. The gate
         must allow a write at the path of each end.
 
-        Either end may be a tool's path: ``/bin/<name>``, a host's tool or a word vfs ships, or
-        ``/mcp/<server>/tools/<name>``, a tool a connected server lists. A tool is the root mount's,
-        so it is linked to a file of the root mount or to another tool. A tool end needs what a file
-        end needs in its place: ``contribute`` at the tool's path as the source, and ``list`` as the
-        target. A name the caller may not list, or one no tool has, is refused with ``not_found`` as a
-        file that is not there is, and no other path inside ``/bin``, ``/dev``, ``/mcp`` or ``/proc``
-        is an end. An edge to a tool outlives the tool, and returns with a tool of its name.
+        Either end may be a tool's path: ``/bin/<name>``, a file of the root storage for a host's tool,
+        a word vfs ships or a builtin of bash, or ``/mcp/<server>/tools/<name>``, a tool a connected
+        server lists. A tool belongs to the root mount, so it is linked to a file of the root mount or
+        to another tool. A tool end needs what a file end needs in its place: ``contribute`` at the
+        tool's path as the source (beneath ``/bin``, only the system holds above ``read``), and
+        ``list`` as the target. A name the caller may not list, or one no tool has, is refused with
+        ``not_found`` as a file that is not there is, and no other path inside ``/dev``, ``/mcp`` or
+        ``/proc`` is an end. An edge to a ``/bin`` tool follows its stored entry; an edge to a
+        connected server's tool outlives the tool's listing and returns when the server lists it again.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
@@ -3349,15 +3355,16 @@ class AsyncVirtualFileSystem(Kernel):
         it is for :meth:`glob`. An empty ``paths`` is a hand-off of nothing, and the call answers no
         row; ``None`` reaches every mount.
 
-        A search also ranks the manuals of the :term:`tools <tool>` the caller may read. Each head of
-        the root, ``/bin`` and ``/mcp``, is one more answerer beside the mounts: a search with no path,
-        or rooted at ``/``, reaches both; one rooted at or beneath a head reaches what lies there; one
-        rooted beneath a mount reaches neither. A tool's row is at the tool's path, and its one region
-        is its manual, to its first 4,096 bytes. A tool the caller holds below ``read`` is never ranked,
-        and changes no score, count or record. A manual is ranked by its words, and by its vector where
-        the file system holds a tool embedder; it is ranked by its words until its vector is made, and
-        no search waits for one. Since ``/bin`` holds the shell's words on every file system, a search
-        that reaches a head is merged even on one storage, so its file rows carry merged scores.
+        A search also ranks the manuals of the :term:`tools <tool>` the caller may read. Manuals under
+        ``/bin`` are files of the root storage, ranked by its index alongside other files — by their
+        words as soon as written and by their vectors after the next index pass. Connected MCP servers'
+        tools under ``/mcp`` are answered by a router head beside the mounts: a search with no path, or
+        rooted at ``/``, reaches both; one rooted at or beneath ``/mcp`` reaches connected servers; one
+        rooted beneath another mount reaches neither. A tool's row is at the tool's path, and a
+        connected server's tool carries one region, its manual, to its first 4,096 bytes. A tool the
+        caller holds below ``read`` is never ranked, and changes no score, count or record. A connected
+        server's manual is ranked by its words, and by its vector where the file system holds a tool
+        embedder; it is ranked by its words until its vector is made, and no search waits for one.
         ``globs``, ``globs_not``, ``ext`` and ``ext_not`` judge a tool by its path: any ``ext`` leaves
         out every tool of ``/bin``, whose names hold no dot, and ``globs_not=("/bin/**", "/mcp/**")``
         searches the files alone.
@@ -3828,11 +3835,11 @@ class AsyncVirtualFileSystem(Kernel):
         | every other kind | 126 |
 
         A connected MCP server's tool at ``/mcp/<server>/tools/<tool>`` is also run by the kernel
-        at ``contribute`` (with ``--help`` at ``read``), using the same argument spellings, three
-        host-side checks on the JSON object, and matching policies. Before sending one
-        ``tools/call`` (never repeated), the kernel commits a claim row in ``vfs_call_claims`` and
-        settles it when a reply is read; binary content blocks are saved in the
-        :term:`session folder` and named by :class:`~vfs.SavedBlock` entries on ``Run.saved`` at
+        at ``read`` (with ``--help`` printing its manual at ``read`` without calling the server),
+        using the same argument spellings, three host-side checks on the JSON object, and matching
+        policies. Before sending one ``tools/call`` (never repeated), the kernel commits a claim row
+        in ``vfs_call_claims`` and settles it when a reply is read; binary content blocks are saved in
+        the :term:`session folder` and named by :class:`~vfs.SavedBlock` entries on ``Run.saved`` at
         any call depth (or named as unkept when no session folder is present).
 
         An ``exec`` through a :term:`session` is cut and saved as a line is: its reply holds at most

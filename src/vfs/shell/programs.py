@@ -1,7 +1,8 @@
 """The builtins vfs runs itself inside a line, each a call or two of public verbs as the caller.
 
-Each is a builtin of the shell, at no path: ``type grep`` prints ``grep is a shell builtin``,
-``command -v grep`` prints ``grep``, and ``which grep`` prints nothing and exits 1.
+Each is a builtin of the shell and listed in ``/bin``: ``type grep`` prints
+``grep is a shell builtin``, ``command -v grep`` prints ``grep``, and
+``which grep`` prints ``/bin/grep``.
 
 Two families share one table, :data:`PROGRAMS`. ``grep`` and ``find`` keep GNU's names and
 GNU's output, and are served from the indexed verbs (:mod:`vfs.shell.served`). The verbs with no

@@ -34,7 +34,7 @@ The table shows each call on a file that someone else created. "Yes" means the c
 | `write` with `if_absent=True` | Permission denied | Permission denied | Permission denied | Already exists | Already exists | Already exists |
 | `edit` | Not found | Permission denied | Permission denied | Permission denied | Yes | Yes |
 | `chmod` | Not found | Permission denied | Permission denied | Permission denied | Yes | Yes |
-| `exec` of a tool (`/bin/<name>`) | Not found | Permission denied | Permission denied | Permission denied | Yes | Yes |
+| `exec` of a tool (`/bin/<name>` or `/mcp/<server>/tools/<name>`) | Not found | Permission denied | Yes | Yes | Yes | Yes |
 | `exec` with `--help` on a tool | Not found | Permission denied | Yes | Yes | Yes | Yes |
 | `delete`, `move`, `restore` | Not found | Permission denied | Permission denied | Permission denied | Permission denied | Yes |
 | `grant`, `revoke`, `set_posture` | Not found | Permission denied | Permission denied | Permission denied | Permission denied | Yes |
@@ -44,7 +44,7 @@ The table shows each call on a file that someone else created. "Yes" means the c
 
 A registered [tool](glossary.md#tool) at `/bin/<name>` follows the same levels: `read` lets a caller read its [manual](glossary.md#manual), rank it with `search`, and run it with `exec`. `exec` asks `read` of everything it runs: a host's tool, a word vfs ships, a connected server's tool and a stored script alike. A tool a caller may only list is found by `ls` and `glob` and never by `search`.
 
-A tree published at `read` lets every caller who can read a tool run it. Because a level covers a path and everything below it, a caller who holds `read` at `/` may run every tool unless `/bin` or the tool's own path is closed with a tighter posture. A host keeps a tool from a caller by a posture or a grant at the tool's path, not by the rung of the tree. An edge may name a tool as either end, a connected server's tool at `/mcp/<server>/tools/<name>` as well, and a tool end needs what a file end needs in its place: `contribute` at the tool's path lets a caller link from the tool, and `list` lets it link to the tool. A walk shows a tool by the caller's level there, and a tool the caller may not list is in no walk.
+A tree published at `read` lets every caller who can read a tool run it. Because a level covers a path and everything below it, a caller who holds `read` at `/` may run every tool unless `/bin` or the tool's own path is closed with a tighter posture. A host keeps a tool from a caller by a posture or a grant at the tool's path, not by the rung of the tree. An edge may name a tool as either end, a connected server's tool at `/mcp/<server>/tools/<name>` as well, and a tool end needs what a file end needs in its place: `contribute` at the tool's path lets a caller link from the tool (beneath `/bin`, only the system holds above `read`), and `list` lets it link to the tool. A walk shows a tool by the caller's level there, and a tool the caller may not list is in no walk.
 
 A [connected server](glossary.md#connected-server) under `/mcp/<server>` follows the same tree of levels. Because each resource is named from the SHA-256 of its URI, a grant at a resource's path (`/mcp/<server>/resources/<id>`) is a grant on its URI. A grant at a tool's path (`/mcp/<server>/tools/<name>`) is a grant on its name, whatever the server later lists under that name.
 
@@ -68,7 +68,7 @@ A caller with exactly one subject also holds `read_write` at and beneath its [ho
 
 ## Where Tools Stand
 
-A root storage that keeps tools holds every caller but the system at `read` or below at and beneath `/bin` and `/mcp`, whatever the posture or any grant there or above gives. A named caller holding `read_write` at `/` writes, moves, deletes and destroys nothing there and sets no access there; only the system does. A posture or a grant there below `read` closes a tool to the callers it reaches, and one above `read` is kept as written and gives `read`.
+A root storage that keeps tools holds every caller but the system at `read` or below at and beneath `/bin` and `/mcp`, whatever the posture or any grant there or above gives. Beneath `/bin`, a named caller holding `read_write` at `/` writes, moves, deletes and destroys nothing and sets no access; only the system does. A posture or a grant beneath `/bin` below `read` closes a tool to the callers it reaches, and one above `read` is kept as written and gives `read`. `/mcp` stays a router view whose rights are stored at its seam address (`/.vfs/mcp`), so grants and postures beneath `/mcp` follow the root storage's ordinary rules for changing access while mutations to files beneath `/mcp` are refused as a view.
 
 A tool's entry at `/bin/<name>` is a file of the root storage, and only the system writes beneath `/bin`: each process writes the manuals of its tools there as the system, and `remove_tool` moves an entry to the trash. `read` at a tool's path runs the tool, so a caller who holds `read` at `/` runs every tool unless a posture or a grant at `/bin` or the tool's path closes it. A grant or a posture at `/bin/<name>` is stored at that path.
 

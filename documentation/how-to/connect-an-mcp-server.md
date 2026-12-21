@@ -63,13 +63,13 @@ Each connected server appears as a directory under `/mcp/<server>` with three su
 /mcp/<server>/tools/<name>       one UTF-8 manual per tool
 ```
 
-No mount is created and `mounts()` stays unchanged; `/mcp` is a router view beside `/bin`, `/dev`, and `/trash`.
+No mount is created and `mounts()` stays unchanged; `/mcp` is a router view beside `/dev`, `/proc`, and `/trash`.
 
 A resource's `<id>` is the first 16 hexadecimal characters of the SHA-256 digest of its URI's UTF-8 bytes, so grants follow the document across reordered listings. Those 64 bits hold against accidental collision and not against a deliberate collision search, which matters on a server where untrusted users may choose document URIs.
 
 ## Step 3: Close `/mcp` and Grant Access
 
-Close `/mcp` with one posture so connected servers are hidden by default, then grant access to a whole server, a subdirectory, or an individual tool, prompt, or resource. Reading a manual or resource needs `read`; calling a tool needs `contribute`:
+Close `/mcp` with one posture so connected servers are hidden by default, then grant access to a whole server, a subdirectory, or an individual tool, prompt, or resource. Reading a manual or resource, and calling a tool, each need `read`:
 
 ```python
 from vfs import Authority, Principal
@@ -79,18 +79,18 @@ ada = Authority.of(Principal("ada"))
 
 await fs.set_posture("/mcp", "none", authority=system)
 await fs.grant(
-    "/mcp/maps/tools/geocode", "ada", "contribute",
+    "/mcp/maps/tools/geocode", "ada", "read",
     authority=system,
 )
 
-# Ada sees and may run geocode; ungranted callers see nothing.
+# Ada sees, reads, and may run geocode; others see nothing.
 listed = await fs.ls("/mcp/maps/tools", authority=ada)
 assert listed.paths == ("/mcp/maps/tools/geocode",)
 ```
 
 A named caller granted `list` or above on a leaf sees the directories leading to it; a caller with no name is shown no road and gets `vfs.unauthenticated` on closed directories.
 
-If an open posture (`contribute` or `read_write`) covers `/mcp/<server>/tools`, any tool the server adds after `serve()` started is immediately open under that posture and is reported by nothing until the server is restarted.
+If an open posture (`read` or above) covers `/mcp/<server>/tools`, any tool the server adds after `serve()` started is immediately open under that posture and is reported by nothing until the server is restarted.
 
 ## Step 4: Read Manuals and Resources
 

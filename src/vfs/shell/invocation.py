@@ -265,7 +265,7 @@ class Router(Protocol):
         ...
 
     async def _shell_words_held(self, *, authority: Authority) -> frozenset[str] | list[ResultError]:
-        """The words vfs ships that *authority* holds at ``contribute``, by one rights question, or its errors.
+        """The words vfs ships that *authority* holds at ``read``, by one rights question, or its errors.
 
         Private on purpose: the shell host alone asks it, once a machine, and it is no verb of the public file system.
         """
