@@ -673,7 +673,8 @@ def _render_manual(
         blocks.append(cleaned)
 
     usage_lines = [binding.usage_line]
-    if binding.stdin_property is None:
+    fillable = any(row.required and row.stdin_kind is not None for row in binding.properties.values())
+    if binding.stdin_property is None and fillable:
         usage_lines.append(INPUT_HINT_LINE)
     blocks.append("\n".join(usage_lines))
 

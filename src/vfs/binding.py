@@ -29,7 +29,7 @@ StdinKind = Literal["string", "base64", "array", "object"]
 # Option names reserved for the tool harness itself; properties of these names have no option.
 RESERVED_OPTIONS: Final[frozenset[str]] = frozenset({"help", "json"})
 
-# Manual line shown after Usage: when the host did not pin a stdin= parameter.
+# Manual line shown after Usage: where no stdin= parameter is pinned and a required argument can take input.
 INPUT_HINT_LINE: Final = (
     "Input: bound to the one required argument the words leave unset, where it is text, base64, an array or an object."
 )

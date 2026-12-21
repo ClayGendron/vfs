@@ -820,6 +820,37 @@ async def test_manual_rules_types_padding_titles_defaults_docstrings_bytes_and_n
     await fs.close()
 
 
+async def test_a_manual_speaks_of_input_only_where_an_argument_can_take_it() -> None:
+    """Mutant: print the Input: line for every tool, or for an optional argument no input is bound to."""
+
+    @tool
+    def ping() -> str:
+        return "pong"
+
+    @tool
+    def add(a: int, b: int) -> int:
+        return a + b
+
+    @tool
+    def pad(width: int, note: str = "") -> str:
+        return note.ljust(width)
+
+    @tool
+    def repeat(times: int, body: str) -> str:
+        return body * times
+
+    fs = AsyncVirtualFileSystem()
+    said: dict[str, tuple[bool, int]] = {}
+    for made, words in ((ping, []), (add, ["1"]), (pad, ["1"]), (repeat, ["2"])):
+        fs.add_tool(made)
+        manual = (await fs.read(f"/bin/{made.name}", authority=SYSTEM)).one().content
+        assert manual is not None
+        run = await fs.exec(f"/bin/{made.name}", words, stdin=b"x", authority=ANN)
+        said[made.name] = ("\nInput: " in manual, run.exit_code)
+    assert said == {"ping": (False, 2), "add": (False, 2), "pad": (False, 2), "repeat": (True, 0)}
+    await fs.close()
+
+
 async def test_seven_argument_probe_schema_order_required_and_properties() -> None:
     """Mutant: reorder required fields, drop $defs/bounds/enum, or omit additionalProperties:false."""
     fs = AsyncVirtualFileSystem()

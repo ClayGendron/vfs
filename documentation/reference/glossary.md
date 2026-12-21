@@ -238,7 +238,7 @@ A manifest is a file named exactly `SKILL.md`. It begins with a block of YAML be
 
 A manual is the UTF-8 text stored at a [tool](#tool)'s path, `/bin/<name>`, a file of the root [storage](#storage) that the file system writes before the first call that can see `/bin`. It is built once when the tool is registered on a file system and ends with a single newline.
 
-A manual holds up to four blocks in fixed order: the function's docstring cleaned with `inspect.cleandoc` (omitted when empty), an `Arguments:` block with one aligned row per parameter (a description of several lines folded to one), an `Input schema:` line of compact sorted-key JSON, and an optional `Output schema:` line when Pydantic can express the return annotation. Reading a manual requires `read` at `/bin/<name>` and never calls the tool's function.
+A manual holds up to five blocks in fixed order: the function's docstring cleaned with `inspect.cleandoc` (omitted when empty), a `Usage:` line, an `Arguments:` block with one aligned row per parameter (a description of several lines folded to one; omitted when there is none), an `Input schema:` line of compact sorted-key JSON, and an optional `Output schema:` line when Pydantic can express the return annotation. An `Input:` line under `Usage:` says how connected input is bound, where the host named no input parameter and some required argument can take input. Reading a manual requires `read` at `/bin/<name>` and never calls the tool's function.
 
 ## Mount
 
