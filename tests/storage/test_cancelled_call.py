@@ -111,6 +111,8 @@ async def kernel_holding_a_file(storage: DatabaseStorage) -> AsyncVirtualFileSys
     """
     kernel = AsyncVirtualFileSystem(storage=storage, default_authority=SYSTEM, log=False, homes=False)
     await kernel._tools_ready()
+    if kernel._tools_start is not None:
+        await kernel._tools_start[1]
     await storage._host.settle_statistics()
     assert (await kernel.write(path="/a.txt", content="old")).success
     await storage._host.settle_statistics()

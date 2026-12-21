@@ -30,7 +30,10 @@ async def _start_at_once(storages: list[DatabaseStorage]) -> None:
         file_systems.append(AsyncVirtualFileSystem(storage=storage))
     try:
         await asyncio.gather(*(fs._tools_ready() for fs in file_systems))
-        assert all(fs._tools_stored is fs._catalogue for fs in file_systems)
+        await asyncio.gather(*(fs._tools_start[1] for fs in file_systems if fs._tools_start is not None))
+        assert all(fs._tools_stored is fs._catalogue for fs in file_systems), [
+            (fs._tools_stored is fs._catalogue, fs._tools_failed) for fs in file_systems
+        ]
         paths = [str(path) for path in shipped_catalogue().paths]
         stored = await storages[0].stored_tools(paths)
         assert isinstance(stored, dict)
