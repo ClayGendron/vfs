@@ -46,8 +46,14 @@ if TYPE_CHECKING:
 LIFE_POINT: Final = "vfs.session_life:"
 """What a life's advisory key is made from, before the life: a change asks it shared and an ending takes it whole."""
 
-CONFIRM_DEADLINE: Final = 0.1
-"""The seconds one confirm's read of the kernel store may take; it is one try, and a late one refuses its change."""
+CONFIRM_DEADLINE: Final = 2.0
+"""The seconds one confirm's read of the kernel store may take; it is one try, and a late one refuses its change.
+
+Two seconds sits above a CPython generation-2 garbage-collection pause in a
+process carrying SQLAlchemy and Pydantic (measured at 137 to 580 ms) while still
+failing fast when the kernel store stops answering instead of holding the
+mount's write transaction for the store's full retry ladder.
+"""
 
 CHANGES_PAGE: Final = 500
 """The rows a page of the record holds when its caller names no limit."""

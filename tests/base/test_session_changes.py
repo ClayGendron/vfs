@@ -375,6 +375,8 @@ async def test_a_confirm_that_outlives_its_deadline_refuses_the_change_after_one
     fs: AsyncVirtualFileSystem, storage: Filed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Guards a confirm that waits out a store that stopped answering, inside the change's own transaction."""
+    assert vfs.base.CONFIRM_DEADLINE >= 1.0
+    monkeypatch.setattr(vfs.base, "CONFIRM_DEADLINE", 0.05)
     session = await opened(fs, storage, write_guard=False)
     store = fs._kernel_store
     tries: list[float | None] = []
