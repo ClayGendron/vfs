@@ -17,6 +17,7 @@ import re
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, NoReturn
 
@@ -837,6 +838,16 @@ def _parse_strict_json(word: str) -> _ParsedJson | None:
         return None
 
 
+def _loses_digits(word: str, value: Any) -> bool:
+    """Return whether *value*, the float *word* was read as, is another number than the one *word* writes."""
+    if not isinstance(value, float):
+        return False
+    try:
+        return Decimal(word) != Decimal(repr(value))
+    except InvalidOperation:  # an exponent past Decimal's own limits
+        return True
+
+
 def _json_type_of(value: Any) -> str:
     """Return the JSON Schema type name for a Python value."""
     if value is None:
@@ -939,7 +950,7 @@ def _convert_word(spec: ValueSpec, word: str) -> _Converted | _ConvertError:
     # Last row: object, model, union of several types, or untyped JSON.
     parsed = _parse_strict_json(word)
     if spec.union_types is not None:
-        if parsed is not None:
+        if parsed is not None and not ("string" in spec.union_types and _loses_digits(word, parsed.value)):
             jtype = _json_type_of(parsed.value)
             if (
                 "*" in spec.union_types

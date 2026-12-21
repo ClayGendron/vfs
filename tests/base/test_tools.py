@@ -3717,6 +3717,22 @@ async def test_a_default_written_as_a_field_reaches_the_function_as_its_value() 
     await fs.close()
 
 
+async def test_a_decimal_word_reaches_the_function_with_every_digit() -> None:
+    """Mutant: hand a Decimal parameter the nearest float of its word."""
+
+    def _pay_impl(price: Any) -> str:
+        return str(price)
+
+    pay = _annotated_tool(_pay_impl, {"price": decimal.Decimal, "return": str}, name="pay")
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(pay)
+    for word in ("100000000000000000.01", "0.1234567890123456789012", "2.5"):
+        for words in (["--price", word], ["--json", json.dumps({"price": word})]):
+            r = await fs.exec("/bin/pay", words, authority=ANN)
+            assert (r.exit_code, r.stdout, r.stderr) == (0, word, ""), words
+    await fs.close()
+
+
 async def test_the_manual_shows_usage_and_spellings() -> None:
     """Mutant: omit Usage/Input lines, option spellings, --no- flags, (by --json only), or named stdin marker."""
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from enum import Enum
 from typing import Any, Literal
 
@@ -625,6 +626,33 @@ def test_schema_variants_overflows_enums_and_operand_errors() -> None:
     assert "argument 1 (--cnt)" in rop_bad.stderr
     assert isinstance(rarr_bad := bind_words(table, ["1", "bad-item"], stdin_connected=False), BindRefusal)
     assert "argument 2 (--arr-ints)" in rarr_bad.stderr
+
+
+def test_a_number_a_float_cannot_hold_stays_a_word_where_a_string_is_taken() -> None:
+    """Mutant: round a Decimal's digits through a float, or hand every number of a union over as text."""
+    schema = _schema_from_fields(
+        price=(Decimal, Decimal(0)), prices=(list[Decimal], []), loose=(float | str, 0.0), wild=(Any, None)
+    )
+    table = BindingTable.from_schema("pay", schema)
+
+    def value(*words: str) -> Any:
+        bound = bind_words(table, words, stdin_connected=False)
+        assert isinstance(bound, BoundWords), words
+        [only] = bound.values.values()
+        return only
+
+    # A digit a float would lose, a magnitude it would flush to zero, and an exponent past Decimal's own limits.
+    for word in ("100000000000000000.01", "0.1234567890123456789012", "-1e-400", f"1e-{10**19}"):
+        assert value("--price", word) == word and value("--loose", word) == word
+        assert value("--prices", word) == [word]
+    # A number a float holds is a number still, and a whole one is exact at any size.
+    for word, number in (("19.90", 19.9), ("1e5", 100_000.0), ("-0.0", -0.0), ("0.1", 0.1)):
+        for option in ("--price", "--loose"):
+            got = value(option, word)
+            assert type(got) is float and got == number, (option, word)
+    assert value("--price", "9" * 40) == 10**40 - 1
+    # With no type named there is no string to fall back on, so the JSON value is taken.
+    assert value("--wild", "0.1234567890123456789012") == 0.12345678901234568
 
 
 def test_part6_review_regressions() -> None:
