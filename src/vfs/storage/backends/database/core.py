@@ -423,3 +423,9 @@ def _install_abandoned_connect_cleanup(sync_engine: Engine) -> None:
     @event.listens_for(sync_engine, "connect")
     def _disarm_connect_cleanup(_dbapi_connection, record) -> None:  # noqa: ANN001
         record.info.pop(_CONNECT_CLEANUP).detach()
+
+    @event.listens_for(sync_engine, "invalidate")
+    def _disarm_on_invalidate(_dbapi_connection, record, _exception) -> None:  # noqa: ANN001
+        # SQLAlchemy closes the connection itself when invalidating a pooled record on a failed reconnect.
+        if (cleanup := record.info.pop(_CONNECT_CLEANUP, None)) is not None:
+            cleanup.detach()

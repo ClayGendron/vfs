@@ -1667,3 +1667,24 @@ async def test_warm_confirm_classifies_a_failed_connect_as_unavailable(
         await store.warm_confirm()
     assert refused.value.error.kind is ErrorKind.unavailable
     assert store._confirm_warmed is False
+
+
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+async def test_concurrent_cold_warm_confirm_opens_only_one_connection(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Concurrent cold warm_confirm calls share one warm-up and open only one pooled connection."""
+    store = stores()
+    await store.ensure_ready()
+    confirm, _gate = store._ensure_confirm_core()
+    connects: list[int] = []
+
+    @event.listens_for(confirm.engine.sync_engine, "connect")
+    def _count_connect(_dbapi_connection: Any, _record: Any) -> None:
+        connects.append(1)
+
+    await asyncio.gather(*(store.warm_confirm() for _ in range(4)))
+    pool = confirm.engine.sync_engine.pool
+    assert isinstance(pool, AsyncAdaptedQueuePool)
+    assert len(connects) == 1
+    assert (pool.checkedin(), pool.checkedout()) == (1, 0)

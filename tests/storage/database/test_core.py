@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import os
+import weakref
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -18,7 +19,7 @@ import pytest
 from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import Pool
+from sqlalchemy.pool import AsyncAdaptedQueuePool, Pool
 
 from vfs.models import Entry
 from vfs.paths import Path
@@ -361,6 +362,61 @@ async def test_a_postgres_connection_abandoned_mid_connect_leaves_no_unclosed_as
     gc.collect()
     await asyncio.sleep(0)
     gc.collect()
+
+
+async def test_failed_reconnect_on_pooled_record_detaches_connect_cleanup(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failed mid-connect reconnects on a pooled record detach their cleanup finalizer on invalidate."""
+    core = EngineCore(
+        url=_file_url(tmp_path),
+        engine_arguments={"poolclass": AsyncAdaptedQueuePool, "pool_size": 1, "max_overflow": 0},
+        vector=False,
+    )
+    closed: list[Any] = []
+    real_close = core_module._close_abandoned_connection
+
+    def _spy_close(dbapi_connection: Any) -> None:
+        closed.append(dbapi_connection)
+        real_close(dbapi_connection)
+
+    monkeypatch.setattr(core_module, "_close_abandoned_connection", _spy_close)
+    failed_drivers: list[weakref.ref[Any]] = []
+    capture = False
+
+    @event.listens_for(core.engine.sync_engine, "connect", insert=True)
+    def _record_failed(dbapi_connection: Any, _record: Any) -> None:
+        if capture:
+            failed_drivers.append(weakref.ref(dbapi_connection.driver_connection))
+
+    try:
+        async with core.engine.connect() as conn:
+            await conn.invalidate()
+
+        real_execute = ClosingCursor.execute
+
+        def _fail_connect(cursor: Any, statement: str, *args: Any) -> Any:
+            raise RuntimeError("reconnect aborted")
+
+        monkeypatch.setattr(ClosingCursor, "execute", _fail_connect)
+        capture = True
+        for _ in range(5):
+            with pytest.raises(RuntimeError, match="reconnect aborted"):
+                async with core.engine.connect():
+                    pass
+        capture = False
+
+        monkeypatch.setattr(ClosingCursor, "execute", real_execute)
+        async with core.engine.connect() as conn:
+            assert (await conn.execute(text("SELECT 1"))).scalar_one() == 1
+        gc.collect()
+        # Every failed reconnect's driver connection is collectible while the core stays open (not pinned).
+        assert len(failed_drivers) == 5
+        assert [ref() for ref in failed_drivers] == [None] * 5
+    finally:
+        await core.close()
+    gc.collect()
+    assert closed == []
 
 
 # ---------------------------------------------------------------------------

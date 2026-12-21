@@ -204,6 +204,7 @@ class KernelStore:
         self._warned_of_format = False
         # Made on the caller's loop at first use: construction binds nothing to a loop.
         self._touch: asyncio.Lock | None = None
+        self._confirm_warm_lock: asyncio.Lock | None = None
         self._idle: asyncio.Event | None = None
         self._in_flight = 0
         self._key = advisory_key(self.tables.meta.fullname)
@@ -334,30 +335,36 @@ class KernelStore:
         paying the first connect and dialect initialization there would hold the
         mount open for the handshake and can trip the deadline on a cold process.
         A store in memory shares its one connection and opens no second engine;
-        once warmed, later calls return without I/O.
+        once warmed, later calls return without I/O. Concurrent cold callers
+        share one warm-up under a lock so only one connection is opened eagerly.
         """
         if self._confirm_warmed:
             return
-        self._enter()
-        try:
-            await self._first_touch()
-            core = self._engine_core()
-            if isinstance(core.engine.sync_engine.pool, StaticPool):
-                self._confirm_warmed = True
+        if self._confirm_warm_lock is None:
+            self._confirm_warm_lock = asyncio.Lock()
+        async with self._confirm_warm_lock:
+            if self._confirm_warmed:
                 return
-            confirm, _gate = self._ensure_confirm_core()
-
-            async def body() -> None:
-                async with confirm.engine.connect():
-                    pass
-
+            self._enter()
             try:
-                await confirm.with_retry(lambda: self._try(body, core=confirm))
-            except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
-                raise self._unavailable(exc) from exc
-            self._confirm_warmed = True
-        finally:
-            self._leave()
+                await self._first_touch()
+                core = self._engine_core()
+                if isinstance(core.engine.sync_engine.pool, StaticPool):
+                    self._confirm_warmed = True
+                    return
+                confirm, _gate = self._ensure_confirm_core()
+
+                async def body() -> None:
+                    async with confirm.engine.connect():
+                        pass
+
+                try:
+                    await confirm.with_retry(lambda: self._try(body, core=confirm))
+                except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
+                    raise self._unavailable(exc) from exc
+                self._confirm_warmed = True
+            finally:
+                self._leave()
 
     async def commit(self, fn: Callable[[Transaction], Awaitable[T]], *, repeatable: bool = False) -> T:
         """Run *fn* on one writer transaction and commit it when *fn* returns; return what *fn* returns.

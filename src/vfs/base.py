@@ -6652,10 +6652,13 @@ class AsyncVirtualFileSystem(Kernel):
         A storage that keeps no record refuses, since the change could not be put back. The
         session's life is then read from the kernel's store, once for this storage call and before
         the storage is called, so its retries hold nothing of the mount; a session that is not
-        stored refuses. The filing's ``stands`` reads the life again, in one try under
-        ``CONFIRM_DEADLINE``, and the storage awaits it inside the change's own transaction: a
-        session removed, or removed and made again, between the two reads is refused there. A
-        step of a rewind carries the rows it closes, read from ``REWIND_UNDOES``.
+        stored refuses. Once the life is found, ``warm_confirm`` opens and initializes the
+        confirm engine's first pooled connection outside the mount's transaction and outside
+        ``CONFIRM_DEADLINE`` (a no-op once warmed or on an in-memory store). The filing's
+        ``stands`` reads the life again, in one try under ``CONFIRM_DEADLINE``, and the storage
+        awaits it inside the change's own transaction: a session removed, or removed and made
+        again, between the two reads is refused there. A step of a rewind carries the rows it
+        closes, read from ``REWIND_UNDOES``.
         """
         if not records_changes(mount.storage):
             return classified(ErrorKind.unsupported, ROOT, detail=_KEEPS_NO_RECORD)
