@@ -1,0 +1,3 @@
+facade, unpaged: ['/a.md', '/.vfs/trash/b.md', '/c.md']
+facade, a row a page: (['/a.md', '/c.md'], None)
+facade, trash only, a row a page: (['/.vfs/trash/b.md'], None)
