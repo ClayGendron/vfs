@@ -37,6 +37,7 @@ from vfs.deadline import (
     Deadline,
     current_exec_depth,
     exec_depth,
+    no_reply_ceilings,
 )
 from vfs.models.version import measure_text
 from vfs.offload import (
@@ -497,10 +498,10 @@ async def answer_bin_exec(
         body_kwargs = checked.kwargs
         if entry.context_param is not None:
             if entry.descriptor.is_async:
-                with forwarded_tool_place(runtime.places) as place_hop:
+                with no_reply_ceilings(), forwarded_tool_place(runtime.places) as place_hop:
                     call_ctx = contextvars.copy_context()
             else:
-                with held_tool_place(runtime.places) as place_borrow:
+                with no_reply_ceilings(), held_tool_place(runtime.places) as place_borrow:
                     call_ctx = contextvars.copy_context()
             ctx_obj, lifecycle = build_tool_context(
                 fs=runtime.fs,
