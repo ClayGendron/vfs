@@ -663,18 +663,13 @@ class ServerOwner:
                     self._carrier.resume()
                 self._stream_refused = False
                 connect_deadline = Deadline.after(MCP_CONNECT_MS / 1000.0)
+                client = None
                 try:
                     async with contextlib.AsyncExitStack() as stack:
                         client = await self._connect_and_walk_initial(stack, connect_deadline, initial=initial)
-                        if client is None:
-                            if initial:
-                                return
-                            # Reconnect failed; wait for next lazy trigger.
-                            await self._wait_for_reconnect_trigger()
-                            continue
-
-                        initial = False
-                        await self._serve_connected(client, gen)
+                        if client is not None:
+                            initial = False
+                            await self._serve_connected(client, gen)
                 except asyncio.CancelledError:
                     if not self._stopped:
                         raise
@@ -682,7 +677,9 @@ class ServerOwner:
                     if not self._stopped and _all_cancelled(exc):
                         raise
                     if not self._stopped:
-                        self._next_reconnect_at = 0.0
+                        # A connection that served is tried again at once; a failed one keeps the wait it set.
+                        if client is not None:
+                            self._next_reconnect_at = 0.0
                         _log.warning("mcp server %s: connection lost", self._name)
                 finally:
                     self._connected = False
