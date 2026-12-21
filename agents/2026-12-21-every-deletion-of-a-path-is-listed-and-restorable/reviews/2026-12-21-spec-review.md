@@ -214,6 +214,28 @@ Answered on 2026-12-21 in the spec as amended a third time that day.
 2. Low. fixed: decision 12 says a resumed page carries the row value in place of its lower bound and keeps the upper.
 3. Low. fixed: decision 18 names where an ancestor's name is checked, `staging.py` is in the Scope, and the three storage cases are a conformance test of their own.
 
+## Third re-read, 2026-12-21
+
+Re-read: [the spec](../spec.md) as amended a third time, commit `f5c6605c`, SHA-256 beginning `66b3b05ae86d`: decisions 11, 12 and 18, the Tests, the Scope and "Earlier decisions this reverses" whole, the rest by the difference from `851537f9`, with the three answers of the Disposition of the second re-read checked against the text and the tree at `29591618`. No new probe was needed: the three answers are settled by probes 15 and 17 of the second re-read and by reading where the facade hands back a listing. Not reached, as before: Postgres, a Windows clock, part 17's code.
+
+The findings of the second re-read, one line each:
+
+1. Medium: closed. Decision 11 takes the first side in words, "The kernel puts the rows of every `ls`, `tree` and `glob` in `listing_order` before it hands them back, a page or not", so the order a result holds is the listing's in every case and the text that follows it is sound; the renderers that change are held to `render.py:1106` and `:1399`, and those of `stat`, `read` and `grep` keep their sort; the change in the order of an unpaged listing across mounts is under "Earlier decisions this reverses"; `test_a_listing_with_no_page_that_spans_two_mounts_is_in_listing_order` asserts the rows and the lines of the text against the drained pages, so the spanning test of the same section can now pass (READ). The reason given for not taking the other side holds: an unpaged text is cut at its budget and keyed where the surface can page (`src/vfs/results/render.py:631`, READ). New finding 1 is a write-in on where the ordering is done.
+2. Low: closed. Decision 12 says a resumed page carries the row value in place of the lower bound of its range and keeps the upper (READ).
+3. Low: closed. Decision 18 names `staging.py:369` and `trash.py:374`, `staging.py` is in the Scope, and the three storage cases are the conformance test `test_no_call_makes_a_directory_whose_name_leaves_no_room_for_the_stamp`, with `mkdir` beside `write` and `restore` (READ).
+
+New finding:
+
+1. **Low. Where a listing with no page is handed back** (decision 11; Scope). The decision cites `paging.py:108`, the early return of `paged`. A call that names neither `after` nor `limit` has no cursor and does not reach it: `ls`, `tree` and `glob` hand such a listing back at `src/vfs/base.py:1778`, `:1830` and `:2759` (READ), the last through `_cap_rows`, which cuts "in merge order" (`base.py:4772-4778`, READ). `src/vfs/base.py` is in the Scope for its docstrings alone. Fix text, in decision 11: "a call with neither `after` nor `limit` is handed back as it came today (`src/vfs/base.py:1778`, `:1830`, `:2759`)", with "A `glob` with `max_count` is cut as today and what is kept is then ordered, so the rows it returns do not change." And in the Scope: "`src/vfs/base.py`: the order of a listing with no page, and the docstrings".
+
+Checked for the third re-read and found clean: the spanning test and the unpaged test of the kernel's order agree with decision 11; decision 12's row value, its bound and its plan pin agree with the Cost line; decision 18, its two tests and the Scope name the same three places; the reversals list holds each behaviour the three amendments changed, the two limits, the delete's time and the order of an unpaged listing across mounts; every link resolves.
+
+## Disposition of the third re-read
+
+Answered on 2026-12-21.
+
+1. Low. fixed: decision 11 cites `src/vfs/base.py:1778`, `:1830` and `:2759` and says a `glob` with `max_count` is cut as today and then ordered; the Scope names `src/vfs/base.py` for the order of a listing with no page as well as for its docstrings. The spec's first paragraph records the verdict.
+
 ## Verdict
 
-Not yet: one Medium stands, since decision 11 rests the text's order on a result that an unpaged listing across two mounts does not hold in that order, and the spanning test named cannot pass until the spec says which order such a listing has. On commit `851537f9`, SHA-256 beginning `5af7a0f30ad9`.
+Fit to build: no High or Medium stands after three amendments, every decision reads as buildable against the tree at `29591618`, and the one finding left is a Low write-in with its fix text. On commit `f5c6605c`, SHA-256 beginning `66b3b05ae86d`.
