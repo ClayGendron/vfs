@@ -1,6 +1,6 @@
 # Grep and search in the trash reach every deleted row, and a dated trash path can be searched
 
-A draft, written on 2026-12-21. It is not reviewed, and nothing is built. Its facts were read and run on `dev` at `29591618`. It serves spec 7 of [the ten specs of 0.1.0](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md#7-a-files-history-is-complete-and-a-write-is-safe) and whether it is in 0.1.0 is not ruled. It was found in writing [every deletion of a path is listed and restorable](../2026-12-21-every-deletion-of-a-path-is-listed-and-restorable/spec.md), whose decision 15 leaves this out, and it waits for that work. It is a statement of the work and its open choices, not yet a spec fit to review.
+A draft, written on 2026-12-21. It is not reviewed, and nothing is built. Its facts were read and run on `dev` at `29591618`. It is part 4 of [the plan](plan.md) for the work that remains under spec 7 of [the ten specs of 0.1.0](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md#7-a-files-history-is-complete-and-a-write-is-safe), and whether it is in 0.1.0 is not ruled. It was found in writing [every deletion of a path is listed and restorable](part-2-every-deletion-of-a-path-is-listed-in-the-trash-and-can-be-restored-the-older-ones-under-a-dated-name.md), whose decision 16 leaves this out, and it waits for that work. It is a statement of the work and its open choices, not yet a spec fit to review.
 
 ## The outcome wanted
 
@@ -8,13 +8,13 @@ A caller that looks for a deleted file by its text finds it whichever deletion o
 
 ## Builds on
 
-- [Every deletion of a path is listed and restorable](../2026-12-21-every-deletion-of-a-path-is-listed-and-restorable/spec.md), specified on `dev` and not built. Relied on: its decision 2 (the dated name), decision 4 (the row a dated path names), decision 9 (the path each deleted row is reported at) and decision 15 (`grep` and `search` refuse a dated path until this work). This work is built after it.
+- [Every deletion of a path is listed and restorable](part-2-every-deletion-of-a-path-is-listed-in-the-trash-and-can-be-restored-the-older-ones-under-a-dated-name.md), specified on `dev` and not built. Relied on: its decision 2 (the dated name), decision 4 (the row a dated path names), decision 9 (the path each deleted row is reported at) and decision 16 (`grep` and `search` refuse a dated path until this work). This work is built after it.
 
 ## What the code does today
 
 - `grep` and `search` take the newest-only term of the trash view from `liveness_filters` (`src/vfs/storage/backends/database/scope.py:228`, `:366`; `src/vfs/storage/backends/database/descent.py:413`).
-- Run ([`p03.py`](../2026-12-21-every-deletion-of-a-path-is-listed-and-restorable/probes/output.txt)): after `/a.md` is written with "alpha one" and deleted, then written with "beta two" and deleted, `grep "one"` and `search "alpha"` in the trash find nothing, and `grep "two"` and `search "beta"` find `/.vfs/trash/a.md`.
-- Run ([`p06.py`](../2026-12-21-every-deletion-of-a-path-is-listed-and-restorable/probes/output.txt)): with the newest-only term removed for the length of the probe, the older text is still not found by either verb. Something further along drops the older row or does not hold its text; what was not found.
+- Run ([`p03.py`](probes/part-2/output.txt)): after `/a.md` is written with "alpha one" and deleted, then written with "beta two" and deleted, `grep "one"` and `search "alpha"` in the trash find nothing, and `grep "two"` and `search "beta"` find `/.vfs/trash/a.md`.
+- Run ([`p06.py`](probes/part-2/output.txt)): with the newest-only term removed for the length of the probe, the older text is still not found by either verb. Something further along drops the older row or does not hold its text; what was not found.
 
 ## The problem
 

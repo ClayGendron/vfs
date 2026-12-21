@@ -1,6 +1,6 @@
 # The versions of a deleted file are listed at its trash path
 
-A draft, written on 2026-12-21. It is not reviewed, and nothing is built. Its facts were read and run on `dev` at `29591618`. It serves spec 7 of [the ten specs of 0.1.0](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md#7-a-files-history-is-complete-and-a-write-is-safe) and whether it is in 0.1.0 is not ruled. It was found in writing [every deletion of a path is listed and restorable](../2026-12-21-every-deletion-of-a-path-is-listed-and-restorable/spec.md), whose decision 15 leaves this out. It is a statement of the work and its open choices, not yet a spec fit to review.
+A draft, written on 2026-12-21. It is not reviewed, and nothing is built. Its facts were read and run on `dev` at `29591618`. It is part 5 of [the plan](plan.md) for the work that remains under spec 7 of [the ten specs of 0.1.0](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md#7-a-files-history-is-complete-and-a-write-is-safe), and whether it is in 0.1.0 is not ruled. It was found in writing [every deletion of a path is listed and restorable](part-2-every-deletion-of-a-path-is-listed-in-the-trash-and-can-be-restored-the-older-ones-under-a-dated-name.md), whose decision 16 leaves this out. It is a statement of the work and its open choices, not yet a spec fit to review.
 
 ## The outcome wanted
 
@@ -8,12 +8,12 @@ A caller that is choosing which deletion of a path to restore can see what each 
 
 ## Builds on
 
-- [Every deletion of a path is listed and restorable](../2026-12-21-every-deletion-of-a-path-is-listed-and-restorable/spec.md), specified on `dev` and not built. Relied on: its decision 4 (the row a dated path names) and decision 7 (a point verb at a dated path acts on that row). This work is built after it.
+- [Every deletion of a path is listed and restorable](part-2-every-deletion-of-a-path-is-listed-in-the-trash-and-can-be-restored-the-older-ones-under-a-dated-name.md), specified on `dev` and not built. Relied on: its decision 4 (the row a dated path names) and decision 8 (a point verb at a dated path acts on that row). This work is built after it.
 - [A deleted file keeps only what a restore needs](../2026-11-24-a-deleted-file-keeps-only-what-a-restore-needs/spec.md), built on `dev`. What it keeps of a deleted file's history bounds what this work can list.
 
 ## What the code does today
 
-- Run ([`p01.py`](../2026-12-21-every-deletion-of-a-path-is-listed-and-restorable/probes/output.txt)): `versions("/.vfs/trash/a.md")` answers `vfs.not_found` for a file that is in the trash and that `stat` and `read` find at that path.
+- Run ([`p01.py`](probes/part-2/output.txt)): `versions("/.vfs/trash/a.md")` answers `vfs.not_found` for a file that is in the trash and that `stat` and `read` find at that path.
 - Run (the same probe): after the file is restored, `versions("/a.md")` lists one version, so a restore brings back one version row and not the file's history before the delete.
 
 ## The problem

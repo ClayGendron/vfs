@@ -1,6 +1,6 @@
 # A glob over both sides of the tombstone pages without losing a row
 
-A draft, written on 2026-12-21. It is not reviewed, and nothing is built. Its facts were read and run on `dev` at `29591618`. It serves spec 7 of [the ten specs of 0.1.0](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md#7-a-files-history-is-complete-and-a-write-is-safe). It was found by [the review](../2026-12-21-every-deletion-of-a-path-is-listed-and-restorable/reviews/2026-12-21-spec-review.md) of [every deletion of a path is listed and restorable](../2026-12-21-every-deletion-of-a-path-is-listed-and-restorable/spec.md), which records it as a defect on `dev` that predates that spec. It is a statement of the defect and of the one decision that repairs it.
+A draft, written on 2026-12-21. It is not reviewed, and nothing is built. Its facts were read and run on `dev` at `29591618`. It is part 3 of [the plan](plan.md) for the work that remains under spec 7 of [the ten specs of 0.1.0](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md#7-a-files-history-is-complete-and-a-write-is-safe). It was found by [the review](reviews/part-2-spec-review.md) of [every deletion of a path is listed and restorable](part-2-every-deletion-of-a-path-is-listed-in-the-trash-and-can-be-restored-the-older-ones-under-a-dated-name.md), which records it as a defect on `dev` that predates that spec. It is a statement of the defect and of the one decision that repairs it.
 
 ## The outcome wanted
 
@@ -9,13 +9,13 @@ A `glob` whose patterns match live rows and deleted rows returns the same rows w
 ## Builds on
 
 - [A listing comes back a page at a time](../2026-11-21-a-listing-comes-back-a-page-at-a-time/spec.md), built on `dev`.
-- [Every deletion of a path is listed and restorable](../2026-12-21-every-deletion-of-a-path-is-listed-and-restorable/spec.md), specified on `dev` and not built. Its decision 11 gives the kernel and the storage one function for the order of a listing, `listing_order` in `src/vfs/paths.py`. This work is that decision applied to the listing of today, and it can be built first, with the function ranking a stored path and a side, or with that work, as its first commit.
+- [Every deletion of a path is listed and restorable](part-2-every-deletion-of-a-path-is-listed-in-the-trash-and-can-be-restored-the-older-ones-under-a-dated-name.md), specified on `dev` and not built. Its decision 11 gives the kernel and the storage one function for the order of a listing, `listing_order` in `src/vfs/paths.py`. This work is that decision applied to the listing of today, and it can be built first, with the function ranking a stored path and a side, or with that work, as its first commit.
 
 ## What the code does today
 
 - The storage orders a listing by stored path, a deleted row just after a live row at the same stored path (`src/vfs/storage/backends/database/keyset.py:233`).
 - The kernel cuts and sorts a page by the reported path (`src/vfs/results/paging.py:49` to `:79`, `src/vfs/cursor.py:209` to `:234`).
-- Run ([`probes/p01.py`](probes/output.txt)): with `/a.md` and `/c.md` live and `/b.md` deleted, `glob("/{*.md,.vfs/trash/*.md}")` read whole returns `/a.md`, `/.vfs/trash/b.md`, `/c.md`; drained with `limit=1` it returns `/a.md` and `/c.md`, and the deleted row is lost. `ls("/.vfs/trash")` drained the same way loses nothing.
+- Run ([`probes/p01.py`](probes/part-3/output.txt)): with `/a.md` and `/c.md` live and `/b.md` deleted, `glob("/{*.md,.vfs/trash/*.md}")` read whole returns `/a.md`, `/.vfs/trash/b.md`, `/c.md`; drained with `limit=1` it returns `/a.md` and `/c.md`, and the deleted row is lost. `ls("/.vfs/trash")` drained the same way loses nothing.
 
 ## The problem
 
