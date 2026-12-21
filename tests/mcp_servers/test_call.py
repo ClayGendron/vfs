@@ -2311,7 +2311,7 @@ async def test_deep_json_shared_dag_key_naming_and_unsent_prep_timeout_regressio
         r_big_str = await fs.exec("/mcp/srv/tools/act", arguments={"blob": "x" * 300_000}, authority=ANN)
         assert r_big_str.success and offloads[0] == 1
 
-        dag: dict[str, Any] = {"x": "a"}
+        dag: dict[str, Any] = {"x": "a" * 1024}
         for _ in range(30):
             dag = {"a": dag, "b": dag}
         r_dag = await fs.exec("/mcp/srv/tools/act", arguments=dag, authority=ANN)
@@ -2319,7 +2319,7 @@ async def test_deep_json_shared_dag_key_naming_and_unsent_prep_timeout_regressio
         assert offloads[0] == 2
 
         # Escaped control bytes pass lower-bound walk_arguments and hit post-dumps TOOL_INPUT_BYTES check;
-        # container boundary hits walk_arguments max_bytes directly.
+        # container and dict-key boundaries hit walk_arguments max_bytes directly.
         r_escaped = await fs.exec(
             "/mcp/srv/tools/act",
             arguments={"s": "\x01" * (call_module.TOOL_INPUT_BYTES // 5 + 1)},
@@ -2328,6 +2328,8 @@ async def test_deep_json_shared_dag_key_naming_and_unsent_prep_timeout_regressio
         assert (r_escaped.exit_code, r_escaped.errors[0].kind) == (137, ErrorKind.budget_exhausted)
         container_issue = tool_input_module.walk_arguments({"a": {}}, value_cap=None, char_cap=None, max_bytes=6)
         assert container_issue == tool_input_module.ArgumentIssue((), "input_budget")
+        key_issue = tool_input_module.walk_arguments({"abcdef": 1}, value_cap=None, char_cap=None, max_bytes=5)
+        assert key_issue == tool_input_module.ArgumentIssue((), "input_budget")
         monkeypatch.setattr(call_module, "run_in_tool_thread", orig_run_thread)
 
         # 3. Key-naming on --json NaN, surrogate value, surrogate key (no value leak), and >4300-digit int.

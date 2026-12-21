@@ -5,7 +5,9 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import math
 import re
+import shlex
 import tomllib
 from collections import Counter
 from typing import TYPE_CHECKING, NamedTuple
@@ -23,6 +25,7 @@ if TYPE_CHECKING:
 Ladder = tuple[tuple[str, ...], ...]
 
 SRC = REPO / "src" / "vfs"
+TESTS = REPO / "tests"
 CRATE = REPO / "crates" / "vfs-core" / "src"
 STANDARDS = REPO / "context" / "standards"
 SKILLS = REPO / ".claude" / "skills"
@@ -35,6 +38,13 @@ TEST_COMPOSE = REPO / "docker" / "compose.test.yml"
 EPHEMERAL_PORT_FLOOR = 32768
 # A test server listens on this base plus its Postgres major version: 15415 for 15, 15419 for 19.
 TEST_PORT_BASE = 15400
+
+_SYNTHETIC_TIMEOUT_HELPER = "_synthetic_subsecond_timeout_cases"
+_TIMEOUT_DURATION_RE = re.compile(r"^\+?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?([smhd])?$")
+_DURATION_UNITS: dict[str | None, float] = {None: 1.0, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+_SHELL_SEPARATORS = frozenset({";", "|", "||", "&", "&&", "(", ")"})
+_TIMEOUT_NO_ARG_LONG_FLAGS = frozenset({"--verbose", "--preserve-status", "--foreground"})
+_TIMEOUT_ARG_LONG_FLAGS = frozenset({"--signal", "--kill-after"})
 
 DOCUMENT_CITATION = re.compile(r"\b(spec|ADR|story) [0-9]{3}\b")
 # The answer type and the row every verb once shared, with the names that went with them.
@@ -335,6 +345,40 @@ def path_side_faults(sites: list[PathSite], listed: dict[str, dict[str, tuple[st
                 for site, word in zip(here, said, strict=True)
                 if word not in ("live", "deleted", "both") or (site.marked or "both") != word
             ]
+    return faults
+
+
+def subsecond_shell_timeout_faults(tests_root: Path = TESTS) -> list[str]:
+    """Each strictly positive sub-second shell ``timeout`` command in Python test literals or shell test cases.
+
+    Scans AST string literals in ``tests/**/*.py`` and command lines in ``tests/shell/cases/**/*.sh``,
+    excluding ``tests/fixtures/`` and exempting ``_synthetic_subsecond_timeout_cases`` inside this module.
+    """
+    fixtures = tests_root / "fixtures"
+    self_path = (REPO / "tests" / "lint" / "test_code_shape.py").resolve()
+    faults: list[str] = []
+    for path in sorted(tests_root.rglob("*.py")):
+        if path.is_relative_to(fixtures):
+            continue
+        shown = str(path.relative_to(REPO)) if path.is_relative_to(REPO) else str(path.relative_to(tests_root))
+        exempt = _SYNTHETIC_TIMEOUT_HELPER if path.resolve() == self_path else None
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        faults.extend(
+            f"{shown}:{lineno}: sub-second shell timeout {duration!r}"
+            for lineno, text in _python_string_literals(tree, exempt_function=exempt)
+            for duration in _subsecond_timeout_hits_in_text(text)
+        )
+    shell_cases = tests_root / "shell" / "cases"
+    if shell_cases.exists():
+        for path in sorted(shell_cases.rglob("*.sh")):
+            if path.is_relative_to(fixtures):
+                continue
+            shown = str(path.relative_to(REPO)) if path.is_relative_to(REPO) else str(path.relative_to(tests_root))
+            faults.extend(
+                f"{shown}:{lineno}: sub-second shell timeout {duration!r}"
+                for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+                for duration in _subsecond_timeout_hits_in_text(line)
+            )
     return faults
 
 
@@ -828,6 +872,29 @@ def test_the_test_databases_listen_below_the_ephemeral_range_on_one_rule() -> No
         assert int(row["port"]) == port, f"the matrix names {row['port']} for {row['service']}, which is on {port}"
 
 
+def test_no_subsecond_shell_timeout_in_tests(tmp_path: Path) -> None:
+    """No Python test string literal or shell case runs ``timeout`` with a duration strictly inside ``(0, 1)`` s."""
+    rejected, accepted, fstring_source = _synthetic_subsecond_timeout_cases()
+    for cmd in rejected:
+        assert _subsecond_timeout_hits_in_text(cmd), f"expected sub-second timeout rejection for {cmd!r}"
+    for cmd in accepted:
+        assert _subsecond_timeout_hits_in_text(cmd) == [], f"unexpected sub-second timeout rejection for {cmd!r}"
+
+    # Verify the tree walker scans .py literals (including f-strings) and shell/cases/*.sh while excluding fixtures/.
+    synthetic_py = tmp_path / "test_sample.py"
+    synthetic_py.write_text(f"CMD = {rejected[0]!r}\n{fstring_source}\nOK = {accepted[0]!r}\n", encoding="utf-8")
+    synthetic_sh = tmp_path / "shell" / "cases" / "bad.sh"
+    synthetic_sh.parent.mkdir(parents=True)
+    synthetic_sh.write_text(f"# {rejected[0]}\n{rejected[1]}\n{accepted[0]}\n", encoding="utf-8")
+    synthetic_fixture = tmp_path / "fixtures" / "ignored.py"
+    synthetic_fixture.parent.mkdir(parents=True)
+    synthetic_fixture.write_text(f"IGNORED = {rejected[0]!r}\n", encoding="utf-8")
+    assert len(subsecond_shell_timeout_faults(tmp_path)) == 3
+
+    faults = subsecond_shell_timeout_faults()
+    assert not faults, "\n".join(faults)
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -1004,3 +1071,162 @@ def _inside_conflict(node: ast.AST, nodes: list[ast.AST]) -> bool:
         and call.func.attr == "on_conflict_do_update"
     ]
     return any(node is inner for call in conflicts for inner in ast.walk(call))
+
+
+def _synthetic_subsecond_timeout_cases() -> tuple[tuple[str, ...], tuple[str, ...], str]:
+    """Synthetic shell timeout strings used to verify the sub-second timeout lint rule."""
+    rejected = (
+        "timeout 0.05",
+        "timeout -v 0.05",
+        "timeout --verbose 0.05 ./hang.sh",
+        "timeout --foreground 0.05 ./hang.sh",
+        "timeout -s KILL 0.05",
+        "timeout -sKILL 0.05",
+        "timeout --signal KILL 0.05",
+        "timeout --signal=KILL 0.05",
+        "timeout --preserve-status 0.05s",
+        "timeout -k 1 0.05 ./hang.sh",
+        "timeout -k1 0.05 ./hang.sh",
+        "timeout --kill-after=1 0.05 ./hang.sh",
+        "timeout --kill-after 1 0.05 ./hang.sh",
+        "timeout -- 0.05",
+        "timeout 0.005m ./hang.sh",
+        "timeout 0.0001h ./hang.sh",
+        "timeout 0.00001d ./hang.sh",
+        "printf x | timeout 0.05 ./hang.sh",
+        "bash -c 'timeout 0.05 ./hang.sh'",
+    )
+    accepted = (
+        "timeout 0 true",
+        "timeout 0s true",
+        "timeout 60",
+        "timeout 1s",
+        "timeout 0.5m ./hang.sh",
+        "timeout -k 0.05 60 ./hang.sh",
+        "timeout -k0.05 60 ./hang.sh",
+        "timeout --kill-after=0.05 60 ./hang.sh",
+        "timeout --kill-after 0.05 60 ./hang.sh",
+    )
+    fstring_source = 'FCMD = f"timeout -s {sig} 0.05 ./hang.sh"'
+    return rejected, accepted, fstring_source
+
+
+def _python_string_literals(
+    tree: ast.AST,
+    *,
+    exempt_function: str | None = None,
+) -> Iterator[tuple[int, str]]:
+    """Yield ``(lineno, text)`` for every string literal and f-string in *tree*, skipping *exempt_function*."""
+    stack: list[ast.AST] = list(reversed(list(ast.iter_child_nodes(tree))))
+    while stack:
+        node = stack.pop()
+        if exempt_function is not None and isinstance(node, ast.FunctionDef) and node.name == exempt_function:
+            continue
+        if isinstance(node, ast.JoinedStr):
+            parts: list[str] = []
+            for value in node.values:
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    parts.append(value.value)
+                elif isinstance(value, ast.FormattedValue):
+                    parts.append("__EXPR__")
+                    stack.append(value.value)
+            yield node.lineno, "".join(parts)
+            continue
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            yield node.lineno, node.value
+            continue
+        stack.extend(reversed(list(ast.iter_child_nodes(node))))
+
+
+def _shell_tokens(line: str) -> list[str]:
+    """Split one shell line into tokens, ignoring shell comments and falling back on unmatched quotes."""
+    if line.lstrip().startswith("#"):
+        return []
+    try:
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        return list(lexer)
+    except ValueError:
+        return re.findall(r"[|&;()<>]+|\S+", line)
+
+
+def _subsecond_timeout_hits_in_text(text: str) -> list[str]:
+    """Return every strictly positive sub-second duration token passed to a shell ``timeout`` command in *text*."""
+    if "timeout" not in text:
+        return []
+    hits: list[str] = []
+    for line in text.splitlines():
+        if "timeout" not in line:
+            continue
+        hits.extend(_subsecond_timeout_hits_in_tokens(_shell_tokens(line), source=line))
+    return hits
+
+
+def _subsecond_timeout_hits_in_tokens(tokens: list[str], *, source: str) -> list[str]:
+    """Scan *tokens* for ``timeout`` invocations whose parsed duration satisfies ``0 < seconds < 1.0``."""
+    hits: list[str] = []
+    for index, token in enumerate(tokens):
+        if token != source and "timeout" in token and any(ch.isspace() for ch in token):
+            hits.extend(_subsecond_timeout_hits_in_text(token))
+        if token != "timeout" and not token.endswith("/timeout"):
+            continue
+        duration_token = _timeout_duration_token(tokens, index + 1)
+        if duration_token is None:
+            continue
+        seconds = _parse_timeout_duration(duration_token)
+        if seconds is not None and 0.0 < seconds < 1.0:
+            hits.append(duration_token)
+    return hits
+
+
+def _timeout_duration_token(tokens: list[str], start: int) -> str | None:
+    """Skip GNU ``timeout`` option flags starting at *start* and return the duration operand token, if any."""
+    idx = start
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok in _SHELL_SEPARATORS:
+            return None
+        if tok == "--":
+            idx += 1
+            break
+        if tok in _TIMEOUT_NO_ARG_LONG_FLAGS:
+            idx += 1
+            continue
+        if tok in _TIMEOUT_ARG_LONG_FLAGS:
+            idx += 2
+            continue
+        if any(tok.startswith(f"{flag}=") for flag in _TIMEOUT_ARG_LONG_FLAGS):
+            idx += 1
+            continue
+        if tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
+            consumed_next, valid = _parse_timeout_short_cluster(tok[1:])
+            if not valid:
+                return None
+            idx += 2 if consumed_next else 1
+            continue
+        break
+    if idx >= len(tokens) or tokens[idx] in _SHELL_SEPARATORS:
+        return None
+    return tokens[idx]
+
+
+def _parse_timeout_short_cluster(chars: str) -> tuple[bool, bool]:
+    """Parse short flags after ``-`` for ``timeout``: ``-v`` (no arg) and ``-s``/``-k`` (arg glued or next token)."""
+    for pos, ch in enumerate(chars):
+        if ch == "v":
+            continue
+        if ch in ("s", "k"):
+            return (pos == len(chars) - 1, True)
+        return (False, False)
+    return (False, True)
+
+
+def _parse_timeout_duration(token: str) -> float | None:
+    """Return *token* in seconds if it is a GNU ``timeout`` duration (optional ``s``/``m``/``h``/``d`` suffix)."""
+    match = _TIMEOUT_DURATION_RE.fullmatch(token)
+    if match is None:
+        return None
+    unit = match.group(1)
+    number = token[:-1] if unit is not None else token
+    seconds = float(number) * _DURATION_UNITS[unit]
+    return seconds if math.isfinite(seconds) else None
