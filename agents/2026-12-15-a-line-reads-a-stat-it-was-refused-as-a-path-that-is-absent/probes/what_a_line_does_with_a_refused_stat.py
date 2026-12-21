@@ -39,32 +39,35 @@ def shown(run) -> str:  # noqa: ANN001
 
 async def main() -> None:
     fs = AsyncVirtualFileSystem()
-    await fs.mkdir("/work", authority=SYSTEM)
-    await fs.write(path="/work/f.txt", content="text\n", authority=SYSTEM)
+    try:
+        await fs.mkdir("/work", authority=SYSTEM)
+        await fs.write(path="/work/f.txt", content="text\n", authority=SYSTEM)
 
-    print("a line entered with no hop left, so each `stat`, `ls` and `glob` it asks is refused:")
-    for line in LINES:
-        token = base._hop_budget.set(0)
-        try:
-            run = await fs.cli(line, authority=ANN)
-        finally:
-            base._hop_budget.reset(token)
-        print(f"  {line}: {shown(run)}")
-
-    print("\na refusal of each kind stood in for the answer of `stat`:")
-    real = fs.stat
-    for kind in KINDS:
-
-        async def refused(*args, kind=kind, **kwargs):  # noqa: ANN002, ANN003, ANN202
-            return ANSWERS["stat"](ops=("stat",), errors=[classified(kind, detail="stood in by the probe")])
-
-        fs.stat = refused  # type: ignore[method-assign]
-        try:
-            for line in ("[ -f /work/f.txt ]; echo $?", "[ -e /work/f.txt ] || echo first-run", "ls /work/f.txt"):
+        print("a line entered with no hop left, so each `stat`, `ls` and `glob` it asks is refused:")
+        for line in LINES:
+            token = base._hop_budget.set(0)
+            try:
                 run = await fs.cli(line, authority=ANN)
-                print(f"  {kind.value}, {line}: {shown(run)}")
-        finally:
-            fs.stat = real  # type: ignore[method-assign]
+            finally:
+                base._hop_budget.reset(token)
+            print(f"  {line}: {shown(run)}")
+
+        print("\na refusal of each kind stood in for the answer of `stat`:")
+        real = fs.stat
+        for kind in KINDS:
+
+            async def refused(*args, kind=kind, **kwargs):  # noqa: ANN002, ANN003, ANN202
+                return ANSWERS["stat"](ops=("stat",), errors=[classified(kind, detail="stood in by the probe")])
+
+            fs.stat = refused  # type: ignore[method-assign]
+            try:
+                for line in ("[ -f /work/f.txt ]; echo $?", "[ -e /work/f.txt ] || echo first-run", "ls /work/f.txt"):
+                    run = await fs.cli(line, authority=ANN)
+                    print(f"  {kind.value}, {line}: {shown(run)}")
+            finally:
+                fs.stat = real  # type: ignore[method-assign]
+    finally:
+        await fs.close()
 
 
 asyncio.run(main())
