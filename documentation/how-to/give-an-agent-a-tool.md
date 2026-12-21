@@ -234,7 +234,7 @@ hidden = await fs.traverse(
 assert hidden.paths == ("/skills/count/SKILL.md",)
 ```
 
-A tool's node is the tool's own row, a file of the root storage, by the caller's rung, as `stat` of its path answers it. A tool the caller may not list is in no walk, and neither is anything reached only through it. A caller holds at most `read` at a tool's path, so a caller links a file to a tool and never a tool to a file. An edge to a tool is an edge to a file: `remove_tool` moves the tool's entry to the trash, no walk shows the edge while the entry is deleted, and a restore of the entry by the system returns it. `rmedge` removes such an edge as it removes any edge, whether or not the entry is live:
+A tool's node is the tool's own row, a file of the root storage, by the caller's rung, as `stat` of its path answers it. A tool the caller may not list is in no walk, and neither is anything reached only through it. A caller holds at most `read` at a tool's path, so a caller links a file to a tool and never a tool to a file. An edge to a tool is an edge to a file: `remove_tool` moves the tool's entry to the trash, no walk shows the edge while the entry is deleted, and a restore of the entry by the system returns it. `rmedge` removes an edge between live entries, as it does for any file:
 
 ```python
 await fs.remove_tool("word_count")
@@ -242,6 +242,10 @@ gone = await fs.traverse(
     "outbound", "/skills/count/SKILL.md", authority=ada
 )
 assert gone.paths == ("/skills/count/SKILL.md",)
+
+# Restoring the entry brings the edge back; rmedge removes it.
+await fs.restore("/bin/word_count", authority=system)
+fs.add_tool(word_count)
 removed = await fs.rmedge(
     source="/skills/count/SKILL.md",
     target="/bin/word_count",
@@ -249,7 +253,6 @@ removed = await fs.rmedge(
     authority=ada,
 )
 assert removed.rows[0].status == "deleted"
-fs.add_tool(word_count)
 ```
 
 ## Step 9: Let an Agent Find a Tool

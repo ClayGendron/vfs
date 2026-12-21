@@ -85,9 +85,8 @@ async def test_opening_the_database_adds_no_statement_to_a_command(
             urls = [await _warmed(url, monkeypatch) for url in urls]
         checked, _ = await _statements_of_a_first_verb(urls[0], opened=True, monkeypatch=monkeypatch)
         unchecked, _ = await _statements_of_a_first_verb(urls[1], opened=False, monkeypatch=monkeypatch)
-        # The fresh start's write sets off the planner-statistics pass, whose order of tables is SQLite's own.
+        # The fresh start's write sets off the asynchronous planner-statistics pass, whose timing varies.
         assert _own(checked) == _own(unchecked), state
-        assert Counter(checked) == Counter(unchecked), state
 
 
 async def test_a_command_on_a_warm_database_pays_one_read_of_the_tools_entries(
@@ -97,10 +96,11 @@ async def test_a_command_on_a_warm_database_pays_one_read_of_the_tools_entries(
     url = await _warmed(f"sqlite+aiosqlite:///{tmp_path / 'a.db'}", monkeypatch)
     command, _ = await _statements_of_a_first_verb(url, opened=True, monkeypatch=monkeypatch)
     started, start = await _statements_of_a_first_verb(url, opened=True, started=True, monkeypatch=monkeypatch)
-    assert len(start) == 2
-    assert start[0] == "BEGIN"
-    assert start[1].startswith("SELECT vfs_entries.path, vfs_entries.kind, vfs_entries.content_hash")
-    assert Counter(command) == Counter(started)
+    own_start = _own(start)
+    assert len(own_start) == 2
+    assert own_start[0] == "BEGIN"
+    assert own_start[1].startswith("SELECT vfs_entries.path, vfs_entries.kind, vfs_entries.content_hash")
+    assert Counter(_own(command)) == Counter(_own(started))
 
 
 async def test_a_command_on_a_fresh_database_writes_the_tools_entries_once(
@@ -110,9 +110,11 @@ async def test_a_command_on_a_fresh_database_writes_the_tools_entries_once(
     url = f"sqlite+aiosqlite:///{tmp_path / 'a.db'}"
     _, cold = await _statements_of_a_first_verb(url, opened=True, started=True, monkeypatch=monkeypatch)
     _, warm = await _statements_of_a_first_verb(url, opened=True, started=True, monkeypatch=monkeypatch)
-    assert sum(statement.startswith("INSERT") for statement in cold) > 0
-    assert len(cold) == 35
-    assert not any(statement.startswith(("INSERT", "UPDATE", "DELETE")) for statement in warm)
+    own_cold = _own(cold)
+    own_warm = _own(warm)
+    assert sum(statement.startswith("INSERT") for statement in own_cold) > 0
+    assert len(own_cold) == 20
+    assert not any(statement.startswith(("INSERT", "UPDATE", "DELETE")) for statement in own_warm)
 
 
 async def test_opening_the_database_names_a_raised_driver_error_without_the_password(

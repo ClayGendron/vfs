@@ -987,7 +987,9 @@ class AsyncVirtualFileSystem(Kernel):
     async def close(self) -> None:
         """Release every resource this process holds for the file tree.
 
-        The mount table is emptied first, so every later verb is refused as closed. Each storage that a
+        The mount table is emptied first, so every later verb is refused as closed. Any running
+        ``/bin`` tools start is cancelled and waited on for up to ``close_timeout`` seconds before
+        storage disposal begins, so no storage is closed under an in-flight start. Each storage that a
         :term:`mount` owns and that has a ``close`` is then closed once, however many mounts hold the
         same object, and so is one whose ``remove_mount`` is still deleting its directory. The storages
         are closed at the same time, each within ``close_timeout`` seconds. A storage that speaks to a
@@ -1013,27 +1015,26 @@ class AsyncVirtualFileSystem(Kernel):
             self._mounts = {}
             self._rebuild_sorted_mounts()
             mcp_targets = self._mcp.drain_for_close()
+            targets = dict(self._stranded_disposals)
+            for mount in mounts:
+                if mount.owned and isinstance(mount.storage, SupportsClose):
+                    targets.setdefault(id(mount.storage), mount.storage)
+            targets.setdefault(id(self._kernel_store), self._kernel_store)
+            # Parked before any await so cancellation during shutdown leaves every
+            # owned storage reachable for a retry close() instead of leaking engines.
+            self._stranded_disposals = targets
         self._left_tool_tasks.cancel_all()
         for running in tuple(self._tools_running):
             running.cancel()
-        # A cancelled start ends its storage call first, so the storage is closed only after it.
-        if self._tools_running:
-            await asyncio.wait(tuple(self._tools_running), timeout=self._close_timeout)
         if self._tool_vectors is not None:
             self._tool_vectors.cancel()
         for budget in self._mcp_budgets.values():
             budget.vectors.cancel()
         for owner in mcp_targets.values():
             owner.signal_stop()
-
-        targets = dict(self._stranded_disposals)
-        for mount in mounts:
-            if mount.owned and isinstance(mount.storage, SupportsClose):
-                targets.setdefault(id(mount.storage), mount.storage)
-        targets.setdefault(id(self._kernel_store), self._kernel_store)
-        # Parked before disposal so a cancelled gather leaves the snapshot
-        # reachable — the retry drains it instead of leaking the engines.
-        self._stranded_disposals = targets
+        # A cancelled start ends its storage call first, so the storage is closed only after it.
+        if self._tools_running:
+            await asyncio.wait(tuple(self._tools_running), timeout=self._close_timeout)
 
         async def _close_one(target: StorageBackend | KernelStore) -> None:
             if isinstance(target, KernelStore):
@@ -2893,9 +2894,10 @@ class AsyncVirtualFileSystem(Kernel):
         one :term:`mount`, or the edge is refused with ``cross_mount``. The gate must allow a write at
         the path of each end.
 
-        An end may be a tool's path, as for :meth:`mkedge`. The source needs ``contribute`` there,
-        whether or not a tool has the name now, so an edge that outlived its tool can be removed. A
-        target the caller may not list is answered as an edge that is not there.
+        An end may be a tool's path, as for :meth:`mkedge`. Beneath ``/bin``, ``rmedge`` acts on live
+        entries as for any file. Beneath ``/mcp``, the source needs ``contribute`` at the tool's path
+        whether or not the server lists the tool now, so an edge that outlived its listing can be
+        removed; a target the caller may not list is answered as an edge that is not there.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
@@ -6554,7 +6556,7 @@ class AsyncVirtualFileSystem(Kernel):
     async def _check_shadowed_views(self, mount: Mount) -> None:
         """Warn once per database root storage for each live row stored at a root view's name.
 
-        The question is one glob of the five literal names, each arm an equality on the path key: five keys,
+        The question is one glob of the four literal names, each arm an equality on the path key: four keys,
         whatever the size of the storage. An attempt that fails is tried again by the next call; the calls
         that waited on it share its outcome rather than each asking in turn.
         """
