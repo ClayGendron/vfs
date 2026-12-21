@@ -1225,6 +1225,14 @@ async def test_owner_edge_cases_for_reconnect_stop_timeout_and_pending_cmds(
     with pytest.raises(asyncio.CancelledError):
         await start_task
 
+    entered_cancel.clear()
+    owner5 = owner_module.create_owner("maps5", owner_module.HttpTarget("https://maps.example/mcp"))
+    stop_start_task = asyncio.create_task(owner5.start())
+    await asyncio.wait_for(entered_cancel.wait(), timeout=2.0)
+    owner5.signal_stop()
+    with pytest.raises(RuntimeError, match="MCP server owner stopped"):
+        await stop_start_task
+
 
 async def test_call_tool_and_freshness_edge_branches(monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise ensure_fresh_snapshot, call_tool, _run_call_cmd, _run_claim_commit, and _fail_disconnected_cmd edges."""

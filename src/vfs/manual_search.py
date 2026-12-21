@@ -447,6 +447,7 @@ class QueryVector:
             self._waiting -= 1
             if not self._waiting and not task.done():
                 task.cancel()
+                self._task = None
 
     async def _embed(self) -> list[float] | None:
         try:

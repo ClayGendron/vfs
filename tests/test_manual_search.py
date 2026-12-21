@@ -222,6 +222,7 @@ class _Capped:
         self.queries = 0
         self.fail_batches: set[int] = set()
         self.estimate_fails = False
+        self.yield_on_cancel = False
 
     def estimate_tokens(self, text: str) -> int:
         if self.estimate_fails:
@@ -231,7 +232,12 @@ class _Capped:
     async def embed_query(self, text: str) -> list[float]:
         self.queries += 1
         if self.query_hold is not None:
-            await self.query_hold.wait()
+            try:
+                await self.query_hold.wait()
+            except asyncio.CancelledError:
+                if self.yield_on_cancel:
+                    await asyncio.sleep(0)
+                raise
         return [1.0, 0.0]
 
     async def embed_documents(self, texts: Sequence[str]) -> Embedded:
@@ -297,6 +303,21 @@ async def test_a_query_vector_is_cancelled_once_no_head_waits_on_it() -> None:
     provider.query_hold.set()
     assert await alone.get() == [1.0, 0.0]
     assert provider.queries == 3
+
+
+async def test_a_query_vector_starts_fresh_while_a_cancelled_embed_is_still_unwinding() -> None:
+    provider = _Capped()
+    provider.query_hold = asyncio.Event()
+    provider.yield_on_cancel = True
+    alone = QueryVector(provider, "count")
+    waiter = asyncio.create_task(alone.get())
+    await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    provider.query_hold.set()
+    assert await alone.get() == [1.0, 0.0]
+    assert provider.queries == 2
 
 
 async def test_a_batch_that_succeeds_resets_the_providers_wait(caplog: pytest.LogCaptureFixture) -> None:

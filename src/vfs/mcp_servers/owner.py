@@ -296,12 +296,10 @@ class ServerOwner:
         self._initial_ready = loop.create_future()
         self._owner_task = asyncio.create_task(self._run(), name=f"vfs-mcp-owner-{self._name}")
         try:
-            await asyncio.shield(self._initial_ready)
+            await self._initial_ready
         except asyncio.CancelledError:
             self.signal_stop()
             await self._join_unshielded()
-            if self._initial_ready.done() and not self._initial_ready.cancelled():
-                self._initial_ready.exception()
             raise
         except Exception:
             await self._join_unshielded()

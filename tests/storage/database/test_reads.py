@@ -1470,6 +1470,9 @@ class TestVidCost:
         first_stat = len(_own(statements))
         event.remove(storage._host.engine.sync_engine, "before_cursor_execute", statements.recorder)
         # The start writes the tools' entries, so the rebuild indexes them as it indexes the files.
+        await fs._tools_ready()
+        if fs._tools_start is not None:
+            await fs._tools_start[1]
         assert (await fs.stat(path="/bin", authority=system)).success is True
         assert (await storage.rebuild()).success is True
         await storage._host.settle_statistics()
@@ -1486,7 +1489,7 @@ class TestVidCost:
         expected = {"stat": 1, "read": 1, "ls": 2, "tree": 2, "glob": 1, "grep": 8, "search": 8, "traverse": 3}
         assert counts == expected
         assert first_stat == expected["stat"] + 1
-        await storage.close()
+        await fs.close()
 
     @pytest.mark.slow
     async def test_a_listing_mints_once_for_each_row(self, tmp_path, monkeypatch) -> None:
