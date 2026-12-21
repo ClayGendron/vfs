@@ -28,7 +28,7 @@ from vfs.mcp_servers.pool import OPEN_TIMEOUT_DETAIL, PoolRefusal
 from vfs.models import EdgeRow, Entry, Node
 from vfs.paths import METADATA_ROOT, Path, face_address, seam_address, view_name
 from vfs.result_errors import TARGET_KEY
-from vfs.results import ErrorKind, Graph, ResultError, Rows, classified
+from vfs.results import ErrorKind, Graph, ResultError, Rows, Severity, classified
 from vfs.storage.grants import LEVEL_RANK
 from vfs.views import ask_rungs, root_rights_mode
 
@@ -183,6 +183,8 @@ async def shown_walk(
     no tool the caller may list is removed with its edges, and what is
     then no longer reached is removed too, each depth counted again. A
     walk that holds no such node asks nothing and is answered as it is.
+    Where the question of their rungs fails, every tool it asked about is
+    removed and the failure stands on the answer as a warning.
     """
     anchors = [node for node in graph.nodes if _beneath_meta(node.path)]
     reached = {node.path for node in graph.nodes}
@@ -192,8 +194,11 @@ async def shown_walk(
     rungs = dict(proven)
     asked = sorted({node.path for node in anchors} - rungs.keys())
     answered = await _rungs(mount, asked, who) if asked else {}
+    unanswered: list[ResultError] = []
     if isinstance(answered, dict):
         rungs.update(answered)
+    else:
+        unanswered = [error.model_copy(update={"severity": Severity.warning}) for error in answered]
     shown: dict[Path, Node] = {}
     for node in anchors:
         dressed = _tool_node(tools, node.path, rungs.get(node.path, "none"), columns, node.depth)
@@ -218,7 +223,8 @@ async def shown_walk(
     ]
     if len(shown) < len(anchors):
         nodes, edges = _walked_again(nodes, edges, seeds, method)
-    return _errors_at_face(graph.model_copy(update={"nodes": tuple(nodes), "edges": tuple(edges)}))
+    update = {"nodes": tuple(nodes), "edges": tuple(edges), "errors": [*graph.errors, *unanswered]}
+    return _errors_at_face(graph.model_copy(update=update))
 
 
 # ---------------------------------------------------------------------------

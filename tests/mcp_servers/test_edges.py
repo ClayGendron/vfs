@@ -16,7 +16,7 @@ from vfs.mcp_servers import transport as transport_module
 from vfs.mcp_servers.snapshot import build_snapshot
 from vfs.models import Change, Edge
 from vfs.paths import Path
-from vfs.results import ErrorKind, Graph, Outcome, Rows, classified
+from vfs.results import ErrorKind, Graph, Outcome, Rows, Rungs, Severity, classified
 from vfs.tool_edges import TOOL_END_DETAIL
 
 if TYPE_CHECKING:
@@ -224,6 +224,33 @@ async def test_a_servers_tool_whose_right_is_revoked_during_a_walk_is_not_shown(
     cast("Any", storage).traverse = revoked_after
     # The storage reached the anchor; the kernel's question, asked after the revoke, shows the lower rung.
     assert _walked(await fs.traverse("outbound", "/docs/a.md", authority=ANN)) == ({"/docs/a.md": 0}, [])
+    await fs.close()
+
+
+async def test_a_walk_whose_rights_question_fails_says_so_beside_the_files_it_reached() -> None:
+    """Mutant: treat every tool as hidden when no rung was answered, and answer the files as the whole walk."""
+    fs, storage, _owner = await _closed()
+    assert (await fs.grant("/mcp/maps", "ann", "list", authority=SYSTEM)).success
+    for source, target in (("/docs/a.md", TOOL), (TOOL, "/docs/b.md")):
+        assert (await fs.mkedge(source=source, target=target, edge_type="uses", authority=SYSTEM)).success
+    whole = await fs.traverse("outbound", "/docs/a.md", depth=2, authority=ANN)
+    assert (_walked(whole)[0], whole.errors) == ({"/docs/a.md": 0, TOOL: 1, "/docs/b.md": 2}, [])
+
+    async def refused(**_kwargs: Any) -> Rungs:
+        away = classified(ErrorKind.backend_unavailable, Path("/"), detail="the grants cannot be read")
+        return Rungs(ops=("rungs_at",), errors=[away])
+
+    cast("Any", storage).rungs_at = refused
+    cut = await fs.traverse("outbound", "/docs/a.md", depth=2, authority=ANN)
+    assert _walked(cut) == ({"/docs/a.md": 0}, [])
+    [warning] = cut.errors
+    assert (warning.kind, warning.severity, str(warning.path)) == (
+        ErrorKind.backend_unavailable,
+        Severity.warning,
+        "/",
+    )
+    # No walk that reached no tool asks the question, so none carries its failure.
+    assert (await fs.traverse("outbound", "/docs/b.md", authority=ANN)).errors == []
     await fs.close()
 
 
