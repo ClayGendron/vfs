@@ -348,7 +348,7 @@ async def test_the_seventeenth_read_waits_for_a_place(monkeypatch: pytest.Monkey
     srv = Server("maps", on_list_resources=on_list_resources, on_read_resource=on_read_resource)
     _patch_server(monkeypatch, lambda _t: srv)
 
-    fs = AsyncVirtualFileSystem(shell_budgets={"deadline_ms": 5_000})
+    fs = AsyncVirtualFileSystem()
     try:
         await fs.add_mcp("maps", "https://maps.example/mcp")
         alice = Authority.of(Principal("alice"))
