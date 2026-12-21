@@ -63,6 +63,8 @@ _BODY: Final = frozenset({"content", "data", "content_hash"})
 tells two files at one version apart."""
 
 _LOOKUP_KIND: Final[dict[str, str]] = {"directory": "directory"}
+# Module-level timeout seam so tests can trigger exec expiry deterministically without racing a wall clock.
+_exec_timeout = asyncio.timeout
 
 
 class InterpreterRunner(Protocol):
@@ -537,7 +539,7 @@ class ExecRunner:
             )
         )
         if timeout_ms is not None:
-            scope = asyncio.timeout(timeout_ms / 1000.0)
+            scope = _exec_timeout(timeout_ms / 1000.0)
             try:
                 async with scope:
                     streams = await coro
