@@ -226,7 +226,9 @@ async def test_remove_and_close_join_every_owner_within_one_timeout(monkeypatch:
         for name in ("ann", "ben", "cat"):
             assert (await fs.exec(TOOL, authority=_who(name))).success
         pool = fs._mcp.pools["mail"]
+        owners = [pool.live_owner(_who(name)) for name in ("ann", "ben", "cat")]
         await fs.remove_mcp("mail")
+        assert all(owner is not None and owner.is_done for owner in owners)
         assert pool.is_done and fs.mcp_servers() == ()
         assert _deletes(server) == 3
     finally:
@@ -236,8 +238,50 @@ async def test_remove_and_close_join_every_owner_within_one_timeout(monkeypatch:
     for name in ("ann", "ben"):
         assert (await fs.exec(TOOL, authority=_who(name))).success
     pool = fs._mcp.pools["mail"]
+    owners = [pool.live_owner(_who(name)) for name in ("ann", "ben")]
     await fs.close()
+    assert all(owner is not None and owner.is_done for owner in owners)
     assert pool.is_done and _deletes(server) == 2
+
+
+class _HoldsDeletes(RecordingServer):
+    """A server that answers a session's DELETE only once :attr:`release` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = asyncio.Event()
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if request.method == "DELETE":
+            await self.release.wait()
+        return await super().handle_async_request(request)
+
+
+async def test_a_close_that_timed_out_waits_again_and_each_wait_ends_at_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _HoldsDeletes()
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    # The connection itself would take a minute to give up, so only the close's own bound can end a close.
+    monkeypatch.setattr(owner_module, "_LEAVE_MS", 60_000)
+    fs = AsyncVirtualFileSystem(close_timeout=0.05)
+    await fs.add_mcp("mail", URL, credentials=CountingStore())
+    try:
+        assert (await fs.exec(TOOL, authority=_who("ann"))).success
+        pool = fs._mcp.pools["mail"]
+        owner = pool.live_owner(_who("ann"))
+        assert owner is not None
+        with pytest.raises(TimeoutError):
+            await fs.remove_mcp("mail")
+        for _ in range(2):
+            with pytest.raises(TimeoutError):
+                await fs.close()
+            assert not owner.is_done and not pool.is_done, "a connection that still runs is not called closed"
+    finally:
+        server.release.set()
+    await _settled(lambda: pool.is_done)
+    assert owner.is_done
+    await fs.close()
 
 
 async def test_how_a_connection_ends_says_what_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -292,7 +336,7 @@ class _FakeOwner:
     def signal_stop(self) -> None:
         self.stopped = True
 
-    async def stop(self, *, timeout: float) -> None:
+    async def stop(self, *, timeout: float | None) -> None:
         self.stopped = True
         if self.stop_gate is not None:
             await self.stop_gate.wait()

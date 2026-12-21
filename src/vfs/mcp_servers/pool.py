@@ -118,7 +118,7 @@ class PooledOwner(Protocol):
 
     def signal_stop(self) -> None: ...
 
-    async def stop(self, *, timeout: float) -> None: ...
+    async def stop(self, *, timeout: float | None) -> None: ...
 
 
 _O = TypeVar("_O", bound=PooledOwner)
@@ -444,13 +444,16 @@ class CallerPool(Generic[_O]):
                 entry.opening.cancel()
 
     async def stop(self, *, timeout: float) -> None:
-        """End every connection of the server together and join them all within *timeout* seconds."""
+        """End every connection of the server together and join them all within *timeout* seconds.
+
+        A stop that raised ``TimeoutError`` goes on, and a later one waits for what still runs.
+        """
         if self._stop_task is None:
             self.signal_stop()
             owners = [entry.owner for entry in self._entries.values() if entry.owner is not None]
             openings = [entry.opening for entry in self._entries.values() if entry.opening is not None]
             self._entries.clear()
-            self._stop_task = asyncio.create_task(self._stop_all(owners, openings, timeout))
+            self._stop_task = asyncio.create_task(self._stop_all(owners, openings))
         await asyncio.wait_for(asyncio.shield(self._stop_task), timeout=timeout)
 
     @property
@@ -725,10 +728,11 @@ class CallerPool(Generic[_O]):
         except (TimeoutError, Exception):
             _log.warning("mcp server %s: a connection did not close in time", self._name)
 
-    async def _stop_all(self, owners: list[_O], openings: list[asyncio.Task[str]], timeout: float) -> None:
+    async def _stop_all(self, owners: list[_O], openings: list[asyncio.Task[str]]) -> None:
+        """Join every owner however long it takes; each caller of :meth:`stop` waits under its own bound."""
         closing = [task for tasks in self._closing.values() for task in tasks]
         await asyncio.gather(
-            *(owner.stop(timeout=timeout) for owner in owners), *openings, *closing, return_exceptions=True
+            *(owner.stop(timeout=None) for owner in owners), *openings, *closing, return_exceptions=True
         )
 
 

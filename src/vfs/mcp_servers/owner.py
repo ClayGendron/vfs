@@ -316,8 +316,8 @@ class ServerOwner:
             with contextlib.suppress(RuntimeError):
                 scope.reschedule(-1.0)
 
-    async def stop(self, *, timeout: float) -> None:
-        """Signal the owner to stop and join it within *timeout* seconds."""
+    async def stop(self, *, timeout: float | None) -> None:
+        """Signal the owner to stop and join it within *timeout* seconds, or however long it takes for ``None``."""
         self.signal_stop()
         task = self._owner_task
         if task is None or task.done():
