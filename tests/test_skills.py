@@ -311,6 +311,8 @@ _MALFORMED: tuple[tuple[str, str, str], ...] = (
     (_manifest("name: a\ndescription: " + "[" * 900 + "]" * 900), "description", "not_text"),
     (_manifest("name: a\ndescription: 2001-99-99"), "frontmatter", "not_yaml"),
     (_manifest("name: a\ndescription: " + "9" * 5_000), "frontmatter", "not_yaml"),
+    (_manifest("name: a\ndescription: b\nx: &x {k: v}\n<<: *x"), "frontmatter", "not_yaml"),
+    (_manifest("name: a\ndescription: b\nx: &x {k: v}\ny: {z: {<<: [*x, *x]}}"), "frontmatter", "not_yaml"),
     ("\ufeff" + _manifest("name: a\ndescription: b"), "file", "byte_order_mark"),
     (_manifest("name: 123\ndescription: b"), "name", "not_text"),
     (_manifest("name: yes\ndescription: b"), "name", "not_text"),
@@ -426,6 +428,22 @@ class TestManifestFaults:
             assert faults, text
             assert not any("MARKER-word" in f.message or "MARKER:" in f.message for f in faults), faults
             assert not any("MARKER" in f.message and "MARKER-dir-not" not in f.message for f in faults), faults
+
+    @pytest.mark.parametrize("loader", [yaml.SafeLoader, getattr(yaml, "CSafeLoader", yaml.SafeLoader)])
+    def test_a_merge_key_is_refused_before_a_key_of_it_is_copied(
+        self, loader: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A merge copies every key of each mapping it names, so one alias repeated costs their product."""
+        reading = type("Reading", (skills_module._RefusesMerges, loader), {})
+        monkeypatch.setattr(skills_module, "_LOADER", reading)
+        merged = "name: a\ndescription: b\nx: &x {k: v}\n"
+        for front, line in ((merged + "<<: *x", 5), (merged + "<<: [*x, *x]", 5), (merged + "y:\n  <<: *x", 6)):
+            faults = manifest_faults(_manifest(front))
+            assert [(f.code, f.message) for f in faults] == [("not_yaml", f"is not valid YAML, near line {line}")]
+            assert manifest_head(_manifest(front)) is None
+        # An alias alone is one object named twice, and a quoted `<<` is a key like any other.
+        for front in (merged + "y: [*x, *x]", merged + "'<<': *x", merged + "=: 1"):
+            assert manifest_head(_manifest(front)) == ManifestHead("a", "b"), front
 
     def test_a_loader_that_raises_any_exception_is_a_yaml_fault(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def broken(*_args: Any, **_kwargs: Any) -> Any:
