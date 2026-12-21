@@ -1,6 +1,6 @@
 # Two tests pass or fail by the load on the machine
 
-A draft, written on 2026-12-17 and revised on 2026-12-21 against `a-tool-is-a-file-a-grant-names-and-exec-runs` at `6d7d7138`. Kind: fix; flags: touches two test files, a test-controllable timeout seam in `src/vfs/shell/host_components.py`, and a new lint rule in `tests/lint/test_code_shape.py`; changes no production runtime semantics, needs `scripts/ci.sh`, and needs no database engine legs. It is not built. It records a fault found when `scripts/ci.sh` ran on a heavily loaded machine (load 6 to 8.5 on four cores).
+A draft, written on 2026-12-17 and revised on 2026-12-21 against `a-tool-is-a-file-a-grant-names-and-exec-runs` at `6d7d7138`. Kind: fix; flags: touches two test files, a test-controllable timeout seam in `src/vfs/shell/host_components.py`, and a new lint rule in `tests/lint/test_code_shape.py`; changes no production runtime semantics, needs `scripts/ci.sh`, and needs no database engine legs. It was built on 2026-12-21 in `76d5e034`. It records a fault found when `scripts/ci.sh` ran on a heavily loaded machine (load 6 to 8.5 on four cores).
 
 ## The outcome wanted
 

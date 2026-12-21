@@ -1,6 +1,6 @@
 # `holds` asked for the level `none` answers, and does not raise
 
-A draft, written on 2026-12-15 and revised on 2026-12-21 against `a-tool-is-a-file-a-grant-names-and-exec-runs` at `6d7d7138`. Kind: fix; flags: touches the database storage backend (`DatabaseStorage.holds`), `SupportsHolds` protocol docstring, and `GrantsContract`, and needs `scripts/ci.sh`, `scripts/docs.sh check`, and the Postgres conformance legs. It is not built. It serves no story of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md); it records a fault found by [the review of part 3](../2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/plan-reviews/part-3-plan-review.md) of the tool spec, finding M3, which that part does not fix.
+A draft, written on 2026-12-15 and revised on 2026-12-21 against `a-tool-is-a-file-a-grant-names-and-exec-runs` at `6d7d7138`. Kind: fix; flags: touches the database storage backend (`DatabaseStorage.holds`), `SupportsHolds` protocol docstring, and `GrantsContract`, and needs `scripts/ci.sh`, `scripts/docs.sh check`, and the Postgres conformance legs. It was built on 2026-12-21 in `1c81c540`. It serves no story of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md); it records a fault found by [the review of part 3](../2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/plan-reviews/part-3-plan-review.md) of the tool spec, finding M3, which that part does not fix.
 
 ## The outcome wanted
 

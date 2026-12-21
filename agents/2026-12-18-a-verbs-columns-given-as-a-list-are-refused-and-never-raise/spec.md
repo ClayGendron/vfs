@@ -1,6 +1,6 @@
 # A verb's `columns` accepts a set or sequence of strings, normalized to `frozenset`, and never raises
 
-A draft, written on 2026-12-18 and revised on 2026-12-21 against `a-tool-is-a-file-a-grant-names-and-exec-runs` at `6d7d7138`. Kind: fix; flags: changes the public Python API signature of the eight `columns`-taking read verbs across all five faces, needs `scripts/ci.sh` and `scripts/docs.sh check`, needs no database engine legs, and is parallel-safe apart from overlapping edits to `src/vfs/params.py` and `src/vfs/base.py`. It is not built. It records a fault found when `tests/base/test_tools.py` was restated to the stored entries of `/bin`.
+A draft, written on 2026-12-18 and revised on 2026-12-21 against `a-tool-is-a-file-a-grant-names-and-exec-runs` at `6d7d7138`. Kind: fix; flags: changes the public Python API signature of the eight `columns`-taking read verbs across all five faces, needs `scripts/ci.sh` and `scripts/docs.sh check`, needs no database engine legs, and is parallel-safe apart from overlapping edits to `src/vfs/params.py` and `src/vfs/base.py`. It was built on 2026-12-21 in `6991d5c0`. It records a fault found when `tests/base/test_tools.py` was restated to the stored entries of `/bin`.
 
 ## The outcome wanted
 
