@@ -114,6 +114,15 @@ _tools_log: Final = TOOLS_LOGGER
 # Return kinds an async tool's conversion writes in a bounded number of characters, counted as one value each.
 _FIXED_SIZE_RETURNS: Final = (date, time, timedelta, UUID)
 
+# The errors of a refused object given a line each; the rest are counted.
+_ISSUES_SHOWN: Final = 20
+
+# Pydantic writes out every error of an object or none, so past this many only their number is given.
+_ISSUES_READ: Final = 10_000
+
+# The most characters of an error's place, of each key in it, and of its type, that a line of a refusal holds.
+_ISSUE_TEXT_CHARS: Final = 200
+
 
 # ---------------------------------------------------------------------------
 # Immutable catalogue snapshot
@@ -748,11 +757,14 @@ def _check_and_prepare(
     try:
         validated = entry.input_model.model_validate_json(checked_text, strict=True)
     except ValidationError as exc:
-        issues = tuple(
-            ArgumentIssue(err["loc"], err["type"])
-            for err in exc.errors(include_url=False, include_context=False, include_input=False)
+        total = exc.error_count()
+        listed = (
+            exc.errors(include_url=False, include_context=False, include_input=False) if total <= _ISSUES_READ else []
         )
-        return _invalid_arguments_run(entry.name, face, issues, option_labels=option_labels)
+        issues = tuple(ArgumentIssue(err["loc"], err["type"]) for err in listed[:_ISSUES_SHOWN])
+        return _invalid_arguments_run(
+            entry.name, face, issues, option_labels=option_labels, unlisted=total - len(issues)
+        )
     except ToolError as exc:
         converted = _tool_error_run(entry.name, face, exc)
         if converted.failed_tb is not None:
@@ -1026,18 +1038,27 @@ def _invalid_arguments_run(
     issues: Sequence[ArgumentIssue],
     *,
     option_labels: Mapping[str, str] | None = None,
+    unlisted: int = 0,
 ) -> Run:
-    """Build a status-2 ``Run`` naming only the tool, each argument path (and option on word calls), and error type."""
+    """Build a status-2 ``Run`` naming only the tool, each argument path (and option on word calls), and error type.
+
+    The last line counts the *unlisted* errors. A path is made of the caller's own keys, so a long one is cut.
+    """
     lines: list[str] = []
     for issue in issues:
-        loc_str = ".".join(str(part) for part in issue.loc)
+        loc_str = _shortened(".".join(_shortened(str(part)) for part in issue.loc))
         opt = option_labels.get(issue.loc[0]) if option_labels and issue.loc and isinstance(issue.loc[0], str) else None
+        err_type = _shortened(issue.err_type)
         if loc_str and opt is not None:
-            lines.append(f"{tool_name}: {loc_str} ({opt}): {issue.err_type}")
+            lines.append(f"{tool_name}: {loc_str} ({opt}): {err_type}")
         elif loc_str:
-            lines.append(f"{tool_name}: {loc_str}: {issue.err_type}")
+            lines.append(f"{tool_name}: {loc_str}: {err_type}")
         else:
-            lines.append(f"{tool_name}: {issue.err_type}")
+            lines.append(f"{tool_name}: {err_type}")
+    if unlisted:
+        lines.append(
+            f"{tool_name}: and {unlisted} more" if lines else f"{tool_name}: {unlisted} errors, too many to list"
+        )
     stderr = "\n".join(lines) + "\n"
     detail = "; ".join(lines)
     return Run(
@@ -1047,6 +1068,14 @@ def _invalid_arguments_run(
         stderr=stderr,
         exit_code=2,
     )
+
+
+def _shortened(text: str) -> str:
+    """Return *text* whole when it is short, else its two ends around an ellipsis, so a last index still shows."""
+    if len(text) <= _ISSUE_TEXT_CHARS:
+        return text
+    tail = _ISSUE_TEXT_CHARS // 4
+    return f"{text[: _ISSUE_TEXT_CHARS - tail - 1]}…{text[-tail:]}"
 
 
 def _tool_error_run(tool_name: str, face: Path, error: ToolError) -> _ConvertedRun:

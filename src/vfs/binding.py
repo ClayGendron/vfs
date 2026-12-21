@@ -38,6 +38,9 @@ INPUT_HINT_LINE: Final = (
 _USABLE_NAME_RE: Final = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]*\Z", re.ASCII)
 _ALIAS_BOUNDARY_RE: Final = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", re.ASCII)
 
+# The longest unknown option a refusal names by its text; a longer one is named by its place.
+_NAMED_OPTION_CHARS: Final = 200
+
 # JSON number grammar patterns.
 _INTEGER_RE: Final = re.compile(r"\A-?(?:0|[1-9][0-9]*)\Z", re.ASCII)
 _NUMBER_RE: Final = re.compile(r"\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z", re.ASCII)
@@ -793,9 +796,9 @@ def _pick_display_negation(display_opt: str | None, negations: tuple[str, ...]) 
 
 
 def _unknown_option_reason(head: str, pos: int) -> str:
-    """Name an unknown option by *head* if it fits the option grammar, else by its word position."""
+    """Name an unknown option by *head* if it is short and fits the option grammar, else by its word position."""
     stem = head[2:] if head.startswith("--") else head[1:]
-    if _USABLE_NAME_RE.fullmatch(stem) is not None:
+    if len(stem) <= _NAMED_OPTION_CHARS and _USABLE_NAME_RE.fullmatch(stem) is not None:
         return f"unknown option {head}"
     return f"unknown option at argument {pos}"
 

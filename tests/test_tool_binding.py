@@ -441,6 +441,13 @@ def test_each_refusal_names_the_option_and_never_the_value() -> None:
     assert t_no_arr.usage_line in ref_surplus.stderr
     assert secret not in ref_surplus.stderr
 
+    # An unknown option is echoed up to a length, and named by its place past it, so no word is echoed whole.
+    longest = "x" * 200
+    ref_named = bind_words(table, ["ok", f"--{longest}"], stdin_connected=False)
+    assert isinstance(ref_named, BindRefusal) and ref_named.reason == f"unknown option --{longest}"
+    ref_long = bind_words(table, ["ok", f"--{longest}x"], stdin_connected=False)
+    assert isinstance(ref_long, BindRefusal) and ref_long.reason == "unknown option at argument 2"
+
     # --force -- false binds false as an operand (after --).
     r_after = bind_words(table, ["--force", "--", "false", "a.md"], stdin_connected=False)
     assert isinstance(r_after, BoundWords)

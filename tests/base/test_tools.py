@@ -27,6 +27,7 @@ import mcp.types as types
 import pytest
 from mcp.server.lowlevel.server import Server
 from pydantic import AfterValidator, BaseModel, Field
+from pydantic_core import PydanticCustomError
 from sqlalchemy import select
 
 from mcp import Client
@@ -3623,6 +3624,62 @@ async def test_the_check_names_the_option() -> None:
     r_oob = await fs.exec("/bin/bounded", ["--max-count", "9", "--target", "prod"], authority=SYSTEM)
     assert not r_oob.success and r_oob.exit_code == 2 and r_oob.errors[0].kind == ErrorKind.invalid
     assert "max_count" in r_oob.stderr and "--max-count" in r_oob.stderr
+    await fs.close()
+
+
+async def test_a_refused_object_is_answered_in_bounded_text() -> None:
+    """Mutant: print a line for every error, list errors past the count, or echo a caller's key whole."""
+
+    def _wordy(v: str) -> str:
+        kind = "w" * 5_000
+        raise PydanticCustomError(kind, "no")
+
+    def _wordy_impl(v: str) -> str:
+        return v
+
+    wordy = _annotated_tool(_wordy_impl, {"v": Annotated[str, AfterValidator(_wordy)], "return": str}, name="wordy")
+
+    @tool
+    def tally(xs: list[int], groups: dict[str, list[int]] | None = None) -> str:
+        return str(len(xs))
+
+    shown, read = 20, 10_000
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(tally)
+    fs.add_tool(wordy)
+
+    async def refusal(obj: dict[str, Any]) -> list[str]:
+        r = await fs.exec("/bin/tally", ["--json", json.dumps(obj)], authority=ANN)
+        assert not r.success and r.exit_code == 2 and r.stdout == ""
+        [error] = r.errors
+        lines = r.stderr.splitlines()
+        assert error.kind == ErrorKind.invalid and "; ".join(lines) in error.message
+        assert len(r.stderr) < 10_000 and len(error.message) < 10_000
+        return lines
+
+    # Every error has its line up to the number shown; past it the rest are counted.
+    assert await refusal({"xs": [""] * shown}) == [f"tally: xs.{i}: int_type" for i in range(shown)]
+    for count in (shown + 1, read):
+        assert await refusal({"xs": [""] * count}) == [
+            *(f"tally: xs.{i}: int_type" for i in range(shown)),
+            f"tally: and {count - shown} more",
+        ]
+    assert await refusal({"xs": [""] * (read + 1)}) == [f"tally: {read + 1} errors, too many to list"]
+
+    # A long key keeps its two ends, and the place after it is still named.
+    long_key = "a" * 5_000 + "z" * 5_000
+    [line] = await refusal({"xs": [], "groups": {long_key: [1, ""]}})
+    assert line.startswith("tally: groups.aaa") and line.endswith("zzz.1: int_type")
+    [line] = await refusal({"xs": [], long_key: 1})
+    assert line.startswith("tally: aaa") and "…" in line and line.endswith("zzz: extra_forbidden")
+
+    # A key at the limit is printed whole.
+    fits = "k" * 200
+    assert await refusal({"xs": [], fits: 1}) == [f"tally: {fits}: extra_forbidden"]
+
+    # A validator's own error type is host text, and is cut as a key is.
+    r_wordy = await fs.exec("/bin/wordy", ["x"], authority=ANN)
+    assert r_wordy.exit_code == 2 and r_wordy.stderr.startswith("wordy: v (--v): www") and len(r_wordy.stderr) < 300
     await fs.close()
 
 
