@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from typing import TYPE_CHECKING, Any, cast
 
@@ -70,6 +72,54 @@ async def test_a_servers_tool_is_ranked_from_the_snapshot_and_nothing_is_sent(mo
         assert "mail" not in fs._mcp_budgets
     finally:
         await fs.close()
+
+
+async def test_a_server_connected_again_with_no_embedding_sends_none_after_a_removal_that_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _describes(words: str) -> Any:
+        def _answer(request: httpx2.Request, body: Any) -> httpx2.Response:
+            tools = [{"name": "act", "description": words, "inputSchema": {"type": "object"}}]
+            return json_reply(request, ok(body["id"], {"tools": tools}))
+
+        return _answer
+
+    class _HoldsDeletes(RecordingServer):
+        def __init__(self) -> None:
+            super().__init__()
+            self.leaving, self.release = asyncio.Event(), asyncio.Event()
+
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            if request.method == "DELETE":
+                self.leaving.set()
+                await self.release.wait()
+            return await super().handle_async_request(request)
+
+    for ended_by, close_timeout in (("its own bound", 0.05), ("its caller", 30.0)):
+        server, embedder = _HoldsDeletes(), Scripted()
+        monkeypatch.setattr(transport_module, "build_http_transport", lambda server=server: server)
+        fs = AsyncVirtualFileSystem(tool_embedder=embedder, close_timeout=close_timeout)
+        try:
+            await fs.add_mcp("mail", URL)
+            removing = asyncio.create_task(fs.remove_mcp("mail"))
+            await server.leaving.wait()
+            if ended_by == "its caller":
+                removing.cancel()
+            with pytest.raises((TimeoutError, asyncio.CancelledError)):
+                await removing
+            assert "mail" not in fs._mcp_budgets, ended_by
+            server.release.set()
+            while "mail" in fs._mcp.ending:
+                await asyncio.sleep(0)
+            server.override["tools/list"] = _describes("the second server's own words")
+            await fs.add_mcp("mail", URL, embed=False)
+            for _ in range(3):
+                assert "/mcp/mail/tools/act" in _paths(await fs.search("act", paths=["/mcp"], authority=SYSTEM))
+            assert not [text for text in embedder.documents if "second server" in text], ended_by
+        finally:
+            server.release.set()
+            with contextlib.suppress(TimeoutError):
+                await fs.close()
 
 
 async def test_a_peers_manual_is_bounded_in_what_is_embedded(caplog: pytest.LogCaptureFixture) -> None:

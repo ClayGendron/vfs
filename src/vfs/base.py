@@ -1841,15 +1841,18 @@ class AsyncVirtualFileSystem(Kernel):
         *name* is not currently connected (including a server still connecting); and ``TimeoutError``
         when the owner does not finish within ``close_timeout`` (leaving it reachable to :meth:`close`).
         """
-        await self._mcp.remove(
-            lock=self._mount_lock,
-            is_open=lambda: bool(self._mounts),
-            close_timeout=self._close_timeout,
-            name=name,
-        )
-        budget = self._mcp_budgets.pop(name, None)
-        if budget is not None:
-            budget.vectors.cancel()
+        try:
+            await self._mcp.remove(
+                lock=self._mount_lock,
+                is_open=lambda: bool(self._mounts),
+                close_timeout=self._close_timeout,
+                name=name,
+            )
+        finally:
+            # The name is withdrawn even where its close timed out or was cancelled, and its vectors go with it.
+            budget = self._mcp_budgets.pop(name, None)
+            if budget is not None:
+                budget.vectors.cancel()
 
     def mcp_servers(self) -> tuple[str, ...]:
         """Return the names of this kernel's :term:`connected server` instances in name order."""
