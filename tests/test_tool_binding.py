@@ -628,6 +628,40 @@ def test_schema_variants_overflows_enums_and_operand_errors() -> None:
     assert "argument 2 (--arr-ints)" in rarr_bad.stderr
 
 
+def test_a_refusal_of_connected_input_names_the_word_that_took_its_place() -> None:
+    """Mutant: say only that the input was not read, or name an argument the input was not meant for."""
+    schema = _schema_from_fields(text=(str, ...), pattern=(str, ...), limit=(int, 0))
+    pinned = BindingTable.from_schema("find", schema, stdin_property="text")
+
+    def reason(table: BindingTable, *words: str) -> str:
+        refused = bind_words(table, words, stdin_connected=True)
+        assert isinstance(refused, BindRefusal), words
+        assert refused.stderr.startswith(f"find: {refused.reason}\n"), words
+        return refused.reason
+
+    unread = "standard input was not read"
+    assert reason(pinned, "foo") == f"{unread}: argument 1 was bound to --text, which takes it"
+    assert reason(pinned, "--limit", "3", "foo", "bar") == f"{unread}: argument 3 was bound to --text, which takes it"
+    # An option that names the argument is the caller's own choice, and says nothing the caller did not write.
+    assert reason(pinned, "--text", "foo", "--pattern", "bar") == unread
+    # Where the host named no parameter for the input, no one argument was meant for it.
+    assert reason(BindingTable.from_schema("find", schema), "foo", "bar") == unread
+    # An array takes every operand that is left, and the first of them is named.
+    many = BindingTable.from_schema("find", _schema_from_fields(files=(list[str], ...)), stdin_property="files")
+    assert reason(many, "a", "b") == f"{unread}: argument 1 was bound to --files, which takes it"
+    # With the pinned argument left alone the input is bound, by the same rule as before.
+    bound = bind_words(pinned, ["--pattern", "foo"], stdin_connected=True)
+    assert isinstance(bound, BoundWords) and bound.stdin_target is pinned.properties["text"]
+
+
+def test_a_pinned_input_with_no_option_is_named_by_its_parameter() -> None:
+    """Mutant: print ``None`` where the parameter has no option spelling."""
+    schema = {"type": "object", "properties": {"größe": {"type": "string"}}, "required": ["größe"]}
+    refused = bind_words(BindingTable.from_schema("t", schema, stdin_property="größe"), ["x"], stdin_connected=True)
+    assert isinstance(refused, BindRefusal)
+    assert refused.reason == "standard input was not read: argument 1 was bound to größe, which takes it"
+
+
 def test_a_number_a_float_cannot_hold_stays_a_word_where_a_string_is_taken() -> None:
     """Mutant: round a Decimal's digits through a float, or hand every number of a union over as text."""
     schema = _schema_from_fields(

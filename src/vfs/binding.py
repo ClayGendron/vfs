@@ -281,7 +281,7 @@ def bind_words(
     if stdin_connected:
         stdin_target = _waiting_stdin_property(table, parsed.set_props)
         if stdin_target is None:
-            return table.format_refusal("standard input was not read")
+            return table.format_refusal(_unread_input_reason(table, parsed))
 
     return BoundWords(values=parsed.values, file_reads=tuple(parsed.file_reads), stdin_target=stdin_target)
 
@@ -319,6 +319,7 @@ class _ParsedOptions(NamedTuple):
     array_options: dict[str, list[Any]]
     file_reads: list[FileReadRequest]
     operands: list[tuple[int, str]]
+    operand_positions: dict[str, int]
 
 
 class _ParsedJson(NamedTuple):
@@ -440,7 +441,7 @@ def _parse_options_and_operands(table: BindingTable, words: Sequence[str]) -> _P
         operands.append((pos, word))
         idx += 1
 
-    return _ParsedOptions(values, set_props, array_options, file_reads, operands)
+    return _ParsedOptions(values, set_props, array_options, file_reads, operands, operand_positions={})
 
 
 def _apply_value_option(
@@ -517,6 +518,7 @@ def _bind_operands(table: BindingTable, parsed: _ParsedOptions) -> BindRefusal |
                 return table.format_refusal(f"argument {word_pos} ({label}) {converted.reason}")
             parsed.values[slot.name] = converted.value
             parsed.set_props.add(slot.name)
+            parsed.operand_positions[slot.name] = word_pos
         elif trailing_array is not None:
             if trailing_array.name in parsed.array_options:
                 label = trailing_array.display_option or trailing_array.name
@@ -528,6 +530,7 @@ def _bind_operands(table: BindingTable, parsed: _ParsedOptions) -> BindRefusal |
                 label = trailing_array.display_option or trailing_array.name
                 return table.format_refusal(f"argument {word_pos} ({label}) {converted.reason}")
             trailing_items.append(converted.value)
+            parsed.operand_positions.setdefault(trailing_array.name, word_pos)
         else:
             return table.format_refusal(f"unexpected argument at position {word_pos}")
 
@@ -815,6 +818,16 @@ def _waiting_stdin_property(table: BindingTable, set_props: set[str]) -> Propert
     if len(unset_required) == 1 and unset_required[0].stdin_kind is not None:
         return unset_required[0]
     return None
+
+
+def _unread_input_reason(table: BindingTable, parsed: _ParsedOptions) -> str:
+    """Say that connected input was not read, naming the operand that took the pinned parameter's place."""
+    unread = "standard input was not read"
+    pinned = table.stdin_property
+    if pinned is None or pinned not in parsed.operand_positions:
+        return unread
+    label = table.option_labels.get(pinned, pinned)
+    return f"{unread}: argument {parsed.operand_positions[pinned]} was bound to {label}, which takes it"
 
 
 def _reject_json_constant(token: str) -> NoReturn:
