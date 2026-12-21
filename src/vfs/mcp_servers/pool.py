@@ -377,6 +377,8 @@ class CallerPool(Generic[_O]):
 
         The order is: the caller's shape; the caller's instant after a refused credential and the
         server's after a failed open; the store; the comparison; room; the open, started or joined.
+        The pool is read again after each wait, so a pool stopped meanwhile opens nothing, and a
+        connection another operation of the caller opened meanwhile is used or joined.
         The credential the store answered is returned beside the owner, so the operation does not
         ask again. A caller whose deadline passes is answered ``vfs.timeout`` and the open goes on.
         """
@@ -389,29 +391,32 @@ class CallerPool(Generic[_O]):
         closing = self._closing.get(key)
         if closing and not await _wait(closing, deadline):
             return PoolRefusal(ErrorKind.timeout, 124, OPEN_TIMEOUT_DETAIL)
-        entry = self._entries.get(key)
-        now = self._clock()
-        if entry is not None and entry.owner is not None and not entry.is_live() and entry.opening is None:
-            self._drop(key, entry, closing_request=False)
-        if self._held_off(key):
-            return PoolRefusal(ErrorKind.permission_denied, 126, CALLER_REFUSED_DETAIL)
-        if now < self._server_at or (self._server_failed and self._any_opening(other_than=key)):
-            return PoolRefusal(ErrorKind.backend_unavailable, 126, UNREACHABLE_DETAIL)
+        self._drop_broken(key)
+        refusal = self._refusal_before_open(key)
+        if refusal is not None:
+            return refusal
         answered = await self.credential(who, deadline)
         if isinstance(answered, PoolRefusal):
             return answered
-        entry = self._entries.get(key)
-        if entry is not None and entry.is_live():
-            assert entry.owner is not None
-            return entry.owner, answered
-        if entry is None or entry.opening is None:
+        while True:
+            # Other operations ran while the store or room was awaited, so the pool is read again here.
+            if self._stopped:
+                return PoolRefusal(ErrorKind.backend_unavailable, 126, LOST_DETAIL)
+            self._drop_broken(key)
+            entry = self._entries.get(key)
+            if entry is not None and entry.is_live():
+                assert entry.owner is not None
+                return entry.owner, answered
+            if entry is not None and entry.opening is not None:
+                return await self._await_open(entry, answered, deadline, starter=False)
+            refusal = self._refusal_before_open(key)
+            if refusal is not None:
+                return refusal
+            # A refused caller's own entry holds a place already, and its open takes no other.
+            if entry is not None or self.held() < self._size:
+                return await self._await_open(self._start_open(key, answered), answered, deadline, starter=True)
             if not await self._make_room(deadline):
                 return PoolRefusal(ErrorKind.timeout, 124, OPEN_TIMEOUT_DETAIL)
-            entry = self._start_open(key, answered)
-            starter = True
-        else:
-            starter = False
-        return await self._await_open(entry, answered, deadline, starter=starter)
 
     async def refused(self, who: Authority, owner: _O, answered: Answered, deadline: Deadline) -> None:
         """The server answered 401 to *answered*'s credential, sent by an operation of *who* that waits, over *owner*.
@@ -429,8 +434,9 @@ class CallerPool(Generic[_O]):
         await self._tell_rejected(answered.request, answered.credential, deadline)
 
     def signal_stop(self) -> None:
-        """Signal every connection of the server to end at once."""
+        """Signal every connection of the server to end at once, and wake each open that waits for room."""
         self._stopped = True
+        self._room.set()
         for entry in self._entries.values():
             if entry.owner is not None:
                 entry.owner.signal_stop()
@@ -482,25 +488,41 @@ class CallerPool(Generic[_O]):
         _log.warning("mcp server %s: the host's credential store failed with %s", self._name, kind.__name__)
         return PoolRefusal(ErrorKind.unavailable, 126, STORE_FAILED_DETAIL)
 
+    def _refusal_before_open(self, key: CallerKey) -> PoolRefusal | None:
+        """Why no open for *key* may start now: its instant is ahead, or the server failed and is not due again."""
+        if self._held_off(key):
+            return PoolRefusal(ErrorKind.permission_denied, 126, CALLER_REFUSED_DETAIL)
+        if self._clock() < self._server_at or (self._server_failed and self._any_opening(other_than=key)):
+            return PoolRefusal(ErrorKind.backend_unavailable, 126, UNREACHABLE_DETAIL)
+        return None
+
+    def _drop_broken(self, key: CallerKey) -> None:
+        """End *key*'s connection where it has broken and nothing is opening it again."""
+        entry = self._entries.get(key)
+        if entry is not None and entry.owner is not None and entry.opening is None and not entry.is_live():
+            self._drop(key, entry, closing_request=False)
+
     async def _make_room(self, deadline: Deadline) -> bool:
-        while self.held() >= self._size:
-            # A close in progress already makes room; another victim is taken only when none would.
-            victim = None
-            if len(self._entries) >= self._size:
-                victim = min(
-                    (e for e in self._entries.values() if e.uses == 0 and e.opening is None),
-                    key=lambda e: e.last_used,
-                    default=None,
-                )
+        """Close the connection idle longest, or wait for a place to come free; ``False`` at the deadline.
+
+        A place that came free may be taken before the caller runs, so the caller counts again.
+        """
+        # A close in progress already makes room; another victim is taken only when none would.
+        if len(self._entries) >= self._size:
+            victim = min(
+                (e for e in self._entries.values() if e.uses == 0 and e.opening is None),
+                key=lambda e: e.last_used,
+                default=None,
+            )
             if victim is not None:
                 self._drop(victim.key, victim, closing_request=True)
-                continue
-            self._room.clear()
-            try:
-                async with asyncio.timeout(deadline.remaining()):
-                    await self._room.wait()
-            except TimeoutError:
-                return False
+                return True
+        self._room.clear()
+        try:
+            async with asyncio.timeout(deadline.remaining()):
+                await self._room.wait()
+        except TimeoutError:
+            return False
         return True
 
     def _close_for_bytes(self, short: Callable[[], int], publisher: object) -> None:

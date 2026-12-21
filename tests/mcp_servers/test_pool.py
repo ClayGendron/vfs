@@ -413,6 +413,106 @@ class _StoreWithNoRejected:
         return Credential.bearer("a-token-1")
 
 
+async def test_a_pool_stopped_while_the_store_is_asked_opens_nothing() -> None:
+    hold = asyncio.Event()
+    store = CountingStore(hold=hold)
+    pool, made = _pool(store)
+    opening = asyncio.create_task(pool.open(_who("ann"), _soon()))
+    await _settled(lambda: store.asked)
+    await pool.stop(timeout=1.0)
+    hold.set()
+    assert _refused(await opening).detail == LOST_DETAIL
+    assert made == [] and pool.held() == 0
+
+
+async def test_a_pool_stopped_while_an_open_waits_for_room_opens_nothing() -> None:
+    pool, made = _pool(CountingStore(), size=1)
+    assert not isinstance(await pool.open(_who("ann"), _soon()), PoolRefusal)
+    made[0].stop_gate = gate = asyncio.Event()
+    waiting = asyncio.create_task(pool.open(_who("ben"), _soon()))
+    await _settled(lambda: made[0].stopped)
+    stopping = asyncio.create_task(pool.stop(timeout=1.0))
+    await asyncio.sleep(0)
+    gate.set()
+    await stopping
+    assert _refused(await waiting).detail == LOST_DETAIL and len(made) == 1
+
+
+async def test_a_stop_wakes_an_open_that_waits_for_a_busy_connection() -> None:
+    ann = _who("ann")
+    pool, made = _pool(CountingStore(), size=1)
+    assert not isinstance(await pool.open(ann, _soon()), PoolRefusal)
+    with pool.using(ann):
+        waiting = asyncio.create_task(pool.open(_who("ben"), _soon()))
+        await asyncio.sleep(0.01)
+        assert not waiting.done()
+        await pool.stop(timeout=1.0)
+        assert _refused(await waiting).detail == LOST_DETAIL
+    assert len(made) == 1
+
+
+async def test_first_operations_of_one_caller_that_wait_for_room_share_one_open() -> None:
+    pool, made = _pool(CountingStore(), size=2)
+    for name in ("ann", "ben"):
+        assert not isinstance(await pool.open(_who(name), _soon()), PoolRefusal)
+    made[0].stop_gate = made[1].stop_gate = gate = asyncio.Event()
+    waiting = [asyncio.create_task(pool.open(_who("cat"), _soon())) for _ in range(4)]
+    await _settled(lambda: made[0].stopped)
+    gate.set()
+    answers = await asyncio.gather(*waiting)
+    assert len(made) == 3, "one caller holds one connection, however many of its operations waited"
+    assert all(not isinstance(answer, PoolRefusal) and answer[0] is made[2] for answer in answers)
+    assert pool.held() == 2 and not made[1].stopped, "one place was needed, so one connection was closed"
+    await pool.stop(timeout=1.0)
+    assert all(owner.stopped for owner in made)
+
+
+async def test_a_connection_that_breaks_while_the_store_is_asked_is_ended_before_the_next_opens() -> None:
+    ann = _who("ann")
+    store = CountingStore()
+    pool, made = _pool(store)
+    store.hold = hold = asyncio.Event()
+    waiting = [asyncio.create_task(pool.open(ann, _soon())) for _ in range(2)]
+    await _settled(lambda: len(store.asked) == 2)
+    store.hold = None
+    assert not isinstance(await pool.open(ann, _soon()), PoolRefusal)
+    made[0].is_connected = False
+    hold.set()
+    answers = await asyncio.gather(*waiting)
+    assert made[0].stopped, "a broken connection is never replaced without being ended"
+    assert len(made) == 2 and all(not isinstance(a, PoolRefusal) and a[0] is made[1] for a in answers)
+
+
+async def test_a_caller_refused_while_another_of_its_operations_asks_the_store_is_not_opened_again() -> None:
+    ann = _who("ann")
+    store = CountingStore()
+    pool, made = _pool(store, owner={"outcome": "refused"})
+    store.hold = hold = asyncio.Event()
+    late = asyncio.create_task(pool.open(ann, _soon()))
+    await _settled(lambda: store.asked)
+    store.hold = None
+    assert _refused(await pool.open(ann, _soon())).detail == CALLER_REFUSED_DETAIL
+    hold.set()
+    assert _refused(await late).detail == CALLER_REFUSED_DETAIL
+    assert len(made) == 1, "no operation is sent before the caller's instant"
+
+
+async def test_a_server_removed_while_the_store_is_asked_is_sent_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    hold = asyncio.Event()
+    store = CountingStore(hold=hold)
+    fs, server = await _mail(monkeypatch, store)
+    try:
+        calling = asyncio.create_task(fs.exec(TOOL, authority=_who("ann")))
+        await _settled(lambda: store.asked)
+        await fs.remove_mcp("mail")
+        hold.set()
+        answer = await calling
+        assert not answer.success and answer.errors[0].kind == ErrorKind.backend_unavailable
+        assert server.seen == [], "a removed server is sent nothing"
+    finally:
+        await fs.close()
+
+
 async def test_a_caller_whose_own_token_the_store_answers_ends_the_connection_that_carried_it() -> None:
     pool, made = _pool(_StoreWithNoRejected())
     ann = _who("ann")
