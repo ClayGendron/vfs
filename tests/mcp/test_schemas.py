@@ -876,7 +876,7 @@ async def test_exec_is_listed_where_the_capabilities_hold_it() -> None:
 
 
 def test_the_description_of_exec_names_the_tools_directory() -> None:
-    """The ``exec`` description names ``/bin``, a server's tools, manual reads, ``args`` vs ``arguments``, and cut output."""
+    """The ``exec`` description names ``/bin``, a server's tools, manuals, ``args`` vs ``arguments``, and cut output."""
     expected = (
         "Run the thing at `path`: a tool listed under `/bin`, a connected server's tool under `/mcp/<server>/tools`, "
         "or a stored file that carries the executable bit. `ls /bin` lists the tools and `ls /mcp` the servers, and "

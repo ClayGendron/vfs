@@ -189,14 +189,16 @@ async def answer_mcp_search(
     *above* says the search also reaches the servers from ``/``, by naming it or by naming no path. Only
     the snapshots held are read: no connection is opened, and a server that acts as its caller is read
     through the caller's own live connection alone. The *roots* are proven first, by at most two
-    ``rungs_at`` questions, and none where there are none. The filters are then judged as a ``grep``
-    judges them, and one more ``rungs_at`` asks the caller's rung at every tool left. A tool below
-    ``read`` is no document of the ranking. A server whose walk is due is asked to walk, and not waited
-    for; a server that answered with a stale list carries its warning.
+    ``rungs_at`` questions, and none where there are none. A root that is refused is an error for that
+    root, and the search goes on with the others. Only an anonymous caller refused at a root for want of
+    a name is answered the refusals alone, as a search of stored files answers it. The filters are then
+    judged as a ``grep`` judges them, and one more ``rungs_at`` asks the caller's rung at every tool left.
+    A tool below ``read`` is no document of the ranking. A server whose walk is due is asked to walk, and
+    not waited for; a server that answered with a stale list carries its warning.
     """
     try:
-        errors = await _validate_search_roots(servers, mount, roots, who) if roots else []
-        if any(error.is_fatal for error in errors):
+        roots, errors = await _validate_search_roots(servers, mount, roots, who) if roots else ([], [])
+        if not (roots or above) or any(error.kind is ErrorKind.unauthenticated for error in errors):
             return Ranking(ops=("search",), errors=errors)
         snaps = {name: (owner, owner.snapshot) for name, owner in sorted(servers.items())}
         whole = above or MCP_HEAD in roots
@@ -705,10 +707,12 @@ async def _validate_search_roots(
     mount: Mount,
     roots: Sequence[Path],
     who: Authority,
-) -> list[ResultError]:
+) -> tuple[list[Path], list[ResultError]]:
+    """The *roots* the caller may search, and the errors: each other root's, and a record per server not opened."""
     snaps = {name: (owner, owner.snapshot) for name, owner in sorted(servers.items())}
     unopened = {u.server: u for u in unopened_servers(servers)}
     rungs = await _collect_fanout_rungs(snaps, mount, roots, who=who, op="search", unopened=tuple(unopened.values()))
+    proven: list[Path] = []
     errors: list[ResultError] = []
     records: dict[str, ResultError] = {}
     for root in roots:
@@ -722,11 +726,14 @@ async def _validate_search_roots(
             seam = leaf_ask_seam(parsed) if parsed.level == "leaf" else seam_address(root)
             if u is not None and LEVEL_RANK[rungs[seam]] >= _LIST_RANK:
                 records.setdefault(u.server, unopened_record(u, SEARCH_DETAIL))
+                proven.append(root)
                 continue
         target = classify_mcp_target(root, snaps, rungs, who, "search")
         if isinstance(target, ResultError):
             errors.append(target)
-    return [*errors, *records.values()]
+        else:
+            proven.append(root)
+    return proven, [*errors, *records.values()]
 
 
 def _append_server_descendants(

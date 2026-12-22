@@ -13,6 +13,8 @@ from vfs.mcp_servers.snapshot import ServerSnapshot, build_snapshot
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from vfs.authority import Authority
+
 # The directory the server's own tree is stored in as files, beside the one it is connected at.
 STORED = "/stored"
 CONNECTED = "/mcp"
@@ -44,6 +46,20 @@ FILTERS: list[dict[str, tuple[str, ...]]] = [
     {"ext": ("md",)},
     {"ext_not": ("md",)},
     {"globs": ("tools/*",), "globs_not": ("distance",), "ext_not": ("md",)},
+]
+
+# Roots where at least one is refused once these two are closed: closed itself, not there, or beneath a file.
+GEOCODE = "/maps/tools/geocode"
+PROMPTS = "/maps/prompts"
+BESIDE = [
+    (GEOCODE, "/maps/tools/distance"),
+    (GEOCODE, "/maps/tools"),
+    ("/maps", PROMPTS),
+    (PROMPTS, "/maps/tools/geo.md", GEOCODE),
+    ("/maps/tools/nope", "/maps/tools/distance"),
+    ("/maps", "/nowhere"),
+    ("/maps/tools/distance/deeper", "/maps/tools/distance"),
+    ("/maps/tools/nope", "/nowhere"),
 ]
 
 
@@ -166,5 +182,55 @@ async def test_a_search_rooted_at_the_root_and_at_a_server_reads_both() -> None:
                 found = await fs.search("coordinates", paths=roots, globs_not=globs, limit=50, authority=ALICE)
                 servers = {str(path).split("/")[2] for path in found.paths if str(path).startswith("/mcp/")}
                 assert servers == {"maps", "mail"} - {server}, (roots, globs)
+    finally:
+        await fs.close()
+
+
+@pytest.mark.parametrize("who", [ALICE, ANON, SYSTEM], ids=["named", "anonymous", "system"])
+async def test_a_refused_root_is_reported_beside_the_rows_of_the_others_as_among_stored_files(who: Authority) -> None:
+    """An anonymous caller refused at one root for its rights is answered the refusals alone, as there."""
+    fs = await _tree_twice()
+
+    async def _searched(head: str, roots: Sequence[str], globs: tuple[str, ...]) -> tuple[list[str], list[Any]]:
+        paths = [head + root for root in roots]
+        found = await fs.search("coordinates", paths=paths, globs=globs, limit=50, authority=who)
+        errors = [(error.kind, str(error.path).removeprefix(head), error.severity) for error in found.errors]
+        assert found.success is not bool(errors)
+        return sorted(str(path).removeprefix(head) for path in found.paths), errors
+
+    try:
+        for head in (CONNECTED, STORED):
+            for closed in (GEOCODE, PROMPTS):
+                assert (await fs.set_posture(head + closed, "none", authority=SYSTEM)).success
+        # Stored files refuse an anonymous caller a pattern's own directory too, so it is given none that has one.
+        patterns = ((), ("geo*",)) if who is ANON else ((), ("geo*",), ("tools/*",))
+        for roots in BESIDE:
+            for globs in patterns:
+                connected, stored = await _searched(CONNECTED, roots, globs), await _searched(STORED, roots, globs)
+                assert connected == stored, (roots, globs)
+
+        shown = {roots: await _searched(CONNECTED, roots, ()) for roots in BESIDE}
+        at_geocode, absent, beneath = shown[BESIDE[0]], shown[BESIDE[4]], shown[BESIDE[6]]
+        distance = ["/maps/tools/distance"]
+        assert absent == (distance, [("vfs.not_found", "/maps/tools/nope", "error")])
+        assert beneath == (distance, [("vfs.wrong_kind", "/maps/tools/distance", "error")])
+        if who is ALICE:
+            assert at_geocode == (distance, [("vfs.not_found", GEOCODE, "error")])
+        elif who is ANON:
+            assert at_geocode == ([], [("vfs.unauthenticated", GEOCODE, "error")])
+        else:
+            assert at_geocode == ([*distance, GEOCODE], [])
+    finally:
+        await fs.close()
+
+
+async def test_a_refused_root_at_a_server_leaves_a_search_of_the_root_its_servers() -> None:
+    """A root at ``/`` reaches every server, though another root of the call is refused."""
+    fs = await _tree_twice()
+    try:
+        found = await fs.search("coordinates", paths=["/", "/mcp/maps/tools/nope"], limit=50, authority=ALICE)
+        assert [(error.kind, str(error.path)) for error in found.errors] == [("vfs.not_found", "/mcp/maps/tools/nope")]
+        servers = sorted(str(path) for path in found.paths if str(path).startswith("/mcp/"))
+        assert servers == [f"/mcp/maps/tools/{name}" for name in ("distance", "geo.md", "geocode")]
     finally:
         await fs.close()
