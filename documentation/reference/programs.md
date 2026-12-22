@@ -228,7 +228,7 @@ Without the first, SQLite keeps a journal file beside the database, such as `t.d
 
 **A journal that already stands, such as `t.db-journal`, is one of two things.** After a run that ended with "disk I/O error" because another caller saved first, delete it before anyone opens the database: it would erase that caller's save. After a program that ended in the middle of a transaction, leave it: the next open uses it to repair the database, and without it the database is lost. If you do not know which, look at the versions of the database. Where the newest is another caller's save, delete the journal. Where it is the save of the program that left the journal, leave it. Either way the earlier text is still in the versions. The pragmas bind only the program that runs them, and do not disarm a journal that another program left.
 
-**A refused save is the error "disk I/O error".** Open the database again and repeat the change. Each transaction saves a new version of the whole database, so use `:memory:` for scratch work.
+**A refused save is the error "disk I/O error".** Repeat the change in a new run. A program that opens the database again inside the same run is told "attempt to write a readonly database" at its first try, and without the two pragmas a later try can erase the other caller's save. Each transaction saves a new version of the whole database, so use `:memory:` for scratch work.
 
 ### What an Error Means to a Program
 
