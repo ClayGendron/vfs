@@ -1,0 +1,34 @@
+a script at /: exit 0 '1' 
+    calls ['stat /s.py', 'stat /s.py', 'read /s.py', 'read /s.py', 'stat /s.py', 'read /s.py', 'read /s.py']
+a script in /work: exit 0 '1' 
+    calls ['stat /work', 'stat /work/s.py', 'stat /work/s.py', 'read /work/s.py', 'read /work/s.py', 'stat /work/s.py', 'read /work/s.py', 'read /work/s.py']
+-c at /: exit 0 '1' 
+    calls []
+-c in /work: exit 0 '1' 
+    calls ['stat /work']
+import pandas: exit 0 '' 
+    calls ['stat /work']
+a sibling: exit 0 '1' 
+    calls ['stat /work', 'stat /work/s.py', 'stat /work/s.py', 'read /work/s.py', 'read /work/s.py', 'stat /work/s.py', 'read /work/s.py', 'read /work/s.py', 'stat /work', 'stat /work', 'stat /work', 'list /work', 'stat /work/helpers.py', 'read /work/helpers.py']
+two names nobody has: exit 0 'nope1\nnope2' 
+    calls ['stat /work', 'stat /work/s.py', 'stat /work/s.py', 'read /work/s.py', 'read /work/s.py', 'stat /work/s.py', 'read /work/s.py', 'read /work/s.py', 'stat /work', 'stat /work', 'stat /work', 'list /work', 'stat /work']
+stored random, json, numpy, pandas and matplotlib: exit 0 "{'lib', 'python315.zip'}" 
+    calls 8
+a stored fsspec.py asked for later: exit 0 'STORED fsspec RAN\nImportError' 
+    calls 17
+a planted /work/__pycache__/helpers.cpython-315.pyc: exit 0 'source' 
+    calls 14
+a planted /work/helpers.pyc: exit 0 'source' 
+    calls 14
+a folder as the script: exit 1 '' AttributeError: module 'numpy' has no attribute 'X'
+    calls 9
+a zip as the script: exit 1 '' AttributeError: module 'numpy' has no attribute 'X'
+    calls 7
+variables that name code: exit 0 "['/usr/local/lib/python315.zip', '/work']" 
+    calls ['stat /work', 'stat /work/s.py', 'stat /work/s.py', 'read /work/s.py', 'read /work/s.py', 'stat /work/s.py', 'read /work/s.py', 'read /work/s.py']
+a plot: exit 0 'drawn' 
+    calls ['stat /work', 'stat /work/s.py', 'stat /work/s.py', 'read /work/s.py', 'read /work/s.py', 'stat /work/s.py', 'read /work/s.py', 'read /work/s.py', 'stat /usr', 'stat /usr/local', 'stat /usr', 'stat /usr/local', 'stat /usr', 'stat /usr/local', 'stat /work/p.png', 'stat /work/p.png', 'stat /work', 'write /work/p.png 0', 'write /work/p.png 18216']
+hash of a string: exit 0 '-1197795309' 
+    calls 1
+1,000,000 rows: exit 0 "{'east': 600000000, 'west': 475000000}" 
+    calls 12
