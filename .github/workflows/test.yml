@@ -140,8 +140,11 @@ jobs:
       # Windows reads a text file in the machine's code page unless it is told otherwise.
       PYTHONUTF8: "1"
     steps:
-      - name: Keep line endings as they are stored
-        run: git config --global core.autocrlf false
+      # Windows refuses a path over 260 characters unless git is told to use long ones.
+      - name: Keep line endings as they are stored, and allow a long path
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
 
       - uses: actions/checkout@v6
 
