@@ -100,7 +100,7 @@ A program is code a caller wrote, and nothing in it stops itself. wasiverse's ti
     | `program_memory_bytes` | `program_memory_bytes`, the file system's alone | 512 MiB | `max_memory_bytes` |
     | `output_bytes` | `output_bytes` | 16 MiB | `max_output_bytes` |
     | `verb_calls` | `verb_calls` | 10,000 | nothing: the meter counts them |
-    | `file_calls` | 2,048 × `verb_calls`, at most 2**64 - 1 | 20,480,000 | `max_file_calls` |
+    | `file_calls` | 2,048 × `verb_calls`, or × 1 where that is 0, at most 2**64 - 1 | 20,480,000 | `max_file_calls` |
     | `open_files` | `OPEN_FILES` | 1,024 | `max_open_files` |
     | `hold_bytes` | `memory_bytes` | 64 MiB | nothing: `CallerFiles` takes it |
 
@@ -150,7 +150,7 @@ A program is code a caller wrote, and nothing in it stops itself. wasiverse's ti
     - A stop is settled: the task is cancelled if it is not done, and the stop is the end, whether or not the run also ended.
     - The task ended: the end is read from `Completed.stopped`, or from the exception.
     - The deadline passed: it is settled on the meter as a stop is, the task is cancelled, and the end is `deadline`, whether or not the run also ended while it was waited for. So a charge after the deadline is refused too, and no output is kept.
-    - The caller of `within` was cancelled: the task is cancelled, and the cancel is raised again.
+    - The caller of `within` was cancelled: the meter is stopped, so a run whose cancel a host's own code swallows calls no verb more, the task is cancelled, and the cancel is raised again.
 
     Reason: a run the meter stopped must never answer its program's own 0.
 20. **A cancelled run that has made a verb call is awaited until its task ends; one that has made none is not.** The meter's count of verb calls says which. After the first charge the program's start is over, so what is left is the verb in flight, and the answer waits for its storage to settle it, as a line's does (`src/vfs/shell/host.py:855-860`). A cancel that arrives during this wait is kept and raised once the task has ended. Before the first charge no verb was sent and nothing can land, so the task is handed to the file system's `LeftToolTasks`, which holds it, reads its error and cancels it on close. This holds for every cancel of decision 19: a stop, the deadline and a cancel of the caller. An awaited task's own error is read and dropped, since the stop is the end.
@@ -290,3 +290,9 @@ Built on 2026-12-22. Departures: the deadline is settled on the meter as a stop 
 `RunEnd.failure` of a run cancelled by nothing here is the `CancelledError` (decision 23).
 
 wasiverse keeps the low 8 bits of a program's status (READ, `crates/wasiverse-core/src/session.rs:858`), so it is always one a `Run` takes: `awk` told to exit 300 answered 44.
+
+Closed after [the code review](code-reviews/part-5-code-review.md): a cancel of the caller settles the meter as a stop does (decision 19). Before, a run whose cancel a policy or a storage of the host's swallowed went on calling verbs. `test_a_cancelled_run_that_goes_on_is_charged_for_no_more` holds it.
+
+`ToolPlaces.acquire` waits with `asyncio.wait` and not `asyncio.wait_for`, which on Python 3.11 drops a cancel that lands as the place is handed over (decision 16). It holds for tools as for runs. `test_a_cancel_that_lands_as_a_place_is_handed_over_is_raised` holds it.
+
+A budget of 0 verb calls hands 2,048 file calls and not 0, so the run ends at its first verb call under the name a host set, `verb_calls` (decision 9). `test_a_run_of_no_verb_calls_may_still_ask_for_a_file` holds it.

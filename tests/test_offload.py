@@ -1035,6 +1035,54 @@ def test_a_place_given_back_as_its_task_ends_is_given_back_once() -> None:
     assert places.held_count == 1
 
 
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_a_place_taken_back_from_a_closed_loop_goes_to_the_waiter_in_front() -> None:
+    """Guards a place only counted as free, which a newcomer then takes before the caller already waiting."""
+    places = ToolPlaces(1)
+    loop = asyncio.new_event_loop()
+    held = loop.run_until_complete(_holding(places))
+
+    async def in_turn() -> None:
+        waiting = asyncio.create_task(places.acquire(Deadline.never()))
+        await asyncio.sleep(0)
+        assert places.waiting_count == 1
+        loop.close()
+        assert await places.acquire(Deadline(at=-1.0)) is None
+        assert await waiting is places
+
+    asyncio.run(in_turn())
+    assert (places.held_count, held.done()) == (1, False)
+
+
+async def _wait_for_of_python_3_11(future: asyncio.Future[Any], timeout: float) -> Any:
+    """``asyncio.wait_for`` as 3.11 has it: a cancel that finds the wait already answered is dropped."""
+    try:
+        await asyncio.wait({future}, timeout=timeout)
+    except asyncio.CancelledError:
+        if not future.done():
+            raise
+    return future.result()
+
+
+@pytest.mark.parametrize("deadline", [Deadline.after(3_600), Deadline.never()], ids=["bounded", "never"])
+async def test_a_cancel_that_lands_as_a_place_is_handed_over_is_raised(
+    deadline: Deadline, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a cancelled caller that is given a place and goes on, whichever turn of the loop its cancel lands in."""
+    monkeypatch.setattr(asyncio, "wait_for", _wait_for_of_python_3_11)
+    for turns in range(8):
+        places = ToolPlaces(1)
+        assert await places.acquire(Deadline.never()) is places
+        waiting = asyncio.create_task(places.acquire(deadline))
+        await asyncio.sleep(0)
+        places.release()
+        for _ in range(turns):
+            await asyncio.sleep(0)
+        asked = waiting.cancel()
+        await asyncio.wait({waiting})
+        assert (waiting.cancelled(), places.held_count) == (asked, 0 if asked else 1), turns
+
+
 # A child forks while a task of its parent holds a place, and exits 1 if it inherited either.
 _FORK_PLACES_SCRIPT = """
 import asyncio, os

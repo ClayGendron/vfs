@@ -132,7 +132,8 @@ def budget_for(lines: RouterLines) -> RunBudget:
         program_memory_bytes=budgets.program_memory_bytes,
         output_bytes=min(budgets.output_bytes, ceilings.get("output_bytes", budgets.output_bytes)),
         verb_calls=verb_calls,
-        file_calls=min(FILE_CALLS_PER_VERB_CALL * verb_calls, _LARGEST_COUNT),
+        # With no verb call to make, the run still reaches its first and ends at the budget a host set.
+        file_calls=min(FILE_CALLS_PER_VERB_CALL * max(1, verb_calls), _LARGEST_COUNT),
         open_files=OPEN_FILES,
         hold_bytes=min(budgets.memory_bytes, ceilings.get("memory_bytes", budgets.memory_bytes)),
     )
@@ -367,6 +368,8 @@ async def within(
         if not task.done():
             meter.stop(End.deadline)
     except asyncio.CancelledError:
+        # No one reads this end: it refuses each later verb of a run whose cancel a host's own code swallows.
+        meter.stop(End.failed)
         await _let_go(task, meter, left, word)
         raise
     if meter.stopped.done():

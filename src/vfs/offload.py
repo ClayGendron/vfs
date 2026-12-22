@@ -451,16 +451,14 @@ class ToolPlaces:
             if lease is not None:
                 lease.root.waiters.append(waiter)
         try:
-            if remaining is None:
-                await waiter.future
-            else:
-                await asyncio.wait_for(asyncio.shield(waiter.future), timeout=remaining)
-        except TimeoutError:
-            self._leave(waiter)
-            return None
+            # Not ``wait_for``: on Python 3.11 it drops a cancel that lands as the place is handed over.
+            await asyncio.wait({waiter.future}, timeout=remaining)
         except BaseException:
             self._leave(waiter)
             raise
+        if not waiter.future.done():
+            self._leave(waiter)
+            return None
         with self.lock:
             self._handed.remove(waiter)
         return waiter.source

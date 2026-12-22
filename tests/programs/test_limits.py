@@ -182,6 +182,9 @@ def test_inside_a_line_a_run_takes_the_lower_of_each_and_the_sooner_deadline(
     assert (lowered.fuel, lowered.verb_calls, lowered.output_bytes, lowered.hold_bytes) == (700, 10, 500, 40)
     assert (lowered.file_calls, lowered.deadline) == (10 * FILE_CALLS_PER_VERB_CALL, line.deadline)
 
+    in_a_line({"output_bytes": 400})
+    assert budget_for(lines).output_bytes == 400
+
     in_a_line({}, 5_000, Deadline(at=1e30))
     whole = budget_for(lines)
     assert (whole.fuel, whole.verb_calls, whole.output_bytes, whole.hold_bytes) == (1_000, 100, 500, 5_000)
@@ -199,6 +202,12 @@ def test_a_programs_memory_is_never_the_shells_module_memory(in_a_line: Callable
 
 def test_file_calls_never_pass_the_largest_count() -> None:
     assert budget_for(router_lines({"verb_calls": (1 << 64) - 1})).file_calls == (1 << 64) - 1
+
+
+def test_a_run_of_no_verb_calls_may_still_ask_for_a_file() -> None:
+    """Guards a run ended at ``file_calls``, which no host sets, where the host set ``verb_calls`` to 0."""
+    none = budget_for(router_lines({"verb_calls": 0}))
+    assert (none.verb_calls, none.file_calls) == (0, FILE_CALLS_PER_VERB_CALL)
 
 
 async def test_the_keywords_name_every_limit_and_the_meters_on_output() -> None:
@@ -250,6 +259,14 @@ async def test_output_past_the_budget_across_both_streams_stops_the_run_and_keep
     meter.on_output(OutputChunk("stdout", b"g"))
     assert meter.stopped.result() is End.output_bytes
     assert (meter.stdout, meter.stderr) == (b"abc", b"de")
+
+
+async def test_output_after_any_stop_is_not_kept() -> None:
+    meter = RunMeter(budget())
+    meter.on_output(OutputChunk("stdout", b"a"))
+    meter.stop(End.deadline)
+    meter.on_output(OutputChunk("stdout", b"b"))
+    assert (meter.stdout, meter.stopped.result()) == (b"a", End.deadline)
 
 
 async def test_exactly_the_output_budget_is_no_stop() -> None:
@@ -401,6 +418,18 @@ async def test_a_run_that_raises_shows_no_text_and_logs_its_type(
         assert "awk" in record.getMessage() and name in record.getMessage() and HOST_PATH in caplog.text
 
 
+async def test_a_run_that_raises_keeps_what_it_had_printed() -> None:
+    bounded, given = Bounded(), budget()
+
+    async def start(keywords: dict[str, Any]) -> Completed:
+        keywords["on_output"](OutputChunk("stdout", b"before"))
+        keywords["on_output"](OutputChunk("stderr", b"too"))
+        raise TypeError(HOST_PATH)
+
+    ended = await bounded.run(start, given, RunMeter(given))
+    assert (ended.end, ended.stdout, ended.stderr) == (End.failed, b"before", b"too")
+
+
 @pytest.mark.parametrize(
     ("error", "status"),
     [
@@ -459,6 +488,28 @@ async def test_a_cancel_of_the_caller_cancels_the_run() -> None:
     await held.cancelled.wait()
     assert not held.landed
     await held.ended()
+
+
+async def test_a_cancelled_run_that_goes_on_is_charged_for_no_more() -> None:
+    """Guards verbs called for a caller that has gone, by a run whose cancel a host's own code swallowed."""
+    bounded, given = Bounded(), budget()
+    meter, inside, charged = RunMeter(given), asyncio.Event(), []
+
+    async def goes_on(keywords: dict[str, Any]) -> Completed:
+        charged.append(meter.charge())
+        inside.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            charged.append(meter.charge())
+        return done(0)
+
+    caller = bounded.run(goes_on, given, meter)
+    await inside.wait()
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert (charged, meter.verb_calls) == ([None, Errno.EDQUOT], 1)
 
 
 async def test_a_left_run_is_cancelled_when_the_file_system_closes() -> None:
@@ -566,6 +617,30 @@ async def test_runs_are_served_in_arrival_order() -> None:
         await runs[number]
         await turns()
         assert order == list(range(min(number + 2, 3)))
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_a_run_cut_short_by_a_closed_loop_gives_its_place_back() -> None:
+    """Guards a place lost for ever to a run whose loop was closed by hand, where no callback of its task runs."""
+    bounded = Bounded(1)
+
+    async def begun() -> asyncio.Task[RunEnd]:
+        given = budget()
+        meter = RunMeter(given)
+        held = Held(meter)
+        caller = bounded.run(held, given, meter)
+        await held.inside.wait()
+        return caller
+
+    async def next_run() -> RunEnd:
+        given = budget(SOON)
+        return await bounded.run(at_once, given, RunMeter(given))
+
+    loop = asyncio.new_event_loop()
+    cut_short = loop.run_until_complete(begun())
+    loop.close()
+    assert (cut_short.done(), bounded.places.held_count) == (False, 1)
+    assert asyncio.run(next_run()).end is End.exited
 
 
 async def test_a_run_holds_its_place_across_a_wait_in_start() -> None:
