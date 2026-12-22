@@ -1,8 +1,10 @@
 """Scoped ``glob``, ``grep``, and ``search`` fanout beneath ``/mcp``.
 
 Every fanout read proves directory and leaf rights in at most two ``rungs_at``
-questions per call, evaluates per-root anonymous blocks independently across
-sibling roots, and never touches live ``resources/read`` during ``grep``.
+questions per call, and one more for each unopened server that acts as its caller
+and that the roots of a ``glob`` or ``grep`` name. It evaluates per-root anonymous
+blocks independently across sibling roots, and never touches live
+``resources/read`` during ``grep``.
 
 This module is not public.
 """
@@ -28,11 +30,11 @@ from vfs.mcp_servers.directory import (
     ask_mcp_rungs,
     classify_mcp_target,
     dir_visible,
+    effective_mcp_deadline,
     is_executable_leaf,
     leaf_ask_seam,
     leaf_row,
     manual_text_and_bytes,
-    open_for_read,
     parse_mcp_path,
     project_fields,
     stale_warning,
@@ -43,7 +45,7 @@ from vfs.mcp_servers.directory import (
     unopened_servers,
     unopened_visible,
 )
-from vfs.mcp_servers.pool import PoolRefusal
+from vfs.mcp_servers.pool import OPEN_TIMEOUT_DETAIL, PoolRefusal
 from vfs.mcp_servers.registry import CallerServers
 from vfs.mcp_servers.snapshot import SERVER_SUBDIRS, ServerSnapshot
 from vfs.models import EntryRow, GrepHit
@@ -109,11 +111,13 @@ async def answer_mcp_fanout(
     """Answer a scoped ``glob`` or ``grep`` aimed at ``/mcp`` or beneath it, as :func:`answer_mcp_search` a search.
 
     A ``glob`` or ``grep`` rooted at or beneath a server that acts as its caller opens the caller's
-    connection first, as a first read does; one rooted at ``/mcp`` opens nothing.
+    connection first, as a first read does; one rooted at ``/mcp`` opens nothing. One deadline, made
+    here, bounds the opens of every server the roots name.
     """
     try:
         if isinstance(servers, CallerServers):
-            refusals, roots = await _open_beneath(servers, mount, roots, who, default_deadline_ms)
+            deadline = effective_mcp_deadline(default_deadline_ms)
+            refusals, roots = await _open_beneath(servers, mount, roots, who, deadline)
             if not roots:
                 return refused(op, *refusals, answer=answer)
         else:
@@ -764,30 +768,33 @@ def _grep_hit(
 
 
 async def _open_beneath(
-    servers: CallerServers, mount: Mount, roots: Sequence[Path], who: Authority, default_deadline_ms: int
+    servers: CallerServers, mount: Mount, roots: Sequence[Path], who: Authority, deadline: vfs_deadline.Deadline
 ) -> tuple[list[ResultError], list[Path]]:
-    """Open the caller's connection to each server acting as its caller that a root lies at or beneath.
+    """Open the caller's connection to each server acting as its caller that a root lies at or beneath, once each.
 
-    A root whose open was refused is answered with that refusal and left out; the rest are kept in order.
+    One ``rungs_at`` for each server asks the rung at every root beneath it, however many there are, and all
+    the opens spend *deadline*. A root below ``list`` opens nothing and is kept, to be answered as an
+    unconnected name is. A root whose open was refused is answered with that refusal and left out; both
+    lists keep the order of *roots*.
     """
-    refusals: list[ResultError] = []
-    kept: list[Path] = []
-    refused_by: dict[str, PoolRefusal] = {}
+    named: dict[str, list[tuple[Path, Path]]] = {}
     for root in roots:
         if root == MCP_HEAD:
-            kept.append(root)
             continue
         parsed = parse_mcp_path(root)
-        if parsed.server in servers or not servers.acts_as_caller(parsed.server):
-            kept.append(root)
+        if parsed.server not in servers and servers.acts_as_caller(parsed.server):
+            seam = leaf_ask_seam(parsed) if parsed.level == "leaf" else seam_address(root)
+            named.setdefault(parsed.server, []).append((root, seam))
+    refusals: dict[Path, ResultError] = {}
+    for server, beneath in named.items():
+        rungs = await ask_mcp_rungs(mount, dedup_seams(seam for _root, seam in beneath), who)
+        listed = [root for root, seam in beneath if LEVEL_RANK[rungs[seam]] >= _LIST_RANK]
+        if not listed:
             continue
-        opened = refused_by.get(parsed.server)
-        if opened is None:
-            answer = await open_for_read(servers, mount, parsed, root, who, default_deadline_ms)
-            if isinstance(answer, PoolRefusal):
-                refused_by[parsed.server] = opened = answer
-        if opened is None:
-            kept.append(root)
+        if deadline.expired():
+            opened = PoolRefusal(ErrorKind.timeout, 124, OPEN_TIMEOUT_DETAIL)
         else:
-            refusals.append(classified(opened.kind, root, detail=opened.detail))
-    return refusals, kept
+            opened = await servers.open(server, deadline)
+        if isinstance(opened, PoolRefusal):
+            refusals |= {root: classified(opened.kind, root, detail=opened.detail) for root in listed}
+    return [refusals[root] for root in roots if root in refusals], [root for root in roots if root not in refusals]

@@ -148,7 +148,11 @@ async def answer_mcp_batch(
 async def _open_named(
     servers: CallerServers, mount: Mount, paths: Sequence[Path], who: Authority, deadline: vfs_deadline.Deadline
 ) -> dict[Path, ResultError]:
-    """Open each unopened server acting as its caller that *paths* name, once; answer the paths it refused."""
+    """Open each unopened server acting as its caller that *paths* name, once; answer the paths it refused.
+
+    The rungs are asked before *deadline* is read, so a server with no path at ``list`` or above is
+    never named by a timeout: its paths answer as an unconnected name does.
+    """
     named: dict[str, list[tuple[Path, Path]]] = {}
     for target in paths:
         if target == MCP_HEAD:
@@ -159,17 +163,16 @@ async def _open_named(
             named.setdefault(parsed.server, []).append((target, seam))
     refusals: dict[Path, ResultError] = {}
     for name in sorted(named):
-        refusal: PoolRefusal | None = None
+        rungs = await ask_mcp_rungs(mount, dedup_seams([seam for _path, seam in named[name]]), who)
+        if not any(LEVEL_RANK[rungs[seam]] >= _LIST_RANK for _path, seam in named[name]):
+            continue
         if deadline.expired():
-            refusal = PoolRefusal(ErrorKind.timeout, 124, OPEN_TIMEOUT_DETAIL)
+            opened = PoolRefusal(ErrorKind.timeout, 124, OPEN_TIMEOUT_DETAIL)
         else:
-            rungs = await ask_mcp_rungs(mount, dedup_seams([seam for _path, seam in named[name]]), who)
-            if any(LEVEL_RANK[rungs[seam]] >= _LIST_RANK for _path, seam in named[name]):
-                opened = await servers.open(name, deadline)
-                refusal = opened if isinstance(opened, PoolRefusal) else None
-        if refusal is not None:
+            opened = await servers.open(name, deadline)
+        if isinstance(opened, PoolRefusal):
             for target, _seam in named[name]:
-                refusals[target] = classified(refusal.kind, target, detail=refusal.detail)
+                refusals[target] = classified(opened.kind, target, detail=opened.detail)
     return refusals
 
 
