@@ -718,7 +718,7 @@ async def test_remove_mcp_cleans_ending_when_owner_finishes_before_lock_reacquir
         owner = fs._mcp.servers["maps"]
         orig_stop = owner.stop
 
-        async def _stop_finishes_then_times_out(*, timeout: float) -> None:
+        async def _stop_finishes_then_times_out(*, timeout: float | None) -> None:
             await orig_stop(timeout=timeout)
             assert owner.is_done is True
             raise TimeoutError("simulated timeout after owner finished")
