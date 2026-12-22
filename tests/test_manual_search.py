@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.support.embedding_doubles import InputRefusedError, ResponseStatusError, ScriptedProvider
+from tests.support.scripted_embedder import Scripted
 from vfs import manual_search, tool
 from vfs.embedding.provider import Embedded
 from vfs.manual_search import (
@@ -381,6 +383,97 @@ async def test_a_provider_whose_estimate_raises_waits_as_a_failed_batch(caplog: 
     assert [record.getMessage() for record in caplog.records] == [
         "the tool embedder failed (RuntimeError); manuals are ranked by their words until it answers"
     ]
+
+
+REFUSED = "the peer's words " * 8
+
+
+@pytest.mark.parametrize("status", [400, 413, 422])
+@pytest.mark.parametrize("shape", [InputRefusedError, ResponseStatusError])
+async def test_a_refused_batch_is_halved_and_a_text_refused_alone_is_skipped(
+    status: int, shape: type[InputRefusedError | ResponseStatusError], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Mutant: end the run at a refused batch, or send a refused text again at the next search."""
+    now = [0.0]
+    answered: list[str] = []
+    provider = ScriptedProvider(token_of=len, real_input_tokens=50, refusal_error=lambda: shape(status))
+    vectors = ManualVectors(provider, clock=lambda: now[0], on_answered=answered.append)
+    texts = {f"k{n}": REFUSED if n in (5, 9) else f"tool {n}" for n in range(10)}
+    with caplog.at_level(logging.WARNING, logger="vfs.manual_search"):
+        vectors.want(lambda: texts)
+        await vectors.settled()
+    assert [key for key in texts if vectors.held(key) is None] == ["k5", "k9"]
+    assert [len(call) for call in provider.calls] == [8, 4, 4, 2, 1, 1, 2, 2, 1, 1]
+    assert sorted(answered) == sorted(texts)
+    assert [record.getMessage() for record in caplog.records] == [
+        f"the tool embedder refused a manual ({shape.__name__}); it is ranked by its words"
+    ]
+    sent = len(provider.calls)
+    now[0] = manual_search.EMBED_RETRY_LAST_S - 1.0
+    vectors.want(lambda: {**texts, "k10": "tool 10"})
+    await vectors.settled()
+    assert provider.calls[sent:] == [["tool 10"]]
+    now[0] = manual_search.EMBED_RETRY_LAST_S
+    vectors.want(lambda: {"k5": REFUSED})
+    await vectors.settled()
+    assert provider.calls[sent + 1 :] == [[REFUSED], [manual_search.EMBED_CANARY]]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [ResponseStatusError(413, {"retry-after": "1"}), ResponseStatusError(400, {"retry-after-ms": "9"}), OSError()],
+)
+async def test_a_batch_that_failed_and_was_not_refused_ends_the_run_whole(failure: Exception) -> None:
+    provider = ScriptedProvider(failures=[failure])
+    vectors = ManualVectors(provider, clock=lambda: 0.0)
+    vectors.want(lambda: {f"k{n}": f"tool {n}" for n in range(10)})
+    await vectors.settled()
+    assert ([len(call) for call in provider.calls], len(vectors)) == ([8], 0)
+
+
+async def test_a_provider_that_refuses_every_text_is_failing_and_no_text_is_blamed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Mutant: send every text alone to a provider that is down, or hold its refusals against the texts."""
+    now = [0.0]
+    answered: list[str] = []
+    provider = ScriptedProvider(refuse_all=True)
+    vectors = ManualVectors(provider, clock=lambda: now[0], on_answered=answered.append)
+    texts = {f"k{n}": f"tool {n}" for n in range(16)}
+    with caplog.at_level(logging.WARNING, logger="vfs.manual_search"):
+        vectors.want(lambda: texts)
+        await vectors.settled()
+    assert [len(call) for call in provider.calls] == [8, 4, 2, 1, 1]
+    assert provider.calls[-1] == [manual_search.EMBED_CANARY]
+    assert (answered, len(vectors)) == ([], 0)
+    assert [record.getMessage() for record in caplog.records] == [
+        "the tool embedder failed (InputRefusedError); manuals are ranked by their words until it answers"
+    ]
+    provider.refuse_all = False
+    now[0] = manual_search.EMBED_RETRY_FIRST_S
+    vectors.want(lambda: texts)
+    await vectors.settled()
+    assert len(vectors) == 16
+
+
+async def test_a_request_that_does_not_return_is_ended_and_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: wait on a request for as long as the provider holds it, which keeps the one task running."""
+    monkeypatch.setattr(manual_search, "EMBED_TIMEOUT_SECONDS", 0.01)
+    now = [0.0]
+    provider = Scripted()
+    provider.hold = asyncio.Event()
+    vectors = ManualVectors(provider, clock=lambda: now[0])
+    vectors.want(lambda: {"k1": "ab"})
+    try:
+        await asyncio.wait_for(vectors.settled(), 10)
+        assert (provider.documents, len(vectors)) == (["ab"], 0)
+        provider.hold.set()
+        now[0] = manual_search.EMBED_RETRY_FIRST_S
+        vectors.want(lambda: {"k1": "ab"})
+        await vectors.settled()
+        assert (provider.documents, len(vectors)) == (["ab", "ab"], 1)
+    finally:
+        vectors.cancel()
 
 
 async def test_manual_vectors_ignores_overlapping_and_backoff_wants_and_doubles_backoff() -> None:
