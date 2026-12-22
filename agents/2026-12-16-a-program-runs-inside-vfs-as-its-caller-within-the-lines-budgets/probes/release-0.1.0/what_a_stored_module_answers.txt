@@ -34,7 +34,7 @@ a loop in _start (55 bytes): exit None, stopped 'out of fuel', out b'', err b'',
 a loop in the start section (65 bytes): exit None, stopped 'out of fuel', out b'', err b'', fuel 100000000; compiled 1, file calls []
 a recursion without end (52 bytes): exit None, stopped 'stack overflow', out b'', err b'', fuel 349516; compiled 1, file calls []
 unreachable (51 bytes): exit None, stopped 'wasm `unreachable` instruction executed', out b'', err b'', fuel 1; compiled 1, file calls []
-memory grown until refused (1 is 512 MiB reached) (426 bytes): exit 0, stopped None, out b'', err b'', fuel 10758; compiled 1, file calls []
+memory grown 1 MiB at a time until refused (1 is 511 MiB reached) (425 bytes): exit 1, stopped None, out b'', err b'', fuel 10758; compiled 1, file calls []
 a data segment past its memory (61 bytes): exit None, stopped 'out of bounds memory access', out b'', err b'', fuel 0; compiled 1, file calls []
 a memory call out of range (56 bytes): exit None, stopped 'out of bounds memory access', out b'', err b'', fuel 0; compiled 1, file calls []
 == What the cache keeps
@@ -47,8 +47,8 @@ a refused import (68 bytes): RuntimeError: disallowed import `env::again`: only 
 a refused import again (68 bytes): RuntimeError: disallowed import `env::again`: only wasi_snapshot_preview1 and the host call may be imported; compiled 0, file calls []
 == A deadline and a cancel during a compile
 timeout_s 0.2 over a long compile (2,135,310 bytes): exit None, stopped 'timeout', out b'', err b'', fuel None; compiled 1, file calls []
-  answered after 9.33 s
+  answered after 5.85 s
 the same again (2,135,310 bytes): exit 0, stopped None, out b'', err b'', fuel 1; compiled 0, file calls []
   answered after 0.02 s
-a cancel at 0.2 s: the task ended at 11.78 s, cancelled True, file calls []
-  the next run of it: compiled 0, 0.029 s
+a cancel at 0.2 s: the task ended at 5.71 s, cancelled True, file calls []
+  the next run of it: compiled 0, 0.037 s

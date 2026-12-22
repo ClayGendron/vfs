@@ -45,7 +45,7 @@ class Folder:
     async def read_at(self, handle: int, offset: int, max_bytes: int) -> bytes:
         return self.files[self.open_paths[handle]][offset : offset + max_bytes]
 
-    async def write(self, handle: int, offset: int | None, data: bytes, **how: object) -> int:
+    async def write(self, handle: int, data: bytes, *, offset: int | None = None, append: bool = False) -> int:
         self.files[self.open_paths[handle]] += data
         return len(data)
 

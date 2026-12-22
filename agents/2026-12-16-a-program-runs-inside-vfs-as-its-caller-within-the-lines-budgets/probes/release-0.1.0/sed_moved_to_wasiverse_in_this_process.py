@@ -36,15 +36,27 @@ RUNS: list[dict[str, Any]] = []  # one for each run of wasiverse's sed: its word
 
 asyncio.run(AsyncVirtualFileSystem().cli("true", authority=ANN))  # the shell's engine first
 
+
+class As:
+    """A router whose every verb is called as *who*, since the prototype names one caller of its own."""
+
+    def __init__(self, router: Any, who: Authority) -> None:
+        self.router, self.who = router, who
+
+    def __getattr__(self, verb: str) -> Any:
+        return lambda *args, **kw: getattr(self.router, verb)(*args, **{**kw, "authority": self.who})
+
+
 _library, _sets, _shipped = vfs.shell.host.library_programs, vfs.tools._native_shell_sets, vfs.catalogue._exec_shipped
 
 
 async def _exec_shipped(word: ShippedWord, **kw: Any) -> ExecStreams:
     """Spec 5's own function, handed a `run_word` that sends `sed` to wasiverse."""
-    runtime = kw["runtime"]
+    runtime, who = kw["runtime"], kw["call_template"]["authority"]
+    past = getattr(runtime.fs, "_fs", None)
 
     async def run_word(w: ShippedWord, words: Any, stdin: Any, cwd: Any, env: Any) -> ExecStreams:
-        files = part_4.Files(runtime.fs, windows=getattr(runtime.fs, "_fs", None))
+        files = part_4.Files(As(runtime.fs, who), windows=As(past, who) if past is not None else None)
         done = await wasiverse.run_async(
             w.name, list(words), mounts=[Mount(files, "/", writable=True)], cwd=str(cwd), stdin=stdin,
             env={k: v for k, v in (env or {}).items() if k != "PWD"}, **LIMITS,

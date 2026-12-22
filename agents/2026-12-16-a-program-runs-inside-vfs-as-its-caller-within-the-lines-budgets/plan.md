@@ -134,10 +134,10 @@ What follows, decided in part 9 unless another part is named:
 | [7](part-7-every-wasiverse-word-is-listed-in-bin-with-its-manual.md) | Withdrawn on 2026-12-22. Its outcome is met by spec 5 as built and part 6. | kept as a record |
 | [8](part-8-each-name-has-one-home-and-sed-leaves-the-shell.md) | Each name has one home, and `sed` leaves the shell. | 2026-12-18 |
 | [9](part-9-python3-runs-a-script-with-numpy-and-pandas-and-one-stored-file-imports-another.md) | `python3` runs as a fork of the image, and one stored file imports another. | revised 2026-12-22, reviewed twice |
-| [10](part-10-a-script-whose-first-line-names-a-wasiverse-word-runs-by-that-word.md) | A script whose first line names `python3`, `node`, `perl` or `awk` runs by that word. | 2026-12-18 |
+| [10](part-10-a-script-whose-first-line-names-a-wasiverse-word-runs-by-that-word.md) | A script whose first line names `python3`, `node`, `perl` or `awk` runs by that word. | rewritten 2026-12-22, reviewed twice |
 | [11](part-11-node-runs-a-javascript-program-and-one-stored-file-imports-another.md) | `node` and `bun` run a JavaScript program, and one stored file imports another. | rewritten 2026-12-22, reviewed twice |
-| [12](part-12-exec-of-a-stored-webassembly-module-runs-it.md) | `exec` of a stored WebAssembly module runs it. | 2026-12-18 |
-| [13](part-13-a-program-calls-a-verb-directly-through-the-door.md) | A program calls a verb directly, such as `search`. | 2026-12-18 |
+| [12](part-12-exec-of-a-stored-webassembly-module-runs-it.md) | `exec` of a stored WebAssembly module runs it, where the application allows it. | rewritten 2026-12-22 |
+| [13](part-13-a-program-calls-a-verb-directly-through-the-door.md) | A program calls a verb directly, such as `search`. | rewritten 2026-12-22 |
 | [14](part-14-a-program-that-needs-an-approval-is-stopped-asked-about-and-continues.md) | A program that needs an approval is stopped, asked about, and continues. | 2026-12-18 |
 
 Parts 2 to 6, 9 and 11 are the core: the 0.1.0 promise is false without any of them. Parts 8, 10, 12, 13 and 14 are the full size.
@@ -168,7 +168,7 @@ The numbers are the decisions of each part's text of 2026-12-18.
 | 8 | 4 and 5: `sed` becomes a `ShippedWord` that names a program, so `/bin` holds 141 entries before and after. |
 | 10 | 1: the words a `#!` line may name are the catalogue's entries that name a program. |
 | 11 | 1: the row stays empty. 12 and 19 to 23 are replaced: the release holds the program and the import of a sibling file, so nothing waits. A package named by its bare name answers the program's own "Cannot find module", status 1 (EXECUTED), and the pages say no package can be installed. |
-| 12 | 14: the compile runs on a worker of wasiverse's. wasiverse now bounds a module's size and its cost to compile (`max_wasm_bytes`, `max_wasm_function_cost`), which 4 and 21 are read again against. |
+| 12 | Rewritten on 2026-12-22. The compile runs on a worker of wasiverse's, and no deadline or cancel ends it, so a stored module runs only where the application sets `stored_module_bytes` (its default is 0), and a module's cost to compile is held by the constant `MODULE_FUNCTION_COST`. |
 | 13 | 16: a tool runs on the file system's loop. |
 | 14 | Stands. |
 

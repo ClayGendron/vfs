@@ -98,7 +98,9 @@ class Door:
         return await self._ask("delete", path=self._at(path), cascade=False)
 
     def tools(self) -> list[Any]:
-        return [tool(getattr(self, name)) for name in ("search", "glob", "grep", "stat", "read", "write", "edit", "delete")]
+        return [
+            tool(getattr(self, name)) for name in ("search", "glob", "grep", "stat", "read", "write", "edit", "delete")
+        ]
 
 
 class Files:
@@ -111,7 +113,11 @@ class Files:
         if path == "/":
             return Stat("dir")
         rows = (await self.router.stat(path, authority=self.who)).rows
-        return Stat("dir" if rows[0].kind == "directory" else "file", size=rows[0].size_bytes or 0) if rows else Errno.ENOENT
+        return (
+            Stat("dir" if rows[0].kind == "directory" else "file", size=rows[0].size_bytes or 0)
+            if rows
+            else Errno.ENOENT
+        )
 
     async def list(self, path: str) -> list[tuple[str, str]]:
         rows = (await self.router.ls(path, authority=self.who)).rows
@@ -132,8 +138,15 @@ async def run_word(router: Any, line: Any, who: Authority, lines: Any, **kw: Any
     extra = {"snapshot": IMAGE, "local_imports": True} if word == "python3" else {}
     try:
         done = await wasiverse.run_async(
-            word, words, stdin=kw["stdin"], cwd=kw["cwd"], mounts=[Mount(Files(router, who), "/")],
-            tools=door.tools(), max_tool_requests=40, max_memory_bytes=512 << 20, **extra,
+            word,
+            words,
+            stdin=kw["stdin"],
+            cwd=kw["cwd"],
+            mounts=[Mount(Files(router, who), "/")],
+            tools=door.tools(),
+            max_tool_requests=40,
+            max_memory_bytes=512 << 20,
+            **extra,
         )
     except Exception as exc:
         NOTES["raised"] = f"{type(exc).__name__}: {exc}"
@@ -204,7 +217,9 @@ async def main() -> None:
     @policy
     async def watch(step: Step) -> Decision:
         steps.append((step.verb, step.via is not None))
-        return Decision.deny("not today") if step.verb == "read" and step.touches("/work/denied.txt") else Decision.allow()
+        return (
+            Decision.deny("not today") if step.verb == "read" and step.touches("/work/denied.txt") else Decision.allow()
+        )
 
     fs.add_policy(watch)
 
@@ -238,8 +253,12 @@ async def main() -> None:
         print(f"  door calls {[v for v, _ in door.calls]}")
         print(f"  rows beneath the exec {beneath}")
         print(f"  steps {[v for v, _ in steps]}; via a line {sorted({via for _, via in steps})}")
-        print(f"  router {NOTES['router']}; tool thread {sorted({t for _, t in door.calls})}, the exec's {NOTES['loop']}")
-        print(f"  frames {len(NOTES.get('record') or ())}: {(NOTES.get('record') or [])[:2]}; raised {NOTES.get('raised')}")
+        print(
+            f"  router {NOTES['router']}; tool thread {sorted({t for _, t in door.calls})}, the exec's {NOTES['loop']}"
+        )
+        print(
+            f"  frames {len(NOTES.get('record') or ())}: {(NOTES.get('record') or [])[:2]}; raised {NOTES.get('raised')}"
+        )
         return run
 
     await show("cd /work && python3 find.py", fs.cli("cd /work && python3 find.py", authority=ANN))
@@ -256,18 +275,33 @@ async def main() -> None:
     session = await fs.session("s1", principal="ann")
     await session.start_turn("t1")
     one = 'const { tools: t } = require("wasiverse:host"); const show = a => console.log(a.success, a.errors.map(e => e.kind).join());'
-    await show("node reads notes.md", session.exec("/bin/node", ["-e", one + 'show(t.read({ paths: ["notes.md"] }))'], cwd="/work"))
+    await show(
+        "node reads notes.md",
+        session.exec("/bin/node", ["-e", one + 'show(t.read({ paths: ["notes.md"] }))'], cwd="/work"),
+    )
     await fs.write(path="/work/notes.md", content="another caller's text\n", authority=SYSTEM)
     await fs._kernel_store.drain()
-    await show("node writes notes.md, which moved on", session.exec("/bin/node", ["-e", one + 'show(t.write({ path: "notes.md", content: "mine" }))'], cwd="/work"))
+    await show(
+        "node writes notes.md, which moved on",
+        session.exec("/bin/node", ["-e", one + 'show(t.write({ path: "notes.md", content: "mine" }))'], cwd="/work"),
+    )
     await session.start_turn("t2")
-    change = 'show(t.write({ path: "new.md", content: "n" })); show(t.edit({ path: "plan.md", old: "plan", new: "PLAN" }))'
+    change = (
+        'show(t.write({ path: "new.md", content: "n" })); show(t.edit({ path: "plan.md", old: "plan", new: "PLAN" }))'
+    )
     await show("node writes and edits", session.exec("/bin/node", ["-e", one + change], cwd="/work"))
-    print("  rows of the turn", [(r["verb"], r["session_id"], r["turn_id"]) for r in await rows(select(calls)) if r["turn_id"] == "t2"])
+    print(
+        "  rows of the turn",
+        [(r["verb"], r["session_id"], r["turn_id"]) for r in await rows(select(calls)) if r["turn_id"] == "t2"],
+    )
     print("  before the rewind", (await fs.read("/work/plan.md", authority=SYSTEM)).rows[0].content)
     done = await session.rewind(before_turn="t2", files=True)
     print("  rewind", [(str(r.path), r.status) for r in done.files.rows], [str(e.kind) for e in done.files.errors])
-    print("  after it", (await fs.read("/work/plan.md", authority=SYSTEM)).rows[0].content, (await fs.stat("/work/new.md", authority=SYSTEM)).success)
+    print(
+        "  after it",
+        (await fs.read("/work/plan.md", authority=SYSTEM)).rows[0].content,
+        (await fs.stat("/work/new.md", authority=SYSTEM)).success,
+    )
     await fs.close()
 
 

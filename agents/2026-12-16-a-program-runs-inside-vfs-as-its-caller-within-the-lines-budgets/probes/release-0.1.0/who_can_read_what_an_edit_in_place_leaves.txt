@@ -1,0 +1,12 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+   before: bob reads /w/closed: ['vfs.not_found']
+   before: bob reads /w/.!42!closed: ['vfs.not_found']
+   before: bob reads /trash/w/.!42!closed: ['vfs.not_found']
+   before: bob reads /trash/w/sedtmp: ['vfs.not_found']
+   before: bob lists /trash/w: []
+   ann edits: 0 'secret two\n' '', ['stat', 'stat', 'stat', 'stat', 'stat', 'read', 'write', 'copy', 'delete']
+   after: bob reads /w/closed: ['vfs.not_found']
+   after: bob reads /w/.!42!closed: ['vfs.not_found']
+   after: bob reads /trash/w/.!42!closed: 'secret two\n'
+   after: bob reads /trash/w/sedtmp: ['vfs.not_found']
+   after: bob lists /trash/w: ['/trash/w/.!42!closed']

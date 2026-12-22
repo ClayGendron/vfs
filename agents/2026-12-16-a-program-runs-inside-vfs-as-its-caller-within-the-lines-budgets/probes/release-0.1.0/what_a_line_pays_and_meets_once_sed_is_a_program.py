@@ -22,6 +22,8 @@ from vfs import AsyncVirtualFileSystem, Authority, Decision, InMemoryStorage, Pr
 from vfs.steps import ExecStep
 
 BOB = Authority.of(Principal("bob"))
+EDITS = ("sed -n 1p f", "sed -n 1p f g", "cd /; sed -n 1p /w/g", "cat g | sed p", "sed -i s/TODO/X/ f",
+         "sed -i s/TODO/X/ f g", "sed -i.bak s/ab/AB/ g")
 LINE = "ab TODO cd id=1234 the quick brown fox jumps over the lazy dogs\n"
 
 
@@ -30,6 +32,20 @@ async def world(fs: AsyncVirtualFileSystem) -> AsyncVirtualFileSystem:
         await fs.write(path=f"/w/{name}", content=LINE * times, parents=True, authority=SYSTEM)
     await fs.grant("/", "ann", "read_write", authority=SYSTEM)
     return fs
+
+
+def counted(fs: AsyncVirtualFileSystem) -> list[str]:
+    """Every public verb called on *fs* from here on, a line's own and a run's."""
+    calls: list[str] = []
+    for verb in ("stat", "read", "ls", "write", "copy", "move", "delete", "exec_streams"):
+        real = getattr(fs, verb)
+
+        def spy(*args: object, _verb: str = verb, _real: object = real, **kw: object) -> object:
+            calls.append(_verb)
+            return _real(*args, **kw)
+
+        setattr(fs, verb, spy)
+    return calls
 
 
 async def median_ms(fs: AsyncVirtualFileSystem, line: str, times: int) -> float:
@@ -52,6 +68,11 @@ async def costs() -> None:
     timed = ("true", "sed -n 2,4p f", "cat f | sed s/TODO/X/", "sed -n 2,4p m", "sed s/TODO/X/ m > o", "sed -i s/a/a/ f",
              "for i in 1 2 3 4 5 6 7 8 9 10; do sed -n 1p g; done")
     before = [await median_ms(shell, line, 9) for line in timed]
+    calls, was_called = counted(shell), {}
+    for line in EDITS:
+        calls.clear()
+        await shell.cli(line, authority=ANN, cwd="/w")
+        was_called[line] = dict(Counter(calls))
     await shell.close()
     moved = await world(file_system())
     await moved.cli("sed p g", authority=ANN, cwd="/w")
@@ -73,10 +94,13 @@ async def costs() -> None:
         alone.append((time.perf_counter() - start) * 1000)
     print(f"   wasiverse alone, `sed -n 1p` of 2 bytes: {statistics.median(alone):.1f}, fuel {done.fuel_used:,}")
     print("B. an edit in place, its verbs")
-    for line in ("sed -i s/TODO/X/ f", "sed -i s/TODO/X/ f g", "sed -i.bak s/ab/AB/ g", "sed -n 1p f g", "cd /; sed -n 1p /w/g"):
+    calls = counted(moved)
+    for line in EDITS:
         RUNS.clear()
+        calls.clear()
         await moved.cli(line, authority=ANN, cwd="/w")
-        print(f"   {line!r}: {RUNS[-1]['verbs']}")
+        print(f"   {line!r}: the shell's {was_called[line]}, the line's all {dict(Counter(calls))}")
+        print(f"      the run's: {RUNS[-1]['verbs'] if RUNS else None}")
     trashed = await moved.ls("/trash/w", authority=SYSTEM)
     print(f"   /trash/w holds {[str(p).rsplit('/', 1)[-1] for p in trashed.paths]}")
     print("C. input past 16 MiB, and a stop")
@@ -87,15 +111,33 @@ async def costs() -> None:
     await moved.close()
 
 
+async def shells_rights() -> None:
+    without_the_shells_sed(False)
+    fs = await world(AsyncVirtualFileSystem())
+    await fs.set_posture("/", "none", authority=SYSTEM)
+    await fs.set_posture("/bin", "read", authority=SYSTEM)
+    await fs.grant("/w", "bob", "read", authority=SYSTEM)
+    await fs.grant("/w/f", "bob", "read_write", authority=SYSTEM)
+    await told("with the shell's sed, bob may write the file and not its folder, sed -i", fs, "sed -i s/TODO/X/ f; echo $?", BOB)
+    without_the_shells_sed()
+    await fs.close()
+
+
 async def rights() -> None:
     fs = await world(file_system())
     print("D. who may")
+    await shells_rights()
     await fs.set_posture("/", "none", authority=SYSTEM)
     await fs.set_posture("/bin", "read", authority=SYSTEM)
     await fs.grant("/w", "bob", "read", authority=SYSTEM)
     await fs.grant("/w/f", "bob", "read_write", authority=SYSTEM)
     await told("bob may write the file and not its folder, echo >> f", fs, "echo more >> f; tail -n 1 f", BOB)
     await told("the same, sed -i", fs, "sed -i s/TODO/X/ f; echo $?", BOB)
+    await fs.write(path="/c/h", content=LINE, parents=True, authority=SYSTEM)
+    await fs.grant("/c", "bob", "contribute", authority=SYSTEM)
+    for _ in range(2):
+        await told("bob may write in the folder and not delete, sed -i", fs, "sed -i 's/fox/cat/;s/dogs/hens/' /c/h; echo $?; cat /c/h; ls -A /c", BOB)
+        print(f"      refused {RUNS[-1]['refused']}")
     await told("bob may read alone, sed -i g", fs, "sed -i s/TODO/X/ g; echo $?", BOB)
 
     @policy

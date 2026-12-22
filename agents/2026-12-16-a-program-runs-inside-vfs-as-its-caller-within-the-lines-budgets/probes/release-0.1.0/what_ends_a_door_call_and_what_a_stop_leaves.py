@@ -1,6 +1,6 @@
 """What ends a call a program makes to a tool, and whether a stopped run's verb can land after its caller is answered.
 
-The tool is one coroutine that calls vfs's own `write` over SQLite in a file whose commit is held for 1 s. The run
+The tool is one coroutine that calls vfs's own `write` over SQLite in a file whose commit is held for 2 s. The run
 is stopped while that commit is in flight, in three ways: a cancel of the task that awaits wasiverse, wasiverse's own
 time limit, and a cancel where the run waits for the tool's task before it ends. Then: how requests are counted and
 what a program meets past each limit, what an exception of a tool becomes, and what the largest request and answer are.
@@ -34,7 +34,7 @@ async def held_commit(self: Any) -> None:
     if HOLD and BODY_SENT:
         BODY_SENT = False
         BEGUN.set()
-        await asyncio.sleep(1)
+        await asyncio.sleep(2)
     await real_commit(self)
 
 
@@ -60,11 +60,18 @@ class Door:
         return answer.to_payload()
 
     async def settled(self) -> None:
-        if self.tasks:
-            await asyncio.wait(self.tasks)
+        """Wait for every tool's task. A cancel met meanwhile is raised once they have ended."""
+        kept: asyncio.CancelledError | None = None
+        while running := {task for task in self.tasks if not task.done()}:
+            try:
+                await asyncio.wait(running)
+            except asyncio.CancelledError as cancel:
+                kept = cancel
+        if kept is not None:
+            raise kept
 
 
-async def stopped_in_flight(name: str, *, waits: bool, cancel: bool, timeout_s: float = 30) -> None:
+async def stopped_in_flight(name: str, *, waits: bool, cancel: bool, timeout_s: float = 30, late: bool = False) -> None:
     global HOLD, BEGUN
     BEGUN = asyncio.Event()
     with tempfile.TemporaryDirectory() as folder:
@@ -86,6 +93,9 @@ async def stopped_in_flight(name: str, *, waits: bool, cancel: bool, timeout_s: 
         if cancel:
             await asyncio.sleep(0.3)
             run.cancel()
+        if late:
+            await asyncio.sleep(0.9)
+            print("    the run is cancelled as it waits:", run.cancel())
         try:
             done = await run
             answer = f"exit {done.exit_code}, stopped {done.stopped}, printed {done.stdout.decode()!r}"
@@ -94,10 +104,12 @@ async def stopped_in_flight(name: str, *, waits: bool, cancel: bool, timeout_s: 
         took = time.monotonic() - begun
         HOLD = False
         at_answer = (await fs.stat("/work/new")).success
-        await asyncio.sleep(1.3)
+        await asyncio.sleep(2.3)
         later = (await fs.stat("/work/new")).success
         verdict = "LANDED AFTER THE ANSWER" if later and not at_answer else "the answer was the last word"
-        print(f"{name}: {answer}; answered {took:.1f} s after the commit began; there {at_answer}, then {later}: {verdict}")
+        print(
+            f"{name}: {answer}; answered {took:.1f} s after the commit began; there {at_answer}, then {later}: {verdict}"
+        )
         print(f"    the verb answered {door.answer}")
         await fs.close()
 
@@ -118,20 +130,23 @@ async def main() -> None:
     await stopped_in_flight("a cancel, the tool waited for     ", waits=True, cancel=True)
     await stopped_in_flight("timeout_s=0.8, not waited for     ", waits=False, cancel=False, timeout_s=0.8)
     await stopped_in_flight("timeout_s=0.8, waited for         ", waits=True, cancel=False, timeout_s=0.8)
+    await stopped_in_flight("timeout_s=0.8, then a cancel      ", waits=True, cancel=False, timeout_s=0.8, late=True)
 
     reached = []
 
-    async def ask(n: int, size: int = 0, fail: str = "") -> str:
+    async def ask(n: int, size: int = 0, fail: str = "", letter: str = "x") -> str:
         """Count."""
         reached.append(n)
         if fail:
             raise RuntimeError(fail)
-        return "x" * size
+        return letter * size
 
     async def run(name: str, word: str, code: str, **kw: Any) -> None:
         reached.clear()
         done = await wasiverse.run_async(word, ["-e", code], tools=[tool(ask)], **kw)
-        print(f"{name}: {done.stdout.decode().strip()!r} {done.stderr.decode()[:200]!r} exit {done.exit_code}; tool ran {len(reached)}; requests {done.tools.requests}")
+        print(
+            f"{name}: {done.stdout.decode().strip()!r} {done.stderr.decode()[:200]!r} exit {done.exit_code}; tool ran {len(reached)}; requests {done.tools.requests}"
+        )
         for o in done.tools.outcomes:
             if o.fault or o.outcome not in ("ok", "budget_exceeded"):
                 print(f"    {o.outcome}: {o.message!r}, fault {o.fault!r}")
@@ -143,12 +158,17 @@ async def main() -> None:
     await run("node by name, max_tool_requests=4", "node", js, max_tool_requests=4)
     await run("perl by name, max_tool_requests=None", "perl", COUNT, max_tool_requests=None)
     await run("perl by name, max_tool_requests=0", "perl", COUNT, max_tool_requests=0)
-    await run("node, 3 wrong arguments of 5", "node", js.replace("{ n: i }", '{ n: i < 3 ? "a" : i }'), max_tool_requests=4)
+    await run(
+        "node, 3 wrong arguments of 5", "node", js.replace("{ n: i }", '{ n: i < 3 ? "a" : i }'), max_tool_requests=4
+    )
     print("## what an exception becomes, and the sizes")
     one = 'const { tools: t } = require("wasiverse:host"); try { console.log(t.ask(%s).length) } catch (e) { console.log(e.kind, e.message) }'
     await run("a tool that raises", "node", one % '{ n: 1, fail: "/srv/secret" }')
     await run("an answer of 16 MiB less 1 KiB", "node", one % f"{{ n: 1, size: {(16 << 20) - 1024} }}")
     await run("an answer of 16 MiB", "node", one % f"{{ n: 1, size: {16 << 20} }}")
+    for mib in (4, 8):
+        await run(f"{mib} MiB of a two-byte letter", "node", one % f'{{ n: 1, size: {mib << 19}, letter: "\u0436" }}')
+        await run(f"{mib} MiB of newlines", "node", one % f'{{ n: 1, size: {mib << 20}, letter: "\\n" }}')
     await run("a request over 1 MiB", "node", one % '{ n: 1, fail: "y".repeat(1 << 20) }')
 
 

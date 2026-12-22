@@ -166,6 +166,7 @@ Each is written and seen failing before its code, and counts or states, never ti
   - One run and the next: `test_nothing_survives_from_one_run_to_the_next`, by two callers, with a name, a module and a draw of `random` and of `numpy.random`.
   - Ends: `test_a_python_run_ends_at_its_fuel_and_at_its_memory`; `test_a_traceback_names_no_host_path`.
   - `test_a_python_start_makes_the_verb_calls_of_the_table`: 1 for `-c`, 8 for a script, 8 for one that imports pandas, 14 with one sibling, 17 with two and 12 with a name nobody has, each in `/work`; 0 and 7 at `/`.
+  - Where part 10 lands first, this part writes that part's `test_a_python_script_runs_by_its_first_line`, in `tests/programs/test_word_script_runs.py`.
 
 **The image is made once for a test run.** A session fixture in `tests/programs/conftest.py` keeps it in the run's shared temporary folder, the parent of each worker's own. The first worker to create a lock file there exclusively makes it and saves it; each other worker that needs it waits for the saved file, or for a file that says the making failed, and loads it. Each has the suite's own time limit. Reason: the suite runs `-n auto --dist worksteal` (`pyproject.toml:169`), which spreads one module over the workers, and each making is 8 to 13 s and about 610 MiB.
 

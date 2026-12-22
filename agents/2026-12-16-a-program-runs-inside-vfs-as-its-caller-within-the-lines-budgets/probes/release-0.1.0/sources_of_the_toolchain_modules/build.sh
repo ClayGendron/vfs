@@ -8,4 +8,5 @@ for name in hello cat words; do
     "$here/$name.rs" -o "$1/rust-$name-small.wasm"
 done
 GOOS=wasip1 GOARCH=wasm go build -o "$1/go-cat.wasm" "$here/main.go"
+GOOS=wasip1 GOARCH=wasm go build -o "$1/go-large.wasm" "$here/large.go"
 clang --target=wasm32 -nostdlib -O2 -Wl,--no-entry -o "$1/c-hello.wasm" "$here/c.c"
