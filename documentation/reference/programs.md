@@ -115,7 +115,7 @@ A run has the memory the host gives a program, 512 MiB by default, and the image
 
 ## How a Program Ends
 
-`exec` answers a `Run`. **`success` is true for a program that ended by itself, whatever its exit status.** A line goes on after a program in every case below but one. A program in a line shares the line's deadline, so when it passes the line ends too, and what the program had written is not shown. Use `timeout` to stop a program sooner.
+`exec` answers a `Run`. **`success` is true for a program that ended by itself, whatever its exit status.** A line goes on after a program in every case below but two. A program in a line shares the line's deadline, so when it passes the line ends too, and what the program had written is not shown. A line ends too where what its programs print fills the line's own output budget. Use `timeout` to stop a program sooner.
 
 | Status | What happened | Kind |
 |---|---|---|
@@ -129,7 +129,7 @@ A run has the memory the host gives a program, 512 MiB by default, and the image
 | 126 | VFS itself failed, and the host's log holds the cause | `vfs.internal` |
 | 127 | there is no such word, or it is hidden from a named caller | `vfs.not_found` |
 | 134 | the program crashed | none |
-| 137 | a budget was spent, or its input was too long for it to run, and the error's data names the budget | `vfs.budget_exhausted` |
+| 137 | a budget was spent, and the error's data names it; or its words or its input were too long for it to run | `vfs.budget_exhausted` |
 
 A program runs within the budgets of a line, which the host sets with `shell_budgets`. They are its instructions, its memory, its output, its verb calls and its time. What a program that `exec` ran had written when it was stopped is in the answer, and the reason is the last line of its standard error.
 

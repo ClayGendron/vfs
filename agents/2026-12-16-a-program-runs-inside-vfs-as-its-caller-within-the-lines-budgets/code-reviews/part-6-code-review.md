@@ -119,3 +119,33 @@ The method is `.claude/skills/security-audit/SKILL.md` in guidance mode, with no
 ## Verdict
 
 Does not land yet: M1, the rule that hides a closed or missing dot file in every folder, closed by the narrower rule and its test; and M2, a promise of a warning that the page and two docstrings make and the code does not keep, closed by text.
+
+## Round 2
+
+2026-12-22, on `25f3e307`, a detached worktree, clean before and after; mutations were made in a copy. That commit alone was read, with decision 16 and `## Built` of part 6, choice 7 of the plan, and the page `programs.md` as `0f38a6a1` leaves it.
+
+EXECUTED at the commit: `tests/programs/test_words.py`, `test_caller_files.py`, `test_word_runs.py`, `tests/test_catalogue_programs.py` and `tests/documentation/test_programs_page.py`, 206 passed on two workers. `ruff check` and `ruff format --check` are at zero over `src` and `tests`; `ty check` is at zero over `src/vfs/programs` and `test_words.py`.
+
+- M1: closed. EXECUTED: a closed `/w/.env` read by `perl` now leaves its warning, for a named caller and for one with no name, in a file system with homes and in one without. A caller cannot move the silence: `HOME=/w`, `HOME=/w/`, `HOME=/home/../w` and `export HOME=/w` in a line, and the first three as `env` of `exec`, each left `HOME` at the caller's own home or `/`, and the warning stood. A path with `..` is judged where it leads. `sqlite3` and `rg` still start with no warning.
+  - What stays silent is a closed or missing dot name directly in `HOME`. For a caller with a home that is their own folder. For a caller with none, which is everyone in a file system without homes, it is `/`: a closed `/.rootdot` was read in silence, EXECUTED. That is acceptable. It is one folder, decision 16 and the plan state it, `sqlite3` would otherwise warn on every run there, and the program itself is told `ENOENT`.
+  - Three mutations fail the new test: no `home` handed, the folder not compared, and `/` not taken as a home.
+- M2: closed. Both docstrings and the page's sentence at `0f38a6a1` say that a file that could not be opened to write is told to the program alone, which is what the code does.
+- L1: closed. EXECUTED: each of the two mutations of round 1 now fails, in the test written for it.
+- L2: closed for the deadline. The new sentence "in every case below but one" is still short by a case (N1).
+- L3: closed. The paragraph on the four device paths agrees with what round 1 ran.
+- L4: not built, and named under Scope in part 6 as separate work.
+- L5: closed for the row of status 2. The new row of 137 says one thing too much (N2).
+- L6: closed. Nothing in `src` or `tests` names `program_environment`. EXECUTED: a `PWD` given in a line or in `env` does not reach the program, which sees its real directory. With `PWD` let through `_named_environment`, `test_a_program_starts_with_the_environment_a_shell_word_starts_with` fails. Part 12's text still names the function, as `## Built` says.
+
+Two sentences of the page, both in text a fix wrote, both Low:
+
+- **N1. A line also ends where a program fills the line's own output.** EXECUTED: `yes; echo after` ends 137 with no `after`, since what the program printed up to its budget leaves no room for its reason; `yes >/dev/null; echo after` goes on. **The fix**, in "How a Program Ends": "in every case below but two", and after the sentence on the deadline: "A line ends too where what its programs print fills the line's own output budget."
+- **N2. The error of an input that is too long names no budget.** EXECUTED: 17 MiB of input, and words past their bound, each answer 137 with `data` of `None`. **The fix**, the row of 137: "a budget was spent, and the error's data names it; or its words or its input were too long for it to run".
+
+### Verdict of round 2
+
+2026-12-22, on `25f3e307`: Lands. Both Medium findings are closed and pinned. N1 and N2 are two sentences of one page, and neither holds the change.
+
+### Disposition of round 2
+
+2026-12-22. Round 2 was the last round for this part. Its two Low findings were closed as written, in `documentation/reference/programs.md` under "How a Program Ends": N1, a line also ends where its programs fill the line's output budget; N2, the row for status 137 names no budget for words or input too long to run.
