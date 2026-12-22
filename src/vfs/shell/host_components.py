@@ -17,13 +17,16 @@ Each collaborator owns one stateful concern of a single shell line:
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol
 
+from vfs.offload import call_offloaded, offload_pool
 from vfs.paths import MAX_STORED_PATH_LENGTH, Path, byte_length, is_meta_path, resolve_path, strip_face_trash_head
 from vfs.results import ErrorKind, ResultError, Severity, classified
 from vfs.results.kinds import KIND_CONTRACTS
 from vfs.session_folders import TEMP_PATH_KEY, folder_hint
 from vfs.shell.invocation import (
+    LIST_OFFLOAD_BYTES,
     Invocation,
     Ran,
     Reads,
@@ -341,13 +344,13 @@ class CommandLookup:
         answered, so the machine's 126 or 127 and bash's line are the whole answer. A
         ``stat`` refused whole is kept as a warning before the 126 ``refused`` reply, and
         a miss of a hinted name keeps one ``vfs.unrecognized`` warning before its 127. A word
-        with a slash whose path goes through a file answers ``not_a_directory``.
+        with a slash whose path goes through a file answers ``not_a_directory``. Candidates of
+        :data:`LIST_OFFLOAD_BYTES` or more in all are judged in one hop to the process pool, since
+        a word too long to be stored costs the event loop its whole length and is asked of nobody.
         """
-        by_path: dict[str, int] = {}
-        for index, raw in enumerate(candidates):
-            valid = _lookup_candidate(raw)
-            if valid is not None:
-                by_path.setdefault(valid, index)
+        judge = partial(_valid_candidates, candidates)
+        short = sum(map(len, candidates)) < LIST_OFFLOAD_BYTES
+        by_path = judge() if short else await call_offloaded(offload_pool(), judge)
         if not by_path:
             return self._miss(command)
         if self._authority.is_anonymous:
@@ -623,6 +626,16 @@ class _ExecRefused(NamedTuple):
 
 class _ExecTimedOut(NamedTuple):
     """An ``Execute`` invocation ended by its ``timeout_ms`` bound."""
+
+
+def _valid_candidates(candidates: Sequence[str]) -> dict[str, int]:
+    """Each distinct valid path of *candidates*, with its first place among them."""
+    by_path: dict[str, int] = {}
+    for index, raw in enumerate(candidates):
+        valid = _lookup_candidate(raw)
+        if valid is not None:
+            by_path.setdefault(valid, index)
+    return by_path
 
 
 def _lookup_candidate(raw: str) -> str | None:

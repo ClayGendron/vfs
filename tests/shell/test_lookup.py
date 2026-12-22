@@ -1579,6 +1579,31 @@ async def test_a_script_reads_what_the_line_has_written_to_a_file_it_still_has_o
         await fs.close()
 
 
+async def test_wide_candidates_are_judged_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Candidates of 64 KiB or more in all are judged in one hop to the offload pool, and fewer bytes in none."""
+    hops = 0
+    original = host_components.call_offloaded
+
+    async def counted(pool: Any, work: Any) -> Any:
+        nonlocal hops
+        hops += 1
+        return await original(pool, work)
+
+    monkeypatch.setattr(host_components, "call_offloaded", counted)
+    fs = AsyncVirtualFileSystem()
+    try:
+        assert (
+            await fs.write(path="/work/s.sh", content="echo ran\n", parents=True, executable=True, authority=ANN)
+        ).success
+        wide = "/" + "d" * host_components.LIST_OFFLOAD_BYTES
+        for path, taken in (("/bin:/work", 0), (f"{wide}:/work", 1)):
+            hops = 0
+            run = await fs.cli(f"PATH={path} s.sh", authority=ANN)
+            assert (run.exit_code, run.stdout, hops) == (0, "ran\n", taken)
+    finally:
+        await fs.close()
+
+
 async def test_a_word_through_a_file_is_not_a_directory() -> None:
     """A path through a file is 126 where a slash word names it, and a miss on PATH, for ``type``, and where hidden."""
     fs = AsyncVirtualFileSystem()
