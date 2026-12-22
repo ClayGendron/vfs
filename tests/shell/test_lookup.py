@@ -1577,3 +1577,33 @@ async def test_a_script_reads_what_the_line_has_written_to_a_file_it_still_has_o
             assert (run.exit_code, run.stdout, run.stderr) == (0, stdout, stderr), line
     finally:
         await fs.close()
+
+
+async def test_a_word_through_a_file_is_not_a_directory() -> None:
+    """A path through a file is 126 where a slash word names it, and a miss on PATH, for ``type``, and where hidden."""
+    fs = AsyncVirtualFileSystem()
+    try:
+        for name in ("s.sh", "hid.sh"):
+            assert (
+                await fs.write(
+                    path=f"/work/{name}", content="echo ran\n", parents=True, executable=True, authority=SYSTEM
+                )
+            ).success
+        assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+        assert (await fs.set_posture("/work/hid.sh", "none", authority=SYSTEM)).success
+        for who in (ANN, ANON):
+            for line, said, status in (
+                ("./s.sh/x", "bash: line 1: ./s.sh/x: Not a directory\n", 126),
+                ("env ./s.sh/x", "env: ‘./s.sh/x’: Not a directory\n", 126),  # noqa: RUF001
+                ("timeout 5 ./s.sh/x", "timeout: failed to run command ‘./s.sh/x’: Not a directory\n", 126),  # noqa: RUF001
+                ("echo a | xargs ./s.sh/x", "xargs: failed to run command ‘./s.sh/x’: Not a directory\n", 126),  # noqa: RUF001
+                ("type ./s.sh/x", "bash: line 1: type: ./s.sh/x: not found\n", 1),
+                ("PATH=/work/s.sh x", "bash: line 1: x: command not found\n", 127),
+                ("PATH=/work/s.sh type x", "bash: line 1: type: x: not found\n", 1),
+                ("./hid.sh/x", "bash: line 1: ./hid.sh/x: No such file or directory\n", 127),
+                ("./abs.sh/x", "bash: line 1: ./abs.sh/x: No such file or directory\n", 127),
+            ):
+                run = await fs.cli(line, cwd="/work", authority=who)
+                assert (run.stderr, run.exit_code, run.stdout, run.errors) == (said, status, "", []), (who, line)
+    finally:
+        await fs.close()

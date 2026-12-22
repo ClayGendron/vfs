@@ -340,7 +340,8 @@ class CommandLookup:
         A ``found`` reply keeps no warning, even with no runnable entry: the ``stat``
         answered, so the machine's 126 or 127 and bash's line are the whole answer. A
         ``stat`` refused whole is kept as a warning before the 126 ``refused`` reply, and
-        a miss of a hinted name keeps one ``vfs.unrecognized`` warning before its 127.
+        a miss of a hinted name keeps one ``vfs.unrecognized`` warning before its 127. A word
+        with a slash whose path goes through a file answers ``not_a_directory``.
         """
         by_path: dict[str, int] = {}
         for index, raw in enumerate(candidates):
@@ -370,6 +371,8 @@ class CommandLookup:
                 _, kind, executable, readable = entry
                 if command is not None and kind == "file" and executable and readable:
                     return "found", entries
+            elif command is None and len(by_path) == 1 and _goes_through_a_file(result.failures):
+                return "error", "not_a_directory"
         if not any(kind == "file" for _, kind, _, _ in entries):
             return self._miss(command, entries)
         return "found", entries
@@ -396,6 +399,8 @@ class CommandLookup:
                 for fact in fatal:
                     self._log.keep(fact)
                 return "refused", (126, lookup_refusal_message(fatal[0]))
+            if command is None and len(by_path) == 1 and _goes_through_a_file(result.failures):
+                return "error", "not_a_directory"
             rows_by_path = {str(row.path): row for row in result.rows}
             entries = [
                 _lookup_entry(index, row)
@@ -646,6 +651,11 @@ def _is_lookup_miss(fact: ResultError, *, anonymous: bool) -> bool:
     if anonymous and fact.kind == ErrorKind.unauthenticated:
         return True
     return fact.kind in (ErrorKind.wrong_kind, ErrorKind.invalid) and fact.path is not None
+
+
+def _goes_through_a_file(failures: Sequence[ResultError]) -> bool:
+    """Whether a ``stat`` of one path failed because the path goes through a file."""
+    return any(fact.kind == ErrorKind.wrong_kind for fact in failures)
 
 
 def _exec_refusal_message(fact: ResultError, *, interpreter: bool, target_name: str = "") -> str:

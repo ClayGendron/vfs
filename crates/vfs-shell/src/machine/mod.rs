@@ -357,7 +357,8 @@ pub enum Request {
     },
     /// Look up command candidates on `PATH` (or a single slash path) in one batch.
     /// `command` is the bare command name when resolving a command to execute, so a miss
-    /// may answer with a host hint; `None` for slash paths and query builtins.
+    /// may answer with a host hint; `None` for slash paths and query builtins. A single slash
+    /// path that goes through a file answers `HostError::NotADirectory`.
     Lookup {
         candidates: Vec<String>,
         command: Option<String>,

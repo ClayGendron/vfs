@@ -318,6 +318,13 @@ impl MemoryHost {
         }
     }
 
+    /// Whether `path` names something beneath a file.
+    fn goes_through_a_file(&self, path: &str) -> bool {
+        path.match_indices('/')
+            .filter_map(|(at, _)| path.get(..at))
+            .any(|above| matches!(self.nodes.get(above), Some(Node::File { .. })))
+    }
+
     /// The children of `path` after the child whose path is `after`, at most `list_page` of them.
     fn page(&self, path: &str, after: Option<&str>) -> Reply {
         let mut entries = self.children(path);
@@ -433,7 +440,16 @@ impl MemoryHost {
                 );
                 Ok(Reply::Started { input })
             }
-            Request::Lookup { candidates, .. } => {
+            Request::Lookup {
+                candidates,
+                command,
+            } => {
+                // A word with a slash is one path, and one that goes through a file is no miss.
+                if let ([path], None) = (candidates.as_slice(), command)
+                    && self.goes_through_a_file(path)
+                {
+                    return Err(HostError::NotADirectory);
+                }
                 let mut entries = Vec::new();
                 for (index, path) in candidates.iter().enumerate() {
                     let Some(node) = self.nodes.get(path) else {
