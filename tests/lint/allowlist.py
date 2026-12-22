@@ -29,7 +29,7 @@ PATH_STATEMENT_SIDES: dict[str, dict[str, tuple[str, ...]]] = {
     "acceptance.py": {"_fetch_entry": ("live",), "_lock_entry": ("live",)},
     "authorized.py": {"_least_inside": ("live",)},
     "edges.py": {"_endpoint_rows": ("live", "live")},
-    "homes.py": {"make_home": ("live",)},
+    "homes.py": {"_home_stands": ("live",)},
     "labels.py": {"relabel_spans": ("both",)},
     "links.py": {"_resolve_candidates": ("live",)},
     "modes.py": {"_lock": ("live",)},

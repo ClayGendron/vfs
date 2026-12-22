@@ -3154,6 +3154,34 @@ class GrantsContract:
         assert len([path for path in standing if path.count("/") == 2]) == 2
         assert await _home_postures(storage) == ["none"]
 
+    @needs("write", "set_posture", "mkdir", "move", "copy", "restore", "delete")
+    async def test_a_home_stands_before_the_call_that_wanted_it_is_judged(self, storage: GrantsBackend) -> None:
+        """The home is committed by itself, so a call that is then refused leaves it, empty."""
+        await _keeping_homes(storage)
+        assert (await storage.mkdir(path=Path("/drop"), authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/drop"), principal="ann", level="read_write", authority=SYSTEM)).success
+        for name in ("f", "r"):
+            assert (
+                await storage.write(entries=[Entry(path=Path(f"/drop/{name}"), content=name)], authority=ANN)
+            ).success
+        assert (await storage.delete(path=Path("/drop/r"), authority=ANN)).success
+        deep = Path("/home/ann/no/such")
+        onto = [ResolvedPair(src=Path("/drop/f"), dest=deep)]
+        refusals = {
+            "write": lambda: storage.write(entries=[Entry(path=deep, content="x")], authority=ANN),
+            "append": lambda: storage.write(entries=[Entry(path=deep, content="x")], append=True, authority=ANN),
+            "mkdir": lambda: storage.mkdir(path=deep, authority=ANN),
+            "move": lambda: storage.move(operations=onto, authority=ANN),
+            "copy": lambda: storage.copy(operations=onto, authority=ANN),
+            "restore": lambda: storage.restore(path=Path("/drop/r"), to=deep, authority=ANN),
+        }
+        for verb, call in refusals.items():
+            await _unmake_home(storage)
+            answer = await call()
+            assert _kind(answer) == ErrorKind.not_found, (verb, answer.errors)
+            assert await _standing(storage, "/home/ann") == {"/home/ann": "ann"}, verb
+            assert await _home_postures(storage) == ["none"], verb
+
     @needs("write", "set_posture", "mkdir")
     async def test_a_home_made_by_the_system_first_is_sealed_and_a_host_posture_stands(
         self, storage: GrantsBackend

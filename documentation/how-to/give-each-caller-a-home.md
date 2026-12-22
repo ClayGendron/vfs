@@ -64,7 +64,7 @@ print(fs.ls("/", authority=ann))
 
 ## Step 2: Write in the Home
 
-Ann writes two files in her home. The first write beneath it makes the home, owned by Ann. No read makes it.
+Ann writes two files in her home. The first write beneath it makes the home, owned by Ann. No read makes it. The home is made just before the write itself, so it is there, empty, even where that write is refused.
 
 ```python
 print(fs.write(

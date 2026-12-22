@@ -835,7 +835,8 @@ class SupportsHomes(Protocol):
     home, ``/home/<owner's segment>``, by a rule its rights compile applies and that stores no
     row. It makes a caller's home the first time that caller writes beneath it, sealing ``/home``
     to everyone the first time a home is made, and a named caller's retention pass takes nothing
-    beneath ``/home``. A storage may keep homes and keep no session folders.
+    beneath ``/home``. The home is committed before that write is judged, so it stays, empty, where
+    the write is refused. A storage may keep homes and keep no session folders.
     """
 
     def keep_homes(self) -> None:
