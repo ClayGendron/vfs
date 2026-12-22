@@ -180,7 +180,7 @@ async def test_the_rows_at_each_rung(engine: str, tmp_path: FsPath) -> None:
         index_path = "/mcp/maps/resources/index"
         res_path = f"/mcp/maps/resources/{legend_id}"
 
-        # 1. System sees everything without grants; tools are executable at contribute while non-tools are not.
+        # 1. System sees everything without grants; tools are executable at read while non-tools are not.
         for p in (tool_path, prompt_path, index_path, res_path):
             st = await fs.stat(p, authority=SYSTEM)
             assert st.success and st.one().executable is (p == tool_path)
@@ -429,7 +429,7 @@ async def test_a_server_that_is_down_is_listed_with_a_warning() -> None:
         await fs.close()
 
 
-async def test_exec_beneath_the_head_is_unsupported_for_every_name() -> None:
+async def test_a_root_that_masks_exec_refuses_it_beneath_the_head_for_every_name() -> None:
     rungs_asked = 0
     policy_called = 0
 

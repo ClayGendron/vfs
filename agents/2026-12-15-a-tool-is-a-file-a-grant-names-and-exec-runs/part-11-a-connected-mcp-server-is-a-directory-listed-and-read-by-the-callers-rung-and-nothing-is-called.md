@@ -242,7 +242,7 @@ Each is written and seen failing before the code. The directory's tests run agai
 - `tests/mcp_servers/test_directory.py::test_one_granted_tool_shows_its_road_and_nothing_beside_it`.
 - `tests/mcp_servers/test_directory.py::test_the_rights_questions_are_counted`: a point read asks one path; `ls /mcp` with twenty servers asks 80 paths and then only the leaves of the undecided; the system asks none; no call sends a request.
 - `tests/mcp_servers/test_directory.py::test_a_server_that_is_down_is_listed_with_a_warning`.
-- `tests/mcp_servers/test_directory.py::test_exec_beneath_the_head_is_unsupported_for_every_name`: a tool, a manual's path, an unconnected name and the head; the system, a named caller at `read_write` and a caller with no name; equal answers, no `rungs_at`, no policy consulted, no request.
+- `tests/mcp_servers/test_directory.py::test_exec_beneath_the_head_is_unsupported_for_every_name`: a tool, a manual's path, an unconnected name and the head; the system, a named caller at `read_write` and a caller with no name; equal answers, no `rungs_at`, no policy consulted, no request. Renamed on 2026-12-21 to `test_a_root_that_masks_exec_refuses_it_beneath_the_head_for_every_name`: since part 12 `exec` runs a server's tool, and the test masks `exec` at the root.
 - `tests/mcp_servers/test_directory.py::test_grep_reads_manuals_and_never_a_body`, and `test_tree_of_the_meta_root_stops_at_the_head`.
 - `tests/mcp_servers/test_manual.py::test_a_manual_begins_with_the_name_and_the_server`: a description that begins `runs on other` changes neither line.
 - `tests/mcp_servers/test_manual.py::test_each_listed_character_is_removed`, one case a range, and `test_a_description_is_cut_at_the_budget`.

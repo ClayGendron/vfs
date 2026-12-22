@@ -234,7 +234,7 @@ async def test_the_refusals_before_a_send(monkeypatch: pytest.MonkeyPatch) -> No
 
         tool_path = "/mcp/maps/tools/geocode"
 
-        # Anonymous below contribute -> unauthenticated (126).
+        # Anonymous below read -> unauthenticated (126).
         for p in ("/mcp", "/mcp/maps", "/mcp/maps/tools", tool_path, "/mcp/maps/tools/absent"):
             r = await fs.exec(p, authority=ANON)
             assert (r.success, r.exit_code, r.errors[0].kind) == (False, 126, ErrorKind.unauthenticated)
@@ -1811,17 +1811,17 @@ async def test_exec_admission_help_policy_and_hop_budget_edges(monkeypatch: pyte
         assert (r_help_deny.success, r_help_deny.errors[0].kind) == (False, ErrorKind.policy_denied)
         deny_help[0] = False
 
-        # Bad word option -> prepare_call_input refusal (line 246).
+        # Bad word option -> prepare_call_input refusal.
         r_bad_opt = await fs.exec("/mcp/srv/tools/act", ["--unknown-flag"], authority=ANN)
         assert (r_bad_opt.success, r_bad_opt.exit_code) == (False, 2)
 
-        # hop_budget exhausted (lines 224-226).
+        # hop_budget exhausted.
         monkeypatch.setattr(call_module, "current_exec_depth", lambda: 10_000)
         r_hop = await fs.exec("/mcp/srv/tools/act", authority=ANN)
         assert (r_hop.exit_code, r_hop.errors[0].kind) == (137, ErrorKind.budget_exhausted)
         monkeypatch.setattr(call_module, "current_exec_depth", lambda: 0)
 
-        # RungsRefusalError on /mcp and on /mcp/srv/tools/act (lines 178-179, 392-393).
+        # RungsRefusalError on /mcp and on /mcp/srv/tools/act.
         orig_rungs = call_module.ask_mcp_rungs
 
         async def _rungs_fail(*_a: Any, **_kw: Any) -> Any:
@@ -1832,7 +1832,7 @@ async def test_exec_admission_help_policy_and_hop_budget_edges(monkeypatch: pyte
         assert (await fs.exec("/mcp/srv/tools/act", authority=ANN)).errors[0].kind is ErrorKind.backend_unavailable
         monkeypatch.setattr(call_module, "ask_mcp_rungs", orig_rungs)
 
-        # Freshness disconnected and timeout (lines 287, 293).
+        # Freshness disconnected and timeout.
         owner = fs._mcp.servers["srv"]
         orig_fresh = owner.ensure_fresh_snapshot
 
@@ -1850,7 +1850,7 @@ async def test_exec_admission_help_policy_and_hop_budget_edges(monkeypatch: pyte
         assert (r_fto.exit_code, r_fto.errors[0].kind) == (124, ErrorKind.timeout)
         monkeypatch.setattr(owner, "ensure_fresh_snapshot", orig_fresh)
 
-        # settle_claim returning a warning on outcome error (line 334) and on ReplyRefusal (line 427).
+        # settle_claim returning a warning on outcome error and on ReplyRefusal.
         orig_settle = call_module.settle_claim
 
         async def _warn_settle(*_a: Any, **_kw: Any) -> Any:
@@ -1865,7 +1865,7 @@ async def test_exec_admission_help_policy_and_hop_budget_edges(monkeypatch: pyte
         assert len(r_ref_w.errors) == 2 and r_ref_w.errors[1].severity is Severity.warning
         monkeypatch.setattr(call_module, "settle_claim", orig_settle)
 
-        # render_reply_stream over output limit with and without session folder (lines 348, 362).
+        # render_reply_stream over output limit with and without session folder.
         mode[0] = "img"
         session = await fs.session("s1", principal="ann")
         orig_render = call_module.render_reply_stream
