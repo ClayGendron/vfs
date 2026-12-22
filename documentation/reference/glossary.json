@@ -20,6 +20,11 @@
     "types": []
   },
   {
+    "term": "Compiled cache",
+    "summary": "The private folder, apart from the program store, where wasiverse keeps each program compiled to this machine's code.",
+    "types": []
+  },
+  {
     "term": "Connected server",
     "summary": "An external MCP server attached under /mcp/<name> by add_mcp, served from an immutable snapshot according to the caller's rung.",
     "types": []
@@ -128,6 +133,11 @@
     "term": "Policy",
     "summary": "A host async function that sees each matching step before it runs and allows it, denies it, or asks its caller.",
     "types": ["Policy", "Decision"]
+  },
+  {
+    "term": "Program store",
+    "summary": "The folder on a host that holds the files of its downloaded programs, filled when the application is built.",
+    "types": []
   },
   {
     "term": "Request key",

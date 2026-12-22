@@ -71,6 +71,12 @@ The call log is the record a [kernel](#kernel) keeps of every verb call, `cli` s
 
 The call log lives in four SQL tables (`vfs_calls`, `vfs_call_subjects`, `vfs_call_writers`, and `vfs_call_losses`) inside the root [storage](#storage)'s database, or in memory when the root is in memory. Records stay for at least `log_lifetime` (365 days by default) and are removed only when [`destroy`](#destroy) runs on the root's [trash](#trash). Pass `log_text=False` to omit arguments and printed streams, or `log=False` to write no call-log records while still minting a `call_id` for every call. See [Call Log](call-log.md).
 
+## Compiled cache
+
+The compiled cache is the folder where wasiverse, the library that runs programs for VFS, keeps each program compiled to this machine's code. It is apart from the [program store](#program-store), and `wasiverse download` fills both. A program found there starts at once, and one that is not there is compiled at its first run.
+
+A compiled program is machine code that the application's own process runs, so the folder must be private. It must belong to the user the application runs as, and on Linux and macOS its mode is `0700` and each file's `0600`. A cache that another user made is refused, and so is a copy of one, unless the host sets `VFS_TRUST_COPIED_PROGRAMS=1` for a cache it built itself. A refused cache stops no program: each process compiles the program again and warns with a message that starts `[cache]`. The variable `WASIVERSE_CACHE` names the folder, and where it is not set the platform's own cache folder is used.
+
 ## Connected server
 
 A connected server is an external Model Context Protocol (MCP) server attached to a [kernel](#kernel) by `add_mcp` and served by the router under `/mcp/<name>`. It connects over Streamable HTTP or as a child process with no shell, creates no [mount](#mount), and appears as four directories (`prompts`, `resources`, `tools`, and the server directory itself) holding cleaned UTF-8 manuals, `resources/index`, and one file per advertised resource named by the first 16 hexadecimal characters of the SHA-256 of its URI.
@@ -304,6 +310,12 @@ A policy chooses the steps it sees by the type of its argument. A policy typed `
 A policy can take access away and can never give it. For a change, VFS first proves the caller's rights with the verb's own judgement, narrowing multi-mount batches to admitted mounts, and asks a policy only for what can land. When several policies see one step, every one of them is asked in order, and one denial refuses the step.
 
 A policy that breaks fails closed and refuses the step. That covers a policy that raises an error, one that returns anything other than a `Decision`, and one that takes longer than its timeout (10 seconds by default). Policies are not called for work VFS does as `Authority.system()`. See [Policies](python-api/policies.md).
+
+## Program store
+
+The program store is the folder on a host that holds the files of the programs downloaded there, such as Python and `jq`. The command `wasiverse download` fills it when the application is built. No call of VFS downloads a program, so a program whose files are not in the store when a file system starts is not offered.
+
+Each file is checked against the pinned release of wasiverse every time a program runs. A program whose files have gone, or have changed, does not run: its caller is answered `vfs.unavailable.program`, and the host's log names the program and the command that restores it. The variable `WASIVERSE_STORE` names the folder, and where it is not set the platform's own data folder is used. The same programs compiled to machine code are kept apart, in the [compiled cache](#compiled-cache).
 
 ## Request key
 

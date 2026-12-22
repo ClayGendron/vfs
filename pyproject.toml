@@ -41,6 +41,8 @@ dependencies = [
     "pyyaml>=6.0.3",
     "python-ulid>=3.1.0",
     "sqlite-vec>=0.1.6",
+    # An exact pin: a release fixes each program's files and manual, and the tests hold for the release they ran on.
+    "wasiverse==0.1.0",
 ]
 
 [project.scripts]
@@ -184,6 +186,7 @@ markers = [
     "needs(*ops): ops a storage-conformance test requires the backend to declare",
     "postgres: conformance leg against a real PostgreSQL server (VFS_TEST_POSTGRES_URL)",
     "postgres_psycopg: conformance leg against a real PostgreSQL server on psycopg 3 (VFS_TEST_POSTGRES_PSYCOPG_URL)",
+    "programs(*names): the wasiverse programs a test runs, each of which must be downloaded",
 ]
 
 [tool.coverage.run]

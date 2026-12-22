@@ -8,7 +8,9 @@ or only in the summary, unless the suite makes it an error. A test that
 hangs under parallel workers is ended alone, and every thread's stack
 is left in a file, because pytest-xdist drops a worker's stderr. A
 thread a failed test leaves on a gate is freed, and every budget a test
-does not name is unbounded.
+does not name is unbounded. A test that runs a program is deselected only
+where the program's files are absent, and never where the run says that
+every program must be there.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import importlib
 import inspect
 import math
 import os
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -25,12 +28,16 @@ from pathlib import Path
 from typing import Final, cast
 
 import pytest
+import wasiverse
+import yaml
 
 from tests.conftest import (
     ENGINE_URLS,
     HANG_DIR_VAR,
     HANG_GRACE_VAR,
     HELPER_PACKAGES,
+    PROGRAM_NAMES,
+    PROGRAMS_REQUIRED_VAR,
     UNBOUNDED_ARGUMENTS,
     _engine_leg_without_url,
     hang_grace,
@@ -190,6 +197,43 @@ def test_a_failure_while_a_thread_waits_on_its_gate(pool, thread_gate):
     pool.submit(gate.wait)
     assert False
 """
+RUNS_PROGRAMS: Final = """
+import pytest
+
+
+@pytest.mark.programs("jq")
+def test_a_program_that_is_there():
+    pass
+
+
+@pytest.mark.programs("jq", "awk")
+def test_two_programs_and_one_is_absent():
+    pass
+
+
+def test_no_program():
+    pass
+"""
+MISNAMES_PROGRAMS: Final = """
+import pytest
+
+
+@pytest.mark.programs("jq", "python3")
+def test_an_alias():
+    pass
+
+
+@pytest.mark.postgres
+@pytest.mark.programs("jq")
+def test_an_engine_and_a_program():
+    pass
+
+
+def test_no_program():
+    pass
+"""
+FILL_STEP: Final = ("wasiverse", "download", "--all")
+"""The command that puts every program and its compiled form on the machine a run tests on."""
 CHILD_INI: Final = """[pytest]
 asyncio_mode = auto
 timeout = {deadline}
@@ -347,6 +391,84 @@ def test_every_engine_marker_is_registered() -> None:
     assert set(ENGINE_URLS) <= registered
 
 
+# ---------------------------------------------------------------------------
+# The programs a test runs
+# ---------------------------------------------------------------------------
+
+
+def test_the_programs_marker_is_registered(pytestconfig: pytest.Config) -> None:
+    registered = {line.split(":", 1)[0].split("(", 1)[0] for line in pytestconfig.getini("markers")}
+    assert "programs" in registered
+    assert len(PROGRAM_NAMES) == 9
+
+
+@pytest.mark.slow
+def test_a_test_whose_program_is_absent_is_deselected(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv(PROGRAMS_REQUIRED_VAR, raising=False)
+    monkeypatch.setenv("WASIVERSE_STORE", str(_a_store_with_jq_alone(tmp_path / "store")))
+    ran = _run_child(tmp_path, RUNS_PROGRAMS, "-n", "0", "-rA", deadline=QUIET_DEADLINE_SECONDS)
+    assert ran.returncode == 0, ran.stdout
+    assert _outcomes(ran) == {"passed": 2, "deselected": 1}, ran.stdout
+    assert "::test_a_program_that_is_there" in ran.stdout, ran.stdout
+    assert "test_two_programs_and_one_is_absent" not in ran.stdout, ran.stdout
+
+
+@pytest.mark.slow
+def test_a_marker_that_cannot_be_met_fails_its_test_with_the_reason_from_a_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Guards a misspelt program, and a program beside an engine, each of which would run on no machine at all.
+
+    The store is empty and no engine's URL is set, so a test either rule deselected would not be counted.
+    """
+    monkeypatch.delenv(PROGRAMS_REQUIRED_VAR, raising=False)
+    monkeypatch.setenv("WASIVERSE_STORE", str(tmp_path / "store"))
+    for variables in ENGINE_URLS.values():
+        for variable in variables:
+            monkeypatch.delenv(variable, raising=False)
+    ran = _run_child(tmp_path, MISNAMES_PROGRAMS, "-n", "2", deadline=QUIET_DEADLINE_SECONDS)
+    assert ran.returncode == 1, ran.stdout
+    assert _outcomes(ran) == {"passed": 1, "error": 2}, ran.stdout
+    nine = "awk, jq, js, perl, python, rg, sed, sqlite3, utils"
+    assert f"the programs marker names 'python3', and a program is one of {nine}" in ran.stdout, ran.stdout
+    assert "a test marked postgres and programs runs nowhere" in ran.stdout, ran.stdout
+
+
+@pytest.mark.slow
+def test_an_absent_program_ends_a_run_that_requires_every_program_before_a_worker_starts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Guards a broken fill step that deselects every program's test and leaves the run green."""
+    monkeypatch.setenv(PROGRAMS_REQUIRED_VAR, "1")
+    monkeypatch.setenv("WASIVERSE_STORE", str(_a_store_with_jq_alone(tmp_path / "store")))
+    ran = _run_child(tmp_path, RUNS_PROGRAMS, "-n", "2", deadline=QUIET_DEADLINE_SECONDS)
+    assert ran.returncode == pytest.ExitCode.USAGE_ERROR, ran.stdout
+    absent = "awk js perl python rg sed sqlite3 utils"
+    assert f"run 'wasiverse download {absent}'" in ran.stderr, ran.stderr
+
+
+def test_the_tests_job_fills_the_store_and_requires_every_program() -> None:
+    """Guards the fill step or the variable lost from the workflow: every program's test would then be deselected."""
+    workflow = yaml.safe_load((REPO / ".github/workflows/test.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["test"]["steps"]
+    fills = [at for at, step in enumerate(steps) if _runs(str(step.get("run", "")), *FILL_STEP)]
+    (tests,) = [at for at, step in enumerate(steps) if step.get("name") == "Tests"]
+    assert "pytest" in steps[tests]["run"]
+    assert len(fills) == 1 and fills[0] < tests
+    assert str(steps[tests].get("env", {}).get(PROGRAMS_REQUIRED_VAR)) == "1"
+
+
+def test_the_local_gate_fills_the_store_and_requires_every_program() -> None:
+    """Guards the same two lost from the gate, and an export or a fill step that stands after a run of the tests."""
+    lines = (REPO / "scripts/ci.sh").read_text(encoding="utf-8").splitlines()
+    exports = [at for at, line in enumerate(lines) if line == f"export {PROGRAMS_REQUIRED_VAR}=1"]
+    installs = [at for at, line in enumerate(lines) if line.lstrip().startswith('step "install')]
+    fills = [at for at, line in enumerate(lines) if _runs(line, *FILL_STEP)]
+    runs = [at for at, line in enumerate(lines) if line.lstrip().startswith('step "tests') and _runs(line, "pytest")]
+    assert (len(exports), len(installs), len(fills), len(runs)) == (1, 1, 1, 2)
+    assert exports[0] < installs[0] < fills[0] < min(runs)
+
+
 @pytest.mark.parametrize(
     ("urls", "deselected"),
     [
@@ -397,6 +519,20 @@ def _helper_modules() -> list[str]:
 def _asserts(name: str) -> bool:
     tree = ast.parse((REPO / f"{name.replace('.', '/')}.py").read_text(encoding="utf-8"))
     return any(isinstance(node, ast.Assert) for node in ast.walk(tree))
+
+
+def _a_store_with_jq_alone(folder: Path) -> Path:
+    """A program store whose one file stands where jq's binary does: enough to be present, never enough to run."""
+    binary = folder / f"wasiverse-v{wasiverse.__version__}" / "jq" / "jq.wasm"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"")
+    return folder
+
+
+def _runs(command: str, *words: str) -> bool:
+    """Whether *command*, a shell line, holds *words* in a row outside its comment."""
+    split = shlex.split(command.removesuffix("\\"), comments=True)
+    return any(tuple(split[at : at + len(words)]) == words for at in range(len(split)))
 
 
 def _run_child(

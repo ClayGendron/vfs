@@ -4500,6 +4500,7 @@ dependencies = [
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "sqlite-vec" },
     { name = "unidiff" },
+    { name = "wasiverse" },
 ]
 
 [package.optional-dependencies]
@@ -4600,6 +4601,7 @@ requires-dist = [
     { name = "unidiff", specifier = ">=0.7" },
     { name = "vfs-py", extras = ["openai", "langchain", "embed-local", "postgres", "documents", "mcp"], marker = "extra == 'all'" },
     { name = "vfs-py", extras = ["pdf", "docx", "pptx", "xlsx"], marker = "extra == 'documents'" },
+    { name = "wasiverse", specifier = "==0.1.0" },
 ]
 provides-extras = ["openai", "langchain", "embed-local", "postgres", "pdf", "docx", "pptx", "xlsx", "documents", "mcp", "all"]
 
@@ -4638,6 +4640,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/c4/f9/f323b3b6058cff3853b31cf6a49c0425ed797bf9611572ec10d065e08bac/virtualenv-21.14.5.tar.gz", hash = "sha256:c4cb6c13e46b57225a999c7e22a09b163393878facc7ac4c059a57f46faa1647", size = 5467127, upload-time = "2026-10-02T17:42:25.613Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/df/93/084f10ebbecdedf7902ed68fbecc903f0e9c5742155bfffb05eccbc071da/virtualenv-21.14.5-py3-none-any.whl", hash = "sha256:b0651e0174982bba17cc6f0aaa2ef496730cb85a3f35eb5d1119d1c904f7d1da", size = 5487482, upload-time = "2026-10-02T17:42:23.38Z" },
+]
+
+[[package]]
+name = "wasiverse"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f8/26/6571bfa9dc2299e6636b63f10075cd3ecb996a338244da6f57c4e7f255b6/wasiverse-0.1.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:cdd865d2608d7a548b1b467eab5e7395027b0d5f174caf8c8175abef6277e434", size = 14722480, upload-time = "2026-12-21T06:20:19.338Z" },
+    { url = "https://files.pythonhosted.org/packages/75/e9/18e3e38c298c95031e9f555ec114ed8d7779800f22dba69d4ad1352f17dc/wasiverse-0.1.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:e164d85ad45504308d35a03ee8d76f7fd0859803553f22fdaaa965c5d2aec401", size = 12753042, upload-time = "2026-12-21T06:20:22.203Z" },
+    { url = "https://files.pythonhosted.org/packages/4b/1d/f745e0463a1319257aba2a93d214d324cc741bdaec25eec1130716b44b8b/wasiverse-0.1.0-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:770eb23127416905022c659f1777c4fcfc3b0468dfbff40f71d735acb215de12", size = 12930792, upload-time = "2026-12-21T06:20:24.91Z" },
+    { url = "https://files.pythonhosted.org/packages/62/b6/2ce43af522d646cdbc3288f6fe2889cf72fc6854ea9ef98de4ce0ef2cf73/wasiverse-0.1.0-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:01b8ea806fa8347377f5af6bdf18b648b36cd5612397dd5c7bdbc805aeadb887", size = 15009308, upload-time = "2026-12-21T06:20:27.493Z" },
+    { url = "https://files.pythonhosted.org/packages/71/79/718286157a240ee45a478dcec4bb663fa805fdaa088a6b630c30f048e79c/wasiverse-0.1.0-cp311-abi3-win_amd64.whl", hash = "sha256:af4aaff28b06e8f96a70e723730e61146b4fe32fe50407d3eb8d5683704fc694", size = 14160502, upload-time = "2026-12-21T06:20:30.355Z" },
+    { url = "https://files.pythonhosted.org/packages/a4/06/5c35ab779abadfff6829a48565d3b6f63516b752235b8bf5f803980813ff/wasiverse-0.1.0-cp311-abi3-win_arm64.whl", hash = "sha256:5173a6dd2ef0de58cc0a9f94f70124da36b45774bab5e9643bfa6ad684336856", size = 12310738, upload-time = "2026-12-21T06:20:33.179Z" },
 ]
 
 [[package]]

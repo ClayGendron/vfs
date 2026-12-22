@@ -14,6 +14,8 @@
 #
 # Each leg syncs an isolated environment under .venv-ci/<version> (the main
 # .venv is never touched), so warm re-runs skip straight to the checks.
+# Each leg also runs `wasiverse download --all`: 443 MB the first time, and
+# nothing once the program store and the compiled cache are full.
 # Legs run to completion even after a failure (CI sets fail-fast: false);
 # within a leg, a failing step ends the leg, exactly as CI steps do.
 set -uo pipefail
@@ -22,6 +24,8 @@ cd "$(dirname "$0")/.."
 VERSIONS=("$@")
 [ ${#VERSIONS[@]} -eq 0 ] && VERSIONS=(3.13)
 COVERAGE_LEG=3.13
+# Every program a test runs must be downloaded, so a broken fill step below never deselects those tests in silence.
+export VFS_TEST_PROGRAMS_REQUIRED=1
 WHEEL_BUDGET_MB=50  # half of PyPI's 100 MB file cap; publish.yml enforces the same budget
 
 RED='\033[0;31m'
@@ -39,7 +43,8 @@ step() {
     return 1
 }
 
-# Build the real release wheel and hold it under the declared budget. Runs on
+# Build the real release wheel, hold it under the declared budget, and refuse a
+# program's file inside it: a host downloads those, and no wheel has room. Runs on
 # the coverage leg only (the wheel is abi3 — one artifact serves the matrix);
 # the CI twin of this gate lives in publish.yml, not the Tests job. The build
 # gets its own cargo target directory: sharing one with the per-leg sync made
@@ -49,11 +54,17 @@ check_wheel_size() {
     local out="target/wheels-ci"
     rm -rf "$out"
     CARGO_TARGET_DIR="target/wheel-size" uv build --wheel -o "$out" || return 1
-    local whl size
+    local whl size held
     whl=$(echo "$out"/*.whl)
     size=$(wc -c < "$whl")
     echo "$(basename "$whl"): $((size / 1024 / 1024)) MB (budget ${WHEEL_BUDGET_MB} MB, PyPI cap 100 MB)"
-    [ "$size" -le $((WHEEL_BUDGET_MB * 1024 * 1024)) ]
+    [ "$size" -le $((WHEEL_BUDGET_MB * 1024 * 1024)) ] || return 1
+    held=$(uv run --no-project python -c \
+        'import sys, zipfile; print("\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))' "$whl") || return 1
+    if grep -E '\.c?wasm$' <<< "$held"; then
+        echo "the wheel holds a program's file; programs are downloaded by the host"
+        return 1
+    fi
 }
 
 # The shell crate: its lints, its tests (the corpus against the known-failures
@@ -70,6 +81,7 @@ run_leg() {
     local v=$1
     export UV_PROJECT_ENVIRONMENT=".venv-ci/${v}"
     step "install (py${v})" uv sync --all-extras --group dev --group docs --python "$v" || return 1
+    step "programs (py${v})" uv run --no-sync --python "$v" wasiverse download --all || return 1
     step "lint (py${v})" uv run --no-sync --python "$v" ruff check src/ tests/ || return 1
     step "format (py${v})" uv run --no-sync --python "$v" ruff format --check src/ tests/ || return 1
     if [ "$v" = "$COVERAGE_LEG" ]; then

@@ -71,6 +71,21 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-extras --group dev --group docs
 
+      # The program store alone is kept between runs: a restored compiled cache is a copy, which wasiverse
+      # refuses, so the download below fetches this machine's compiled programs on every run.
+      - name: Read the pinned release of wasiverse
+        id: wasiverse
+        run: echo "release=$(uv run python -c 'import wasiverse; print(wasiverse.__version__)')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the program store
+        uses: actions/cache@v5
+        with:
+          path: ~/.local/share/wasiverse/store
+          key: wasiverse-store-${{ steps.wasiverse.outputs.release }}
+
+      - name: Download the programs
+        run: uv run wasiverse download --all
+
       - name: Lint
         run: uv run ruff check src/ tests/
 
@@ -81,7 +96,10 @@ jobs:
         if: matrix.python-version == '3.13'
         run: uv run ty check src/ tests/
 
+      # Every program must be downloaded, so a broken download never deselects its tests in silence.
       - name: Tests
+        env:
+          VFS_TEST_PROGRAMS_REQUIRED: "1"
         run: >-
           uv run pytest --tb=short
           ${{ matrix.python-version == '3.13' && '--cov --cov-report=term-missing --cov-report=xml --cov-fail-under=100' || '' }}
@@ -105,3 +123,48 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: coverage.xml
+
+  # The shell's engine beside wasiverse's on the two platforms the Tests job does not run on: how a
+  # WebAssembly fault is caught differs on each, so the order of the engines and the shell's own traps
+  # are run there. The whole suite is not.
+  engines:
+    name: engines (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # A backstop for a hang: the build of the extension is most of the run.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    env:
+      # Windows reads a text file in the machine's code page unless it is told otherwise.
+      PYTHONUTF8: "1"
+    steps:
+      - name: Keep line endings as they are stored
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v8.3.2
+        with:
+          python-version: "3.13"
+
+      - name: The shell module's target, which the extension's build compiles for
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Install dependencies
+        run: uv sync --all-extras --group dev
+
+      - name: Download two programs
+        run: uv run wasiverse download jq awk
+
+      # A file of its own run: were its tests deselected, pytest would find none and fail the step.
+      # Windows has no SIGALRM, so the deadline of a test is kept by a thread.
+      - name: Both engines in one process
+        run: uv run pytest tests/programs/test_two_engines.py --tb=short -n 0 --timeout-method=thread
+
+      - name: The shell's budgets and traps
+        run: >-
+          uv run pytest tests/shell/test_budgets.py tests/shell/test_host.py
+          --tb=short -n 0 --timeout-method=thread
+          -k "fuel or budget or memory or stack or deep"

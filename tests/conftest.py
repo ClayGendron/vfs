@@ -13,6 +13,10 @@ the read, so the test passes or fails by the timing of whatever else runs.
 A test that outlives its deadline fails alone, and every thread's stack
 goes to a file under ``test-hangs/``, which CI uploads: pytest-xdist
 drops a worker's stderr, so a stack written there is lost.
+
+A test names the wasiverse programs it runs with the ``programs`` marker
+and is deselected where one is not downloaded, unless the run says with
+``VFS_TEST_PROGRAMS_REQUIRED=1`` that every program must be there.
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ from vfs import fanout as fanout_module
 from vfs import listing as listing_module
 from vfs.base import AsyncVirtualFileSystem
 from vfs.kernel_store.store import KernelStore
+from vfs.programs.store import PROGRAM_WORDS, downloaded_programs
 from vfs.rendering import RenderLimits
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
@@ -89,12 +94,13 @@ _STAGE_MODULES: Final = (base_module, fanout_module, listing_module)
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Set no loop as the main thread's current one before any test asks for it.
+    """End a run that lacks a program it requires, and set no loop as the main thread's current one.
 
     Up to Python 3.13, asking for the current loop when none was ever set
     makes one, and pytest-asyncio asks as it sets up each test; nobody
     closes that loop, so it is collected unclosed in whatever test runs then.
     """
+    _require_programs(config)
     asyncio.set_event_loop(None)
 
 
@@ -299,7 +305,7 @@ def _watch_no_params(cursor: DBAPICursor, statement: str, context: ExecutionCont
 
 
 # ---------------------------------------------------------------------------
-# Selection: the real-engine legs
+# Selection: the real-engine legs, and the tests that run a program
 # ---------------------------------------------------------------------------
 
 ENGINE_URLS: Final = {
@@ -308,21 +314,30 @@ ENGINE_URLS: Final = {
 }
 """Each engine marker and the URL variables that make its leg runnable."""
 
+PROGRAM_NAMES: Final = frozenset(PROGRAM_WORDS.values())
+"""The programs a ``programs`` marker may name, each by its own name and never by an alias."""
+PROGRAMS_REQUIRED_VAR: Final = "VFS_TEST_PROGRAMS_REQUIRED"
+"""Set to ``1`` where every program must be downloaded, so that a broken download deselects no test in silence."""
+
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Deselect every engine leg whose URL is unset.
+    """Deselect every engine leg whose URL is unset, and every test whose program is not downloaded.
 
     Deselection rather than a skip: a skipped engine item still pays its
     fixtures and lands in the summary line, and a local run has nothing to
     report about servers it was never pointed at. The fixture-time skip in
     ``server_storage`` stays as the backstop for a leg selected by hand.
     The ``slow`` marks stay plain markers: everything runs by default, and
-    ``-m "not slow"`` is the opt-out.
+    ``-m "not slow"`` is the opt-out. A test whose ``programs`` marker cannot
+    be met anywhere stays, and fails in its setup. The programs are looked for
+    only where a collected test names one.
     """
+    marked = any(item.get_closest_marker("programs") for item in items)
+    downloaded = downloaded_programs() if marked else frozenset()
     selected: list[pytest.Item] = []
     deselected: list[pytest.Item] = []
     for item in items:
-        if _engine_leg_without_url(item):
+        if _programs_fault(item) is None and (_engine_leg_without_url(item) or not _programs_of(item) <= downloaded):
             deselected.append(item)
         else:
             selected.append(item)
@@ -334,6 +349,44 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 def _engine_leg_without_url(item: pytest.Item) -> bool:
     legs = [name for name in ENGINE_URLS if item.get_closest_marker(name)]
     return bool(legs) and not any(os.environ.get(var) for name in legs for var in ENGINE_URLS[name])
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Fail a test whose ``programs`` marker no machine can meet: collection runs in a worker, whose errors are lost."""
+    fault = _programs_fault(item)
+    if fault is not None:
+        pytest.fail(fault, pytrace=False)
+
+
+def _programs_of(item: pytest.Item) -> frozenset[str]:
+    return frozenset(name for marker in item.iter_markers("programs") for name in marker.args)
+
+
+def _programs_fault(item: pytest.Item) -> str | None:
+    """Why *item*'s ``programs`` marker can be met nowhere, or ``None`` where it can or there is none."""
+    named = _programs_of(item)
+    unknown = sorted(named - PROGRAM_NAMES)
+    if unknown:
+        words = ", ".join(map(repr, unknown))
+        return f"the programs marker names {words}, and a program is one of {', '.join(sorted(PROGRAM_NAMES))}"
+    legs = [name for name in ENGINE_URLS if item.get_closest_marker(name)]
+    if named and legs:
+        return f"a test marked {legs[0]} and programs runs nowhere: the engines' own workflow downloads no program"
+    return None
+
+
+def _require_programs(config: pytest.Config) -> None:
+    """Refuse, on the controller alone, a run that requires every program where one is not downloaded."""
+    if os.environ.get(PROGRAMS_REQUIRED_VAR) != "1" or hasattr(config, "workerinput"):
+        return
+    absent = sorted(PROGRAM_NAMES - downloaded_programs())
+    if absent:
+        msg = (
+            f"{PROGRAMS_REQUIRED_VAR} is 1 and {len(absent)} programs are not downloaded: "
+            f"run 'wasiverse download {' '.join(absent)}'"
+        )
+        raise pytest.UsageError(msg)
 
 
 # ---------------------------------------------------------------------------

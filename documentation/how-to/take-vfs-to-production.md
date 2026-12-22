@@ -133,6 +133,40 @@ Inside a credentialed connection the records of `httpx2`, `httpcore2` and the MC
 
 Upgrade every process on a store before you run `rebuild`. A process older than this rule has no refusal. Beside an index a newer process has rebuilt, it plans with the old fold and can leave a file out without a signal, and a `rebuild` it runs puts the old index back.
 
+## Step 10: Give the Application Its Programs
+
+VFS installs wasiverse, the library that runs programs such as Python and `jq` in a sandbox, and no program. **A program's files are put on the host when the application is built, and no call of VFS downloads one.** A program that is not there when a file system starts is not offered.
+
+Run the download in the build of the application, **as the user the application runs as**.
+
+```bash
+wasiverse download --all
+```
+
+To fetch only some, name them, as in `wasiverse download jq python`. The command fills two folders: the [program store](../reference/glossary.md#program-store), and the [compiled cache](../reference/glossary.md#compiled-cache), which holds each program as machine code. A compiled cache that another user made is refused, root's included. `WASIVERSE_STORE` and `WASIVERSE_CACHE` name the two folders, and the application needs the same values as the build.
+
+### In a Container Image
+
+**Set `VFS_TRUST_COPIED_PROGRAMS=1`.** Unpacking an image makes new files, so the compiled cache in it is a copy, and a copy is refused unless you say to trust it. The folder must keep mode `0700` and each file mode `0600`, and both must belong to the user the application runs as. Set it only for a cache made in the application's own build, because a compiled program is machine code the application runs. Only the value `1` turns it on.
+
+A cache that is refused or missing costs a compile. Where the folder cannot be written, each process compiles each program again at its first run. In wasiverse's own measurement Python took 38 seconds, 107 seconds of processor time and 3.4 GB of memory, which is past the deadline of a shell line. The sign is a Python `RuntimeWarning` that starts `[cache]`.
+
+The other way is to give the cache a folder that outlives the container, and to run the download there once, as the application's user. The setting is then not needed.
+
+### Before a Server Forks Its Workers
+
+**Make no call of VFS's verbs, and no call of wasiverse, before the process forks.** A server may make its file system and then fork its workers, and each worker can run programs. A server that makes a call first starts wasiverse's engine in the parent, and no worker it forks afterwards can run a program.
+
+### When a Program's Files Have Gone
+
+A caller whose program lost its files is answered `vfs.unavailable.program` and exit status 126, and is told no folder of yours. Your log is told the rest, in one `WARNING` on the logger `vfs.programs`. It names the program, the store, and the command that restores the files.
+
+```text
+jq did not run: the files of the program jq are not right in the store /srv/app/programs: jq is not downloaded; run 'wasiverse download jq' first
+```
+
+Which programs are there is read once, when a file system starts. After you fill the store of a running application, start the application again.
+
 ## What You Did
 
 - **You gave the root a database.** VFS keeps its records, including the call log, in the root's own database, and a root in memory keeps them in memory.
@@ -142,3 +176,4 @@ Upgrade every process on a store before you run `rebuild`. A process older than 
 - **You closed a tool before granting it.** A `"none"` posture at `/bin/<name>` keeps the tool from callers who were granted nothing, and leaves them the shell.
 - **You bounded and isolated connected MCP servers.** You closed `/mcp`, treated server descriptions as peer text, trusted connected servers with reply sizing, and kept the SDK's transport logger above `INFO`.
 - **You rebuild after an upgrade.** Until the rebuild publishes, a `grep` that reads the index may answer `unavailable`.
+- **You gave the application its programs.** `wasiverse download` ran in the build, as the user the application runs as, and no call downloads anything.

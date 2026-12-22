@@ -77,7 +77,7 @@ LAYERS: Ladder = (
     ("vfs.result_errors",),
     ("vfs.authority",),
     ("vfs.models", "vfs.credentials"),
-    ("vfs.results", "vfs.skills"),
+    ("vfs.results", "vfs.skills", "vfs.programs"),
     ("vfs.pattern_matching",),
     ("vfs.offload",),
     ("vfs.storage", "vfs.embedding", "vfs.rendering"),

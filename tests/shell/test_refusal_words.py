@@ -38,6 +38,7 @@ THE_FAMILY = [
     ErrorKind.schema_mismatch,
     ErrorKind.integrity,
     ErrorKind.in_doubt,
+    ErrorKind.program_unavailable,
     "vfs.unavailable.dns",
 ]
 

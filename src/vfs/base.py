@@ -227,6 +227,7 @@ from vfs.permissions import (
     reaches_beneath,
 )
 from vfs.preconditions import Site, required_by_mount, routed_vids, single_or_batch, vids_unissued
+from vfs.programs.store import downloaded_programs
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
 from vfs.results import (
     ANSWERS,
@@ -708,6 +709,8 @@ class AsyncVirtualFileSystem(Kernel):
         self._tools_removing: set[str] = set()
         self._tools_failed: tuple[Catalogue, int] | None = None
         self._tools_clock: Callable[[], int] = clock_millis
+        # The programs on this machine, read once at the first start: never here, before a server forks its workers.
+        self._downloaded_programs: frozenset[str] | None = None
         self._shadowed_attempts = 0
         self._posture_writes: set[int] = set()
         self._removals = Removals()
@@ -6574,10 +6577,17 @@ class AsyncVirtualFileSystem(Kernel):
         so the versions it writes carry no call's id and no caller's budget or ceiling binds it.
         A start that failed is tried again for a new catalogue or after ``TOOLS_RETRY_SECONDS``.
         A root that keeps no tool entries, and a closed file system, start nothing.
+
+        The first start also reads which programs are downloaded, and the answer is kept for the file system's
+        life. The read starts wasiverse's engine, which no process forked after it can use.
         """
         root = self._mounts.get(ROOT)
+        if root is None or not isinstance(root.storage, SupportsToolEntries):
+            return
+        if self._downloaded_programs is None:
+            self._downloaded_programs = downloaded_programs()
         catalogue = self._catalogue
-        if root is None or not isinstance(root.storage, SupportsToolEntries) or catalogue is self._tools_stored:
+        if catalogue is self._tools_stored:
             return
         failed = self._tools_failed
         if (
