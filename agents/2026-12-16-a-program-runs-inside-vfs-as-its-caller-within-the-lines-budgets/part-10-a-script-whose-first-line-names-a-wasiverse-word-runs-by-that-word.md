@@ -1,6 +1,6 @@
 # A stored script whose first line names a wasiverse word runs by that word, as its caller
 
-A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0 and for `/bin` as spec 5 built it. It is part 10 of [the plan](plan.md). It was reviewed twice on 2026-12-22 and amended to answer every finding of [the review](reviews/part-10-spec-review.md), whose standing verdict is "Fit to build". Nothing is built. It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, tag `wasiverse-v0.1.0`, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe, beside its output. Three probes were written for this part. The program probe is [how_each_program_takes_a_script_named_by_its_first_line](probes/release-0.1.0/how_each_program_takes_a_script_named_by_its_first_line.py), which ran wasiverse alone. The kernel probe is [a_first_line_runs_its_word_as_one_more_exec_of_its_entry](probes/release-0.1.0/a_first_line_runs_its_word_as_one_more_exec_of_its_entry.py), which ran a prototype of decision 8 over vfs. The entry probe is [a_hidden_bin_and_a_carriage_return_met_by_a_first_line](probes/release-0.1.0/a_hidden_bin_and_a_carriage_return_met_by_a_first_line.py), which ran the same prototype with decision 9.
+A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0 and for `/bin` as spec 5 built it. It is part 10 of [the plan](plan.md). It was reviewed twice on 2026-12-22 and amended to answer every finding of [the review](reviews/part-10-spec-review.md), whose standing verdict is "Fit to build". It was built on 2026-12-22, and [Built](#built) says where the code departs from the text of that review. It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, tag `wasiverse-v0.1.0`, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe, beside its output. Three probes were written for this part. The program probe is [how_each_program_takes_a_script_named_by_its_first_line](probes/release-0.1.0/how_each_program_takes_a_script_named_by_its_first_line.py), which ran wasiverse alone. The kernel probe is [a_first_line_runs_its_word_as_one_more_exec_of_its_entry](probes/release-0.1.0/a_first_line_runs_its_word_as_one_more_exec_of_its_entry.py), which ran a prototype of decision 8 over vfs. The entry probe is [a_hidden_bin_and_a_carriage_return_met_by_a_first_line](probes/release-0.1.0/a_hidden_bin_and_a_carriage_return_met_by_a_first_line.py), which ran the same prototype with decision 9.
 
 ## The outcome wanted
 
@@ -75,9 +75,9 @@ Scripts for Python, Perl and awk are written with a first line, and an agent tha
 
 1. **The words a first line may name are the entries of the file system's catalogue that name a program**: a `ShippedWord` whose `program` is not `None`. All of them, and not only the four of the plan's row: `#!/usr/bin/jq -f`, and `#!/usr/bin/sed -f` once part 8 serves `sed`. A tool of the application, a shell word other than `bash` and `sh`, `utils`, and a word whose program is not downloaded are not taken. Reason: one fact decides which words run, and a second list would drift from it. A word that makes no sense there, such as `rev`, reads the script as its input, as on Linux (EXECUTED). Choice 1 gives the other side.
 2. **An interpreter given as a path names the word that is its last part.** The path must begin with `/`, and its folders are not read: `/usr/bin/python3`, `/bin/python3` and `/usr/local/bin/python3` all name `python3`. No stored file at such a path is ever looked for. Reason: `bash` and `sh` are read so today, vfs has no `/usr/bin`, and nobody who may write a file at one of those paths takes over a script.
-3. **The option is the rest of the line, as one word, and it is never split.** Blanks, which are spaces and tabs, are trimmed at both ends, and any inside are kept. Nothing left means no option. So `#!/usr/bin/python3 -u -B` hands one word, which Python refuses in its own words. A carriage return at the end is part of the option, as on Linux: `#!/usr/bin/awk -f` saved with Windows line ends hands `-f` and that byte, and `awk` fails in its own words, "can't open file", 2. Perl took `-w` and that byte and ran (EXECUTED, the entry probe). Reason: Linux does this, so a script fails here as it fails there. Choice 2 gives the other side.
+3. **The option is the rest of the line, as one word, and it is never split.** Blanks, which are spaces and tabs, are trimmed at both ends, and any inside are kept. Nothing left means no option. So `#!/usr/bin/python3 -u -B` hands one word, which Python refuses in its own words. Reason: Linux does this, so a script fails here as it fails there. Choice 2 gives the other side. **An option that ends in a blank which is no space or tab is refused.** One that ends in a carriage return answers `vfs.wrong_kind`, 126, "bad interpreter: the #! line ends in a carriage return; save the script with Unix line ends". One that ends in any other, such as the no-break space U+00A0, answers the same kind and status, "bad interpreter: the #! line ends in a blank that is no space or tab". This is a use of decision 4's kind, judged after the length. Linux makes such a blank part of the option. Here that does harm: a path of vfs drops the blanks at the end of a name, so `awk -f` and one of them opens the working directory as its program, reads nothing, and exits 0 with nothing printed (EXECUTED on the build). So every first line of a program that ends in such a blank answers 126.
 4. **`env` is taken with one word after it and nothing else**: `#!/usr/bin/env python3`. With an option before the word or anything after it, as in `#!/usr/bin/env -S awk -f`, the call answers `vfs.wrong_kind`, 126, "bad interpreter: env is taken here with the program's name alone; for an option write #!/usr/bin/awk <option>", with the word that was named, and nothing runs. Reason: `-S` has a quoting language of its own, and the path form carries the one option a script needs. The answer names the fix, as the one for `bash -e` does.
-5. **A first line that names such a word and is longer than 253 bytes after `#!` is refused**, `vfs.wrong_kind`, 126, "bad interpreter: the #! line is longer than 253 bytes". This is judged before decision 4's rule. Reason: Linux cuts such a line silently, and a cut option runs something else. Without a bound the option could be as long as the script, 1 MiB, and Python prints an option it does not know whole.
+5. **A first line that names such a word and is longer than 253 bytes after `#!` is refused**, `vfs.wrong_kind`, 126, "bad interpreter: the #! line is longer than 253 bytes". This is judged before decision 4's rule and before that of the last blank. Reason: Linux cuts such a line silently, and a cut option runs something else. Without a bound the option could be as long as the script, 1 MiB, and Python prints an option it does not know whole.
 6. **Every other first line answers as it does today, at any length**: the shell's own forms, a name with no `/`, `python3.13`, `env` alone, an interpreter or a word after `env` that ends in a carriage return, and a word after `env` that holds a `/`, which is looked for as it stands and is no word's name. The last two each answered "bad interpreter", 126 (EXECUTED, the entry probe).
 
 ### How it is built
@@ -89,10 +89,10 @@ Scripts for Python, Perl and awk are written with a first line, and an agent tha
     | `word: str` | the name to look for |
     | `option: str \| None` | decision 3's word |
     | `absent: ResultError` | today's "bad interpreter" answer for this line, given where no such word serves the caller |
-    | `misuse: ResultError \| None` | the answer of decision 4 or 5, where one applies |
+    | `misuse: ResultError \| None` | the answer of decision 3's last blank, of decision 4 or of decision 5, where one applies |
 
     `_check_shebang` makes one wherever it answers "No such file or directory" today for a path or for a word after `env`. A name with no `/` and `env` with no word keep their answer as it is. The script's text is dropped with it. The line's length is counted in UTF-8 with `surrogatepass`, so a lone surrogate does not raise. `bash FILE` reads no first line (`check_shebang=False`) and never meets one, so its call narrows with an `assert` (`src/vfs/shell/host.py:1023-1032`). Reason: `scripts.py` sits below the catalogue and must not import it, and a script for the shell then costs exactly what it costs today.
-8. **A word script is one more pass of `_exec_core`, at the word's own entry.** After its `with exec_depth():` has ended, `_exec_script_streams` does the following with a `FirstLine`:
+8. **A word script is one more pass of `_exec_core`, at the word's own entry.** After its `with exec_depth():` has ended, `_exec_script_streams` hands a `FirstLine` to `_exec_first_line`, which does the following:
 
     - it awaits `self._tools_ready()`, since the words are added at the start and nothing before may have asked for `/bin`;
     - it takes `self._catalogue.entries.get(line.word)`, and answers `absent` where that is not a word of decision 1, then `misuse` where there is one;
@@ -141,7 +141,7 @@ Scripts for Python, Perl and awk are written with a first line, and an agent tha
 - **What a first line can choose**: which served word runs, and one word of at most 253 bytes handed to it. Both could be typed by the same caller.
 - **What it cannot name**: a stored file, a tool of the application, `utils`, a word closed to the caller, or a word a policy denies.
 - **To close a program is what part 6 says it is**: to close each of its words. Every script that names one of them is then closed with it.
-- **Two things a hidden word gives away, each no more than that the application downloaded a program.** The answers of decisions 4 and 5 are given before the word's right is asked. And a caller with no name is told `vfs.unauthenticated` of a hidden word, and "bad interpreter" of one that is not downloaded (EXECUTED, the entry probe). It is told so because signing in may open the word. Nothing runs and no file is named.
+- **Two things a hidden word gives away, each no more than that the application downloaded a program.** The answers of decision 3's last blank and of decisions 4 and 5 are given before the word's right is asked. And a caller with no name is told `vfs.unauthenticated` of a hidden word, and "bad interpreter" of one that is not downloaded (EXECUTED, the entry probe). It is told so because signing in may open the word. Nothing runs and no file is named.
 - **A script another caller wrote runs with the rights of whoever starts it**, as a shell script does and as an imported file does. Part 9's warning about shared folders holds here.
 
 ## Cost
@@ -165,15 +165,19 @@ The multiplier is the verb call, 150,000 a day, of which the plan assumes 1,500 
 - **`python3 s.py`**, which needs no executable bit and reads no first line in vfs.
 - **How a line hands input to a stored script**: gathered whole, up to 16 MiB, where it is connected.
 - **A byte-order mark**: vfs drops it to read the first line, and the program meets it in the file.
+- **A fact for part 4 or its page: a program's write to a name that ends in a blank lands on the name without it.** `perl` opened `x` and a carriage return to write, and replaced the stored file `x` (EXECUTED by [the code review](code-reviews/part-10-code-review.md)). It is vfs's path rule, which every verb follows, and `programs.md` does not say so.
+- **An ask of wasiverse: `awk -f` of a folder exits 0 and prints nothing.** wasiverse does it alone, with no file of vfs beneath it (EXECUTED by the same review). `jq` and `perl` say "Is a directory" over the same provider.
 
 ## Tests
 
 Each is written and seen failing before its code, and counts or states, never times.
 
 - `tests/shell/test_first_line.py`, new, calls `read_stored_script` over a double of the router, with no program:
-  - `test_what_each_first_line_names`: the word, the option and no misuse for `#!/usr/bin/env python3`, `#!/bin/python3`, `#! /usr/local/bin/python3`, `#!/usr/bin/python3 -u` with tabs and blanks around it, `#!/usr/bin/python3 -u -B`, `#!/usr/bin/awk -f`, the same with a carriage return, whose option keeps it, a line behind a byte-order mark, a line with no newline, and a body of bytes; and `absent` equal to today's answer for each.
+  - `test_what_each_first_line_names`: the word, the option and no misuse for `#!/usr/bin/env python3`, `#!/bin/python3`, `#! /usr/local/bin/python3`, `#!/usr/bin/python3 -u` with tabs and blanks around it, `#!/usr/bin/python3 -u -B`, `#!/usr/bin/awk -f`, a line behind a byte-order mark, a line with no newline, and a body of bytes; and `absent` equal to today's answer for each.
   - `test_a_name_that_can_be_no_word_keeps_todays_answer`: `#!/usr/bin/perl` and `#!/usr/bin/env python3`, each with a carriage return, and `#!/usr/bin/env /usr/bin/perl`. The name keeps its carriage return or its `/`, there is no misuse, and `absent` is today's answer.
   - `test_env_with_an_option_or_a_second_word_is_a_misuse`: `env -S awk -f`, `env python3 -u` and `env -i perl`, each with the word in the fix.
+  - `test_an_option_that_ends_in_a_blank_a_path_drops_is_a_misuse`: a carriage return after `-f` and alone, and `-f` with U+00A0, U+2003 or U+000B, each with its words.
+  - `test_each_first_line_of_the_page_names_a_word_of_its_program`: the page's table of first lines, held to the reader.
   - `test_the_longest_first_line_taken_and_the_first_refused`: 253 bytes and 254; bytes and not characters counted; a long `env -S` line, which answers the length; and a lone surrogate, which does not raise.
   - `test_the_shells_forms_and_the_nameless_lines_answer_as_before`: `#!/bin/bash`, `#!/bin/bash -e`, `#!/usr/bin/env bash`, `#!`, `#!python3`, `#!/usr/bin/env`, and `#!/bin/bash` followed by 300 blanks give text or a refusal, and no `FirstLine`. `bash FILE`'s reading returns the text of a file that begins `#!/usr/bin/perl`.
 - `tests/programs/test_word_scripts.py`, new, through `exec` and `cli`, on the double part 6 makes for `tests/programs/test_words.py`, which moves to `tests/programs/conftest.py` if it is not there yet:
@@ -183,11 +187,13 @@ Each is written and seen failing before its code, and counts or states, never ti
   - `test_a_script_needs_the_word_to_be_open_to_its_caller`, the leak test: decision 11's table, by `exec` and in a line, with a grant at `/bin/perl` to one caller. It is run three times, with the posture of `none` at `/bin/perl`, at `/bin`, and at `/` with `/work` opened. The double is called for the granted caller alone, and, for a named caller, the hidden word's answer equals that of a word not downloaded; for one with no name it is `vfs.unauthenticated`. One case more: a root that masks `exec`, with the script on another mount, answers `vfs.unsupported`, 126, at `/bin/<word>`, with the double called zero times.
   - `test_a_word_that_no_program_runs_is_a_bad_interpreter`: a word not downloaded, `utils`, `grep`, an application's tool, `python3.13`, and a root whose `/bin` is not written.
   - `test_a_stored_file_at_the_words_entry_is_never_the_interpreter`: the system deletes `/bin/perl` and stores there a script whose first line names `perl`. A script that names `perl`, and that file itself, each answer 126 with the storage read a fixed number of times.
-  - `test_a_misuse_runs_nothing`: decisions 4 and 5, with their words.
+  - `test_a_misuse_runs_nothing`: decision 3's carriage return and decisions 4 and 5, with their words.
   - `test_policies_are_asked_of_the_script_its_text_and_the_word`: the three steps in order, the word's with the words it is handed, under one `exec` row. A denial at `/bin/perl` for one caller stops that caller's script and not another's.
   - `test_a_word_script_counts_one_level_of_depth`: 1 inside the double, and a call entered one below the budget runs.
   - `test_a_word_script_takes_a_run_place_and_no_turn_of_the_shell`.
   - `test_a_help_option_prints_the_manual_and_runs_nothing`.
+  - `test_what_the_word_refuses_its_words_it_refuses_a_first_line`: `#!/usr/bin/python3 -Xhost=1` answers what the word typed answers, and no program runs.
+  - `test_the_shells_scripts_ask_nothing_new`: a script of the shell makes one `ExecStep`, and `bash FILE` none.
   - `test_a_word_script_through_a_session_passes_the_guard`: the read of the script is the guard's, `run_program` is handed the guard, and a stream past its share is saved.
 - `tests/programs/test_word_script_runs.py`, new, on real programs, with one caller at `read_write` on `/work` under a posture of `none`, and `read` at `/bin`:
   - `test_a_perl_script_runs_by_its_first_line`, `test_an_awk_script_runs_by_its_first_line` and `test_a_jq_script_runs_by_its_first_line`, each marked with its program: the path, the words, a pipe on both sides, and a status that is not 0.
@@ -209,11 +215,12 @@ Out: what each program does with a script, parts 6, 9 and 11; a stored WebAssemb
 - `documentation/reference/programs.md` gains "A script that names its program", after the words:
   - the first line for each: `#!/usr/bin/env python3`, `#!/usr/bin/env node`, `#!/usr/bin/perl -w`, `#!/usr/bin/awk -f`, `#!/usr/bin/jq -f`;
   - one option, as one word, and no `env -S`;
-  - that a script needs Unix line ends, since a carriage return becomes part of the word or of the option;
-  - that the file needs its executable bit and the caller `read` at the file and at the word, so closing a word closes the scripts that name it;
+  - that a script needs Unix line ends, since a first line that ends in a carriage return is refused, as is one that ends in another blank that is no space or tab;
+  - that the file needs its executable bit and the caller `read` at the file and at the word, so closing a word closes the scripts that name it; and what a named caller, and one with no name, are then told;
+  - that a script runs with the rights of the caller who runs it, whoever wrote it;
   - that policies are asked of the script and then of `/bin/<word>`, whose `args` hold the option, the script's path and the caller's words, so one `exec` is two `ExecStep`s and a rule about a program is written at its entry;
   - that a script for `node` with a first line must be an ES module, since a CommonJS file with one is a `SyntaxError`;
-  - that a script over `source_bytes` is run by typing the word, and that `awk` and `node` do not take a byte-order mark.
+  - that a script over `source_bytes` is run by typing the word, and that `awk`, `jq` and `node` do not take a byte-order mark.
 - The docstring of `exec`, where it says that unsupported `#!` interpreters are refused, and the module docstring of `scripts.py`.
 
 ## Earlier decisions this reverses
@@ -223,10 +230,7 @@ Out: what each program does with a script, parts 6, 9 and 11; a stored WebAssemb
 
 ## Not checked
 
-- No word script ran through parts 3 to 6, which are not built. The prototypes used a path provider, no budget and no session.
-- `python3` and `node` ran by the first line through wasiverse alone, and not through the prototype, whose words are part 6's 23.
-- What `jq` and `sed` do with a byte-order mark on 0.1.0.
-- A script that its program may not read, on 0.1.0. A missing one is "can't open file", 2, to Python (EXECUTED).
+- What `sed` does with a byte-order mark on 0.1.0.
 - The Postgres leg. This part adds no statement of its own.
 - macOS and Windows.
 
@@ -235,6 +239,18 @@ Out: what each program does with a script, parts 6, 9 and 11; a stored WebAssemb
 1. **Which words a first line may name.** The side taken: every word a program runs (decision 1). The other side names Python's, JavaScript's, `perl` and `awk` alone, a second list that leaves `jq -f` and `sed -f` scripts at 126.
 2. **Whether the option is split.** The side taken: no, as Linux does (decision 3), with `env -S` refused by name (decision 4). The other side splits on blanks, as macOS does, so that `#!/usr/bin/python3 -u -B` runs here and not on Linux. It can be added later, since every such line fails today.
 3. **What a script answers when its word is hidden from the caller.** The side taken: what it answers for a word that is not there, 126, at the script (decision 11). The other side passes on the word's own `vfs.not_found`, 127, which reads as if the script were missing.
+
+## Built
+
+Built on 2026-12-22. Departures: an option that ends in a carriage return, or in another blank that is no space or tab, is refused with 126 and is not handed to the word (decision 3). The first build refused the carriage return alone, and the code review found the other blanks to reach the same end. The reviewed text handed it on, since `awk` ended 2 over the prototype's provider. Over the built one the name folds to the working directory, and `awk` exits 0 having printed nothing (EXECUTED on the build). `test_an_option_that_ends_in_a_blank_a_path_drops_is_a_misuse` and `test_a_misuse_runs_nothing` hold it. `awk -f` of a folder, typed, still exits 0 in silence, which is wasiverse's to mend.
+
+`_exec_first_line` is a method of its own beside `_exec_script_streams`, which hands it what the first line names (decision 8).
+
+`jq` fails on a byte-order mark, as `awk` and `node` do (EXECUTED on the build), and the page says so.
+
+A script for Python with one file beside it takes 15 verb calls, one `read` more than the 14 of the word typed, which `test_a_python_script_runs_by_its_first_line` holds.
+
+A root that is not written holds no word where its storage never held one. Over a storage whose `/bin` an earlier file system wrote, a root now mounted read-only runs the words stored there, by a first line as when they are typed (decision 11).
 
 ## One line
 

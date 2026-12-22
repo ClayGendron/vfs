@@ -357,6 +357,7 @@ if TYPE_CHECKING:
     from vfs.ops import Op, Rung
     from vfs.paths import ObjectKind
     from vfs.session_records import Rewind, SessionScope
+    from vfs.shell.scripts import FirstLine
     from vfs.storage import FolderLeft
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.tools import Tool
@@ -3899,7 +3900,8 @@ class AsyncVirtualFileSystem(Kernel):
         may lose a save and exit 0; a file it could not open to write is told to the program alone.
 
         On any other mount that serves ``read`` and does not mask ``exec``, the kernel runs a stored
-        file in a new shell as the caller. Proofs run in order: the system actor is refused
+        file as the caller: in a new shell, or by the word of a program that its ``#!`` line names, such as
+        ``#!/usr/bin/env python3`` or ``#!/usr/bin/awk -f``. Proofs run in order: the system actor is refused
         ``invalid`` (2); ``arguments`` is refused ``invalid`` (2); words and an environment whose
         names and values together pass the 64 MiB a tool's input may hold, counted in UTF-8 bytes,
         are refused ``budget_exhausted`` (137) before they are copied; nested ``exec`` depth past
@@ -3907,7 +3909,10 @@ class AsyncVirtualFileSystem(Kernel):
         ``ExecStep``; the kernel reads the file as the caller with a bounded range (and a second read
         for ``bytes``-sourced bodies); the executable bit is required (``permission_denied``, 126);
         the body must fit ``source_bytes`` (``budget_exhausted``, 137); binaries and unsupported
-        ``#!`` interpreters are refused ``wrong_kind`` (126). A missing path or one below ``list``
+        ``#!`` interpreters are refused ``wrong_kind`` (126). A word that the ``#!`` line names is then
+        judged and run as ``exec`` of its own entry in ``/bin``, so the caller needs ``read`` there and its
+        policies are asked. It is handed the line's one option, the script's full path, then ``args``. A word hidden
+        from a named caller answers as an unsupported interpreter does. A missing path or one below ``list``
         answers ``not_found`` (127), a path at ``list`` answers ``permission_denied`` (126), an
         unnamed caller below ``read`` answers ``unauthenticated`` (126), and a directory answers
         ``wrong_kind`` (126). Where neither the catalogue nor a storage serves the path and the
@@ -4110,8 +4115,13 @@ class AsyncVirtualFileSystem(Kernel):
         env: Mapping[str, str] | None,
         authority: Authority | None,
         guard: SessionGuard | None,
+        interpreter_absent: ResultError | None = None,
     ) -> ExecStreams:
-        """Shared dispatch below the call-log wrapper for :meth:`exec` and :meth:`exec_streams`."""
+        """Shared dispatch below the call-log wrapper for :meth:`exec` and :meth:`exec_streams`.
+
+        *interpreter_absent* is given where the path is the entry of a word that a script's first line named: it is
+        the answer where that entry is not there for the caller, or is a stored file, which no first line runs.
+        """
         # The words and the environment are read once, so the storage is handed exactly what the gate judged.
         words = tuple(args) if isinstance(args, (tuple, list)) else args
         environment = dict(env) if isinstance(env, Mapping) else env
@@ -4146,6 +4156,12 @@ class AsyncVirtualFileSystem(Kernel):
                     (), run_of(refused("exec", classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)))
                 )
             found = await self._bin_entry(root_mount, full, authority)
+            # The path of the refusal is not compared: beneath a hidden folder it names the folder.
+            if interpreter_absent is not None and (
+                found is None
+                or (isinstance(found, Run) and any(error.kind == ErrorKind.not_found for error in found.failures))
+            ):
+                return ExecStreams((), run_of(refused("exec", interpreter_absent)))
             if isinstance(found, Run):
                 return ExecStreams(writes_from_run(found), found)
             selected = found
@@ -4374,7 +4390,10 @@ class AsyncVirtualFileSystem(Kernel):
         authority: Authority | None,
         guard: SessionGuard | None,
     ) -> ExecStreams:
-        """Run a stored script at *full* in a new shell as the caller, guarded by *guard* when set."""
+        """Run a stored script at *full* as the caller, guarded by *guard* when set.
+
+        It runs in a new shell, or by the word of a program that its first line names (:meth:`_exec_first_line`).
+        """
         who = caller_for(authority, self._default_authority, op="exec")
         if (refusal := line_refusal(who, self._lines, None)) is not None:
             return ExecStreams((), refusal.model_copy(update={"ops": ("exec",)}))
@@ -4393,7 +4412,7 @@ class AsyncVirtualFileSystem(Kernel):
         if admitted.answer is not None:
             return ExecStreams((), run_of(admitted.answer))
         with exec_depth():
-            return await run_stored_script_streams(
+            ran = await run_stored_script_streams(
                 self if guard is None else guard,
                 full,
                 authority=who,
@@ -4403,6 +4422,54 @@ class AsyncVirtualFileSystem(Kernel):
                 stdin=stdin,
                 env=environment,
             )
+        if isinstance(ran, ExecStreams):
+            return ran
+        return await self._exec_first_line(
+            ran,
+            full,
+            words=words,
+            stdin=stdin,
+            cwd=cwd,
+            environment=environment,
+            authority=authority,
+            guard=guard,
+        )
+
+    async def _exec_first_line(
+        self,
+        line: FirstLine,
+        script: Path,
+        *,
+        words: tuple[str, ...],
+        stdin: bytes | None,
+        cwd: Path,
+        environment: dict[str, str] | None,
+        authority: Authority | None,
+        guard: SessionGuard | None,
+    ) -> ExecStreams:
+        """Run *script* by the word *line* names, as one more ``exec`` of that word's entry, or refuse the line.
+
+        The entry's own right, policies, bounds and budgets then hold as they do where the caller names it. The word
+        is handed the line's option, the script's path and *words*, and reads the script itself.
+        """
+        await self._tools_ready()
+        word = self._catalogue.entries.get(line.word)
+        if not isinstance(word, ShippedWord) or word.program is None:
+            return ExecStreams((), run_of(refused("exec", line.absent)))
+        if line.misuse is not None:
+            return ExecStreams((), run_of(refused("exec", line.misuse)))
+        option = () if line.option is None else (line.option,)
+        return await self._exec_core(
+            str(word.face),
+            (*option, str(script), *words),
+            arguments=None,
+            stdin=stdin,
+            cwd=str(cwd),
+            env=environment,
+            authority=authority,
+            guard=guard,
+            interpreter_absent=line.absent,
+        )
 
     # -------------------------------------------------------------------
     # public methods — grants

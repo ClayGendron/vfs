@@ -33,6 +33,50 @@ A word is there when the host downloaded its program before the file system star
 
 The manuals are the ones wasiverse ships. Their examples name files under `/examples`, and their text names a page, `docs/programs.md`. Both are wasiverse's own, and no file system of VFS holds them.
 
+## A Script That Names Its Program
+
+A stored script can name its program in its first line, as on Linux. Set its [executable bit](glossary.md#executable-bit) and run it by its path:
+
+```text
+$ cd /work
+$ cat count.awk
+#!/usr/bin/awk -f
+{ n++ } END { print n }
+$ chmod +x count.awk
+$ ./count.awk three.txt
+3
+```
+
+This runs `awk -f /work/count.awk three.txt`. The word is handed the option of the line, the full path of the script, and then the words of the caller. From Python it is `exec` of the script's path.
+
+These first lines are the usual ones:
+
+| Program | First line |
+|---|---|
+| `python` | `#!/usr/bin/env python3` |
+| `js` | `#!/usr/bin/env node` |
+| `perl` | `#!/usr/bin/perl -w` |
+| `awk` | `#!/usr/bin/awk -f` |
+| `jq` | `#!/usr/bin/jq -f` |
+
+- **The name is the last part of the path.** `/bin/perl` and `/usr/local/bin/perl` name the same word, and no file at either path is looked for. Any word of the table above can be named. A name that is no such word, or that is hidden from a named caller, is a `bad interpreter`, and the status is 126.
+- **One option, taken as one word.** `#!/usr/bin/python3 -u -B` hands Python the one word `-u -B`, which it refuses. Linux does the same.
+- **`env` is taken with the name alone.** `#!/usr/bin/env -S awk -f` is refused with 126, and the answer says what to write instead.
+- **At most 253 bytes after `#!`.** Linux cuts a longer line without saying so, and here it is refused.
+- **Unix line ends.** A first line that ends in a carriage return is refused with 126. So is one that ends in any other blank that is no space or tab, such as the no-break space of a web page.
+
+**The caller needs `read` at the script and at the word.** So to close a word is to close every script that names it. The answer is then a `bad interpreter` for a named caller to whom the word is hidden. It is `Permission denied` for one who may only list it, and for a caller with no name.
+
+**A script runs with your rights, whoever wrote it.** Anyone who may write the file chooses what it does with them, so read a script of another caller before you run it.
+
+**A policy on `ExecStep` is asked twice.** It sees the script first, and then `/bin/awk`, whose `args` are the option, the path of the script and the words of the caller. So write a rule about a program at the program's own entry, and it holds for scripts too. A policy that counts calls counts two.
+
+**A script for `node` must be an ES module.** Name it `.mjs`, or use `import` and not `require`. A CommonJS file with a `#!` line is a `SyntaxError` ([Files and Modules](#files-and-modules)).
+
+**A script over the `source_bytes` budget is run by typing the word.** The budget is 1 MiB by default, and `python3 big.py` has no such bound.
+
+**Save a script without a byte-order mark.** `awk`, `jq` and `node` each fail on one at the start of a script. Perl and Python take it.
+
 ## What a Program Is Handed
 
 A program is handed its words, its input, a directory and its variables.
@@ -256,7 +300,7 @@ A module that exists can lack some of Node's functions. The third list has the o
 - **The two module forms do not cross.** `import` reads any file but JSON as an ES module, and `require` reads any as CommonJS, whatever its extension. So an `import` of a file that sets `module.exports` fails, and so does a `require` of a file that uses `export`.
 - **The form of the first file.** A name that ends `.mjs` is an ES module, and one that ends `.cjs` is CommonJS. Any other file is CommonJS where its text holds `require(`, `module.exports` or `exports.`, even in a comment, and no line that begins with `import` or `export`. `package.json` is not read.
 - **Types.** They are read in a file that ends `.ts`, `.tsx` or `.jsx`, under all four words, and in `bun -e`, `bun -p` and a program that `bun` reads from standard input. A `.js` or `.mjs` file that holds types is a `SyntaxError`, under `bun` too, although its manual says otherwise.
-- **A first line that begins with `#!`** runs in an ES module and is a `SyntaxError` in a CommonJS file.
+- **A first line that begins with `#!`** runs in an ES module and is a `SyntaxError` in a CommonJS file. So [a script run by its first line](#a-script-that-names-its-program) must be an ES module.
 
 **A save can be refused without an error in the program.** The program saves a file when it closes it, and it drops a refusal that comes then: `writeFileSync` returns, the run can exit 0, and the file is not saved. The warning on the answer is the only sign, so read the warnings. A file that changed before the program opened it to write is refused at the open, with the code `EIO`.
 

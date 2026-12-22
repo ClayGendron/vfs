@@ -145,7 +145,7 @@ from vfs.shell.invocation import is_stat_miss
 from vfs.shell.line_turns import line_on_a_turn, runs_inside, take_turn
 from vfs.shell.manuals import DOT, DOT_HELD_AT, HOST_MANUALS, HOST_SPELLINGS, SHELL_BRAND
 from vfs.shell.programs import PROGRAMS
-from vfs.shell.scripts import read_stored_script
+from vfs.shell.scripts import FirstLine, read_stored_script
 from vfs.shell.terminal import (
     TerminalCapture,
     active_capture,
@@ -433,10 +433,15 @@ async def run_stored_script_streams(
     cwd: str = "/",
     stdin: bytes | None = None,
     env: Mapping[str, str] | None = None,
-) -> ExecStreams:
-    """Read, validate, and execute a stored script at *path* through *router*, keeping ordered byte writes."""
+) -> ExecStreams | FirstLine:
+    """Read, validate, and execute a stored script at *path* through *router*, keeping ordered byte writes.
+
+    A script whose ``#!`` line names another program than the shell is not run: what the line names is the answer.
+    """
     source_bytes = effective_script_source_bytes(lines)
     loaded = await read_stored_script(router, path, source_bytes=source_bytes, authority=authority)
+    if isinstance(loaded, FirstLine):
+        return loaded
     if isinstance(loaded, list):
         return ExecStreams((), run_of(refused("exec", *loaded)))
     return await run_script_streams(
@@ -1051,6 +1056,7 @@ class _Host:
             require_executable=False,
             check_shebang=False,
         )
+        assert not isinstance(loaded, FirstLine)
         if isinstance(loaded, list):
             return ExecStreams((), run_of(refused("exec", *loaded)))
         with exec_depth():
