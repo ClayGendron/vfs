@@ -3572,6 +3572,8 @@ class AsyncVirtualFileSystem(Kernel):
 
         A line that does not parse, holds a refused word or spends a parse budget fails and changes nothing.
         ``limits`` lowers the kernel's budgets for this line, as ``{"verb_calls": 100}``; any other is ``invalid``.
+        A script the line starts, by its path or as ``bash FILE``, has the same ceilings and a count of its own:
+        the deadline and ``hop_budget`` bound the line with all it starts.
         A budget spent while the line runs, a program's verb calls counted, ends it with status 137; one spent
         before it starts (``fuel``, ``tokens``, ``depth``, ``source_bytes``, ``memory_bytes``) fails it with status 2.
         A line never runs as the system actor. :mod:`vfs.shell` holds the whole contract.
