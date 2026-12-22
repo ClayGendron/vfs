@@ -166,7 +166,9 @@ jobs:
       - name: Both engines in one process
         run: uv run pytest tests/programs/test_two_engines.py --tb=short -n 0 --timeout-method=thread
 
+      # Run whatever the step before answered: each of the two is evidence of its own.
       - name: The shell's budgets and traps
+        if: ${{ !cancelled() }}
         run: >-
           uv run pytest tests/shell/test_budgets.py tests/shell/test_host.py
           --tb=short -n 0 --timeout-method=thread

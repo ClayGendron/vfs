@@ -19,7 +19,7 @@ CHILD_BACKSTOP_SECONDS: Final = 300
 """Ends a child interpreter that hangs: a liveness bound, never a measure."""
 
 PRELUDE: Final = """
-import asyncio, os, signal
+import asyncio, os, signal, traceback
 from vfs import AsyncVirtualFileSystem, Authority, Principal
 from vfs.native import extension
 from vfs.programs.store import shared_wasiverse
@@ -33,7 +33,7 @@ def catalogue():
 
 async def line(fs):
     ran = await fs.cli("printf 'x\\ny\\n' | wc -l", authority=ADA)
-    print("line", ran.exit_code, ran.stdout.strip())
+    print("line", ran.exit_code, ran.stdout.strip(), *([ran.stderr.strip()] if ran.exit_code else []))
 
 async def program():
     ran = await shared_wasiverse().run_async("jq", ["-n", "1+1"])
@@ -79,6 +79,8 @@ if child == 0:
         signal.alarm(120)
         asyncio.run(main())
         code = 0
+    except BaseException:
+        traceback.print_exc()
     finally:
         os._exit(code)
 _, status = os.waitpid(child, 0)
@@ -130,4 +132,6 @@ def _run(source: str) -> list[str]:
         [sys.executable, "-c", source], capture_output=True, text=True, timeout=CHILD_BACKSTOP_SECONDS, check=False
     )
     assert ran.returncode == 0, ran.stderr
+    # What the child said on its error stream is shown beside a failure, never compared.
+    sys.stderr.write(ran.stderr)
     return ran.stdout.splitlines()
