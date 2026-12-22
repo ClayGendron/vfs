@@ -39,6 +39,15 @@ FORMS = (
     "x=$(sed -n 1p f); echo $x", "timeout 5 sed -n 1p f", "env A=1 sed -n 1p f", "command sed -n 1p f",
     "while read l; do echo $l | sed s/a/A/; done < f", "type -t sed", "which sed; echo $?", "command -v sed",
     "sed --help | head -1", "man sed | head -1", "/bin/sed -n 1p f", "builtin sed p f", "sed() { echo mine; }; sed",
+    # What a line with no last newline, an odd count of lines, or an order GNU allows does.
+    "sed 'N;s/\\n/ /' f", "sed -i 'N;s/\\n/ /' f; cat f", "sed '$!N;s/\\n/ /' f; echo $?", "printf 'a\\nb' | sed '$a\\'",
+    "printf 'a\\nb' | sed p", "printf 'a\\nb' | sed s/b/c/", "printf 'caf\\303\\251\\n' | sed -n l", "sed -n 0p f", "sed p .",
+    "sed s/a/b/ -i f; cat f", "sed s/a/b/ f -i; cat f", "sed 1d -n f", "sed ':a;s/-/+/;ta;s/x/X/' f",
+    "sed 's/x/X/;t;s/y/Y/' f", "sed '/x/b;s/a/A/' f", "sed '/x/bend;s/a/A/;:end' f", "sed '1d # the first' f",
+    "sed '/foo/a\\text' f", "sed -e '/foo/a\\' -e 'text' f", "sed s/a/b/ <(cat f)", "sed 's/x/X/w /dev/stderr' f",
+    "printf '1d\\n' | sed -f /dev/stdin f", "sed -n -l 5 l f", "sed F f", "sed 1R\\ g f", "sed 1W\\ out f", "sed 1z f",
+    "sed v f", "sed -n '$!p' f", "sed 's/[ \\t]*$//' f", "sed 's/a\\|b/_/g' f", "sed 's/fo\\?/_/' f",
+    "sed 's/\\x61/_/' f", "sed 's/\\S/_/' f", "sed 's/x/&&/gp' f", "sed -n 1p <<< hi", "sed 1,3d f",
 )
 
 

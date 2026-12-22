@@ -1,0 +1,42 @@
+awk.wasm: 288,956 bytes, 362 functions, 3 headers read
+c-hello.wasm: 382 bytes, 1 functions, 3 headers read
+go-cat.wasm: 2,655,448 bytes, 1,706 functions, 4 headers read
+go-large.wasm: 8,579,129 bytes, 5,508 functions, 4 headers read
+jq.wasm: 3,035,870 bytes, 3,507 functions, 3 headers read
+js-reactor.wasm: 4,549,504 bytes, 11,706 functions, 3 headers read
+js.wasm: 4,546,081 bytes, 11,691 functions, 3 headers read
+perl-reactor.wasm: 8,682,337 bytes, 3,199 functions, 3 headers read
+perl.wasm: 8,675,894 bytes, 3,172 functions, 3 headers read
+python-snapshot.wasm: 118,624,755 bytes, 100,629 functions, 3 headers read
+python.wasm: 111,246,220 bytes, 100,629 functions, 3 headers read
+rg.wasm: 2,227,614 bytes, 4,798 functions, 3 headers read
+rust-cat-small.wasm: 78,463 bytes, 219 functions, 3 headers read
+rust-cat.wasm: 2,236,206 bytes, 329 functions, 3 headers read
+rust-hello-small.wasm: 37,444 bytes, 125 functions, 3 headers read
+rust-hello.wasm: 2,188,001 bytes, 217 functions, 3 headers read
+rust-words-small.wasm: 101,365 bytes, 191 functions, 3 headers read
+rust-words.wasm: 2,261,962 bytes, 286 functions, 3 headers read
+sed.wasm: 132,617 bytes, 240 functions, 3 headers read
+sqlite3.wasm: 1,809,868 bytes, 2,400 functions, 3 headers read
+wasiverse-utils.wasm: 196,522 bytes, 488 functions, 3 headers read
+20000    #1   920,037 bytes,  20,000 functions: peak 127 MiB, kept 24 MiB, 1.7 s of processor, 0.5 s
+20000    #2   920,037 bytes,  20,000 functions: peak 139 MiB, kept 30 MiB, 1.6 s of processor, 0.5 s
+20000    #3   920,037 bytes,  20,000 functions: peak 152 MiB, kept 44 MiB, 1.7 s of processor, 0.5 s
+20000    #4   920,037 bytes,  20,000 functions: peak 162 MiB, kept 52 MiB, 1.6 s of processor, 0.5 s
+20000    #5   920,037 bytes,  20,000 functions: peak 166 MiB, kept 59 MiB, 1.6 s of processor, 0.5 s
+loops-2  #1 1,047,667 bytes,     153 functions: peak 339 MiB, kept 59 MiB, 14.0 s of processor, 3.8 s
+loops-2  #2 1,047,667 bytes,     153 functions: peak 424 MiB, kept 124 MiB, 12.9 s of processor, 3.4 s
+loops-2  #3 1,047,667 bytes,     153 functions: peak 453 MiB, kept 174 MiB, 13.2 s of processor, 3.4 s
+loops-10 #1 1,047,565 bytes,     323 functions: peak 355 MiB, kept 54 MiB, 12.9 s of processor, 5.3 s
+loops-10 #2 1,047,565 bytes,     323 functions: peak 406 MiB, kept 104 MiB, 13.0 s of processor, 6.6 s
+loops-150 #1 1,045,626 bytes,     413 functions: peak 234 MiB, kept 18 MiB, 12.9 s of processor, 5.1 s
+loops-150 #2 1,045,626 bytes,     413 functions: peak 279 MiB, kept 94 MiB, 11.4 s of processor, 3.7 s
+calls    #1 1,040,067 bytes,   8,388 functions: peak 139 MiB, kept 26 MiB, 3.3 s of processor, 1.2 s
+calls    #2 1,040,067 bytes,   8,388 functions: peak 166 MiB, kept 58 MiB, 2.9 s of processor, 1.0 s
+load     #1 1,048,503 bytes, 104,843 functions: peak 654 MiB, kept 81 MiB, 7.5 s of processor, 3.2 s
+load     #2 1,048,503 bytes, 104,843 functions: peak 697 MiB, kept 133 MiB, 6.9 s of processor, 4.2 s
+empty    #1 1,048,507 bytes, 262,107 functions: peak 1,531 MiB, kept 157 MiB, 15.6 s of processor, 6.3 s
+empty    #2 1,048,507 bytes, 262,107 functions: peak 1,641 MiB, kept 226 MiB, 16.5 s of processor, 6.4 s
+20000    #1 4,179,875 bytes,  20,000 functions: peak 133 MiB, kept 25 MiB, 2.1 s of processor, 0.8 s
+20000    #2 4,179,875 bytes,  20,000 functions: peak 156 MiB, kept 34 MiB, 1.9 s of processor, 0.7 s
+loops-2  #1 4,190,420 bytes,     609 functions: peak 599 MiB, kept 157 MiB, 55.1 s of processor, 20.5 s

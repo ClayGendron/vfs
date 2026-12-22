@@ -122,8 +122,61 @@ The same sentence goes to Security, and "at least two processors" to the product
 
 ## Disposition
 
-Awaits the author.
+2026-12-22, after round 1. Every finding is answered in the text of part 12. Two new probes stand beside the others with their output: [the functions probe](../probes/release-0.1.0/what_a_module_of_many_functions_costs_and_leaves.py) and [the workers probe](../probes/release-0.1.0/a_compile_holds_a_worker_that_other_programs_wait_for.py).
+
+- **H1**: taken, both halves, in decision 10, with the row in decision 6 and the figures run again (empty functions, 1.5 GiB). Four departures. The function is `shape_refusal`, since it judges two bounds. The walk is itself bounded, by `MODULE_SECTIONS`, 1,000, since half a million empty sections fit in 1 MiB and would stall the event loop. The most a compile within the bounds took is given as 384 MiB at 1 MiB and 599 MiB at 4 MiB, by nested loops and not by 20,000 small functions. "No program of wasiverse's more than 11,706" is not carried, since Python's file holds 100,629. The row of 453 MiB, a file over 1 MiB, is replaced. A second module waits inside its own deadline, then answers 124.
+- **H2**: taken in decision 16, Cost, Security, the production page and the asks. One departure: the range is 9 to 58 MiB a module and about 1 to 7 GiB for a full cache, not 8 to 18 MiB and 1 to 2.5 GiB. Nested loops pass both bounds of decision 10 and left about 58 MiB each, so the count of functions does not hold this down, and the text says that nothing does.
+- **M1**: taken in Cost, Security and the production page, and the sentence quoted is gone. The figures are of the workers probe: 1.6 s behind one compile with one worker, 2.9 s behind two with two.
+- **M2**: taken; both tests are listed as written.
+- **L1**: taken in decision 9, with the one place named, `program_environment` of `words.py`, and a test.
+- **L2**: taken in decisions 7 and 14.
+- **L3**: taken in Tests, Scope and the docs.
+- **L4**: taken in decision 17 and on the production page.
+
+## Round 2
+
+Dated 2026-12-22, the last round. The amended text was read whole from the working tree against round 1, its Disposition and the saved outputs of the two new probes. Small probes were run, one at a time under 4 GiB of address space, at a function cost of 50: modules that pass both new bounds and put their bulk elsewhere, and the sizes of the sections of 21 real files. The labels are those of the first paragraph.
+
+- **H1: open, as H3 below.** The two halves are in the text and right as far as they go: 20,000 functions, and one module at a time. The figures agree with the saved outputs, and leaving out the sentence on wasiverse's own programs was right. But the memory of a compile still escapes the bounds by other sections.
+- **H2: closed.** The new range is right and the first one was too low: nested loops left 174 MiB after three, about 58 a module, and 128 of them are about 7 GiB. The text says that nothing in 0.1.0 holds it down, and the production page plans for it.
+- **M1: closed.** The figures agree with the workers probe: 0.2 s to 1.8 s with one worker, 0.2 s to 3.1 s with two compiles on two.
+- **M2: closed.** Both tests are listed.
+- **L1, L2, L4: closed.** **L3: closed**, but for a file named wrongly (L5).
+
+**The departures, judged.**
+
+- **A second module waits inside its own deadline, then answers 124: sound.** It is part 5's `not_started`, with nothing read or compiled. A pipe of two modules does not wait on itself, since the second asks once its input is whole.
+- **The walk of the sections: safe.** Each step reads at most 5 bytes of a length and moves forward by at least 2, and it stops at 1,000. A length past the file ends the walk, and wasmparser refuses such a file too. A length of more than 5 bytes, or past 32 bits, is refused by both. A second function section, or one out of order, is malformed to wasiverse before anything compiles, so the first count is the only one. A group of types is refused, since that feature is off (EXECUTED). The number of functions cannot be miscounted (READ and INFERRED). What escapes is not the walk but what it looks at.
+- **1,000 sections: sound.** Refusing, and not giving up silently, is the right side.
+- **Choice 4: keep the side taken.** Holding the place for the compile alone would be possible, and not better in 0.1.0. wasiverse gives no sign that a compile has ended, and a module that only computes makes no file call to tell it by. The one way is a run of the same bytes first with `max_fuel=1`, which compiled the module and stopped "out of fuel", after which the real run took 0.00 s and not 1.21 (EXECUTED). It costs a second copy and hash of the body on the loop's lock. It needs a second place for the real run, which is a word's. And between the two the module can leave the cache, so that the real run compiles outside the one place. At the plan's worst case, 0.2 runs a second of 2 s, the one place is in use four tenths of the time. No change is asked.
+
+**H3 (new, High). A module of one function passes every bound of decision 10 and takes up to 1.5 GiB at 1 MiB, and 2.7 GiB at 4 MiB** ([decision 10](../part-12-exec-of-a-stored-webassembly-module-runs-it.md#the-run), the Cost row, Security, the production page). wasiverse also spends memory on each type, each entry of a table's elements, and each starting value of a global. The function cost does not see them, and the count of functions does not either. EXECUTED, each module with one empty function and a function cost of 50:
+
+| What fills the file | Size | Peak memory | Processor time |
+|---|---|---|---|
+| one element segment of 1,048,276 function indices | 1 MiB | 1,452 MiB | 9.8 s |
+| 113,298 different types | 1 MiB | 732 MiB, and 77 MiB left behind by each | 8.1 s |
+| one element segment of 349,425 expressions | 1 MiB | 623 MiB | 3.7 s |
+| 100,000 element segments | 400 KB | 493 MiB | 1.8 s |
+| 209,655 globals that name a function | 1 MiB | 338 MiB | 2.6 s |
+| 422,848 different types | 4 MiB | 2,657 MiB, and 565 MiB left behind | 33.7 s |
+| 838,800 globals that name a function | 4 MiB | 1,352 MiB | 10.0 s |
+
+So "the most found within the bounds was 384 MiB at 1 MiB and 599 MiB at 4 MiB" is false by a factor of four, and a host that plans its memory by the production page loses the process. A count of entries would not do, since the first row is one entry of one section. The size of the section does, and the walk reads it already. Four sections matter: types (1), tables (4), globals (6) and elements (9). Honest files are far below 64 KiB in each: the largest is 10,924 bytes, the elements of the large Go tool. Of wasiverse's programs only Python, already past 20,000 functions, is over, with 146,725 (EXECUTED, read from the headers). A module at the limit of three of the four sections at once, with 19,999 functions beside them, peaked at 266 MiB (EXECUTED), under the 384 the text gives. Imports, exports of 20,000 functions, active segments and data cost 244 MiB or less (EXECUTED). Fix text, for decision 10, whose first line says "Four constants":
+
+> - **`MODULE_SECTION_BYTES`, 65,536, bounds each of four sections: types, tables, globals and elements** (numbers 1, 4, 6 and 9). `shape_refusal` judges the size that the section's header states, as it meets it, and reads nothing inside. Over the bound the answer is `vfs.wrong_kind`, 126, "cannot execute binary file: its section of <types, tables, globals or elements> is N bytes, over 65536". Reason: wasiverse spends memory on every type, element and global, and its estimate sees none of them: 1 MiB of element entries in a module of one function took 1.5 GiB, and 4 MiB of types 2.7 GiB (EXECUTED). The tools measured need 10,924 bytes or fewer. With each at its bound beside 20,000 functions a compile took 266 MiB.
+> - **The walk goes on to the code section, number 10, or to the end of the file, and `MODULE_SECTIONS` counts the headers before it.** The answer is "it holds over 1000 sections before its code". Reason: elements stand after the functions. A section out of the format's order is wasiverse's to refuse, as malformed, before it compiles.
+
+In the bullet on `MODULE_FUNCTIONS`, "judges this bound and the next" becomes "judges this bound and the two after it". The row of decision 6 becomes "more than 1,000 sections before the code, more than 20,000 functions, or more than 65,536 bytes of types, tables, globals or elements (decision 10)". Cost's rows say "the four bounds of decision 10" and "the headers before the code". The table of "What a compile costs" gains the first two rows and the 4 MiB row of types above. Security's "Without the count of functions 1 MiB took 1.5 GiB" becomes "Without the count of functions, or without the bound on those four sections, 1 MiB took 1.5 GiB". The third ask of wasiverse becomes "a bound on the whole file and not on one function: its types, globals and elements as well as its functions". Tests: `test_a_module_of_too_large_a_section_is_refused_uncompiled`, for each of the four at 65,536 bytes, which calls the double, and at 65,537, which does not, with a types section over the bound in a module that has no function section at all; and the case of 1,000 sections in `test_a_module_of_too_many_functions_is_refused_uncompiled` counts those before the code, with the elements after the functions. The probe is saved beside the others.
+
+**L5 (new, Low). `RouterLines` is in `src/vfs/shell/budgets.py:123`, not in `host.py`.** Fix text, for Scope: `src/vfs/shell/host.py` loses "`module_places` where `RouterLines` holds `run_places`", and `src/vfs/shell/budgets.py` gains "(the name, its default, `RouterLines.module_places`)".
+
+Not reached: a search for the dearest module within the four bounds, which stays a floor and not a ceiling, as the text says of itself; every row was read once.
+
+Disposition of round 2, on 2026-12-22: H3 and L5 were applied with their fix text; no third round is held.
 
 ## Verdict
 
 2026-12-22, round 1, on the draft over `14eed554`: Not yet: H1 and H2, and M1 and M2.
+
+2026-12-22, round 2, re-read on the amended draft over `14eed554`: Not yet: H3. H2, M1, M2 and L1 to L4 are closed, and L5 is a write-in. The fix text of H3 closes it as it stands, with its probe saved.

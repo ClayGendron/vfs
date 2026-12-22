@@ -136,7 +136,7 @@ What follows, decided in part 9 unless another part is named:
 | [9](part-9-python3-runs-a-script-with-numpy-and-pandas-and-one-stored-file-imports-another.md) | `python3` runs as a fork of the image, and one stored file imports another. | revised 2026-12-22, reviewed twice |
 | [10](part-10-a-script-whose-first-line-names-a-wasiverse-word-runs-by-that-word.md) | A script whose first line names `python3`, `node`, `perl` or `awk` runs by that word. | rewritten 2026-12-22, reviewed twice |
 | [11](part-11-node-runs-a-javascript-program-and-one-stored-file-imports-another.md) | `node` and `bun` run a JavaScript program, and one stored file imports another. | rewritten 2026-12-22, reviewed twice |
-| [12](part-12-exec-of-a-stored-webassembly-module-runs-it.md) | `exec` of a stored WebAssembly module runs it, where the application allows it. | rewritten 2026-12-22 |
+| [12](part-12-exec-of-a-stored-webassembly-module-runs-it.md) | `exec` of a stored WebAssembly module runs it, where the application allows it. | rewritten 2026-12-22, reviewed twice |
 | [13](part-13-a-program-calls-a-verb-directly-through-the-door.md) | A program calls a verb directly, such as `search`. | rewritten 2026-12-22, reviewed twice |
 | [14](part-14-a-program-that-needs-an-approval-is-stopped-asked-about-and-continues.md) | A program that needs an approval is stopped, asked about, and continues. | 2026-12-18 |
 
@@ -168,7 +168,7 @@ The numbers are the decisions of each part's text of 2026-12-18.
 | 8 | 4 and 5: `sed` becomes a `ShippedWord` that names a program, so `/bin` holds 141 entries before and after. |
 | 10 | 1: the words a `#!` line may name are the catalogue's entries that name a program. |
 | 11 | 1: the row stays empty. 12 and 19 to 23 are replaced: the release holds the program and the import of a sibling file, so nothing waits. A package named by its bare name answers the program's own "Cannot find module", status 1 (EXECUTED), and the pages say no package can be installed. |
-| 12 | Rewritten on 2026-12-22. The compile runs on a worker of wasiverse's, and no deadline or cancel ends it, so a stored module runs only where the application sets `stored_module_bytes` (its default is 0), and a module's cost to compile is held by the constant `MODULE_FUNCTION_COST`. |
+| 12 | Rewritten on 2026-12-22. The compile runs on a worker of wasiverse's, and no deadline or cancel ends it. So a stored module runs only where the application sets `stored_module_bytes` (its default is 0), one module at a time, and its file is judged before the compile by four constants: its bytes, its functions, the cost of one function, and the bytes of its types, tables, globals and elements. |
 | 13 | 16: a tool runs on the file system's loop. |
 | 14 | Stands. |
 
@@ -200,6 +200,7 @@ None of these blocks a part. wasiverse is changed by its own work, where 1 and 2
 4. **Let a program open any name its provider serves.** wasiverse refuses a name with a colon or a backslash, a Windows device name such as `aux.py`, and a name ending in a dot or a space, before the provider is asked. A program lists `/work/10:30.log` and cannot open it, and `du` of its folder ends with no total (EXECUTED, part 3).
 5. **Let `rg` see that its standard input is connected.** `cat log | rg x` searches the working directory and not the pipe; `rg x -` reads it (EXECUTED, part 6).
 6. **Four of JavaScript, none blocking** (EXECUTED, part 11): a compiled decoder and encoder of UTF-8, since `readFileSync(p, "utf8")` costs about 4,800 million of fuel a MiB; a `#!` line skipped in a CommonJS file as it is in an ES module; a status of 13 where a top-level `await` never settles; and an error for a refused `close`, which `writeFileSync` now drops, so that a save refused at the close exits 0. The `bun` manual also says every file is read as TypeScript, which is true only of `.ts`, `.tsx` and `.jsx` files.
+7. **Three of a stored module, none blocking while modules are off by default** (EXECUTED, part 12): a size for the compiled cache that its caller sets, counted in what the compiled code holds; a compile that ends with its deadline or a cancel, or runs apart from the workers other programs need; and a bound on the whole file, its types, globals and elements as well as its functions. Until the last two exist, a host that turns stored modules on trusts its writers with gigabytes of memory.
 
 ## What is left out, and where it goes
 
@@ -212,7 +213,7 @@ None of these blocks a part. wasiverse is changed by its own work, where 1 and 2
 ## Choices to confirm
 
 1. **What "a fork for every session" means: whether Python remembers between calls.** The side taken: each `python3` run is a fork of its own, so a variable set in one call is gone in the next, as in any shell, and files carry the work across. The other side keeps one live fork for each vfs session, so that names and loaded tables last from call to call. It is quicker between turns, a few milliseconds against half a second. Its costs, all EXECUTED: 247 MiB for each session held open, so 1,000 callers would hold about 240 GiB; a call that reaches its time limit ends the session and everything in it; and a turn takes a string of code, not a script with arguments and input. A rewind also could not take back what the interpreter remembers. It can be added later as a tool of its own, beside `python3`, without changing `python3`.
-2. **Whether part 12, a stored WebAssembly module, is in 0.1.0.** The side taken: it is, built last. Nothing waits on it, so it can move to 0.2 at no cost.
+2. **Whether part 12, a stored WebAssembly module, is in 0.1.0.** The side taken: it is, built last and off unless the application turns it on. Nothing waits on it, so it can move to 0.2 at no cost. Its two reviews each found a shape of module that costs gigabytes to compile inside the bounds of the round before, and wasiverse 0.1.0 cannot hold a compile to a budget, so the other side, to hold the part until wasiverse can, has the evidence with it.
 3. **Whether every file call is one policy step and one row of the call log.** The side taken: it is, as a stored script's verbs are, so a policy can deny one read. The other side writes one row a run with its counts.
 
 Settled since 2026-12-18: how vfs depends on wasiverse (an exact pin of the release), what hosts JavaScript (wasiverse's program, which runs), where a run's work runs (on wasiverse's workers, awaited on the file system's loop), whether a program's files are checked again on every run (they are), where the program store is named (wasiverse's own setting, one for the process), and what vfs calls wasiverse through (one `Wasiverse` for the process, part 2 decision 7).
