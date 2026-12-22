@@ -32,6 +32,13 @@ jobs:
           - { name: macos-x86_64, runner: macos-15-intel, target: x86_64, manylinux: "" }
           - { name: windows-x64, runner: windows-latest, target: x64, manylinux: "" }
     steps:
+      # Windows refuses a path over 260 characters unless git is told to use long ones,
+      # and a wheel built there holds the same bytes of each file as every other wheel.
+      - name: Keep line endings as they are stored, and allow a long path
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+
       - uses: actions/checkout@v6
 
       # --no-project keeps uv from syncing (and so building) the project before the check; the
