@@ -5,11 +5,11 @@ made on the guard and with it made on the file system and only what is handed ov
 where one file is past the ceiling; what an empty path, an empty `paths` and a bad entry answer; where the parts of a
 file join; whether a policy can refuse the ask however it is set; and what the largest request count is.
 
-`Door.read` is a sketch. The guard is a session's own, taken inside a real `exec`. Two words of the shell stand for
-a program, since no program is needed. The one clock read is research: it is of the time an answer holds the loop.
+`Door.read` is a sketch. The guard is a session's own, taken inside a real `exec`. A word that prints one line stands for
+a program there. The one clock read is research: it is of the time an answer holds the loop.
 
-Run from the repository root: uv run --no-sync --with wasiverse==0.1.0 python <this file>. It needs `perl` and
-`python` in the program store. It prints, and asserts nothing.
+Run from the repository root: uv run --no-sync --with wasiverse==0.1.0 python <this file>. It needs `perl` in
+the program store. It prints, and asserts nothing.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from types import MappingProxyType
 from typing import Any
 
 import wasiverse
@@ -24,7 +25,10 @@ from wasiverse.tools import tool
 
 import vfs.base
 from vfs import AsyncVirtualFileSystem, Authority, Decision, Entry, Principal, Step, policy
+from vfs.catalogue import Catalogue, ShippedWord, shipped_catalogue
 from vfs.deadline import verb_ceilings
+from vfs.models.version import measure_text
+from vfs.paths import Path
 from vfs.results import Run
 from vfs.results.execution import ExecStreams
 from vfs.shell.invocation import absolute
@@ -53,8 +57,14 @@ async def door_read(guard: Any, fs: Any, who: Authority, path: str, *, fixed: bo
 
 async def main() -> None:
     fs = AsyncVirtualFileSystem()
+    base, text = shipped_catalogue(), "jq - a word the shell does not hold"
+    entries = dict(base.entries) | {"jq": ShippedWord("jq", Path("/bin/jq"), text, measure_text(text).content_hash)}
+    names = tuple(sorted(entries))
+    fs._catalogue = Catalogue(MappingProxyType(entries), names, tuple(entries[n].face for n in names))
 
     async def run(router: Any, line: Any, who: Authority, lines: Any, **kw: Any) -> ExecStreams:
+        if kw["args"][0] == "jq":
+            return ExecStreams(((1, b"ran"),), Run(ops=("exec",), stdout="ran", stderr="", exit_code=0))
         if JOB is None:
             return await SHELL(router, line, who, lines, **kw)
         text = str(await JOB(router, who))
@@ -167,15 +177,15 @@ async def main() -> None:
         return Decision.deny("the door is closed") if opened else Decision.allow()
 
     fs.add_policy(closed)
-    await fs.write(path="/w/s.sh", content="export VFS_DOOR=1\ncat /w/two\n", executable=True, authority=SYSTEM)
+    await fs.write(path="/w/s.sh", content="export VFS_DOOR=1\njq two\n", executable=True, authority=SYSTEM)
 
     async def direct() -> Any:
-        return await fs.exec("/bin/cat", ["/w/two"], env={"VFS_DOOR": "1"}, authority=ANN)
+        return await fs.exec("/bin/jq", ["two"], env={"VFS_DOOR": "1"}, authority=ANN)
 
     for name, call in (
-        ("no ask", fs.cli("cat /w/two", authority=ANN)),
-        ("a word in a line", fs.cli("VFS_DOOR=1 cat /w/two", authority=ANN)),
-        ("an export in a line", fs.cli("export VFS_DOOR=1; cat /w/two", authority=ANN)),
+        ("no ask", fs.cli("jq two", authority=ANN)),
+        ("a word in a line", fs.cli("VFS_DOOR=1 jq two", authority=ANN)),
+        ("an export in a line", fs.cli("export VFS_DOOR=1; jq two", authority=ANN)),
         ("a stored script", fs.cli("/w/s.sh", authority=ANN)),
         ("a direct call", direct()),
     ):

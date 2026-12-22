@@ -1,6 +1,6 @@
 # A program calls a verb directly, such as `search`, through the door, as its caller
 
-A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0, on one event loop. The rewrite is not reviewed; [the review](reviews/part-13-spec-review.md) is of the earlier text, and what still holds of it is written in. Nothing is built. It is part 13 of [the plan](plan.md). It was checked against `spec-5-side-specs` at `14eed554`, and against wasiverse 0.1.0, commit `08726512`. READ marks what was read, and EXECUTED what a probe ran.
+A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0, on one event loop. The rewrite was reviewed once on 2026-12-22 ([the review](reviews/part-13-spec-review.md)) and amended to answer every finding. Nothing is built. It is part 13 of [the plan](plan.md). It was checked against `spec-5-side-specs` at `14eed554`, and against wasiverse 0.1.0, commit `08726512`. READ marks what was read, and EXECUTED what a probe ran.
 
 ## The outcome wanted
 
@@ -107,22 +107,31 @@ A program that wants a ranked search must read every file it may see. It must al
 
     ```python
     class Door:
-        def __init__(self, router: DoorRouter, who: Authority, cwd: Path, *, charge: Callable[[], Errno | None]) -> None: ...
+        def __init__(
+            self, router: DoorRouter, who: Authority, cwd: Path,
+            *, charge: Callable[[], Errno | None], windows: DoorRouter | None = None,
+        ) -> None: ...
         def tools(self) -> list[Tool]: ...
         async def settled(self) -> None: ...
         evidence: list[ResultError]
         faults: list[str]
     ```
 
-    `tools()` makes the eight tools from the eight `async` methods of this object. `DoorRouter` is a protocol of the eight verbs with the keywords used here, which the file system and `SessionGuard` both satisfy. `router` is the one `CallerFiles` is handed. Reason: a bound method knows its run, so no global and no context variable says whose call it is; two runs at once each reached their own caller's files (EXECUTED).
+    `tools()` makes the eight tools from the eight `async` methods of this object. All eight go through one private method, `Door._call`. `router` and `windows` are the two that `CallerFiles` is handed; decision 16 says what `windows` is for. Reason: a bound method knows its run, so no global and no context variable says whose call it is; two runs at once each reached their own caller's files (EXECUTED).
+
+    `DoorRouter` is a protocol that extends part 4's `ProgramRouter`. It adds `search`, `glob`, `grep` and `edit`, and declares `stat`, `read`, `write` and `delete` again with the door's keywords, `range` among them. The file system and `SessionGuard` both satisfy it. **This part changes `run_program` as it lands**: in part 6 decision 8's signature, `router: ProgramRouter` becomes `router: DoorRouter`, and `windows: Router | None` becomes `windows: DoorRouter | None`. `CallerFiles` keeps its narrower types, and the closure hands the same two objects as before.
 6. **A call takes these steps, in this order.**
-    1. The bounds of decisions 9 and 10 are checked. A refusal here is a `vfs.invalid` answer in the verb's form. It costs no charge and calls no verb.
+    1. The paths of decision 7 and the bounds of decisions 9 and 10 are checked. `entries` becomes one `Entry(path=, content=)` for each key. A refusal here is a `vfs.invalid` answer in the verb's form, of the whole call. It costs no charge and calls no verb.
     2. `charge()` is called once.
     3. The verb is awaited on the router, as the run's caller, inside `verb_ceilings(read_bytes=DOOR_BODY_BYTES, edit_bytes=DOOR_BODY_BYTES)`.
     4. Its answer becomes a payload (decision 8).
 
+    An `Entry` that refuses its path or its text answers "write: <key>: <reason>", at that path where it can be one. Two keys that name one path after decision 7 are refused the same way. Reason: `Entry` raises for a NUL, a path past 1,024 bytes, `/` and a lone surrogate (EXECUTED, [the session probe](probes/release-0.1.0/what_a_door_read_leaves_in_a_session_and_what_odd_input_answers.txt)), and by decision 12 a program's own mistake would else be told as a fault of vfs.
+
     Everything is awaited in the tool's own task, on the file system's loop. A tighter ceiling already set, such as MCP's, still binds (EXECUTED, [the ceilings probe](probes/release-0.1.0/what_the_doors_ceilings_make_the_verbs_answer.txt)). So each call is one policy step and one row beneath the `exec` row (EXECUTED), as a file call is.
-7. **A relative path is read from the run's directory.** `absolute` of `vfs.shell.invocation` joins `cwd` to `path`, `paths`, `after` and each key of `entries`. A pattern is not joined. `search`, `glob` and `grep` with no `paths` read the run's directory, and `paths=["/"]` reads everything. Reason: the program's own `open("plan.md")` reads from there.
+7. **A relative path is read from the run's directory.** `absolute` of `vfs.shell.invocation` joins `cwd` to `path`, `paths`, `after` and each key of `entries`. A pattern is not joined. `search`, `glob` and `grep` whose `paths` is absent or null read the run's directory, and `paths=["/"]` reads everything. An empty `paths` is handed on as it is and answers no row, as the verb does (EXECUTED). Reason: the program's own `open("plan.md")` reads from there.
+
+    **An empty string among `path`, `paths`, `after` and the keys of `entries` is refused** by decision 6's first step, `vfs.invalid`, "<tool>: a path is empty". Reason: `absolute` reads it as the run's directory (EXECUTED), so a `delete` of a variable that was never set would remove that directory, where the verb and `rm` both refuse it.
 
 ### The answer
 
@@ -132,7 +141,9 @@ A program that wants a ranked search must read every file it may see. It must al
     - a part the program asked for, by `start` or `length`, loses its `vid`;
     - a part it did not ask for is taken out, and an error stands at its path: `vfs.budget_exhausted.truncated`, "read: <path> is <size> bytes; read it with start and length".
 
-    A row whose `source` is `bytes` keeps its `vid` and loses its `content`, and the page says to open such a file. Rows past 4 MiB in one call are dropped by the verb with one `truncated` warning, and the program finds them by the paths with no row.
+    A row whose `source` is `bytes` keeps its `vid` and loses its `content`, and the page says to open such a file.
+
+    The verb reads the paths in order and stops at the first body that does not fit in what is left of the 4 MiB. That path and every later one have no row, and one `truncated` warning with no path says so, while `success` stays true (EXECUTED, the session probe). So a program compares the rows with the paths it sent, and asks again from the first that is missing. A file past 4 MiB is told by name only where it is the first body of its call. That error has the severity `error`, so `success` is false where it stands, and `Door` keeps it as a refused read. A warning is not a refusal and is not kept.
 
     Reason: the outcome's program writes back what it read under the `vid` it was handed. The verb itself hands the first 4 MiB of a 20 MB file with its `vid` (EXECUTED, the ceilings probe), and writing that back would cut the file with no refusal. With this rule the program gets an error, or a `KeyError` at `row["vid"]`, and writes nothing (EXECUTED on 2026-12-22 over the verb, [the cut probe](probes/part-13/part_13_whether_the_amended_door_read_ever_hands_a_cut_body_with_its_vid.py), at 8 MiB). The `content` of a bytes file is a rendering, so writing it back would replace the bytes with text.
 10. **The figures, each a constant of `door.py`:**
@@ -153,8 +164,8 @@ A program that wants a ranked search must read every file it may see. It must al
 
 13. **A door call is one of the run's verb calls, whatever its rows.** Past `verb_calls`, `charge` answers `EDQUOT` and settles the run's stop: the door answers a `vfs.budget_exhausted` payload, no verb is called, and the run ends 137, as after a file call. Reason: a batch is one verb, one step and one row.
 
-    wasiverse's own count must not come first, because it stops nothing. So `max_tool_requests` is four times `verb_calls`, 40,000 by default. The `list` request, and calls refused before a verb, are then counted by wasiverse alone. A program that spends all 40,000 is told `budget_exceeded` and goes on without the door until its fuel or its deadline ends it. Neither figure is a host's to set.
-14. **A run does not end before its door's verb has ended.** The `start` of `run_program` awaits `run_async` in a `try`, and `door.settled()` in its `finally`. `Door` keeps the task of each call (`asyncio.current_task()`) until it is done. `settled` waits for those tasks, reads their errors, and keeps a cancel that arrives meanwhile, to raise it once they are done.
+    wasiverse's own count must not come first, because it stops nothing. So `max_tool_requests` is four times `verb_calls`, 40,000 by default, and at most 2**64 - 1, past which `run_async` raises (EXECUTED). The `list` request, and calls refused before a verb, are then counted by wasiverse alone. A program that spends all 40,000 is told `budget_exceeded` and goes on without the door until its fuel or its deadline ends it. A request that would pass `DOOR_REQUEST_BYTES` is answered `budget_exceeded` as well and calls no verb; a smaller one after it still passes (EXECUTED). Neither figure is a host's to set.
+14. **A run does not end before its door's verb has ended.** The `start` of `run_program` awaits `run_async` in a `try`, and `door.settled()` in its `finally`. `Door` keeps the task of each call (`asyncio.current_task()`) until it is done; a done callback then takes it out of the set, so an answer is not held after it is handed over. `settled` waits for those tasks, reads their errors, and keeps a cancel that arrives meanwhile, to raise it once they are done.
 
     ```python
     while running := {task for task in self._tasks if not task.done()}:
@@ -165,20 +176,24 @@ A program that wants a ranked search must read every file it may see. It must al
     ```
 
     Reason: part 5 promises that no change lands after its `exec` has answered, and keeps that by awaiting the run's task. wasiverse ends that task with the tool still at work, so the promise would fail for the door alone. With the wait, a cancel, a `timeout_s`, and a cancel that came during the wait after a `timeout_s` each answered after the commit (EXECUTED). The verb has been cancelled by then, so what is waited for is one commit.
-15. **What a run was refused at the door is shown as its refused files are.** `Door` keeps a refused answer in a `RefusalLog` of `LINE_FACTS`, by the rule of part 3 decision 21 and part 6 decision 16: every refused `write`, `edit` and `delete`; every refused read, but not a `stat` of an absent path nor an absent file in `HOST_FOLDERS`. The `Run` shows them as warnings after those of `CallerFiles`. A refusal made before the verb is not kept. Reason: a program that drops the answer of a `write` leaves no other sign.
+15. **What a run was refused at the door is shown as its refused files are.** `Door` keeps refused answers by the rule of part 3 decision 21, part 4 decision 23 and part 6 decision 16. Refused `write`, `edit` and `delete` calls go to one `RefusalLog` of `LINE_FACTS`, and refused reads to a second. A `stat` of an absent path and an absent file in `HOST_FOLDERS` are not kept. `evidence` gives the changes first, so a lost change is named however many reads were refused. The `Run` shows them as warnings after those of `CallerFiles`. A refusal made before the verb is not kept. Reason: a program that drops the answer of a `write` leaves no other sign.
 
 ### A session, and a program's own files
 
-16. **Through a session the router is the guard, and the door adds no rule.** A door `read` leaves a stamp, a door change is held to the stamps, and `if_vid` is held as well (part 4 decision 26). EXECUTED: a program read a file, another caller changed it, and the next program of the session was refused `vfs.conflict.changed`. A door change is filed under the session and turn of its `exec`, and a rewind of that turn put back an edited file and removed a new one (EXECUTED). A stamp names a version and not the bytes shown, so a part leaves one too, as part 3 decision 6 says of files.
+16. **Through a session the router is the guard, and the door adds no rule.** A door `read` leaves a stamp, a door change is held to the stamps, and `if_vid` is held as well (part 4 decision 26). EXECUTED: a program read a file, another caller changed it, and the next program of the session was refused `vfs.conflict.changed`. A door change is filed under the session and turn of its `exec`, and a rewind of that turn put back an edited file and removed a new one (EXECUTED). A stamp names a version and not the bytes shown, so a part that was handed over leaves one too, as part 3 decision 6 says of files.
+
+    **A body the door does not hand over leaves no stamp.** Where the router is a guard, `windows` is the file system itself, and a door `read` is made on it. So the call has its step and its row under the session, and leaves nothing. After decision 9 has cut the answer, the rows that still hold their `content`, and the verb's own errors, are given to the guard's new method, `SessionGuard.remember(result: Rows[EntryRow]) -> None`. It leaves the stamps that the guard's own `read` leaves (`self._leave(self._shown(result))`, `src/vfs/session_guard.py:666-719`). `Door` knows the guard by `isinstance(router, SessionGuard)`. So a file refused for its size, and a bytes file, leave none.
+
+    Reason: a stamp says that the session was shown a version. The guard stamps every file its `read` returns, before the door cuts the answer. EXECUTED (the session probe): a session had read a file, another caller changed it, and a door `read` then handed over nothing, once for its size and once for its bytes. With the read made on the guard the session's next write landed over the change, and with this rule it was refused `vfs.conflict.changed`. A whole body and a part that was asked for each moved the stamp, as they must.
 17. **The door and the program's open files share nothing.** The door reads and writes the store. It does not see text that the program has written to a file and not yet closed. If it changes a file the program holds open to write, the close answers `ESTALE` and the door's change stands (part 4). A file read through a handle answers `ESTALE` at its next fetch (part 3 decision 12). Reason: each overlap is told to the program, and none replaces a version unseen.
 
 ### Who gets it
 
-18. **The door is closed unless the run's environment holds `VFS_DOOR=1`.** `DOOR_ASK: Final = "VFS_DOOR"`. It is read from what `start_environment` answers, and any other value leaves the door closed. A line writes `VFS_DOOR=1 python3 find.py` or exports it; a direct call passes it in `env=`. The program sees the variable like any other. A policy can refuse the door by denying an `ExecStep` whose `env` holds it (`src/vfs/steps.py:700`). Reason: opening it for every run later breaks no program, and closing it later would. Choice 1 gives the other side.
+18. **The door is closed unless the run's environment holds `VFS_DOOR=1`.** `DOOR_ASK: Final = "VFS_DOOR"`. It is read from what `start_environment` answers, and any other value leaves the door closed. A line writes `VFS_DOOR=1 python3 find.py` or exports it; a direct call passes it in `env=`. The program sees the variable like any other. A policy can refuse the door by denying an `ExecStep` whose `env` holds it (`src/vfs/steps.py:700`). Reason: the ask is no permission (Security), and it earns three things. A program that did not ask runs as part 6 runs it, with nothing more handed in. A policy has one value to judge, on the `exec`, before any program starts. And opening the door for every run later breaks no program, while closing it later would. Choice 1 gives the other side.
 19. **`DOOR_PROGRAMS` is `frozenset({"js", "perl", "python"})`, and the ask is ignored for every other program.** A test holds the set to `Program.tools` of the catalogue. Reason: an exported `VFS_DOOR=1` must not stop the `jq` of the same line.
 20. **`door_keywords(program: str, env: Mapping[str, str], door: Door, verb_calls: int) -> dict[str, object]` answers the keywords of the one call.** With no ask it answers none. With one it answers `tools`, `max_tool_requests` and `max_tool_request_bytes`. Part 6's call of `run_async` gains `**door_keywords(...)`, and `RunBudget.keywords` names none of the three. Reason: a run that did not ask is handed what part 6 hands and no more.
 21. **vfs puts no file and no module inside a program.** The three modules are wasiverse's. The docstring of each method is what `help(tools.search)` shows, so it is written for the caller.
-22. **Part 14 finds a door call at the verb's own policy step.** The program waits inside the call meanwhile. Until part 14 is built, a policy that asks answers as it does for any call inside an `exec`.
+22. **Part 14 finds a door call at the verb's own policy step**, and says what an ask does to the run. `Door._call` is where that part adds its branch. Until it is built, a policy that asks answers as it does for any call inside an `exec`: the program is handed the verb's own answer, no run is stopped and none is started again.
 
 ## Cost
 
@@ -201,11 +216,14 @@ EXECUTED on SQLite: `read`, the first `edit` and `glob` by the ceilings probe; `
 - **A program makes one call at a time**, so a door call's holding takes the place of a file call's and is not added to it. The largest, about 102 MB, is inside the 330 MiB that part 5 counts for a place beside the program's own memory. `edit` holds about five times its file, as on every surface, and no figure of the door bounds that.
 - **A run that does not ask pays for no tool.** One that asks pays 1.4 ms.
 - **10,000 files.** One `stat`, `read` or `delete` names 10,000 paths. Bodies are sent 1 MiB a request and 16 MiB a run, so a program that writes many files writes them as files.
+- **An answer is made on the file system's loop**, and every other caller waits meanwhile. The payload and its JSON held it for about 0.1 s at 10,000 rows (EXECUTED, the session probe) and 0.2 s at 25,000 (EXECUTED in the review), beside what the verb itself holds. This is research and no test. It is the size of one fork's gap in the plan. A program that asks for less holds less, and `glob`'s default is 1,000. Making the payload on a worker is the way on if it is felt.
 - **No read waits on a writer, and no lock or transaction is held across a call.** Nothing is added to a write, an index pass or a rebuild.
 
 ## Security
 
 - **As whom**: the caller, fixed when `Door` is made. A program that sends `authority` is refused before any code of vfs runs (EXECUTED).
+- **What the ask is not**: a permission. `VFS_DOOR=1` guards against accident and protects nobody. A stored script can export it for the words it starts, so whoever wrote a script that a caller runs can open the door in that caller's name, as they can type `rm`. It adds no right, since every call is the caller's own.
+- **What closes the door is a policy** that denies an `exec` whose `env` holds the ask. One such policy refused a word in a line, an export in a line, a stored script and a direct call, each with 126 (EXECUTED, the session probe).
 - **What it reaches**: what the eight verbs reach for that caller, under its rights, every policy and the session's guard.
 - **What it cannot learn.** A hidden file and an absent one both answered `vfs.not_found` (EXECUTED). `search`'s `legs` were equal with 50 hidden files that match and with none (EXECUTED, [the legs probe](probes/part-13-review/review_whether_a_searchs_legs_tell_a_caller_of_files_it_cannot_see.py)).
 - **What it can spend**: the run's verb calls, fuel and deadline. One `delete` with `cascade` removes a whole tree for one charge, as `rm -r` in a line does.
@@ -213,32 +231,36 @@ EXECUTED on SQLite: `read`, the first `edit` and `glob` by the ceilings probe; `
 
 ## Left as it is
 
-The verbs, the guard but for part 4's keywords, the provider and its record, and vfs's own tools (`add_tool`), whose bodies run on the host and call verbs by another way.
+The verbs, the guard but for part 4's keywords and `remember` of decision 16, the provider and its record, and vfs's own tools (`add_tool`), whose bodies run on the host and call verbs by another way.
 
 ## Tests
 
 Each is written and seen failing before its code. Each counts or states, and none reads a clock. `tests/programs/test_door.py`, new, calls the methods of `Door` directly, over a file system in memory or a recording router, with no program:
 
-- `test_the_door_offers_eight_tools_named_as_their_verbs`: each schema's properties are decision 2's row, and each is a parameter of its verb or one of `start`, `length` and `entries`; each schema refuses an unknown one.
+- `test_the_door_offers_eight_tools_named_as_their_verbs`: each schema's properties are decision 2's row, and each is a parameter of its verb or one of `start`, `length` and `entries`; each schema refuses an unknown one; `output_mode` of `grep` has no `"lines"`.
 - `test_the_doors_programs_are_the_catalogues`: `DOOR_PROGRAMS` equals the names whose `Program.tools` is true.
 - `test_the_file_system_and_the_guard_are_door_routers`: each of the two takes every keyword the door sends.
 - `test_a_call_is_one_charge_one_verb_one_step_and_one_row`: a `stat` of 1 path and of 10,000; the row's parent is the `exec` row.
-- `test_a_relative_path_is_read_from_the_runs_directory`: `path`, `paths`, `after`, a key of `entries`; `glob` with no `paths` sends the directory, and its pattern as given.
+- `test_a_relative_path_is_read_from_the_runs_directory`: `path`, `paths`, `after`, a key of `entries`; `glob` with no `paths` and with null sends the directory, and its pattern as given; an empty `paths` is sent empty.
+- `test_an_empty_path_is_refused_with_no_charge_and_no_verb`: in `path`, `paths`, `after` and a key of `entries`; after `delete(path="", cascade=True)` the run's directory is there.
+- `test_an_entry_that_cannot_be_made_is_an_answer_and_no_fault`: a NUL, 1,025 bytes, `/`, a surrogate, and `a` beside `./a`; `faults` is empty and no verb is called.
 - `test_an_ask_past_a_bound_is_refused_with_no_charge_and_no_verb`: 10,001 `paths` and `entries`; a `limit` of 0 and of 10,001 for `glob`, and of 0 and 1,001 for `search`; a `length` of 0 and of 4 MiB and 1 byte; a negative `start`.
 - `test_a_whole_body_keeps_its_vid`: an empty file, 3,000,000 bytes, and 4 MiB exactly.
 - `test_a_part_that_was_asked_for_has_no_vid`: by `length`, and by `start` alone; a `length` past the end of a small file is whole and keeps it.
-- `test_a_part_that_was_not_asked_for_is_an_error`: 4 MiB and 1 byte among two small files: two rows, one `truncated` error with the size.
+- `test_a_part_that_was_not_asked_for_is_an_error`: a file of 4 MiB and 1 byte. Alone: no row, one `truncated` error with its size, `success` false, and the error in `evidence`. Before a small file: the same, and the verb's warning. Between two small files: the first row and the warning alone, `success` true, and `evidence` empty.
 - `test_a_bytes_file_is_a_row_with_its_vid_and_no_content`: before and after its rendering.
 - `test_a_refused_verb_is_an_answer`: absent, hidden, denied by a policy, and a batch of one good path and one hidden; no exception.
 - `test_150_refused_paths_answer_a_rollup`: at most `LINE_FACTS` errors and the roll-up.
 - `test_a_tighter_ceiling_binds`: inside `verb_ceilings(read_bytes=100)`, a `read` of two files is cut at 100.
+- `test_an_edit_past_the_body_bound_is_refused`: a result of 4 MiB and 1 byte is `vfs.invalid`, and the file is as it was.
 - `test_a_refused_charge_is_the_answer`: `vfs.budget_exhausted`, and no verb.
 - `test_a_verb_that_raises_is_a_tool_error_and_a_fault`: the text of the exception is in `faults` and not in the `ToolError`.
-- `test_settled_waits_for_the_verb`: a router whose `write` is held by an event and finishes its work after a cancel; `settled` has not returned while it is held; a cancel of `settled` is raised only after the verb has ended; with no call it returns at once.
-- `test_what_the_door_keeps_as_evidence`: a refused `write`, a conflict and a refused `read` are kept; a `stat` of an absent path, a `read` of an absent `/etc/x` and a refusal before the verb are not.
-- `test_door_keywords_by_program_and_ask`: `python`, `js` and `perl` with `VFS_DOOR=1` give the three keywords and the request count is 4 times the verb calls; with `0`, an empty value or no variable, none; `jq` with it, none.
+- `test_settled_waits_for_the_verb`: a router whose `write` is held by an event and finishes its work after a cancel; `settled` has not returned while it is held; a cancel of `settled` is raised only after the verb has ended; with no call it returns at once; after a call that ended, `Door` holds no task.
+- `test_what_the_door_keeps_as_evidence`: a refused `write`, a conflict and a refused `read` are kept; a `stat` of an absent path, a `read` of an absent `/etc/x` and a refusal before the verb are not; after 150 refused reads a refused `write` is still the first fact.
+- `test_door_keywords_by_program_and_ask`: `python`, `js` and `perl` with `VFS_DOOR=1` give the three keywords and the request count is 4 times the verb calls, and 2**64 - 1 for `verb_calls` of 2**63; `RunBudget.keywords` names none of the three; with `0`, an empty value or no variable, none; `jq` with it, none.
 - `test_through_a_session_a_door_change_is_held_and_can_be_put_back`: a door `read`, another caller's write, a door `write` refused `vfs.conflict.changed`; in a later turn a new file and an edit, both put back by `rewind`.
-- `test_a_door_write_beneath_an_open_file_leaves_the_close_estale`: `CallerFiles` and `Door` over one file system; the door's text stays.
+- `test_a_body_not_handed_over_leaves_no_stamp`: a stamp at one version, another caller's change, a door `read` past 4 MiB and one of a bytes file; each later `write` is refused `vfs.conflict.changed`. A whole read and a part that was asked for each move the stamp. Each door `read` has its row under the session.
+- `test_a_door_write_beneath_an_open_file_leaves_the_close_estale`: `CallerFiles` and `Door` over one file system; the door's text stays. A handle open to read answers `ESTALE` at its next fetch.
 
 `tests/programs/test_door_runs.py`, new, runs real programs:
 
@@ -249,27 +271,36 @@ Each is written and seen failing before its code. Each counts or states, and non
 - `test_a_stopped_run_answers_after_its_door_write`, `programs("perl")`: a storage in a file whose commit is held by an event; the `exec` is cancelled, and has not answered until the event is set; then the file is there. The same at the deadline.
 - `test_a_body_too_large_as_json_is_told_to_the_program`, `programs("perl")`: 4 MiB of the character 1 answers `too_large`; 4 MiB of `é` answers its text.
 - `test_a_program_without_the_door_runs_with_the_ask`, `programs("jq")`.
-- `test_a_run_shows_what_the_door_refused_and_what_failed`, `programs("perl")`: one warning for a refused `write`; one `vfs.internal` warning and one `ERROR` for a verb that raises, with its text in the log alone.
+- `test_a_run_shows_what_the_door_refused_and_what_failed`, `programs("perl")`: one warning for a refused `write`; one `vfs.internal` warning and one `ERROR` for two door calls whose verbs raise and one fault of `CallerFiles`, with their text in the log alone.
+- `test_a_policy_can_refuse_the_ask`, `programs("perl")`: for the word typed in a line, exported in a line, started by a stored script and called directly: 126, and no program ran.
 
-In part 6's `tests/programs/test_words.py`, `test_the_call_is_handed_the_word_its_words_and_the_callers_files_alone` gains the case of the ask: the three keywords more, and no other. In `tests/lint/test_code_shape.py`, `vfs.programs.door` gets a rung above `vfs.caller_rights`, whose `caller_files` holds `HOST_FOLDERS`, and below `vfs.programs.words`.
+`tests/base/test_session_guard.py` gains `test_remember_leaves_the_stamps_a_read_leaves`: a row with its vid, and an absent path.
+
+In part 6's `tests/programs/test_words.py`, `test_the_call_is_handed_the_word_its_words_and_the_callers_files_alone` gains the case of the ask: the three keywords more, and no other. In `tests/lint/test_code_shape.py`, `vfs.programs.door` gets a rung of its own above `vfs.session_guard`, which it imports, and below `vfs.programs.words`. `HOST_FOLDERS` is in `caller_files`, on a rung beneath both.
 
 ## Scope
 
-In: `src/vfs/programs/door.py`; in `src/vfs/programs/words.py`, the making of `Door`, the keywords at the one call, the `finally` in `start`, and the evidence and faults; the tests named; the docs below.
+In: `src/vfs/programs/door.py`; `SessionGuard.remember` in `src/vfs/session_guard.py`; in `src/vfs/programs/words.py`, the types of `router` and `windows` in `run_program`'s signature, the making of `Door`, the keywords at the one call, the `finally` in `start`, and the evidence and faults; the tests named; the docs below.
 
 Out: a policy that asks, part 14; the door for a stored module, which part 12 leaves closed; a bound on `grep`'s lines, and an `edit` that does not hold its whole file, which are the kernel's; `if_vids` on the guard.
 
 ## What the docs must say
 
-- `documentation/reference/programs.md`, a section "The door": which words have it and the ask; the import line of each language, with the outcome's example and one in JavaScript; the table of decision 2; the answer's form, and that a refusal is an answer while a wrong argument is an exception; that a call is one of the run's verb calls; decision 10's bounds; that a file over 4 MiB is read in parts and that a part must not be written back as the file; that bytes and large writes go through files; that `grep` names files and counts.
-- `documentation/how-to/take-vfs-to-production.md`: a program can call these verbs when its caller asks, always as that caller, and how a policy refuses it.
+- `documentation/reference/programs.md`, a section "The door": which words have it and the ask; the import line of each language, with the outcome's example and one in JavaScript; the table of decision 2; the answer's form, and that a refusal is an answer while a wrong argument is an exception; that a call is one of the run's verb calls; decision 10's bounds; that a file over 4 MiB is read in parts, each next `start` being the last row's `range_start` plus its `range_length`, since a part ends on a whole character; that a part must not be written back as the file; that a `read` of many files compares the rows with the paths it sent; that a call that answers `timeout` may have changed the file, so `stat` it before trying again; that bytes and large writes go through files; that `grep` names files and counts.
+- `documentation/how-to/take-vfs-to-production.md`: a program can call these verbs when its caller asks, always as that caller, that the ask is no permission, and the policy that refuses it.
 - The glossary gains "Door": "The way a program that vfs runs calls a verb directly, such as `search`, as its caller."
 
 ## Earlier decisions this reverses
 
 The text of 2026-12-17: `DOOR_TOOLS` made at import and the context variable `_DOOR` (its decisions 7 and 20); a second event loop and the hop between the two (8 and 16); `tool_calls` as `verb_calls + 2` (15); `if_vids`, `if_vid` on `edit`, and what each answered through a session (4 and 13); `columns` (4); 8 MiB as the body bound, which text in Cyrillic would pass as JSON (9).
 
-In part 6: decision 9's sentence that no `tools` is handed holds for a run that did not ask. In part 5: decision 20's wait holds for a door verb only with decision 14 here.
+This part also changes what parts 5 and 6 built. Each change is made as this part lands, and their texts stand until then.
+
+- `src/vfs/programs/words.py`, part 6 decision 8: the types of `router` and `windows` (decision 5), and `Door` made beside `CallerFiles`.
+- The same file, part 6 decision 9: the one call gains `**door_keywords(...)`, and `start` its `finally`. The sentence that no `tools` is handed holds for a run that did not ask. `test_the_call_is_handed_the_word_its_words_and_the_callers_files_alone` gains its second case.
+- The same file, part 6 decision 16: the warnings and the one `vfs.internal` warning count the door's too.
+- Part 6's Security: its two lists hold for a run that did not ask. One that did reaches the eight verbs as well, as its caller.
+- Part 5 decision 20, no code: the wait it states covers a door verb only with decision 14 here. Part 5 decision 21 says that at most one verb is cut at a stop. With the door it can be two, since a program told `timeout` has about 20 ms to send one more change (READ, `crates/wasiverse/src/tools/bound.rs:29`). Both are waited for. No test of part 5 moves.
 
 ## Not checked
 
@@ -281,7 +312,7 @@ In part 6: decision 9's sentence that no `tools` is handed holds for a run that 
 
 ## Choices to confirm
 
-1. **Whether the door is open by default.** The side taken: closed unless the caller asks (decision 18). The other side opens it for every run, with nothing to learn and no way back after a release.
+1. **Whether the door is open by default.** The side taken: closed unless the run's environment asks (decision 18), for the three things that decision names and not as a protection. The other side opens it for every run, with nothing to learn and no way back after a release.
 2. **Which verbs cross.** The side taken: eight (decisions 2 and 4). The other side offers every verb an agent has, and must then settle rights changes and a run inside a run.
 3. **Whether a door change moves the program's record of a file it has open.** The side taken: no, so the later close is told `ESTALE` (decision 17). The other side lets the close replace the door's change unseen.
 4. **Whether a door call is one charge.** The side taken: one, whatever its rows (decision 13). The other side charges one a path, as the same files opened one at a time would cost.

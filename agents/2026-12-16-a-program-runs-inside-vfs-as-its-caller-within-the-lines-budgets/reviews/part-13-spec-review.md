@@ -124,7 +124,24 @@ Scope's "In" names that signature. `test_the_file_system_and_the_guard_are_door_
 
 ## Disposition
 
-Round 1 awaits its answers.
+Answered on 2026-12-22 in the text of part 13. Every finding is taken. The claims were run again by one saved probe, [`what_a_door_read_leaves_in_a_session_and_what_odd_input_answers`](../probes/release-0.1.0/what_a_door_read_leaves_in_a_session_and_what_odd_input_answers.py), with the same results but for the figure under L3.
+
+- **H1**: taken as written, in decision 7, with its test.
+- **H2**: taken, the fix and not the price. Decision 16 has the rule and `SessionGuard.remember`, and Scope, "Left as it is" and the tests follow. The probe ran both ways: a write landed over an unseen change with the read made on the guard, and was refused with the fix. Two additions: `Door` knows the guard by `isinstance`, since `DoorRouter` has no `remember`, so the module's rung moves above `vfs.session_guard`; and the door's own error of decision 9 is not handed to `remember`, only the verb's errors.
+- **M1**: taken as written, in decision 9 and the test.
+- **M2**: taken as written, in decision 6 and the test.
+- **M3**: taken in decision 5. One addition: `windows` becomes `DoorRouter | None` as well, since the shell's `Router.read` names no `range`. The change to part 6 is stated in part 13 as one it makes when it lands, and part 6 is not edited.
+- **L1**: taken as written, in decision 7 and its test.
+- **L2**: taken, in Security, with the test, which also covers an export in a line and a direct call. The ask is kept. Decision 18 says what it earns, and choice 1 states the side taken.
+- **L3**: taken, in Cost. The saved probe measured about 70 ms for a `glob`; the figure for 25,000 rows is this review's.
+- **L4**: taken, in the docs bullet.
+- **L5**: taken, in decision 13 and the test. The byte limit and the count past 2**64 - 1 were both run again.
+- **L6**: taken, in decision 22, which also says what holds until part 14 is built. Part 14's text is left alone.
+- **L7**: taken. Each of the six cases is a test or a case of one.
+- **L8**: taken, under "Earlier decisions this reverses", beside every other change this part makes to parts 5 and 6.
+- **L9**: taken, in decision 14, its test and the docs.
+- The note on part 5 decision 21, two verbs at a stop and not one, is stated in the same list.
+- Beyond the findings: `Door` keeps refused changes in a `RefusalLog` of their own and gives them first, as part 4 decision 23 now does.
 
 ## Verdict
 

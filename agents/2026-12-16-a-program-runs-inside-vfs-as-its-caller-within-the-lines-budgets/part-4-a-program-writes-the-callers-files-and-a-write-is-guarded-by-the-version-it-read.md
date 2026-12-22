@@ -250,6 +250,7 @@ The multiplier is the file write, about 1,050,000 a day. The plan assumes 1,500 
 
 - **What it reaches, as whom**: `write`, `mkdir`, `delete`, `move` and `copy`, as the authority fixed when the provider was made. Each is judged by the caller's rights, every policy and the session's guard. A program cannot set the executable bit, grant a right or name an authority.
 - **What it learns**: an errno, never the text of a refusal. A path under a folder its caller holds nothing at is `ENOENT` when it opens it to write, as an absent one is (EXECUTED). In a folder the caller may write, a name that a hidden file holds is refused `EACCES`, where a free name would land. That is the verb's own answer to every caller (EXECUTED, [the hidden-file probe](probes/part-8/review_what_a_rename_onto_a_hidden_file_in_a_visible_directory_tells.py)).
+- **A program that saves by a rename can show a file's text to the readers of its folder.** `sed -i` and `perl -pi` write the new text to a temporary file beside the file and rename it over. The temporary takes the folder's rights, not those of the file it replaces. Where a folder is open to a reader and one file in it is closed to that reader, the reader can read the temporary for the two or three verbs it stands, and then in the trash for as long as the trash keeps rows, since decision 19 ends it with a `delete` (EXECUTED with `sed`, `probes/release-0.1.0/who_can_read_what_an_edit_in_place_leaves`). A file written by hand beside a closed one is as open; what is new is that the program writes it unasked and the trash keeps it. Choice 6 holds the other side. Part 6's page says that a file closed to its folder's readers is changed with `edit`, `write` or `>`, or kept in a folder closed as it is.
 - **A pending body outlives a revoke.** Up to `hold_bytes` of what the program wrote or fetched stays readable to that run until its handles close. Its commit is judged afresh.
 
 ## Left as it is
@@ -344,6 +345,7 @@ The docstrings of `caller_files.py` say when a body is written, what is dropped 
 3. **Asking for the parent folder at a create.** The side taken: yes, once a folder a run. The other side saves that one `stat`, and `node` writing into a missing folder exits 0 with nothing saved.
 4. **`set_times`.** The side taken: success with no change. The other side answers `ENOTSUP`, and `shutil.copy2` fails after its copy.
 5. **What a rename over a file keeps.** The side taken: the file's entry, by a `copy` and a `delete`. The other side is one `move`, a call fewer, which puts the file's history, owner and bit in the trash at every edit in place.
+6. **What becomes of the temporary file of a save by rename.** The side taken: a `delete`, so it goes to the trash as any deleted file does, and its text is readable there by the readers of its folder. The other side destroys a file that the run itself made once a `copy` has put its text in place: it closes the lasting half of the exposure and saves a deleted row for each such save. It needs vfs to destroy a row on a caller's behalf, which only the system actor may do today, so it is a ruling on rights and is not taken unasked.
 
 ## One line
 

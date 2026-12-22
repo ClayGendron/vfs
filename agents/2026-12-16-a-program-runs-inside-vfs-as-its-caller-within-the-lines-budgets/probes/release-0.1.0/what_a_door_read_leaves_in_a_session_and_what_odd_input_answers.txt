@@ -25,14 +25,14 @@ Entry of a surrogate: ValidationError, "Value error, 'utf-8' codec can't encode 
 ## a file of two-byte letters, read 5 bytes at a time
   next start by the length asked: жзиийк ; by the row: жзийк
 ## a policy that refuses the ask
-  no ask: exit 0 'жзийк' '' []
-  a word in a line: exit 0 'жзийк' '' []
-  an export in a line: exit 0 'жзийк' '' []
-  a stored script: exit 0 'жзийк' '' []
+  no ask: exit 0 'ran' '' []
+  a word in a line: exit 126 '' 'bash: line 1: jq: Permission denied\n' ['vfs.permission_denied.policy']
+  an export in a line: exit 126 '' 'bash: line 1: jq: Permission denied\n' ['vfs.permission_denied.policy']
+  a stored script: exit 126 '' '/w/s.sh: line 2: jq: Permission denied\n' ['vfs.permission_denied.policy']
   a direct call: exit 126 '' '' ['vfs.permission_denied.policy']
 ## the count of requests, and their bytes
   max_tool_request_bytes=10000, requests of 9,000, 9,000 and 10 letters: ok budget_exceeded ok 
   max_tool_requests=18446744073709551615: runs
   max_tool_requests=18446744073709551616: ValueError
 ## how long an answer's payload and JSON hold the loop (research)
-  glob of 10,000 rows: 4,869,961 bytes in 69 ms
+  glob of 10,000 rows: 4,869,961 bytes in 71 ms
