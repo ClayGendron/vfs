@@ -31,12 +31,14 @@ from vfs.programs.door import (
     DOOR_REQUESTS_PER_VERB_CALL,
     DOOR_ROWS,
     DOOR_SEARCH_ROWS,
+    FAULT_CHARACTERS,
     Door,
     door_keywords,
 )
 from vfs.programs.limits import RunMeter, budget_for
 from vfs.programs.store import shared_wasiverse
-from vfs.result_errors import ErrorKind
+from vfs.result_errors import ErrorKind, classified
+from vfs.results import refused
 from vfs.shell.budgets import router_lines
 from vfs.shell.host_components import LINE_FACTS
 from vfs.storage.backends.memory import InMemoryStorage
@@ -75,6 +77,64 @@ OFFERED: Final = {
 
 REQUIRED: Final = {"search": ["query"], "glob": ["pattern"], "grep": ["pattern"], "edit": ["path", "old", "new"]}
 """The arguments a tool cannot be called without; a tool not named here has none."""
+
+ARGUMENTS: Final[tuple[tuple[str, dict[str, Any], dict[str, Any]], ...]] = (
+    (
+        "search",
+        {
+            "query": "one",
+            "limit": 7,
+            "paths": ["/w"],
+            "globs": ["a"],
+            "globs_not": ["b"],
+            "ext": ["c"],
+            "ext_not": ["d"],
+        },
+        {"globs": ("a",), "globs_not": ("b",), "ext": ("c",), "ext_not": ("d",)},
+    ),
+    (
+        "glob",
+        {
+            "pattern": "*",
+            "paths": ["/w"],
+            "kind": "file",
+            "globs_not": ["b"],
+            "ext": ["c"],
+            "ext_not": ["d"],
+            "case_mode": "insensitive",
+            "after": "/w/a",
+            "limit": 7,
+        },
+        {"globs_not": ("b",), "ext": ("c",), "ext_not": ("d",)},
+    ),
+    (
+        "grep",
+        {
+            "pattern": "one",
+            "paths": ["/w"],
+            "globs": ["a"],
+            "globs_not": ["b"],
+            "ext": ["c"],
+            "ext_not": ["d"],
+            "case_mode": "insensitive",
+            "fixed_strings": True,
+            "word_regexp": True,
+            "invert_match": True,
+            "max_count": 7,
+            "output_mode": "count",
+        },
+        {"globs": ("a",), "globs_not": ("b",), "ext": ("c",), "ext_not": ("d",)},
+    ),
+    (
+        "write",
+        {"path": "/w/a", "content": "x", "if_vid": "v", "if_absent": True, "append": True, "parents": True},
+        {"entries": None},
+    ),
+    ("edit", {"path": "/w/a", "old": "one", "new": "two", "replace_all": True}, {}),
+    ("delete", {"path": "/w/a", "cascade": True, "if_vid": "v"}, {"paths": None}),
+    ("delete", {"path": "/w/a"}, {"paths": None, "cascade": False, "if_vid": None}),
+)
+"""Each tool that takes options, a call with none of them at its default, and how the verb is sent what differs."""
 
 BIG: Final = "x" * (DOOR_BODY_BYTES + 1)
 """A text one byte longer than one ``read`` of the door hands over."""
@@ -279,6 +339,16 @@ async def test_a_relative_path_is_read_from_the_runs_directory(fs: AsyncVirtualF
     assert [sent["paths"] for _, sent in made.router.asked] == [[], [], []]
 
 
+@pytest.mark.parametrize(("name", "asked", "changed"), ARGUMENTS)
+async def test_every_argument_reaches_its_verb(name: str, asked: dict[str, Any], changed: dict[str, Any]) -> None:
+    async def answers(verb: str) -> Any:
+        return refused(verb, classified(ErrorKind.invalid, detail="none"))
+
+    made = Made(act=answers)
+    await getattr(made.door, name)(**asked)
+    assert made.router.asked == [(name, {**asked, **changed})]
+
+
 async def test_an_empty_path_is_refused_with_no_charge_and_no_verb(fs: AsyncVirtualFileSystem, made: Made) -> None:
     """Guards a delete of a variable that was never set, which would remove the run's directory."""
     await put(fs, "/w/a")
@@ -329,8 +399,30 @@ async def test_an_ask_past_a_bound_is_refused_with_no_charge_and_no_verb(made: M
         refused_first(await door.search("x", limit=limit), made, "search: ", "limit", str(DOOR_SEARCH_ROWS))
     for length in (0, DOOR_BODY_BYTES + 1):
         refused_first(await door.read(path="a", length=length), made, "read: ", str(DOOR_BODY_BYTES))
-    for start in (-1, 2**63):
-        refused_first(await door.read(path="a", start=start), made, "read: ", "start")
+    for start in (-1, 2**31, 2**63):
+        refused_first(await door.read(path="a", start=start), made, "read: ", "start", str(2**31 - 1))
+
+
+async def test_the_largest_start_is_one_the_verb_takes(fs: AsyncVirtualFileSystem, made: Made) -> None:
+    await put(fs, "/w/a")
+    answer = await made.door.read(path="a", start=2**31 - 1)
+    assert (answer["success"], paths(answer)) == (True, ["/w/a"]), answer
+
+
+async def test_grep_needs_three_plain_characters_in_a_row_and_says_so(fs: AsyncVirtualFileSystem, made: Made) -> None:
+    await put(fs, "/w/a", "hi 123\n")
+    asks: tuple[tuple[str, dict[str, Any]], ...] = (
+        (r"\d+", {}),
+        ("hi", {}),
+        ("hi", {"fixed_strings": True}),
+        (r"\d+", {"paths": ["/w/a"], "ext": ["md"]}),
+    )
+    for pattern, asked in asks:
+        answer = await made.door.grep(pattern, **asked)
+        assert (answer["success"], kinds(answer)) == (False, ["vfs.invalid.unindexable_pattern"]), pattern
+    assert paths(await made.door.grep(r"123|hi \d")) == ["/w/a"]
+    (schema,) = (tool.input_schema for tool in made.door.tools() if tool.name == "grep")
+    assert "at least three plain characters in a row" in schema["properties"]["pattern"]["description"]
 
 
 async def test_a_refused_charge_is_the_answer(made: Made) -> None:
@@ -581,6 +673,32 @@ async def test_what_the_door_keeps_as_evidence(fs: AsyncVirtualFileSystem, made:
     assert {fact.severity for fact in door.evidence} == {"warning"}
 
 
+async def test_an_ordinary_miss_is_no_evidence(made: Made) -> None:
+    await made.door.stat(path="nothing")
+    await made.door.read(path="/etc/x")
+    assert made.door.evidence == []
+
+
+async def test_a_kept_refusal_is_bounded_and_the_programs_answer_is_whole(
+    fs: AsyncVirtualFileSystem, made: Made
+) -> None:
+    """Guards an ``exec`` whose answer holds, as warnings, all the text a program sent in the calls it was refused."""
+    await put(fs, "/w/a")
+    for n in range(5):
+        pattern = f"({n}" + "x" * 100_000
+        answer = await made.door.grep(pattern)
+        assert pattern in answer["errors"][0]["message"]
+    kept = made.door.evidence
+    assert (len(kept), {len(fact.message) for fact in kept}) == (5, {FAULT_CHARACTERS})
+
+    long = "n" * 100_000
+    assert long in json.dumps(await made.door.read(path=long))
+    assert not (await made.door.write(path=long, content="x"))["success"]
+    kept = made.door.evidence
+    assert len(kept) == 7
+    assert all(len(fact.model_dump_json().encode()) < 2 * FAULT_CHARACTERS for fact in kept)
+
+
 async def test_the_ask_adds_three_keywords_and_its_refusals_join_the_files(
     fs: AsyncVirtualFileSystem, double: ProgramDouble, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -699,6 +817,24 @@ async def test_a_body_not_handed_over_leaves_no_stamp(fs: AsyncVirtualFileSystem
     await store.drain()
     held = (await stamps_in_turn(store, session._ref, ["/w/none"], NO_TURN)).stamps
     assert held["/w/none"].vid is None
+
+
+async def test_a_run_of_a_session_leaves_no_stamp_of_a_body_not_handed_over(
+    fs: AsyncVirtualFileSystem, double: ProgramDouble
+) -> None:
+    session = await fs.session("s1", principal="ann")
+    await put(fs, "/w/a", "first")
+    await session.read("/w/a")
+    await put(fs, "/w/a", BIG)
+
+    async def reads(run: Handed) -> Any:
+        await run.tool("read", path="/w/a")
+        return completed()
+
+    double.act = reads
+    await session.exec("/bin/perl", env={DOOR_ASK: "1"})
+    written = await session.write(path="/w/a", content="mine")
+    assert [error.kind for error in written.errors] == [ErrorKind.changed]
 
 
 async def test_a_door_write_beneath_an_open_file_leaves_the_close_estale(fs: AsyncVirtualFileSystem) -> None:

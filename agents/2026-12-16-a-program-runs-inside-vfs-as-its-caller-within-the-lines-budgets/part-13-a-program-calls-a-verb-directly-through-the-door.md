@@ -87,7 +87,7 @@ A program that wants a ranked search must read every file it may see. It must al
     - Reason: these give what files do not, which is a ranking, the index, many rows in one call, and a change held to a version the program names.
 3. **These arguments of the verbs are not offered.** wasiverse refuses each by name, before any code of vfs runs.
     - `authority`: the caller is fixed.
-    - `allow_scan`: it reads the whole corpus, which the reference deployment forbids for one call.
+    - `allow_scan`: it reads the whole corpus, which the reference deployment forbids for one call. So `grep` refuses a pattern that does not hold three plain characters in a row, such as `\d+` or `hi`, even with `paths` naming one file (EXECUTED in the code review), and its refusal names an argument the door does not have. The help of `pattern` and the page say so, and send the program to the files.
     - `data` and `executable`: bytes and the bit belong to a file, so a program uses one.
     - `request_key`, `verify` and `version`: no program has needed them.
     - `columns`: a row is about 500 bytes without its body, and the figures below bound the rows.
@@ -136,7 +136,7 @@ A program that wants a ranked search must read every file it may see. It must al
 ### The answer
 
 8. **The answer is `to_payload(include_bytes=False, max_errors=LINE_FACTS)` of the verb's result**: an object of `success`, `ops`, `errors` and `rows`, with `next_after` where a listing was cut and `legs` for a `search`. A refused verb is the same object with `success` false, and nothing is raised in the program. It names no path the caller did not send or may not see. Reason: MCP carries the same form, and a program that sends ten paths needs the nine good rows beside the one refusal.
-9. **`read` hands a whole body with its `vid`, or a part without one.** The door always sends `range=(start, length)`, where `start` is 0 and `length` is `DOOR_BODY_BYTES`, 4 MiB, unless named. A `start` of 0 that is named is an ask for a part, so a loop over the parts of a long file begins with it. A larger `length` is refused before the verb, "read: ask for at most 4194304 bytes a call". Then, for each row of a text file:
+9. **`read` hands a whole body with its `vid`, or a part without one.** The door always sends `range=(start, length)`, where `start` is 0 and `length` is `DOOR_BODY_BYTES`, 4 MiB, unless named. A `start` of 0 that is named is an ask for a part, so a loop over the parts of a long file begins with it. A larger `length` is refused before the verb, "read: ask for at most 4194304 bytes a call", and so is a `start` past 2**31 - 1, the largest the verb takes. Then, for each row of a text file:
     - a row whose range runs from 0 to its `size_bytes` stays as it is;
     - a part the program asked for, by `start` or `length`, loses its `vid`;
     - a part it did not ask for is taken out, and an error stands at its path: `vfs.budget_exhausted.truncated`, "read: <path> is <size> bytes; read it with start and length".
@@ -157,7 +157,7 @@ A program that wants a ranked search must read every file it may see. It must al
     | `DOOR_REQUEST_BYTES` | 16 MiB | the bytes of all requests of a run; wasiverse's default |
 
     A larger ask is refused by decision 6's first step, and the message names the bound. `grep` needs no `limit`: it matches at most 25,000 files a call (`SCAN_TIER_BUDGET`, `src/vfs/ops.py:426`) and answers a row for each, about 12 MB. A `read` of control characters, six bytes of JSON for one, or 25,000 very long paths can still pass 16 MiB. The program is then told `too_large` and asks for less. Reason: each bounds one call and none a file, a folder or a corpus, since `start`, `after` and a second call go on.
-11. **`grep` answers files or counts, and never lines.** Reason: `grep` in the mode `lines` held 844 MB for 50 MiB of stored text (EXECUTED on 2026-12-17, on SQLite, [the level probe](probes/part-13/part_13_whether_grep_search_and_edit_holdings_level_as_the_scan_grows.txt)), and no budget of the verb bounds it. A program that wants the lines reads the files it was named. Choice 6 gives the other side.
+11. **`grep` answers files or counts, and never lines.** Reason: `grep` in the mode `lines` held 844 MB for 50 MiB of stored text (EXECUTED on 2026-12-17, on SQLite, [the level probe](probes/part-13/part_13_whether_grep_search_and_edit_holdings_level_as_the_scan_grows.txt)), and no budget of the verb bounds it. A program that wants the lines reads the files it was named. One whose pattern does not hold three plain characters in a row (decision 3) opens the files and searches them itself. Choice 6 gives the other side.
 12. **A verb that raises is a fault of vfs, and its text reaches no caller.** `Door` catches any `Exception` of the verb, adds its tool and at most 1,000 characters of it to `faults`, and raises `ToolError("<tool> failed (internal error)")`. `run_program` treats `faults` as it treats those of `CallerFiles` (part 6 decision 16): one `ERROR` in the log with the first and a count, and one `vfs.internal` warning on the `Run` for the two together.
 
 ### Budgets, and a stop
@@ -176,7 +176,7 @@ A program that wants a ranked search must read every file it may see. It must al
     ```
 
     Reason: part 5 promises that no change lands after its `exec` has answered, and keeps that by awaiting the run's task. wasiverse ends that task with the tool still at work, so the promise would fail for the door alone. With the wait, a cancel, a `timeout_s`, and a cancel that came during the wait after a `timeout_s` each answered after the commit (EXECUTED). The verb has been cancelled by then, so what is waited for is one commit.
-15. **What a run was refused at the door is shown as its refused files are.** `Door` keeps refused answers by the rule of part 3 decision 21, part 4 decision 23 and part 6 decision 16. Refused `write`, `edit` and `delete` calls go to one `RefusalLog` of `LINE_FACTS`, and refused reads to a second. A `stat` of an absent path and an absent file in `HOST_FOLDERS` are not kept, the second by `is_a_start_miss` of `caller_files`, which is public for it. `evidence` gives the changes first, so a lost change is named however many reads were refused. The `Run` shows them as warnings after those of `CallerFiles`. A refusal made before the verb is not kept. Reason: a program that drops the answer of a `write` leaves no other sign.
+15. **What a run was refused at the door is shown as its refused files are.** `Door` keeps refused answers by the rule of part 3 decision 21, part 4 decision 23 and part 6 decision 16. Refused `write`, `edit` and `delete` calls go to one `RefusalLog` of `LINE_FACTS`, and refused reads to a second. A `stat` of an absent path and an absent file in `HOST_FOLDERS` are not kept, the second by `is_a_start_miss` of `caller_files`, which is public for it. `evidence` gives the changes first, so a lost change is named however many reads were refused. The `Run` shows them as warnings after those of `CallerFiles`. A refusal made before the verb is not kept. A kept refusal has at most 1,000 characters of its message, and no `raw` in its `data`, while the program is handed both whole. Reason: a refused `grep` quotes its pattern, so 100 kept refusals could else fill the answer of `exec` with text the program sent, past the run's output budget; and a program that drops the answer of a `write` leaves no other sign.
 
 ### A session, and a program's own files
 
@@ -244,7 +244,10 @@ Each is written and seen failing before its code. Each counts or states, and non
 - `test_a_relative_path_is_read_from_the_runs_directory`: `path`, `paths`, `after`, a key of `entries`; `glob` with no `paths` and with null sends the directory, and its pattern as given; an empty `paths` is sent empty.
 - `test_an_empty_path_is_refused_with_no_charge_and_no_verb`: in `path`, `paths`, `after` and a key of `entries`; after `delete(path="", cascade=True)` the run's directory is there.
 - `test_an_entry_that_cannot_be_made_is_an_answer_and_no_fault`: a NUL, 1,025 bytes, `/`, a surrogate in a text, and `a` beside `./a`; `faults` is empty and no verb is called.
-- `test_an_ask_past_a_bound_is_refused_with_no_charge_and_no_verb`: 10,001 `paths` and `entries`; a `limit` of 0 and of 10,001 for `glob`, and of 0 and 1,001 for `search`; a `length` of 0 and of 4 MiB and 1 byte; a negative `start`.
+- `test_an_ask_past_a_bound_is_refused_with_no_charge_and_no_verb`: 10,001 `paths` and `entries`; a `limit` of 0 and of 10,001 for `glob`, and of 0 and 1,001 for `search`; a `length` of 0 and of 4 MiB and 1 byte; a `start` of -1, 2**31 and 2**63.
+- `test_the_largest_start_is_one_the_verb_takes`: 2**31 - 1 is answered.
+- `test_every_argument_reaches_its_verb`: each tool that takes options, called with none at its default; the recording router was sent each. `delete` with its path alone is sent `cascade` false.
+- `test_grep_needs_three_plain_characters_in_a_row_and_says_so`: `\d+`, and `hi` as an expression and as plain text, are refused, on one named file too; the help of `pattern` says so.
 - `test_a_whole_body_keeps_its_vid`: an empty file, 3,000,000 bytes, and 4 MiB exactly.
 - `test_a_part_that_was_asked_for_has_no_vid`: by `length`, and by `start` alone; a `length` past the end of a small file is whole and keeps it.
 - `test_a_part_that_was_not_asked_for_is_an_error`: a file of 4 MiB and 1 byte. Alone: no row, one `truncated` error with its size, `success` false, and the error in `evidence`. Before a small file: the same, and the verb's warning. Between two small files: the first row and the warning alone, `success` true, and `evidence` empty.
@@ -257,9 +260,12 @@ Each is written and seen failing before its code. Each counts or states, and non
 - `test_a_verb_that_raises_is_a_tool_error_and_a_fault`: the text of the exception is in `faults` and not in the `ToolError`.
 - `test_settled_waits_for_the_verb`: a router whose `write` is held by an event and finishes its work after a cancel; `settled` has not returned while it is held; a cancel of `settled` is raised only after the verb has ended; with no call it returns at once; after a call that ended, `Door` holds no task.
 - `test_what_the_door_keeps_as_evidence`: a refused `write`, a conflict and a refused `read` are kept; a `stat` of an absent path, a `read` of an absent `/etc/x` and a refusal before the verb are not; after 150 refused reads a refused `write` is still the first fact.
+- `test_an_ordinary_miss_is_no_evidence`: the two misses alone leave no evidence.
+- `test_a_kept_refusal_is_bounded_and_the_programs_answer_is_whole`: five patterns of 100,000 characters leave five facts of 1,000 characters; a path of 100,000 characters is in no kept fact; the program's own answers hold both.
 - `test_door_keywords_by_program_and_ask`: `python`, `js` and `perl` with `VFS_DOOR=1` give the three keywords and the request count is 4 times the verb calls, and 2**64 - 1 for `verb_calls` of 2**63; `RunBudget.keywords` names none of the three; with `0`, an empty value or no variable, none; `jq` with it, none.
 - `test_through_a_session_a_door_change_is_held_and_can_be_put_back`: a door `read`, another caller's write, a door `write` refused `vfs.conflict.changed`; in a later turn a new file and an edit, both put back by `rewind`.
 - `test_a_body_not_handed_over_leaves_no_stamp`: a stamp at one version, another caller's change, a door `read` past 4 MiB, one of a bytes file and one with a `start` past the end; each later `write` is refused `vfs.conflict.changed`. A whole read and a part that was asked for each move the stamp. Each door `read` has its row under the session.
+- `test_a_run_of_a_session_leaves_no_stamp_of_a_body_not_handed_over`: the same through `session.exec`, so `run_program` hands the door its `windows`.
 - `test_a_door_write_beneath_an_open_file_leaves_the_close_estale`: `CallerFiles` and `Door` over one file system; the door's text stays. A handle open to read answers `ESTALE` at its next fetch.
 
 `tests/programs/test_door_runs.py`, new, runs real programs:
@@ -282,11 +288,11 @@ In part 6's `tests/programs/test_words.py`, `test_the_call_is_handed_the_word_it
 
 In: `src/vfs/programs/door.py`; the type of `windows` in `src/vfs/programs/caller_files.py`; `SessionGuard.remember` in `src/vfs/session_guard.py`; in `src/vfs/programs/words.py`, the types of `router` and `windows` in `run_program`'s signature, the making of `Door`, the keywords at the one call, the `finally` in `start`, and the evidence and faults; the tests named; the docs below.
 
-Out: a policy that asks, part 14; the door for a stored module, which part 12 leaves closed; a bound on `grep`'s lines, and an `edit` that does not hold its whole file, which are the kernel's; `if_vids` on the guard.
+Out: a policy that asks, part 14; the door for a stored module, which part 12 leaves closed; a bound on `grep`'s lines, and an `edit` that does not hold its whole file, which are the kernel's; `if_vids` on the guard; an answer from `grep` for a pattern nested too deep. `grep` of 500 pairs of parentheses round one letter raises `RecursionError`, and the verb called directly does the same (EXECUTED in the code review), so it is older than this part. The door contains it as decision 12 says: the program is told `tool_error`, the run has one `vfs.internal` warning, and the log one `ERROR`. A program's own mistake is so told as a fault of vfs. That `grep` answer `vfs.invalid` is separate work, with a spec of its own.
 
 ## What the docs must say
 
-- `documentation/reference/programs.md`, a section "The door": which words have it and the ask; the import line of each language, with the outcome's example and one in JavaScript; the table of decision 2; the answer's form, and that a refusal is an answer while a wrong argument is an exception; that a call is one of the run's verb calls; decision 10's bounds; that a file over 4 MiB is read in parts, each next `start` being the last row's `range_start` plus its `range_length`, since a part ends on a whole character; that a part must not be written back as the file; that a `read` of many files compares the rows with the paths it sent; that a call that answers `timeout` may have changed the file, so `stat` it before trying again; that bytes and large writes go through files; that `grep` names files and counts.
+- `documentation/reference/programs.md`, a section "The door": which words have it and the ask; the import line of each language, with the outcome's example and one in JavaScript; the table of decision 2; the answer's form, and that a refusal is an answer while a wrong argument is an exception; that a call is one of the run's verb calls; decision 10's bounds; that a file over 4 MiB is read in parts, each next `start` being the last row's `range_start` plus its `range_length`, since a part ends on a whole character; that a part must not be written back as the file; that a `read` of many files compares the rows with the paths it sent; that a call that answers `timeout` may have changed the file, so `stat` it before trying again; that bytes and large writes go through files; that `grep` names files and counts, and needs three plain characters in a row; how Perl sends true and a number; and how each language reads a long file for fewest instructions.
 - `documentation/how-to/take-vfs-to-production.md`: a program can call these verbs when its caller asks, always as that caller, that the ask is no permission, and the policy that refuses it.
 - The glossary gains "Door": "The way a program that vfs runs calls a verb directly, such as `search`, as its caller."
 
@@ -325,17 +331,19 @@ Built on 2026-12-22. Departures: `Door.faults` holds `DoorFault`, the tool and a
 
 `max_tool_requests` is never fewer than four, so a run of no verb calls still ends at its first door call, by `verb_calls` and with 137 (decision 13), as part 5 does for file calls.
 
-A `start` that is named, 0 among them, is an ask for a part (decision 9), and a `start` past 2**63 - 1 is refused before the verb, as a negative one is.
+A `start` that is named, 0 among them, is an ask for a part (decision 9), and a `start` past 2**31 - 1 is refused before the verb, as a negative one is.
 
 `_is_a_start_miss` of `caller_files` is `is_a_start_miss`, since the door asks it too (decision 15). A file whose name begins with a dot in the caller's home is kept as a refused read at the door, where part 6 leaves it out for a file call: no program asks for its settings through the door.
 
 wasiverse refuses a lone surrogate in an argument as `invalid_arguments` (EXECUTED on the build), so none reaches vfs.
 
-A long answer costs Perl and JavaScript most of the default fuel, which the text did not say. A `read` of 1 MiB of ASCII took 9.9 billion of the 20 billion instructions in Perl, 4.8 in `node` and 0.07 in Python. One MiB of Cyrillic took 22.6, 14.1 and 0.2 (EXECUTED on the build). So Perl cannot take a whole answer of 4 MiB by default. The page says so. The bounds were left as they are, since a program can name a `length`.
+A long answer costs Perl and JavaScript most of the default fuel, which the text did not say. A `read` of 1 MiB of ASCII took 9.9 billion of the 20 billion instructions in Perl, 4.8 in `node` and 0.07 in Python. One MiB of Cyrillic took 22.6, 14.1 and 0.2 (EXECUTED on the build). So Perl cannot take a whole answer of 4 MiB by default. The page says so. The bounds were left as they are, since a program can open the file instead. Naming a `length` saves nothing on a whole file, and `node` saves only where it keeps the file a `Buffer` (EXECUTED in the code review).
 
 A run by a script's first line has the door with no code of its own, which `test_a_script_run_by_its_first_line_has_the_door` holds. The test of `settled` and the runs that are stopped hold decision 14: with the wait taken out, a cancel and a deadline each answered before the write had landed.
 
 `tests/documentation/test_programs_page.py` holds the page's tables of tools and of bounds to the code.
+
+Amended on 2026-12-22 for [the code review](code-reviews/part-13-code-review.md), whose Disposition says what was done about each finding: decisions 3, 9, 11 and 15, six tests, and the page.
 
 ## One line
 

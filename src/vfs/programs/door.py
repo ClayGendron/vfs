@@ -76,12 +76,12 @@ DOOR_REQUEST_BYTES: Final = 16 << 20
 """The bytes of all the requests of one run together."""
 
 FAULT_CHARACTERS: Final = 1_000
-"""The characters kept of the text of a verb that broke, which may hold what the program sent."""
+"""The characters kept of a refusal, and of the text of a verb that broke. Either may hold what the program sent."""
 
 _NAMED_CHARACTERS: Final = 200
 _CHANGES: Final = frozenset({"write", "edit", "delete"})
 _LARGEST_COUNT: Final = (1 << 64) - 1
-_LARGEST_OFFSET: Final = (1 << 63) - 1
+_LARGEST_OFFSET: Final = (1 << 31) - 1
 
 
 # ---------------------------------------------------------------------------
@@ -375,7 +375,8 @@ class Door:
         """Name the files that hold a line matching a pattern, or count the lines of each. No line is answered.
 
         Args:
-            pattern: A regular expression, or plain text with fixed_strings.
+            pattern: A regular expression, or plain text with fixed_strings, that holds at least three plain characters
+                in a row.
             paths: The files and folders to search. The directory the program runs in where none is given.
             globs: Search only files whose path matches one of these patterns.
             globs_not: Leave out files whose path matches one of these patterns.
@@ -571,8 +572,14 @@ class Door:
             task.exception()
 
     def _keep(self, name: str, answer: Outcome) -> None:
-        """Keep the refusals of *answer* that the run's caller is shown."""
-        for fact in answer.failures:
+        """Keep the refusals of *answer* that the run's caller is shown, each cut to :data:`FAULT_CHARACTERS`.
+
+        A verb may quote what it was sent, a pattern in its message and a path in ``raw``. The program has the
+        whole answer; its caller did not ask for the text.
+        """
+        for whole in answer.failures:
+            data = {key: value for key, value in (whole.data or {}).items() if key != "raw"}
+            fact = whole.model_copy(update={"message": whole.message[:FAULT_CHARACTERS], "data": data or None})
             if name in _CHANGES:
                 self._refused_changes.keep(fact)
             elif not (is_stat_miss(fact.kind) if name == "stat" else is_a_start_miss(fact, str(fact.path), None)):

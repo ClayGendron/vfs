@@ -306,6 +306,8 @@ my $found = Host::Tools->search(query => "budget");
 print "$_->{path}\n" for @{ $found->{rows} };
 ```
 
+In Perl, send true as `!!1` and false as `!!0`, and add 0 to a number that was read from text.
+
 ### The Eight Tools
 
 An argument in bold is required.
@@ -326,7 +328,7 @@ Each argument means what it means to the verb of the same name. These are the di
 - **A relative path is read from the directory the program runs in.** `search`, `glob` and `grep` look beneath that directory when `paths` is left out. Give `paths=["/"]` to look everywhere. An empty path is refused.
 - **`write` takes `entries`**, an object from each path to its text, to write many files in one call.
 - **`delete` leaves a folder that is not empty**, unless you give `cascade`.
-- **`grep` names files, or counts their matches with `output_mode="count"`.** It answers no line. Read the files it names.
+- **`grep` names files, or counts their matches with `output_mode="count"`.** It answers no line. Read the files it names. **Its pattern must hold three plain characters in a row**, such as `TODO`, and in each alternative where it has them, as `TODO|FIXME` does. A pattern without them, such as `\d+`, is refused even on one file, and `allow_scan`, which the refusal names, is not offered here. Open the files and search them in the program.
 - **Bytes and large writes go through files.** One request holds at most 1 MiB, so open a file and write it when the text is longer, or is not text.
 
 ### The Answer
@@ -342,7 +344,7 @@ Each argument means what it means to the verb of the same name. These are the di
 - **Compare the rows with the paths you sent.** A call of many files stops at the first that does not fit in what is left of the 4 MiB. It and every later one have no row, and `success` can still be true. Ask again from the first that is missing.
 - **A file of bytes has a row and no `content`.** Open it as a file.
 
-**A program in Perl or JavaScript spends many instructions on a long answer.** By default a run has 20,000,000,000. Perl spends half of them on 1 MiB of ASCII text and all of them on 1 MiB of Cyrillic. `node` spends a quarter and 70%. Python spends 1% or less. In Perl and JavaScript, read a long file by opening it, or name a `length`.
+**A program in Perl or JavaScript spends many instructions on a long answer.** By default a run has 20,000,000,000. Perl spends half of them on 1 MiB of ASCII text and all of them on 1 MiB of Cyrillic. `node` spends a quarter and 70%. Python spends 1% or less. In Perl, read a long file by opening it. In JavaScript, open it and keep it a `Buffer`, since making text of it costs as much as the door does. Reading in parts by `length` costs the same in all, so name one only where a part is enough.
 
 ### Bounds
 
