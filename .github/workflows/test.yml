@@ -135,10 +135,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # windows-latest is left out: tree-sitter-scss hands the compiler a flag that MSVC refuses,
+        # so the extension does not build there. The steps below are kept ready for it.
+        os: [macos-latest]
     env:
       # Windows reads a text file in the machine's code page unless it is told otherwise.
       PYTHONUTF8: "1"
+      # The runner's own Python on macOS has a sqlite3 that loads no extension, and vfs loads sqlite-vec.
+      UV_PYTHON_PREFERENCE: only-managed
     steps:
       # Windows refuses a path over 260 characters unless git is told to use long ones.
       - name: Keep line endings as they are stored, and allow a long path

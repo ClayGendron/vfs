@@ -103,7 +103,7 @@ It must know without breaking the process it runs in, or a verb call. A file sys
 
 One more decision about the test store carries the next free number, so that no number cited elsewhere moves.
 
-23. **The Tests workflow has one job more, `engines`, on `macos-latest` and `windows-latest`.** It builds the extension, runs `wasiverse download jq awk`, and runs `tests/programs/test_two_engines.py`, which holds the shell's stack trap, and then the fuel, budget and memory tests of `tests/shell/test_budgets.py` and `tests/shell/test_host.py`. The file of the two engines has a run of pytest to itself, so that a run whose tests are all deselected finds none and fails. The job runs no other test. Reason: how a WebAssembly fault is caught differs on each platform, decision 4 changes it, and every other job of the workflow runs on Linux.
+23. **The Tests workflow has one job more, `engines`, on `macos-latest`.** Windows was in it and was taken out at the build: the extension does not build there, since `tree-sitter-scss` 1.0.0 hands the C compiler `-Wno-unused-parameter`, which MSVC refuses (EXECUTED, the job's first run on `windows-latest`). That is older than this part and is the release workflow's to meet as well, whose `windows-x64` wheel is built the same way. The job's steps keep what Windows needs, so that putting it back is one word. It builds the extension, runs `wasiverse download jq awk`, and runs `tests/programs/test_two_engines.py`, which holds the shell's stack trap, and then the fuel, budget and memory tests of `tests/shell/test_budgets.py` and `tests/shell/test_host.py`. The file of the two engines has a run of pytest to itself, so that a run whose tests are all deselected finds none and fails. The job runs no other test. Reason: how a WebAssembly fault is caught differs on each platform, decision 4 changes it, and every other job of the workflow runs on Linux.
 
 ### The docs
 
@@ -155,7 +155,7 @@ Out: running a word and its entry (part 6); every budget (part 5); Python's imag
 
 ## Not checked
 
-- macOS and Windows. Decision 4 was run on Linux alone. The shell's catching of its own faults on macOS with no handler, and Windows's order of handlers, are the first things to run in the build.
+- Windows. The extension does not build there (decision 23), so neither engine was run on it. Decision 4 was run on Linux, and on macOS by the `engines` job.
 - A real container image, built and then run on another host. The copy of the compiled cache was made in a folder on one machine, with its modes kept, and only `jq` was run on it. The cost of compiling Python is wasiverse's figure and was not run again.
 - Whether every folder above the compiled cache on CI's machine is closed to other users' writes, as wasiverse asks. Where it is not, each run warns and compiles in memory.
 
