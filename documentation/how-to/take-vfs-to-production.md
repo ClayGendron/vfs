@@ -201,6 +201,7 @@ vfs serve --transport stdio --as alice \
 |---|---|
 | `awk`, `perl`, `sqlite3` | the word itself |
 | `jq` | `/bin/jq`, `/bin/jaq` |
+| `js` | `/bin/js`, `/bin/node`, `/bin/bun`, `/bin/qjs` |
 | `python` | `/bin/python`, `/bin/python3` |
 | `rg` | `/bin/rg`, `/bin/ripgrep` |
 | `utils` | each of its 16 words by itself; none runs another |

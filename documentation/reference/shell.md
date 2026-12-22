@@ -320,7 +320,7 @@ To shorten a step, hand it fewer paths, or name a directory in place of the file
 
 ### Other names
 
-`awk`, `jq`, `perl`, `python3`, `rg`, `sqlite3` and 19 more names are programs, each there when the host downloaded it: [The Programs a Line Can Run](programs.md) lists them. Where one is not there, its name answers as any unknown name does. `rg` reads a pipe only where `-` is its path, as in `cat log | rg x -`, and it reads every file beneath its folder, where `grep -r` reads the index.
+`awk`, `bun`, `jq`, `node`, `perl`, `python3`, `rg`, `sqlite3` and 21 more names are programs, each there when the host downloaded it: [The Programs a Line Can Run](programs.md) lists them. Where one is not there, its name answers as any unknown name does. `rg` reads a pipe only where `-` is its path, as in `cat log | rg x -`, and it reads every file beneath its folder, where `grep -r` reads the index.
 
 `curl` and `wget` are refused outright before `PATH` is searched. Every other bare name that is no keyword, function, or builtin is looked up on `PATH` first, so a registered tool, a program the host downloaded or a script on `PATH` runs under that name; only when nothing is found does vfs answer with a hint from the table below:
 

@@ -20,6 +20,7 @@ A word is there when the host downloaded its program before the file system star
 |---|---|
 | `awk` | `awk` |
 | `jq` | `jq`, `jaq` |
+| `js` | `js`, `node`, `bun`, `qjs` |
 | `perl` | `perl` |
 | `python` | `python`, `python3` |
 | `rg` | `rg`, `ripgrep` |
@@ -138,9 +139,11 @@ A program's path is the caller's path. A file is read as the program asks for it
 
 **A file is saved when the program closes it.** Until then what it wrote is held in memory, so one save is one new version. A program that is stopped leaves the files it had closed, and a file that was still open is as it was.
 
-**A program never erases a change it did not see.** If another caller changed the file after the program read it, the save is refused with `ESTALE`, "Stale file handle", and the other text stays. The program, or whoever wrote it, should read the file again and save again.
+**A program never erases a change it did not see, but for a SQLite database.** If another caller changed the file after the program read it, the save is refused with `ESTALE`, "Stale file handle", and the other text stays. The program, or whoever wrote it, should read the file again and save again.
 
-**Read the warnings of a run that changed files.** `awk`, `perl` and `node` can exit 0 when a save was refused, and then the warning on the answer is the only sign of it. Each change that was refused is a warning, and so is each file that could not be read or listed. In two places a file that is merely absent leaves none, because programs look there at every start: in `/dev`, `/etc`, `/proc` and `/sys`, and at a name that begins with a dot, such as `~/.sqliterc`.
+**Start every `sqlite3` run that writes a stored database with `pragma journal_mode=memory; pragma cache_spill=off;`.** `sqlite3` prints `memory` as its first line of output for it. Without the two a refused save leaves a file such as `t.db-journal` beside the database, and the next program to open the database, even to read it, writes the old pages back over another caller's save, exits 0 and leaves no warning. [A Stored Database](#a-stored-database) says more, and the same holds for `bun:sqlite`.
+
+**Read the warnings of a run that changed files.** `awk`, `perl` and `node` can exit 0 when a save was refused, and then the warning on the answer is the only sign of it. Each change that was refused is a warning, but for a file that could not be opened to write, which the program is told of. Each file that could not be read or listed is a warning too. In two places a file that is merely absent leaves none, because programs look there at every start: in `/dev`, `/etc`, `/proc` and `/sys`, and at a name that begins with a dot in the caller's home itself, such as `~/.sqliterc`.
 
 **A rewind puts a program's changes back.** In a [session](glossary.md#session), what a program wrote, made, renamed and removed belongs to the [turn](glossary.md#turn) that ran it, and goes with that turn.
 
@@ -179,3 +182,81 @@ Some names that a verb takes cannot be opened by a program, and it cannot start 
 `rg` over a folder that holds such a name prints an error for it, goes on, and exits 2. A program that stops at its first error stops there. `/bin` holds one, `:`, so `du /bin` exits 1 with no total. Use the verbs, or a word of the shell, for such a file.
 
 A program cannot open `/dev/stdin`, `/dev/stdout` or `/dev/stderr` either, though `awk` writes to `/dev/stderr`. Write `-` where the program takes it. `rg` over `/` meets the three, and exits 2. `perl` cannot open `/dev/null` for writing, so use `>/dev/null` in the line.
+
+## JavaScript
+
+`node`, `bun`, `js` and `qjs` run one program, wasiverse's JavaScript program, on the engine QuickJS-ng. **It is not Node.js and it is not Bun.** It offers a part of what each offers, the same part under all four words, and `qjs` is not QuickJS's own command.
+
+```text
+$ cd /work
+$ cat count.js
+const fs = require("fs");
+const rows = JSON.parse(fs.readFileSync(0, "utf8"));
+console.log(rows.length);
+$ echo '[1, 2]' | node count.js
+2
+```
+
+`node --help` and `cat /bin/bun` print wasiverse's manuals. To close the program to a caller, close all four words ([Take VFS to Production](../how-to/take-vfs-to-production.md) has the table).
+
+**No package can be installed.** There is no `npm` and no `bun install`, and `node_modules` is never searched. To use a library, store its files and import them by path. That works only for a library that needs nothing but the modules below.
+
+### Modules and Names
+
+- **Modules it has**: `assert`, `assert/strict`, `buffer`, `crypto`, `events`, `fs`, `fs/promises`, `os`, `path`, `process`, `querystring`, `url`, `util`, `zlib`, `bun:sqlite`, `bun:test`, `wasiverse:host`.
+- **Modules it refuses**: `child_process`, `cluster`, `dgram`, `dns`, `http`, `https`, `net`, `tls`, `worker_threads`.
+- **Names it lacks**: `setInterval`, `process.nextTick`, `process.stdin.on`, `fs.readFile`, `fs.createReadStream`, `fs.openSync`, `console.table`, `Intl`, `AbortController`, `import.meta.url`, `global`, `Buffer.prototype.readUInt32LE`.
+- **Calls it refuses**: `fetch`, `Bun.serve`, `Bun.spawn`, `Bun.spawnSync`, `Bun.$`.
+- **Two more differences**: `console.log` replaces no `%s`, and `crypto` has no SHA-1.
+- **Options a write ignores**: `writeFileSync` and `writeFile` read no third argument, and `copyFileSync` reads none either. `{ flag: "a" }`, `{ flag: "wx" }` and `COPYFILE_EXCL` replace the file, with status 0 and no warning, and an encoding is not applied. Add to a file with `appendFileSync`, ask `existsSync` before you make one, and hand over `Buffer.from(text, "base64")` for encoded text.
+
+A module that exists can lack some of Node's functions. The third list has the ones a Node user misses first, and it is not complete. `node:` before one of Node's names is optional. Any other name ends the run with "Cannot find module". The `Bun` object is a global under all four words, and there is no module named `bun`. `wasiverse:host` answers that the session has no tools.
+
+### Files and Modules
+
+**Write the whole name of a file you import, with its extension.** An import by its exact name makes 2 verb calls. An import with no extension makes 8, or 10 for a folder, and each is a row of the call log.
+
+- **The order of names.** `./x` is the file named exactly `x`, then the one match among `x.ts`, `x.tsx`, `x.js`, `x.mjs`, `x.cjs` and `x.json`, then `index.ts` or `index.js` in the folder `x`. Two matches are refused. A `.jsx` file is found only by its whole name.
+- **Where a name starts.** A path is read from the folder of the file that imports it. In `-e` code, and in a program read from standard input, it is read from the working directory.
+- **The two module forms do not cross.** `import` reads any file but JSON as an ES module, and `require` reads any as CommonJS, whatever its extension. So an `import` of a file that sets `module.exports` fails, and so does a `require` of a file that uses `export`.
+- **The form of the first file.** A name that ends `.mjs` is an ES module, and one that ends `.cjs` is CommonJS. Any other file is CommonJS where its text holds `require(`, `module.exports` or `exports.`, even in a comment, and no line that begins with `import` or `export`. `package.json` is not read.
+- **Types.** They are read in a file that ends `.ts`, `.tsx` or `.jsx`, under all four words, and in `bun -e`, `bun -p` and a program that `bun` reads from standard input. A `.js` or `.mjs` file that holds types is a `SyntaxError`, under `bun` too, although its manual says otherwise.
+- **A first line that begins with `#!`** runs in an ES module and is a `SyntaxError` in a CommonJS file.
+
+**A save can be refused without an error in the program.** The program saves a file when it closes it, and it drops a refusal that comes then: `writeFileSync` returns, the run can exit 0, and the file is not saved. The warning on the answer is the only sign, so read the warnings. A file that changed before the program opened it to write is refused at the open, with the code `EIO`.
+
+An error's `code` is Node's for the common refusals, such as `ENOENT` and `EACCES`, and `EIO` for any it has no name for, `ESTALE` among them. The error for a package, or for a module that does not exist, has no `code`, so test its message.
+
+### Input, Words and Ends
+
+- **Standard input** is read whole, by `fs.readFileSync(0, "utf8")`.
+- **Standard output** is written by `console.log` or `process.stdout.write`. No descriptor but 0 is known: `writeFileSync(1, text)` stores a file named `1`.
+- **`process.argv`** holds the word and then its words as they were typed. The caller's own words begin at index 2 after a script, as in Node, and at index 3 after `-e CODE` and after `bun run FILE`.
+- **The status** is 0, the number given to `process.exit` or set in `process.exitCode`, or 1 for an error nothing caught. The error's text goes to standard error. One thrown in an ES module file names no line.
+- **`await` outside a function** works in an ES module, and in `-e` code only where a line begins with `import` or `export`. An `await` that nothing settles ends the run quietly with 0, and the code after it never runs. Node answers 13.
+- **An allocation past the memory** ends the run with 1 and `InternalError: out of memory`, and the program cannot catch it.
+
+### Sizes
+
+**A run can read about 4 MiB of text within the default budget of instructions**, all its files and its input together. Turning bytes into text is slow in this program, and a run that reads more is stopped at its `fuel` budget. For a larger file there are two ways:
+
+- Read the bytes, with no encoding named, and turn them into text in pieces of 8 KiB with `String.fromCharCode.apply`. This is right for ASCII text alone.
+- Use another program, such as `python3`, `jq` or `awk`.
+
+### Whose Code Runs
+
+**An imported file runs with the rights of the caller who started the run, whoever wrote it.** Run code only in a folder where no one else holds `add` or more.
+
+Write the exact name of each file you import. A caller who holds `add` on the folder cannot change your `x.js`, but can store a file named `x`, and `require("./x")` then runs theirs. `require("./x.js")` runs yours.
+
+**`bun test` with no file named runs every test file below the working directory**, hidden folders and `node_modules` among them, whoever wrote it. A test file is one that ends `.test` or `.spec` before `.ts`, `.tsx`, `.js`, `.jsx` or `.mjs`. One that you can list and not read ends the run with 1 before any test runs. Name the files, or run it in a folder where no one else holds `add` or more.
+
+### A Stored Database
+
+**Warning: a program can erase or corrupt a stored database, with status 0 and no warning, unless it runs two pragmas first.** In every program that writes the database, before anything else: `db.run("pragma journal_mode=memory")`, and then `db.run("pragma cache_spill=off")`. Make it two calls, since `run` runs the first statement of its text alone. The first keeps SQLite's journal off the disk. The second keeps a transaction that has not been committed out of the file. A transaction must then fit in the memory of the run.
+
+Without the first, SQLite keeps a journal file beside the database. When a save is refused because another caller saved first, that journal stays. The next program to open the database, even to read it, writes the old pages back over the other caller's save, or leaves a file that is no database. With the first and without the second, a program that ends inside a large transaction stores a database with half of the change in it, and nothing is left to put it right.
+
+**A journal that already stands, such as `t.db-journal`, is one of two things.** After a run that ended with "disk I/O error" because another caller saved first, delete it before anyone opens the database: it would erase that caller's save. After a program that ended in the middle of a transaction, leave it: the next open uses it to repair the database, and without it the database is lost. If you do not know which, look at the versions of the database. Where the newest is another caller's save, delete the journal. Where it is the save of the program that left the journal, leave it. Either way the earlier text is still in the versions. The pragmas bind only the program that runs them, and do not disarm a journal that another program left.
+
+A refused save is the error "disk I/O error": open the database again and repeat the change. `bun:sqlite` opens a database by its path, and each transaction saves a new version of the whole database. Use `:memory:` for scratch work.

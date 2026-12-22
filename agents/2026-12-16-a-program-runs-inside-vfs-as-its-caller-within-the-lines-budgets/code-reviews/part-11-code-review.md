@@ -99,3 +99,52 @@ A run through a session; Postgres; macOS and Windows; the rendered docs site; JS
 ## Verdict
 
 Does not land yet: the page sends a caller to store a SQLite database in a way that erases or corrupts another caller's save (H1), and it does not say that a write to add replaces the file (M1). Both are closed in this part by text and one test each. The rest is Low.
+
+## Round 2
+
+2026-12-22, over `4dbe0884`, the fixes to round 1 on `5ea58d10`: `documentation/reference/programs.md` and `tests/programs/test_javascript_runs.py`, with decisions 12 and 13 and `## Built` of the spec. EXECUTED at the commit: `tests/programs/test_javascript_runs.py`, 58 passed on one worker; `ruff check` and `ruff format --check` at zero over `src` and `tests`; `ty check` at zero over `src/vfs/programs` and `tests/programs`. The whole suite, the engine legs and the docs gate were not run.
+
+**A correction to round 1.** H1 there says that the journal "protects nothing here", and its fix gave the page one pragma and the advice to delete a journal that stands. Both are wrong in one case that round 1 did not try: a `bun` program that ends inside a transaction larger than SQLite's cache. H2 and H3 below are that case. They come from round 1's own fix, and not from how it was applied.
+
+### Round 1's findings
+
+- **H1: the harm it names is closed by the pragma, and the fix opens H2 and H3.** EXECUTED again. Without the pragma, for `bun` and for `sqlite3`: the refused run exits 1 with "disk I/O error" and a `vfs.conflict` warning, the journal stands, and a read exits 0 with the other caller's row gone. With it, for both: no journal, and the read finds the row 100. A journal that already stands does its harm to a reader that runs the pragma first, as the page says, and none once it is deleted.
+- **M1: closed.** The bullet is true for each option it names, and `test_a_write_takes_no_flag` holds five of them.
+- **L1, L2 and L3: closed.** The two sentences and the count are right, and each of the first two has a test that holds it.
+- **The two tests of the database are sound.** The first asserts the refusal, the conflict at the path and the other caller's bytes before it reads, so it cannot pass because no race took place. The second asserts the erased row and the changed bytes, so a cure turns it red, and its docstring says what to do then. Neither ends a program inside a transaction, so neither sees H2.
+- **Decision 13 and `## Built`** agree with the code and the page. Decision 12 does not, in two sentences: "It costs nothing here, since a file is saved whole at the commit" (H2), and "deleting that journal does", which is right for a journal left by a refused save alone (H3).
+
+### New findings, each left by the fix of H1
+
+- **H2 (Contract: breach; critical). With the pragma the page asks for, a `bun` program that ends inside a large transaction stores a corrupt database.** `documentation/reference/programs.md`, "A Stored Database", and the line for `sqlite3` in "Files". SQLite holds about 2 MB of changed pages (its default cache, READ in its documentation's terms and not measured) and writes the rest into the file before the commit. A program that ends by itself has its open files saved, so the half-written pages are stored. Without the pragma the journal is there to put them back. With it nothing is.
+  - EXECUTED: a table of 60,000 rows; `bun` runs the pragma, `begin`, an update of every row, and then throws, calls `process.exit(0)`, or only ends. In each of the three the next read answers "database disk image is malformed". The last two exit 0 with no warning. Without the pragma each of the three is put right by the next open, with all 60,000 rows as they were.
+  - Not touched, EXECUTED: a transaction of 4 rows; a program that calls `close()`; a run stopped at its fuel, whose open files are dropped; the `sqlite3` word, which closes its database at its end. A program that throws in the middle of a bulk load is ordinary, so the case is met in use. The old text is in the versions.
+  - **The fix**, EXECUTED: a second pragma, `pragma cache_spill=off`, which keeps the changed pages in memory until the commit. With both, the three endings and `close()` leave the stored bytes as they were, a commit stores all 60,000 rows, and the race of H1 keeps the other caller's row for `bun` and for `sqlite3`. The page's first paragraph becomes:
+
+    > **Warning: a program can erase or corrupt a stored database, with status 0 and no warning, unless it runs two pragmas first.** In every program that writes the database, before anything else: `db.run("pragma journal_mode=memory")`, and then `db.run("pragma cache_spill=off")`. Make it two calls, since `run` runs the first statement of its text alone. The first keeps SQLite's journal off the disk. The second keeps a transaction that has not been committed out of the file. A transaction must then fit in the memory of the run.
+
+  - The line in "Files" becomes "Start every `sqlite3` run that writes a stored database with `pragma journal_mode=memory; pragma cache_spill=off;`." It gains one sentence: "`sqlite3` prints `memory` as its first line of output for it." EXECUTED: that line does reach standard output, so a caller that reads the output of the run meets it.
+  - **The test**, whose steps were run as a script and not as a test: `test_a_program_that_ends_in_a_large_transaction_leaves_the_database_whole`, a parameter for `throw 1`, `process.exit(0)` and nothing. `sqlite3` fills `/shared/t.db` with `insert into t select i||hex(randomblob(60))` over 60,000 rows; `bun` runs both pragmas, `begin`, `update t set a=a||'x'` and the ending; the stored bytes are what they were, and no journal stands. With the first pragma alone the bytes differ. `MEMORY_JOURNAL` and `_asked` take both pragmas, as two `run` calls for `bun`.
+  - Decision 12 takes the second pragma and its reason, and the line under "Not checked" about a program stopped in a large transaction goes: a stop at the fuel stores nothing, with or without the pragmas (EXECUTED).
+- **H3 (Contract: breach; critical). "If a file such as `t.db-journal` stands beside a database and no program is running, delete it before you open the database" destroys a database that the journal would have repaired.** The same section, third paragraph. EXECUTED: `bun` without the pragmas throws inside the large transaction; the journal is deleted as the page says; the next read answers "database disk image is malformed". Left alone, the next open put every row back.
+  - **The fix**, the paragraph becomes:
+
+    > **A journal that already stands, such as `t.db-journal`, is one of two things.** After a run that ended with "disk I/O error" because another caller saved first, delete it before anyone opens the database: it would erase that caller's save. After a program that ended in the middle of a transaction, leave it: the next open uses it to repair the database, and without it the database is lost. If you do not know which, look at the versions of the database. Where the newest is another caller's save, delete the journal. Where it is the save of the program that left the journal, leave it. Either way the earlier text is still in the versions. The pragmas bind only the program that runs them, and do not disarm a journal that another program left.
+
+  - Decision 12's last sentence takes the same distinction. No test is asked for beyond that of H2, since the paragraph is advice about programs that did not follow the first.
+
+### A note on a cure inside vfs
+
+This is a note and no finding, INFERRED from the code and not built. The smallest sound cure is a rule of `CallerFiles` in two halves, and either half alone does harm. First, a file named `X-journal` that a run makes while it has `X` open to write is the run's own: it is held in memory, counted in `hold_bytes`, answered to the run's own calls, and never stored. No other run can then find it. Second, where that journal still stands when `X` is closed, a transaction was never finished, so `X` is not saved at that close, and one warning names it. A `sync` of `X` still saves it, since SQLite syncs the database at its commit and before it deletes the journal, and is read as not doing so when it only writes pages early; that reading needs a probe first. Without the second half the rule stores the corrupt file of H2. The rule serves `bun`, `sqlite3` and Python's `sqlite3` alike, and saves the 12 verb calls that the journal costs a table and a row. It does not disarm a journal stored before it, and it does not cover `journal_mode=wal`. It teaches vfs one file format's habit, which is the choice for the owner. A default in wasiverse's build needs both settings too, and not `journal_mode=memory` alone.
+
+### Disposition of round 2
+
+2026-12-22. Round 2 was the last round for this part, so both findings were closed without a third.
+
+- **H2: closed as written.** The page asks for both pragmas in "A Stored Database" and in "Files", and says that `sqlite3` prints `memory`. `test_a_program_that_ends_in_a_large_transaction_leaves_the_database_whole` holds it for the three endings, and was seen failing with the first pragma alone. Decision 12 and the line under "Not checked" are changed.
+- **H3: closed as written.** The paragraph on a journal that already stands tells its two kinds apart, and decision 12's last sentences say the same.
+- **The note on a cure inside vfs** is carried to the plan as a choice for the owner. Nothing of it is built.
+
+### Verdict
+
+Does not land yet: the page's pragma alone lets a `bun` program that ends inside a large transaction store a corrupt database (H2), and its advice to delete a standing journal can destroy one (H3). Both are closed by the text above and one test. With that text and that test in place, as written, nothing else stands against landing.

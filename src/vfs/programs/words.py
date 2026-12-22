@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-UNSERVED_PROGRAMS: Final = frozenset({"js", "sed"})
+UNSERVED_PROGRAMS: Final = frozenset({"sed"})
 """The programs vfs does not run yet, whose words are listed nowhere."""
 
 WITHHELD_WORDS: Final = frozenset({"utils"})

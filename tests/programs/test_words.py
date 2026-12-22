@@ -22,6 +22,7 @@ from tests.support.caller_files import ANN, CAROL, NOBODY, SYSTEM, Provider, put
 from tests.support.programs import Handed, ProgramDouble, answering, completed
 from vfs import AsyncVirtualFileSystem, Decision, ExecStep, Step, policy, tool
 from vfs.call_ids import current_call
+from vfs.catalogue import ShippedWord
 from vfs.deadline import Deadline, exec_depth
 from vfs.paths import Path
 from vfs.programs import PROGRAMS_LOGGER, words
@@ -70,16 +71,24 @@ def _kinds(run: Run) -> list[Any]:
 # ---------------------------------------------------------------------------
 
 
-async def test_the_served_words_are_25_and_the_words_of_unserved_programs_are_not_listed(
+async def test_the_served_words_are_29_and_the_words_of_unserved_programs_are_not_listed(
     fs: AsyncVirtualFileSystem,
 ) -> None:
     listed = await _listed(fs)
-    assert (len(SERVED), len(listed)) == (25, 137)
+    assert (len(SERVED), len(listed)) == (29, SHELL_ENTRIES + 29)
     assert set(SERVED) <= set(listed)
-    assert {"python", "python3"} <= set(listed)
-    assert not {"js", "node", "bun", "qjs"} & set(listed)
-    assert {"js", "sed"} == UNSERVED_PROGRAMS
+    assert {"python", "python3", "js", "node", "bun", "qjs"} <= set(listed)
+    assert {"sed"} == UNSERVED_PROGRAMS
     assert (await fs.exec("/bin/sed", ["-n", "1p"], stdin=b"a\nb\n", authority=ANN)).stdout == "a\n"
+
+
+async def test_the_javascript_words_are_served(fs: AsyncVirtualFileSystem) -> None:
+    own = {word for word, program in served_words(EVERY).items() if program == "js"}
+    assert own == {"node", "bun", "js", "qjs"} <= set(await _listed(fs))
+    for word in own:
+        entry = fs._catalogue.entries[word]
+        assert isinstance(entry, ShippedWord)
+        assert (entry.name, entry.program, entry.manual) == (word, "js", shared_wasiverse().manual(word))
 
 
 async def test_utils_is_never_a_word(fs: AsyncVirtualFileSystem, double: ProgramDouble) -> None:
@@ -134,7 +143,7 @@ async def test_the_start_adds_the_words_once(monkeypatch: pytest.MonkeyPatch, fs
     asked: list[object] = []
     monkeypatch.setattr("vfs.base.served_words", lambda found: asked.append(found) or served_words(found))
     both = await asyncio.gather(_listed(fs), _listed(fs))
-    assert [len(names) for names in both] == [SHELL_ENTRIES + 25] * 2
+    assert [len(names) for names in both] == [SHELL_ENTRIES + 29] * 2
     kept = fs._catalogue
     await fs.exec("/bin/true", authority=ANN)
     assert (asked, fs._catalogue is kept) == ([EVERY], True)
