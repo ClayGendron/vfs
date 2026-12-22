@@ -1017,7 +1017,9 @@ def _convert_return_to_run(tool_name: str, face: Path, value: Any) -> _Converted
         elif isinstance(value, Run):
             stdout_bytes = value.stdout.encode("utf-8")
             stderr_bytes = value.stderr.encode("utf-8")
-            exit_code = value.exit_code
+            # A failure whose status the tool left unset is no success; one it set, 0 too, is the tool's own word.
+            unset = not value.success and "exit_code" not in value.model_fields_set
+            exit_code = 1 if unset else value.exit_code
             warnings = [
                 err.model_copy(update={"severity": Severity.warning}) if err.is_fatal else err for err in value.errors
             ]

@@ -120,7 +120,7 @@ A registered function is host code that acts with the host's own reach: it may c
 
 ### The statuses
 
-24. **The statuses are the shell's, and each has one cause when the kernel answers; a status a tool returned in a `Run` is the tool's, whatever its number.** A reader tells the two apart by the error: a kernel's refusal carries an error fact of its kind, and a tool's `Run` carries none that is fatal.
+24. **The statuses are the shell's, and each has one cause when the kernel answers; a status a tool returned in a `Run` is the tool's, whatever its number.** A reader tells the two apart by the error: a kernel's refusal carries an error fact of its kind, and a tool's `Run` carries none that is fatal. Built, and changed on 2026-12-22: a returned `Run` that failed and whose `exit_code` the tool did not set answers 1, as a failed answer of any other verb does. The field's own default is 0, so such a failure had read as a success, and `&&` in a line went on after it. An `exit_code` the tool set is kept, 0 included.
 
     | Status | When |
     |---|---|

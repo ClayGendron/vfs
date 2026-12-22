@@ -140,10 +140,10 @@ When calling a tool with words:
 - **Reading files with `@path`.** As the value of a string or base64-string option, `@path` reads that file from `cwd` as the caller (subject to caller rights and `TOOL_INPUT_BYTES`), and `@@text` passes literal `@text`. Because any string option reads `@path`, send a word built from untrusted or arbitrary data as an object (`arguments=` or `--json`) or with its leading `@` doubled (`@@`).
 - **Large input.** Send large content as one text or base64 parameter, by `@path` or standard input: it may take the whole 64 MiB of the input budget. Many separate values cost far more memory to check than their bytes, so a call whose errors could take more than 256 MiB is refused before it is checked. One list may hold about 200,000 numbers or short texts, and 10,000 records of 10 fields pass; long keys and deep nesting lower the count.
 
-Every `exec` call returns a `Run`. Check `run.success` and `run.exit_code`:
+Every `exec` call returns a `Run`. A function that returns a `Run` of its own chooses the status: an `exit_code` it sets is kept, `0` included. Check `run.success` and `run.exit_code`:
 
 - `0` — the function returned within its deadline and output budget.
-- `1` — the function raised `ToolError` (its message is on `stderr`), another exception (`<name>: tool failed` on `stderr`, traceback logged on `vfs.tools`), returned an unserializable value or failed verb answer, or an `@path` file read was refused (carrying the read's own error). `success` is `True` when the function ran and `False` when an `@path` read was refused before entry.
+- `1` — the function raised `ToolError` (its message is on `stderr`), another exception (`<name>: tool failed` on `stderr`, traceback logged on `vfs.tools`), returned an unserializable value or failed verb answer, returned a failed `Run` whose `exit_code` it did not set, or an `@path` file read was refused (carrying the read's own error). `success` is `True` when the function ran and `False` when an `@path` read was refused before entry.
 - `2` — invalid words, unexpected `stdin`, or invalid argument object (`vfs.invalid`), naming each option or field path without echoing the rejected value.
 - `124` — deadline passed (`vfs.timeout`); the message notes that the tool may still be running, or, where every plain-tool place was held until the deadline, that the tool did not start.
 - `126` — refused without running (insufficient rung, policy denial, masked `exec`, or unauthenticated caller).

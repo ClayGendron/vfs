@@ -2100,6 +2100,44 @@ async def test_an_async_return_whose_field_cannot_be_read_is_answered() -> None:
     await fs.close()
 
 
+async def test_a_failed_run_whose_status_the_tool_left_unset_answers_1() -> None:
+    """Guards a tool's failure told as a success: a ``Run`` is made with status 0, so a line's ``&&`` went on."""
+    missing = classified(ErrorKind.not_found, Path("/x"))
+    noted = classified(ErrorKind.not_found, Path("/x"), severity=Severity.warning)
+
+    @tool
+    def left_unset() -> Run:
+        return Run(ops=("read",), stdout="part\n", errors=[missing])
+
+    @tool
+    def set_to_0() -> Run:
+        return Run(ops=("read",), errors=[missing], exit_code=0)
+
+    @tool
+    def set_to_7() -> Run:
+        return Run(ops=("read",), errors=[missing], exit_code=7)
+
+    @tool
+    def did_not_fail() -> Run:
+        return Run(ops=("read",), errors=[noted])
+
+    @tool
+    async def passed_on(ctx: AsyncToolContext) -> Run:
+        return await ctx.exec("/bin/no-such-tool")
+
+    fs = AsyncVirtualFileSystem()
+    tools = (left_unset, set_to_0, set_to_7, did_not_fail, passed_on)
+    for each in tools:
+        fs.add_tool(each)
+    runs = [await fs.exec(f"/bin/{name}", authority=ANN) for name in ("left_unset", "set_to_0", "set_to_7")]
+    runs += [await fs.exec(f"/bin/{name}", authority=ANN) for name in ("did_not_fail", "passed_on")]
+    assert [(run.success, run.exit_code) for run in runs] == [(True, 1), (True, 0), (True, 7), (True, 0), (True, 127)]
+    assert [[error.severity for error in run.errors] for run in runs] == [[Severity.warning]] * 5
+    line = await fs.cli("left_unset && echo went on", authority=ANN)
+    assert (line.exit_code, line.stdout) == (1, "part\n")
+    await fs.close()
+
+
 async def test_a_policy_judges_an_object_checked_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """Mutant: skip the policies when the check of a large object runs on a tool thread, in any input shape."""
     checks_off_loop = 0
