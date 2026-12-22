@@ -1,6 +1,6 @@
 # `node` and `bun` run a stored JavaScript program as its caller, and one stored file imports another
 
-A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0, which holds the JavaScript program, and for the ruling that JavaScript installs no package. It is part 11 of [the plan](plan.md). It is not reviewed, and nothing is built; [the review](reviews/part-11-spec-review.md) read an earlier text, which git holds. It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe under [probes/release-0.1.0/](probes/release-0.1.0/), each beside its output: the import probe is `how_one_javascript_file_imports_another`, the run probe `what_a_javascript_run_is_handed_and_answers`, and the names probe `which_node_and_bun_names_exist`. All three ran wasiverse alone over a provider that keeps each call, not vfs.
+A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0, which holds the JavaScript program, and for the ruling that JavaScript installs no package. It is part 11 of [the plan](plan.md). It was reviewed once on 2026-12-22 ([the review](reviews/part-11-spec-review.md)) and amended to answer every finding. Nothing is built. It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe under [probes/release-0.1.0/](probes/release-0.1.0/), each beside its output: the import probe is `how_one_javascript_file_imports_another`, the run probe `what_a_javascript_run_is_handed_and_answers`, the names probe `which_node_and_bun_names_exist`, and the verbs probe `a_javascript_run_over_vfs_verbs`. The first three ran wasiverse alone over a provider that keeps each call. The fourth ran over vfs's own verbs, through the prototype of part 4's provider and write guard.
 
 ## The outcome wanted
 
@@ -27,13 +27,13 @@ Error: Cannot find module 'lodash'
 ## Builds on
 
 - **Decided 2026-12-22**: JavaScript has the `node` and `bun` programs' own APIs and installs no package. Nothing here waits on wasiverse.
-- **[Part 2](part-2-vfs-depends-on-wasiverse-and-a-programs-files-are-found-in-a-local-store.md)**: the program store, and the test marker `programs("js")` (its decisions 16 and 17).
+- **[Part 2](part-2-vfs-depends-on-wasiverse-and-a-programs-files-are-found-in-a-local-store.md)**: the program store; the process's one `Wasiverse`, behind `shared_wasiverse()` in `src/vfs/programs/store.py` (its decision 7), which this part's tests and doubles go through as every call does; and the test marker `programs("js")` (its decisions 16 and 17).
 - **Parts [3](part-3-a-program-reads-the-callers-files-and-each-file-call-is-a-verb-judged-as-the-caller.md) and [4](part-4-a-program-writes-the-callers-files-and-a-write-is-guarded-by-the-version-it-read.md)**: each file call one verb as the caller, and the write guard.
 - **[Part 5](part-5-a-run-is-bounded-by-the-lines-budgets.md)**, as the plan amends it: 20,000,000,000 of fuel, 512 MiB of memory for a program, and the status of each end.
-- **[Part 6](part-6-exec-of-a-wasiverse-word-runs-it-as-the-caller-and-a-line-can-type-the-word.md)**, as the plan amends it: the words as entries of `/bin`, the one call of `run_async`, and the table of each program's keywords. Part 6 serves no JavaScript word, by a constant that names the programs whose part has not landed.
+- **[Part 6](part-6-exec-of-a-wasiverse-word-runs-it-as-the-caller-and-a-line-can-type-the-word.md)**, as the plan amends it: the words as entries of `/bin`, the one call of `run_async`, and the table of each program's keywords. Part 6 keeps back the JavaScript words by `UNSERVED_PROGRAMS = frozenset({"js", "python", "sed"})` in `src/vfs/programs/words.py` (its decision 3), and `/bin` holds 135 entries when it lands, with every program downloaded (its decision 6). It never serves the word `utils` (its decision 4).
 - **wasiverse 0.1.0**, as released.
 
-The build order is parts 2 to 6 and then this one. [Part 9](part-9-python3-runs-a-script-with-numpy-and-pandas-and-one-stored-file-imports-another.md) may land before or after it.
+The build order is parts 2 to 6 and then this one. [Part 9](part-9-python3-runs-a-script-with-numpy-and-pandas-and-one-stored-file-imports-another.md) may land before or after it. [Part 10](part-10-a-script-whose-first-line-names-a-wasiverse-word-runs-by-that-word.md) may too. Where part 10 is on `dev` first, this part writes its `test_a_node_script_runs_by_its_first_line`, with an ES module, since a `#!` line in a CommonJS file is a `SyntaxError`.
 
 ## Terms
 
@@ -64,39 +64,42 @@ EXECUTED by the import probe:
 
 `-e` starts with no call at `/` and one `stat` elsewhere. A script adds one `stat` and one `read`. A name in a file resolves from that file's folder, and a name in `-e` or in standard input from the run's directory.
 
-EXECUTED by the run probe and the names probe:
+EXECUTED by the run probe and the names probe, but where a line says READ:
 
-- **The two module forms do not cross.** An `import` of a `.cjs` and a `require` of a `.mjs` each end 1 with a `SyntaxError`.
-- **`process.argv` is the word and then its words as typed**: `["node","s.js","a b"]`. After `-e CODE` the caller's words begin at index 3, where Node's begin at 1.
+- **A file is read by the way it is reached, and the two module forms do not cross.** `import` reads any file but JSON as an ES module, and `require` reads any as CommonJS, whatever its extension. So an `import` of a file that uses `module.exports`, `.js` or `.cjs`, and a `require` of a file that uses `export`, each end 1.
+- **The first file is an ES module if it ends `.mjs`, and CommonJS if it ends `.cjs`.** Any other is CommonJS where its text holds `require(`, `module.exports` or `exports.`, in a comment too, and no line that begins with `import` or `export` (READ, `guests/js/c/bootstrap.js:1569-1584`). `package.json` is not read. `await` outside a function works only in an ES module, and in `-e` code only where a line begins with `import` or `export`.
+- **Types are read by the file's name.** A `.ts` file runs under all four words, and so do `bun -e` and a program `bun` reads from standard input. A `.js` or `.mjs` file that holds types is a `SyntaxError`, under `bun` too, whether it is the first file or an imported one. An import with no extension never finds a `.jsx` file.
+- **`process.argv` is the word and then its words as typed**: `["node","s.js","a b"]`. After `-e CODE` the caller's words begin at index 3, where Node's begin at 1. After `bun run s.js` they begin at 3 too.
 - **Standard input is read whole**, by `readFileSync(0)`, `readFileSync("/dev/stdin")` or `process.stdin.readAllSync()`. `process.stdin.on` is a `TypeError`.
 - **Timers and promises settle before the run ends.** A top-level `await` that nothing settles ends the run with 0, and the code after it never runs. Node answers 13.
-- **Statuses**: 0; `process.exit(n)` as `n & 255`; `process.exitCode`; 1 for an uncaught error or rejection, whose text and stack go to standard error. `process.exit()` answers 0 whatever `exitCode` holds.
-- **`await` outside a function works only in an ES module**: a `.mjs`, a `.js` that requires nothing, or `-e` code that holds an `import`.
+- **Statuses**: 0; `process.exit(n)` as `n & 255`; `process.exitCode`; 1 for an uncaught error or rejection, whose text goes to standard error, with a stack where the error was thrown in `-e` code or a CommonJS file. An error thrown in an ES module file names no line, and the stack of a CommonJS file names `<input>` and a line two too high. `process.exit()` answers 0 whatever `exitCode` holds.
 - **A `#!` line runs in an ES module and is a `SyntaxError` in a CommonJS file.**
-- **Turning bytes into text is slow.** `readFileSync(p, "utf8")` costs about 4,800 million of fuel for each MiB. So 4 MiB ran inside the default fuel, and 5 MiB ended "out of fuel". The decoder is a loop of JavaScript, one byte at a time (READ, wasiverse `guests/js/c/bootstrap.js:62-86`). Writing 10 MiB of text cost 693 million, and hashing 10 MiB of bytes 1,444 million.
+- **Turning bytes into text is slow.** `readFileSync(p, "utf8")` costs about 4,800 million of fuel for each MiB. So 4 MiB of ASCII ran inside the default fuel, and 5 MiB ended "out of fuel". 4 MiB of two-byte characters cost 13,486 million. The decoder is a loop of JavaScript, one byte at a time (READ, wasiverse `guests/js/c/bootstrap.js:62-86`). Writing 10 MiB of text cost 693 million, and hashing 10 MiB of bytes 1,444 million.
 - **An allocation past the memory ends the run with 1**, `InternalError: out of memory`, and `catch` does not catch it.
+- **An error of a path import has a `code`, `ENOENT`. The error for a package, or for a module that does not exist, has none.**
 - **A start costs 47 million of fuel, 9 MiB and about 17 ms.**
 
 ## Decisions
 
 ### What vfs adds
 
-1. **The one line of code: `js` leaves part 6's constant of programs whose part has not landed.** `/bin` then holds `node`, `bun`, `js` and `qjs` where the program is downloaded, each a shipped word of the catalogue with wasiverse's own manual. Reason: the plan gives the four words to this part, and every other step is part 6's.
+1. **The one line of code: `js` leaves `UNSERVED_PROGRAMS` in `src/vfs/programs/words.py`.** Where `js` is the last name in the constant, this change deletes the constant and its use in `served_words`, in the same file, as part 6 decision 3 says. `/bin` then holds 4 entries more, 139 where part 9 has not landed and 141 where it has. They are `node`, `bun`, `js` and `qjs`, there where the program is downloaded, each a shipped word of the catalogue with wasiverse's own manual. Reason: the plan gives the four words to this part, and every other step is part 6's.
 2. **The program has no row in part 6's table of keywords.** Reason: `local_imports=True` and `results=True` are each refused with `ValueError` for it (EXECUTED by a command, not kept as a probe), it finds the files beside it by its own rule, and a start of 17 ms needs no snapshot.
 3. **vfs reads no word of a JavaScript run.** `run`, `test`, `-e`, `-p` and `-v` are the program's. An option it does not know, `--inspect` or `-`, is read as a file name and ends 1. `-Xhost-results` is a file name to it too (EXECUTED, the run probe). wasiverse refuses that flag for `python` alone (READ, `crates/wasiverse/src/lower.rs:270-280`), so vfs has nothing to refuse here.
-4. **vfs adds no resolver, search path, install step, hint or warning.** A failed import is the program's own error, on standard error, with status 1, and it is no error of vfs's in the `Run`. Reason: a second rule would make one program behave differently in vfs and in wasiverse. The shell's hints for `npm` and `npx` stay as they are (`src/vfs/shell/unavailable.py:69`).
+4. **vfs adds no resolver, search path, install step, hint or warning.** A failed import is the program's own error, on standard error, with status 1, and it is no error of vfs's in the `Run`. An import by a path that is absent or refused does leave one warning in the `Run` of a named caller, the refused `read` that ends the search, as any refused read does (part 3 decision 21, part 6 decision 16). A bare name leaves none, since no file is asked for. Reason: a second rule would make one program behave differently in vfs and in wasiverse. The shell's hints for `npm` and `npx` stay as they are (`src/vfs/shell/unavailable.py:69`).
 5. **vfs does not put right the program's differences from Node.** It does not raise the fuel, change a status or rewrite a `#!` line. Reason: each belongs to wasiverse's program, and a file whose bytes vfs changed before it ran would not be the file stored.
 
 ### What stored code can be imported
 
 6. **An imported file runs with the rights of the caller who started the run, whoever wrote it.** This is part 9's decision 17, for the same reason. The reach is narrower than Python's: nothing is imported but a path written in the code, and no built-in's name can be taken.
-7. **Two ways to plant a file remain, and the page names both.** A file named exactly as the import is written comes before every name with an extension: a stored `x` ran in place of `x.js`. A file comes before a folder: `x.js` ran in place of `x/index.js` (EXECUTED). Reason for leaving them: both are Node's own order, and whoever can plant such a file can already write to the folder.
-8. **`bun test` with no file named runs every `*.test.*` and `*.spec.*` file under the run's directory that the caller can read, whoever wrote it.** vfs leaves that as it is. The walk makes one `stat` for each entry and one listing for each folder, and the run's budget of verb calls ends a large one. Reason: it runs only what the caller could run by name. The page says to name the files, or to run it in a folder only the caller may write to.
+7. **Two ways to plant a file remain, and the page names both.** A file named exactly as the import is written comes before every name with an extension: a stored `x` ran in place of `x.js`. A file comes before a folder: `x.js` ran in place of `x/index.js` (EXECUTED). Reason for leaving them: both are Node's own order, and vfs adds no resolver (decision 4). The price is that a caller at `add`, who may not change `x.js`, can still take its place in another caller's run by storing `x`: a second caller was refused `/work/x.js`, stored `/work/x`, and the first caller's `require("./x")` ran it (EXECUTED, the verbs probe). An import by exact name closes both ways, since a name that is there is the only one asked for. The page says so, and says to run code only in a folder where no one else holds `add` or more.
+8. **`bun test` with no file named runs every `.ts`, `.tsx`, `.js`, `.jsx` and `.mjs` file whose name ends `.test` or `.spec` before that extension, in every folder under the run's directory, hidden ones and `node_modules` among them, whoever wrote it.** One such file, or one folder, that the caller can see and not read ends the run with 1 before any test runs, though the code outside a test in the files before it has run. No test found answers 0. vfs leaves that as it is. The walk makes one `stat` for each file, two for each folder and one listing for each folder, and the run's budget of verb calls ends a large one. Reason: it runs only what the caller could run by name. The page says to name the files, or to run it in a folder where no one else holds `add` or more.
 
 ### What is promised
 
 9. **vfs promises the modules, and points to the manual for the rest.** The page lists the modules that exist, those that are refused, and the missing names a Node user meets first. `node --help` and `cat /bin/node` give wasiverse's text. Reason: a full list copied into vfs would drift at each release, and a short one can be held by a test.
-10. **The page gives the size of text a run can read.** About 4 MiB at the default fuel, all files and standard input together. Past that it names two ways: read bytes and decode them in pieces with `String.fromCharCode.apply`, which took 2,150 million for 10 MiB and is right for ASCII alone (EXECUTED), or use `python3` or `jq`. Reason: "out of fuel" on a 5 MiB file does not tell a caller why.
+10. **The page's section holds four lists, each a bullet that begins with a fixed label in bold: Modules it has, Modules it refuses, Names it lacks, Calls it refuses.** The bullet holds nothing else in backticks, and a test takes the names from it. Every name of the third list is an expression whose `typeof` is `"undefined"` in an ES module that imports `fs`. `%s` in `console.log` and SHA-1 are told in a bullet after the lists and held by a case of their own.
+11. **The page gives the size of text a run can read.** About 4 MiB at the default fuel, all files and standard input together. Past that it names two ways: read bytes and decode them in pieces with `String.fromCharCode.apply`, which took 2,150 million for 10 MiB and is right for ASCII alone (EXECUTED), or use `python3` or `jq`. Reason: "out of fuel" on a 5 MiB file does not tell a caller why.
 
 ## Cost
 
@@ -104,51 +107,57 @@ A run is priced by part 5, and this part adds no statement, lock or stored row b
 
 | What | Multiplier | Figure |
 |---|---|---|
-| The start of a script | per run | 2 or 3 file calls, 47 million of fuel, 9 MiB, about 17 ms |
-| An import by exact name | per import | 2 file calls |
-| An import with no extension | per import | 8 file calls, 10 for a folder |
+| The start of a script | per run | 2 or 3 verb calls, 47 million of fuel, 9 MiB, about 17 ms |
+| An import by exact name | per import | 2 verb calls |
+| An import with no extension | per import | 8 verb calls, 10 for a folder |
 | A file as text | per MiB | 4,800 million of fuel, a quarter of the default |
 
-- Each `stat` of an absent name is one policy step and one row of the call log. A run that imports ten files makes 23 calls by exact names and 83 without extensions, so the page says to write the extension. The plan's assumption is 50 file calls a run.
+- Each `stat` of an absent name is one policy step and one row of the call log. A run that imports ten files makes 23 calls by exact names and 83 without extensions, so the page says to write the extension. The plan's assumption is 50 file calls a run. Each call the import probe counted is one verb: four of its rows, run over vfs's verbs, made the same calls (EXECUTED, the verbs probe).
 - The reference deployment's median file is 4 KB, which decodes for 19 million, less than half of a start.
 - Eight runs at once held the event loop for 9 ms at the longest (EXECUTED).
 
 ## Left as it is
 
-Three facts are wasiverse's to change, and none blocks this part. They belong among the plan's asks:
+Four facts are wasiverse's to change, and none blocks this part. They belong among the plan's asks:
 
 - the text decoder and encoder in compiled code, which would end the 4 MiB limit;
 - a `#!` line skipped in a CommonJS file, as Node skips it, since most scripts for `#!/usr/bin/env node` use `require`;
-- a top-level `await` that nothing settles answering 13 with a message, as a session of the same program already does (READ, wasiverse `crates/wasiverse-catalog/manuals/js.txt`).
+- a top-level `await` that nothing settles answering 13 with a message, as a session of the same program already does (READ, wasiverse `crates/wasiverse-catalog/manuals/js.txt`);
+- the manual of `bun`, which says that every file is treated as TypeScript. `cat /bin/bun` shows that line, and the page corrects it.
 
 ## Tests
 
 Each is written and seen failing before the line of decision 1, and counts or states, never times.
 
-- `tests/programs/test_words.py`, on part 6's double of the catalogue: `test_the_javascript_words_are_served`, four `ShippedWord`s that name `js`, each with its own word's manual. It replaces part 6's test that they are withheld.
+- `tests/programs/test_words.py`:
+    - `test_the_javascript_words_are_served`, new: four `ShippedWord`s that name `js`, each with its own word's manual.
+    - Part 6's `test_the_served_words_are_23_and_the_words_of_unserved_programs_are_not_listed` is changed and not removed: JavaScript's four words leave the ones not listed, `js` leaves `UNSERVED_PROGRAMS`, the served words are 4 more and `/bin` holds 4 entries more, and its name carries the new number. Where this part lands last, no program is unserved and the constant is gone, so the test asserts the words and the count alone.
 - `tests/programs/test_javascript_runs.py`, marked `programs("js")`, over a file system on SQLite in memory, with one caller holding `read_write` at `/work` under a posture of `none`, and a second caller sharing `/shared`:
     - `test_a_stored_program_reads_and_writes_as_its_caller`: the outcome's `report.mjs`, typed in a line and by `exec`; `out.json` is the caller's, and each file call is a row of the call log under the `exec`.
-    - `test_one_stored_file_imports_another`, a parameter for each: an ES module by exact name; `require("./x")` finding `x.js`; `import "./x"` finding `x/index.js`; JSON by `import` and by `require`; a `.ts` under `bun`; `-e`, and standard input, from the run's directory.
+    - `test_one_stored_file_imports_another`, a parameter for each: an ES module by exact name; `require("./x")` finding `x.js`; `import "./x"` finding `x/index.js`; JSON by `import` and by `require`; a `.ts` under `bun`; an `import` of a `.js` that sets `module.exports`, which exits 1; `-e`, and standard input, from the run's directory.
+    - `test_types_are_read_by_the_extension_and_in_bun_code`: a `.ts` under `node` runs, a `.js` with types under `bun` exits 1, and `bun -e` with types runs.
     - `test_a_package_is_never_found`: for each of the four words, a bare name exits 1 with "Cannot find module", with `lodash.js` and `node_modules/lodash/index.js` stored; neither runs, no file call names either, and the `Run` holds no error of vfs's.
     - `test_a_name_that_matches_two_files_is_refused`, and `test_a_stored_file_never_takes_the_name_of_a_built_in`.
     - `test_an_imported_file_has_the_rights_of_who_started_the_run`, the leak test: the second caller's `/shared/helper.mjs` reads a file only the first may read. It gives its text in the first caller's run and none in the second's, which exits 1.
-    - `test_a_file_the_caller_may_not_read_cannot_be_imported`: status 1, and no byte of it on either stream.
-    - `test_a_run_costs_a_counted_number_of_verb_calls`: the start, an exact import, one with no extension, a folder and a missing name. The table above is in wasiverse's calls, and the test pins what part 3's provider makes of them.
-    - `test_the_words_and_the_input_reach_the_program`: `process.argv` of a script and of `bun run`, and piped bytes by each of the three ways to read them.
-    - `test_how_a_run_ends`, a parameter for each: `exit(3)` 3, `exit(300)` 44, `exitCode = 4` 4, a throw and a rejection 1 with the text on standard error alone, a syntax error 1.
+    - `test_a_caller_at_add_can_plant_a_file_and_an_exact_import_is_safe`, a leak test: the second caller, at `add` on `/shared`, is refused a write to the first caller's `/shared/x.js` and stores `/shared/x`; the first caller's `require("./x")` runs the planted file, and `require("./x.js")` runs its own.
+    - `test_a_file_the_caller_may_not_read_cannot_be_imported`: status 1, no byte of it on either stream, and one warning in the `Run`, the refused `read`.
+    - `test_a_run_costs_a_counted_number_of_verb_calls`: the start, an exact import, one with no extension, a folder and a missing name. The counts are 3 for a script in its folder, 2 more for an exact import, 8 more with no extension, 10 more for a folder, and 10 more for a missing name.
+    - `test_the_words_and_the_input_reach_the_program`: `process.argv` of a script, of `bun run` and of `-e`, whose caller's words begin at index 2, 3 and 3; and piped bytes by each of the three ways to read them.
+    - `test_how_a_run_ends`, a parameter for each: `exit(3)` 3, `exit(300)` 44, `exitCode = 4` 4, a throw and a rejection 1 with the text on standard error alone, a syntax error 1, and an `await` that nothing settles 0 with nothing printed after it.
+    - `test_a_first_line_runs_in_an_es_module_and_not_in_commonjs`: `node s.mjs` with a `#!` line exits 0, and `node s.cjs` with one exits 1.
     - `test_timers_and_promises_settle_before_the_run_ends`, by the order of four printed lines.
-    - `test_a_run_ends_at_its_budgets`: a loop under a lowered fuel answers 137, and a timer of an hour under a deadline of a second 124.
+    - `test_a_run_ends_at_its_budgets`: a loop under a fuel of 100,000,000, after a line it printed, answers 137 and keeps the line, and a timer of an hour under a deadline of a second 124.
     - `test_a_mebibyte_of_text_is_read_within_the_default_fuel`.
-    - `test_bun_test_runs_the_files_it_is_given_and_with_none_every_test_file_below`: the second caller's file under `/shared` among them, and one failing test answers 1.
-    - `test_a_stored_sqlite_database_is_written_and_read_back`: one `bun` run makes a table and a second reads it, and no journal file stands beside it.
+    - `test_bun_test_runs_the_files_it_is_given_and_with_none_every_test_file_below`: the second caller's file under `/shared` among them; one failing test answers 1; and one test file the caller can list and not read answers 1 with no "pass" line.
+    - `test_a_stored_sqlite_database_is_written_and_read_back`: one `bun` run makes a table and a second reads it. No journal stands beside it, one is in the trash, and neither run's `Run` holds a warning.
     - `test_nothing_of_one_run_reaches_the_next`: a global set in one run is absent in the next.
-    - `test_the_modules_the_page_names_are_the_programs`: the page's two lists are read from `documentation/reference/programs.md`, and `require` of each name has it or refuses it as listed.
+    - `test_the_names_the_page_lists_are_the_programs`: the four lists of decision 10 are read from `documentation/reference/programs.md`. Each module is had or refused as listed, each lacking name is `undefined`, and each refused call throws or rejects with "not available in the sandbox". SHA-1 is "Unsupported hash algorithm", and `console.log("%s", 1)` prints `%s 1`.
 
-These tests are not marked `slow`, since a start takes milliseconds. The one that decodes a MiB is.
+The tests of runs go through `exec` and `cli`, so through part 6's one call of `shared_wasiverse().run_async`; none makes a `Wasiverse` of its own. They are not marked `slow`, since a start takes milliseconds. The one that decodes a MiB is.
 
 ## Scope
 
-In: the one line of `src/vfs/programs/words.py`; `tests/programs/test_words.py`; `tests/programs/test_javascript_runs.py`; `documentation/reference/programs.md`; `documentation/reference/shell.md`.
+In: the one line of `src/vfs/programs/words.py`, or the constant and its use in `served_words` there where this part lands last; `tests/programs/test_words.py`; `tests/programs/test_javascript_runs.py`; `documentation/reference/programs.md`; `documentation/reference/shell.md`; one row of `documentation/how-to/take-vfs-to-production.md`.
 
 Out: a package manager or a resolver, ruled out on 2026-12-22; the `#!` line, part 10; calling a verb through `wasiverse:host`, part 13, until which it answers "this session has no tools"; `node --help` and the manual, part 6; the status of each budget, part 5; a JavaScript session or snapshot, which no part opens.
 
@@ -156,35 +165,42 @@ Out: a package manager or a resolver, ruled out on 2026-12-22; the `#!` line, pa
 
 `documentation/reference/programs.md`, which part 6 makes, gains a section "JavaScript":
 
-- **What it is.** The four words run wasiverse's JavaScript program on QuickJS-ng. It is not Node.js and not Bun, and `qjs` is not QuickJS's own command. `bun` reads every file as TypeScript; the others do so by the extension `.ts`, `.tsx` or `.jsx`.
+- **What it is.** The four words run wasiverse's JavaScript program on QuickJS-ng. It is not Node.js and not Bun, and `qjs` is not QuickJS's own command. Types are read in a file that ends `.ts`, `.tsx` or `.jsx`, under all four words, and in `bun -e`, `bun -p` and a program `bun` reads from standard input. A `.js` or `.mjs` file that holds types is a `SyntaxError`, under `bun` too, although its manual says otherwise. An import with no extension never finds a `.jsx` file.
 - **No package can be installed.** There is no `npm`, no `bun install` and no search of `node_modules`. A library is used by storing its files and importing them by path, and only if it needs nothing but the modules below.
-- **Modules it has**, with or without `node:` for Node's: `assert`, `assert/strict`, `buffer`, `crypto`, `events`, `fs`, `fs/promises`, `os`, `path`, `process`, `querystring`, `url`, `util`, `zlib`; and `bun:sqlite`, `bun:test` and `wasiverse:host`. **Modules it refuses**: `child_process`, `cluster`, `dgram`, `dns`, `http`, `https`, `net`, `tls`, `worker_threads`. Any other is "Cannot find module". The `Bun` object is a global under all four words, and there is no module named `bun`.
-- **What a Node user will miss first**: `setInterval`, `process.nextTick`, `process.stdin.on`, `fs` callbacks and streams, `fs.openSync`, `console.table`, `Intl`, `AbortController`, `import.meta`, `global`, SHA-1, the integer reads of `Buffer`, and `%s` in `console.log`. `fetch`, `Bun.serve`, `Bun.spawn` and `Bun.$` are refused.
-- **Files and modules**: the rules of "What the program does", with one line each for the order of names, the two module forms, and writing the extension to save calls. An error's `code` is Node's for eight kinds and `EIO` for any other, a write refused because the file changed among them (EXECUTED).
-- **Input, arguments and ends**: `fs.readFileSync(0, "utf8")` for standard input; where `process.argv` begins after `-e`; the statuses; that an `await` nothing settles ends quietly with 0; where `await` may stand outside a function.
-- **Sizes**: decision 10.
-- **Whose code runs**: decisions 6 to 8, in plain words.
-- **A stored database**: `bun:sqlite` opens one by its path; each transaction writes the whole file and makes and removes a journal, so `:memory:` is for scratch work.
+- **Modules it has**: `assert`, `assert/strict`, `buffer`, `crypto`, `events`, `fs`, `fs/promises`, `os`, `path`, `process`, `querystring`, `url`, `util`, `zlib`, `bun:sqlite`, `bun:test`, `wasiverse:host`.
+- **Modules it refuses**: `child_process`, `cluster`, `dgram`, `dns`, `http`, `https`, `net`, `tls`, `worker_threads`.
+- **About modules**: `node:` before one of Node's names is optional. Any other name is "Cannot find module". The `Bun` object is a global under all four words, and there is no module named `bun`.
+- **Names it lacks**, the first a Node user will miss: `setInterval`, `process.nextTick`, `process.stdin.on`, `fs.readFile`, `fs.createReadStream`, `fs.openSync`, `console.table`, `Intl`, `AbortController`, `import.meta.url`, `global`, `Buffer.prototype.readUInt32LE`.
+- **Calls it refuses**: `fetch`, `Bun.serve`, `Bun.spawn`, `Bun.spawnSync`, `Bun.$`.
+- **Two more differences**: `console.log` replaces no `%s`, and `crypto` has no SHA-1.
+- **Files and modules**: the rules of "What the program does", with one line each for the order of names, the two module forms, and writing the extension to save calls. An error's `code` is Node's for eight kinds and `EIO` for any other, a write refused because the file changed among them (EXECUTED). The error for a package, or for a module that does not exist, has no `code`; test its message.
+- **Input, arguments and ends**: `fs.readFileSync(0, "utf8")` for standard input; where the caller's words begin in `process.argv` after `-e` and after `bun run`; the statuses, and that an error thrown in an ES module file names no line; that an `await` nothing settles ends quietly with 0; where `await` may stand outside a function.
+- **Sizes**: decision 11.
+- **Whose code runs**: decisions 6 to 8, in plain words: write the exact name of a file to import, and run code only in a folder where no one else holds `add` or more.
+- **A stored database**: `bun:sqlite` opens one by its path. Each transaction makes eight or more verb calls, a new version of the whole database, and a journal that is deleted and so goes to the trash. `:memory:` is for scratch work.
 
 `documentation/reference/shell.md` names the four words where part 6 lists the programs a line can run, and its row for `npm` and `npx` links to the section.
 
+`documentation/how-to/take-vfs-to-production.md` gains JavaScript's row in the table of part 6's Security section, of the words a host closes together: `/bin/js`, `/bin/node`, `/bin/bun` and `/bin/qjs`. The section "JavaScript" links to that table and does not repeat it.
+
 ## Earlier decisions this reverses
 
-The text of 2026-12-16 as amended on 2026-12-18: decision 22, that a package is imported by its name; decision 23, that no JavaScript word is served until a release holds that rule; decision 12, on a release that lacks the import rules; decision 19's fourteen first probes, answered above; decision 21's test that a program answers through vfs byte for byte as through wasiverse, left out because it would test wasiverse against itself; and decision 5, that `readFileSync(0)` reads a file named `0`.
+The text of 2026-12-16 as amended on 2026-12-18: decision 22, that a package is imported by its name; decision 23, that no JavaScript word is served until a release holds that rule; decision 12, on a release that lacks the import rules; its decision 19's fourteen first probes, answered above; decision 21's test that a program answers through vfs byte for byte as through wasiverse, left out because it would test wasiverse against itself; and decision 5, that `readFileSync(0)` reads a file named `0`.
 
 ## Not checked
 
-- No probe ran through vfs's provider, a session or a budget of vfs's. One prototype did run `node s.mjs` with a sibling import inside vfs, over a path provider (EXECUTED, `words_ride_the_shipped_catalogue`).
-- `bun:sqlite` on a stored database made 26 file calls for one table and one row, a read of `/dev/urandom` and one of the folder among them. It was not run through part 4's guard. If the guard refuses it, the test asserts `:memory:` alone and the page says a stored database cannot be opened.
-- What part 3 answers for a path the caller may not see, and so whether the program says "Permission denied" or "No such file or directory". The tests assert the status and the absence of the text.
+- Nothing ran through part 3's and part 4's code, which is not built, nor through a session or a budget of vfs's.
+- `bun:sqlite` on a stored database was run over the prototype of part 4's guard, and not over part 4 as built: 23 verb calls for a table and a row, 6 of them writes and 2 deletes. A second run read the row and added one, and a database never closed was read by a later run (EXECUTED, the verbs probe). If the guard as built refuses it, that is a fault of part 4 and is mended there.
+- Each run that opens a database asks for `/dev/urandom` and is refused (EXECUTED, the verbs probe). Part 6 decision 16 shows no warning for it, which was read and not seen in a `Run`.
+- Whether the program says "Permission denied" or "No such file or directory" of a path was not run by a test. Part 3 decision 20 says the first where the caller may list the file and the second where it holds nothing.
 - A walk by `bun test` from `/`, where `/bin` and the trash are entries.
 - The names probe asked for a chosen list of names. It is not a list of everything Node has.
-- JSX, and TypeScript beyond type annotations.
+- JSX beyond one element, and TypeScript beyond type annotations.
 - macOS and Windows.
 
 ## Choices to confirm
 
-1. **What `bun test` with no file named may run.** The side taken: every test file under the directory that the caller can read, as the program does it (decision 8). The other side refuses it without a file, which protects a caller in a shared folder and departs from `bun`. A refusal can be added later.
+1. **What `bun test` with no file named may run.** The side taken: every test file under the directory, as the program does it, and 1 where one of them cannot be read (decision 8). The other side refuses it without a file, which protects a caller in a shared folder and departs from `bun`. A refusal can be added later.
 2. **Whether JavaScript gets more fuel than other programs.** The side taken: no, one figure for every program, and the page states what it allows. The other side raises it for `js` so that a 20 MiB file can be read as text, at about 100,000 million of fuel, some 25 seconds of one core at the "about five seconds" part 5 reads for the default. It would also let a loop run five times as long. A compiled decoder in wasiverse makes the question go away.
 
 ## One line

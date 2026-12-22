@@ -132,3 +132,45 @@ decode 10 MiB of ASCII in pieces of 8 KiB: exit 0 stopped None out '10485760\n' 
     fuel 2149.5 M, peak 41.0 MiB, calls ['read /work/in.txt']
 hash 10 MiB of bytes: exit 0 stopped None out '64\n' err ''
     fuel 1444.3 M, peak 41.0 MiB, calls ['read /work/in.txt']
+types in s.js under bun: exit 1 stopped None out '' err 'SyntaxError: Missing initializer in const declaration / Expected a semicolon or an implicit semicolon after a statement, but found none / at __oxc_transpile (native) / at'
+    fuel 47.7 M, peak 9.1 MiB, calls ['stat /work/s.js', 'read /work/s.js']
+types in s.mjs under bun: exit 1 stopped None out '' err 'SyntaxError: Missing initializer in const declaration / Expected a semicolon or an implicit semicolon after a statement, but found none / at __oxc_transpile (native) / at'
+    fuel 47.7 M, peak 9.1 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs']
+types in s.ts under bun: exit 0 stopped None out '42\n' err ''
+    fuel 47.9 M, peak 9.1 MiB, calls ['stat /work/s.ts', 'read /work/s.ts']
+types in s.ts under node: exit 0 stopped None out '42\n' err ''
+    fuel 47.9 M, peak 9.1 MiB, calls ['stat /work/s.ts', 'read /work/s.ts']
+types in an imported m.js under bun: exit 1 stopped None out '' err 'SyntaxError: missing initializer for variable / at /work/m.js:1:8 / at __eval_code (native) / at runScriptFile (<wasiverse-bootstrap>:1583:48) / at __wasiverse_main (<was'
+    fuel 48.0 M, peak 9.1 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs', 'stat /work/m.js', 'read /work/m.js']
+types in bun -e: exit 0 stopped None out '42\n' err ''
+    fuel 47.5 M, peak 9.1 MiB, calls []
+types in bun's input: exit 0 stopped None out '42\n' err ''
+    fuel 47.6 M, peak 9.1 MiB, calls []
+types in node -e: exit 1 stopped None out '' err 'SyntaxError: missing initializer for variable / at /work/eval.js:1:8 / at __eval_code (native) / at evalSnippet (<wasiverse-bootstrap>:1565:44) / at __wasiverse_main (<wa'
+    fuel 47.4 M, peak 9.1 MiB, calls []
+import ./x beside x.jsx: exit 1 stopped None out '' err "Error: open '/work/x': No such file or directory / at __fs_read (native) / at readFileSync (<wasiverse-bootstrap>:556:84) / at __load_module_source (<wasiverse-bootstrap>"
+    fuel 48.6 M, peak 9.1 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs', 'stat /work/x', 'stat /work/x.ts', 'stat /work/x.tsx', 'stat /work/x.js', 'stat /work/x.mjs', 'stat /work/x.cjs', 'stat /work/x.json', 'stat /work/x/index.ts', 'stat /work/x/index.js', 'read /work/x']
+import of a .js that sets module.exports: exit 1 stopped None out '' err "SyntaxError: Could not find export 'default' in module '/work/x.js' / at __eval_code (native) / at runScriptFile (<wasiverse-bootstrap>:1583:48) / at __wasiverse_main (<w"
+    fuel 47.9 M, peak 9.1 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs', 'stat /work/x.js', 'read /work/x.js']
+import with no name of a .cjs: exit 1 stopped None out '' err 'ReferenceError: exports is not defined'
+    fuel 47.9 M, peak 9.1 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs', 'stat /work/x.cjs', 'read /work/x.cjs']
+require of a .js that exports: exit 1 stopped None out '' err 'SyntaxError: unsupported keyword: export / at <input>:3:1 / at Function (native) / at loadCommonJs (<wasiverse-bootstrap>:1552:88) / at require (<wasiverse-bootstrap>:153'
+    fuel 48.1 M, peak 9.1 MiB, calls ['stat /work/s.js', 'read /work/s.js', 'stat /work/x.js', 'read /work/x.js']
+await below a comment naming require(: exit 1 stopped None out '' err "SyntaxError: expecting ';' / at <input>:4:7 / at Function (native) / at runScriptFile (<wasiverse-bootstrap>:1579:90) / at __wasiverse_main (<wasiverse-bootstrap>:1736:37"
+    fuel 47.7 M, peak 9.1 MiB, calls ['stat /work/s.js', 'read /work/s.js']
+a throw in an ES module file: exit 1 stopped None out '1\n' err 'Error: boom'
+    fuel 47.9 M, peak 9.1 MiB, calls ['stat /work/s.mjs', 'read /work/s.mjs']
+a throw in a CommonJS file: exit 1 stopped None out '1\n' err 'Error: boom / at anonymous (<input>:4:11) / at runScriptFile (<wasiverse-bootstrap>:1580:78) / at __wasiverse_main (<wasiverse-bootstrap>:1736:37)'
+    fuel 47.9 M, peak 9.1 MiB, calls ['stat /work/s.cjs', 'read /work/s.cjs']
+the code of each import error: exit 0 stopped None out "ENOENT open '/work/no': No such file or directory\nundefined Cannot find module 'no'\n" err ''
+    fuel 48.7 M, peak 9.1 MiB, calls ['stat /work/no', 'stat /work/no.ts', 'stat /work/no.tsx', 'stat /work/no.js', 'stat /work/no.mjs', 'stat /work/no.cjs', 'stat /work/no.json', 'stat /work/no/index.ts', 'stat /work/no/index.js', 'read /work/no']
+bun test over four folders: exit 0 stopped None out 'hidden\nin node_modules\n(pass) one\n1 pass, 0 fail\n' err ''
+    fuel 50.1 M, peak 9.1 MiB, calls ['list /work', 'stat /work/.h', 'stat /work/.h', 'list /work/.h', 'stat /work/.h/c.spec.mjs', 'stat /work/a', 'stat /work/a.test.js', 'stat /work/d.test.cjs', 'stat /work/node_modules', 'stat /work/node_modules', 'list /work/node_modules', 'stat /work/node_modules/p', 'stat /work/node_modules/p', 'list /work/node_modules/p', 'stat /work/node_modules/p/b.test.js', 'stat /work/.h/c.spec.mjs', 'read /work/.h/c.spec.mjs', 'stat /work/a.test.js', 'read /work/a.test.js', 'stat /work/node_modules/p/b.test.js', 'read /work/node_modules/p/b.test.js']
+bun test, one file of two not readable: exit 1 stopped None out '' err "Error: open '/work/unreadable.test.js': Permission denied"
+    fuel 48.6 M, peak 9.1 MiB, calls ['list /work', 'stat /work/a', 'stat /work/a.test.js', 'stat /work/unreadable.test.js', 'stat /work/a.test.js', 'read /work/a.test.js', 'stat /work/unreadable.test.js', 'read /work/unreadable.test.js']
+bun test, no test file: exit 0 stopped None out '0 pass, 0 fail\n' err ''
+    fuel 47.5 M, peak 9.1 MiB, calls ['list /work', 'stat /work/a']
+a loop after a line, 100 M of fuel: exit None stopped out of fuel out '1\n' err ''
+    fuel 100.0 M, peak 9.1 MiB, calls []
+decode 4 MiB of two-byte characters: exit 0 stopped None out '2097152\n' err ''
+    fuel 13485.5 M, peak 25.0 MiB, calls ['read /work/in.txt']

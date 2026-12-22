@@ -1,8 +1,8 @@
 # A program runs inside vfs as its caller, within the line's budgets: the plan
 
-A plan, written on 2026-12-16 and rewritten on 2026-12-22, after three things changed: wasiverse 0.1.0 was released, spec 5 was rebuilt so that `/bin` is entries of the root storage, and four rulings were made. It is a draft. Nothing it plans is built, and this text has not been reviewed; [the review](reviews/part-1-spec-review.md) read the plan of 2026-12-16, which git holds. It writes out spec 6 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), "Programs run inside vfs". It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, tag `wasiverse-v0.1.0`, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe under [probes/release-0.1.0/](probes/release-0.1.0/), each beside its output.
+A plan, written on 2026-12-16 and rewritten on 2026-12-22, after three things changed: wasiverse 0.1.0 was released, spec 5 was rebuilt so that `/bin` is entries of the root storage, and four rulings were made. It is a draft. Nothing it plans is built, and this text has not been reviewed as a whole; [the review](reviews/part-1-spec-review.md) read the plan of 2026-12-16, which git holds. It writes out spec 6 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), "Programs run inside vfs". It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, tag `wasiverse-v0.1.0`, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe under [probes/release-0.1.0/](probes/release-0.1.0/), each beside its output.
 
-Parts [2](part-2-vfs-depends-on-wasiverse-and-a-programs-files-are-found-in-a-local-store.md) and [9](part-9-python3-runs-a-script-with-numpy-and-pandas-and-one-stored-file-imports-another.md) are revised to this plan. The other parts still hold their text of 2026-12-18; where one disagrees with this plan, this plan stands, and "What changes in each part" below says where. Each is revised before it is built.
+Parts 2 to 6, 9 and 11 were rewritten to this plan on 2026-12-22 and each was reviewed in two rounds; parts 8, 10, 12 and 13 are being rewritten. Where a rewritten part and this plan differ, the part stands, since it was checked later and by more probes. Part 14 holds its text of 2026-12-18.
 
 ## The outcome wanted
 
@@ -18,8 +18,8 @@ $ echo '{"a": 41}' | jq '.a + 1'
 42
 $ node s.mjs                       # imports m.mjs beside it
 42
-$ ls /bin | grep -c .              # 111 shell words and 31 wasiverse words, every program downloaded
-142
+$ ls /bin | grep -c .              # 111 shell words and 30 wasiverse words, every program downloaded
+141
 $ cat /bin/jq                      # jq's manual, as wasiverse ships it
 ```
 
@@ -34,7 +34,7 @@ A prototype in one file over the tree as it stands printed the answers above (EX
 
 - **wasiverse**: the project outside this repository that runs WebAssembly programs, a core dependency by ruling 73. Release 0.1.0 is on the package index.
 - **A program**: one of the nine programs of wasiverse's catalogue (`python`, `js`, `perl`, `jq`, `awk`, `utils`, `sqlite3`, `rg`, `sed`), or a stored module.
-- **A wasiverse word**: the name or an alias of a program, 31 in all, `python3`, `node` and `bun` among them.
+- **A wasiverse word**: the name or an alias of a program, 31 in all, `python3`, `node` and `bun` among them. Thirty are served: `utils`, which runs any of its program's words by name, is not, since it would run a word whose own entry was closed (part 6).
 - **A shell word**: a command vfs's own shell runs. 112 are in `/bin` today; `sed` is the one name that is also a wasiverse word.
 - **A run**: one call of wasiverse for one `exec`. It ends in one `Completed`.
 - **The provider**: the object vfs hands wasiverse as the file system of a run. It answers each file call by a verb as the caller.
@@ -108,7 +108,8 @@ Measured on wasiverse 0.1.0 with its 90 bundled packages (EXECUTED, `what_a_fork
 | Starting `print(1)` | 0.20 s | 0.31 s | 0.55 s |
 | Starting `import pandas` | 1.12 s | 0.29 s | 0.62 s |
 | Instructions for `import pandas` | 4,786 million | 2.9 million | 3.5 million |
-| Memory of one run | 40 MiB, 68 with pandas | 68 MiB | 237 MiB |
+| Memory of one run, the program's own | 40 MiB, 68 with pandas | 68 MiB | 237 MiB |
+| Memory one live run adds to the host | 15 MiB | not measured | 475 to 490 MiB, about 750 at the 512 MiB limit |
 | Longest gap of the event loop, one run and eight | 3 ms, 5 ms | 31 ms, 100 ms | 113 ms, 503 ms |
 
 What follows, decided in part 9 unless another part is named:
@@ -118,7 +119,7 @@ What follows, decided in part 9 unless another part is named:
 - **A program's memory is a budget of its own, 512 MiB by default** (part 5). At the shell's 256 MiB a fork has 19 MiB to work in, and reading 100,000 rows of CSV failed with "out of memory"; at 512 MiB 300,000 rows ran, at a peak of 284 MiB (EXECUTED).
 - **A stored file can no longer stand in for a missing optional dependency of pandas at import.** A stored `pyarrow.py` ran inside `import pandas` with no image and did not run with one (EXECUTED).
 - **The gap of the loop is wasiverse's to close.** The image is copied for each run while Python's interpreter lock is held (READ, wasiverse `crates/wasiverse-py/src/front.rs:684-687`, `crates/wasiverse-core/src/snapshot.rs:125`), so a thread of vfs's own does not help (EXECUTED). It is the first ask below.
-- **Nearly all of a start is setup, not Python** (EXECUTED, `where_a_python_start_spends_its_time`). `print(1)` is 0.6 ms as a turn of an open session, 191 ms as a run with no image and 497 ms as a fork of the every-package image. Almost all of the 191 ms is the check of the program's files, 203 MB read and hashed on every run. The other 306 ms is the image copied whole three times: 182,214 page faults, where one copy makes 60,737. A `print(1)` changes 245 of the image's 60,736 pages, 1.0 MiB, and a small pandas job 4.7 MiB. Asks 1 and 2 below remove both costs, and with them most of a fork's 237 MiB.
+- **Nearly all of a start is setup, not Python** (EXECUTED, `where_a_python_start_spends_its_time`). `print(1)` is 0.6 ms as a turn of an open session, 191 ms as a run with no image and 497 ms as a fork of the every-package image. Almost all of the 191 ms is the check of the program's files, 203 MB read and hashed on every run. The other 306 ms is the image copied whole three times: 182,214 page faults, where one copy makes 60,737. A `print(1)` changes 245 of the image's 60,736 pages, 1.0 MiB, and a small pandas job 4.7 MiB. Asks 1 and 2 below remove both costs, and with them most of what a fork holds: 237 MiB of its own, and a second copy of the image that wasiverse keeps until the run ends, so about 475 MiB of the host's memory for one idle fork.
 
 ## The parts
 
@@ -146,7 +147,7 @@ Parts 2 to 6, 9 and 11 are the core: the 0.1.0 promise is false without any of t
 1. **Spec 5 lands first**, by pull request 142 and then its follow-up, 143. Part 6 adds to the catalogue they build.
 2. **Part 2.** It can be built now on a branch from spec 5's head: the release it waited for is on the package index.
 3. **Parts 3, 4 and 5**, in that order; 5 can be written beside 4.
-4. **Part 6**, the first a caller can see. It serves 24 words of six programs: every wasiverse word but `sed`, Python's two and JavaScript's four.
+4. **Part 6**, the first a caller can see. It serves 23 words of six programs: every wasiverse word but `utils`, which is never served, `sed`, Python's two and JavaScript's four.
 5. **Parts 9 and 11**, side by side. Part 9 adds `python` and `python3`, and part 11 adds `node`, `bun`, `js` and `qjs`. Part 11 has no code of its own, so it is tests and pages.
 6. **Parts 8, 10, 12 and 13**, in any order. **Part 14** follows 13 and waits on spec 3's second half: a policy that asks, the stored job and its resume.
 
@@ -161,10 +162,10 @@ The numbers are the decisions of each part's text of 2026-12-18.
 | All | wasiverse's names as released: `deadline_s` is `timeout_s`, `fuel` is `max_fuel`, `memory_bytes` is `max_memory_bytes`, `output_bytes` is `max_output_bytes`, `max_tool_calls` is `max_tool_requests`, `host` is `on_host_call`, `NotInstalled` is `NotDownloaded`, `installed` is `downloaded`, `trapped` is `stopped`, `WASIVERSE_ARTIFACTS` is `WASIVERSE_STORE`. |
 | 3 | Decision 4, the caller's context, holds with no hop. A `FileNotFoundError` with no number now reaches the program as a missing file. The rest stands. |
 | 4 | Stands. `open(path, "w")` still sends a write of 0 bytes before the body (EXECUTED), so the rule for it is still needed. |
-| 5 | 6: a program's memory is its own budget, `program_memory_bytes`, 512 MiB, and the shell's `module_memory_bytes` is the shell's alone. 13: the count of runs alive at once stays, and its reason is memory, the count times that budget; wasiverse sets no count unless pooling is asked for, which vfs does not ask. 15 and 18: one loop, so the deadline cancels the run's task directly. 18 and 23: no `PoolExhausted`. |
+| 5 | 6: a program's memory is its own budget, `program_memory_bytes`, 512 MiB, and the shell's `module_memory_bytes` is the shell's alone. 13: the count of runs alive at once stays, at 4, and its reason is memory: the count times that budget and the second copy of the image a run holds; wasiverse sets no count unless pooling is asked for, which vfs does not ask. 15 and 18: one loop, so the deadline cancels the run's task directly. 18 and 23: no `PoolExhausted`. |
 | 6 | 1 to 6 and 21 are replaced: a wasiverse word is a `ShippedWord` that names its program, added to the shipped catalogue where the program is downloaded, and the posture and the grants at the entry decide who runs it, as for a shell word. 8 is met by the tree. 9 loses its last row. 10, 17 and 18 lose the pool, the loops and `LoopHop`. 11: the one call stands, on the file system's loop. It gains from part 7 the manual, `wasiverse.manual(word)`, as the entry's text. |
 | 7 | Withdrawn. |
-| 8 | 4 and 5: `sed` becomes a `ShippedWord` that names a program, so `/bin` holds 142 entries before and after. |
+| 8 | 4 and 5: `sed` becomes a `ShippedWord` that names a program, so `/bin` holds 141 entries before and after. |
 | 10 | 1: the words a `#!` line may name are the catalogue's entries that name a program. |
 | 11 | 1: the row stays empty. 12 and 19 to 23 are replaced: the release holds the program and the import of a sibling file, so nothing waits. A package named by its bare name answers the program's own "Cannot find module", status 1 (EXECUTED), and the pages say no package can be installed. |
 | 12 | 14: the compile runs on a worker of wasiverse's. wasiverse now bounds a module's size and its cost to compile (`max_wasm_bytes`, `max_wasm_function_cost`), which 4 and 21 are read again against. |
@@ -182,20 +183,23 @@ The multiplier is the verb call: about 150,000 a day, about 20 a second at peak.
 | `sed`, part 8 | 150,000 × 0.65 at most | 97,500 runs a day at most |
 | Bytes hashed | 1,500 × 203 MB, since each Python run checks its files again (EXECUTED) | about 300 GB a day, under 0.2 s a run |
 | The loop, held by a fork | 0.2 a second × 0.11 s | 2% of the peak hour; about two calls wait up to 0.11 s behind each Python run |
-| Memory of runs | 8 at once × 512 MiB | 4 GiB at the ceiling, 1.9 GiB for eight idle forks, and 237 MiB for the image itself |
+| Memory of runs | 4 at once (part 5's `program_runs`) × about 750 MiB of the host's memory | about 3 GiB at the ceiling, 1.9 GiB for four idle forks, and 237 MiB for the image itself (EXECUTED, `what_a_live_run_holds_of_the_hosts_memory`) |
 
 - **No verb call downloads anything.**
 - **No lock and no transaction is held across a run.** Each file call commits on its own.
-- **Nothing is added to an index pass, a rebuild or a listing.** The 31 words are at most 31 small rows of `/bin`, written once.
+- **Nothing is added to an index pass, a rebuild or a listing.** The 30 words are at most 30 small rows of `/bin`, written once.
 - **Tests count, never time.**
 
 ## What vfs asks of wasiverse
 
 None of these blocks a part. wasiverse is changed by its own work, where 1 and 2 are being fixed as of 2026-12-22. The release that holds them moves part 2's pin, and part 5's and part 9's figures of memory and time are measured again on it.
 
-1. **Map a snapshot copy-on-write into each new instance, as a start with no snapshot already maps Python's own starting memory, so that no start copies it.** Today each start copies the image three times, the first under the interpreter lock: one fork of the every-package image held the event loop for 113 ms and eight for up to 503 ms (EXECUTED). Mapping the image and writing the pages a `print(1)` changes took 0.4 ms outside wasiverse (EXECUTED).
+1. **Map a snapshot copy-on-write into each new instance, as a start with no snapshot already maps Python's own starting memory, so that no start copies it.** Today each start copies the image three times, the first under the interpreter lock: one fork of the every-package image held the event loop for 113 ms and eight for up to 503 ms (EXECUTED). Mapping the image and writing the pages a `print(1)` changes took 0.4 ms outside wasiverse (EXECUTED). A second copy of the image also stays until the run ends, which doubles what a live fork holds of the host's memory.
 2. **Check a program's files once for each path and stat stamp in a process**, so a Python run does not read and hash 203 MB each time. The price is that a file altered with its size and times kept is not noticed until the process restarts.
 3. **Let the downloader trust the machine's certificates.** `wasiverse download` failed with `UnknownIssuer` behind a proxy whose certificate the machine trusts; files fetched by other means and handed to `from_dir=` worked (EXECUTED).
+4. **Let a program open any name its provider serves.** wasiverse refuses a name with a colon or a backslash, a Windows device name such as `aux.py`, and a name ending in a dot or a space, before the provider is asked. A program lists `/work/10:30.log` and cannot open it, and `du` of its folder ends with no total (EXECUTED, part 3).
+5. **Let `rg` see that its standard input is connected.** `cat log | rg x` searches the working directory and not the pipe; `rg x -` reads it (EXECUTED, part 6).
+6. **Three of JavaScript, none blocking** (EXECUTED, part 11): a compiled decoder and encoder of UTF-8, since `readFileSync(p, "utf8")` costs about 4,800 million of fuel a MiB; a `#!` line skipped in a CommonJS file as it is in an ES module; and a status of 13 where a top-level `await` never settles. The `bun` manual also says every file is read as TypeScript, which is true only of `.ts`, `.tsx` and `.jsx` files.
 
 ## What is left out, and where it goes
 

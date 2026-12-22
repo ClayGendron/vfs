@@ -45,6 +45,8 @@ class Files:
         self.calls.append(f"read {path}")
         if path not in self.files:
             raise FileNotFoundError(path)
+        if path.endswith("/unreadable.test.js"):
+            raise PermissionError(errno.EACCES, "refused")
         return self.files[path]
 
     async def write(self, path: str, data: bytes) -> None:
@@ -258,6 +260,62 @@ async def main() -> None:
             + 'console.log(require("crypto").createHash("sha256").update(fs.readFileSync("in.txt")).digest("hex").length)',
         ],
         {"/work/in.txt": lines[: 10 << 20]},
+    )
+    types = b"const n: number = 41; console.log(n + 1)"
+    for word, name in (("bun", "s.js"), ("bun", "s.mjs"), ("bun", "s.ts"), ("node", "s.ts")):
+        await show(f"types in {name} under {word}", [name], {f"/work/{name}": types}, word=word)
+    await show(
+        "types in an imported m.js under bun",
+        ["s.mjs"],
+        {"/work/s.mjs": b'import "./m.js"', "/work/m.js": types},
+        word="bun",
+    )
+    await show("types in bun -e", ["-e", types.decode()], word="bun")
+    await show("types in bun's input", [], stdin=types, word="bun")
+    await show("types in node -e", ["-e", types.decode()])
+    await show("import ./x beside x.jsx", ["s.mjs"], {"/work/s.mjs": b'import "./x"', "/work/x.jsx": b"1"})
+    await show(
+        "import of a .js that sets module.exports",
+        ["s.mjs"],
+        {"/work/s.mjs": b'import x from "./x.js"', "/work/x.js": b"module.exports = 1"},
+    )
+    await show(
+        "import with no name of a .cjs",
+        ["s.mjs"],
+        {"/work/s.mjs": b'import "./x.cjs"', "/work/x.cjs": b"exports.a = 1"},
+    )
+    await show(
+        "require of a .js that exports",
+        ["s.js"],
+        {"/work/s.js": b'require("./x.js")', "/work/x.js": b"export const a = 1"},
+    )
+    await show("await below a comment naming require(", ["s.js"], {"/work/s.js": b"// no require( here\nawait 1"})
+    await show("a throw in an ES module file", ["s.mjs"], {"/work/s.mjs": b"console.log(1);\nthrow new Error('boom')"})
+    await show("a throw in a CommonJS file", ["s.cjs"], {"/work/s.cjs": b"console.log(1);\nthrow new Error('boom')"})
+    await show(
+        "the code of each import error",
+        ["-e", 'for (const n of ["./no", "no"]) try { require(n) } catch (e) { console.log(e.code, e.message) }'],
+    )
+    one = b"const { test, expect } = require('bun:test'); test('one', () => expect(1).toBe(1))"
+    spread = {
+        "/work/a.test.js": one,
+        "/work/node_modules/p/b.test.js": b"console.log('in node_modules')",
+        "/work/.h/c.spec.mjs": b"console.log('hidden')",
+        "/work/d.test.cjs": b"console.log('cjs')",
+    }
+    await show("bun test over four folders", ["test"], spread, word="bun")
+    await show(
+        "bun test, one file of two not readable",
+        ["test"],
+        {"/work/a.test.js": one, "/work/unreadable.test.js": one},
+        word="bun",
+    )
+    await show("bun test, no test file", ["test"], word="bun")
+    await show("a loop after a line, 100 M of fuel", ["-e", "console.log(1); for (;;) {}"], max_fuel=100_000_000)
+    await show(
+        "decode 4 MiB of two-byte characters",
+        ["-e", fs + 'console.log(fs.readFileSync("in.txt", "utf8").length)'],
+        {"/work/in.txt": "é".encode() * (2 << 20)},
     )
 
 

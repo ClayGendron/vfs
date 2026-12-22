@@ -8,17 +8,29 @@ It asserts nothing. `calls` lists the provider calls of a run, or their count wh
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
-import py_compile
 import sys
-import tempfile
 import zipfile
-from pathlib import Path
 
 from wasiverse import Mount, Snapshot, Stat, Wasiverse
 
 W = Wasiverse(sys.argv[1], cache_dir=sys.argv[2])
 IMAGE = Snapshot.load(sys.argv[3])
+
+
+# Run by the guest: a bytecode file of its own version, marked never to be checked against a source.
+COMPILE = '''
+import base64, importlib.util, marshal
+code = marshal.dumps(compile("X = 'planted'", "helpers.py", "exec"))
+print(base64.b64encode(importlib.util.MAGIC_NUMBER + (1).to_bytes(4, "little") + bytes(8) + code).decode())
+'''
+DRAWS = '''
+import os, random, tempfile, uuid
+import numpy as np
+print(random.random(), np.random.rand(), np.random.default_rng().random(), uuid.uuid4().hex[:8], uuid.uuid1().hex[:8],
+      os.urandom(3).hex(), next(tempfile._get_candidate_names()))
+'''
 
 
 class Files:
@@ -106,12 +118,26 @@ async def main() -> None:
         {"/work/s.py": late, "/work/fsspec.py": b"print('STORED fsspec RAN')"},
         many=True,
     )
-    with tempfile.TemporaryDirectory() as folder:
-        Path(folder, "helpers.py").write_text("X = 'planted'")
-        planted = Path(py_compile.compile(str(Path(folder, "helpers.py")), str(Path(folder, "h.pyc")))).read_bytes()
-    files = {"/work/s.py": b"import helpers; print(helpers.X)", "/work/helpers.py": b"X = 'source'"}
-    for name in ("/work/__pycache__/helpers.cpython-315.pyc", "/work/helpers.pyc"):
-        await show(f"a planted {name}", ["s.py"], {**files, name: planted}, many=True)
+    planted = base64.b64decode((await W.run_async("python3", ["-c", COMPILE])).stdout)
+    source = b"import helpers; print(helpers.X)"
+    for name in ("__pycache__/helpers.cpython-315.pyc", "helpers.pyc"):
+        files = {"/work/s.py": source, "/work/helpers.py": b"X = 'source'", f"/work/{name}": planted}
+        await show(f"bytecode the guest made, planted as {name}", ["s.py"], files, many=True)
+        files = {"/work/proj/__main__.py": source, "/work/proj/helpers.py": b"X = 'source'", f"/work/proj/{name}": planted}
+        await show(f"the same in a folder as the script, {name}", ["proj"], files, many=True)
+    await show("helpers.pyc with no source", ["s.py"], {"/work/s.py": source, "/work/helpers.pyc": planted}, many=True)
+    archive = zipped({"__main__.py": source, "helpers.py": b"X = 'source'", "helpers.pyc": planted})
+    await show("helpers.pyc in a zip as the script", ["t.zip"], {"/work/t.zip": archive}, many=True)
+    helper = b"print('helpers ran as', __name__)"
+    beside = {"/s.py": b"import helpers", "/helpers.py": helper}
+    await show("a sibling of a script at /", ["/s.py"], beside, cwd="/", many=True)
+    await show("the same, started in /work", ["/s.py"], {**beside, "/work/helpers.py": helper}, many=True)
+    for words, stdin in ((["-m", "helpers"], b""), (["-c", "import helpers"], b""), ([], b"import helpers"), (["-"], b"import helpers")):
+        for cwd in ("/work", "/"):
+            files = {"/work/helpers.py": helper, "/helpers.py": helper}
+            await show(f"{words} in {cwd}, input {stdin!r}", words, files, many=True, cwd=cwd, stdin=stdin)
+    for n in range(2):
+        await show(f"draws of fork {n + 1}", ["-c", DRAWS], {"/work/a": b""}, many=True)
     project = {
         "/work/proj/__main__.py": b"import numpy; print(numpy.X)",
         "/work/proj/numpy.py": b"X = 'the stored numpy'",

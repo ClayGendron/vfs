@@ -1,0 +1,8 @@
+loading the saved image: 1.32 s, longest gap of the loop 2 ms, at its peak 273 MiB more, 237 MiB more after
+checking it: 0.28 s, longest gap of the loop 127 ms, at its peak 274 MiB more, 0 MiB more after
+checking it again: 0.30 s, longest gap of the loop 126 ms, at its peak 274 MiB more, 0 MiB more after
+making one: 12.51 s, longest gap of the loop 7 ms, at its peak 609 MiB more, 254 MiB more after
+the one made: 248,774,656 bytes, taken by a run: exit 0
+a waiter whose deadline passes, on a loop then closed: timed out; the load cancelled: False, done: False
+two loops that waited for the one load, each running a fork: [b'True\n', b'True\n'] | loads made on ['vfs-python-image']
+a load that fails, for a cancelled waiter and two others: ['CancelledError', 'RuntimeError', 'RuntimeError']

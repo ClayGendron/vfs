@@ -16,10 +16,42 @@ stored random, json, numpy, pandas and matplotlib: exit 0 "{'lib', 'python315.zi
     calls 8
 a stored fsspec.py asked for later: exit 0 'STORED fsspec RAN\nImportError' 
     calls 17
-a planted /work/__pycache__/helpers.cpython-315.pyc: exit 0 'source' 
+bytecode the guest made, planted as __pycache__/helpers.cpython-315.pyc: exit 0 'source' 
     calls 14
-a planted /work/helpers.pyc: exit 0 'source' 
+the same in a folder as the script, __pycache__/helpers.cpython-315.pyc: exit 0 'source' 
+    calls 10
+bytecode the guest made, planted as helpers.pyc: exit 0 'source' 
     calls 14
+the same in a folder as the script, helpers.pyc: exit 0 'source' 
+    calls 10
+helpers.pyc with no source: exit 1 '' ModuleNotFoundError: No module named 'helpers'. Site initialization is disabled, did you forget to add the site-packages directory to sys.path or to e
+    calls 15
+helpers.pyc in a zip as the script: exit 0 'planted' 
+    calls 7
+a sibling of a script at /: exit 1 '' ModuleNotFoundError: No module named 'helpers'. Site initialization is disabled, did you forget to add the site-packages directory to sys.path or to e
+    calls 10
+the same, started in /work: exit 1 '' ModuleNotFoundError: No module named 'helpers'. Site initialization is disabled, did you forget to add the site-packages directory to sys.path or to e
+    calls 11
+['-m', 'helpers'] in /work, input b'': exit 0 'helpers ran as __main__' 
+    calls 7
+['-m', 'helpers'] in /, input b'': exit 1 '' /usr/local/bin/python.wasm: No module named helpers
+    calls 0
+['-c', 'import helpers'] in /work, input b'': exit 0 'helpers ran as helpers' 
+    calls 7
+['-c', 'import helpers'] in /, input b'': exit 1 '' ModuleNotFoundError: No module named 'helpers'. Site initialization is disabled, did you forget to add the site-packages directory to sys.path or to e
+    calls 1
+[] in /work, input b'import helpers': exit 0 'helpers ran as helpers' 
+    calls 7
+[] in /, input b'import helpers': exit 1 '' ModuleNotFoundError: No module named 'helpers'. Site initialization is disabled, did you forget to add the site-packages directory to sys.path or to e
+    calls 0
+['-'] in /work, input b'import helpers': exit 0 'helpers ran as helpers' 
+    calls 7
+['-'] in /, input b'import helpers': exit 1 '' ModuleNotFoundError: No module named 'helpers'. Site initialization is disabled, did you forget to add the site-packages directory to sys.path or to e
+    calls 0
+draws of fork 1: exit 0 '0.3108522965006373 0.08993789591652934 0.36345790379135146 1d5a5d15 9164dda9 166970 9797_yk8' 
+    calls 25
+draws of fork 2: exit 0 '0.26811981112049854 0.09577268465570044 0.6804865311641425 81bf4c3c 91afcb5d 0abf08 o7djgpu2' 
+    calls 25
 a folder as the script: exit 1 '' AttributeError: module 'numpy' has no attribute 'X'
     calls 9
 a zip as the script: exit 1 '' AttributeError: module 'numpy' has no attribute 'X'

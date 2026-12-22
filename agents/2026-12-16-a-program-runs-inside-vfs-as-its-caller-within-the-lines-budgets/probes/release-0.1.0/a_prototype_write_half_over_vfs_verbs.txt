@@ -13,8 +13,20 @@
     /work/e.txt: v1, 1 versions, text, executable False: ''
 --- python: append, another caller's append in between, then a rewrite
     exit 0 stopped None stdout "[Errno 72] Stale file handle: 'a.txt'\n" stderr ''
-    verbs {'stat': 3, 'read': 1, 'write': 1}: [('stat', '/work'), ('read', '/work/a.txt'), ('stat', '/work/a.txt'), ('write', '/work/a.txt'), ('stat', '/work/a.txt')]
+    verbs {'stat': 3, 'read': 1, 'write': 2}: [('stat', '/work'), ('read', '/work/a.txt'), ('stat', '/work/a.txt'), ('write', '/work/a.txt'), ('write', '/work/a.txt'), ('stat', '/work/a.txt')]
     /work/a.txt: v5, 5 versions, text, executable True: 'theirs\ntheirs too\nmine\n'
+--- python: read, append, then open('log','w').close()
+    exit 0 stopped None stdout '' stderr ''
+    verbs {'stat': 3, 'read': 1, 'write': 2}: [('stat', '/work'), ('read', '/work/log'), ('stat', '/work/log'), ('write', '/work/log'), ('stat', '/work/log'), ('write', '/work/log')]
+--- python: read, append, then import os; os.replace('log','log.1')
+    exit 0 stopped None stdout '' stderr ''
+    verbs {'stat': 2, 'read': 1, 'write': 1, 'move': 1}: [('stat', '/work'), ('read', '/work/log'), ('stat', '/work/log'), ('write', '/work/log'), ('move', '/work/log', '/work/log.1')]
+--- python: read, append, then import os; os.remove('log')
+    exit 0 stopped None stdout '' stderr ''
+    verbs {'stat': 3, 'read': 1, 'write': 1, 'delete': 1}: [('stat', '/work'), ('read', '/work/log'), ('stat', '/work/log'), ('write', '/work/log'), ('stat', '/work/log'), ('delete', '/work/log')]
+--- python: four appends in one open, another caller's append after the first
+    exit 0 stopped None stdout '' stderr ''
+    verbs {'stat': 2, 'write': 5}: [('stat', '/work'), ('stat', '/work/a.txt'), ('write', '/work/a.txt'), ('write', '/work/a.txt'), ('write', '/work/a.txt'), ('write', '/work/a.txt'), ('write', '/work/a.txt')]
 --- python: append to a file that is absent, nothing written
     exit 0 stopped None stdout '' stderr ''
     verbs {'stat': 3, 'write': 1}: [('stat', '/work'), ('stat', '/work/log'), ('stat', '/work'), ('write', '/work/log')]
@@ -22,6 +34,30 @@
 --- python: a reader opened before a write in the middle
     exit 0 stopped None stdout "b't__irs' b't__irs'\n" stderr ''
     verbs {'stat': 2, 'read': 3, 'write': 1}: [('stat', '/work'), ('read', '/work/a.txt'), ('stat', '/work/a.txt'), ('read', '/work/a.txt'), ('write', '/work/a.txt'), ('read', '/work/a.txt')]
+--- python: open 3 MiB `r+` and read 100 bytes in two places, holding at most 1 MiB
+    exit 0 stopped None stdout '100\n' stderr ''
+    verbs {'stat': 2, 'read': 2}: [('stat', '/work'), ('stat', '/work/big.txt'), ('read', '/work/big.txt'), ('read', '/work/big.txt')]
+--- perl: 300,000 bytes over a good file, holding at most 100,000
+    exit 0 stopped None stdout 'saved' stderr ''
+    verbs {'stat': 3}: [('stat', '/work'), ('stat', '/work/good.txt'), ('stat', '/work/good.txt')]
+    refused [('not saved', 'vfs.budget_exhausted')] faults ()
+    /work/good.txt: v1, 1 versions, text, executable False: 'good bytes'
+--- python: the same
+    exit 1 stopped None stdout '' stderr ['OSError: [Errno 22] File too large']
+    verbs {'stat': 2}: [('stat', '/work'), ('stat', '/work/good.txt')]
+    refused [('not saved', 'vfs.budget_exhausted')] faults ()
+--- python: a rename into a missing folder
+    exit 0 stopped None stdout "[Errno 44] No such file or directory: 't9' -> 'no/x'\n" stderr ''
+    verbs {'stat': 3, 'write': 1, 'move': 1}: [('stat', '/work'), ('stat', '/work/t9'), ('stat', '/work'), ('write', '/work/t9'), ('move', '/work/t9', '/work/no/x')]
+--- python: /dev/null
+    exit 0 stopped None stdout '1\n' stderr ''
+    verbs {'stat': 1}: [('stat', '/work')]
+--- awk: /dev/null
+    exit 0 stopped None stdout '' stderr ''
+    verbs {'stat': 1}: [('stat', '/work')]
+--- node: /dev/null
+    exit 0 stopped None stdout '' stderr ''
+    verbs {'stat': 1}: [('stat', '/work')]
 --- python: write, flush, stat and read back before the close
     exit 0 stopped None stdout '3 abc\n' stderr ''
     verbs {'stat': 3, 'write': 1}: [('stat', '/work'), ('stat', '/work/p'), ('stat', '/work'), ('write', '/work/p')]
@@ -41,7 +77,7 @@
 --- python: save by a temporary file and os.replace, the target never read
     exit 0 stopped None stdout '' stderr ''
     verbs {'stat': 3, 'write': 1, 'move': 1, 'copy': 1, 'delete': 1}: [('stat', '/work'), ('stat', '/work/.tmp'), ('stat', '/work'), ('write', '/work/.tmp'), ('move', '/work/.tmp', '/work/a.txt'), ('copy', '/work/.tmp', '/work/a.txt'), ('delete', '/work/.tmp')]
-    /work/a.txt: v7, 7 versions, text, executable True: 'new body\n'
+    /work/a.txt: v13, 13 versions, text, executable True: 'new body\n'
     /work/.tmp: absent
 --- python: a missing folder, a read-only file, a folder with no right to create
     exit 0 stopped None stdout "[Errno 44] No such file or directory: 'no/x'\n[Errno 2] Permission denied: '/ro/r.txt'\n[Errno 2] Permission denied: '/ro/new'\n[Errno 44] No such file or directory: '/hidden/x'\n" stderr ''
@@ -49,4 +85,19 @@
 --- python: at the rung `add`: append to another's file, overwrite it, make a file, overwrite it
     exit 0 stopped None stdout "[Errno 2] Permission denied: '/adds/log'\n" stderr ''
     verbs {'stat': 1}: [('stat', '/work')]
-  
+    /adds/log: v2, 2 versions, text, executable False: 'theirs\nmine\n'
+    /adds/own: v2, 2 versions, text, executable False: '2'
+--- python: at the rung `contribute`: save by a temporary file over another's file, never read
+    exit 0 stopped None stdout '' stderr ''
+    verbs {'stat': 1}: [('stat', '/work')]
+     [('stat', '/work'), ('stat', '/shared/.t'), ('stat', '/shared'), ('write', '/shared/.t'), ('move', '/shared/.t', '/shared/s.txt'), ('copy', '/shared/.t', '/shared/s.txt'), ('delete', '/shared/.t')]
+    /shared/s.txt: v2, 2 versions, text, executable False: 'ann\n'
+    /shared/.t: absent
+    /adds: a move onto another's file, replacing under `absent` ['vfs.permission_denied'], not replacing ['vfs.exists']
+    /shared: a move onto another's file, replacing under `absent` ['vfs.permission_denied'], not replacing ['vfs.exists']
+--- node: writeFileSync into a missing folder
+    exit 1 stopped None stdout '' stderr ['    at __wasiverse_main (<wasiverse-bootstrap>:1730:71)']
+    verbs {'stat': 3}: [('stat', '/work'), ('stat', '/work/no/x'), ('stat', '/work/no')]
+--- python: bytes, text with a NUL, text
+    exit 0 stopped None stdout '' stderr ''
+    verbs {'stat': 5, 'write': 3}: [('stat', '/work'), ('stat', '/work/b1'), ('stat', '/work'), ('write', '/work/b1'), ('stat', '/work/b2'), ('write', '/work/b2'), ('stat', '/work/b3'), ('write', '/work/b3')

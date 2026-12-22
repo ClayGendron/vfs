@@ -1,0 +1,16 @@
+a file read, changed by another caller, then opened to append, and then made whole:
+    set_size 0: <Errno.ESTALE: 72>; close <Errno.ESTALE: 72>; 'THEIRS'; kept [('not saved', 'ESTALE')]
+    set_size 3: <Errno.ESTALE: 72>; close <Errno.ESTALE: 72>; 'THEIRS'; kept [('not saved', 'ESTALE')]
+    a write in the middle: <Errno.ESTALE: 72>; close <Errno.ESTALE: 72>; 'THEIRS'; kept [('not saved', 'ESTALE')]
+    a second open that truncates: <Errno.ESTALE: 72>; close None; 'THEIRS'; kept []
+one reader of each version beside an append: b'v1-AAAA-AAAA' b'v2-BBBB-BBBB+'
+an append beside another caller's change: None True; then a first read of it: b'THEIRS mine' False; and a cut: None None 'THE'
+a file read as absent, made by an append: None then opened to rewrite: opens True
+a file never read, made by an append: None then opened to rewrite: opens True
+a refused sync, then the close: 72 72 'THEIRS'
+one write that fits, one past hold_bytes, a small one, a sync, a close: [5, <Errno.EFBIG: 22>, <Errno.EFBIG: 22>, <Errno.EFBIG: 22>, <Errno.EFBIG: 22>] 'good' [('not saved', 'vfs.budget_exhausted')]
+past hold_bytes, cut to 0, written again: [<Errno.EFBIG: 22>, None, 5, None] 'short' []
+a character across a window's edge, changed in the middle: 1 None True 4 verb calls
+a caller's file moved over one the run made: None made set(); moved again by ['move']
+absent under the new name: 44; rename of the folder: None; close of the file open beneath it: None 'written before and after'; open to write what was absent: opens
+rename onto itself: None 44

@@ -1,7 +1,8 @@
 == what is listed
-shell words 112 | served words 24 ['awk', 'base64', 'cmp', 'column', 'comm', 'df', 'diff', 'du', 'jaq', 'jq', 'less', 'ln', 'md5sum', 'paste', 'perl', 'readlink', 'realpath', 'rev', 'rg', 'ripgrep', 'sha256sum', 'sqlite3', 'utils', 'yes']
+shell words 112 | served words 23 ['awk', 'base64', 'cmp', 'column', 'comm', 'df', 'diff', 'du', 'jaq', 'jq', 'less', 'ln', 'md5sum', 'paste', 'perl', 'readlink', 'realpath', 'rev', 'rg', 'ripgrep', 'sha256sum', 'sqlite3', 'yes']
+bytes of their manuals: 44031
 held by both: []
-entries of /bin: 136
+entries of /bin: 135
 stat: file True None None 3337
 == lines
 $ cd /work; rev names.txt
@@ -129,8 +130,8 @@ exec: 0 '1\n' []
 add_tool of jq, as the tree stands: taken
 == one database, three starts: a tool named jq, then the programs, then no program
 tool | entries 113 | '' | exec 2 "jq: unknown option -n\nUsage: jq [options]\nRun 'jq --help' for details.\n"
-programs | entries 136 | '    jq, jaq - filter JSON, YAML, TOML, X' | exec 0 ''
-none | entries 136 | '    jq, jaq - filter JSON, YAML, TOML, X' | exec 126 'jq: the tool is not available in this process\n'
+programs | entries 135 | '    jq, jaq - filter JSON, YAML, TOML, X' | exec 0 ''
+none | entries 135 | '    jq, jaq - filter JSON, YAML, TOML, X' | exec 126 'jq: the tool is not available in this process\n'
 == what wasiverse refuses with an exception
 a word that is not UTF-8: ValueError: args[0] is not valid UTF-8: 'utf-8' codec can't encode character '\ud800' in position 0: surrogates not allowe
 a word with a NUL: ValueError: args[0] must not contain a NUL character

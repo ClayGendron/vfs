@@ -118,6 +118,34 @@ Answered on 2026-12-22, by amending the spec. Every finding is taken. The decisi
 
 The note on the plan is taken: its sentence on when the catalogue is read is corrected, and its settled items name the one object.
 
+## Round 2
+
+Read on 2026-12-22 at `d1594fb9`, the last round: the whole amended spec, each line of the Disposition against it, and the new probe `what_one_wasiverse_object_reads_and_what_a_second_engine_costs` with its saved output. The tree was judged at that commit, since the build has begun in the same checkout. The labels are those above. Box: 20 minutes, kept.
+
+1. H1: closed. Decisions 9 to 11 name the place, the answer, the log line and the attribute. The place fits: `_tools_ready` holds no `await` before its snapshot of the catalogue, so two callers on one loop cannot read twice (READ, `src/vfs/base.py:6578-6595`). An object with the trust on raises the same `RuntimeError` in a child forked after wasiverse's engine started (EXECUTED), so decision 9 covers it too.
+2. H2: closed. The object, its setting and its default are decided, and the page and the cost table hold the container's facts. The saved output shows what the text claims: one engine by default, two with the trust on, and a trusted copy run with no warning (READ). `Snapshot.check()` takes the functions' engine (READ, wasiverse `python/wasiverse/_snapshot.py:91-100`).
+3. M1: closed.
+4. M2: closed. 95,667,179 bytes is the sum over the nine programs in the wheel's manifest (EXECUTED).
+5. M3: closed.
+6. M4: closed, with L6 below for the gate's second command.
+7. M5: closed.
+8. L1: closed.
+9. L2: closed.
+10. L3: closed.
+11. L4: closed.
+12. L5: closed.
+
+New findings. Neither holds the verdict.
+
+1. **L6. The gate runs the suite by two commands, and the guard speaks of one** ([decision 18](../part-2-vfs-depends-on-wasiverse-and-a-programs-files-are-found-in-a-local-store.md#the-test-store)) — `scripts/ci.sh` has one pytest command for the leg that measures coverage and another for every other leg (READ, lines 77 and 84). A guard that finds the variable once passes with it missing from the other. Fix text, in decision 18: "`scripts/ci.sh` exports it once, before its first leg, and runs the fill step in each leg after the install step and before either pytest command", and in Tests: "the guard holds that the export stands before both pytest commands."
+2. **L7. `functools.cache` does not make the object only once under threads** ([decision 7](../part-2-vfs-depends-on-wasiverse-and-a-programs-files-are-found-in-a-local-store.md#the-program-store)) — four threads that made the first call together made four objects under it (EXECUTED), as two synchronous file systems on two loops could. The harm is small: the objects hold the same settings and so share one engine, and a wrong value of the variable is logged more than once. Fix text, in place of "and never again": "and kept. Two threads that make the first call together may each make one; both hold the same settings, so they share one engine."
+
+Notes, on other parts, which this part's own test will hold them to: part 6 (decision 4 and its snippet of the run), part 9 (decision 1) and part 12 (decision 9) still call `wasiverse.manual`, `wasiverse.run_async`, `wasiverse.make_snapshot` and `wasiverse.run_wasm_async` as the module's functions. `test_every_call_of_wasiverse_goes_through_the_one_object` fails on each. Built as written with the trust on, they would also run on the engine that refuses the copied cache. Each needs `shared_wasiverse()` in its text before it is built, and the doubles its tests name change with it.
+
+Not reached: a real container image, a real restore by `actions/cache`, macOS and Windows, and a build with decision 4's line. The spec lists the first and the third as not checked.
+
+Disposition of round 2, on 2026-12-22: L6 and L7 were applied to the spec with their fix text, in decisions 7 and 18 and in Tests.
+
 ## Verdict
 
-Not yet: H1 and H2, and the Mediums M1 to M5. On `9b34c84e`.
+Fit to build: every High and Medium of round 1 is closed, and L6 and L7 carry their fix text. On `d1594fb9`.

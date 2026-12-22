@@ -1,4 +1,4 @@
-"""What the 24 words of six programs are handed by `exec` and a line, and what their ends become in a `Run`.
+"""What the 23 words of six programs are handed by `exec` and a line, and what their ends become in a `Run`.
 
 Run against wasiverse 0.1.0 from the package index and vfs at spec 5's head, with a program store already filled:
 
@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import errno
+from collections.abc import Iterable
 from types import MappingProxyType
 
 import wasiverse
@@ -33,7 +34,9 @@ ANN, BOB = Authority.of(Principal("ann")), Authority.of(Principal("bob"))
 asyncio.run(AsyncVirtualFileSystem().cli("true", authority=ANN))  # the shell's engine first
 SERVED = frozenset({"awk", "jq", "perl", "utils", "sqlite3", "rg"})
 PROGRAMS = {w: p.name for p in wasiverse.catalog() if p.name in SERVED for w in (p.name, *p.aliases)}
+WORDS = tuple(w for w in PROGRAMS if w != "utils")  # the word that runs any other word of its program is withheld
 CALLS: list[tuple[str, tuple[str, ...], bytes | None, str, dict[str, str]]] = []
+REFUSED: list[tuple[str, str, str]] = []  # the verb, the path and the kind of each refused read or listing
 FUEL = 3_000_000_000
 
 
@@ -62,11 +65,13 @@ class Verbs:
 
     async def list(self, path: str) -> list[tuple[str, str]]:
         result = await self.fs.ls(path, authority=self.who)
+        REFUSED.extend(("ls", path, str(e.kind)) for e in result.errors)
         self._raise(result, path)
         return [(str(r.path).rsplit("/", 1)[-1], "dir" if r.kind == "directory" else "file") for r in result.rows]
 
     async def read(self, path: str) -> bytes:
         result = await self.fs.read(path, authority=self.who)
+        REFUSED.extend(("read", path, str(e.kind)) for e in result.errors)
         self._raise(result, path)
         row = result.rows[0]
         return row.data if row.content is None else row.content.encode()
@@ -118,9 +123,9 @@ async def exec_shipped(word: ShippedWord, **kw: object) -> ExecStreams:
     return await _shipped(word, **{**kw, "runtime": dataclasses.replace(runtime, run_word=run_word)})
 
 
-def with_programs(base: Catalogue) -> Catalogue:
+def with_programs(base: Catalogue, words: Iterable[str] = WORDS) -> Catalogue:
     entries = dict(base.entries)
-    for name in PROGRAMS:
+    for name in words:
         text = wasiverse.manual(name)
         entries[name] = ShippedWord(name, Path(f"/bin/{name}"), text, measure_text(text).content_hash)
     names = tuple(sorted(entries))
@@ -172,8 +177,9 @@ async def main() -> None:
     fs._catalogue = with_programs(fs._catalogue)
     system = Authority.system()
     print("== what is listed")
-    print("shell words", len(shipped_words()), "| served words", len(PROGRAMS), sorted(PROGRAMS))
-    print("held by both:", sorted(set(PROGRAMS) & set(shipped_words())))
+    print("shell words", len(shipped_words()), "| served words", len(WORDS), sorted(WORDS))
+    print("bytes of their manuals:", sum(len(wasiverse.manual(w).encode()) for w in WORDS))
+    print("held by both:", sorted(set(WORDS) & set(shipped_words())))
     print("entries of /bin:", len((await fs.ls("/bin", authority=ANN)).rows))
     row = (await fs.stat("/bin/jq", authority=ANN)).rows[0]
     print("stat:", row.kind, row.executable, row.can_read, row.can_write, row.size_bytes)
@@ -274,4 +280,5 @@ async def main() -> None:
     await refusals(fs)
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

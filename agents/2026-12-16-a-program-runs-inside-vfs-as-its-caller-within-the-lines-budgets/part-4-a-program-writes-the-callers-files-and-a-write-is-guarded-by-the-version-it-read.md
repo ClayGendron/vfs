@@ -1,271 +1,346 @@
 # A program writes the caller's files, and a write is refused if the file changed since the program read it
 
-Not yet revised to [the plan](plan.md) of 2026-12-22, which stands where the two disagree: see "What changes in each part" there. This part is revised before it is built.
-
-A draft, written on 2026-12-16. It was reviewed twice, on that day and the next ([the review](reviews/part-4-spec-review.md)); this text answers every finding as the review's Disposition and its Round 2 say, the write-ins of Round 2 are in it, and it adds one decision of the guard the plan's amended row for part 4 now gives it. Nothing is built. It was checked against the branch `claude/dreamy-clarke-8bngqn` at `3b86929b`, whose `src/` and `tests/` are those of spec 5's branch at `e47f0f02`, and against wasiverse on the branch `wasiverse-build` of `/home/user/wasi-python` at `b79f2eb`. Its claims about wasiverse were read again on 2026-12-18 against wasiverse on `wasiverse-build` at `75c8eeb`, 266 commits later, by reading alone; no probe was run again, and the text has not been reviewed since. It is part 4 of [the plan](plan.md) for spec 6 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), "Programs run inside vfs", and adds the write half to the provider [part 3](part-3-a-program-reads-the-callers-files-and-each-file-call-is-a-verb-judged-as-the-caller.md) makes. It is written from decision 7 of [the Python guest](../2026-11-25-the-python-guest-runs-over-wasi-python-as-the-caller/spec.md) and from wasiverse as built. A line marked READ was read in the named file. A line marked EXECUTED was run by one of four probes under [probes/part-4/](probes/part-4/), each beside its output: [what a writable handle provider is sent](probes/part-4/part_4_what_a_writable_handle_provider_is_sent_for_each_write.py) (the first probe), [what the change verbs answer](probes/part-4/part_4_what_write_mkdir_delete_and_move_answer_a_provider_as_the_caller.py) (the second), [a prototype write half run by Python and Perl over vfs's verbs](probes/part-4/part_4_a_prototype_write_half_over_vfs_verbs_run_by_python_and_perl.py) (the third), and [whether the amended guard loses an update](probes/part-4/part_4_whether_the_amended_guard_loses_an_update.py) (the fourth); the review's probes are named `review_*` where cited. Part 3's names changed on 2026-12-18, after the reviews, which use the earlier ones: `provider.py` is `caller_files.py` and its test files follow it, `Opened` is `OpenHandle`, and wasiverse's `Mount` is written `wasiverse.Mount` (part 3's decisions 2, 3 and 16). Decision 26 and its test were added on 2026-12-18 from a ruling of that day, after both reviews, and have not been reviewed.
+A draft, written on 2026-12-16 and rewritten on 2026-12-22 for the release of wasiverse 0.1.0. It is part 4 of [the plan](plan.md). Nothing is built. It was reviewed once, on 2026-12-22, and amended: [the review](reviews/part-4-spec-review.md) holds each finding and its answer. It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, tag `wasiverse-v0.1.0`, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe, each beside its output. The probes of this rewrite are under [probes/release-0.1.0/](probes/release-0.1.0/): *what programs send* is `what_each_program_sends_a_writable_handle_provider`, *what a refusal looks like* is `what_a_program_sees_when_a_write_is_refused`, and *the prototype* is `a_prototype_write_half_over_vfs_verbs`, a sketch of the decisions below over vfs's verbs, run by Python, `node`, `sed`, Perl, `awk` and `sqlite3`; and *the direct calls* is `what_the_write_half_answers_when_called_directly`, the same sketch called with no program.
 
 ## The outcome wanted
 
-A program writes, makes, removes and renames the caller's files, each change one vfs verb called as the caller, and no change replaces a version the run never saw.
+A program saves a file as any program does. The save is a vfs `write` as the caller, and it never erases a change the program did not see.
 
 ```
-$ python3 -c "s=open('/work/a.txt').read(); open('/work/a.txt','w').write(s.upper())"
-$ cat /work/a.txt                 # one read, one stat, one write as the caller; the write named the version read
-ALPHA
-$ python3 -c "
-s=open('/work/a.txt').read()      # another caller rewrites a.txt here
-f=open('/work/a.txt','w'); f.write(s.lower()); f.close()"
-OSError: [Errno 72] Stale file handle   # nothing written; the other caller's text stands
+$ python3 -c "s = open('/work/a.txt').read(); open('/work/a.txt', 'w').write(s.upper())"
 ```
 
-- **A body is written once, whole, when the program closes or syncs the file.** Writes in between are held in memory. A program that runs out of fuel with a file open leaves nothing of that file.
-- **Every write names, in the same verb call, the version the run last saw of its path.** A change by anyone else since then, another call of the same session included, refuses the write with `ESTALE`, and the store keeps what is there.
-- **Each change commits by itself.** A program that writes three files and is refused at the third leaves two.
-- **Through a session, a rewind puts back what a program changed, as it puts back what a line changed.** Each change is recorded under the session and the turn of its `exec`, in the change's own transaction.
-
-No caller sees this until part 6 runs a word.
+- **One saved file is one version.** A program that writes a file in a thousand pieces and closes it leaves one new version.
+- **A lost update is refused.** Where another caller changed `/work/a.txt` after the program read it, the save fails with `ESTALE`, "Stale file handle", and the other caller's text stays.
+- **Edits in place keep the file.** After `sed -i`, `perl -pi` or Python's `os.replace`, the file keeps its history, owner and executable bit.
+- **The caller's rights hold.** A program changes only what its caller could change.
+- **A save cut short is never kept.** Where a program could not write all of a file, the old file stays, and the caller of `exec` is told, whatever the program's status says.
+- **What was saved stays, and what was open at a stop does not.** A run ended by a budget keeps the files it had closed. A file still open is as it was.
+- **Through a session, a rewind puts a program's changes back.**
 
 ## Builds on
 
-- **[Part 3](part-3-a-program-reads-the-callers-files-and-each-file-call-is-a-verb-judged-as-the-caller.md)**, reviewed, not built, built first: `CallerFiles`, its context and charge (decisions 2, 4, 5, 7), the window and its pin (decisions 9 to 13), `OpenHandle` (decision 16), `ERRNO_OF` and `WRITE_KINDS` (decision 19), `evidence` (decision 21), the path rule (decision 23). This part amends some of them for a path the run changed, each named below.
-- **[Part 2](part-2-vfs-depends-on-wasiverse-and-a-programs-files-are-found-in-a-local-store.md)**, not built: the marker `programs(*names)` and the tiers of its decision 27 (`awk` for a write end to end).
-- **wasiverse as built at `b79f2eb`**, relied on as it stands, and read again at `75c8eeb`, where each holds: the handle protocol's write half (READ, `python/wasiverse/_types.py:130-162` at `75c8eeb`; `:139-170` at `b79f2eb`), mounted by a `wasiverse.Mount` whose provider has `read_at` now that `HandleMount` is removed (`_types.py:175-189`), an optional method called with the raw request (`_mounts.py:1047-1050`; `:1029-1031` at `b79f2eb`), and when `commit` is true or false (below; the core's file layer, `crates/wasiverse-wasi-p1/src/syscalls/`, is unchanged between the two commits, and `crates/wasiverse-core/src/step.rs` gained one line, at `:718`).
-- **The kernel and spec 5, on this branch**: `write` (`src/vfs/base.py:2076-2151`), `delete` (`:2289-2333`), `mkdir` (`:2593-2613`), `move` (`:2729-2764`), the session's guard (`src/vfs/session_guard.py:228-720`), the gate's `normalize_path` (`src/vfs/paths.py:584-606`), the shell's body rule `_body` (`src/vfs/shell/host.py:1106-1111`).
-- **[The plan](plan.md)**: its row for part 4 as amended after this part's review (one additive change to `src/vfs/session_guard.py`), the seams "Part 3 and part 4" and "Part 5 and parts 3, 4 and 6", choices 4 and 6, and the Cost rule "a program's writes ride the write multiplier".
-
-## What this part asks of wasiverse
-
-Nothing. Every behaviour below is built on what wasiverse does today.
+- **[Part 3](part-3-a-program-reads-the-callers-files-and-each-file-call-is-a-verb-judged-as-the-caller.md)**, not built, built first: `CallerFiles`, `caller_mount`, `OpenHandle`, `ERRNO_OF`, `WRITE_KINDS`, `errno_of`, `evidence`, `charge`, `windows` and the pinned window. Decisions of part 3 are cited as "part 3's decision N".
+- **[Part 2](part-2-vfs-depends-on-wasiverse-and-a-programs-files-are-found-in-a-local-store.md)**, not built: the pinned dependency, the marker `programs(*names)`, and `shared_wasiverse()` in `src/vfs/programs/store.py`, through which every run is made.
+- **[Part 5](part-5-a-run-is-bounded-by-the-lines-budgets.md)**, not built: it hands `hold_bytes`, 64 MiB by default, and names `EFBIG` as the answer past it. It cancels a run that passes a budget, and awaits a cancelled run that has made a verb call (its decision 20). So a commit in flight at the deadline has settled before `exec` answers, and `evidence` is whole when part 6 reads it. This part relies on both. The two parts can be written side by side.
+- **The verbs**: `stat`, `write`, `delete`, `mkdir`, `move` and `copy` (`src/vfs/base.py:2120`, `:2303`, `:2516`, `:2820`, `:2971`, `:3038`), and the session's guard (`src/vfs/session_guard.py`).
+- **wasiverse's handle protocol** (READ, `python/wasiverse/_types.py`, `HandleFileProvider`).
 
 ## Terms
 
 The plan's terms and part 3's hold. This part adds four.
 
-- **A pending body**: the bytes a run has written to one path and not yet written to the store, held in the provider. One per path per run.
+- **A pending body**: the bytes a run has written to one path and not yet written to the store. The provider holds it in memory, one a path.
 - **A commit**: the one `write` that sends a pending body to the store.
-- **The run's record**: `CallerFiles.seen`, the version the run last saw of each file it opened, read wholly or in part, wrote, removed or renamed: a vid, or `absent`.
-- **The guard of a commit**: what the run's record holds for the path, sent inside the commit as the verb's precondition.
+- **The run's record**: the version the run last saw of each file it read or changed. It is a vid, or `absent`. A *vid* names one entry at one version, and vfs's verbs take one as a condition: `if_vid` for the file changed, `if_dest_vid` for the file replaced.
+- **Append-only**: said of a pending body that holds only bytes added to the end.
 
-## What the code does today
+## What is so today
 
-### wasiverse, as a writing program uses it
+What wasiverse sends (EXECUTED, *what programs send*):
 
-EXECUTED, the first probe, with a recording writable provider over an in-memory tree, run by Python and Perl through `run_async` and by `utils` through `run_wasm`, on a wheel built at `b79f2eb`; not run again at `75c8eeb`, where the READ citations below are restated and reading finds each behaviour unchanged:
+- **An open to write is one `open` with its flags, and no write follows it.** `'w'` sends `create` and `truncate`; `'a'` sends `create` and `append`; `'x'` sends `create` and `exclusive`; `'r+'` sends `access="rw"`. A write of 0 bytes at the open is sent only to a provider that answers by path, which this one is not.
+- **Bytes arrive as they are written, at most 65,536 a call.** 1 MiB is 16 calls. wasiverse holds no body for this kind of provider.
+- **`close` carries `commit`.** It is true at each explicit close and at the end of a run that exits with any status, 3 or an uncaught exception included. It is false for each file still open when a run is stopped.
+- **On a cancelled run, `close(commit=False)` reaches a plain function and never a coroutine.** A coroutine is closed without being run (READ, `python/wasiverse/_drive.py`; EXECUTED, *what a refusal looks like*). With a plain `close`, both open handles of a cancelled run were closed (EXECUTED, the prototype).
+- **Editors save by a rename.** `sed -i` and `perl -pi` write a temporary file and rename it over the file.
+- **`sqlite3` opens its database `rw` for a plain `select`** (EXECUTED in the review).
+- **`shutil.copy2` sets times after its copy**, and `os.chmod` sends nothing.
 
-- **An open to write is one `open` with its flags, and no write of 0 bytes.** `'w'` sent `create`, `truncate`, `access="wo"`; `'a'` sent `create`, `append`; `'r+b'` sent `access="rw"`; `'x'` sent `create`, `exclusive`. The plan's write of 0 bytes was the path protocol's; the handle protocol sends none.
-- **Every write reaches the provider as it is made, at most 65,536 bytes a call, with its offset** (READ, `crates/wasiverse-wasi-p1/src/syscalls/fd/io.rs:353-354`, `src/types.rs:315`, unchanged at `75c8eeb`, where `docs/wasiverse/sandbox.md:136` now states it: "One write moves at most 64 KiB, and a larger one takes several calls", each a counted file call). A 100 MiB write was 1,600 calls; 1,000 unbuffered writes of 10 bytes were 1,000 calls; Python's buffered writes were one call at the close. wasiverse holds no body.
-- **`close(handle, commit=)` says whether to keep the writes.** True at an explicit close, at a displaced descriptor, and at the end of a run that exited with any status, 0, 1 or 3 (EXECUTED; READ, `syscalls/fd/lifecycle.rs:170-185`, `:211-226`, `wasiverse-core/src/step.rs:899-913` at `75c8eeb`, `:898-912` at `b79f2eb`); false at a trap, a cancel and an abandoned open (EXECUTED out of fuel; READ, `step.rs:902-904`, `syscalls/path.rs:291-304`, `tests/crash_and_security.rs:1018`, at `75c8eeb`; `:901-903` and `:1016` at `b79f2eb`). The reply to a close at a run's end is discarded (`step.rs:557-572`).
-- **The other calls.** `os.truncate` was an open and `set_size`; `os.fsync` `sync`; `os.makedirs` a `stat_path` up the tree and one `mkdir` a level; `rename`, `unlink` and `rmdir` one call each. Perl's `-pi` wrote an exclusive temporary file and renamed it over the file. `os.utime` sent `set_times`, `ENOTSUP` with no such method. `os.chmod` sent nothing. `ln` was `ENOTSUP` with no provider call. The handle mount does not buffer until a clean exit as `docs/wasiverse/security.md:20` said of virtual mounts at `b79f2eb`. At `75c8eeb` the page says instead that a writable mount holds the writes to each file the program has open, that they reach the provider when the program exits with any status, and that a stop at a limit, a cancel or a trap throws them away (`docs/wasiverse/security.md:22`; `docs/wasiverse/python.md:152`): what the probe saw. For a handle provider that holding is the provider's own, told by `commit`; wasiverse holds bodies only for a path provider (`python/wasiverse/_mounts.py:706-727`, `:860-896`).
-- **Two handles of one path see one file**: `11` then `2` at offset 0 read back `21cdefgh`.
+What a program does with a refusal (EXECUTED, *what a refusal looks like*):
 
-### vfs, as the change verbs answer
+- **A refusal at the open is always seen.** Python raises, and `awk` exits 2.
+- **A refusal at the close is often missed.** Python raises from `close` and from `with`. But `open(p, 'w').write(x)` with no name for the file prints a note and exits 0. `awk` prints a message and exits 0. `node`'s `writeFileSync` exits 0 and says nothing. Perl that checks neither `print` nor `close` exits 0 after a refused write, and its file is still closed with `commit` true (EXECUTED, the prototype).
 
-EXECUTED, the second probe and the review's, on SQLite in memory:
+What vfs answers:
 
-- **`write` guards.** A stale `if_vid` answers `vfs.conflict`; `if_absent` on a file `vfs.exists`; a vid at an absent path `vfs.not_found`; onto a directory `vfs.wrong_kind`; a missing parent `vfs.not_found`.
-- **`delete` with `cascade=False`** removes a file and an empty directory alike, and refuses a full one `not_empty`. **`move`** onto a file needs `replace`; a directory never replaces (`exists`); across mounts `cross_mount`.
-- **Through a session's guard**, a write is held to the session's stamp, a vid shared by every call of the session and moved by each; `SessionGuard.write`, `delete` and `move` take no `if_vid` (a `TypeError`). A program's change landed over a version it never saw when a zero-byte `read` or another call of the session moved the stamp (EXECUTED, `review_whether_a_program_can_lose_an_update_through_the_guard_and_the_record`, parts A and B). With `write_guard=False` nothing is held.
-- **`stat`** answers `vid`, `version`, `content_hash`, `source` and `size_bytes` in one call and leaves no stamp (EXECUTED by the review).
-- **Statements**, warm, for a named caller: a new 4 KB file with `if_vid="absent"` 23; an overwrite with its vid 17; `mkdir` 16; a `stat` 3 to 7.
+- **`stat` can say whether the caller may write.** `can_write` is, for a file, whether an overwrite would pass, and for a directory, whether a new name may be created in it (`src/vfs/models/entry.py:555-561`).
+- **A replacing `move` puts the replaced file in the trash**, with its history, owner and bit. **A replacing `copy` keeps the file's entry** and archives the old body as a version (`src/vfs/base.py:2995`, `:3060`). EXECUTED again on this tree, [the rename probe](probes/part-4-rename/part_4_what_a_copy_over_and_a_delete_leave_where_a_move_over_loses_the_entry.py).
+- **An append can carry a condition too.** `write(append=True, if_vid=)` lands where the vid still holds and answers `vfs.conflict` where it does not, also at the rung `add` (EXECUTED in the review).
+- **The session's guard takes no vid from its caller.** It fills one from the session's stamp, the version any call of the session last saw. So a program's write could land over a version only another call had read (EXECUTED again on this tree, [the guard probe](probes/part-4/review_whether_a_program_can_lose_an_update_through_the_guard_and_the_record.py)).
 
 ## The problem
 
-A program writes in chunks, at offsets, through several handles, and sometimes dies mid-file; vfs's `write` takes one whole body. Sent through as they arrive, a 100 MiB file is 1,600 versions and a trap leaves a half body. A write with no guard, or with one another call can move, silently erases a change made after the program read the file. Each such write rides the write multiplier, about 1,050,000 a day.
+A program reads a file, works, and writes it back. Another caller may write in between. A plain write would erase that change and tell no one.
+
+vfs already refuses this for a caller that names the version it read. A program names no version: it only opens and closes files. So the provider must remember for it, and must send the version inside the one call that changes the file.
+
+Three more things stand in the way. vfs has no write of a range, and each `write` is a version, so sixteen pieces must not become sixteen versions. A rename over a file would lose the file's history. And several programs never report a refused close, so whatever can be known at the open must be said there.
 
 ## Decisions
 
 ### What reaches the store, and when
 
-1. **The write half holds each changed body in memory and writes it as one `write` at a close whose `commit` is true, or at a `sync`.** A `write` or `set_size` call changes the pending body and calls no verb. Reason: vfs has no ranged write, so one version a file closed, not one a chunk. Precedent: NFS's close-to-open rule; wasiverse's path adapter commits at a close with commit (READ, `crates/wasiverse-wasi-p1/src/fs.rs:845-851` at `75c8eeb`, `:818-824` at `b79f2eb`; the Python path adapter the same, `python/wasiverse/_mounts.py:879-896`).
-2. **Nothing is written at an open.** An open that creates or truncates marks the pending body changed, and its commit writes the body, an empty one if nothing was written: `open(p, 'w').close()` makes an empty file, as `touch` does (EXECUTED, the third probe). Reason: no write of 0 bytes is a version of its own, as the plan asks.
-3. **A close with `commit` false drops the handle's changes, and a body still pending when the run ends is dropped with the provider.** So a file closed before a trap stands, and the file held open at the trap is not written (EXECUTED, the third probe); a program that exits 3 with a file open has it written; a run part 5's deadline cancels writes nothing more. Reason: the `commit` flag is the protocol's statement of what the program meant to keep.
-4. **Each change is its own verb call and commits on its own; nothing is undone when a run fails.** A program refused at its third file leaves the first two (EXECUTED, the third probe). The rows beneath the `exec` row (part 3 decision 5) and `evidence` (decision 21) show what landed. Reason: a transaction across a run would hold a lock for the run.
-5. **One pending body serves every handle of the run on its path, and every read of that path by the run answers from it.** A second open, a `read_at`, a `stat_handle` and a `stat_path` of a path with a pending body answer from its bytes and size with no verb call. A read handle opened before the pending body answers from it from then on, its window dropped. After the pending body's last handle closes, each read handle of the path takes the version and hash of the run's last commit as its `OpenHandle`'s, so a later fetch is pinned to what the run wrote; if that last commit was refused, each read handle that answered from the pending body answers `ESTALE` from then on, since it showed bytes that never landed. Where the pending body ends with no commit because nothing changed, each read handle keeps its own `OpenHandle` and window as before. Where it is dropped by a close with `commit` false, each read handle that answered from it answers `ESTALE` from then on, as for a refused commit. A read handle that answered from a body `unlink` detached keeps reading that body until the handle closes, as an unlinked open file reads on POSIX. A read through any handle of an unfetched pending body fetches the base first, as decision 7 does for the write handle. Reason: two handles of one file see one file (EXECUTED, the first probe), a program reads back what it wrote (EXECUTED, the third probe: `3 abc`), and a reader is not refused by its own run's write.
-6. **`CallerFiles` gains one keyword-only argument, `hold_bytes: int`: the most bytes the run's pending bodies hold at once.** A `write`, `set_size` or base fetch that would pass it answers the errno part 5's table names for it, `EFBIG` unless part 5 names another, and changes nothing. Part 5 sets the figure; part 6 passes it. A body `unlink` detached counts against `hold_bytes` until its last handle closes. Reason: an offset write at 10 GB would otherwise allocate 10 GB. Precedent: wasiverse's path adapter answers `EFBIG` at its staging limit (READ, `python/wasiverse/_mounts.py:719-721` at `75c8eeb`; `:715-718` at `b79f2eb`).
-7. **A handle opened to write without `truncate` fetches the stored body whole the first time the program writes, reads or sets the size through it.** The fetch is part 3's windows (decisions 11 and 12), one charged `read` a MiB, pinned to the version and hash the open's `stat` saw, `ESTALE` if either moves, held against `hold_bytes`. A truncating open, a created file and a handle that only appends never fetch. Reason: a write in the middle of a file needs the bytes around it, and the commit sends them all.
+1. **`CallerFiles` holds each changed body in memory and sends it as one `write`, at a close whose `commit` is true or at a `sync`.** `write` and `set_size` change the pending body and call no verb. Reason: one version for each file saved. Choice 2 gives the other side.
+2. **Nothing is written at an open.** An open that creates or truncates marks the pending body as changed. If no bytes follow, the commit writes an empty body, so `open(p, 'w').close()` makes an empty file (EXECUTED, the prototype). This is the whole rule for the write of 0 bytes the plan speaks of.
+3. **A close with `commit` false writes nothing.** A stopped or cancelled run therefore leaves every file it had closed and changes no file it held open (EXECUTED, out of fuel and cancelled). A commit in flight at a cancel is cancelled with its verb, and lands whole or not at all (part 5's decision 21). Nothing is written after that, and part 5 waits for that verb before `exec` answers.
+4. **`close` is a plain `def`.** With `commit` false, or with nothing changed and no refused write, it finishes at once and returns `None`. Otherwise it returns the commit's coroutine, which wasiverse awaits. It drops the handle before it returns in both cases, and the body's place is let go even where the commit raises. `open`, `write`, `set_size`, `sync`, `mkdir`, `remove`, `rmdir`, `rename`, `set_times` and part 3's three are coroutines; `stat_handle` and `set_flags` stay plain. Reason: wasiverse drops a coroutine `close` when a run is cancelled, and the provider would keep its handles.
+5. **Each change is one verb call and stands on its own. Nothing is undone when a run fails.** A program refused at its third file leaves the first two. Reason: a transaction held across a run would be a lock held across a run.
+6. **One pending body serves every writing handle of the run on its path.**
+    - The record is `PendingBody`, a dataclass with `slots=True`: `path`, `guard: Vid | Literal["absent"] | None`, `size`, `mtime_ns`, `source`, `data: bytearray | None`, `tail: bytearray | None`, `changed`, `exclusive`, `mixed`, `failed: FailedWrite | None`, `told` and `writers`. `data` is the whole body once it is held. `tail` is the unsent added bytes while the body is append-only, and `None` otherwise. `OpenHandle` gains `body: PendingBody | None` and `sink: bool`.
+    - A second open to write of the path, and a `stat_path` of it, are answered from the pending body with no verb call. A second open with `create` and `exclusive` answers `EEXIST`. Its time is the store's until its first change, and then the time of its last change.
+    - An open to read while the body is changed joins it, with no verb call. While the body is unchanged, an open to read is part 3's own.
+    - At the body's first change, each read handle of the path whose own open saw the vid that is the body's guard joins it and drops its window. Any other read handle keeps its window and its pin, so a fetch it needs answers `ESTALE`. Reason: one handle must never give bytes of two versions, which a program could then save as one body.
+    - A joined handle reads that body until it closes, whether or not a commit lands.
+    - **An append-only body becomes a whole one by a truncating open, a `set_size` or a write in the middle, and the run's record is looked at first.** Where the body is `mixed` (decision 15), or the record holds anything but the body's guard, the call answers `ESTALE` and changes nothing. A truncating open and a `set_size` to 0 make the same check on every pending body. A body detached from its path is not checked. Reason: an append is not held to the record at its open, so without this check a program that read a file, appended and then cut it would erase a change made in between (EXECUTED in the review). With it, each of the three ways is refused and the other caller's text stays (EXECUTED, the direct calls).
+    - A pending body leaves the path when its last writing handle closes. The next open asks the store.
 
-### Each file call
+    Reason: two handles on one file must see one file, and a program must read back what it wrote (EXECUTED, the prototype).
+7. **A body is held whole only once it is changed, and a writing handle that only reads holds windows.**
+    - *Until the first change, and again once an append-only body has nothing unsent*, a read through a writing or joined handle is part 3's decision 11: one window at a time, held by the handle and counted among `HELD_WINDOWS`. It is pinned to the body's guard: a row with another `vid`, `not_found` or `wrong_kind` answers `ESTALE`, and any read of a `mixed` body does too. The first such read sets the run's record to the guard.
+    - *The whole body is gathered* at the first write in the middle, at a `set_size` other than 0, and at a read of an append-only body with unsent bytes. The windows are fetched in turn, one charged `read` a MiB, pinned the same way. A gather for a read sets the run's record. One for a change does not, since decision 6's check has passed or the open made it. A truncated or created body gathers nothing.
+    - Every fetch here is called on `windows`, never on `router`. Reason: a fetch that finds another version is refused to the program, and through the guard it would leave a stamp of a version nobody was shown.
 
-8. **Each call of the write half maps to at most four verb calls:**
+    Reason: `sqlite3` opens `rw` to answer a `select`, and a read must cost what it returns. A 3 MiB file opened `r+` and read in two places took 2 windows while the run could hold only 1 MiB (EXECUTED, the prototype). A write in the middle needs the bytes around it, since the commit sends them all.
+8. **`CallerFiles` gains the keyword `hold_bytes: int`, the most bytes its pending bodies hold together, and a body with a refused write is never saved.** The constructor is `CallerFiles(router: ProgramRouter, authority: Authority, *, charge: Callable[[], Errno | None], hold_bytes: int, windows: Router | None = None)`. `windows` is what every fetch of part 3's decision 11 calls `read` on, and is `router` where it is `None`; part 6 hands the file system itself there when `router` is a session's guard.
+    - A `write`, `set_size` or gather that would pass `hold_bytes` answers `EFBIG` and changes nothing. `data` and `tail` both count, until the body's last handle closes, a joined reader's included.
+    - **A `write` or `set_size` that is refused for any reason marks the body `failed`.** `FailedWrite` is a `NamedTuple` of `errno: Errno` and `fact: ResultError`, and the first refusal is the one kept. While the mark stands, every `write`, `set_size`, `sync` and committing `close` of the body answers that errno, and nothing reaches the store. So the file stays as it was at the last commit that landed.
+    - A `set_size` to 0, or a truncating open, that succeeds clears the mark, since the program begins the body again.
+    - **At the first `sync` or `close` refused by the mark, the fact joins `evidence`, once a body.** It is at the file's path. Its kind is `vfs.budget_exhausted` for `hold_bytes`, with data `{"budget": "hold_bytes", "limit": N}`; `vfs.conflict.changed` for `ESTALE`; and otherwise the kind of the refused fetch. Its message says the file was not saved, and why. A refusal by `charge` adds none, since the run then ends by its count and says so.
 
-    | wasiverse calls | vfs does |
+    Reason: a program that does not check its writes would otherwise close half a body over a good file and exit 0. EXECUTED (the prototype): Perl wrote 300,000 bytes over a file of 10 with 100,000 allowed, printed "saved" and exited 0; the 10 bytes stood, and one fact was kept. A write at offset 10 GB is refused in place of allocating 10 GB. No size is refused beyond the host's own figure.
+
+### Opening to write
+
+9. **An open to write is one `stat` with `WRITE_STAT_COLUMNS`, and it refuses there whatever can be known there.** An open is *to write* when it carries `create`, `truncate`, `exclusive` or `append`, or an `access` other than `"ro"`. The columns are `{"kind", "size_bytes", "version", "content_hash", "updated_at", "source", "can_write"}`. **An open to write of `/dev/null` comes first, and opens a sink with no verb call.** Its writes answer their full count, its reads `b""`, its size is 0, and its `set_size`, `sync` and `close` succeed and write nothing. With `create` and `exclusive` it answers `EEXIST`. For every other path the checks run in this order:
+
+    | What the `stat` says | Answer |
     |---|---|
-    | `open` with `create`, `truncate`, `exclusive`, `append` or `access` other than `"ro"` | one `stat` with `WRITE_STAT_COLUMNS` (decision 9); none for a path with a pending body |
-    | `write`, `set_size` | nothing; a base fetch where decision 7 needs one |
-    | `sync`; `close` with `commit` true | one `write` where the pending body changed since its last commit, else nothing |
-    | `close` with `commit` false | nothing |
-    | `mkdir` | one `mkdir(path, parents=False, exist_ok=False)` |
-    | `unlink`, `rmdir` | one `stat` with `{"kind", "version"}` and one `delete(path, cascade=False, if_vid=)` (decision 17) |
-    | `rename` | one `move(old, new, replace=True, if_vid=, if_dest_vid=)`; or, from a file the run made, one `copy(old, new, replace=True, if_vid=, if_dest_vid=)` and one `delete(old, if_vid=)` where the record holds `new`'s vid, or first one `move` under `if_dest_vid="absent"` where it holds nothing, then the `copy` and the `delete` if that is refused `exists`; a pending `old` is committed first (decision 16) |
-    | `set_times` | a handle, nothing; a path, one `stat` (decision 15) |
-    | `symlink`, `link` | no method: wasiverse answers `ENOTSUP` with no provider call (EXECUTED) |
+    | a directory | `EISDIR` |
+    | a file, with `create` and `exclusive` | `EEXIST` |
+    | a file, with `append` and without `truncate` | opens; `can_write` is not read |
+    | a file the caller cannot overwrite | `EACCES` |
+    | a file whose row has no vid | `ENOTSUP` |
+    | a file at another version than the record holds, or where it holds `absent` | `ESTALE` |
+    | any other file | opens |
+    | `not_found`, without `create` | `ENOENT` |
+    | `not_found`, with `create` | decision 10, then opens; `ESTALE` where the record holds a vid |
+    | any other refusal | part 3's `errno_of` |
 
-    Reason: every change that needs the store is one verb as the caller, and the rights are the verbs'.
-9. **An open to write is one `stat` with `WRITE_STAT_COLUMNS`, `{"kind", "size_bytes", "version", "content_hash", "updated_at", "source"}`.** A directory answers `EISDIR`. A file with `exclusive` and `create` answers `EEXIST`. `not_found` with `create` gives a pending empty body and records `absent`; without `create`, `ENOENT`. Any other refusal is decision 19's errno. A file gives an unfetched pending body of its size, `Stat("file", size_bytes, mtime_ns)`. Reason: one call answers kind, size, vid and hash, and leaves no stamp (EXECUTED, the review's part A). A missing parent is learned at the commit, `ENOENT` at the close, since `not_found` does not say which segment is missing; choice 3 gives the other side.
+    Reason: `node` and `awk` exit 0 when only the close is refused. An append needs less than an overwrite: at the rung `add` a caller may append to a file it may not replace (EXECUTED, the prototype). `can_write` is read as true only when it is `True`, so any other path of `/dev`, and any of `/bin`, answers `EACCES`. A mount whose storage issues no vid cannot be guarded, so its files are only read or appended to. Throwing output away is an ordinary thing for a program to do: Python, `awk` and `node` each wrote to `/dev/null` and exited 0 (EXECUTED, the prototype).
+10. **An open that creates also asks for the parent folder once a run.** One `stat` of the parent answers `ENOENT` if it is missing, `ENOTDIR` if it is a file, and `EACCES` if `can_write` is not true. A folder that passes joins `folders: set[str]`, so 1,000 new files in one folder cost one more verb call in all (EXECUTED, the prototype). The set loses a path the run removes or renames, and all beneath it. Reason: the same as decision 9's. Choice 3 gives the other side.
+11. **These checks only speak early. The commit decides.** Rights, a policy or the folder can change after the open, and then the close is refused.
 
 ### The guard
 
-10. **The run's record, `seen: dict[str, Vid | Literal["absent"]]`, is keyed by `normalize_path(path)`, the gate's own function, so two spellings the gate takes for one path are one key.** A read open and a write open set the vid they saw, or `absent` at `not_found`; a whole-body commit sets the vid it made; a `delete` sets `absent`; a `move` sets its source `absent` and its destination the moved row's vid; a `copy` sets its destination the copied row's vid. Beside it, `made: set[str]`, keyed the same way, holds each file this run made: a path joins when a `write` or a `copy` of the run answers its row's `status` `created`, leaves at its `delete`, and follows a `move` to its destination; a `move` of a directory re-keys each path of `made` and of the record beneath it to the destination. An append's commit leaves the record as it was, since its vid covers bytes others may have added, as the session's guard also says (`src/vfs/session_guard.py:696-697`). `mkdir`, a `stat` and a listing set nothing, and the record never holds a directory, whose vid moves with its children. The pending bodies are keyed the same way; a path the gate refuses is answered by the verb, never keyed. Reason: the gate NFC-folds and strips blanks (`src/vfs/paths.py:584-606`) where wasiverse resolves only dots and slashes; the session's guard keys its stamps by the same function (`session_guard.py:734-738`). Part 14 sets the running run's `changed` at each commit, `delete`, `move` and `copy` that lands, is refused in doubt or raises; a `mkdir` does not set it; the write half reads nothing of it (added on 2026-12-17 after the review of part 14).
-11. **Every commit, `delete` and `move` carries its guard inside the one verb call: a vid as `if_vid` (or `if_dest_vid`), `absent` as `if_absent=True`.** A store that holds anything else refuses it, and nothing is written. So the check and the change are one statement of the storage, and no other caller's change can fall between them. Reason: what `if_vid` is for (`src/vfs/base.py:2109-2115`).
-12. **A write open whose `stat` sees other than the record answers `ESTALE` and opens nothing.** So a program that read a file and opens it to rewrite after another caller changed it is told at the open, before any work.
-13. **No version the run did not see is ever replaced without the program being told.** A version is seen by a read, by the open that replaces it, or at the instant of the one guarded call that replaces it. Each case:
-    - *A file read wholly or in part*: held to the version read. A vid names the whole file, so a change anywhere in it refuses; `read_to` plays no part, which answers what part 3's decision 6 leaves this part.
-    - *A file opened to write and never read*: the guard is the vid the open's `stat` saw; the open is the program's explicit replacement of that version, and any later version refuses the close (EXECUTED, the fourth probe, case F).
-    - *A file the program created*: the first commit carries `if_absent`; another caller who creates it first is refused to the program (EXECUTED, case G); later commits carry the vid the last made.
-    - *A file another caller changed during the run*: before the program's open, `ESTALE` at the open; after it, `ESTALE` at the close or `sync` (EXECUTED, the third probe and the fourth's cases A and D).
-    - *A file another call of the same session read or wrote*: the run's own vid still guards, so its commit is refused (EXECUTED, the fourth probe, cases B and B2).
-    - *A file the program appended to*: the record stays at the version last read or written whole, so a later whole-body write is refused until the program reads the file again; an append alone is never refused (EXECUTED, cases C and C2: both appended lines kept).
-    - *A file read again*: a read moves the record to what it sees, so a program refused `ESTALE` that reads again may write; bytes kept from the earlier read then erase what it read past, as for any caller of `if_vid`.
-    - *A rename over, or `unlink` of, a file never read*: the one `move` or the `delete` carrying the `stat`'s vid replaces only the version present at that call, as POSIX `rename` and `unlink` do.
-14. **A refused commit shows the program one errno at the close or the `sync`.** Python raises `OSError` from `close` (EXECUTED: `close 72`). At a refused close the pending body is dropped once no other handle holds it; at a refused `sync` the body and its guard stay, so every later commit of that path is refused too. A commit refused at the close wasiverse makes when a run ends reaches no program; decision 21 keeps it.
-15. **`set_times` answers success and changes no time.** With a path it costs one `stat`: present, success; refused, decision 19's errno. vfs keeps no settable time. Reason: `shutil.copy2`, `copytree` and `cp -p` copy and then set times, and a refusal fails them after the copy landed (EXECUTED: `copy2 58`). Precedent: the shell's `touch` of an existing file (`src/vfs/shell/host.py:1070-1073`).
-16. **`rename(old, new)` is one `move` with `replace=True`, or, where `old` is a file the run made, one `copy` with `replace=True` and one `delete` of `old`; each carries `if_vid` from the record of `old` and `if_dest_vid` from the record of `new`, sent only where the record holds it.** Amended 2026-12-17, from a fact part 8 found. A replacing `move` keeps the moved file's entry and puts the replaced file's entry in the trash with its versions, edges, owner and executable bit (`src/vfs/base.py:2752-2755`), so an edit in place by a temporary file, which is how `sed -i`, Perl's `-pi` and Python's `os.replace` write, left one version where the file had held two, the bit false, and the old file in `/trash` (EXECUTED, [the rename probe](probes/part-4-rename/part_4_what_a_copy_over_and_a_delete_leave_where_a_move_over_loses_the_entry.py), F). A replacing `copy` keeps the destination's entry and archives its displaced body as a version (`base.py:2817-2819`): the same edit left three versions, the bit true, and the temporary alone in `/trash`; a destination changed since the run read it was refused `conflict` with nothing changed; a body equal to the destination's answered `unchanged` and kept its vid (EXECUTED, the same probe, A, B and E). So: where `old` is in `made` and the record of `new` holds a vid, the rename is `copy(old, new, replace=True, if_vid=, if_dest_vid=)` and then `delete(old, cascade=False, if_vid=)`. Where `old` is in `made` and the record holds nothing for `new`, the rename is first `move(old, new, replace=True, if_vid=, if_dest_vid="absent")`, which onto a free path lands and leaves the trash empty and onto an occupied one is refused `exists` with nothing changed (EXECUTED, `probes/part-8/review_what_the_amended_rename_needs_and_answers_beside_the_move.py`, case 5); refused `exists`, it is the `copy`, with no `if_dest_vid`, and the `delete`; any other refusal answers the `rename` with its errno. A refused `copy` answers the `rename` with its errno and nothing is changed. Where the `copy` lands and the `delete` is refused, the `rename` answers 0, since `new` holds the body asked for, the refusal is kept in `evidence` (decision 21), and `old` stays in the record and in `made`. `new` joins `made` only where the copy's row says `created`. A run that ends between the two calls, at `verb_calls` or at its deadline, leaves the temporary in the same way; the next `sed -i` of that file removes it first. In every other case, `old` a directory, a file the run did not make, or `new` recorded `absent`, the rename is the one `move`, which keeps the moved file's entry as the kernel's `move` and a line's `mv` do. The two calls are not one transaction: between them another caller sees `old` and `new` holding the same body, and `new` is replaced in one statement, as POSIX asks of the destination. A `copy` carrying a vid never crosses mounts (`cross_mount`, `EXDEV`; `base.py:2823-2825`). In either form, a pending body at or beneath `old` is committed first, as a `sync`; a refused commit answers the `rename` with its errno and nothing is moved; where the commit lands and the `move` is refused, the `rename` answers the `move`'s errno, the committed body stands at `old`, and the pending body stays at `old` guarded by the vid the commit made; after the move it follows to `new`, whose children keep their vids (EXECUTED, the review's part E). One at or beneath `new` is detached (decision 17). A directory never replaces: `EEXIST`, where POSIX answers `EISDIR` or `ENOTEMPTY`. Across mounts `EXDEV`. A file renamed away and a temporary then renamed onto its path, as `sed -i.bak` and `perl -pi.bak` do, leave the file's entry with the backup: the second rename meets a record of `absent`. This is POSIX's outcome, and the difference from the shell's `sed -i.bak` is listed by part 8. The `copy` needs `contribute` on `new` (`src/vfs/ops.py:378`), the rung of a `write` over it, where the `move` needed `read_write`; the `delete` of a temporary the caller made needs no rung beyond ownership. On a mount that masks `delete`, the `copy` lands and the temporary stays. Reason: POSIX `rename` replaces a file, and Perl's `-pi` relies on it (EXECUTED, the third probe); the destination's guard keeps an in-place edit from erasing a change made after the program read the file (EXECUTED, the fourth probe, case H).
-17. **`unlink` and `rmdir` each read the kind first.** A `stat` with `{"kind", "version"}`: `unlink` of a directory answers `EISDIR`, `rmdir` of a file `ENOTDIR`; then `delete(cascade=False)` with `if_vid` from the record, or from the `stat` where the record holds none. A record of `absent` that meets a file answers `ESTALE`. `unlink` of a path with a pending body deletes the stored file and detaches the body: its handles go on writing to memory and their close writes nothing, as an unlinked open file vanishes at its last close on POSIX. Reason: `delete` with `cascade=False` removes a file and an empty directory alike (EXECUTED).
-18. **A handle that only appends commits one `write(append=True)` with no guard.** Its pending body is the appended bytes. A read, a `set_size` or a positioned write through it first fetches the base (decision 7) and turns it into a whole body with a guard. Reason: an append erases nothing (`src/vfs/base.py:2129-2136`), and the session's guard never holds one (`session_guard.py:324-327`).
+12. **The run's record is `seen: dict[str, Vid | Literal["absent"]]`, keyed by `normalize_path(path)`** (`src/vfs/paths.py:592`), as pending bodies, `made` and `folders` are. So two spellings that vfs takes for one path are one key. What sets it:
+
+    | Event | The record becomes |
+    |---|---|
+    | an open for reading | the vid read |
+    | a read through a writing or joined handle that asks the store | the body's guard |
+    | an open for reading answered `not_found` | `absent` |
+    | a commit of a whole body | the vid it made |
+    | a commit of an append | the vid it made, where it was sent under the vid the record held or answered `created`; otherwise unchanged |
+    | `remove` | `absent` |
+    | `rename` of a file | `absent` at the old path, the new row's vid at the new |
+    | an open to write, `stat_path`, a listing, `mkdir` | unchanged |
+
+    The record holds no directory, because a directory's vid moves with its children.
+13. **Every commit carries its guard inside the one `write`.** The guard is the vid that the open's `stat` saw, or `absent`; after a commit it is the vid that commit made. It is sent as `if_vid`, and `absent` as `if_vid="absent"`, never as `if_absent`, so that a session's stamp is looked up (decision 26). An append may drop it (decision 15). The storage checks and writes in one step, so no change can fall between the two.
+14. **No version the program did not see is replaced without telling it:**
+    - *A file read, wholly or in part*: held to the version read. A change anywhere in the file refuses.
+    - *A file opened to write and never read*: held to the version present at the open. Opening with `'w'` is the program's own choice to replace that version.
+    - *A file the program creates*: refused if another caller creates it first.
+    - *A file changed during the run*: `ESTALE` at the open if the change came before it, and at the close or `sync` otherwise.
+    - *A file read again*: held to the newer version. This is how a program recovers from `ESTALE`.
+    - *A file renamed over or removed, and never read*: the version present at that one call is replaced, as POSIX does.
+15. **An append is sent under the body's guard first, and sent again bare if another change came between.** An append must land, so it is never refused for a change by others.
+    - The first call is `write(append=True, if_vid=<the guard>)`. If it lands, no change came between. The guard becomes the vid it made, and so does the record where the record held the old guard.
+    - If it is refused `conflict`, `conflict.changed` or `not_found` at the file's path, the body is marked `mixed`, and the append is sent once more with no vid. That first refusal is not kept in `evidence`. While `mixed`, later appends are sent once, with no vid, and the record and the guard stay.
+    - Where the guard is `absent` or `None`, the append is sent once with no vid. If it answers `created`, the guard and the record become the vid it made. Otherwise the body is `mixed`.
+    - After a landed append the tail is empty and `size` is the row's. A `mixed` body drops `data`, which no longer says what is stored.
+    - An open with `exclusive` is never append-only, nor is one with `truncate`.
+
+    Reason: only the storage can say whether another change came between. So a lone program that reads a log, appends to it and then rewrites, renames or removes it is never refused, and one that would erase another caller's line is refused with both lines kept (EXECUTED, the prototype, for each). Four appends in one open beside another caller's cost five writes (EXECUTED).
+16. **A refused commit answers one errno, at the close or the `sync`.** After a refused `sync` the body and its guard stay, so the close is refused too. A body marked `failed` answers its errno instead (decision 8). After a refused close the body goes with its last writing handle. A program that ends with a file open is told nothing; `evidence` keeps the refusal (decision 23).
+
+### The other changes
+
+17. **`mkdir` is one `mkdir(path, parents=False, exist_ok=False)`.** An existing name is `EEXIST` and a missing parent `ENOENT`.
+18. **`remove` and `rmdir` each make one `stat` with `{"kind", "version"}` and one `delete(path, cascade=False, if_vid=)`.** `remove` of a directory answers `EISDIR`, and `rmdir` of a file `ENOTDIR`. `remove` sends the record's vid, or the `stat`'s where there is none, and a record of `absent` that meets a file answers `ESTALE`. `rmdir` sends no vid. A pending body at a removed path is detached: its handles go on, and nothing more of it is written. Where that body was new and never committed, `remove` detaches it and calls no verb. Reason: `delete` takes a file and an empty directory alike, and programs count on the difference.
+19. **`rename(old, new)` keeps the replaced file's entry when the run made the file it renames.** `made: set[str]` holds each file whose commit or `copy` answered `created`. A path leaves `made` when it is removed. After a `move` that lands, `new` is in `made` only if `old` was, and `old` leaves. After a `copy` that lands over a file, `new` stays as it was and `old` leaves. A pending body at `old` is committed first; if that is refused, its errno is the answer and nothing moves. Then:
+
+    | `old` is in `made` | The record of `new` | Verb calls |
+    |---|---|---|
+    | no | a vid, or nothing | `move(replace=True)` |
+    | no | `absent` | `move` without `replace`; `exists` answers `ESTALE` |
+    | yes | a vid | `copy(replace=True)`, then `delete(old)` |
+    | yes | `absent` | `move` without `replace`; `exists` answers `ESTALE` |
+    | yes | nothing | `move` without `replace`; on `exists`, `copy(replace=True)`, then `delete(old)` |
+
+    - Each `move` and `copy` carries `if_vid` from the record of `old`, and each that replaces carries `if_dest_vid` from the record of `new`, where the record holds one. The `delete` carries `if_vid`.
+    - The first `move` never asks to replace. Reason: with `replace`, a caller who may write a file and not delete it is refused `vfs.permission_denied` before the `copy` is tried (EXECUTED, the prototype, at the rung `contribute`).
+    - Where the `copy` lands and the `delete` is refused, the rename answers success, and `evidence` keeps the refusal. Reason: the file the program asked to change has changed. A stop between the two leaves the file changed and the renamed file still at `old`. A `delete` refused by `charge` is answered in the same way, and the run ends by its count.
+    - A directory never replaces: `EEXIST`. Two mounts answer `EXDEV`. `old` and `new` of one key answer as `stat_path` does, and change nothing.
+    - A pending body at `old`, or beneath a renamed directory, follows to its new path; at a renamed file it takes the new row's vid. A pending body at `new` is detached. Keys of `seen`, `made` and the pending bodies beneath a renamed directory follow it. Keys that stood at or beneath the new name are dropped first, and those of a renamed directory are dropped from the old name.
+    - `sed -i.bak` and `perl -pi.bak` first rename the file itself away. So the entry, with its history and bit, goes to the backup, as an inode does on POSIX.
+
+    Choice 5 gives the other side.
+20. **`set_times(request)` succeeds and changes nothing.** With a handle it calls no verb. With a path it is one `stat`, whose refusal is the answer. `request["path"]` has no leading slash, so one is added. Reason: `shutil.copy2` and `cp -p` set times after a copy that has landed, and would otherwise fail. The shell's `touch` of an existing file does the same (`src/vfs/shell/host.py:1100`). Choice 4 gives the other side.
+21. **There is no `symlink` or `link` method, no change carries a `request_key`, and `edit` is never called.** wasiverse answers the two links `ENOTSUP` itself (EXECUTED). Each verb call draws one `charge()` before it, as in part 3's decision 7; a write into memory draws none.
 
 ### The errno a program sees
 
-19. **Part 3's `WRITE_KINDS` moves into `ERRNO_OF`, and `WRITE_KINDS` is removed.** `exists` `EEXIST`; `not_empty` `ENOTEMPTY`; `read_only` `EROFS`; `busy` `EBUSY`; `cross_mount` `EXDEV`; `unavailable.in_doubt` `EIO`. The table then holds all 31 kinds. Three rules read the call: a refusal of a guard this provider sent, `conflict`, `conflict.changed`, or an `exists` answering `if_absent`, is `ESTALE`, except at the commit of an `exclusive` open, where `exists` is `EEXIST`; a `not_found` answering a commit or `move` that carried a vid is `ESTALE`, since the file the run saw is gone, while a missing parent under an `absent` guard stays `ENOENT`; an `in_doubt` commit leaves the record unchanged, so a later commit is refused `ESTALE` if the first landed, and never erases. Reason: one table, as part 3's decision 19 asks; a program told `EEXIST` for a file it opened with plain `'w'` would read it as its own mistake.
-20. **Each verb of the write half draws one charge before it is called; a write into memory draws none.** Reason: part 3's decision 7. wasiverse still counts each provider call, so 100 MiB in calls of 64 KiB is 1,600 of its file calls and one verb call (EXECUTED at `b79f2eb`; at `75c8eeb` `docs/wasiverse/sandbox.md:136` states the 64 KiB bound and that each write counts); part 5 sets both figures.
-21. **`evidence` also keeps every refused change**: a refused commit, `mkdir`, `delete`, `move` or `copy`. A `move` under `if_dest_vid="absent"` refused `exists`, which decision 16 follows with a `copy`, is not kept: it is the provider's own test of the destination, not a change the program was refused. Reason: a refusal at a run's end reaches no program (decision 14), and a line keeps its write refusals (`src/vfs/shell/host.py:1093`). Part 6 decides whether a `Run` carries it.
+22. **The six kinds of `WRITE_KINDS` join `ERRNO_OF`, and `WRITE_KINDS` is removed.** With part 3's 25 rows the table holds all 31 kinds.
 
-### Text, bytes and the bit
+    | vfs kind | errno | Python raises |
+    |---|---|---|
+    | `exists` | `EEXIST` | `FileExistsError` |
+    | `not_empty` | `ENOTEMPTY` | `OSError` |
+    | `read_only` | `EROFS` | `OSError` |
+    | `busy` | `EBUSY` | `OSError` |
+    | `cross_mount` | `EXDEV` | `OSError` |
+    | `unavailable.in_doubt` | `EIO` | `OSError` |
 
-22. **A commit sends `content` when the bytes are valid UTF-8 and hold no NUL, and `data` otherwise.** A text file stays text and reads back as its text; a bytes file stays bytes, rendered later by `rebuild` (`src/vfs/base.py:2096-2097`); a program reads the same bytes back either way (part 3 decision 26). No write states `executable`, so a new file starts without the bit and an existing file keeps it (`src/vfs/base.py:2144-2147`); a program cannot set it, since wasiverse sends nothing for `chmod` (EXECUTED). A `move` keeps the moved file's bit (`src/vfs/base.py:2748-2750`); an editor that writes a temporary file and renames it over a file keeps the file's bit, since that rename is a `copy` and a `delete` (decision 16), except where the file was renamed away first, as `-i.bak` does, where the file's entry and bit go to the backup (decision 16). Reason: `data` that is UTF-8 is stored as bytes, and `content` with a NUL is refused (EXECUTED; `src/vfs/models/entry.py:173-175`); the shell's rule (`src/vfs/shell/host.py:1106-1111`).
+    Three rules read the call that was refused, and come before the table:
+    - `exists` answering a commit sent with `absent`, or answering a `move` onto a path recorded `absent`, is `ESTALE`. At the commit of an `exclusive` open it is `EEXIST`. Reason: a program that opened with plain `'w'` did not ask for a new file.
+    - `not_found` is `ESTALE` where the fact's path is one the call sent a vid for, since the file the run saw is gone. At any other path, such as a missing folder a file is renamed into, it stays `ENOENT` (EXECUTED, the prototype).
+    - After `in_doubt` the record and the guard stay as they were. If the first commit did land, the next is refused, and nothing is erased.
+23. **`evidence` keeps every refused change, and every body that was not saved because a write to it was refused** (decision 8): a refused commit, `mkdir`, `delete`, `move` or `copy`. It does not keep an append refused under its guard that is then sent bare. It does not keep the `move` refused `exists` that a `copy` then follows. A refusal made at the open keeps nothing unless the `stat` itself was refused and part 3's decision 21 keeps it, because the program is told. Part 6 shows each fact as a warning of the `Run`. Reason: for `node`, `awk` and Perl that warning can be the only sign that a file was not saved. A file still open when a run is stopped adds nothing, since the run's own end says it was stopped.
 
-### The router, and a write through a session
+### Text and bytes
 
-23. **`CallerFiles` takes `router: ProgramRouter`, and a session's guard is handed as `SessionRouter(guard)`.** `ProgramRouter` is a protocol in `caller_files.py`: part 3's `read`, `stat` and `ls`, and `write`, `mkdir`, `delete`, `move` and `copy` with the keywords decisions 8 and 16 send, as the kernel names them; the kernel satisfies it. `SessionRouter` forwards each verb to the guard with every keyword, `if_vid` and `if_dest_vid` included. Part 6 chooses which is handed. Reason: `Router.write` takes no `if_vid` (`src/vfs/shell/invocation.py:188-198`).
-24. **`SessionGuard.write` and `delete` gain the keyword `if_vid`, and `move` and `copy` gain `if_vid` and `if_dest_vid`, each `None` by default, so no existing caller changes.** `copy` joined on 2026-12-17 with decision 16's amendment: the guard holds each destination a `copy` would replace (`src/vfs/session_guard.py:438-454`), a given `if_dest_vid` is checked against that stamp as below, and a given `if_vid`, the source's, is sent to the kernel as given; the drift test below treats `copy` as it treats `move`. Where one is given: with `write_guard` on, a path whose stamp holds another vid is refused `vfs.conflict.changed` and nothing is dispatched; a given `absent` meeting a stamp that holds a vid is refused the same way; otherwise the given vid is sent to the kernel in place of the stamp's. With `write_guard` off, the given vid is sent. A null stamp, or none, holds nothing, as today. The stamps the change leaves are the guard's as today. Reason: the session's stamp is shared by every call of the session and moved by each, so only the run's record names what the program read (EXECUTED, the review's parts A and B); the stamp check keeps a program as strict as a line of its session, and the kernel's check of the given vid inside the write makes the change and its guard one call (EXECUTED, the fourth probe: cases A, B, B2, C2, D and H refused, the other caller's bytes kept). `AsyncSession` and the sync `Session` are unchanged: `if_vid` and `if_dest_vid` on the guard are for a router inside vfs, and a caller of a session is held by its stamps alone, as today. Each keyword sits where the kernel's signature places it. `tests/test_params.py`'s `test_a_guarded_verb_takes_the_kernels_arguments_but_the_preconditions_it_fills` changes: for `write`, `delete`, `move` and `copy` the guard's shape is the kernel's without `if_vids` and `if_dest_vids`, and `AsyncSession`'s is the guard's without `authority`, `if_vid` and `if_dest_vid`; for every other guarded verb, as today (EXECUTED, `review_whether_the_guards_new_keywords_pass_the_signature_drift_test`: with the keywords added and the test as it is, it fails for all three verbs). This is the plan's one change outside `src/vfs/programs/`.
-25. **No change carries a `request_key`, and `edit` is never called.** The provider sends each change once, and `edit` replaces text, not byte ranges.
-26. **Through a session every change a program makes is filed under the session and the turn of its `exec`, in the change's own transaction, and a rewind puts it back as it puts back a line's.** Decided 2026-12-18, a ruling: everything a program calls goes through the session of its `exec` and the public verbs, so that a rewind needs no rule of its own for a program. No code is added to carry it, and three facts of the tree make it hold (READ). The provider calls only the verbs of decision 23's router, the verbs any caller is given, and no method of a storage. A change verb files its change wherever a session's label is bound in the context of the call (`src/vfs/base.py:5962-5969`; `_filing`, `:5981-6017`), and a handle binds its label, with its turn, around each of its calls, `exec` among them (`src/vfs/session.py:56-66`). Part 3 decision 4 runs each verb in a copy of that context. So a commit, an append, a `mkdir`, a `delete`, a `move`, and the `copy` and `delete` of decision 16 each leave one row of the session's record for each entry changed, committed with the change (`src/vfs/storage/session_changes.py:1-28`), and a change a guard refused leaves none. `rewind(before_turn=..., files=True)` reads that record and nothing else, so it puts back a program's changes by the rules it has: all or nothing, and an entry only where nobody else changed it since (`src/vfs/session.py:233-262`). Six things follow. (a) A run is not one unit of a rewind: each change is its own row, the unit is the turn, and decision 16's rename of a file the run made is two changes and two rows. (b) A change through a handle in no turn is filed under no turn, and every rewind keeps it, as it keeps a line's. (c) A change on a storage that keeps no record is refused `vfs.unsupported`, which the program sees as `ENOTSUP`, as a line's change there is refused. (d) A change through a handle whose turn a rewind removed is refused `vfs.not_found` by the guard before anything is dispatched (`src/vfs/session_guard.py:614-651`), an append included; by decision 19 the program sees `ESTALE` where the call carried a vid and `ENOENT` where it carried `absent` or nothing. A read through such a handle answers as before. (e) A file a library writes for itself, such as part 9 decision 15's font cache, is one of the turn's changes: a rewind removes it, and where another session's run has written that file since, the rewind is refused for the reason `changed` and puts nothing back. (f) Nothing of a program outlives its call (the plan's choice 9), so a rewind has no memory of a program to put back, only files. The filing costs what it costs any change of a session: two reads of the session's life from the kernel's store, one before the storage is called and one inside the change's transaction within `CONFIRM_DEADLINE`, 0.1 s, and one row of the record an entry (`src/vfs/storage/session_changes.py:49`); a confirm that is late refuses the change `vfs.unavailable`. Where `exec` is called through no session, no label is bound, the router is the kernel, and nothing is filed (the plan's choice 13). Reason: the ruling; the record a rewind reads is written by the change verbs alone, so the one path a program has to the store is the path a rewind already knows.
+24. **A commit sends `content` where the bytes are valid UTF-8 with no NUL, and `data` otherwise.** So a text file stays text, and the program reads back the bytes it wrote either way (EXECUTED, the prototype). No write names `executable`: a new file has no bit, and a file saved in place keeps its own.
 
-## Decisions of part 3 this part amends
+### The router, and a session
 
-Decisions 9, 11, 12 and 15 and the Security bound change only for a path the run has changed; decisions 2, 3, 8, 16, 17, 19 and 21 change for every path, since they add the write half; nothing else of part 3 changes.
+25. **`CallerFiles` takes `router: ProgramRouter`, and a session's guard is handed to it as it is.** `ProgramRouter` is a protocol in `caller_files.py` naming `read`, `stat`, `ls`, `write`, `mkdir`, `delete`, `move` and `copy` with the keywords used above. `AsyncVirtualFileSystem` satisfies it, and so does `SessionGuard` with decision 26. The earlier text's `SessionRouter` is not made, since it would only forward. `windows` stays a `Router`, since only `read` is called on it (decision 8). Reason: `Router.write` names no `if_vid` (`src/vfs/shell/invocation.py:200`).
+26. **`SessionGuard.write` and `delete` gain the keyword `if_vid`, and `move` and `copy` gain `if_vid` and `if_dest_vid`, each `None` by default** (`src/vfs/session_guard.py:311`, `:380`, `:406`, `:439`). A given vid belongs to the call's one path.
+    - With `write_guard` on, a path whose stamp holds another vid is refused `vfs.conflict.changed`, and nothing is sent. A given `absent` that meets a stamp with a vid is refused the same way. A given vid is looked up for an append too, where an append with none is held to nothing, as today. Otherwise the given vid is sent in place of the stamp's.
+    - With `write_guard` off, the given vid is sent.
+    - With nothing given, the guard does what it does today. The stamps a change leaves are today's. A call given `if_absent` is held to no stamp, as today.
+    - The stamp is met at the commit, not at the open, so for `node` and `awk` the warning is the only sign of this refusal.
+    - A read through a writing handle leaves no stamp (decision 7). So where the session was shown an older version, a program that read the file only through `r+` is refused at its commit. A plain open to read moves the stamp, as a line's read does.
 
-- **Decision 2**, the router is `Router`: now `ProgramRouter` (decision 23).
-- **Decision 3**, `caller_mount` is read-only: now `wasiverse.Mount(files, "/", writable=True)`, written qualified as part 3's decision 3 rules (at `b79f2eb`, `HandleMount(files, "/", writable=True)`; `HandleMount` is removed at `75c8eeb`).
-- **Decision 8**, the write rows answer `EROFS`: now decision 8's table here; an open to read of a path with a pending body calls no verb.
-- **Decisions 9 and 11**, an open and a `read_at` read a window: for a path with a pending body, answered from it (decision 5).
-- **Decision 12**, every window comes from the open's version: after the run's commit, the run's last commit's version and hash (decision 5).
-- **Decision 15**, `stat_path` is one `stat`: for a path with a pending body, answered from it.
-- **Decision 16**, `OpenHandle` records the read: its vid also sets the run's record (decision 10).
-- **Decision 17**, `close` reads no `commit`: a write handle's close commits or drops by it (decisions 1 and 3).
-- **Decision 19**, `WRITE_KINDS` answers `EIO`: moved into the table (decision 19 here).
-- **Decision 21**, `evidence` keeps read and listing refusals: it also keeps refused changes.
-- **Part 3's Security**, at most four windows readable after a revoke: plus the run's pending bodies, up to `hold_bytes`.
+    So a program is held to both: what it read itself, and what its session was shown. A blind `open(p, 'w')` over a file that changed since the session read it is refused, and so is one over a file the session read and another caller deleted (EXECUTED, the prototype). `GuardedVerbs` gains the same keywords. `AsyncSession` and `Session` gain none.
+27. **A program's changes are filed under the session and turn of its `exec`, with no code added.** A change verb files its change wherever the session's label is bound (`src/vfs/base.py:6718-6730`), and the handle binds it around `exec` (`src/vfs/session.py:55-66`). `rewind(before_turn=..., files=True)` then puts the changes back as it puts back a line's: all or none, and refused where another caller changed an entry since. EXECUTED with the sketched guard: a save by rename, a new folder and file, a removal and an append were each put back. A run is not a unit of its own in a rewind; its turn is.
+
+## What this changes in part 3
+
+Part 3 is built first and answers the write half `EROFS`. This part replaces those answers.
+
+- **Decisions 2 and 3**: the router is `ProgramRouter`, `hold_bytes` joins the arguments beside `windows`, and `caller_mount` returns `wasiverse.Mount(files, "/", writable=True)`.
+- **Decisions 8, 9, 11, 12, 15 and 16**: decision 6 says when an open, a `stat_path` or a read is answered from a pending body, and decision 7 when it is part 3's window. `OpenHandle` gains two fields.
+- **Decisions 17, 19, 21 and 28**: `close` reads `commit`, `WRITE_KINDS` goes, `evidence` keeps changes, and the coroutines are those of decision 4.
 
 ## Cost
 
-The multipliers are the verb call, about 150,000 a day, and the file write, about 1,050,000 a day. The plan assumes 1,500 runs a day; this part adds the *assumption* that a run writes 10 files.
+The multiplier is the file write, about 1,050,000 a day. The plan assumes 1,500 runs a day. This part adds the *assumption* that a run saves 10 files.
 
-| What | Multiplier | Arithmetic | Bound |
-|---|---|---|---|
-| A file a program writes | per file write | 2 verb calls, 2 steps, 2 rows: the open's `stat` (3 to 7 statements) and the commit (17 to 23 on SQLite, EXECUTED); a partial write in an existing file adds `ceil(size / 1 MiB)` reads | 15,000 files a day under the assumption, 1.4% of the day's writes; 30,000 verb calls |
-| Through a session | per change | one stamp lookup, one stamp put behind (`session_guard.py:614-641`) | in proportion |
-| A program writing 10,000 small files | per run | 20,000 verb calls (EXECUTED: 2,000 for 1,000); Python's 4 wasiverse file calls a file, 40,000; about 260,000 statements | at the line's default `verb_calls` of 10,000, the one count of the plan's choice 5, a run ends at about 5,000 new files; part 5 sets the figure; no designed cap |
-| A pending body | per run | at most `hold_bytes`; at a text commit two more copies, the `str` sent and the UTF-8 bytes `write` encodes from it, at a bytes commit one (EXECUTED, `review_what_one_commit_of_a_large_body_holds_in_memory`, Python's allocations only); the engine's own copy is outside that count | four times `hold_bytes` for part 5's memory product: three measured in Python and one for the engine's bound copy of the body, not measured here |
-| The run's record | per path opened or changed | one entry, a path and a vid | at most one a wasiverse file call |
+| What | Multiplier | Bound |
+|---|---|---|
+| A saved file | per file write | 2 verb calls, one `stat` and one `write`: 15,000 files and 30,000 calls a day, 1.4% of the day's writes |
+| A file created | per folder a run creates in | one more `stat`, once |
+| A read through a handle opened `rw` | per window | as part 3's: one `read` a MiB asked for, and nothing held whole |
+| An append | per commit | one `write`; one more, once a body, beside another caller's change |
+| A write in the middle of an old file | per file opened so | `ceil(size / 1 MiB)` reads and the whole body written again |
+| A save by a temporary file | per edit | 4 verb calls when the run read the file, 5 when it did not, and one deleted row in the trash |
+| 10,000 new small files | per run | about 20,000 verb calls; at part 5's default of 10,000 a run ends near 5,000 files |
+| Pending bodies | per run | `hold_bytes`; up to four times that at the commit of a text body |
+| The record | per path a run opens | one path and one vid |
 
-- **The largest body is the engine's**: SQLite's 1,000,000,000 bytes (`SQLITE_LIMIT_LENGTH`, EXECUTED), Postgres's documented 1 GB a field. `hold_bytes` stands in front; no size is refused by design.
-- **A program's 10,000 writes are 10,000 single writes, not the batch path**; a pipeline calls `write(entries)` itself.
-- **An edit in place by a temporary file is four verb calls and one deleted row**: the temporary's `stat` and `write`, the `copy` and the `delete`, where a `move` made it three. The deleted row is the temporary's, held for the mount's `trash_days`; it rides the deletes row of the reference deployment, about 450,000 deleted rows standing, and how many edits in place a day programs make is not measured (part 8 gives `sed`'s share). The body is copied once more inside the storage. The direction that removes both is a kernel `move` that keeps the destination's entry, outside this work. A rename onto an occupied path the record does not hold is five verb calls.
-- **A small change in a large file costs the whole file**, fetched, held and committed; the direction is a ranged write verb, outside this work.
-- **No lock and no transaction is held across a run, and a read never waits on a writer**: a pending body is memory, and each commit one bounded statement.
+- **`sqlite3` commits its whole database file at each `sync`.** One table and one row cost 26 verb calls and left two versions of the database (EXECUTED, the prototype). A large database edited this way is slow and fills its history. A write of a range would answer it, and is a storage spec of its own.
+- **No lock or transaction is held across a run.** A pending body is memory, and each commit is one bounded call. No read waits on a program.
+- **A program that writes 10,000 files makes 10,000 single writes.** A pipeline calls `write(entries)` itself.
 
 ## Security
 
-A program is code a caller wrote, run as that caller.
-
-- **What it reaches, as whom**: `write`, `mkdir`, `delete` and `move`, and `copy`, only for decision 16's rename, as the authority fixed when the provider was made (part 3 decision 2), judged by the verb's rights, every policy and, through a session, its guard. It cannot set the bit, grant, make an edge or reach a reserved name. It sends paths and bytes, never an authority.
-- **What stops it**: the rung (`read` creates nothing; `add` overwrites only its own; `read_write` moves and deletes; EXECUTED); the guard, so it replaces no version it did not see, whatever another caller or another call of its session does (decision 13); `hold_bytes`; part 5's counts. It learns only an errno. A path under a prefix the caller holds nothing at answers `ENOENT` under every guard, as an absent one does (EXECUTED, the review's part D); a file the caller may not see in a directory it may write answers a create, a `move` or a `copy` onto it `EACCES` where a free name would land (EXECUTED, `probes/part-8/review_what_a_rename_onto_a_hidden_file_in_a_visible_directory_tells.py`), the kernel's answer to every caller that writes there, which a program neither widens nor hides.
-- **A pending body**, up to `hold_bytes`, holds only bytes the program wrote or fetched as its caller; a second open of it is answered from memory with no policy step, so after a revoke those bytes stay readable through the run until the path's last handle closes, as an open file outlives a change of its mode on POSIX.
+- **What it reaches, as whom**: `write`, `mkdir`, `delete`, `move` and `copy`, as the authority fixed when the provider was made. Each is judged by the caller's rights, every policy and the session's guard. A program cannot set the executable bit, grant a right or name an authority.
+- **What it learns**: an errno, never the text of a refusal. A path under a folder its caller holds nothing at is `ENOENT` when it opens it to write, as an absent one is (EXECUTED). In a folder the caller may write, a name that a hidden file holds is refused `EACCES`, where a free name would land. That is the verb's own answer to every caller (EXECUTED, [the hidden-file probe](probes/part-8/review_what_a_rename_onto_a_hidden_file_in_a_visible_directory_tells.py)).
+- **A pending body outlives a revoke.** Up to `hold_bytes` of what the program wrote or fetched stays readable to that run until its handles close. Its commit is judged afresh.
 
 ## Left as it is
 
-The kernel's verbs; the read half of a path the run has not changed; a listing during a run, which shows the store.
+The kernel's verbs, `AsyncSession`, the shell's own writes, and reads of a path the run has not changed. A listing shows the store, so a new file is not listed until its first commit, though `stat_path` finds it.
 
 ## Tests
 
-Each is written and seen failing before its code, counts and never reads a clock. In `tests/programs/test_caller_files_writes.py`, on a file system in memory, calling the methods directly with no program's files, a counting `charge` and a recording router:
+Each is written and seen failing before its code, counts calls and never reads a clock. The module's lines are covered by direct calls with no program's files, by part 2's decision 20. A test that reads a session's stamps drains the kernel's store first, since the guard puts them behind. In `tests/programs/test_caller_files_writes.py`, on a file system in memory, calling the methods directly with a counting `charge` and a recording router:
 
-- `test_an_open_to_write_is_one_stat_and_writes_nothing`: one `stat`, `WRITE_STAT_COLUMNS`; no `write`; `seen` holds the vid.
-- `test_writes_reach_the_store_once_at_the_close`: 1,000 `write` calls of 10 bytes, then `close(commit=True)`; one `write` verb of 10,000 bytes, one charge for it.
-- `test_a_close_without_commit_writes_nothing`: zero `write` verbs; the store unchanged.
-- `test_an_empty_close_makes_an_empty_file_and_a_truncate_writes_an_empty_body`.
-- `test_a_sync_commits_and_the_close_commits_again`: the second guarded by the vid the first made.
-- `test_a_partial_write_fetches_the_base_and_writes_it_whole`: a 3 MiB file, 2 bytes at offset 2,000,000; 4 reads, 1 write, the bytes equal.
-- `test_a_change_by_another_caller_refuses_the_close`: read, open to write, another caller's write, `close`; `ESTALE`, the other's body kept, one refused fact in `evidence`.
-- `test_a_change_before_the_open_refuses_the_open`: `ESTALE`, no pending body.
-- `test_a_file_read_in_part_is_held_to_its_version`: one `read_at` of 14 bytes of a 3 MiB file, a rewrite by another, a commit; `ESTALE`.
-- `test_a_created_file_is_guarded_by_absence`: another caller makes it before the close; `ESTALE`; with `exclusive`, `EEXIST`.
-- `test_a_file_removed_under_the_run_is_estale`: read, another caller's delete, commit; `ESTALE`.
-- `test_an_append_leaves_the_record_and_a_later_rewrite_is_refused`: read, another caller's append, the program's append, a truncating open; `ESTALE`, both lines kept.
-- `test_two_spellings_of_one_path_share_one_record`: read in NFD, another caller's write, open to write in NFC; `ESTALE`; `seen` holds one key.
-- `test_two_handles_share_one_pending_body`: the first probe's `11` and `2`; no refusal; the store holds `21` and the rest.
-- `test_a_pending_path_is_read_and_stated_from_memory`: a write, then `stat_path`, a read open and `read_at`; zero verb calls.
-- `test_a_reader_opened_before_a_write_sees_the_write_and_is_not_refused`: a 3 MiB file opened to read, opened to write, 2 bytes written at 2,000,000 and closed, then the reader's `read_at(2_000_000, 2)`; the bytes written, no `ESTALE`; with the commit refused, the reader's next `read_at` `ESTALE`; (b) a reader before an `r+` open that writes nothing and closes: the reader's next fetch is one `read` at its own version; (c) a reader's `read_at` of an unfetched pending body: one fetch of the base, the stored bytes; (d) after `unlink`, the switched reader reads the detached bytes.
-- `test_hold_bytes_refuses`: `hold_bytes=1024`; a write and a `set_size` past it answer `EFBIG`; the body unchanged.
-- `test_append_commits_an_append_with_no_guard`: one `write(append=True)` carrying no `if_vid`.
-- `test_mkdir_is_one_mkdir`: an existing name `EEXIST`, a missing parent `ENOENT`, one verb each; `seen` unchanged.
-- `test_unlink_and_rmdir_read_the_kind`: `unlink` of a directory `EISDIR`, `rmdir` of a file `ENOTDIR`, each one `stat` and no `delete`; `rmdir` of a full directory `ENOTEMPTY`; `rmdir` of a directory the run made and emptied succeeds.
-- `test_unlink_of_a_pending_path_detaches_its_body`: the close after the unlink writes nothing.
-- `test_rename_replaces_and_carries_both_guards`: of a file the run did not make, one `move` with `replace=True`; a destination changed since the run read it, `ESTALE`; across mounts `EXDEV`.
-- `test_rename_of_a_file_the_run_made_over_a_file_keeps_the_files_entry`: one `copy` with `replace=True` and one `delete`, counted; the file's `versions` grow by one, its executable bit and owner stand, and `/trash` holds the temporary alone; a destination changed since the run read it, `ESTALE`, and both files stand; onto a path recorded `absent`, one `move` and no `copy`; onto a path the record does not hold and nothing occupies, one `move` and no `copy`, and `/trash` empty; onto such a path a file occupies, one refused `move`, one `copy` and one `delete`, and `evidence` holds no fact of the refused `move`; onto a file the caller may not see in a directory it may write, `EACCES`, no `copy` after it, and that file unchanged; onto such a path under a prefix the caller holds nothing at, `ENOENT`, as for an absent one; a directory moved with a file the run made beneath it, then that file renamed over a file, is the `copy` and the `delete`; a refused `delete` after a landed `copy` answers 0 and is kept in `evidence`; across mounts `EXDEV` with nothing copied.
-- `test_rename_commits_a_pending_source_first`: one `write` then the rename's calls; a refused commit moves and copies nothing.
-- `test_set_times_succeeds_and_changes_nothing`: one `stat` for a path, none for a handle; `updated_at` unchanged; a hidden path `ENOENT`.
-- `test_text_and_bytes`: UTF-8 sent as `content`; non-UTF-8 and UTF-8 with a NUL as `data`; no write states `executable`.
-- `test_no_change_carries_a_request_key_and_edit_is_never_called`: across every test of this file.
-- `test_every_error_kind_is_in_the_errno_table`: replaces part 3's test of the two sets; 31 rows; the three rules of decision 19.
-- `test_each_change_is_a_step_and_a_row_beneath_the_exec`: part 3's test of context, for `write`, `mkdir`, `delete`, `move` and `copy`.
-- `test_through_a_session_the_record_and_the_stamp_both_hold`: through `SessionRouter`: (a) the session read v1, another caller wrote v2, a truncating open and commit: `ESTALE`, v2 kept, the stamp still v1; (b) the program read v1, another caller wrote v2, another call of the session read v2, the commit: `ESTALE`; (c) with `write_guard=False`, a change between the open and the close: `ESTALE`.
-- `test_through_a_session_each_change_is_filed_and_a_rewind_puts_it_back`: the provider is made with the label of a session's turn 2 bound, over `SessionRouter` of that turn's guard, and makes a truncating commit of `/w/a.txt`, a new `/w/b.txt`, a `mkdir` of `/w/d`, a rename of `/w/c.txt` onto `/w/e.txt`, an `unlink` of `/w/f.txt` and an append to `/w/g.txt`. (a) The session's record holds a row for each entry under turn 2, and a commit refused `ESTALE` adds none. (b) `rewind(before_turn=<turn 2>, files=True)` leaves every path as it was before the turn, and `Rewind.files` holds a row for each entry. (c) With another caller's write of `/w/a.txt` after the run, the rewind raises with the reason `changed` and no path is put back. (d) Through a guard whose turn a rewind removed, a commit that carried a vid is `ESTALE`, a new file's commit is `ENOENT`, and the kernel is not called. (e) With no label bound and the kernel as the router, the same calls record no row. (f) On a storage that keeps no record, a commit through the session is `ENOTSUP`.
+- `test_an_open_to_write_is_one_stat_and_writes_nothing`: `WRITE_STAT_COLUMNS`, one charge, `seen` unchanged.
+- `test_an_open_to_write_refuses_what_the_stat_can_tell`: each row of decision 9's table, in its order; an append where `can_write` is false opens, and one that also truncates is `EACCES`; a row with no vid is `ENOTSUP`, and its append carries no vid.
+- `test_dev_null_takes_any_write`: no verb call; every count full, size 0, `EEXIST` with `exclusive`; `/dev/zero` and `/bin/ls` are `EACCES`.
+- `test_a_create_asks_for_its_folder_once`: 100 new files in one folder are 101 `stat`; a missing folder `ENOENT`, a file as the folder `ENOTDIR`, one the caller cannot create in `EACCES`; after `rmdir` of the folder it is asked again.
+- `test_writes_reach_the_store_once_at_the_close`: 1,000 writes of 10 bytes are one `write` of 10,000 bytes and one charge.
+- `test_a_close_without_commit_writes_nothing_and_is_plain`: it returns `None`, not an awaitable; the store is unchanged and no handle is left.
+- `test_a_close_that_commits_lets_go_when_the_commit_raises`: a router that raises; no handle and no pending body are left.
+- `test_an_empty_close_makes_an_empty_file`, and a truncating open with no write leaves an empty body.
+- `test_a_sync_commits_and_the_close_commits_again`: the second carries the first's vid; with nothing changed between, the close writes nothing; a refused `sync` refuses the close.
+- `test_a_partial_write_fetches_the_body_and_writes_it_whole`: 3 MiB, 2 bytes at 2,000,000; 3 reads, 1 write; `set_size` shorter and longer; a change between two windows is `ESTALE`.
+- `test_a_writing_handle_that_only_reads_fetches_windows`: 3 MiB and `hold_bytes` of 1 MiB, opened `rw`, 100 bytes read at 0 and at 2 MiB; two `read` calls on `windows` and none on `router`, no body held, no `write` at the close; the record holds the vid; a rewrite between the two is `ESTALE`.
+- `test_a_change_by_another_caller_is_estale`: before the open, before the close, and after a read of part of the file; the other's body stays; `evidence` holds the refused commit.
+- `test_a_file_never_read_is_held_to_the_open`: a change after the open is `ESTALE`; a second open then succeeds.
+- `test_a_file_read_again_may_be_written`.
+- `test_a_created_file_is_guarded_by_absence`: another caller makes it first; `ESTALE`, and `EEXIST` with `exclusive`; a file found absent by a read and made since is `ESTALE` at the open.
+- `test_a_file_removed_under_the_run_is_estale`.
+- `test_an_append_moves_the_record_only_when_nothing_came_between`: a lone read and append, and then each of a truncating open, a `remove` and a `rename` succeeds; with another's append in between, each is `ESTALE` and both lines stay; two appends after a refused one are one `write` each; a file read as absent and made by an append may be rewritten; `evidence` is empty.
+- `test_an_append_only_body_is_held_to_the_record_before_it_is_made_whole`: a truncating open, `set_size` to 0 and to 3, and a write in the middle, with another caller's change between the read and the append open; `ESTALE` each time and the other's body stays.
+- `test_two_spellings_of_one_path_share_one_record`: read in NFD, written in NFC.
+- `test_two_handles_share_one_pending_body`, and a second exclusive open is `EEXIST`.
+- `test_a_pending_path_is_read_and_stated_from_memory`: no verb call.
+- `test_a_reader_joins_the_body_at_the_first_change`: a handle opened before, one opened after, one before a truncation, one still open after a refused commit, and one whose open saw another version than the body's guard, which keeps its window and answers `ESTALE` past it.
+- `test_hold_bytes_answers_efbig`: a write, a `set_size` and a fetch past it; the body unchanged; a detached body and a joined reader's body still count.
+- `test_a_body_with_a_refused_write_is_never_saved`: a file of 10 bytes opened with `'w'`, one write that fits, one past `hold_bytes`, a small one, a `sync`, a close; `EFBIG` from the second on, no `write` verb, the 10 bytes stand, and one fact in `evidence`; the same where the refusal is an `ESTALE`; cut to 0 and written again it is saved, with nothing in `evidence`.
+- `test_mkdir_is_one_mkdir`: `EEXIST`, `ENOENT`, one verb each, `seen` unchanged.
+- `test_remove_and_rmdir_read_the_kind`: `EISDIR`, `ENOTDIR`, `ENOTEMPTY`; a changed file `ESTALE`; `rmdir` of a folder the run filled and emptied succeeds.
+- `test_remove_of_an_open_file_detaches_its_body`: a stored file is one `delete`; a new one never committed is no verb; the close writes nothing.
+- `test_rename_makes_the_calls_of_its_table`: the five rows, by recorded verbs and guards; no first `move` carries `replace`; `evidence` holds no fact of the `move` a `copy` followed; a caller's file moved over one the run made is not in `made`, so its next rename is a `move`.
+- `test_a_save_by_rename_keeps_the_files_entry`: versions grow by one, the owner and bit stand, only the temporary is in the trash; the same at the rung `contribute`; a destination changed since it was read is `ESTALE` and both files stand.
+- `test_a_rename_commits_a_pending_source_first`: a refused commit moves nothing; a write after the rename lands at the new path.
+- `test_a_rename_of_a_directory_carries_its_pending_bodies`: a body, a `made` path and a record beneath it follow it; a path recorded `absent` beneath the new name is forgotten.
+- `test_other_answers_of_a_rename`: a refused `delete` after a landed `copy` succeeds and is kept in `evidence`; onto a directory `EEXIST`; across mounts `EXDEV`; into a missing folder `ENOENT`; a source or a destination that has gone `ESTALE`; onto a hidden file `EACCES`; onto itself no change.
+- `test_set_times_succeeds_and_changes_nothing`: a relative path, a handle and a hidden path.
+- `test_text_and_bytes`: UTF-8, UTF-8 with a NUL, and other bytes; no write names `executable`.
+- `test_no_change_carries_a_request_key_and_edit_is_never_called`.
+- `test_every_error_kind_is_in_the_errno_table`: 31 rows and the three rules; it replaces part 3's test of two sets.
+- `test_each_change_is_a_step_and_a_row_beneath_the_exec`: for the five change verbs.
+- `test_through_a_session_the_record_and_the_stamp_both_hold`: a blind overwrite of a file changed since the session read it; a file another call of the session read after the program did; a file the session read and another caller deleted, opened with `'w'`; and `write_guard=False` with a change between open and close; `ESTALE` each time.
+- `test_a_read_through_a_writing_handle_leaves_no_stamp`: another caller's rewrite between the open and the first read is `ESTALE`, the stamp still names the version the session was shown, and the session's own write is refused `vfs.conflict.changed`.
+- `test_a_rewind_puts_back_what_a_program_changed`: a truncating save, a new file, a `mkdir`, a save by rename, a removal and an append in turn 2; every path is as it was; another caller's later write refuses the whole rewind.
 
-In `tests/base/test_session_guard.py`:
+In `tests/programs/test_caller_files_write_runs.py`, through `shared_wasiverse().run_async` with `caller_mount`:
 
-- `test_a_given_vid_is_sent_and_a_differing_stamp_refuses`: for `write`, `delete`, `move` and `copy` (`if_vid` and `if_dest_vid`): with no stamp, the given vid reaches the kernel; with a stamp of another vid, `vfs.conflict.changed` and zero kernel calls; with `write_guard=False`, the given vid reaches the kernel; with no keyword, behaviour as today.
+- `test_awk_writes_a_file_as_its_caller`, marked `programs("awk")`: one `write`; a caller who may only read is refused at the open, exit 2.
+- `test_sed_and_perl_edit_in_place`, marked `programs("sed", "perl")`: one `write`, one `copy` and one `delete` each; the bit and the earlier version stand.
+- `test_a_save_cut_short_keeps_the_old_file`, marked `programs("perl")`: `print` past `hold_bytes` with nothing checked; exit 0, the old bytes stand, one fact in `evidence`.
+- `test_sqlite3_reads_a_database_larger_than_it_may_hold`, marked `programs("sqlite3")` and `slow`: a `select` with `hold_bytes` below the file's size prints its row, with no `write`.
+- `test_python_saves_and_is_refused`, marked `programs("python")` and `slow`: read and rewrite, the same with another caller's write between, and `os.replace`.
+- `test_a_stopped_run_keeps_what_it_closed`, marked `programs("python")` and `slow`: out of fuel and cancelled; no handle is left.
+- `test_node_is_refused_at_the_open`, marked `programs("js")` and `slow`: a missing folder exits 1; a file changed before the close exits 0 with the refusal in `evidence`.
 
-In `tests/programs/test_caller_files_write_runs.py`, through `wasiverse.run_async` with `caller_mount`:
-
-- `test_awk_writes_a_file_as_its_caller`, marked `programs("awk")`: `awk 'BEGIN { print "x" > "/work/out.txt" }'` writes one file in one `write` verb; for a caller with `read`, the run exits non-zero and nothing is written.
-- `test_python_rewrite_and_trap`, marked `programs("python")` and `slow`: the third probe's read-modify-write, refused close, three files and trap out of fuel; verb counts and store as it records.
-- `test_perl_edits_in_place`, marked `programs("perl")`: `perl -pi -e s/a/b/` makes one temporary file, one `write`, one `copy` and one `delete`; the target's body changed and its earlier version is kept.
+In `tests/base/test_session_guard.py`: `test_a_given_vid_is_sent_and_a_differing_stamp_refuses`, for the four verbs: no stamp, an equal one, another one, `absent` against a vid, an append with a vid, `if_absent` against a vid, which is sent as today, and `write_guard=False`. In `tests/test_params.py`, `test_a_guarded_verb_takes_the_kernels_arguments_but_the_preconditions_it_fills` holds that these four verbs lack only `if_vids` and `if_dest_vids`, and the others all four preconditions as today; one more assertion holds that `AsyncSession` names none.
 
 ## Scope
 
-In: `src/vfs/programs/caller_files.py` (the write half of `CallerFiles`, `hold_bytes`, `seen`, the pending body, `WRITE_STAT_COLUMNS`, `ProgramRouter`, `SessionRouter`, `caller_mount` writable, the write rows of `ERRNO_OF`); `src/vfs/session_guard.py` (the keywords of decision 24, `copy`'s among them); `tests/programs/test_caller_files.py` (its drift test and its `EROFS` test replaced), `tests/programs/test_caller_files_writes.py`, `tests/programs/test_caller_files_write_runs.py`, `tests/base/test_session_guard.py`. The pull request runs the test files it touches with `ruff check`, `ruff format --check` and `ty check`, and its CI is the gate. Also `tests/test_params.py`, the guard's signature drift test, as decision 24 says.
+In: `src/vfs/programs/caller_files.py` (the write half of `CallerFiles`, `hold_bytes`, `PendingBody`, `FailedWrite`, `ProgramRouter`, `WRITE_STAT_COLUMNS`, the six rows of `ERRNO_OF`); `src/vfs/session_guard.py` (decision 26); the test files above; `tests/lint/test_code_shape.py`, where part 3's entry for `vfs.programs.caller_files` in `LAYERS`, on the rung of `vfs.caller_rights`, stands, since `ProgramRouter` is a protocol and nothing here imports the guard or the file system; and `tests/programs/test_caller_files.py`, whose tests of `EROFS`, of the read-only mount, of the two sets of kinds and of which calls are coroutines are replaced.
 
 Out:
 
-- The figure and errno of `hold_bytes`, both counts, the deadline and the memory product: part 5.
-- The router handed, the call site, the thread hop and what a `Run` shows of `evidence`: part 6.
-- A ranged write verb, and a proportional deep read: a storage spec of its own.
+- The figure of `hold_bytes`, the counts, the deadline and the cancel: part 5.
+- The call of `run_async`, which `router` and `windows` are handed, and showing `evidence`: part 6.
+- A write of a range, and a `move` that keeps the entry it replaces: storage specs of their own.
 
 ## What the docs must say
 
-- The docstrings of `caller_files.py` say decisions 1, 3, 13, 15 and 22 in words; those of `SessionGuard.write`, `delete`, `move` and `copy` say decision 24. They name no spec.
-- No page changes before part 6, whose page carries the errno table. That page also says, from decision 26, that what a program changes through a session is among the turn's changes a rewind puts back, a library's own files included, and that a run through no session is not put back by any rewind.
+The docstrings of `caller_files.py` say when a body is written, what is dropped at a stop, and what `ESTALE` means. Those of the four guard verbs say what a given vid does. Part 6's page tells a caller four things: the errno table; that a program told `ESTALE` should read the file again; that `awk`, `node` and Perl can exit 0 when a save was refused, so the warnings must be read; and that a rewind of the turn puts a program's changes back.
 
 ## Not checked
 
-- `awk` was not run: it is not built here. `utils` ran through `run_wasm`.
-- No Postgres leg; Postgres's 1 GB is its documented limit. A body past an engine's cap was not written, so the kind it answers is not known.
-- A cancel by vfs's outer deadline was not run; decision 3 rests on wasiverse's own test of a cancel.
-- The amended rule was run as verb calls in the order the decisions make them, with a sketch of the amended guard in the probe (the fourth probe), not with a program: cases A, B, B2, C, C2, D, E, F, G and H. The read handle's switch to a pending body (decision 5), a refused `sync`, and decision 16's pending source are reasoned, not run.
-- The third probe ran on the file system's loop, with no thread hop and no session.
-- Decision 26 is READ, not run. That a verb awaited in a copy of a session's context is filed under that session was not run for a change; the review's probe of part 3 decision 4 ran it for the row, the session and the `via` of a read. What a rewind does with a made-then-deleted folder, a replacing `move`, a `copy` with `replace=True` and an append was not run; the errnos of (c) and (d) are derived from decision 19's table, and the kind a late confirm shows a program was not traced to an errno.
-- The reading of 2026-12-18 at `75c8eeb` ran no probe again. Every EXECUTED line ran on a wheel built at `b79f2eb`. The handle adapter (`python/wasiverse/_mounts.py:953-1126`) and the core's file layer (`crates/wasiverse-wasi-p1/src/syscalls/`) read the same at both commits, so the flags of an open, the 64 KiB a write call and the `commit` rule are expected to hold; the Python host around them was rewritten around the Rust front door, and the Python set was rebuilt, so the counts of wasiverse file calls a Python write makes were not measured again.
-- At `75c8eeb` a cancel of `run_async` while a provider call is awaited calls the run's `cancel` and raises at once (`python/wasiverse/_drive.py:230-236`), and the run is closed in a `finally` (`_run.py:263-266`); whether the core then sends `close(commit=False)` for each open handle, as its own test expects of a cancel (`crates/wasiverse-core/tests/crash_and_security.rs:1018`), or sends none, was not read to its end. Decision 3 holds either way, since a pending body is dropped with the provider.
+- Postgres. Every probe ran on SQLite in memory.
+- The amended guard exists only as a sketch in the prototype. A mount that issues no vid, and a `delete` refused after a landed `copy`, were reasoned, not run.
+- A cancel while a commit's own statement is in flight over vfs. A cancel with no verb in flight was run, and so was a cancel of a committing `close` over a provider with no store.
+- The factor of four for a text commit: three copies were measured in Python on 2026-12-16 (EXECUTED, [the memory probe](probes/part-4/review_what_one_commit_of_a_large_body_holds_in_memory.py)), and one is allowed for the engine's.
+- The kind that vfs answers for a body past an engine's largest value, about 1 GB on both.
 
 ## Choices to confirm
 
-1. **How a write through a session is guarded.** The side taken: the run's vid is passed to the session's guard, which also refuses where its stamp differs (decision 24), as the plan's amended row gives. The other side relies on the session's stamp alone, which another call of the session moves (EXECUTED, the review's part B).
-2. **When a body is written.** The side taken: at a close with commit and at a `sync`. The other side writes each chunk: a version a chunk, a half body after a trap.
-3. **A missing parent.** The side taken: learned at the close (decision 9). The other side adds a `stat` of the parent at each open that creates: one more verb call a new file.
-4. **`set_times`.** The side taken: success, no change (decision 15). The other side answers `ENOTSUP`, and `shutil.copy2` fails after its copy.
-5. **What a rename over a file keeps.** The side taken, amended 2026-12-17: from a file the run made, the destination keeps its entry and gains a version, by a `copy` and a `delete` (decision 16). The other side is the one `move` for every rename, one verb call fewer, which puts the edited file's history, edges and executable bit in the trash at every edit in place.
+1. **How a write through a session is guarded.** The side taken: by the run's own record and the session's stamp together (decision 26). The other side uses the stamp alone and changes no guard, but another call of the session can move the stamp past what the program read.
+2. **When a body is written.** The side taken: at the close or a `sync`. The other side writes each piece as it comes: a version for each 64 KiB, and half a file after a stop.
+3. **Asking for the parent folder at a create.** The side taken: yes, once a folder a run. The other side saves that one `stat`, and `node` writing into a missing folder exits 0 with nothing saved.
+4. **`set_times`.** The side taken: success with no change. The other side answers `ENOTSUP`, and `shutil.copy2` fails after its copy.
+5. **What a rename over a file keeps.** The side taken: the file's entry, by a `copy` and a `delete`. The other side is one `move`, a call fewer, which puts the file's history, owner and bit in the trash at every edit in place.
 
 ## One line
 
-A program's writes are held in memory, one body a path, and written as one `write` as the caller at each close or sync that keeps them, carrying in that same call the version the run last saw of the path, through the session's guard when there is one, so a change it did not see refuses the write with `ESTALE`; each change commits on its own, and a trap drops what was still open.
+A program's writes are held in memory and sent as one `write` as the caller when the file is closed or synced, carrying the version the program last saw, so a change it did not see is refused with `ESTALE` and never erased; a body with a refused write is never saved, and a stop drops only what was still open.
