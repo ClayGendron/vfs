@@ -38,6 +38,8 @@ Decision 1 was ruled and built on 2026-12-17; Decisions 2 to 5 reopen and replac
 
 In `src/vfs/models/rows.py:531`, change `LIVE_NAME_INDEX` from `("name", "path")` to `(func.length(name_col), "name", "path")` with the same live partial predicate (`deleted_at IS NULL`). Reason: placing `length(name)` first prevents Postgres from ever using `ix_vfs_entries_live_name` to satisfy `ORDER BY name` (breaking the planner tie for every OID order and every statistics state), avoids `lower(name)`'s ASCII-vs-Unicode collation mismatch and collision with `folded_terms` (`src/vfs/storage/backends/database/likes.py:127`), keeps exact case-sensitive `name` equality with the column's own collation, and preserves `path` order for exact-name globs such as `**/SKILL.md` because both leading keys (`length(name)` and `name`) are equality-bound. Both SQLite `length(text)` and PostgreSQL `length(text)` are immutable/deterministic and return the Unicode character count matching Python's `len(str)`.
 
+Built, and changed on 2026-12-22: the key is `(name, path)` again, and `name` is held under Postgres's pattern operators (`postgresql_ops={"name": "varchar_pattern_ops"}`), which SQLite does not read. Reason: an index that begins with the length of a name serves no prefix, so `glob('README*')` on Postgres walked another index's every entry, 14 ms against 0.04 ms on 300,000 rows. The pattern operators serve `=` and a prefix `LIKE` and give no `ORDER BY name`: with every other index dropped, Postgres still sorts a listing page rather than read this one. An expression key, `(name || '', path)`, was built first and dropped: Postgres uses no statistics of an expression where the index is partial, so it guessed 0.5% of the table for every name, and at 20,000 files it planned `SKILL*` onto the path index. Under the pattern operators the column's own statistics serve: 10 rows guessed for 10, and a common prefix (30,000 of 300,000 rows) is read in `path` order and stops at the page. `test_a_page_of_a_name_prefix_glob_reads_the_rows_that_match` and `test_tail_ls_page_never_scans_live_name_index_after_stale_analyze` hold the two sides on Postgres, and `test_the_live_name_index_holds_names_under_the_pattern_operators` the key.
+
 ### 3. Emit `func.length(entry.c.name) == len(text)` beside exact `entry.c.name == text` in `pattern_arm` and `channel_facts`, and raise the bind ceilings by 1.
 
 In `src/vfs/storage/backends/database/reads.py`:
@@ -46,6 +48,8 @@ In `src/vfs/storage/backends/database/reads.py`:
 - In `channel_facts` (`reads.py:1016-1017`), emit `func.length(entry.c.name) == len(arm.name.text)` alongside `entry.c.name == arm.name.text` for whole literal names (adding 2 binds for exact name, keeping 1 for prefix), and raise `CHANNEL_ARM_BINDS` (`reads.py:395`) from `3` to `4`.
 
 Reason: both Postgres and SQLite seek a composite index `(length(name), name, path)` only when the leading key expression `length(name)` appears in the `WHERE` clause, and both bind budgets must stay sound upper bounds so chunking stays within SQLite's and asyncpg's parameter limits at 10,000-row batches.
+
+Built, and removed on 2026-12-22 with the length key: a name is compared by equality alone, and the ceilings are `9` and `3` again.
 
 ### 4. Bump `SCHEMA_FORMAT_VERSION` from 43 to 44.
 
@@ -76,4 +80,4 @@ Out: `listings.py` (already optimal once only one index matches `ORDER BY name`)
 
 ## One line
 
-Key `ix_vfs_entries_live_name` on `(length(name), name, path)`, emit `length(name) = :n` in `reads.py`, and bump `SCHEMA_FORMAT_VERSION` to 44 so Postgres `ls` pages can never tie onto the name index while whole-name globs keep an index seek in `path` order.
+Hold the name of `ix_vfs_entries_live_name` under Postgres's pattern operators, leave its key `(name, path)`, and bump `SCHEMA_FORMAT_VERSION` to 44 so Postgres `ls` pages can never tie onto the name index while globs for a name, or for the names a text begins, keep an index seek.

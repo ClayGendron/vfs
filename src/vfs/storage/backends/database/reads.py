@@ -35,7 +35,7 @@ from __future__ import annotations
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
-from sqlalchemy import LargeBinary, and_, cast, func, or_, select, type_coerce
+from sqlalchemy import LargeBinary, and_, cast, or_, select, type_coerce
 
 from vfs.deadline import WALL_TIME_BUDGET, Deadline, current_row_ceiling
 from vfs.models import CONTENT_KINDS, EntryRow
@@ -382,10 +382,9 @@ def entry_columns(entry: Table, fetched: frozenset[str]) -> list[ColumnElement[A
 # Glob — one OR fan of self-contained pattern arms, compiled authority
 # ---------------------------------------------------------------------------
 
-# Ceiling of one arm's non-ext bind slots: the root-row exclusion, the prefilter LIKE, the name-length and
-# name facts of a whole literal leaf, the derived-ext pair, the meta-liveness three (its row and subtree
-# pair), the kind fact.
-ARM_FIXED_BINDS: Final = 10
+# Ceiling of one arm's non-ext bind slots: the root-row exclusion, the prefilter LIKE, the name fact of a
+# whole literal leaf, the derived-ext pair, the meta-liveness three (its row and subtree pair), the kind fact.
+ARM_FIXED_BINDS: Final = 9
 
 # Ceiling of one scope root clause's fixed bind slots: the root-row exclusion,
 # the strict-descendant pair, the kind fact, the meta-liveness three.
@@ -401,8 +400,8 @@ TRASH_NEWEST_BINDS: Final = 2
 # within one statement's measured OR-fan sweet spot, and a tighter fetch than the roots alone.
 COMPOSED_PREFILTER_LIMIT: Final = 200
 
-# Ceiling of one channel arm's bind slots: the ext pair and the name-length and name pair.
-CHANNEL_ARM_BINDS: Final = 4
+# Ceiling of one channel arm's bind slots: the ext pair and the name fact.
+CHANNEL_ARM_BINDS: Final = 3
 
 # What shrinks a storage glob that reached its wall.
 GLOB_REFINE_GUIDANCE: Final = "narrow the pattern or its exclusions, add ext filters, or scope with paths"
@@ -965,10 +964,9 @@ def pattern_arm(
     with no metacharacter is its own key: its arm carries an equality in
     place of the LIKE, because SQLite's LIKE ignores ASCII case and so
     cannot seek the bytewise path index, and walks every live row instead.
-    A leaf that is a whole literal name is compared by equality on its
-    length and name, in place of a name arm's LIKE and beside a path
-    arm's, which is the same test and is one an engine seeks the live
-    name index by.
+    A leaf that is a whole literal name is compared by equality on the
+    name, in place of a name arm's LIKE and beside a path arm's, which is
+    the same test and is one an engine seeks the live name index by.
     """
     subject = entry.c.path if glob.by_path else entry.c.name
     like = glob_like(glob.pattern)
@@ -979,7 +977,6 @@ def pattern_arm(
     elif glob.by_path and literal_prefix(glob.pattern) == glob.pattern:
         terms.append(subject == glob.pattern)
     elif (leaf := leaf_name_fact(glob.pattern)) is not None and not leaf.prefix:
-        terms.append(func.length(entry.c.name) == len(leaf.text))
         terms.append(entry.c.name == leaf.text)
         if glob.by_path:
             terms.append(subject.like(prefilter, escape=LIKE_ESCAPE))
@@ -1024,11 +1021,9 @@ def channel_facts(
             if arm.name.prefix:
                 prefix = escape_like(arm.name.text, profile) + "%"
                 facts.append(entry.c.name.like(prefix, escape=LIKE_ESCAPE))
-                binds += 1
             else:
-                facts.append(func.length(entry.c.name) == len(arm.name.text))
                 facts.append(entry.c.name == arm.name.text)
-                binds += 2
+            binds += 1
         if not facts:
             return None, 0
         arms.append(and_(*facts))

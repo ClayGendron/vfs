@@ -1077,8 +1077,8 @@ class TestPostgresVectorTies:
         assert [row["chunk_id"] for row in rows] == tied[:PLANNED_WINDOW]
 
 
-async def _name_page_plan(others: int) -> list[dict[str, Any]]:
-    """The plan nodes of a page of 5 of ``glob SKILL.md`` among 10 manifests and *others* files, run on Postgres."""
+async def _name_page_plan(others: int, pattern: str = "SKILL.md") -> list[dict[str, Any]]:
+    """The plan nodes of a page of 5 of ``glob pattern`` among 10 manifests and *others* files, run on Postgres."""
     files = [Entry(path=Path(f"/r{n % 100:03d}/f{n:05d}.md"), content="x") for n in range(others)]
     files += [Entry(path=Path(f"/r{n:03d}/s{n}/SKILL.md"), content="x") for n in range(10)]
     async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
@@ -1088,13 +1088,13 @@ async def _name_page_plan(others: int) -> list[dict[str, Any]]:
         captured: list[Captured] = []
 
         def capture(conn, cursor, statement, parameters, context, executemany) -> None:
-            if statement.startswith("SELECT") and "vfs_entries.name = " in statement and "LIMIT" in statement:
+            if statement.startswith("SELECT") and "vfs_entries.name" in statement and "LIMIT" in statement:
                 captured.append((statement, parameters, ()))
 
         engine = storage._host.engine
         event.listen(engine.sync_engine, "before_cursor_execute", capture)
         try:
-            page = await storage.glob(patterns=("SKILL.md",), kind="file", limit=5)
+            page = await storage.glob(patterns=(pattern,), kind="file", limit=5)
         finally:
             event.remove(engine.sync_engine, "before_cursor_execute", capture)
         assert len(page.rows) == 5 and len(captured) == 1, [statement for statement, _, _ in captured]
@@ -1119,6 +1119,17 @@ class TestPostgresNameGlobPlan:
             scans = [node for node in nodes if node.get("Relation Name") == "vfs_entries"]
             assert [node.get("Index Name") for node in scans] == [LIVE_NAME_INDEX], nodes
             assert not any(node["Node Type"] == "Sort" for node in nodes), nodes
+
+    @pytest.mark.postgres
+    async def test_a_page_of_a_name_prefix_glob_reads_the_rows_that_match(self) -> None:
+        """Guards: a glob for names that begin with a text off the live name index, a walk of another index's
+        every entry; the mutants are a key that no prefix can seek, one that begins with the length of the
+        name, and one with no statistics, an expression of the name, which the planner leaves on a large store."""
+        small, large = await _name_page_plan(2_000, "SKILL*"), await _name_page_plan(20_000, "SKILL*")
+        assert _rows_read(small) == _rows_read(large) == 10
+        for nodes in (small, large):
+            used = {node["Index Name"] for node in nodes if "Index Name" in node}
+            assert used == {LIVE_NAME_INDEX}, nodes
 
     @pytest.mark.parametrize("env_var", DRIVER_LEGS)
     async def test_tail_ls_page_never_scans_live_name_index_after_stale_analyze(self, env_var: str) -> None:
@@ -1171,20 +1182,14 @@ class TestPostgresNameGlobPlan:
             assert _rows_read(nodes) <= 11, (_rows_read(nodes), nodes)
 
     @pytest.mark.postgres
-    async def test_non_ascii_name_glob_and_grep_seek_live_name_index_in_path_order(self) -> None:
-        """Guards: whole-name globs and scan-tier grep losing the live-name index seek or sorting,
-        including multi-byte filenames where Python len(name) must match PostgreSQL length(name)."""
+    async def test_a_name_of_any_script_is_sought_by_glob_and_by_grep(self) -> None:
+        """Guards: whole-name globs and scan-tier grep that lose the live-name index seek, for multi-byte
+        filenames too, or a page of a glob that reads every match and sorts them."""
         files = [Entry(path=Path(f"/r{n % 100:03d}/f{n:05d}.md"), content="filler body") for n in range(2_000)]
-        files += [
-            Entry(path=Path("/r001/s1/SKILL.md"), content="needle body"),
-            Entry(path=Path("/r002/s2/SKILL.md"), content="needle body"),
-            Entry(path=Path("/r001/s1/café.md"), content="needle body"),
-            Entry(path=Path("/r002/s2/café.md"), content="needle body"),
-            Entry(path=Path("/r003/s3/cafe.md"), content="needle body"),
-            Entry(path=Path("/r001/s1/🚀.md"), content="needle body"),
-            Entry(path=Path("/r002/s2/🚀.md"), content="needle body"),
-            Entry(path=Path("/r003/s3/🚀.txt"), content="needle body"),
-        ]
+        names = ("SKILL.md", "café.md", "🚀.md")
+        folders = [f"/r{n:03d}/s{n:03d}" for n in range(100)]
+        for name in (*names, "skill.md", "cafe.md", "🚀.txt"):
+            files += [Entry(path=Path(f"{folder}/{name}"), content="needle body") for folder in folders]
         async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
             assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
             async with storage._host.engine.begin() as conn:
@@ -1192,35 +1197,29 @@ class TestPostgresNameGlobPlan:
             captured: list[Captured] = []
 
             def capture(conn, cursor, statement, parameters, context, executemany) -> None:
-                if statement.startswith("SELECT") and "vfs_entries.name = " in statement and "LIMIT" in statement:
+                if statement.startswith("SELECT") and "vfs_entries.name" in statement and "LIMIT" in statement:
                     captured.append((statement, parameters, ()))
 
-            entry_name_len = f"length({storage._host.tables.entry.fullname}.name)"
             engine = storage._host.engine
             event.listen(engine.sync_engine, "before_cursor_execute", capture)
             try:
-                for name, expected in (
-                    ("SKILL.md", ["/r001/s1/SKILL.md", "/r002/s2/SKILL.md"]),
-                    ("café.md", ["/r001/s1/café.md", "/r002/s2/café.md"]),
-                    ("🚀.md", ["/r001/s1/🚀.md", "/r002/s2/🚀.md"]),
-                ):
+                for name in names:
+                    expected = [f"{folder}/{name}" for folder in folders]
                     captured.clear()
-                    globbed = await storage.glob(patterns=(f"**/{name}",), kind="file", limit=5)
-                    assert globbed.success is True and [str(r.path) for r in globbed.rows] == expected, name
-                    assert len(captured) == 1 and entry_name_len in captured[0][0], (name, captured)
-                    glob_nodes = _nodes(await _explain(storage, captured[0]))
-                    glob_scans = [node for node in glob_nodes if node.get("Relation Name") == "vfs_entries"]
-                    assert [node.get("Index Name") for node in glob_scans] == [LIVE_NAME_INDEX], glob_nodes
-                    assert not any(node["Node Type"] == "Sort" for node in glob_nodes), glob_nodes
+                    globbed = await storage.glob(patterns=(name,), kind="file", limit=5)
+                    assert globbed.success is True and [str(r.path) for r in globbed.rows] == expected[:5], name
+                    assert len(captured) == 1, (name, captured)
+                    nodes = _nodes(await _explain(storage, captured[0]))
+                    assert {node["Index Name"] for node in nodes if "Index Name" in node} == {LIVE_NAME_INDEX}, nodes
+                    assert not any(node["Node Type"] == "Sort" for node in nodes), nodes
 
                     captured.clear()
                     grepped = await storage.grep(pattern="needle", globs=(f"**/{name}",), allow_scan=True)
                     assert grepped.success is True and [str(r.path) for r in grepped.rows] == expected, name
-                    assert len(captured) == 1 and entry_name_len in captured[0][0], (name, captured)
-                    grep_nodes = _nodes(await _explain(storage, captured[0]))
-                    grep_scans = [node for node in grep_nodes if node.get("Relation Name") == "vfs_entries"]
-                    assert [node.get("Index Name") for node in grep_scans] == [LIVE_NAME_INDEX], grep_nodes
-                    assert not any(node["Node Type"] == "Sort" for node in grep_nodes), grep_nodes
+                    assert len(captured) == 1, (name, captured)
+                    nodes = _nodes(await _explain(storage, captured[0]))
+                    assert {node["Index Name"] for node in nodes if "Index Name" in node} == {LIVE_NAME_INDEX}, nodes
+                    assert _rows_read(nodes) == 100, nodes
             finally:
                 event.remove(engine.sync_engine, "before_cursor_execute", capture)
 

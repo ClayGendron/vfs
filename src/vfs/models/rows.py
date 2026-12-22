@@ -68,7 +68,6 @@ from sqlalchemy import (
     Uuid,
     event,
     false,
-    func,
     text,
 )
 from ulid import ULID
@@ -153,7 +152,7 @@ SCHEMA_FORMAT_VERSION: Final = 44
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
 LIVE_PATH_INDEX: Final = "ix_vfs_entries_live_path"
-# The live rows by name length, name, and path: exact-name globs seek it in path order without serving ORDER BY name.
+# The live rows by name, then path: a glob for a name, or for the names a text begins, seeks it; no listing does.
 LIVE_NAME_INDEX: Final = "ix_vfs_entries_live_name"
 # The deleted rows alone, by path and then newest last: the children of a trash directory are read from it.
 TRASHED_PATH_INDEX: Final = "ix_vfs_entries_trashed_path"
@@ -532,8 +531,15 @@ def build_vfs_tables(
         # A listing page seeks the live rows alone, so a tombstone in its range costs no read.
         Index(LIVE_CHILDREN_INDEX, "parent_id", "name", **_on_side(trashed=False)),
         Index(LIVE_PATH_INDEX, "path", **_on_side(trashed=False)),
-        # Leading with length(name) keeps ORDER BY name off this index while exact-name globs keep path order.
-        Index(LIVE_NAME_INDEX, func.length(name_col), "name", "path", **_on_side(trashed=False)),
+        # Postgres's pattern operators serve = and a prefix LIKE and no ORDER BY name, so a listing page, whose
+        # cost tied with this index's, never reads it.
+        Index(
+            LIVE_NAME_INDEX,
+            "name",
+            "path",
+            postgresql_ops={"name": "varchar_pattern_ops"},
+            **_on_side(trashed=False),
+        ),
         # The newest deleted row at a path is the last entry for it here, the generation breaking a tie,
         # and the second index leads to the newest one caller owns there.
         Index(TRASHED_PATH_INDEX, "path", "deleted_at", "name_generation", **_on_side(trashed=True)),
