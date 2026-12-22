@@ -6,7 +6,18 @@ import re
 from typing import Final
 
 from tests.lint.shapes import REPO
+from vfs import AsyncVirtualFileSystem, Authority
+from vfs.paths import Path
 from vfs.programs.caller_files import ERRNO_OF
+from vfs.programs.door import (
+    DOOR_ASK,
+    DOOR_BODY_BYTES,
+    DOOR_PROGRAMS,
+    DOOR_REQUEST_BYTES,
+    DOOR_ROWS,
+    DOOR_SEARCH_ROWS,
+    Door,
+)
 from vfs.programs.store import PROGRAM_WORDS
 from vfs.programs.words import served_words
 
@@ -51,3 +62,23 @@ def test_the_page_gives_each_kind_the_errno_a_program_sees() -> None:
     for kind, errno in ERRNO_OF.items():
         parent = str(kind.value).rpartition(".")[0]
         assert errno.name in told.get(kind.value, told.get(parent, [])), kind
+
+
+def test_the_page_gives_each_tool_of_the_door_and_its_arguments() -> None:
+    door = Door(AsyncVirtualFileSystem(), Authority.anonymous(), Path("/"), charge=lambda: None)
+    schemas = {tool.name: tool.input_schema for tool in door.tools()}
+    told = {_names(tool)[0]: arguments for tool, arguments in _rows(PAGE, "### The Eight Tools")}
+    assert {name: set(_names(arguments)) for name, arguments in told.items()} == {
+        name: set(schema["properties"]) for name, schema in schemas.items()
+    }
+    for name, arguments in told.items():
+        assert re.findall(r"\*\*`(\w+)`\*\*", arguments) == schemas[name]["required"]
+    assert {_names(program)[0] for program, _ in _rows(PAGE, "## The Door")} == DOOR_PROGRAMS
+    assert f"`{DOOR_ASK}=1`" in PAGE
+
+
+def test_the_page_gives_the_bounds_of_the_door() -> None:
+    bounds = [bound for _, bound in _rows(PAGE, "### Bounds")]
+    mebibytes = [f"{size >> 20} MiB" for size in (DOOR_BODY_BYTES, DOOR_REQUEST_BYTES)]
+    rows = [f"{DOOR_ROWS:,}", f"{DOOR_SEARCH_ROWS:,}", f"{DOOR_ROWS:,}"]
+    assert bounds == [mebibytes[0], *rows, "1 MiB", mebibytes[1], "16 MiB"]

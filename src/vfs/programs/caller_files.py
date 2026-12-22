@@ -61,7 +61,6 @@ if TYPE_CHECKING:
     from vfs.models import Change, EntryRow
     from vfs.result_errors import ResultError
     from vfs.results import Rows
-    from vfs.shell.invocation import Router
     from vfs.vid import Vid, VidOrAbsent
 
 WINDOW_BYTES: Final = 1 << 20
@@ -248,6 +247,16 @@ def errno_of(fact: ResultError, path: str) -> Errno:
     return Errno.ENAMETOOLONG if errno is Errno.EINVAL and _is_too_long(path) else errno
 
 
+def is_a_start_miss(fact: ResultError, path: str, home: str | None) -> bool:
+    """Whether *fact* says that the caller sees nothing at *path*, a file of a host's or a program's own in *home*."""
+    if kind_family(fact.kind) not in (ErrorKind.not_found, ErrorKind.unauthenticated):
+        return False
+    key = normalize_path(path)
+    folder, _, name = key.rpartition("/")
+    is_a_setting = name.startswith(".") and (folder or "/") == home
+    return is_a_setting or any(_within(key, host) for host in HOST_FOLDERS)
+
+
 def mtime_ns(stamp: datetime | None) -> int:
     """*stamp* in nanoseconds since 1970 UTC, and 0 for no time or an earlier one, which wasiverse takes as a fault."""
     if stamp is None:
@@ -384,11 +393,11 @@ class CallerFiles:
         *,
         charge: Callable[[], Errno | None],
         hold_bytes: int,
-        windows: Router | None = None,
+        windows: ProgramRouter | None = None,
         home: str | None = None,
     ) -> None:
         self._router = router
-        self._windows: Router | ProgramRouter = router if windows is None else windows
+        self._windows = router if windows is None else windows
         self._authority = authority
         self._charge = charge
         self._hold_bytes = hold_bytes
@@ -873,7 +882,7 @@ class CallerFiles:
         return None
 
     async def _window_row(
-        self, router: Router | ProgramRouter, path: str, source: str | None, offset: int
+        self, router: ProgramRouter, path: str, source: str | None, offset: int
     ) -> EntryRow | FailedWrite:
         """The row of one charged ``read`` of the window that holds *offset*, asked of *router*, or its refusal.
 
@@ -900,7 +909,7 @@ class CallerFiles:
 
     def _refused(self, fact: ResultError, path: str) -> Errno:
         """The errno of a refused ``read``, ``ls`` or ``stat``, kept as evidence unless programs ask it at a start."""
-        if not _is_a_start_miss(fact, path, self._home):
+        if not is_a_start_miss(fact, path, self._home):
             self._refused_reads.keep(fact)
         return errno_of(fact, path)
 
@@ -1348,16 +1357,6 @@ def _carried(known: Mapping[str, _V], old: str, new: str) -> dict[str, _V]:
 def _names_a_directory(fact: ResultError) -> bool:
     """Whether *fact* refuses a verb because a directory is at the path, and says so."""
     return kind_family(fact.kind) is ErrorKind.wrong_kind and (fact.data or {}).get("kind") == "directory"
-
-
-def _is_a_start_miss(fact: ResultError, path: str, home: str | None) -> bool:
-    """Whether *fact* says that the caller sees nothing at *path*, a file of a host's or a program's own in *home*."""
-    if kind_family(fact.kind) not in (ErrorKind.not_found, ErrorKind.unauthenticated):
-        return False
-    key = normalize_path(path)
-    folder, _, name = key.rpartition("/")
-    is_a_setting = name.startswith(".") and (folder or "/") == home
-    return is_a_setting or any(_within(key, host) for host in HOST_FOLDERS)
 
 
 def _is_too_long(path: str) -> bool:

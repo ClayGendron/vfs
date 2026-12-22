@@ -879,6 +879,7 @@ def test_the_real_glossary_exports(real_export: dict[str, Any]) -> None:
         "Credential store",
         "Deleted row",
         "Destroy",
+        "Door",
         "Entry",
         "Envelope",
         "Executable bit",

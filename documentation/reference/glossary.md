@@ -121,6 +121,10 @@ To destroy is to remove a [deleted row](#deleted-row) for good. No call undoes i
 
 Only the system actor destroys a row that everyone does not hold `read_write` on. Any other caller is refused with `permission_denied` there, whatever it owns or is granted. At the head, any other caller is refused wherever a posture of the mount is below `read_write`, so the retention pass is scheduled as the system actor. `destroy` is a developer's verb, and the tools an agent is given leave it out.
 
+## Door
+
+The door is the way a program that VFS runs calls a verb directly, such as `search`, as its caller. A program's other way to your files is to open them. The caller of the run asks for the door with `VFS_DOOR=1` in the variables of the run. The ask adds no right: each call is judged as the caller, and the [policies](#policy) and the [call log](#call-log) see it. See [The Door](programs.md#the-door).
+
 ## Entry
 
 An entry is one file or one directory in the file tree. A file is an entry with content, and a directory is an entry with none.

@@ -315,8 +315,16 @@ class SessionGuard:
             path, paths, columns=columns, authority=authority, verify=verify, range=range, version=version
         )
         if version is None:
-            self._leave(self._shown(result))
+            self.remember(result)
         return result
+
+    def remember(self, result: Rows[EntryRow]) -> None:
+        """Leave the stamps that a ``read`` answering *result* leaves, for a caller that read past the guard.
+
+        A caller that shows the session less than a ``read`` answered hands over the rows it showed alone, since a
+        stamp says that the session was shown a version.
+        """
+        self._leave(self._shown(result))
 
     # -------------------------------------------------------------------
     # The changes

@@ -1,6 +1,6 @@
 # A program calls a verb directly, such as `search`, through the door, as its caller
 
-A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0, on one event loop. It was reviewed in two rounds on 2026-12-22 and amended for every finding, and [the review](reviews/part-13-spec-review.md) holds each finding and what was done about it. The review's standing verdict is "Fit to build". Nothing is built. It is part 13 of [the plan](plan.md). It was checked against `spec-5-side-specs` at `14eed554`, and against wasiverse 0.1.0, commit `08726512`. READ marks what was read, and EXECUTED what a probe ran.
+A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0, on one event loop. It was reviewed in two rounds on 2026-12-22 and amended for every finding, and [the review](reviews/part-13-spec-review.md) holds each finding and what was done about it. The review's standing verdict is "Fit to build". It was built on 2026-12-22. It is part 13 of [the plan](plan.md). It was checked against `spec-5-side-specs` at `14eed554`, and against wasiverse 0.1.0, commit `08726512`. READ marks what was read, and EXECUTED what a probe ran.
 
 ## The outcome wanted
 
@@ -114,12 +114,12 @@ A program that wants a ranked search must read every file it may see. It must al
         def tools(self) -> list[Tool]: ...
         async def settled(self) -> None: ...
         evidence: list[ResultError]
-        faults: list[str]
+        faults: list[DoorFault]  # the tool, and at most 1,000 characters of the error
     ```
 
     `tools()` makes the eight tools from the eight `async` methods of this object. All eight go through one private method, `Door._call`. `router` and `windows` are the two that `CallerFiles` is handed; decision 16 says what `windows` is for. Reason: a bound method knows its run, so no global and no context variable says whose call it is; two runs at once each reached their own caller's files (EXECUTED).
 
-    `DoorRouter` is a protocol that extends part 4's `ProgramRouter`. It adds `search`, `glob`, `grep` and `edit`, and declares `stat`, `read`, `write` and `delete` again with the door's keywords, `range` among them. The file system and `SessionGuard` both satisfy it. **This part changes `run_program` as it lands**: in part 6 decision 8's signature, `router: ProgramRouter` becomes `router: DoorRouter`, and `windows: Router | None` becomes `windows: DoorRouter | None`. `CallerFiles` keeps `router: ProgramRouter`, and its `windows` (part 4 decision 8) becomes `ProgramRouter | None`, since only `read` is called on it and a `DoorRouter` is no shell `Router`. The closure hands the same two objects as before.
+    `DoorRouter` is a protocol that extends part 4's `ProgramRouter`. It adds `search`, `glob`, `grep` and `edit`, and declares `stat`, `read`, `write` and `delete` again with the door's keywords, `range` among them. The file system and `SessionGuard` both satisfy it. Its `range` is a plain pair of an offset and a length. **This part changes `run_program` as it lands**: in part 6 decision 8's signature, `router: ProgramRouter` becomes `router: DoorRouter`, and `windows: Router | None` becomes `windows: DoorRouter | None`. `CallerFiles` keeps `router: ProgramRouter`, and its `windows` (part 4 decision 8) becomes `ProgramRouter | None`, since only `read` is called on it and a `DoorRouter` is no shell `Router`. The closure hands the same two objects as before.
 6. **A call takes these steps, in this order.**
     1. The paths of decision 7 and the bounds of decisions 9 and 10 are checked. `entries` becomes one `Entry(path=, content=)` for each key. A refusal here is a `vfs.invalid` answer in the verb's form, of the whole call. It costs no charge and calls no verb.
     2. `charge()` is called once.
@@ -136,7 +136,7 @@ A program that wants a ranked search must read every file it may see. It must al
 ### The answer
 
 8. **The answer is `to_payload(include_bytes=False, max_errors=LINE_FACTS)` of the verb's result**: an object of `success`, `ops`, `errors` and `rows`, with `next_after` where a listing was cut and `legs` for a `search`. A refused verb is the same object with `success` false, and nothing is raised in the program. It names no path the caller did not send or may not see. Reason: MCP carries the same form, and a program that sends ten paths needs the nine good rows beside the one refusal.
-9. **`read` hands a whole body with its `vid`, or a part without one.** The door always sends `range=(start, length)`, where `start` is 0 and `length` is `DOOR_BODY_BYTES`, 4 MiB, unless named. A larger `length` is refused before the verb, "read: ask for at most 4194304 bytes a call". Then, for each row of a text file:
+9. **`read` hands a whole body with its `vid`, or a part without one.** The door always sends `range=(start, length)`, where `start` is 0 and `length` is `DOOR_BODY_BYTES`, 4 MiB, unless named. A `start` of 0 that is named is an ask for a part, so a loop over the parts of a long file begins with it. A larger `length` is refused before the verb, "read: ask for at most 4194304 bytes a call". Then, for each row of a text file:
     - a row whose range runs from 0 to its `size_bytes` stays as it is;
     - a part the program asked for, by `start` or `length`, loses its `vid`;
     - a part it did not ask for is taken out, and an error stands at its path: `vfs.budget_exhausted.truncated`, "read: <path> is <size> bytes; read it with start and length".
@@ -158,13 +158,13 @@ A program that wants a ranked search must read every file it may see. It must al
 
     A larger ask is refused by decision 6's first step, and the message names the bound. `grep` needs no `limit`: it matches at most 25,000 files a call (`SCAN_TIER_BUDGET`, `src/vfs/ops.py:426`) and answers a row for each, about 12 MB. A `read` of control characters, six bytes of JSON for one, or 25,000 very long paths can still pass 16 MiB. The program is then told `too_large` and asks for less. Reason: each bounds one call and none a file, a folder or a corpus, since `start`, `after` and a second call go on.
 11. **`grep` answers files or counts, and never lines.** Reason: `grep` in the mode `lines` held 844 MB for 50 MiB of stored text (EXECUTED on 2026-12-17, on SQLite, [the level probe](probes/part-13/part_13_whether_grep_search_and_edit_holdings_level_as_the_scan_grows.txt)), and no budget of the verb bounds it. A program that wants the lines reads the files it was named. Choice 6 gives the other side.
-12. **A verb that raises is a fault of vfs, and its text reaches no caller.** `Door` catches any `Exception` of the verb, adds it to `faults`, and raises `ToolError("<tool> failed (internal error)")`. `run_program` treats `faults` as it treats those of `CallerFiles` (part 6 decision 16): one `ERROR` in the log with the first and a count, and one `vfs.internal` warning on the `Run` for the two together.
+12. **A verb that raises is a fault of vfs, and its text reaches no caller.** `Door` catches any `Exception` of the verb, adds its tool and at most 1,000 characters of it to `faults`, and raises `ToolError("<tool> failed (internal error)")`. `run_program` treats `faults` as it treats those of `CallerFiles` (part 6 decision 16): one `ERROR` in the log with the first and a count, and one `vfs.internal` warning on the `Run` for the two together.
 
 ### Budgets, and a stop
 
 13. **A door call is one of the run's verb calls, whatever its rows.** Past `verb_calls`, `charge` answers `EDQUOT` and settles the run's stop: the door answers a `vfs.budget_exhausted` payload, no verb is called, and the run ends 137, as after a file call. Reason: a batch is one verb, one step and one row.
 
-    wasiverse's own count must not come first, because it stops nothing. So `max_tool_requests` is four times `verb_calls`, 40,000 by default, and at most 2**64 - 1, past which `run_async` raises (EXECUTED). The `list` request, and calls refused before a verb, are then counted by wasiverse alone. A program that spends all 40,000 is told `budget_exceeded` and goes on without the door until its fuel or its deadline ends it. A request that would pass `DOOR_REQUEST_BYTES` is answered `budget_exceeded` as well and calls no verb; a smaller one after it still passes (EXECUTED). Neither figure is a host's to set.
+    wasiverse's own count must not come first, because it stops nothing. So `max_tool_requests` is four times `verb_calls`, 40,000 by default, never fewer than four, and at most 2**64 - 1, past which `run_async` raises (EXECUTED). The `list` request, and calls refused before a verb, are then counted by wasiverse alone. A program that spends all 40,000 is told `budget_exceeded` and goes on without the door until its fuel or its deadline ends it. A request that would pass `DOOR_REQUEST_BYTES` is answered `budget_exceeded` as well and calls no verb; a smaller one after it still passes (EXECUTED). Neither figure is a host's to set.
 14. **A run does not end before its door's verb has ended.** The `start` of `run_program` awaits `run_async` in a `try`, and `door.settled()` in its `finally`. `Door` keeps the task of each call (`asyncio.current_task()`) until it is done; a done callback then takes it out of the set, so an answer is not held after it is handed over. `settled` waits for those tasks, reads their errors, and keeps a cancel that arrives meanwhile, to raise it once they are done.
 
     ```python
@@ -176,7 +176,7 @@ A program that wants a ranked search must read every file it may see. It must al
     ```
 
     Reason: part 5 promises that no change lands after its `exec` has answered, and keeps that by awaiting the run's task. wasiverse ends that task with the tool still at work, so the promise would fail for the door alone. With the wait, a cancel, a `timeout_s`, and a cancel that came during the wait after a `timeout_s` each answered after the commit (EXECUTED). The verb has been cancelled by then, so what is waited for is one commit.
-15. **What a run was refused at the door is shown as its refused files are.** `Door` keeps refused answers by the rule of part 3 decision 21, part 4 decision 23 and part 6 decision 16. Refused `write`, `edit` and `delete` calls go to one `RefusalLog` of `LINE_FACTS`, and refused reads to a second. A `stat` of an absent path and an absent file in `HOST_FOLDERS` are not kept. `evidence` gives the changes first, so a lost change is named however many reads were refused. The `Run` shows them as warnings after those of `CallerFiles`. A refusal made before the verb is not kept. Reason: a program that drops the answer of a `write` leaves no other sign.
+15. **What a run was refused at the door is shown as its refused files are.** `Door` keeps refused answers by the rule of part 3 decision 21, part 4 decision 23 and part 6 decision 16. Refused `write`, `edit` and `delete` calls go to one `RefusalLog` of `LINE_FACTS`, and refused reads to a second. A `stat` of an absent path and an absent file in `HOST_FOLDERS` are not kept, the second by `is_a_start_miss` of `caller_files`, which is public for it. `evidence` gives the changes first, so a lost change is named however many reads were refused. The `Run` shows them as warnings after those of `CallerFiles`. A refusal made before the verb is not kept. Reason: a program that drops the answer of a `write` leaves no other sign.
 
 ### A session, and a program's own files
 
@@ -243,7 +243,7 @@ Each is written and seen failing before its code. Each counts or states, and non
 - `test_a_call_is_one_charge_one_verb_one_step_and_one_row`: a `stat` of 1 path and of 10,000; the row's parent is the `exec` row.
 - `test_a_relative_path_is_read_from_the_runs_directory`: `path`, `paths`, `after`, a key of `entries`; `glob` with no `paths` and with null sends the directory, and its pattern as given; an empty `paths` is sent empty.
 - `test_an_empty_path_is_refused_with_no_charge_and_no_verb`: in `path`, `paths`, `after` and a key of `entries`; after `delete(path="", cascade=True)` the run's directory is there.
-- `test_an_entry_that_cannot_be_made_is_an_answer_and_no_fault`: a NUL, 1,025 bytes, `/`, a surrogate, and `a` beside `./a`; `faults` is empty and no verb is called.
+- `test_an_entry_that_cannot_be_made_is_an_answer_and_no_fault`: a NUL, 1,025 bytes, `/`, a surrogate in a text, and `a` beside `./a`; `faults` is empty and no verb is called.
 - `test_an_ask_past_a_bound_is_refused_with_no_charge_and_no_verb`: 10,001 `paths` and `entries`; a `limit` of 0 and of 10,001 for `glob`, and of 0 and 1,001 for `search`; a `length` of 0 and of 4 MiB and 1 byte; a negative `start`.
 - `test_a_whole_body_keeps_its_vid`: an empty file, 3,000,000 bytes, and 4 MiB exactly.
 - `test_a_part_that_was_asked_for_has_no_vid`: by `length`, and by `start` alone; a `length` past the end of a small file is whole and keeps it.
@@ -268,8 +268,8 @@ Each is written and seen failing before its code. Each counts or states, and non
 - `test_node_calls_the_door`, `programs("js")`, and `test_perl_calls_the_door`, `programs("perl")`: a `search`, a refused `read`, and an argument `authority` that answers `invalid_arguments` with no verb.
 - `test_the_call_past_verb_calls_ends_the_run`, `programs("perl")`: with `verb_calls` 5, a loop of door calls ends 137, and five verbs ran, the program's own file calls among them.
 - `test_wasiverses_count_is_not_met_first`, `programs("perl")`: with `verb_calls` 5, the program sends `list` first and still ends 137.
-- `test_a_stopped_run_answers_after_its_door_write`, `programs("perl")`: a storage in a file whose commit is held by an event; the `exec` is cancelled, and has not answered until the event is set; then the file is there. The same at the deadline.
-- `test_a_body_too_large_as_json_is_told_to_the_program`, `programs("perl")`: 4 MiB of the character 1 answers `too_large`; 4 MiB of `é` answers its text.
+- `test_a_stopped_run_answers_after_its_door_write`, `programs("perl")`: a storage whose write is held by an event and lands though its caller was cancelled; the `exec` is cancelled, and has not answered until the event is set; then the file is there. The same at the deadline.
+- `test_a_body_too_large_as_json_is_told_to_the_program`, `programs("perl")`: 4 MiB of the character 1 answers `too_large`; a small file after it answers its text. The test of Python holds that 4 MiB of Cyrillic passes, since Perl spends more than the default fuel on such an answer.
 - `test_a_program_without_the_door_runs_with_the_ask`, `programs("jq")`.
 - `test_a_run_shows_what_the_door_refused_and_what_failed`, `programs("perl")`: one warning for a refused `write`; one `vfs.internal` warning and one `ERROR` for two door calls whose verbs raise and one fault of `CallerFiles`, with their text in the log alone.
 - `test_a_policy_can_refuse_the_ask`, `programs("perl")`: for the word typed in a line, exported in a line, started by a stored script and called directly: 126, and no program ran.
@@ -305,9 +305,8 @@ This part also changes what parts 4, 5 and 6 built. Each change is made as this 
 
 ## Not checked
 
-- Parts 3 to 6 are not built. The probes ran wasiverse's programs inside a real `exec`, with a sketch of `Door` and a small provider in place of `CallerFiles`. `within`, `RunMeter` and the door were not run together.
+- When this was written parts 3 to 6 were not built. The probes ran wasiverse's programs inside a real `exec`, with a sketch of `Door` and a small provider in place of `CallerFiles`. `within`, `RunMeter` and the door were first run together by the tests of this part.
 - Every vfs fact was run on SQLite. What `search` and `grep` hold on Postgres, and how a commit in flight settles there, were not run.
-- `bun` was not run with the door; it is the same program as `node`.
 - The `ESTALE` of decision 17 is parts 3's and 4's, and was not run again with this door.
 - Memory is what `tracemalloc` counts. SQLite's own, and wasiverse's buffers of a request and an answer, at most 1 MiB and 16 MiB, are not in it.
 
@@ -319,6 +318,24 @@ This part also changes what parts 4, 5 and 6 built. Each change is made as this 
 4. **Whether a door call is one charge.** The side taken: one, whatever its rows (decision 13). The other side charges one a path, as the same files opened one at a time would cost.
 5. **Whether a batch can be guarded.** The side taken: no `if_vids`, in or out of a session (decision 3). The other side adds it to the session's guard, a change outside `src/vfs/programs/`.
 6. **Whether `grep` hands lines.** The side taken: no (decision 11). The other side does, once the verb bounds what it holds.
+
+## Built
+
+Built on 2026-12-22. Departures: `Door.faults` holds `DoorFault`, the tool and at most 1,000 characters of the error, and not whole texts, since a storage's error may hold a body and a run can meet 10,000 (decisions 5 and 12). A run whose only faults are the door's is told "a call through the door failed inside vfs"; where a file call failed too, the warning and the log name the file call and count the rest.
+
+`max_tool_requests` is never fewer than four, so a run of no verb calls still ends at its first door call, by `verb_calls` and with 137 (decision 13), as part 5 does for file calls.
+
+A `start` that is named, 0 among them, is an ask for a part (decision 9), and a `start` past 2**63 - 1 is refused before the verb, as a negative one is.
+
+`_is_a_start_miss` of `caller_files` is `is_a_start_miss`, since the door asks it too (decision 15). A file whose name begins with a dot in the caller's home is kept as a refused read at the door, where part 6 leaves it out for a file call: no program asks for its settings through the door.
+
+wasiverse refuses a lone surrogate in an argument as `invalid_arguments` (EXECUTED on the build), so none reaches vfs.
+
+A long answer costs Perl and JavaScript most of the default fuel, which the text did not say. A `read` of 1 MiB of ASCII took 9.9 billion of the 20 billion instructions in Perl, 4.8 in `node` and 0.07 in Python. One MiB of Cyrillic took 22.6, 14.1 and 0.2 (EXECUTED on the build). So Perl cannot take a whole answer of 4 MiB by default. The page says so. The bounds were left as they are, since a program can name a `length`.
+
+A run by a script's first line has the door with no code of its own, which `test_a_script_run_by_its_first_line_has_the_door` holds. The test of `settled` and the runs that are stopped hold decision 14: with the wait taken out, a cancel and a deadline each answered before the write had landed.
+
+`tests/documentation/test_programs_page.py` holds the page's tables of tools and of bounds to the code.
 
 ## One line
 

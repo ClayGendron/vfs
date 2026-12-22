@@ -10,7 +10,7 @@ await fs.cli("cat names.txt | rev | sort | head -1", **asked)
 await fs.exec("/bin/rev", ["names.txt"], **asked)
 ```
 
-A program works on the files of the caller and on nothing else. Each file it opens, lists or saves is a verb of VFS called as that caller, so the access levels, the [policies](glossary.md#policy) and the [call log](glossary.md#call-log) hold for a program as they do for a line.
+A program works on the files of the caller and on nothing else. Each file it opens, lists or saves is a verb of VFS called as that caller, so the access levels, the [policies](glossary.md#policy) and the [call log](glossary.md#call-log) hold for a program as they do for a line. When its caller asks, a program can also call some verbs by name, through [the door](#the-door).
 
 ## The Words
 
@@ -262,6 +262,106 @@ Some names that a verb takes cannot be opened by a program, and it cannot start 
 
 A program cannot open `/dev/stdin`, `/dev/stdout` or `/dev/stderr` either, though `awk` writes to `/dev/stderr`. Write `-` where the program takes it. `rg` over `/` meets the three, and exits 2. `perl` cannot open `/dev/null` for writing, so use `>/dev/null` in the line.
 
+## The Door
+
+A program can call eight verbs of VFS by name, such as `search`, when its caller asks for it. This is the [door](glossary.md#door). Ask with `VFS_DOOR=1` in the variables of the run:
+
+```text
+$ cd /work
+$ cat find.py
+from host import tools
+found = tools.search("quarterly budget", ext=["md"])
+for row in found["rows"]:
+    print(row["path"])
+plan = tools.read(path="plan.md")["rows"][0]
+text = plan["content"] + "done\n"
+tools.write(path="plan.md", content=text, if_vid=plan["vid"])
+$ VFS_DOOR=1 python3 find.py
+/work/plan.md
+/work/notes.md
+```
+
+From Python of your own, pass it to `exec` as `env={"VFS_DOOR": "1"}`. Only the value `1` opens the door. Without it a program that imports the tools fails, and says that the run has none.
+
+**Every call is one verb, called as the caller of the run.** Your access levels, the [policies](glossary.md#policy) and the [session](glossary.md#session) hold for it as for a verb you call, and it has its own row in the [call log](glossary.md#call-log). A program cannot name another caller. `VFS_DOOR=1` is no permission: it adds no right, and guards only against accident.
+
+`python3`, `node`, `bun` and `perl` can use the door, each under all its words. Any other program ignores the variable.
+
+| Program | How it names the tools |
+|---|---|
+| `python` | `from host import tools` |
+| `js` | `const { tools } = require("wasiverse:host")` |
+| `perl` | `use Host::Tools` |
+
+In Python an argument is given by place or by name. In JavaScript the arguments are one object, and in Perl they are pairs:
+
+```text
+$ cat find.js
+const { tools } = require("wasiverse:host");
+const found = tools.search({ query: "budget", limit: 2 });
+for (const row of found.rows) console.log(row.path);
+$ cat find.pl
+use Host::Tools;
+my $found = Host::Tools->search(query => "budget");
+print "$_->{path}\n" for @{ $found->{rows} };
+```
+
+### The Eight Tools
+
+An argument in bold is required.
+
+| Tool | Arguments |
+|---|---|
+| `search` | **`query`**, `limit`, `paths`, `globs`, `globs_not`, `ext`, `ext_not` |
+| `glob` | **`pattern`**, `paths`, `kind`, `globs_not`, `ext`, `ext_not`, `case_mode`, `after`, `limit` |
+| `grep` | **`pattern`**, `paths`, `globs`, `globs_not`, `ext`, `ext_not`, `case_mode`, `fixed_strings`, `word_regexp`, `invert_match`, `max_count`, `output_mode` |
+| `stat` | `path`, `paths` |
+| `read` | `path`, `paths`, `start`, `length` |
+| `write` | `path`, `content`, `entries`, `if_vid`, `if_absent`, `append`, `parents` |
+| `edit` | **`path`**, **`old`**, **`new`**, `replace_all` |
+| `delete` | `path`, `paths`, `cascade`, `if_vid` |
+
+Each argument means what it means to the verb of the same name. These are the differences:
+
+- **A relative path is read from the directory the program runs in.** `search`, `glob` and `grep` look beneath that directory when `paths` is left out. Give `paths=["/"]` to look everywhere. An empty path is refused.
+- **`write` takes `entries`**, an object from each path to its text, to write many files in one call.
+- **`delete` leaves a folder that is not empty**, unless you give `cascade`.
+- **`grep` names files, or counts their matches with `output_mode="count"`.** It answers no line. Read the files it names.
+- **Bytes and large writes go through files.** One request holds at most 1 MiB, so open a file and write it when the text is longer, or is not text.
+
+### The Answer
+
+**An answer is an object with `success`, `errors` and `rows`.** A call that was refused is such an answer too, with `success` false, and nothing is raised. So look at `success` after a `write`. A call of ten paths can answer nine rows beside one refusal. A change that was refused is also a warning on the answer of the run, and so is a refused read.
+
+**A wrong argument is an exception.** So is an answer too large to hand over, and a fault inside VFS. Python raises `ToolError`, JavaScript throws `ToolError`, and Perl dies with an object. Each has a `kind`, such as `invalid_arguments`, `too_large` or `tool_error`.
+
+**`read` hands over at most 4 MiB a call.** The row of a whole file has its `vid`, the version you read. Pass it to `write` as `if_vid`, and the write is refused if someone else changed the file since.
+
+- **A longer file is read in parts, and is refused without `start` or `length`.** Each next `start` is the last row's `range_start` plus its `range_length`, because a part ends on a whole character.
+- **Never write a part back as the file.** The rest of the file would be lost. The row of a part has no `vid`, to stop you.
+- **Compare the rows with the paths you sent.** A call of many files stops at the first that does not fit in what is left of the 4 MiB. It and every later one have no row, and `success` can still be true. Ask again from the first that is missing.
+- **A file of bytes has a row and no `content`.** Open it as a file.
+
+**A program in Perl or JavaScript spends many instructions on a long answer.** By default a run has 20,000,000,000. Perl spends half of them on 1 MiB of ASCII text and all of them on 1 MiB of Cyrillic. `node` spends a quarter and 70%. Python spends 1% or less. In Perl and JavaScript, read a long file by opening it, or name a `length`.
+
+### Bounds
+
+| What | At most |
+|---|---|
+| the bodies of one `read`, and the file one `edit` leaves | 4 MiB |
+| rows of one `glob`, which answers 1,000 when you name no `limit` | 10,000 |
+| rows of one `search`, which answers 10 when you name no `limit` | 1,000 |
+| `paths` or `entries` of one call | 10,000 |
+| one request | 1 MiB |
+| all requests of a run | 16 MiB |
+| one answer, as JSON | 16 MiB |
+
+**A call counts as one of the verb calls of the run, whatever its rows.** The call past the budget ends the run with 137, as a file call does.
+
+**A call that answers `timeout` may have changed the file.** The run was at its deadline while the verb was at work. `stat` the file before you try again. Once `exec` has answered, no change of the run lands any more.
+
+**The door does not see what a program has written to an open file.** Close the file first. If the door changes a file that the program holds open to write, the close is refused with `ESTALE` and the door's change stays.
+
 ## JavaScript
 
 `node`, `bun`, `js` and `qjs` run one program, wasiverse's JavaScript program, on the engine QuickJS-ng. **It is not Node.js and it is not Bun.** It offers a part of what each offers, the same part under all four words, and `qjs` is not QuickJS's own command.
@@ -289,7 +389,7 @@ $ echo '[1, 2]' | node count.js
 - **Two more differences**: `console.log` replaces no `%s`, and `crypto` has no SHA-1.
 - **Options a write ignores**: `writeFileSync` and `writeFile` read no third argument, and `copyFileSync` reads none either. `{ flag: "a" }`, `{ flag: "wx" }` and `COPYFILE_EXCL` replace the file, with status 0 and no warning, and an encoding is not applied. Add to a file with `appendFileSync`, ask `existsSync` before you make one, and hand over `Buffer.from(text, "base64")` for encoded text.
 
-A module that exists can lack some of Node's functions. The third list has the ones a Node user misses first, and it is not complete. `node:` before one of Node's names is optional. Any other name ends the run with "Cannot find module". The `Bun` object is a global under all four words, and there is no module named `bun`. `wasiverse:host` answers that the session has no tools.
+A module that exists can lack some of Node's functions. The third list has the ones a Node user misses first, and it is not complete. `node:` before one of Node's names is optional. Any other name ends the run with "Cannot find module". The `Bun` object is a global under all four words, and there is no module named `bun`. `wasiverse:host` holds the tools of [the door](#the-door), and answers that the session has none when the caller did not ask for it.
 
 ### Files and Modules
 

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -35,6 +36,11 @@ class Handed(NamedTuple):
         """The provider the run's one mount serves."""
         (mount,) = self.keywords["mounts"]
         return mount.source
+
+    async def tool(self, name: str, **asked: Any) -> Any:
+        """What the tool *name* of the run answers, called in a task of its own, as wasiverse calls one."""
+        (named,) = (tool for tool in self.keywords["tools"] if tool.name == name)
+        return await asyncio.create_task(named.fn(**asked))
 
 
 class ImageDouble:

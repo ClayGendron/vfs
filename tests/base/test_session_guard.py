@@ -153,6 +153,19 @@ def refused_as_changed(result: Rows[Change], *paths: str) -> None:
     assert told == [(ErrorKind.changed, path, phrase, None, False) for path in paths]
 
 
+async def test_remember_leaves_the_stamps_a_read_leaves(fs: AsyncVirtualFileSystem, session: AsyncSession) -> None:
+    vid = await rival(fs, "/a.md", "first")
+    past = await fs.read(paths=["/a.md", "/gone.md"], authority=session.authority)
+    guard = fs._guarded(session._ref, write_guard=True, turn_number=NO_TURN)
+
+    guard.remember(past)
+
+    told = {path: stamp.vid for path, stamp in (await held(fs, session, "/a.md", "/gone.md")).items()}
+    assert told == {"/a.md": vid, "/gone.md": None}
+    await rival(fs, "/a.md")
+    refused_as_changed(await _write(session), "/a.md")
+
+
 # ---------------------------------------------------------------------------
 # The refusal
 # ---------------------------------------------------------------------------

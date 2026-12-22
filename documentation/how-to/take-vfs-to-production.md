@@ -208,6 +208,24 @@ vfs serve --transport stdio --as alice \
 
 **A file system that runs programs needs a root that VFS may write at `/bin`.** Where the root is mounted at `"read"`, or masks `write`, no program is listed and a line that names one answers 127. The words of the shell still run in a line there.
 
+**A program can call eight verbs by name when its caller asks.** They are `search`, `glob`, `grep`, `stat`, `read`, `write`, `edit` and `delete`, and [The Door](../reference/programs.md#the-door) has them in full. Each call is judged as the caller of the run. The ask, `VFS_DOOR=1` in the variables of the run, is no permission: a stored script can set it for the programs it starts, in the name of whoever runs the script. To keep the door shut, deny it in a policy:
+
+```python
+from vfs import Decision, ExecStep, policy
+
+
+@policy
+async def no_door(step: ExecStep) -> Decision:
+    if (step.env or {}).get("VFS_DOOR") == "1":
+        return Decision.deny("the door is shut here")
+    return Decision.allow()
+
+
+fs.add_policy(no_door)
+```
+
+The program is then not run, and the status is 126. That holds for a word typed in a line, for one a stored script starts, and for a direct call.
+
 ### Before a Server Forks Its Workers
 
 **Make no call of VFS's verbs, and no call of wasiverse, before the process forks.** A server may make its file system and then fork its workers, and each worker can run programs. A server that makes a call first starts wasiverse's engine in the parent, and no worker it forks afterwards can run a program. **Make the first call in the worker, after the fork.** In a worker forked too late, a program answers 126, and your log has one `ERROR` on the logger `vfs.base` that says so.

@@ -9,6 +9,7 @@ system started. ``exec`` judges its caller, asks the policies and answers ``--he
 **A program is handed its caller's files and nothing of the host's**: its words as they were given, its input, its
 directory, the variables a shell word would begin with, and one mount at ``/`` whose every call is a verb called as
 the caller (:mod:`vfs.programs.caller_files`). It has no folder, network, process or variable of the host.
+A run whose caller asks may also call eight verbs by name, as the caller again (:mod:`vfs.programs.door`).
 
 **What it answers is a ``Run``** of the bytes it wrote and its status, whatever that is, or the budget that ended it
 (:mod:`vfs.programs.limits`). Each save, rename and delete refused to it is a warning, since a program can
@@ -24,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 from wasiverse import NotDownloaded
 
 from vfs.programs.caller_files import CallerFiles, caller_mount
+from vfs.programs.door import Door, door_keywords
 from vfs.programs.image import python_image as shared_image
 from vfs.programs.limits import End, RunMeter, RunRefused, answer_of, budget_for, stdin_refusal, within
 from vfs.programs.store import PROGRAM_WORDS, files_gone, shared_wasiverse
@@ -40,11 +42,10 @@ if TYPE_CHECKING:
     from vfs.authority import Authority
     from vfs.catalogue import LeftToolTasks, ShippedWord
     from vfs.paths import Path
-    from vfs.programs.caller_files import ProgramRouter
+    from vfs.programs.door import DoorRouter
     from vfs.programs.limits import Ended, RunBudget, RunEnd
     from vfs.result_errors import ResultError
     from vfs.shell.budgets import RouterLines
-    from vfs.shell.invocation import Router
 
 logger = logging.getLogger(__name__)
 
@@ -86,8 +87,8 @@ async def run_program(
     word: ShippedWord,
     words: tuple[str, ...],
     *,
-    router: ProgramRouter,
-    windows: Router | None,
+    router: DoorRouter,
+    windows: DoorRouter | None,
     who: Authority,
     lines: RouterLines,
     left: LeftToolTasks,
@@ -115,27 +116,34 @@ async def run_program(
         return ExecStreams((), run_of(refused("exec", refusal)))
     budget = budget_for(lines)
     meter = RunMeter(budget)
+    variables = dict(env)
     files = CallerFiles(
-        router, who, charge=meter.charge, hold_bytes=budget.hold_bytes, windows=windows, home=dict(env).get("HOME")
+        router, who, charge=meter.charge, hold_bytes=budget.hold_bytes, windows=windows, home=variables.get("HOME")
     )
+    door = Door(router, who, cwd, charge=meter.charge, windows=windows)
 
     async def start(limits: dict[str, Any]) -> Completed:
-        return await shared_wasiverse().run_async(
-            word.name,
-            list(words),
-            root=False,
-            mounts=[caller_mount(files)],
-            env=dict(env),
-            cwd=str(cwd),
-            stdin=stdin,
-            **limits,
-            **await program_keywords(
-                program, path=word.face, python_image=python_image, memory_bytes=budget.program_memory_bytes
-            ),
+        own = await program_keywords(
+            program, path=word.face, python_image=python_image, memory_bytes=budget.program_memory_bytes
         )
+        try:
+            return await shared_wasiverse().run_async(
+                word.name,
+                list(words),
+                root=False,
+                mounts=[caller_mount(files)],
+                env=variables,
+                cwd=str(cwd),
+                stdin=stdin,
+                **limits,
+                **own,
+                **door_keywords(program, variables, door, budget.verb_calls),
+            )
+        finally:
+            await door.settled()
 
     ended = await within(start, budget, meter, places=lines.run_places, left=left, word=word.name)
-    return streams_of(ended, word.face, word.name, files, budget)
+    return streams_of(ended, word.face, word.name, files, door, budget)
 
 
 def input_refusal(
@@ -217,21 +225,26 @@ async def program_keywords(program: str, *, path: Path, python_image: str | None
 # ---------------------------------------------------------------------------
 
 
-def streams_of(ended: RunEnd, face: Path, name: str, files: CallerFiles, budget: RunBudget) -> ExecStreams:
+def streams_of(ended: RunEnd, face: Path, name: str, files: CallerFiles, door: Door, budget: RunBudget) -> ExecStreams:
     """The answer of ``exec`` for *ended*, a run of the program at *face* under *budget*, which its lines call *name*.
 
     A program that ended by itself succeeded whatever its status. The two streams are kept apart by wasiverse, so
     standard output stands whole before standard error, which ends with the reason where the run was stopped. What
-    was refused to *files* are warnings, and a file call that broke inside vfs is one more, its cause in the
-    host's log alone.
+    was refused to *files* and then to *door* are warnings, and a call that broke inside vfs is one more for the two
+    together, its cause in the host's log alone.
     """
     answer = answer_of(ended, name, budget)
     error = _error_of(ended, answer, face, name)
     stderr = ended.stderr + answer.line.encode()
-    faulted = _faulted(ended, face, name)
+    faulted = _faulted(ended, door, face, name)
     run = Run(
         ops=("exec",),
-        errors=[*([] if error is None else [error]), *files.evidence, *([] if faulted is None else [faulted])],
+        errors=[
+            *([] if error is None else [error]),
+            *files.evidence,
+            *door.evidence,
+            *([] if faulted is None else [faulted]),
+        ],
         stdout=ended.stdout.decode(errors="replace"),
         stderr=stderr.decode(errors="replace"),
         exit_code=answer.status,
@@ -282,19 +295,16 @@ def _error_of(ended: RunEnd, answer: Ended, face: Path, name: str) -> ResultErro
     return classified(answer.kind, face, detail=detail, data=answer.data)
 
 
-def _faulted(ended: RunEnd, face: Path, name: str) -> ResultError | None:
+def _faulted(ended: RunEnd, door: Door, face: Path, name: str) -> ResultError | None:
     """The warning of a run that a fault inside vfs met, logged with its first cause, or ``None`` where none did."""
-    faults = () if ended.completed is None else ended.completed.files.faults
-    if not faults:
+    files = () if ended.completed is None else ended.completed.files.faults
+    if not files and not door.faults:
         return None
-    first = faults[0]
-    logger.error(
-        "%s: the file call %s of %s failed inside vfs, and %d more: %s",
-        name,
-        first.method,
-        first.path,
-        len(faults) - 1,
-        first.error,
-    )
-    detail = "a file call failed inside vfs; the host's log holds the cause"
+    if files:
+        broke, cause, what = f"the file call {files[0].method} of {files[0].path}", files[0].error, "a file call"
+    else:
+        broke, cause, what = f"the door's {door.faults[0].tool}", door.faults[0].error, "a call through the door"
+    more = len(files) + len(door.faults) - 1
+    logger.error("%s: %s failed inside vfs, and %d more: %s", name, broke, more, cause)
+    detail = f"{what} failed inside vfs; the host's log holds the cause"
     return classified(ErrorKind.internal, face, detail=detail, severity=Severity.warning)

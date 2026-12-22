@@ -104,6 +104,7 @@ LAYERS: Ladder = (
     ("vfs.session_guard", "vfs.rewind", "vfs.catalogue"),
     ("vfs.tool_edges",),
     ("vfs.programs.limits",),
+    ("vfs.programs.door",),
     ("vfs.programs.words",),
     ("vfs.base",),
     ("vfs.session",),

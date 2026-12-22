@@ -201,6 +201,14 @@ async def test_the_call_is_handed_the_word_its_words_and_the_callers_files_alone
     assert run.keywords["env"] == {**dict(host_module.ENVIRONMENT), "HOME": "/home/ann"}
     assert "s3cret" not in str(run)
 
+    for word in ("perl", "jaq"):
+        await fs.exec(f"/bin/{word}", env={"VFS_DOOR": "1"}, authority=ANN)
+    asks, has_no_door = double.runs[1:]
+    of_door = {"tools", "max_tool_requests", "max_tool_request_bytes"}
+    assert asks.keywords.keys() == of_part | of_limits | of_door
+    assert asks.keywords["env"]["VFS_DOOR"] == "1"
+    assert has_no_door.keywords.keys() == of_part | of_limits
+
 
 def test_no_module_of_the_programs_reads_the_hosts_environment_for_a_run() -> None:
     """Every read of it is the store's, of its own two variables; a run's comes from its caller alone."""

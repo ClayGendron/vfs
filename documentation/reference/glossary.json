@@ -55,6 +55,11 @@
     "types": []
   },
   {
+    "term": "Door",
+    "summary": "The way a program that vfs runs calls a verb directly, such as search, as its caller.",
+    "types": []
+  },
+  {
     "term": "Entry",
     "summary": "One file or directory in the file tree.",
     "types": ["Entry"]
