@@ -135,9 +135,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # windows-latest is left out: tree-sitter-scss hands the compiler a flag that MSVC refuses,
-        # so the extension does not build there. The steps below are kept ready for it.
-        os: [macos-latest]
+        os: [macos-latest, windows-latest]
     env:
       # Windows reads a text file in the machine's code page unless it is told otherwise.
       PYTHONUTF8: "1"
