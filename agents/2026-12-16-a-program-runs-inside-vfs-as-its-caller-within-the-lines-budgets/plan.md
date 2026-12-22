@@ -137,7 +137,7 @@ What follows, decided in part 9 unless another part is named:
 | [10](part-10-a-script-whose-first-line-names-a-wasiverse-word-runs-by-that-word.md) | A script whose first line names `python3`, `node`, `perl` or `awk` runs by that word. | built 2026-12-22; its code was reviewed in one round, which found it to land, and the round's three Low findings were closed |
 | [11](part-11-node-runs-a-javascript-program-and-one-stored-file-imports-another.md) | `node` and `bun` run a JavaScript program, and one stored file imports another. | built 2026-12-22; its code was reviewed in two rounds, and the second round's two findings were closed after it |
 | [12](part-12-exec-of-a-stored-webassembly-module-runs-it.md) | `exec` of a stored WebAssembly module runs it, where the application allows it. | rewritten 2026-12-22, reviewed twice |
-| [13](part-13-a-program-calls-a-verb-directly-through-the-door.md) | A program calls a verb directly, such as `search`. | built 2026-12-22; its code is in review |
+| [13](part-13-a-program-calls-a-verb-directly-through-the-door.md) | A program calls a verb directly, such as `search`. | built 2026-12-22; its code was reviewed in two rounds and lands |
 | [14](part-14-a-program-that-needs-an-approval-is-stopped-asked-about-and-continues.md) | A program that needs an approval is stopped, asked about, and continues. | 2026-12-18 |
 
 Parts 2 to 6, 9 and 11 are the core: the 0.1.0 promise is false without any of them. Parts 8, 10, 12, 13 and 14 are the full size.

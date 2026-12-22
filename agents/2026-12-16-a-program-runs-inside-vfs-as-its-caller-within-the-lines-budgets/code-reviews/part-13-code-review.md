@@ -107,3 +107,23 @@ Postgres; a policy that asks; memory; a door answer of 4 MiB in Python beyond th
 ## Verdict
 
 Does not land yet: M1, arguments and two rules whose loss no test sees, closed by the three tests written; and M2, a `grep` that sends a program to an argument it does not have, closed by text. No High. No call through the door was found that reaches what its caller may not. The rest is Low.
+
+## Round 2
+
+2026-12-22, re-read on `9b968c51`: the fixes for round 1, in `src/vfs/programs/door.py`, `tests/programs/test_door.py`, the page and the spec. The box was 20 minutes and was not used up. The two commits between it and `fd0e5b39` touch other things and were not judged.
+
+EXECUTED at the commit: `test_door.py`, `test_door_runs.py`, `test_programs_page.py`, `test_session_guard.py` and `tests/lint`, 255 passed on two workers. `ruff check`, `ruff format --check` and `ty check` are at zero over `src` and `tests`. The whole suite, the engine legs, `scripts/ci.sh` and `scripts/docs.sh check` were not run.
+
+- **M1: closed.** The 16 mutants that had survived were run again over `test_door.py` alone, and none survives, EXECUTED. The one of `windows` fails `test_a_run_of_a_session_leaves_no_stamp_of_a_body_not_handed_over`, the one of the start miss fails `test_an_ordinary_miss_is_no_evidence`, and the other 14 fail `test_every_argument_reaches_its_verb`.
+- **M2: closed.** The help, the page and decisions 3 and 11 agree with what was run: `TODO`, `TODO|FIXME`, `(TODO|FIXME) hi` and `\bfoo\b` are taken; `TODO|hi`, `\d+` and `(a|b)\d` are refused, EXECUTED.
+- **L1: closed.** The Python program of the 10.8 MB answer now leaves 1,433 bytes, and the Perl one that named paths of 900,000 characters 555 in place of 900,580, EXECUTED. Refusals that are the same in their first 1,000 characters are kept as one, which loses nothing the caller could use. The mutants that take out the cut, or keep `raw`, are each caught.
+- **L2: closed.** For a file of 4 MiB `node` spends 0.004 of the default instructions on a `Buffer`, 0.96 on text, and 0.93 by the door in parts, EXECUTED, as the page says.
+- **L3: closed.** `!!1`, `!!0` and a number with 0 added were each taken in Perl as the page writes them: `cascade => !!0` left a folder that is not empty, and `!!1` removed it, EXECUTED.
+- **L4: recorded, not fixed**, as round 1 asked. The spec names it under what is left out, as separate work. The verb called directly still raises `RecursionError`, EXECUTED.
+- **L5: closed.** 2**31 - 1 is answered and 2**31 is refused with that figure. A bound of 2**63 - 1, and one lower by 1, are each caught.
+
+Decisions 3, 9, 11 and 15 and `## Built` were read against the code and the page, and agree. The fixes brought no new finding.
+
+**Verdict of round 2**
+
+Lands: M1, M2, L1, L2, L3 and L5 are closed, and L4 is older than this part and recorded as separate work.
