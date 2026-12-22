@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import TYPE_CHECKING, Any
 
 import mcp.types as types
@@ -38,6 +38,7 @@ from vfs.shell.unavailable import NETWORK_REFUSAL, UNKNOWN_PROGRAMS
 
 if TYPE_CHECKING:
     from pathlib import Path as FsPath
+    from types import TracebackType
 
     from vfs.deadline import Deadline
 
@@ -1219,9 +1220,12 @@ async def test_a_tool_is_found_by_its_bare_name() -> None:
         await fs.close()
 
 
-async def test_xargs_env_and_timeout_run_scripts_and_enforce_timeout() -> None:
+async def test_xargs_env_and_timeout_run_scripts_and_enforce_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """env, xargs, and timeout resolve stored scripts, and timeout marks Bounds reached for -v, -s, and xargs."""
     read_hits = 0
+    read_entered = asyncio.Event()
 
     class _SlowReadStorage(InMemoryStorage):
         async def read(self, *args: Any, **kwargs: Any) -> Rows[EntryRow]:
@@ -1231,8 +1235,43 @@ async def test_xargs_env_and_timeout_run_scripts_and_enforce_timeout() -> None:
             targets = (single,) if single is not None else many
             if any(str(p) == "/work/slow.txt" for p in targets):
                 read_hits += 1
+                read_entered.set()
                 await asyncio.Future()
             return await super().read(*args, **kwargs)
+
+    class _ReadTriggeredTimeout:
+        def __init__(self, seconds: float) -> None:
+            self._inner = asyncio.timeout(seconds)
+            self._watcher: asyncio.Task[None] | None = None
+
+        def expired(self) -> bool:
+            return self._inner.expired()
+
+        async def __aenter__(self) -> _ReadTriggeredTimeout:
+            nonlocal read_entered
+            event = asyncio.Event()
+            read_entered = event
+            await self._inner.__aenter__()
+
+            async def _fire() -> None:
+                await event.wait()
+                if not self._inner.expired():
+                    self._inner.reschedule(-1)
+
+            self._watcher = asyncio.create_task(_fire())
+            return self
+
+        async def __aexit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc_val: BaseException | None,
+            exc_tb: TracebackType | None,
+        ) -> bool | None:
+            if self._watcher is not None:
+                self._watcher.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self._watcher
+            return await self._inner.__aexit__(exc_type, exc_val, exc_tb)
 
     fs = AsyncVirtualFileSystem(storage=_SlowReadStorage())
     try:
@@ -1263,25 +1302,27 @@ async def test_xargs_env_and_timeout_run_scripts_and_enforce_timeout() -> None:
         r_ok_to = await fs.cli("timeout 5 ./say.sh fast", cwd="/work", authority=ANN)
         assert (r_ok_to.success, r_ok_to.exit_code, r_ok_to.stdout) == (True, 0, "A=:fast\n")
 
-        r_timed = await fs.cli("timeout 0.05 ./hang.sh", cwd="/work", authority=ANN)
+        monkeypatch.setattr(host_components, "_exec_timeout", _ReadTriggeredTimeout)
+
+        r_timed = await fs.cli("timeout 60 ./hang.sh", cwd="/work", authority=ANN)
         assert r_timed.exit_code == 124
         assert read_hits == 1
 
         # Piped timeout also propagates TimedOut cleanly through feed().
-        r_piped_to = await fs.cli("printf x | timeout 0.05 ./hang.sh", cwd="/work", authority=ANN)
+        r_piped_to = await fs.cli("printf x | timeout 60 ./hang.sh", cwd="/work", authority=ANN)
         assert r_piped_to.exit_code == 124
 
         # -v, -s KILL, and --preserve-status observe bound.reached().
-        r_verb = await fs.cli("timeout -v 0.05 ./hang.sh", cwd="/work", authority=ANN)
+        r_verb = await fs.cli("timeout -v 60 ./hang.sh", cwd="/work", authority=ANN)
         assert r_verb.exit_code == 124 and "sending signal TERM" in r_verb.stderr
-        r_kill = await fs.cli("timeout -s KILL 0.05 ./hang.sh", cwd="/work", authority=ANN)
+        r_kill = await fs.cli("timeout -s KILL 60 ./hang.sh", cwd="/work", authority=ANN)
         assert r_kill.exit_code == 137
-        r_pres = await fs.cli("timeout --preserve-status 0.05 ./hang.sh", cwd="/work", authority=ANN)
+        r_pres = await fs.cli("timeout --preserve-status 60 ./hang.sh", cwd="/work", authority=ANN)
         assert r_pres.exit_code == 143
 
         # timeout N xargs -n1 stops after the first timed-out child and exits 124.
         before_xargs = read_hits
-        r_tx = await fs.cli("printf 'a\\nb\\nc\\n' | timeout 0.05 xargs -n1 ./hang.sh", cwd="/work", authority=ANN)
+        r_tx = await fs.cli("printf 'a\\nb\\nc\\n' | timeout 60 xargs -n1 ./hang.sh", cwd="/work", authority=ANN)
         assert r_tx.exit_code == 124
         assert read_hits - before_xargs == 1
     finally:
