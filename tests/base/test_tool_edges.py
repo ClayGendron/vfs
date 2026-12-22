@@ -125,3 +125,14 @@ async def test_a_deleted_file_hides_its_edge_and_a_restore_returns_it() -> None:
     walked = await fs.traverse("inbound", "/bin/publish", authority=SYSTEM)
     assert _walked(walked)[0] == {"/bin/publish": 0, "/docs/a.md": 1}
     await fs.close()
+
+
+async def test_an_end_inside_a_view_with_no_tool_is_refused_in_that_views_name() -> None:
+    fs, _storage = await _closed()
+    for end, view in (("/dev", "/dev"), ("/dev/null", "/dev"), ("/proc", "/proc"), ("/proc/jobs", "/proc")):
+        for source, target in ((end, "/docs/a.md"), ("/docs/a.md", end)):
+            refused = await fs.mkedge(source=source, target=target, edge_type="uses", authority=SYSTEM)
+            assert _failure(refused) == (ErrorKind.invalid, end)
+            message = refused.errors[0].message
+            assert view in message and "/mcp" not in message, message
+    await fs.close()

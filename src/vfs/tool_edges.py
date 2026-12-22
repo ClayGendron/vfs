@@ -13,6 +13,7 @@ edge at it is an edge at a file.
 
     end_in_view(Path("/mcp/gh/tools/x"))   # Path("/.vfs/mcp/gh/tools/x"), a server's tool end
     end_in_view(Path("/mcp/gh"))           # invalid: an edge inside /mcp names a tool
+    end_in_view(Path("/dev/null"))         # invalid: no edge names a path inside /dev
     end_in_view(Path("/bin/publish"))      # None, a file end
     end_in_view(Path("/docs/a.md"))        # None, a file end
 """
@@ -46,7 +47,7 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 TOOL_END_DETAIL: Final = "an edge inside /mcp names a tool"
-"""Why an end inside a view that is no tool's path is refused."""
+"""Why an end inside ``/mcp`` that is no tool's path is refused; ``/dev`` and ``/proc`` hold no tool to name."""
 
 # The views whose paths are no end but a tool's; the trash view is refused in its own words first.
 _TOOLLESS_VIEWS: Final[frozenset[str]] = frozenset({"dev", "mcp", "proc"})
@@ -88,10 +89,13 @@ def end_in_view(full: Path) -> Path | ResultError | None:
     index, a path beneath a tool, and every path of ``/dev`` and ``/proc``
     are refused.
     """
-    if view_name(full) not in _TOOLLESS_VIEWS:
+    view = view_name(full)
+    if view not in _TOOLLESS_VIEWS:
         return None
-    seam = tool_seam(full)
-    return classified(ErrorKind.invalid, full, detail=TOOL_END_DETAIL) if seam is None else seam
+    if (seam := tool_seam(full)) is not None:
+        return seam
+    detail = TOOL_END_DETAIL if view == "mcp" else f"no edge names a path inside /{view}"
+    return classified(ErrorKind.invalid, full, detail=detail)
 
 
 def tool_seam(full: Path) -> Path | None:
