@@ -1694,11 +1694,18 @@ class AsyncVirtualFileSystem(Kernel):
         *tool* must be a :class:`~vfs.Tool` created by :func:`~vfs.tool`. Hints are resolved,
         the name is checked against existing tools and the shell's own command tables, and the
         Pydantic schema and manual are compiled before the catalogue snapshot is swapped, so a
-        failed call leaves the catalogue unchanged. Raises ``TypeError`` for a non-``Tool``, an
-        unresolvable annotation, an unsupported parameter type, or a default that cannot be
-        written as JSON or is a ``default_factory``; raises ``ValueError`` for a closed kernel, a
-        name clash, or a root storage that keeps no tool entries, one with no ``write_tools``,
-        naming its class.
+        failed call leaves the catalogue unchanged.
+
+        ``bytes`` are base64 in a tool's schemas. A Pydantic model runs under its own config, whose
+        default is text, so a model with a ``bytes`` field, wherever it stands in a parameter's type
+        or in the return's, sets ``val_json_bytes="base64"`` to be read and ``ser_json_bytes="base64"``
+        to be written; one that does not is refused with ``TypeError``, naming the model, the field
+        and the setting. A plain dataclass and a ``TypedDict`` with no config of their own need neither.
+
+        Raises ``TypeError`` as well for a non-``Tool``, an unresolvable annotation, an unsupported
+        parameter type, or a default that cannot be written as JSON or is a ``default_factory``;
+        raises ``ValueError`` for a closed kernel, a name clash, or a root storage that keeps no tool
+        entries, one with no ``write_tools``, naming its class.
         """
         with self._tool_lock:
             if not self._mounts:

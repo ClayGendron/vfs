@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import functools
 import inspect
@@ -13,10 +14,11 @@ import threading
 import warnings
 from collections.abc import Callable  # noqa: TC003 - evaluated at runtime by get_type_hints
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NamedTuple, TypedDict
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import Base64Bytes, BaseModel, ConfigDict, Field, RootModel, computed_field, field_serializer
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 
 from vfs import (
     AsyncToolContext,
@@ -31,6 +33,7 @@ from vfs import (
 )
 from vfs import offload as offload_module
 from vfs.deadline import Deadline
+from vfs.models import Entry, Version
 from vfs.native import extension
 from vfs.offload import (
     PlaceBorrow,
@@ -554,7 +557,7 @@ class _Dangling(BaseModel):
 class _RawDefault(BaseModel):
     """A model with a default that no JSON schema can hold."""
 
-    blob: bytes = b"\xff"
+    blob: Any = _UNSERIALIZABLE_DEFAULT
 
 
 @tool
@@ -617,6 +620,211 @@ async def test_a_refusal_at_install_names_the_parameter_and_the_cause() -> None:
     assert manual is not None and "Output schema:" not in manual
     manual = (await fs.read("/bin/_raw_default_return", authority=SYSTEM)).one().content
     assert manual is not None and "Output schema:" in manual
+    await fs.close()
+
+
+_BASE64: ConfigDict = ConfigDict(val_json_bytes="base64", ser_json_bytes="base64")
+
+
+class _BareBlob(BaseModel):
+    """A model whose own config reads and writes its bytes as text."""
+
+    size: int = 0
+    data: bytes
+
+
+class _Blob(_BareBlob):
+    """The same model with bytes as base64."""
+
+    model_config = _BASE64
+
+
+class _Holder(BaseModel):
+    """A model whose config is lawful, about a model whose config is not."""
+
+    model_config = _BASE64
+    own: bytes = b""
+    inner: _BareBlob
+
+
+class _Tree(BaseModel):
+    """A model that holds itself."""
+
+    kids: list[_Tree] = []
+    leaf: bytes = b""
+
+
+class _BareRoot(RootModel[bytes]):
+    """A model that is one value."""
+
+
+class _BareExtras(BaseModel):
+    """A model that takes any other key as bytes."""
+
+    model_config = ConfigDict(extra="allow")
+    __pydantic_extra__: dict[str, bytes]  # ty: ignore[incompatible-mutable-override]
+
+
+class _SchemaWords(BaseModel):
+    """Fields named as the keys of Pydantic's own schemas."""
+
+    type: int = 0
+    default: _BareBlob
+    metadata: int = 0
+
+
+class _Plain(TypedDict):
+    data: bytes
+
+
+class _OwnConfig(TypedDict):
+    __pydantic_config__ = ConfigDict(extra="allow")  # ty: ignore[invalid-typed-dict-statement]
+    data: bytes
+
+
+class _BareAround(BaseModel):
+    inner: _Plain
+
+
+class _Pair(NamedTuple):
+    name: str
+    data: bytes
+
+
+@dataclass
+class _Record:
+    """A plain dataclass, which has the tool's own config."""
+
+    data: bytes
+
+
+@dataclass
+class _RecordOfBlob:
+    inner: _BareBlob
+
+
+@pydantic_dataclass
+class _BareRecord:
+    """Pydantic's dataclass, which has a config of its own."""
+
+    data: bytes
+
+
+class _Encoded(BaseModel):
+    """Bytes that Pydantic's own encoder reads and writes, whatever the config."""
+
+    encoded: Base64Bytes
+
+
+class _SelfWritten(_Encoded):
+    """Bytes that are never written, or written by the model's own code."""
+
+    hidden: bytes = Field(default=b"\xff", exclude=True)
+    counted: bytes = b"\xff"
+
+    @field_serializer("counted")
+    def _count(self, value: bytes) -> int:
+        return len(value)
+
+
+class _Computed(BaseModel):
+    size: int = 0
+
+    @computed_field
+    @property
+    def body(self) -> bytes:
+        return b"\xff" * self.size
+
+
+def _typed_tool(name: str, takes: Any, returns: Any) -> Tool:
+    """A tool named *name* that returns its one argument, with live annotations."""
+
+    def echo(x: Any) -> Any:
+        return x
+
+    echo.__annotations__ = {"x": takes, "return": returns}
+    return tool(name=name)(echo)
+
+
+@pytest.mark.parametrize(
+    ("hint", "model", "field"),
+    [
+        pytest.param(_BareBlob, "_BareBlob", "data", id="itself"),
+        pytest.param(list[_BareBlob], "_BareBlob", "data", id="list"),
+        pytest.param(dict[str, tuple[int, _BareBlob]], "_BareBlob", "data", id="dict-of-tuple"),
+        pytest.param(_BareBlob | None, "_BareBlob", "data", id="optional"),
+        pytest.param(int | list[str] | _BareBlob, "_BareBlob", "data", id="union"),
+        pytest.param(Annotated[_BareBlob, Field(description="A blob.")], "_BareBlob", "data", id="annotated"),
+        pytest.param(_Holder, "_BareBlob", "data", id="in-a-lawful-model"),
+        pytest.param(_RecordOfBlob, "_BareBlob", "data", id="in-a-dataclass"),
+        pytest.param(_SchemaWords, "_BareBlob", "data", id="under-a-field-named-default"),
+        pytest.param(_Tree, "_Tree", "leaf", id="recursive"),
+        pytest.param(_BareRoot, "_BareRoot", "root", id="root-model"),
+        pytest.param(_BareExtras, "_BareExtras", "__pydantic_extra__", id="extras"),
+        pytest.param(_BareRecord, "_BareRecord", "data", id="pydantic-dataclass"),
+        pytest.param(list[Entry], "Entry", "data", id="vfs-entry"),
+        pytest.param(Version, "Version", "data", id="vfs-version"),
+    ],
+)
+def test_a_model_whose_bytes_are_not_base64_is_refused(hint: Any, model: str, field: str) -> None:
+    """Mutant: publish base64 for a model that reads and writes text, or miss it inside another type."""
+    fs = AsyncVirtualFileSystem()
+    for takes, returns, verb, setting in (
+        (hint, int, "reads", "val_json_bytes"),
+        (int, hint, "writes", "ser_json_bytes"),
+    ):
+        with pytest.raises(TypeError) as refused:
+            fs.add_tool(_typed_tool("carry", takes, returns))
+        assert str(refused.value) == (
+            f"tool 'carry': model {model!r} {verb} its bytes field {field!r} as text, "
+            f"not as the base64 its schema names; set {setting}='base64' in the model's config"
+        )
+    assert fs.tools() == ()
+
+
+async def test_a_model_whose_bytes_are_base64_goes_in_and_out_whole() -> None:
+    """Mutant: refuse a lawful model, a plain dataclass or bytes with a form of their own, or change a byte."""
+    raw = b"\xff\x00\xfe"
+    word = base64.urlsafe_b64encode(raw).decode("ascii")
+    fs = AsyncVirtualFileSystem()
+    for index, (hint, sent) in enumerate(
+        (
+            (_Blob, {"size": 1, "data": word}),
+            (list[_Blob | None], [{"size": 1, "data": word}, None]),
+            (_Record, {"data": word}),
+            (_Plain, {"data": word}),
+            (_Pair, ["n", word]),
+        )
+    ):
+        fs.add_tool(_typed_tool(f"echo{index}", hint, hint))
+        r = await fs.exec(f"/bin/echo{index}", arguments={"x": sent}, authority=ANN)
+        assert (r.exit_code, r.stderr) == (0, ""), hint
+        assert json.loads(r.stdout) == sent, hint
+
+    # Bytes that Pydantic's own encoder reads and writes keep their form under any config.
+    @tool
+    def own_form(x: _Encoded) -> _SelfWritten:
+        return _SelfWritten(encoded=base64.b64encode(x.encoded))
+
+    fs.add_tool(own_form)
+    standard = base64.b64encode(raw).decode("ascii")
+    r = await fs.exec("/bin/own_form", arguments={"x": {"encoded": standard}}, authority=ANN)
+    assert (r.exit_code, json.loads(r.stdout)) == (0, {"encoded": standard, "counted": 1})
+
+    # A TypedDict with a config of its own is read by it; returned it is a dict, written as the call writes one.
+    with pytest.raises(TypeError, match="model '_OwnConfig' reads its bytes field 'data' as text"):
+        fs.add_tool(_typed_tool("configured", _OwnConfig, int))
+    fs.add_tool(_typed_tool("made", _Plain, _OwnConfig))
+    r = await fs.exec("/bin/made", arguments={"x": {"data": word}}, authority=ANN)
+    assert (r.exit_code, json.loads(r.stdout)) == (0, {"data": word})
+    # Inside a model a TypedDict is written under the model's config, so the model is the one named.
+    with pytest.raises(TypeError, match="model '_BareAround' writes its bytes field 'data' as text"):
+        fs.add_tool(_typed_tool("around", int, _BareAround))
+
+    # A computed field is written and never read, so only a return is refused for it.
+    fs.add_tool(_typed_tool("sized", _Computed, int))
+    with pytest.raises(TypeError, match="model '_Computed' writes its bytes field 'body' as text"):
+        fs.add_tool(_typed_tool("bodied", int, _Computed))
     await fs.close()
 
 

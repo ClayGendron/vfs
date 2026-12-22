@@ -22,15 +22,17 @@ import types
 import typing
 import warnings
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, overload
 
 from pydantic import (
     BaseModel,
     ConfigDict,
+    EncodedBytes,
     PydanticUserError,
     TypeAdapter,
     create_model,
 )
+from pydantic.dataclasses import is_pydantic_dataclass
 from pydantic.fields import FieldInfo
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 
@@ -76,6 +78,13 @@ _DEFAULT_WARNING_RE: Final = r"Default value .* is not JSON serializable"
 
 # What Pydantic raises for a type it cannot write a schema for; its own errors all share one parent.
 _SCHEMA_ERRORS: Final = (PydanticUserError, TypeError, ValueError)
+
+# The two settings of a Pydantic config that say how bytes are read from JSON and written to it.
+_BytesSetting = Literal["val_json_bytes", "ser_json_bytes"]
+
+# Keys of a core schema whose values are no schemas of what is written, and of what is read.
+_NOT_WRITTEN: Final = frozenset({"config", "default", "function", "metadata", "serialization"})
+_NOT_READ: Final = _NOT_WRITTEN | {"computed_fields"}
 
 # Shared logger for host tool execution and background tool threads/tasks ("vfs.tools").
 TOOLS_LOGGER: Final = logging.getLogger(__name__)
@@ -284,7 +293,8 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
             raise TypeError(msg)
     _check_defaults(descriptor.name, input_schema, has_default)
     binding = BindingTable.from_schema(descriptor.name, input_schema, stdin_property=descriptor.stdin)
-    output_schema = _build_output_schema(hints)
+    _refuse_text_bytes(descriptor.name, model.__pydantic_core_schema__, "val_json_bytes")
+    output_schema = _build_output_schema(descriptor.name, hints)
     manual = _render_manual(doc, param_names, input_schema, output_schema, has_default, binding)
     return CompiledTool(
         descriptor=descriptor,
@@ -615,18 +625,109 @@ def _check_defaults(tool_name: str, input_schema: dict[str, Any], has_default: M
             raise TypeError(msg) from exc
 
 
-def _build_output_schema(hints: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Return the JSON schema for the return annotation, or ``None`` if absent or inexpressible."""
+def _build_output_schema(tool_name: str, hints: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return the JSON schema for the return annotation, or ``None`` if absent or inexpressible.
+
+    An expressible one is refused where a model in it writes bytes in another form than the schema's.
+    """
     if "return" not in hints:
         return None
     try:
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message=_DEFAULT_WARNING_RE, category=UserWarning)
-            schema = TypeAdapter(hints["return"]).json_schema(schema_generator=_ToolJsonSchema)
+            adapter = TypeAdapter(hints["return"])
+            schema = adapter.json_schema(schema_generator=_ToolJsonSchema)
         _compact_json(schema)
     except _SCHEMA_ERRORS:
         return None
+    _refuse_text_bytes(tool_name, adapter.core_schema, "ser_json_bytes")
     return schema
+
+
+class _BytesPlace(NamedTuple):
+    """The model and the field a walk of a core schema stands in, and whether bytes there are base64."""
+
+    model: str
+    field: str
+    is_base64: bool
+
+
+def _refuse_text_bytes(tool_name: str, schema: Any, setting: _BytesSetting) -> None:
+    """Refuse a tool with a model that reads or writes bytes as text where its schema names base64.
+
+    The tool's own config has bytes as base64, but a Pydantic model runs under its own config alone, whose
+    default is text: base64 sent to it would arrive undecoded, and bytes that are no UTF-8 could not be written.
+    """
+    place = _text_bytes_place(schema, setting, None)
+    if place is None:
+        return
+    verb = "reads" if setting == "val_json_bytes" else "writes"
+    msg = (
+        f"tool {tool_name!r}: model {place.model!r} {verb} its bytes field {place.field!r} as text, "
+        f"not as the base64 its schema names; set {setting}='base64' in the model's config"
+    )
+    raise TypeError(msg)
+
+
+def _text_bytes_place(node: Any, setting: _BytesSetting, place: _BytesPlace | None) -> _BytesPlace | None:
+    """Return the first place under core schema *node* where bytes are text, or ``None``.
+
+    *place* is where *node* stands, ``None`` outside every class. A core schema is a finite tree in which a
+    model that holds itself is a reference, so the walk ends.
+    """
+    children: list[tuple[str | None, Any]]
+    if isinstance(node, (list, tuple)):
+        children = [(None, child) for child in node]
+    elif isinstance(node, dict) and isinstance(node.get("type"), str):
+        if _has_own_bytes_form(node, setting):
+            return None
+        place = _bytes_place_of(node, setting, place)
+        if node["type"] == "bytes":
+            return None if place is None or place.is_base64 else place
+        unread = _NOT_WRITTEN if setting == "ser_json_bytes" else _NOT_READ
+        children = [(None, child) for key, child in node.items() if key not in unread]
+    elif isinstance(node, dict):  # a map of names to schemas; a name may be any schema's own key
+        children = list(node.items())
+    else:
+        return None
+    for name, child in children:
+        is_field = isinstance(child, dict) and child.get("type") in ("model-field", "typed-dict-field")
+        at = place._replace(field=name) if is_field and name is not None and place is not None else place
+        if (found := _text_bytes_place(child, setting, at)) is not None:
+            return found
+    return None
+
+
+def _bytes_place_of(node: dict[str, Any], setting: _BytesSetting, place: _BytesPlace | None) -> _BytesPlace | None:
+    """Return the place of what core schema *node* holds: a class with a config of its own, a field, or *place*.
+
+    A return is written from its value. A ``TypedDict`` is a ``dict`` there and has no config, and a plain
+    dataclass outside every model is written by the call's own conversion, which has bytes as base64.
+    """
+    kind = node["type"]
+    if (
+        kind == "model"
+        or (kind == "dataclass" and (place is not None or is_pydantic_dataclass(node["cls"])))
+        or (kind == "typed-dict" and setting == "val_json_bytes")
+    ):
+        field = "root" if node.get("root_model") else "__pydantic_extra__"
+        return _BytesPlace(node["cls"].__name__, field, node.get("config", {}).get(setting) == "base64")
+    if place is not None and kind in ("dataclass-field", "computed-field"):
+        return place._replace(field=node["name"] if kind == "dataclass-field" else node["property_name"])
+    return place
+
+
+def _has_own_bytes_form(node: Mapping[str, Any], setting: _BytesSetting) -> bool:
+    """Whether *node* reads or writes its bytes by code of its own, or never writes them, whatever the config.
+
+    Pydantic's ``Base64Bytes`` is read by its own decoder; a return is also written by a plain serializer.
+    """
+    if setting == "ser_json_bytes":
+        written = node.get("serialization")
+        plain = isinstance(written, dict) and written.get("type") == "function-plain"
+        return plain or bool(node.get("serialization_exclude"))
+    function = node.get("function")
+    return isinstance(function, dict) and isinstance(getattr(function.get("function"), "__self__", None), EncodedBytes)
 
 
 @functools.cache
