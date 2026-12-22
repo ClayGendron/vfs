@@ -117,3 +117,47 @@ The method is `.claude/skills/security-audit/SKILL.md` in guidance mode, with no
 ## Verdict
 
 Does not land yet: H1, the trash of a mount is listed with one name many times over, closed by the one-line change and its test; and M1, the pin that holds for any body where a storage names no version, closed by the helper and its test or by a stated limit.
+
+## Round 2
+
+2026-12-22, round 2, the last. The three findings of round 1 were read again at `da58bd41`, in a detached worktree clean at that commit. The commit also holds part 4, the write half, which has a review of its own and was not read here beyond what the read half now calls. EXECUTED, READ and INFERRED mean what they mean above.
+
+### The findings of round 1
+
+- **H1 is closed.** `readdir_page` asks `is_face_trash_path` (`src/vfs/programs/caller_files.py:635`). EXECUTED, the scripts of round 1 again: 600 files deleted below one folder of a mount at `/data` make `/trash/data` one name in 2 `ls` calls, where it was 256; `rg` over 20 deleted files prints 20 lines with 21 `read` calls, where it was 400 with 401; and `du -s /trash` answers 32, where it was 108. The 300 random listings of `/trash` and the listings through two mounts gave each name once, and every name answered `stat`. `test_a_listing_of_a_mounts_trash_is_a_tree` fails at 1, 2 and 256 names a page with the old condition put back.
+- **M1 is closed.** `_is_the_opened` (`:1374`) compares the size and the time where neither the row nor the handle names a version or a hash. EXECUTED: the mounted storage that gave `xxx` and then `yyy` now answers `ESTALE` and leaves the fact in `evidence`. `test_a_file_with_no_version_and_no_hash_is_held_to_its_size_and_time` fails with the fallback taken out and with the time taken out. Two halves of the helper have no test, which is L2.
+- **L1 is closed.** `test_a_file_put_back_as_it_was_is_another_version` fails with `version` left out of the pin, and with `vid` left off the handle. EXECUTED, both mutations.
+
+### New finding, from the fix of M1
+
+- **L2 (Tests: surviving mutants). The size, and a row that gives no size, have no test in `_is_the_opened`.** `src/vfs/programs/caller_files.py:1379` and `:1380`. EXECUTED: with the size left out of the comparison, and with `row.size_bytes` used where it is `None`, every test of `tests/programs/test_caller_files.py` passed. The code is right in both cases. The second case of the M1 test is called `unsized` but keeps its size, so the Disposition's words "also where the row gives no size" are held by no test. The test below passes at the commit and fails with either mutation, EXECUTED; `HELD_WINDOWS`, `WINDOW_BYTES` and `_changing` are already in the file.
+
+    ```python
+    async def test_a_file_with_no_version_is_held_to_what_its_storage_gives(fs: AsyncVirtualFileSystem) -> None:
+        """Guards a file with no size taken as changed, and one with no time read on at another size."""
+        await put(fs, "/work/a.txt", "abc")
+        unsized = Provider(fs, alter=_changing("read", version=None, content_hash=None, size_bytes=None))
+        handle = await unsized.opened("/work/a.txt")
+        for _ in range(HELD_WINDOWS):
+            await unsized.opened("/work/a.txt")
+        assert await unsized.files.read_at(handle, 0, 9) == b"abc"
+        await put(fs, "/work/big.txt", "x" * (WINDOW_BYTES + 9))
+        untimed = Provider(fs, alter=_changing("read", version=None, content_hash=None, updated_at=None))
+        handle = await untimed.opened("/work/big.txt")
+        await put(fs, "/work/big.txt", "y" * (WINDOW_BYTES + 10))
+        assert await untimed.files.read_at(handle, WINDOW_BYTES, 9) is Errno.ESTALE
+    ```
+
+### The text, and the read half
+
+- Decision 12 states the fallback and its limit, a storage that gives no time either. Decision 14 and the docstring of `readdir_page` name the trash of a mount. `## Built` states both and names the tests. Each agrees with the code. READ.
+- The read half behaves as it did. EXECUTED: `jq`, `rg`, `awk`, `sqlite3`, `perl` and `node` gave the answers of round 1 with no fault and no handle left open, and the two worlds that differ only in hidden files gave equal answers and equal kept facts at every hidden path. `sqlite3` and `perl` each ask one or two `stat` more than before, since the mount can now be written, which is part 4's.
+- EXECUTED at the commit: `tests/programs/test_caller_files.py`, `tests/programs/test_caller_files_runs.py` and `tests/lint`, 167 passed on three workers. The whole suite, the engine legs and Postgres were not run.
+
+### Verdict of round 2
+
+Lands: H1, M1 and L1 are closed, and L2 is a Low whose test is given.
+
+## Disposition of round 2
+
+2026-12-22. L2 is applied as given: `test_a_file_with_no_version_is_held_to_what_its_storage_gives` is in `tests/programs/test_caller_files.py`. No third round is run; the two rounds this review allows are spent.

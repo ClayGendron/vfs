@@ -212,6 +212,21 @@ async def test_a_file_with_no_version_and_no_hash_is_held_to_its_size_and_time(f
     assert await unsized.files.read_at(handle, WINDOW_BYTES, 9) is Errno.ESTALE
 
 
+async def test_a_file_with_no_version_is_held_to_what_its_storage_gives(fs: AsyncVirtualFileSystem) -> None:
+    """Guards a file with no size taken as changed, and one with no time read on at another size."""
+    await put(fs, "/work/a.txt", "abc")
+    unsized = Provider(fs, alter=_changing("read", version=None, content_hash=None, size_bytes=None))
+    handle = await unsized.opened("/work/a.txt")
+    for _ in range(HELD_WINDOWS):
+        await unsized.opened("/work/a.txt")
+    assert await unsized.files.read_at(handle, 0, 9) == b"abc"
+    await put(fs, "/work/big.txt", "x" * (WINDOW_BYTES + 9))
+    untimed = Provider(fs, alter=_changing("read", version=None, content_hash=None, updated_at=None))
+    handle = await untimed.opened("/work/big.txt")
+    await put(fs, "/work/big.txt", "y" * (WINDOW_BYTES + 10))
+    assert await untimed.files.read_at(handle, WINDOW_BYTES, 9) is Errno.ESTALE
+
+
 async def test_another_refusal_of_a_later_window_is_its_own_errno(fs: AsyncVirtualFileSystem) -> None:
     await put(fs, "/work/big.txt", "x" * (WINDOW_BYTES + 1))
     away = Recorded(fs, lambda *_: _refused("read", ErrorKind.timeout, "/work/big.txt"))
