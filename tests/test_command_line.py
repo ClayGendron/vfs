@@ -14,6 +14,7 @@ from vfs import base as base_module
 from vfs.authority import Authority, Principal
 from vfs.command_line import EX_OK, CommandParser, exit_code, open_database, parse_principal_authority
 from vfs.storage.backends import SQLiteStorage
+from vfs.storage.backends.database.dialects import SQLITE
 from vfs.url import kernel_from_url
 
 if TYPE_CHECKING:
@@ -65,14 +66,29 @@ async def _statements_of_a_first_verb(
 
 
 def _own(statements: list[str]) -> list[str]:
-    """*statements* without the planner-statistics pass's."""
-    return [statement for statement in statements if not is_statistics_statement(statement)]
+    """*statements* without the planner-statistics pass's, from where the first touch last began.
+
+    The kernel's own records are kept through a second engine on the same file. On a new file both
+    send the journal mode, one may be told the file is locked, and the storage then starts its
+    first touch again: the try that finished is the one a command is compared by.
+    """
+    own = [statement for statement in statements if not is_statistics_statement(statement)]
+    began = [at for at, statement in enumerate(own) if statement == SQLITE.file_settings[0]]
+    return own[began[-1] :] if began else own
 
 
 async def _warmed(url: str, monkeypatch: pytest.MonkeyPatch) -> str:
     """*url* after one command has made its schema and stored the tools' entries."""
     await _statements_of_a_first_verb(url, opened=True, monkeypatch=monkeypatch)
     return url
+
+
+def test_a_first_touch_that_began_again_is_compared_by_its_last_try() -> None:
+    """Guards a command's count from a first touch the kernel's own records made start again on a new file."""
+    first, second = SQLITE.file_settings
+    assert _own([first, second, first, second, "PRAGMA encoding"]) == [first, second, "PRAGMA encoding"]
+    assert _own([first, second, "PRAGMA encoding"]) == [first, second, "PRAGMA encoding"]
+    assert _own(["BEGIN", "SELECT 1"]) == ["BEGIN", "SELECT 1"]
 
 
 async def test_opening_the_database_adds_no_statement_to_a_command(
