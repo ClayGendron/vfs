@@ -1,0 +1,12 @@
+verb_regex, extended: RecursionError from depth 198, called near the top of the stack
+verb_regex, basic: RecursionError from depth 165, called near the top of the stack
+grep -rE 'N groups' /d: from depth 1: status 0, stdout '/d/f.txt:a needle\n', stderr '', errors []
+grep -rE 'N groups' /d: from depth 194: RAISES RecursionError
+grep -r 'N groups' /d: from depth 1: status 0, stdout '/d/f.txt:a needle\n', stderr '', errors []
+grep -r 'N groups' /d: from depth 162: RAISES RecursionError
+grep -E 'N groups' /d/f.txt: from depth 1: status 0, stdout 'a needle\n', stderr '', errors []
+grep -E 'N groups' /d/f.txt: from depth 99: status 2, stdout '', stderr 'grep: Regular expression too big\n', errors []
+a line of three words: RAISES RecursionError
+MCP tools=verbs: grep is a tool: False; 0 tools, first []
+MCP tools=cli: grep is a tool: False; 1 tools, first ['cli']
+MCP cli: MCPError: maximum recursion depth exceeded; logged ["ERROR mcp.shared.jsonrpc_dispatcher: handler for 'tools/call' raised"]

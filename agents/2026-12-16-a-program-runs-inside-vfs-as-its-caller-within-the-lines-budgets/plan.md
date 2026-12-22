@@ -210,7 +210,7 @@ None of these blocks a part. wasiverse is changed by its own work, where 1 and 2
 - **A mix of processes with and without a program over one database**: ruled out on 2026-12-22. Spec 5's rule already answers it: an entry a process cannot run answers 126.
 - **Networking, processes and threads inside a program**: wasiverse refuses them.
 - **The policy that asks, the stored job and the preview**: spec 3's second half.
-- **Three pieces of work the code reviews found and did not do**, each a specification of its own, written on 2026-12-22 and not reviewed: [`vfs sh` shows the warnings of a line](../2026-12-22-vfs-sh-shows-the-warnings-of-a-line/spec.md); [a stored SQLite database keeps another caller's save and is never stored half-changed](../2026-12-22-a-stored-sqlite-database-keeps-another-callers-save-and-is-never-stored-half-changed/spec.md), the cure inside vfs of choice 8; and [the extension builds on Windows](../2026-12-22-the-extension-builds-on-windows/spec.md).
+- **Four pieces of work the code reviews found and did not do**, each a specification of its own, written on 2026-12-22 and not reviewed: [`vfs sh` shows the warnings of a line](../2026-12-22-vfs-sh-shows-the-warnings-of-a-line/spec.md); [a stored SQLite database keeps another caller's save and is never stored half-changed](../2026-12-22-a-stored-sqlite-database-keeps-another-callers-save-and-is-never-stored-half-changed/spec.md), the cure inside vfs of choice 8; [the extension builds on Windows](../2026-12-22-the-extension-builds-on-windows/spec.md); and [a pattern `grep` cannot read is refused as invalid input](../2026-12-22-a-pattern-grep-cannot-read-is-refused-as-invalid-input/spec.md), a fault that predates this work.
 
 ## Choices to confirm
 
