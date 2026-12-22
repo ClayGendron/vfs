@@ -37,8 +37,20 @@ from vfs.result_errors import KIND_CONTRACTS, ErrorKind
 ROOT = Path(__file__).resolve().parents[1]
 # A fence that reaches past the package face for a name the face carries.
 SUBMODULE_IMPORT = re.compile(r"from vfs\.(?:storage|models)\S* import .*\b(?:DatabaseStorage|InMemoryStorage|Entry)\b")
-# The methods of the one object that vfs calls, and never as wasiverse's own functions.
-ONE_OBJECTS_METHODS = frozenset({"catalog", "manual", "run_async", "run_wasm_async", "packages", "make_snapshot"})
+# The methods of the one object that wasiverse also has as functions, which vfs never calls off the module.
+ONE_OBJECTS_METHODS = frozenset(
+    {
+        "catalog",
+        "make_snapshot",
+        "manual",
+        "open_session",
+        "packages",
+        "run",
+        "run_async",
+        "run_wasm",
+        "run_wasm_async",
+    }
+)
 PROGRAM_STORE = "programs/store.py"
 # The wheel tag of each platform the publish workflow builds: a pattern, since a tag names a system's version.
 PLATFORM_TAGS = {
@@ -310,6 +322,12 @@ def test_every_call_of_wasiverse_goes_through_the_one_object() -> None:
         ("shared_wasiverse().download('jq')", ("object", "download", True)),
         ("held = shared_wasiverse()\nheld._place", ("object", "_place", False)),
         ("store.shared_wasiverse().catalog()", ("object", "catalog", True)),
+        ("held: Wasiverse = shared_wasiverse()\nheld.download('jq')", ("object", "download", True)),
+        ("self._held = shared_wasiverse()\nself._held.download('jq')", ("object", "download", True)),
+        ("self._held = shared_wasiverse()\nfs._held.download('jq')", ("object", "download", True)),
+        ("class Runner:\n    held: Wasiverse\nrunner.held.download('jq')", ("object", "download", True)),
+        ("(held := shared_wasiverse()).catalog()\nheld.download('jq')", ("object", "download", True)),
+        ("def fetch(held: Wasiverse | None):\n    held.download('jq')", ("object", "download", True)),
     ],
 )
 def test_the_reading_of_wasiverses_uses_finds_each_shape(source: str, found: tuple[str, str, bool]) -> None:
@@ -360,7 +378,15 @@ def _wasiverse_uses(file: str, source: str) -> list[_Use]:
             uses += [_Use(file, "module", alias.name, called=False) for alias in node.names]
             imported |= {alias.asname or alias.name: alias.name for alias in node.names}
         elif isinstance(node, ast.Assign) and _is_the_one_object(node.value, frozenset()):
-            objects |= {target.id for target in node.targets if isinstance(target, ast.Name)}
+            objects |= {_last_name(target) for target in node.targets}
+        elif isinstance(node, ast.NamedExpr) and _is_the_one_object(node.value, frozenset()):
+            objects.add(node.target.id)
+        elif isinstance(node, ast.AnnAssign) and (
+            _names_the_class(node.annotation) or (node.value and _is_the_one_object(node.value, frozenset()))
+        ):
+            objects.add(_last_name(node.target))
+        elif isinstance(node, ast.arg) and node.annotation and _names_the_class(node.annotation):
+            objects.add(node.arg)
     called = {id(node.func) for node in nodes if isinstance(node, ast.Call)}
     for node in nodes:
         if isinstance(node, ast.Attribute):
@@ -374,8 +400,19 @@ def _wasiverse_uses(file: str, source: str) -> list[_Use]:
 
 
 def _is_the_one_object(node: ast.expr, objects: frozenset[str] | set[str]) -> bool:
-    """Whether *node* is a call of ``shared_wasiverse`` or a name in *objects*, which an assignment bound to one."""
+    """Whether *node* is a call of ``shared_wasiverse`` or a name or an attribute in *objects*, which hold one."""
     if isinstance(node, ast.Call):
         name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
         return name == "shared_wasiverse"
-    return isinstance(node, ast.Name) and node.id in objects
+    if isinstance(node, ast.NamedExpr):
+        return _is_the_one_object(node.value, objects)
+    return bool(name := _last_name(node)) and name in objects
+
+
+def _last_name(node: ast.expr) -> str:
+    """The name *node* is read by, an attribute by its own whatever it hangs off, or nothing for any other shape."""
+    return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
+
+
+def _names_the_class(annotation: ast.expr) -> bool:
+    return re.search(r"\bWasiverse\b", ast.unparse(annotation)) is not None

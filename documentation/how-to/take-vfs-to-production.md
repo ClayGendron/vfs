@@ -143,7 +143,7 @@ Run the download in the build of the application, **as the user the application 
 wasiverse download --all
 ```
 
-To fetch only some, name them, as in `wasiverse download jq python`. The command fills two folders: the [program store](../reference/glossary.md#program-store), and the [compiled cache](../reference/glossary.md#compiled-cache), which holds each program as machine code. A compiled cache that another user made is refused, root's included. `WASIVERSE_STORE` and `WASIVERSE_CACHE` name the two folders, and the application needs the same values as the build.
+To fetch only some, name them, as in `wasiverse download jq python`. The command fills two folders: the [program store](../reference/glossary.md#program-store), and the [compiled cache](../reference/glossary.md#compiled-cache), which holds each program as machine code. A compiled cache that another user made is refused, root's included. `WASIVERSE_STORE` and `WASIVERSE_CACHE` name the two folders, and the application needs the same values as the build. Keep the program store on a local disk, since the first call of a file system waits while it is looked at.
 
 ### In a Container Image
 

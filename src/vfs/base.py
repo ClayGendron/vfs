@@ -6579,7 +6579,8 @@ class AsyncVirtualFileSystem(Kernel):
         A root that keeps no tool entries, and a closed file system, start nothing.
 
         The first start also reads which programs are downloaded, and the answer is kept for the file system's
-        life. The read starts wasiverse's engine, which no process forked after it can use.
+        life. It is one short look at the program store on the event loop, outside the wait above, so the store
+        belongs on a local disk. The read starts wasiverse's engine, which no process forked after it can use.
         """
         root = self._mounts.get(ROOT)
         if root is None or not isinstance(root.storage, SupportsToolEntries):

@@ -164,11 +164,14 @@ async def test_a_root_that_keeps_no_tool_entries_reads_no_catalogue(monkeypatch:
     assert (double.reads, fs._downloaded_programs) == (0, None)
 
 
+@pytest.mark.parametrize(
+    "error", [RuntimeError("the engine belongs to another process"), ImportError("no native module")], ids=repr
+)
 async def test_a_catalogue_that_raises_leaves_the_shells_words_served_and_logs_once(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, error: Exception
 ) -> None:
     """Guards one missing library that takes every word of the shell away, or that leaves a verb as an exception."""
-    double = _standing_in(monkeypatch, _Catalogued(error=RuntimeError("the engine belongs to another process")))
+    double = _standing_in(monkeypatch, _Catalogued(error=error))
     fs = AsyncVirtualFileSystem()
     with caplog.at_level(logging.WARNING, PROGRAMS_LOGGER.name):
         assert (await fs.exec("/bin/true", authority=ADA)).exit_code == 0
@@ -177,7 +180,7 @@ async def test_a_catalogue_that_raises_leaves_the_shells_words_served_and_logs_o
         assert (await fs.cli("echo still here", authority=ADA)).stdout == "still here\n"
     assert (double.reads, fs._downloaded_programs) == (1, frozenset())
     assert [(record.name, record.levelno) for record in caplog.records] == [("vfs.programs", logging.WARNING)]
-    assert "RuntimeError: the engine belongs to another process" in caplog.messages[0]
+    assert f"{type(error).__name__}: {error}" in caplog.messages[0]
 
 
 # ---------------------------------------------------------------------------

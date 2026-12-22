@@ -21,9 +21,11 @@ import inspect
 import math
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
+import zipfile
 from pathlib import Path
 from typing import Final, cast
 
@@ -229,9 +231,33 @@ def test_an_engine_and_a_program():
     pass
 
 
+@pytest.mark.programs(["jq", "awk"])
+def test_a_list():
+    pass
+
+
+@pytest.mark.programs()
+def test_no_name():
+    pass
+
+
+@pytest.mark.programs(names="jq")
+def test_a_keyword():
+    pass
+
+
 def test_no_program():
     pass
 """
+UV_STAND_IN: Final = """#!/bin/sh
+if [ "$1" = build ]; then
+    mkdir -p "$4" && cp vfs_py.whl "$4"
+else
+    shift 3
+    exec {python} "$@"
+fi
+"""
+"""A ``uv`` for ``uv build --wheel -o <folder>`` and for ``uv run --no-project python ...``."""
 FILL_STEP: Final = ("wasiverse", "download", "--all")
 """The command that puts every program and its compiled form on the machine a run tests on."""
 CHILD_INI: Final = """[pytest]
@@ -428,9 +454,11 @@ def test_a_marker_that_cannot_be_met_fails_its_test_with_the_reason_from_a_worke
             monkeypatch.delenv(variable, raising=False)
     ran = _run_child(tmp_path, MISNAMES_PROGRAMS, "-n", "2", deadline=QUIET_DEADLINE_SECONDS)
     assert ran.returncode == 1, ran.stdout
-    assert _outcomes(ran) == {"passed": 1, "error": 2}, ran.stdout
+    assert _outcomes(ran) == {"passed": 1, "error": 5}, ran.stdout
     nine = "awk, jq, js, perl, python, rg, sed, sqlite3, utils"
     assert f"the programs marker names 'python3', and a program is one of {nine}" in ran.stdout, ran.stdout
+    assert """the programs marker names "['jq', 'awk']", and a program is one of""" in ran.stdout, ran.stdout
+    assert ran.stdout.count("the programs marker names 'no name', and a program is one of") >= 2, ran.stdout
     assert "a test marked postgres and programs runs nowhere" in ran.stdout, ran.stdout
 
 
@@ -467,6 +495,39 @@ def test_the_local_gate_fills_the_store_and_requires_every_program() -> None:
     runs = [at for at, line in enumerate(lines) if line.lstrip().startswith('step "tests') and _runs(line, "pytest")]
     assert (len(exports), len(installs), len(fills), len(runs)) == (1, 1, 1, 2)
     assert exports[0] < installs[0] < fills[0] < min(runs)
+
+
+@pytest.mark.parametrize(
+    ("held", "refused"), [("vfs/jq.wasm", True), ("vfs/jq.cwasm", True), ("vfs/wasm.py", False)], ids=str
+)
+@pytest.mark.parametrize("gate", ["scripts/ci.sh", ".github/workflows/publish.yml"])
+def test_each_wheel_gate_refuses_a_wheel_that_holds_a_programs_file(
+    tmp_path: Path, gate: str, held: str, refused: bool
+) -> None:
+    """Runs each gate's own shell over a made wheel, so a pattern that matches nothing fails here.
+
+    ``uv`` is a stand-in that copies the wheel where a build would leave it, and runs Python for the rest.
+    """
+    with zipfile.ZipFile(tmp_path / "vfs_py.whl", "w") as wheel:
+        wheel.writestr(held, "")
+    uv = tmp_path / "bin" / "uv"
+    uv.parent.mkdir()
+    uv.write_text(UV_STAND_IN.format(python=shlex.quote(sys.executable)), encoding="utf-8")
+    uv.chmod(0o755)
+    (tmp_path / "dist").mkdir()
+    shutil.copy(tmp_path / "vfs_py.whl", tmp_path / "dist")
+    environment = {**os.environ, "PATH": f"{uv.parent}{os.pathsep}{os.environ['PATH']}"}
+    ran = subprocess.run(
+        ["bash", "-e", "-c", _wheel_gate(gate)],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=RUN_BACKSTOP_SECONDS,
+        check=False,
+    )
+    assert ran.returncode == int(refused), ran.stdout + ran.stderr
+    assert ("holds a program's file" in ran.stdout) is refused, ran.stdout + ran.stderr
 
 
 @pytest.mark.parametrize(
@@ -533,6 +594,17 @@ def _runs(command: str, *words: str) -> bool:
     """Whether *command*, a shell line, holds *words* in a row outside its comment."""
     split = shlex.split(command.removesuffix("\\"), comments=True)
     return any(tuple(split[at : at + len(words)]) == words for at in range(len(split)))
+
+
+def _wheel_gate(file: str) -> str:
+    """The shell of *file* that judges a wheel: the publish step's script, or the local gate's function and its call."""
+    text = (REPO / file).read_text(encoding="utf-8")
+    if file.endswith(".yml"):
+        (step,) = [step for step in yaml.safe_load(text)["jobs"]["publish"]["steps"] if "Wheel" in step.get("name", "")]
+        return step["run"]
+    body = text.partition("\ncheck_wheel_size() {\n")[2].partition("\n}\n")[0]
+    budget = next(line for line in text.splitlines() if line.startswith("WHEEL_BUDGET_MB="))
+    return f"{budget}\ncheck_wheel_size() {{\n{body}\n}}\ncheck_wheel_size\n"
 
 
 def _run_child(

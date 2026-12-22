@@ -360,7 +360,12 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 
 
 def _programs_of(item: pytest.Item) -> frozenset[str]:
-    return frozenset(name for marker in item.iter_markers("programs") for name in marker.args)
+    """What *item*'s ``programs`` markers name; an argument that is no name, or none at all, is given in words."""
+    return frozenset(
+        name if isinstance(name, str) else repr(name)
+        for marker in item.iter_markers("programs")
+        for name in (marker.args or ("no name",))
+    )
 
 
 def _programs_fault(item: pytest.Item) -> str | None:
