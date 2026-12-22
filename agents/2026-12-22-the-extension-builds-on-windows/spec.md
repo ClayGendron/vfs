@@ -61,7 +61,7 @@ Each was run, and the runs are named under What the build found.
 
 ## Scope
 
-In: `crates/vfs-core/Cargo.toml`, `Cargo.lock`, `.github/workflows/test.yml`, and the one step of `.github/workflows/publish.yml` that decision 7 adds.
+In: `crates/vfs-core/Cargo.toml`, `Cargo.lock`, `.github/workflows/test.yml`, and the one step of `.github/workflows/publish.yml` that decision 7 adds. And two tests under `tests/mcp_servers`, `test_search.py` and `test_credentials.py`, which counted the client's own listening GET as a call; the first of them failed on a slow run of this pull request.
 
 Out: the whole suite on Windows; `aarch64` on Windows; a move to the newest grammar, which can change the chunks of stored files.
 

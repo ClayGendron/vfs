@@ -146,3 +146,42 @@ No `confirmed` and no `needs_validation`.
 Lands: nothing High or Medium stands, since the extension was seen to fail and then build on Windows in both workflows, the grammar is byte for byte the released one, and the five Lows are text.
 
 2026-12-22, re-read on 2f37e2bf: Lands. Four Lows are closed by `a62c0213`, the fifth is left with a reason that holds, and the two commits change text alone: no dependency, no lock, no workflow and no code. No new finding. The Tests run of this commit, 51128379540, was queued when this was signed, and is the gate for the merge.
+
+2026-12-22, re-read on 53bd4da7: Lands. The commit cures a test that failed on the clock, the cause it gives was made to happen again, and both tests still go red for the fault each pins. One Low is new, in text (L6). The two runs of this commit, 51137974760 and 51137974751, were in progress when this was signed, and are the gate for the merge.
+
+## Round 2
+
+2026-12-22, over `2ccca661..53bd4da7`, one commit: `53bd4da7` Count the calls a server was sent, not its client's own listening GET. It changes two assertions and the counts they compare with, in [tests/mcp_servers/test_search.py](../../tests/mcp_servers/test_search.py) and [tests/mcp_servers/test_credentials.py](../../tests/mcp_servers/test_credentials.py). `2ccca661` holds the second signature of this file and nothing else. The tree was clean at the commit. Mutations were tried in a clone outside the repository, with the extension already built.
+
+EXECUTED at the commit, on Linux with Python 3.13: the two files, 22 passed; the two changed tests five times beside four busy processes, passed each time; `ruff check`, `ruff format --check` and `ty check` over the two files, at zero. The whole suite was not run.
+
+### Contract
+
+- **The message's account holds.** READ, job 157880502137 of run 51125050599, `test (3.15)` at `7e6d8bbf`: one failure among 16,788 passes, `assert (9, 1) == (8, 1)` in `test_a_per_caller_server_is_ranked_from_the_callers_own_snapshot`. The first number is the requests, the second is the times the store was asked. The diff touched neither the test nor any file of `src/`.
+- **The cause is the real one.** EXECUTED: with a wait of 1.5 s before the last assertion, the old test fails with the same `(9, 1) == (8, 1)`. The requests seen are seven that carry a method and two GETs, the second GET last. The new test passes with the same wait. READ, the installed `mcp` client, `client/streamable_http.py`: a listening GET that fails is tried again after `DEFAULT_RECONNECTION_DELAY_MS`, 1,000 ms, and twice at most; the test's server answers a GET with 405.
+- **The second test had the same fault.** EXECUTED: with its wait of 0.05 s made 1.5 s, the old one fails with `8 == 7` and the new one passes.
+
+### Tests
+
+Three faults were put into `src/vfs/mcp_servers/owner.py`, one at a time, under the new tests and under the old. The new tests go red wherever the old did, each at the changed assertion (EXECUTED):
+
+- A search that always starts a listing of the server: the search test fails.
+- `maybe_refresh` without its check for the caller's own token, so that `ls` sends a listing: the credentials test fails.
+- A refused call that sends a listing before it answers: the credentials test fails.
+
+What the new count no longer sees is a request with no method: a GET or a DELETE. An open for another caller is still seen, since it sends `server/discover` and `initialize`. The comparison is now of the requests themselves and not of their number, which is stricter. No other test under `tests/mcp_servers` compares a bare count of requests over a time in which the GET can come again (READ): the two that count to one do so while the server holds the first request, before any GET.
+
+### The other lenses
+
+- *Scale*: nothing grows.
+- *Ownership*: no module of `src/vfs` touched; ladder unchanged, allowlist unchanged. The filter `[seen for seen in server.seen if seen.rpc]` now stands in three tests, beside `rpc_seen` of the recording server, which could own it. A note and not a finding.
+- *Adversarial*: the wait, the three faults and the busy machine above. Nothing broke.
+- *Security*: the one boundary near the diff is a caller's own token kept from a server. The diff changes how a test looks at it and no code; the second and third faults above show that the test still holds it.
+
+### New finding
+
+- **L6 (Contract: decay; minor). The spec's scope does not name the two tests.** [spec.md](spec.md), "Scope", lists what is in, and the squashed commit will carry two tests of MCP servers that it does not account for. **What closes it**, a sentence at the end of the "In" line: "And two tests under `tests/mcp_servers`, `test_search.py` and `test_credentials.py`, which counted the client's own listening GET as a call; the first of them failed on a slow run of this pull request." The body of the squashed commit can say the same.
+
+### Disposition of round 2
+
+- L6: fixed in the commit that carries this line: the sentence is at the end of the "In" line of the spec's "Scope", word for word, and the pull request's text says the same for the squashed commit.
