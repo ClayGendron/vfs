@@ -36,7 +36,7 @@ Each was decided and built on 2026-12-22.
 
 ## What the code does today, of what is left
 
-The first four were run by [a probe](probes/what_is_left_does_today.py), whose [output](probes/output.md) is beside it. The others were seen in the review.
+The first four and the last were run by [a probe](probes/what_is_left_does_today.py), whose [output](probes/output.md) is beside it. The others were seen in the review.
 
 1. **A program of the shell reads a file its own group is still writing, and misses what is held.** `{ echo alpha; grep -r alpha . >&2; } > out.txt` finds nothing, and bash finds the line. A stored script or a tool started the same way does see it, since `b07dcdb6`. It is on `dev`.
 2. **`grants` tells a hidden file from an absent one** where the caller may see the directory: it answers `not_found` for the hidden one and succeeds for the absent one. `stat` answers both alike. It is on `dev`.
@@ -49,6 +49,7 @@ The first four were run by [a probe](probes/what_is_left_does_today.py), whose [
 9. **Anonymous `tree /` names a directory above a deep row that `ls`, `glob` and `stat` do not show it.**
 10. **The blocking `VirtualFileSystem.close()` is final.** Where it raises `TimeoutError`, a second call returns at once and waits for nothing.
 11. **CI does not run `cargo test -p vfs-core --features python --lib`,** the tests of the binding.
+12. **A tool its host has just added is "Not found" while its entry is still being written.** A call waits one second on the start that writes the manuals of `/bin`, and is then answered from what is stored. On a new database, or for a tool new to this process's code, nothing is stored yet: `exec` answers 127, `vfs.not_found`, not retryable, and a line says `command not found`. The process holds the function all the while. The start is slow where another writer holds the one writer lock of a SQLite file, as a batch does for its length. The how-to guide states the one second and not this answer. A run of the suite on a loaded machine met it (`tests/conftest.py` now leaves that wait unbounded, as it does every other budget a test does not name).
 
 ## Scope
 
@@ -66,8 +67,9 @@ In: the record of the rulings. Out: every item of the section above, until it is
 2. **What `grants` answers at an absent path.** Recommended: `not_found`, as `stat` does, so that both answer alike. The other side, a success at both, would hide a mistyped path from an admin.
 3. **Whether a word of JSON has a bound before it is read.** Recommended: a bound on a word's bytes for a list or an object, well under the 57 MiB above.
 4. **Whether a connected server's arguments are weighed.** Recommended: no, while vfs only passes them on.
-5. **Items 3 and 5 to 11.** Recommended: left until one is met in use, but for item 11, which is one line in the workflow.
+5. **What `exec` answers for a tool this process holds and has not stored yet.** Recommended: `vfs.unavailable`, retryable, with words that say the tool is still being stored. Rights are judged at the stored entry, so the call cannot run before it stands. The other side, a longer wait, holds every first call that can see `/bin` behind a batch.
+6. **Items 3 and 5 to 11.** Recommended: left until one is met in use, but for item 11, which is one line in the workflow.
 
 ## One line
 
-Twelve rulings with their reasons, all built, and eleven things left as they are, each with what it does today.
+Twelve rulings with their reasons, all built, and twelve things left as they are, each with what it does today.

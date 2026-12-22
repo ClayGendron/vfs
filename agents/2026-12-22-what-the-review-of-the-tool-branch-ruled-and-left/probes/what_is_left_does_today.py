@@ -1,4 +1,4 @@
-"""Print what four of the things the review left alone do today, on the storage in memory.
+"""Print what five of the things the review left alone do today, on the storage in memory.
 
 Run from the root of the checkout: ``uv run python <this file>``.
 """
@@ -9,8 +9,9 @@ import asyncio
 import logging
 import resource
 import time
+from typing import Any
 
-from vfs import AsyncVirtualFileSystem, Authority, Principal, tool
+from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal, tool
 
 logging.disable(logging.CRITICAL)
 SYSTEM = Authority.system()
@@ -61,6 +62,25 @@ async def one_word_of_json(fs: AsyncVirtualFileSystem) -> None:
     print(f"4. one word of {len(word) >> 20} MiB: status {ran.exit_code}, memory from {before} to {peak()} MiB")
 
 
+async def a_tool_whose_entry_is_still_being_written() -> None:
+    storage = InMemoryStorage()
+    write_tools = storage.write_tools
+
+    async def slow(texts: Any) -> Any:
+        await asyncio.sleep(3)
+        return await write_tools(texts)
+
+    storage.write_tools = slow
+    fs = AsyncVirtualFileSystem(storage=storage)
+    fs.add_tool(count)
+    for moment in ("while the entry is written", "after it"):
+        ran = await fs.exec("/bin/count", arguments={"items": [[1]]}, authority=BOB)
+        retryable = [error.retryable for error in ran.errors]
+        print(f"12. exec {moment}: status {ran.exit_code}, {said(ran)}, retryable {retryable}")
+        await asyncio.sleep(3)
+    await fs.close()
+
+
 async def main() -> None:
     fs = AsyncVirtualFileSystem()
     for path in ("/work/seed.md", "/work/hidden.md"):
@@ -74,6 +94,7 @@ async def main() -> None:
     await grep_over_many_named_files(fs)
     await one_word_of_json(fs)
     await fs.close()
+    await a_tool_whose_entry_is_still_being_written()
 
 
 asyncio.run(main())
