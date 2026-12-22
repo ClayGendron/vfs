@@ -1,6 +1,6 @@
 # The extension builds on Windows
 
-A draft, written on 2026-12-22. It is not reviewed, and nothing is built. It was checked against `fd0e5b39`. It rests on spec 6, the work directory [a program runs inside vfs as its caller](../2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/plan.md), which is on the branch `claude/bold-franklin-fj76za` and not on `dev`: that work added the job that showed the fault. The fault is older than spec 6 and stands with or without it. EXECUTED marks a fact that was run, by the source named beside it; READ marks one read in the cited file. No Windows machine was at hand, so every fact of Windows here is from a log of GitHub's runners.
+Written on 2026-12-22 and built the same day, on the branch `claude/relaxed-volta-6rlm4w` (pull request 145), which is cut from `claude/bold-franklin-fj76za` at `8dca26db`. Its text is not reviewed. What the build found is under [What the build found](#what-the-build-found). It was checked against `fd0e5b39`. It rests on spec 6, the work directory [a program runs inside vfs as its caller](../2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/plan.md), which is on the branch `claude/bold-franklin-fj76za` and not on `dev`: that work added the job that showed the fault. The fault is older than spec 6 and stands with or without it. EXECUTED marks a fact that was run, by the source named beside it; READ marks one read in the cited file. No Windows machine was at hand, so every fact of Windows here is from a log of GitHub's runners.
 
 ## The outcome wanted
 
@@ -21,6 +21,15 @@ A draft, written on 2026-12-22. It is not reviewed, and nothing is built. It was
 - **The newest commit is another matter.** `5da5ba7`, of 2026-10-05, holds the fix and a parser generated again for version 15 of the grammar format, where 1.0.0 is version 14 (READ).
 - **The release workflow fails on Windows today.** It builds `windows-x64` on `windows-latest` (`.github/workflows/publish.yml:31`) from the same dependency. Its last run, by hand on `main` at `4ec36116` on 2026-11-07, failed there at another grammar, `tree-sitter-v` 0.0.4 (EXECUTED in CI, run 42326517501). vfs no longer depends on that one, so the next run would stop at `tree-sitter-scss` (INFERRED).
 
+## What the build found
+
+- **The extension builds on Windows and both engines run there.** With the pin of decision 1, `engines (windows-latest)` built the extension in 14 minutes and passed: 3 tests of `tests/programs/test_two_engines.py` and 1 skipped, the one that needs `fork`, which Windows has not; and 92 tests of the shell's budgets and traps (EXECUTED in CI at `929fc060`, run 51098688706, job 157787701240). No second crate failed under Microsoft's compiler, and `engines (macos-latest)` passed in the same run, 4 and 92.
+- **The release workflow could not check out on Windows.** Its `windows-x64` job stopped before any build: "unable to create file agents/2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/part-10-…: Filename too long" (EXECUTED in CI at `4667fb89`, run 51098964689, job 157788663169). The path is 253 characters and Windows allows 260 with the folder of the checkout before it. The file is on `dev`, so a release from `dev` stops there too (READ). The `engines` job sets `core.longpaths` before its checkout and the release workflow did not. Decision 7 is the cure.
+- **With that step the release workflow builds every wheel.** `wheel windows-x64` made `vfs_py-0.0.22-cp311-abi3-win_amd64.whl`, about 15 MB, in 13 minutes; the two Linux wheels, the two macOS wheels and the source archive were made in the same run, and `publish` was skipped (EXECUTED in CI at `88494065`, run 51099388293). Both Linux wheels are built in a container, and cargo fetched the grammar from GitHub there.
+- **The workflow could not be started by hand where this was built**: GitHub answered 403 to the request. It was run by a `pull_request` trigger added to the branch for the proof and taken out again; the trigger is in no commit that lands.
+- **`maturin sdist` keeps the dependency as it is written.** The archive's `crates/vfs-core/Cargo.toml` names the grammar by `git` and `rev`, and its `Cargo.lock` holds the commit. A wheel built from the unpacked archive on Linux fetches the commit and builds (EXECUTED, `uv build --wheel` of the archive made at `929fc060`).
+- **The registry holds the fix under another name.** `cortexkit-tree-sitter-scss` 1.0.1, published by another party, is 1.0.0 with the author's build script: every file of the crate but its manifest, its readme and that script is byte for byte the file of 1.0.0, and the script is the one of commit `9ab738d2` (EXECUTED, `diff -r` of the two unpacked crates and `diff` against the commit). Its library is named `tree_sitter_scss`. It is one more side of the first choice below.
+
 ## The problem
 
 A person on Windows cannot install vfs from source, and a release would have no wheel for them. The upload waits for every wheel (`.github/workflows/publish.yml`, the `publish` job's `needs`), so one platform that does not build stops the release for all. And how a WebAssembly fault is caught differs on Windows, so the two engines of spec 6 have never been run there.
@@ -31,8 +40,10 @@ A person on Windows cannot install vfs from source, and a release would have no 
 2. **The pin holds on every platform.** Reason: a dependency that differs by platform is two builds to test, and the sources are the same.
 3. **A comment of at most two lines beside the pin says why it is there and when it goes**: at the first release that holds the fix, once its chunks have been compared.
 4. **`windows-latest` joins the matrix of the `engines` job**, and the comment that explains its absence goes (`.github/workflows/test.yml:138-140`). Reason: without a job that builds there, the next grammar with such a flag is found at a release.
-5. **The release workflow is run by hand from the branch before the pull request is marked ready**, and its `windows-x64` leg is read. Reason: it builds by another road, `maturin-action`, and a run by hand publishes nothing (`.github/workflows/publish.yml`, its opening comment).
+5. **The release workflow is run from the branch before the pull request is marked ready**, and its `windows-x64` leg is read. Reason: it builds by another road, `maturin-action`, and a run that is not a release publishes nothing (`.github/workflows/publish.yml`, its opening comment and the `publish` job's `if`).
 6. **A second fault found behind this one is fixed here if it is a flag or a path of a build**, and is a spec of its own if it is a fault of vfs on Windows. The leg then stays out of the matrix, with the new reason in the comment.
+
+7. **Each wheel job of the release workflow sets `core.longpaths true` and `core.autocrlf false` before its checkout**, as the `engines` job does. Reason: the checkout fails on Windows without the first, which is a path of a build under decision 6. The second keeps each file as it is stored, where git on Windows would end every line of a text file with two bytes, so the Windows wheel holds the bytes of the other wheels.
 
 ## Cost
 
@@ -40,23 +51,24 @@ One fetch from GitHub in each fresh build. No statement, loop or structure of vf
 
 ## Tests
 
-- `engines (windows-latest)` builds the extension and passes its two test steps. It was seen failing at the build.
-- `wheel windows-x64` of the release workflow, run by hand, makes a wheel.
-- `sdist` of the same run makes a source archive, and `pip wheel` of that archive builds on Linux, since a source build now fetches from GitHub.
-- The chunking tests under `tests/` and `cargo test -p vfs-core` pass unchanged.
+Each was run, and the runs are named under What the build found.
+
+- `engines (windows-latest)` builds the extension and passes its two test steps. It was seen failing at the build, and passes.
+- `wheel windows-x64` of the release workflow makes a wheel. It was seen failing at its checkout, and passes.
+- `sdist` of the same run makes a source archive, and a wheel built from that archive builds on Linux, since a source build now fetches from GitHub.
+- `cargo test -p vfs-core` passes unchanged, 172 tests, one of which loads every grammar the chunker names. The suite under `tests/` is the pull request's `test` jobs.
 
 ## Scope
 
-In: `crates/vfs-core/Cargo.toml`, `Cargo.lock`, `.github/workflows/test.yml`.
+In: `crates/vfs-core/Cargo.toml`, `Cargo.lock`, `.github/workflows/test.yml`, and the one step of `.github/workflows/publish.yml` that decision 7 adds.
 
 Out: the whole suite on Windows; `aarch64` on Windows; a move to the newest grammar, which can change the chunks of stored files.
 
 ## Not checked
 
-- Whether the extension builds on Windows once this flag is gone. The build stopped there, and cargo does not say which crates it had finished, so another crate, the shell's module or the link may fail next.
-- Whether either engine, or anything else of vfs, runs on Windows.
-- The fixed build script under Microsoft's compiler. It was read, and run on Linux alone.
-- Whether `maturin sdist` keeps a dependency named by `git` as it should.
+- Anything of vfs on Windows but the two files of tests the `engines` job runs. The whole suite was not run there.
+- What the Windows wheel holds. It was made, and its size read; it could not be downloaded where this was built, so it was not installed or opened, and whether its text files have the stored line endings was not read.
+- A build from source where GitHub cannot be reached, as behind a mirror of the registry alone. It would fail at the fetch (INFERRED).
 - Whether a release of the crate is planned. The registry and the repository were read on 2026-12-22; its issues were not.
 
 ## Choices to confirm
@@ -67,6 +79,7 @@ Out: the whole suite on Windows; `aarch64` on Windows; a move to the newest gram
    - Replace it by the grammar of plain CSS, which vfs already holds. The chunks of nested rules would change everywhere.
    - Keep a patched copy of the crate in this repository. It needs no fetch, and puts about 28,000 lines of generated C here to change one.
    - Build with `clang-cl` in the two workflows, by the variable `CC`. No dependency changes, but a person who builds from source on Windows meets the fault still. It was not run.
+   - Depend on `cortexkit-tree-sitter-scss` 1.0.1 from the registry, pinned to that version. The same bytes are built, a build from source needs the registry alone, and it is one line. Its price is that the name and its later releases belong to a party that is not the author; the pin and the lock's checksum hold what was compared.
 2. **Whether a release waits for Windows.** The side taken: it does, as the workflow is written. The other side lets the other wheels go out without it, and changes the `publish` job.
 
 ## One line

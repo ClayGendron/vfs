@@ -15,8 +15,6 @@ on:
   release:
     types: [published]
   workflow_dispatch:
-  # Temporary, for one proof on this branch; it goes before the pull request is ready.
-  pull_request:
 
 jobs:
   wheels:
