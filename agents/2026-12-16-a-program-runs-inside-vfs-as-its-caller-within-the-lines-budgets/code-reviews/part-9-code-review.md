@@ -117,3 +117,34 @@ Postgres; macOS and Windows; a run inside a session; an image made on another ma
 ## Verdict
 
 Does not land yet: the page sends a script to a stored SQLite database with no word that a refused save lets the next reader erase another caller's (H1), or that a stopped run locks it for good (M1), and one thread that cannot start stops Python for the life of the process (M2). Text, five lines of code and a test each close them. The rest is Low.
+
+## Round 2
+
+2026-12-22, over `edd52d5f`, the fixes to round 1: `src/vfs/programs/image.py`, the two pages, the tests of Python, of its image and of JavaScript, `tests/support/programs.py`, `tests/support/stored_databases.py`, and decisions 4, 5 and 21 and `## Built` of the spec. The commits of parts 6 and 11 between `640150a2` and it were not judged. EXECUTED at the commit, on two workers: `tests/programs/test_python_image.py`, `tests/programs/test_python_runs.py`, `tests/programs/test_words.py`, `tests/documentation/test_programs_page.py`, `tests/test_cli.py` and `tests/test_url.py`, 223 passed. `ruff check` and `ruff format --check` are at zero over `src` and `tests`; `ty check` is at zero over `src/vfs/programs`, `tests/programs` and `tests/support`. `tests/programs/test_javascript_runs.py`, the whole suite, the engine legs and the docs gate were not run.
+
+### Round 1's findings
+
+- **H1: guarded, not cured, as the Disposition says.** EXECUTED again, two ordinary Python runs over one database and no other writer, by `sqlite3` alone and by `to_sql` with `read_sql`. Without the pragmas, in both forms: the late save exits 1 with "disk I/O error", `t.db-journal` stands, and the next read exits 0 and erases the row 100. With them, in both forms: no journal, and the read finds the rows 1 and 100.
+  - The three tests are sound. The first two assert the refusal, the conflict at the path and the other caller's bytes before they read, so neither can pass because no race took place. The one that holds the harm asserts the erased row and the changed bytes, and its docstring says what to do when it goes red. The third holds the second pragma, by the bytes stored after `os._exit`.
+  - The account under "Files" reads without earlier knowledge: what to run first, then what a journal is, then why. "A journal that already stands" tells the two kinds apart by what ended the run that left it, and by whose save is newest where that is not known. It gives each kind its own act.
+- **M1: closed, but for L4 below.** Both paragraphs are true as far as they go, and their two tests hold them: the lock left at the fuel, `rmdir`, the word `sqlite3` that does not heed it, and the read in a folder that is only readable.
+- **M2: closed.** With the future kept before its thread starts, `test_a_thread_that_cannot_start_is_not_kept` fails with 124. With the log line taken out it fails too. EXECUTED.
+- **L1: closed.** With the check of the program taken out, `test_an_image_of_another_program_is_made_again` fails. EXECUTED.
+- **L2: closed.** Each of the three tests fails under its mutant, EXECUTED: `kernel_from_url` that drops the image, `daemon=False`, and `except Exception` in `_settle`. The last takes a minute to fail, since each of its two runs waits out the default deadline; it is quick while green.
+- **L3: closed.** The sentence is on the production page.
+- **The spec** agrees with the code and the pages in decisions 4, 5 and 21 and in `## Built`. Item 8 of the plan has the two asks.
+
+### New finding, left by the fix of M1
+
+- **L4 (Contract: gap, in text). The read the page recommends can answer with half of a change that was never committed, with status 0 and no warning, where a journal of the second kind stands.** `documentation/reference/programs.md`, "Python and a Stored Database", the paragraph "To read a stored database, open it as one that does not change". `immutable=1` reads no journal, so it repairs nothing. The text came from round 1 of this review.
+  - EXECUTED: a table of 60,000 rows; a script without the pragmas updates every row and calls `os._exit(0)`. `t.db-journal` and `t.db.lock` stand. The recommended read exits 0 and counts 46,894 new rows and 13,106 old ones. After `rmdir t.db.lock` a plain `connect` repairs the database, and both ways of reading then count 60,000 old rows. So what is stored is not harmed, and the page's advice to leave such a journal is right.
+  - It is Low because it needs a program that wrote without the pragmas and ended inside a large transaction, and the next plain open puts it right.
+  - **The fix**, two sentences at the end of that paragraph: "It repairs nothing either. Where a `t.db-journal` stands beside the database, do first what [A Stored Database](#a-stored-database) says of it, or the read can show half of a change that was never finished." Decision 21's line on a reader takes the same: "It reads no journal, so it does not repair a database that a program left in the middle of a transaction (EXECUTED)." No test is asked for.
+
+### Verdict
+
+Lands, with the two sentences of L4 added to the page. Every finding of round 1 is closed, and H1's harm is guarded by the page and held by tests until wasiverse cures it.
+
+### Disposition of round 2
+
+2026-12-22. Round 2 was the last round for this part. L4 was closed as written: the page's paragraph on reading a stored database says that such a read repairs nothing and points at the account of a standing journal, and decision 21 says the same of a reader.

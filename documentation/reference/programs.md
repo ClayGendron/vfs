@@ -170,7 +170,7 @@ frame.to_sql("t", db, if_exists="append", index=False)
 
 [A Stored Database](#a-stored-database) says what goes wrong without them, and what to do about a refused save and a journal that was left.
 
-**To read a stored database, open it as one that does not change**: `sqlite3.connect("file:t.db?immutable=1", uri=True)`. That works in a folder you may only read, where a plain `connect` ends in "database is locked", and it writes nothing.
+**To read a stored database, open it as one that does not change**: `sqlite3.connect("file:t.db?immutable=1", uri=True)`. That works in a folder you may only read, where a plain `connect` ends in "database is locked", and it writes nothing. It repairs nothing either. Where a `t.db-journal` stands beside the database, do first what [A Stored Database](#a-stored-database) says of it, or the read can show half of a change that was never finished.
 
 **A script stopped in the middle of a transaction leaves a folder, `t.db.lock`, and every later script is told "database is locked".** When no script is using the database, remove it with `rmdir t.db.lock`. The `sqlite3` word does not look at that lock.
 
