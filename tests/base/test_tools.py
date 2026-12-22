@@ -75,22 +75,25 @@ from vfs.kernel_store.turns import NO_TURN
 from vfs.mcp_servers import owner as owner_module
 from vfs.mcp_servers import transport as mcp_transport_module
 from vfs.mcp_servers.snapshot import build_snapshot
-from vfs.offload import MEASURE_OFFLOAD_ITEMS
+from vfs.offload import MEASURE_OFFLOAD_ITEMS, VerifyOffload
 from vfs.ops import VERB_RUNGS
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind, Outcome, ResultError, Rows, Run, Rungs, Severity, classified
 from vfs.session import _SESSION_METHODS
 from vfs.steps import ExecStep, LsStep, MkedgeStep, ReadStep, StatStep, WriteStep
 from vfs.storage import TransportError
+from vfs.storage.backends.database import grep as storage_grep_module
 from vfs.tool_context import build_tool_context
 from vfs.tools import shipped_words
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Iterator
+    from concurrent.futures import Executor
     from pathlib import Path as FsPath
 
     from vfs.kernel_store.store import KernelStore, Transaction
     from vfs.ops import Op
+    from vfs.pattern_matching import ContentMatcher
     from vfs.session import AsyncSession
     from vfs.storage.backends.database import DatabaseStorage
     from vfs.tool_context import VerbHost
@@ -426,6 +429,19 @@ async def test_hidden_tool_is_indistinguishable_from_absent_including_counts_fai
     searched = [await f.search("secret", paths=["/bin/secret"], authority=ANN) for f in (fs_with, fs_without)]
     assert _signature(searched[0]) == _signature(searched[1])
 
+    # A storage that fails is answered the same whether the hidden tool stands there or not.
+    async def _gone(**_kw: Any) -> Any:
+        raise TransportError("the peer hung up")
+
+    with monkeypatch.context() as failing:
+        for store in (store_with, store_without):
+            for verb in ("stat", "read", "ls", "tree", "glob", "grep"):
+                failing.setattr(store, verb, _gone)
+        for probe in probes:
+            res_with, res_without = await probe(fs_with), await probe(fs_without)
+            assert _signature(res_with) == _signature(res_without)
+            assert [e.kind for e in res_with.errors] == [ErrorKind.backend_unavailable]
+
     # Deeper path beneath a tool the caller holds list on answers wrong_kind at /bin/<name> for every read verb.
     for deeper_call in (
         fs_with.stat("/bin/zeta/x", authority=ANN),
@@ -625,7 +641,23 @@ async def test_unscoped_verbs_mounts_versions_range_version_and_locate() -> None
 
 
 async def test_scoped_grep_unindexable_pattern_and_offload_hop(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Mutant: refuse unindexable patterns on /bin or run large grep on the event loop."""
+    """Mutant: refuse unindexable patterns on /bin or match manuals on the event loop."""
+    matched_on: list[int] = []
+
+    class _Noted:
+        """A matcher that notes the thread each batch is matched on."""
+
+        def __init__(self, matcher: ContentMatcher) -> None:
+            self._matcher = matcher
+
+        def hit_lines(self, *args: Any, **kwargs: Any) -> Any:
+            matched_on.append(threading.get_ident())
+            return self._matcher.hit_lines(*args, **kwargs)
+
+    def _noting(matcher: ContentMatcher, executor: Executor) -> VerifyOffload:
+        return VerifyOffload(cast("ContentMatcher", _Noted(matcher)), executor)
+
+    monkeypatch.setattr(storage_grep_module, "VerifyOffload", _noting)
     fs = AsyncVirtualFileSystem()
     for i in range(MEASURE_OFFLOAD_ITEMS):
         fs.add_tool(_make_tool(f"tool_{i:04d}", f"Needle line {i:04d}."))
@@ -636,6 +668,8 @@ async def test_scoped_grep_unindexable_pattern_and_offload_hop(monkeypatch: pyte
 
     matched = await fs.grep("Needle", paths=["/bin"], authority=SYSTEM)
     assert matched.success and len(matched.rows) == MEASURE_OFFLOAD_ITEMS
+    # Each of the two calls hands its matching to a worker.
+    assert len(matched_on) == 2 and threading.get_ident() not in matched_on
     await fs.close()
 
 
@@ -715,7 +749,9 @@ async def test_grant_between_pages_modes_shadowed_rows_mutations_and_storage_cap
     await fs_open.close()
 
 
-async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_errors() -> None:
+async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Mutant: mishandle batched /bin paths, Slice 2 rungs_at, traverse/search, or TransportError."""
     storage = InMemoryStorage()
     # The search below ranks the manuals by their words, so no vector may lift a manual sharing none.
@@ -815,6 +851,30 @@ async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_error
     deep = f"/bin/{'a' * 200}"
     deep_grant = await fs.grant(deep, "ann", "read", authority=SYSTEM)
     assert [grant.path_prefix for grant in deep_grant.grants or ()] == [deep]
+
+    # A root whose transport fails is an unavailable backend at /bin, one path or a batch, and no verb raises.
+    async def _gone(**_kw: Any) -> Any:
+        raise TransportError("the peer hung up")
+
+    batch = ["/bin", "/bin/alpha"]
+    for verb, call in (
+        ("stat", lambda: fs.stat("/bin/alpha", authority=ANN)),
+        ("stat", lambda: fs.stat(paths=batch, authority=ANN)),
+        ("read", lambda: fs.read("/bin/alpha", authority=ANN)),
+        ("read", lambda: fs.read(paths=batch, authority=ANN)),
+        ("versions", lambda: fs.versions(paths=batch, authority=ANN)),
+        ("ls", lambda: fs.ls(paths=batch, authority=ANN)),
+        ("tree", lambda: fs.tree("/bin", authority=ANN)),
+        ("glob", lambda: fs.glob("*", paths=["/bin"], authority=ANN)),
+        ("grep", lambda: fs.grep("needle", paths=["/bin"], authority=ANN)),
+        ("traverse", lambda: fs.traverse("outbound", "/bin/alpha", authority=ANN)),
+        ("search", lambda: fs.search("Alpha", paths=["/bin"], authority=ANN)),
+    ):
+        with monkeypatch.context() as failing:
+            failing.setattr(storage, verb, _gone)
+            answer = await call()
+        assert not answer.success and {e.kind for e in answer.errors} == {ErrorKind.backend_unavailable}, verb
+        assert "the peer hung up" in answer.errors[0].message
 
     await fs.close()
 
@@ -1021,7 +1081,7 @@ def _annotated_tool(
 
 
 async def test_exec_rung_table_capabilities_mask_head_closed_and_storage_support() -> None:
-    """Mutant: admit below contribute, leak via validator, allow masked exec, or misreport capabilities."""
+    """Mutant: admit below read, leak via validator, allow masked exec, or misreport capabilities."""
     body_calls: list[str] = []
     validator_calls: list[str] = []
 
