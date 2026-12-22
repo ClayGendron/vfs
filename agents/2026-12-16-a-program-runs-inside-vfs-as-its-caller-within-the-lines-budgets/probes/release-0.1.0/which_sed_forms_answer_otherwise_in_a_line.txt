@@ -1,5 +1,4 @@
-warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
-105 forms, 64 answered alike:
+142 forms, 75 answered alike:
    'sed -n 2,4p f'
    "sed -n '2p;4p' f"
    "sed -n '/foo/,/TODO/p' f"
@@ -64,6 +63,17 @@ warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be remo
    'which sed; echo $?'
    '/bin/sed -n 1p f'
    'sed() { echo mine; }; sed'
+   "sed '$!N;s/\\n/ /' f; echo $?"
+   "printf 'a\\nb' | sed s/b/c/"
+   "sed -n '$!p' f"
+   "sed 's/[ \\t]*$//' f"
+   "sed 's/a\\|b/_/g' f"
+   "sed 's/fo\\?/_/' f"
+   "sed 's/\\x61/_/' f"
+   "sed 's/\\S/_/' f"
+   "sed 's/x/&&/gp' f"
+   'sed -n 1p <<< hi'
+   'sed 1,3d f'
 answered otherwise, the shell's sed and then wasiverse's:
 -- "sed -E 's/\\d/D/' f"
      0 'a1 b2\nfoo  bar\nx-y-z\ny TODO\nz\n' []
@@ -188,3 +198,81 @@ answered otherwise, the shell's sed and then wasiverse's:
 -- 'builtin sed p f'
      0 'a1 b2\na1 b2\nfoo  bar\nfoo  bar\nx-y-z\nx-y-z\ny TODO\ny TODO\nz\nz\n' []
      1 '' ['bash: line 1: builtin: sed: not a shell builtin']
+-- "sed 'N;s/\\n/ /' f"
+     0 'a1 b2 foo  bar\nx-y-z y TODO\nz\n' []
+     0 'a1 b2 foo  bar\nx-y-z y TODO\n' []
+-- "sed -i 'N;s/\\n/ /' f; echo $?; cat f"
+     0 '0\na1 b2 foo  bar\nx-y-z y TODO\nz\n' []
+     0 '0\na1 b2 foo  bar\nx-y-z y TODO\n' []
+-- "printf 'a\\nb' | sed '$a\\'"
+     0 'a\nb\n' []
+     0 'a\nb' []
+-- "printf 'a\\nb' | sed p"
+     0 'a\na\nb\nb' []
+     0 'a\na\nbb' []
+-- "printf 'caf\\303\\251\\n' | sed -n l"
+     0 'caf\\303\\251$\n' []
+     0 'café$\n' []
+-- 'sed -n 0p f'
+     1 '' ['sed: -e expression #1, char 2: invalid usage of line address 0']
+     0 '' []
+-- 'sed p .'
+     4 '' ['sed: read error on .: Is a directory']
+     0 '' []
+-- 'sed s/a/b/ -i f; echo $?; cat f'
+     0 '0\nb1 b2\nfoo  bbr\nx-y-z\ny TODO\nz\n' []
+     0 'b1 b2\nfoo  bbr\nx-y-z\ny TODO\nz\n1\na1 b2\nfoo  bar\nx-y-z\ny TODO\nz\n' ['sed: -i: No such file or directory']
+-- 'sed s/a/b/ f -i; echo $?; cat f'
+     0 '0\nb1 b2\nfoo  bbr\nx-y-z\ny TODO\nz\n' []
+     0 'b1 b2\nfoo  bbr\nx-y-z\ny TODO\nz\n1\na1 b2\nfoo  bar\nx-y-z\ny TODO\nz\n' ['sed: -i: No such file or directory']
+-- 'sed 1d -n f'
+     0 '' []
+     1 'foo  bar\nx-y-z\ny TODO\nz\n' ['sed: -n: No such file or directory']
+-- "sed ':a;s/-/+/;ta;s/x/X/' f"
+     0 'a1 b2\nfoo  bar\nX+y+z\ny TODO\nz\n' []
+     0 'a1 b2\nfoo  bar\nx-y-z\ny TODO\nz\n' ['sed: 1: ":a;s/-/+/;ta;s/x/X/": unused label \'a;s/-/+/;ta;s/x/X/\'']
+-- "sed 's/x/X/;t;s/y/Y/' f"
+     0 'a1 b2\nfoo  bar\nX-y-z\nY TODO\nz\n' []
+     1 '' ['sed: 1: "s/x/X/;t;s/y/Y/": undefined label \';s/y/Y/\'']
+-- "sed '/x/b;s/a/A/' f"
+     0 'A1 b2\nfoo  bAr\nx-y-z\ny TODO\nz\n' []
+     1 '' ['sed: 1: "/x/b;s/a/A/": undefined label \';s/a/A/\'']
+-- "sed '/x/bend;s/a/A/;:end' f"
+     0 'A1 b2\nfoo  bAr\nx-y-z\ny TODO\nz\n' []
+     1 '' ['sed: 1: "/x/bend;s/a/A/;:end": undefined label \'end;s/a/A/;:end\'']
+-- "sed '1d # the first' f"
+     0 'foo  bar\nx-y-z\ny TODO\nz\n' []
+     1 '' ['sed: 1: "1d # the first": extra characters at the end of d command']
+-- "sed '/foo/a\\text' f"
+     0 'a1 b2\nfoo  bar\ntext\nx-y-z\ny TODO\nz\n' []
+     1 '' ['sed: 1: "/foo/a\\text": extra characters after \\ at the end of a command']
+-- "sed -e '/foo/a\\' -e 'text' f"
+     0 'a1 b2\nfoo  bar\ntext\nx-y-z\ny TODO\nz\n' []
+     1 '' ['sed: 2: "text']
+-- 'sed s/a/b/ <(cat f)'
+     0 'b1 b2\nfoo  bbr\nx-y-z\ny TODO\nz\n' []
+     1 '' ['sed: /dev/fd/63: No such file or directory']
+-- "sed 's/x/X/w /dev/stderr' f"
+     0 'a1 b2\nfoo  bar\nX-y-z\ny TODO\nz\n' ['X-y-z']
+     1 '' ['sed: /dev/stderr: Permission denied']
+-- "printf '1d\\n' | sed -f /dev/stdin f"
+     0 'foo  bar\nx-y-z\ny TODO\nz\n' []
+     1 '' ['sed: /dev/stdin: Invalid argument']
+-- 'sed -n -l 5 l f'
+     0 'a1 b\\\n2$\nfoo \\\n bar$\nx-y-\\\nz$\ny TO\\\nDO$\nz$\n' []
+     1 '' ['sed: 1: "5": command expected']
+-- 'sed F f'
+     0 'f\na1 b2\nf\nfoo  bar\nf\nx-y-z\nf\ny TODO\nf\nz\n' []
+     1 '' ['sed: 1: "F": invalid command code F']
+-- 'sed 1R\\ g f'
+     0 'a1 b2\ng1\nfoo  bar\nx-y-z\ny TODO\nz\n' []
+     1 '' ['sed: 1: "1R g": invalid command code R']
+-- 'sed 1W\\ out f'
+     0 'a1 b2\nfoo  bar\nx-y-z\ny TODO\nz\n' []
+     1 '' ['sed: 1: "1W out": invalid command code W']
+-- 'sed 1z f'
+     0 '\nfoo  bar\nx-y-z\ny TODO\nz\n' []
+     1 '' ['sed: 1: "1z": invalid command code z']
+-- 'sed v f'
+     0 'a1 b2\nfoo  bar\nx-y-z\ny TODO\nz\n' []
+     1 '' ['sed: 1: "v": invalid command code v']

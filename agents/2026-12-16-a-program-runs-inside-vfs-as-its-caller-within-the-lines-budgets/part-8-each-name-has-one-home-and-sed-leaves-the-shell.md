@@ -1,6 +1,6 @@
 # Each name has one home, and `sed` leaves the shell for wasiverse's in one commit
 
-A draft, written on 2026-12-16 and rewritten on 2026-12-22 for the release of wasiverse 0.1.0 and for `/bin` as spec 5 built it. It is part 8 of [the plan](plan.md). It is not reviewed: [the earlier review](reviews/part-8-spec-review.md) read the text of 2026-12-17, which git holds, and what still applies of it is carried over. Nothing is built. It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, tag `wasiverse-v0.1.0`, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe under [probes/release-0.1.0/](probes/release-0.1.0/), each beside its output. Five probes were written for this part: *the cases* is `the_shells_sed_cases_through_lines_with_wasiverses_sed`, *the forms* is `which_sed_forms_answer_otherwise_in_a_line`, *the costs* is `what_a_line_pays_and_meets_once_sed_is_a_program`, *the crate* is `what_the_shells_crate_loses_with_its_sed`, which takes about two minutes, and *the readers* is `who_can_read_what_an_edit_in_place_leaves`. All but *the crate* take `sed` out of the shell's tables of names in one process and run wasiverse's through `cli`, over part 4's prototype of the files.
+A draft, written on 2026-12-16 and rewritten on 2026-12-22 for the release of wasiverse 0.1.0 and for `/bin` as spec 5 built it. It is part 8 of [the plan](plan.md). It was [reviewed twice](reviews/part-8-spec-review.md) on 2026-12-22 and amended for every finding. The review's standing verdict is "Fit to build once choice 1 is ruled for the move". Nothing is built. **The part waits on that ruling, whether `sed` leaves the shell at all: the text is written for the ruling of 2026-12-15 that it does, and the review's evidence, found since, favours keeping the shell's `sed`.** It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, tag `wasiverse-v0.1.0`, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe under [probes/release-0.1.0/](probes/release-0.1.0/), each beside its output. Six probes were written for this part: *the cases* is `the_shells_sed_cases_through_lines_with_wasiverses_sed`, *the forms* is `which_sed_forms_answer_otherwise_in_a_line`, *the costs* is `what_a_line_pays_and_meets_once_sed_is_a_program`, *the crate* is `what_the_shells_crate_loses_with_its_sed`, which takes about two minutes, *the readers* is `who_can_read_what_an_edit_in_place_leaves`, and *the loop* is `what_a_loop_a_race_and_a_long_name_do_to_sed`. *The review* marks a fact run for the review alone, whose probes are not kept. All but *the crate* take `sed` out of the shell's tables of names in one process and run wasiverse's through `cli`, over part 4's prototype of the files.
 
 ## The outcome wanted
 
@@ -30,7 +30,7 @@ sed: 1: "/x/{p;q}": extra characters at the end of q command
 - **[Part 4](part-4-a-program-writes-the-callers-files-and-a-write-is-guarded-by-the-version-it-read.md)**, not built: `rename` (its decision 19), which keeps the entry of a file edited in place, `hold_bytes` (8), and a session's guard handed as it is, as `ProgramRouter` (25, 26).
 - **[Part 5](part-5-a-run-is-bounded-by-the-lines-budgets.md)**, not built: the figures of a run (its decisions 3 to 13), and the places on `RouterLines.run_places` (14 to 16).
 - **[Part 2](part-2-vfs-depends-on-wasiverse-and-a-programs-files-are-found-in-a-local-store.md)**: `PROGRAM_WORDS`, `downloaded_programs()`, `shared_wasiverse()` and the marker `programs(*names)`.
-- **The order**: after part 6, in any order with parts 9 to 13. Nothing waits on this part.
+- **The order**: after part 6, in any order with parts 9 to 13. Nothing waits on this part, and this part waits on choice 1.
 
 ## Terms
 
@@ -54,7 +54,7 @@ The plan's terms hold. This part adds two.
 
 ### wasiverse's `sed`
 
-- **Of the 61 cases, 49 answer the same and 12 do not** (EXECUTED, *the cases*). Of 105 forms that a line types, 64 answer the same. The other 41 include those that only print a manual, a version or an error in other words (EXECUTED, *the forms*).
+- **Of the 61 cases, 49 answer the same and 12 do not** (EXECUTED, *the cases*). Of 142 forms, 75 answer the same. The other 67 include those that only print a manual, a version or an error in other words (EXECUTED, *the forms*).
 - **It is small.** `sed -n 1p` spends 13,803 instructions and took 0.7 ms, and a run holds 1.1 MiB (EXECUTED, *the costs*). It reads a file 1,024 bytes a file call, so 1,024 calls for each MiB (EXECUTED, `how_many_file_calls_a_large_read_takes`).
 - **It edits in place by a temporary file.** It writes `.!42!<name>` beside the file and renames it over the file (EXECUTED, *the costs*).
 - **`e` and `s///e` are refused** with status 1 and a message that names the sandbox (EXECUTED, *the forms*).
@@ -93,41 +93,51 @@ The plan's terms hold. This part adds two.
 
     | Form | The shell's `sed` | wasiverse's `sed` | Write instead |
     |---|---|---|---|
-    | `{p;q}`, `{s/x/y/}`: a `}` straight after a command | taken | status 1, `extra characters at the end of q command` | `{p;q;}` |
-    | `1i text`, `$a text`, `2c text` | taken | status 1, `expects \ followed by text` | `i\`, a newline, the text **and a newline** |
+    | `N` with no next line, as `N;s/\n/ /` on an odd number of lines | prints the lines it holds | **status 0, and those lines are dropped, from the file too with `-i`** | `$!N` |
+    | `$a\` alone, to end a file with a newline | adds it | **status 0, and nothing is added** | `[ -z "$(tail -c 1 f)" ] \|\| echo >> f` |
+    | `p` on a last line that has no newline | ends the first copy | **status 0, and the two copies are joined** | end the file with a newline first |
     | `1i\`, a newline, and text that the script's end cuts off | a whole line | **status 0, and the next line is joined to the text**: `topa1 b2` | end the text with a newline |
-    | `:a;N;$!ba;s/\n/,/g` | joins the lines | **status 0, and nothing is joined**; standard error says `unused label` | `-e ':a' -e 'N;$!ba' -e 's/\n/,/g'`, or `tr` |
+    | `:a;N;$!ba;s/\n/,/g`, or any label with a `;` after it | runs the commands | **status 0, and none of them is run**; standard error says `unused label` | `-e ':a' -e 'N;$!ba' -e 's/\n/,/g'`, or `tr` |
     | `\U`, `\L`, `\u`, `\l`, `\E` in a replacement | change the case | **status 0, and the letters `U`, `L` and the rest are put in the text** | `tr`, or `awk`'s `toupper` |
     | `0,/x/` | from line 0 | **status 0, and no line is selected** | `1,/x/`, which looks for the end from line 2 |
+    | `{p;q}`, `{s/x/y/}`: a `}` straight after a command | taken | status 1, `extra characters at the end of q command` | `{p;q;}` |
+    | `1i text`, `$a text`, `2c text` | taken | status 1, `expects \ followed by text` | `i\`, a newline, the text **and a newline** |
+    | `a\text`; and `-e 'a\'` with the text in the next `-e` | taken | status 1 | `a\`, a newline, the text and a newline |
+    | an option after the script or a file, as `sed s/a/b/ -i f` | read as an option | status 1, `-i: No such file or directory`; it is taken as a file's name, and **the file is not edited** | options first |
+    | `t`, `b` or `bend` and then `;` | taken | status 1, `undefined label` | a new `-e` after the label |
+    | `# text` after a command | a comment | status 1 | a comment on its own line |
     | `s/a/b/2g` | from the second on | status 1 | `awk`, or `perl` |
     | `1~2`, `2,~4` | GNU's steps | status 1 | `awk 'NR%2'` |
-    | `2q5`, `Q`, `R`, `W`, `z`, `v` | GNU's commands | status 1, `invalid command code` for each but `2q5` | `q`, `r`, `w` |
-    | `-s`, `-z`, and each long option but `--help` | taken | status 1, `unrecognized option` | `-n`, `-e`, `-E`, `-i`, `-f` |
-    | `-` or `/dev/stdin` as a file | standard input | status 1 | leave the name out |
-    | `w /dev/stdout` | the line's output | status 1 | `p` |
+    | `2q5`, `Q`, `R`, `W`, `F`, `z`, `v` | GNU's commands | status 1, `invalid command code` for each but `2q5` | `q`, `r`, `w` |
+    | `-s`, `-z`, `-l N`, and each long option but `--help` | taken | status 1 | `-n`, `-e`, `-E`, `-i`, `-f` |
+    | `-` or `/dev/stdin` as a file; `-f /dev/stdin` | standard input | status 1 | leave the name out; `-f -` |
+    | `<(cmd)` as a file | read | status 1 | a pipe |
+    | `w /dev/stdout`, `w /dev/stderr` | the line's streams | status 1 | `p` |
     | a missing file among others | status 2 | status 1; the others are still read | |
+    | a directory as the file, or address `0` | status 4, or 1 | status 0, and nothing | |
     | no script | status 1 and the usage | status 0, and the input is copied | |
+    | `l` on letters outside ASCII | octal | status 0, the letter itself | |
+    | `\d` in an extended expression | the letter `d` | status 0, a digit | |
     | `sed -i '' s/a/b/ f`, as on macOS | reads `s/a/b/` as a file, and changes nothing | **edits `f`** | |
-    | `\d` in an extended expression | the letter `d` | a digit | |
 
-    Alike are `-n`, `-E`, `-r`, `-e` given twice, `-f`, `-f -`, `-i`, `-i.bak`, `-Ei`, `w` to a file, `y`, `=`, `l`, `n`, `N`, `G`, `h`, `x`, `/x/I`, `,+N`, `$`, `!`, `\n` and `\t`, `\b`, `\<`, `\w`, `\s`, `\+`, and `sed` under `xargs`, `find -exec`, `env`, `timeout`, `command` and `$(...)`. So `sed -n 'A,Bp'`, the commonest form, is alike. Reason: ruled 2026-12-15. Four rows are wrong with status 0, so the page puts them first. `R`, `W`, `v` and `z` were run on 2026-12-16 with the wasiverse of that day (EXECUTED, `probes/part-8/review_which_gnu_forms_wasiverses_sed_answers_otherwise`), and `Q` on this release; the build's test runs all five.
+    Alike are `-n`, `-E`, `-r`, `-e` given twice, `-f`, `-f -`, `-i`, `-i.bak`, `-Ei`, `w` to a file, `y`, `=`, `l` on ASCII, `n`, `$!N`, `G`, `h`, `x`, `/x/I`, `,+N`, `$`, `!`, `\n` and `\t`, `\b`, `\<`, `\w`, `\s`, `\+`, and `sed` under `xargs`, `find -exec`, `env`, `timeout`, `command` and `$(...)`. So `sed -n 'A,Bp'`, the commonest form, is alike. Reason: ruled 2026-12-15. **The first seven rows are wrong with status 0**, and six of them say nothing on standard error, so the page keeps them first.
 10. **`sed -i` needs the right to write in the file's folder, not only to the file.** A caller who may write `/w/f` and only read `/w` edited it in place with the shell's `sed`, and now gets `sed: f: Permission denied`, 1, with the file as it was. A caller with `contribute` on the folder edits, and no temporary file is left behind (EXECUTED for each, *the costs*). Reason: the program makes a file beside the one it edits, as on any system. Giving it another way would be a rule for one word. `>`, `edit` and `tee` still write such a file.
-11. **`sed -i` keeps the file's history, owner and bit, and puts one temporary file in the trash.** The rename is part 4's `copy` over the file and `delete` of `.!42!<name>`. With `-i.bak` the history and the bit go to the backup, and the file is a new entry, where the shell's `sed` left the entry in place. Part 4 owns both. Another caller's change between the read and the rename refuses the edit: `sed: rename(): Stale file handle`, 1 (EXECUTED, `what_a_program_sees_when_a_write_is_refused`), with one warning of kind `vfs.conflict.changed` or `vfs.conflict`, and the other caller's text stays.
+11. **`sed -i` keeps the file's history, owner and bit, and puts one temporary file in the trash.** The rename is part 4's `copy` over the file and `delete` of `.!42!<name>`. With `-i.bak` the history and the bit go to the backup, and the file is a new entry, where the shell's `sed` left the entry in place. Part 4 owns both. Another caller's change between the read and the rename refuses the edit: `sed: rename(): Stale file handle`, or `sed: fclose(): Stale file handle` where the other caller's run was itself editing `f` in place, since both name one temporary file (EXECUTED, `what_a_program_sees_when_a_write_is_refused` and *the loop*). The status is 1, with one warning of kind `vfs.conflict.changed` or `vfs.conflict`, and the other caller's text stays. The shell's `sed` answers 0 to both of two such edits, and one can be lost (EXECUTED, *the loop*). A file whose name is longer than 250 bytes is refused, `Filename too long`, since the temporary's name is four bytes longer; the shell's `sed` edited it (EXECUTED, *the loop*).
 12. **Through a session `sed -i` is held as it is today.** `cat f`, another caller's change, then `sed -i` edits the changed text, since `sed` reads the file itself; two edits in one line both land (EXECUTED, *the costs*). The docstring of `Session.cli` (`src/vfs/session.py:723-729`) stays true.
-13. **The bounds are part 5's.** Piped input past 16 MiB answers 137 before a run begins (EXECUTED, *the costs*); the shell's `sed` took what the machine's memory held. An edited body past `hold_bytes`, 64 MiB, is refused with `EFBIG` and the file stays. A back-reference inside a repeated group can cost without end: `\(a*\)*\1b` over 60 characters spent the whole `fuel` budget in 2.2 s and was stopped, 137 (EXECUTED, *the costs*). The shell's expressions were linear, and `grep` and `[[ =~ ]]` still are. No bound is added for `sed`.
+13. **The bounds are part 5's.** Piped input past 16 MiB answers 137 before a run begins (EXECUTED, *the costs*); the shell's `sed` took what the machine's memory held. An edited body past `hold_bytes`, 64 MiB, is refused with `EFBIG` and the file stays. A back-reference inside a repeated group can cost without end: `\(a*\)*\1b` over 60 characters spent the whole `fuel` budget in 2.2 s and was stopped, 137 (EXECUTED, *the costs*). The shell's expressions were linear, and `grep` and `[[ =~ ]]` still are. **A `sed` in a loop is a run for each turn.** A loop of 400 that pipes a line into `sed` took 21 s where it took 59 ms, and one of 2,000 stopped at the deadline, 124, after 866 turns (EXECUTED, *the loop*); the review measured 17 s and 35 ms for the 400. So a loop of somewhere between 600 and 1,100 turns meets the default deadline, by the host's load. The page says to hand `sed` the whole input: `while read … done | sed`, and not `sed` within the loop. The 2,000 lines handed so took 83 ms. No bound is added for `sed`.
 
 ### What is deleted
 
-14. **From the crate**: `crates/vfs-shell/src/programs/sed/`; in `programs/mod.rs`, the module line, the row of `PROGRAMS`, `run_sed`, `sed_failed`, `sed_input` and the import of `BTreeMap`; `SED` in `specs/search.rs` with the import of `optional`, and its two uses in `specs/mod.rs`; and the manual in `manuals/search.rs`. The comments that name `sed` at `programs/mod.rs:56`, `machine/regex/mod.rs:1` and `specs/mod.rs:212` lose it. The last of them names `date -I` in its place, since `CommandSpec.attached` still serves `date`. Reason: *the crate* built and ran with exactly these taken out.
+14. **From the crate**: `crates/vfs-shell/src/programs/sed/`; in `programs/mod.rs`, the module line, the row of `PROGRAMS`, `run_sed`, `sed_failed`, `sed_input` and the import of `BTreeMap`; `SED` in `specs/search.rs` with the import of `optional`, and its two uses in `specs/mod.rs`; and the manual in `manuals/search.rs`. The comments that name `sed` at `programs/mod.rs:56`, `machine/regex/mod.rs:1`, `specs/mod.rs:212` and `manuals/mod.rs:42` lose it. The third names `date -I` in its place and the fourth `GNU grep`, since `CommandSpec.attached` still serves `date`. Reason: *the crate* built and ran with exactly these taken out.
 15. **From the corpus: the 61 cases that type `sed`, with their records, and the one line of `tests/shell/deltas.txt` that names one.** They are the whole of `tests/shell/cases/programs/sed/`, four under `programs/pipelines/` (`extract-ids-from-errors`, `find-type-f-sorted-basenames`, `replace-in-copies-of-many-files`, `sed-then-sort-then-uniq`), and `programs/cp-mv-rm-mkdir-touch/workflow-make-copy-edit-move-remove`. `programs/which/names-programs` stays, since it runs no `sed` and its answer does not change. The page's counts are written by `scripts/shell_page_counts.py --fix`: 3,472 cases, of which 3,434 pass. Reason: the corpus holds the shell to bash's record, and `sed` is no longer the shell. wasiverse tests its own program, and vfs's own table (decision 17) holds the forms a line types. Choice 4 gives the other side.
 16. **From the crate's tests**, the 15 that fail and three more lines:
     - `tests/safety.rs`: its eight `sed` tests go, and the helper `writes` with them.
-    - `tests/linear_regex.rs`: the six bodies that pipe into `sed` go from their three tables. The bodies of `grep` and `[[ =~ ]]` stay and hold the expression engine.
+    - `tests/linear_regex.rs`: the six bodies that pipe into `sed` go from their three tables. The bodies of `grep` and `[[ =~ ]]` stay and hold the expression engine. The comments that name `sed` at `:5`, `:509` and `:619` go.
     - `tests/laws.rs`: the `sed` rows of the two laws of a slice go, and `sed -n 1p a.txt` becomes `head -n 1 a.txt`.
     - `tests/manuals.rs`: `sed` leaves the list of the group `search`, and the assertion on `sed --he` and the banned text `GNU sed) 4` go. `tests/standing_programs.rs:238` asks for `ls tr`.
-    - `tests/measured_corpus.rs`: `WEIGHTED_RUN_FLOOR` becomes 71, the rate measured, and its comment says that the four lines which type `sed` need a program the reference host does not run.
+    - `tests/measured_corpus.rs`: `WEIGHTED_RUN_FLOOR` becomes 71, the rate measured, and its comment says that the four lines which type `sed` need a program the reference host does not run. The floor is lowered once, which its comment forbids: the four lines are served by a program outside the crate. The comment says so, and that it may only rise from 71.
 17. **From Python's tests**:
-    - `tests/shell/test_host.py::test_a_sandboxed_sed_writes_no_file_through_the_router` goes, since the program has no `--sandbox`. So do the `sed --version` line of `tests/shell/test_programs.py:728` and the `sed` lines of `tests/shell/test_refusal_words.py:847-849`.
+    - `tests/shell/test_host.py::test_a_sandboxed_sed_writes_no_file_through_the_router` goes, since the program has no `--sandbox`. So do the `sed --version` line of `tests/shell/test_programs.py:728` and the `sed` lines of `tests/shell/test_refusal_words.py:847-849`, and the comment at `:842` loses `sed`.
     - In `tests/shell/test_session_lines.py` the two tests whose names hold `sed` move to `tests/programs/test_sed.py`, assertions unchanged. The three others that use it only as a change use `edit /a.md first mine`; each passed so (EXECUTED on this tree).
 18. **No text of vfs offers `sed` as the way to do something.** "narrow it with head, tail or sed -n" becomes "narrow it with head or tail" in `src/vfs/mcp/schemas.py:127` and `src/vfs/mcp/line_tool.py:67`, and in their tests. The two hints that name `sed`, for `awk` and `perl`, leave with part 6. Reason: a hint must hold on a host that downloaded nothing.
 
@@ -136,7 +146,7 @@ The plan's terms hold. This part adds two.
 - **What `sed` reaches**: the caller's files through one provider, each call a verb as the caller. It reaches no folder of the host, no process and no network. `e` is refused.
 - **`--sandbox` is gone, and nothing it guarded is open.** `r` and `w` read and write only what the caller may.
 - **To close it**, close `/bin/sed`. It has no other name. Part 6's table on the production page gains it beside `awk`, `perl` and `sqlite3`.
-- **An edit in place can show a closed file's text to the readers of its folder, and the text stays in the trash.** The temporary file takes the folder's rights, not those of the file it replaces. With `/w` open to every reader and `/w/closed` closed to bob, ann's `sed -i` of `/w/closed` left `/trash/w/.!42!closed`, and bob read the new text there (EXECUTED, *the readers*). It is readable beside the file for two or three verbs, and then in the trash for as long as the trash keeps rows. The shell's `sed -i` wrote in one verb and left nothing. Any program that saves by a rename does the same, so the cause is part 4's rename and Perl meets it first, under part 6. Nothing here mends it, and choice 6 puts it to be decided before this part is built. As the text stands, the page and the production page say that a file closed to its folder's readers is changed with `edit`, `write` or `>`, or kept in a folder closed as it is.
+- **An edit in place can show a closed file's text to the readers of its folder, and the text stays in the trash.** The temporary file takes the folder's rights, not those of the file it replaces. With `/w` open to every reader and `/w/closed` closed to bob, ann's `sed -i` of `/w/closed` left `/trash/w/.!42!closed`, and bob read the new text there (EXECUTED, *the readers*). It is readable beside the file for two or three verbs, and then in the trash for as long as the trash keeps rows. The shell's `sed -i` wrote in one verb and left nothing. Any program that saves by a rename does the same, so the cause is part 4's rename and Perl meets it first, under part 6. Nothing here mends it. Part 4 decided it in its choice 6, a `delete`, and states the exposure in its Security. So the page and the production page say that a file closed to its folder's readers is changed with `edit`, `write` or `>`, or kept in a folder closed as it is.
 
 ## Cost
 
@@ -149,12 +159,13 @@ The multiplier is the verb call. The plan's *assumption* is at most 97,500 `sed`
 | Verb calls of `sed -i` on one file | 3 | 11: the lookup, the `exec`, five `stat`, `read`, `write`, `copy`, `delete`; 7 for each file more in one folder | 242 in 12,627 lines, so 2,875 edits and 23,000 more calls a day |
 | Deleted rows of `sed -i` | none | one, the temporary | 2,875 a day beside the deployment's 5,000; at 90 days 259,000 beside 450,000, so 7% of the live rows where the table says under 5% |
 | A line's time | 28 ms, or 24 in a pipe | 44 ms, or 52 in a pipe | 16 to 28 ms more for each `sed`; ten in a loop took 169 and then 412 |
+| A `sed` in a pipe, 400 times in a loop | 59 ms | 20,971 ms | 52 ms a turn, three verb calls and a place each (*the loop*, one run) |
 | A 1 MiB file | 92 ms | 205 ms | 1,024 file calls, each a turn of the event loop; at the median file of 4 KB, five |
 | Places | none | one, for at most the 28 ms | 13 × 0.028 = 0.36 of the 4 places at peak |
 | Memory | the line's own | 1.1 MiB a run | nothing beside a Python fork |
 
 - **A `sed` now waits where every place is held, and its line keeps its turn while it waits.** The shell's `sed` never waited for anything. With Python's 0.4 places and this 0.36, about 0.8 of 4 are in use at peak. If runs begin independently of one another, all four are held under 1% of the time. The wait is then for the shortest of the four runs, and the line's deadline bounds it.
-- **The bad case is four long Python runs at once.** Then every line that types `sed` waits, most lines do, and soon every line turn is held by one that waits. A verb called directly never waits. A host whose Python runs are long raises `program_runs`, and `lines` with it. Four runs that wait for Python's image at the same moment do this once a process, so a host saves the image to a file (part 9).
+- **The bad case is four long Python runs at once.** Then every line that types `sed` waits, most lines do, and soon every line turn is held by one that waits. A verb called directly never waits. A host whose Python runs are long raises `program_runs`, and `lines` with it. Four runs that wait for Python's image at the same moment do this once a process, so a host saves the image to a file (part 9). **Four lines that loop over `sed` do the same as four long Python runs**: each holds a place, or asks for one, until its loop or its deadline ends, so the 0.36 above does not count them.
 - **`sed` takes a place all the same.** It is small as a rule and not by any bound: its hold space can grow to `program_memory_bytes`. Choice 5 gives the other side.
 - **A 10,000-file `sed -i` ends at `verb_calls` after about 1,428 files**, 137, with those files edited. The shell's ended after about 3,333. `xargs sed -i` starts a run for each of its batches.
 - **No lock is held across a run**, and nothing is added to a listing, an index pass or a rebuild.
@@ -163,14 +174,15 @@ The multiplier is the verb call. The plan's *assumption* is at most 97,500 `sed`
 
 None blocks the build. Each would shorten decision 9's table, and is behaviour many callers type.
 
-1. End the text of `a`, `i` and `c` with a newline where the script ends without one. This is the one that silently joins two lines.
-2. Take a `}` straight after a command, and a `;` after a label.
-3. Take `a text`, `i text` and `c text` on one line.
-4. Read standard input for `-`.
+1. Print the lines held where `N` finds no next line. FreeBSD's `sed` means to drop them, so this is a change of what it is, and not a repair.
+2. End the text of `a`, `i` and `c` with a newline where the script ends without one. This is one that silently joins two lines.
+3. Take a `}` straight after a command, and a `;` after a label.
+4. Take `a text`, `i text` and `c text` on one line.
+5. Read standard input for `-`.
 
 ## Tests
 
-Each is written and seen failing before its code, and counts or states, never times.
+Each is written and seen failing before its code, but the table of forms alike and the two tests moved, which hold what must not change and pass before and after. Each counts or states, and never times.
 
 - `tests/programs/test_words.py`:
   - `test_no_word_has_two_homes`: `PROGRAM_WORDS` shares no name with `shipped_words()`, bash's keywords or `REFUSED_PROGRAMS`, nor with `UNKNOWN_PROGRAMS` once the words of `UNSERVED_PROGRAMS` are left out.
@@ -179,17 +191,20 @@ Each is written and seen failing before its code, and counts or states, never ti
   - `test_a_line_with_no_sed_downloaded_answers_127_and_goes_on`: `sed p; echo $?`, `type -t sed`, `which sed`, `stat` and `exec` of `/bin/sed`, as decision 4 says, with no warning and no hint.
   - `test_an_entry_of_sed_from_an_earlier_start_answers_126_or_is_written_over`: one storage with a tool's entry at `/bin/sed` that holds another text; a start with no program leaves it, and one with `sed` writes wasiverse's manual.
 - `tests/programs/test_sed.py`, new, marked `programs("sed")`:
-  - `test_the_forms_a_line_types_print_what_the_page_says`: a table of a line, its standard output and its status, over one file system. It holds the 64 forms alike in *the forms*, but those that only name a path, and the scripts of the five cases of decision 15 that lie outside `programs/sed/`.
-  - `test_the_forms_that_changed_answer_as_the_page_says`: a row for each row of decision 9's table, the four that are wrong with status 0 among them. A pin of wasiverse that mends one fails here, and the page is corrected with it.
+  - `test_the_forms_a_line_types_print_what_the_page_says`: a table of a line, its standard output and its status, over one file system. It holds the 75 forms alike in *the forms*, but those that only name a path, and the scripts of the five cases of decision 15 that lie outside `programs/sed/`.
+  - `test_the_forms_that_changed_answer_as_the_page_says`: a row for each row of decision 9's table, the seven that are wrong with status 0 among them, `N` with `-i` on an odd number of lines too, with the file's body read after it. A pin of wasiverse that mends one fails here, and the page is corrected with it.
   - `test_a_sed_in_a_line_is_one_exec_step_and_a_policy_can_deny_it`, for one caller and not another; counted by the steps the policy sees.
   - `test_a_piped_sed_makes_three_verb_calls_and_one_on_a_file_four`, counted on the file system's verbs.
+  - `test_a_sed_in_a_loop_is_a_run_for_each_turn`: ten turns of `echo | sed` are 30 verb calls and ten runs.
+  - `test_the_shells_faces_name_sed_as_a_program`: `type -t sed` prints `file`, `command -v sed` prints `/bin/sed`, and `builtin sed` answers 1.
   - `test_an_edit_in_place_keeps_the_files_entry`: three versions, the bit and the owner after two edits, the call counts of the Cost table, and the temporary alone in the trash; with `-i.bak`, the backup has them.
   - `test_an_edit_in_place_needs_the_folder`: a caller with `read_write` on the file and `read` on its folder answers 1, and the body and the versions stay; one with `contribute` on the folder edits, and the folder holds no `.!42!` file.
-  - `test_what_a_reader_of_the_folder_sees_of_an_edit_of_a_closed_file`: a caller who reads the folder and not the file reads neither name in the folder after the edit; what that caller finds in the trash is what choice 6 settles.
+  - `test_what_a_reader_of_the_folder_sees_of_an_edit_of_a_closed_file`: a caller who reads the folder and not the file reads neither name in the folder after the edit, and reads the new text at `/trash/w/.!42!closed`. A change of part 4's choice 6 changes this line.
   - `test_an_edit_of_a_file_another_caller_changed_is_refused`: a policy writes the file as another caller just before the run's `copy`; status 1, that body stands, one warning of a conflict, and no `.!42!` file in the folder.
+  - `test_a_name_past_250_bytes_is_not_edited_in_place`: 250 bytes is edited; 251 answers 1 and the body stays.
   - `test_a_costly_expression_ends_at_the_fuel_budget`: decision 13's, with a `fuel` of 1,000,000, 137.
   - The two tests moved from `tests/shell/test_session_lines.py`.
-- `tests/test_tools.py`: part 6's `test_add_tool_refuses_every_wasiverse_word_with_nothing_downloaded` holds that the message for `sed` names a wasiverse program.
+- `tests/test_tools.py`: part 6's `test_add_tool_refuses_every_wasiverse_word_with_nothing_downloaded` holds that the message for `sed` names a wasiverse program. `test_remove_tool_of_sed_says_whether_it_is_served`, marked `programs("sed")`: `remove_tool("sed")` raises with each of decision 8's two texts, served and not.
 - `tests/mcp/test_schemas.py:885` and `tests/mcp/test_line_tool.py:105` hold the new words, and the second also that neither text holds the word `sed`.
 - The crate: the suite of `cargo test -p vfs-shell` passes with decision 16's edits, and the corpus test with decision 15's.
 
@@ -206,7 +221,7 @@ Out:
 
 ## What the docs must say
 
-- `documentation/reference/programs.md`, part 6's, gains a section "`sed`": it is FreeBSD's; decision 9's table, the four silent rows first; that `-i` needs the folder, what it leaves in the trash, what `-i.bak` does to the history, and Security's third point.
+- `documentation/reference/programs.md`, part 6's, gains a section "`sed`": it is FreeBSD's; decision 9's table, the seven silent rows first; that a `sed` within a loop is a run for each turn, with the form of decision 13; that `-i` needs the folder, what it leaves in the trash, what `-i.bak` does to the history, and Security's third point.
 - `documentation/reference/shell.md`: `sed` leaves the list of builtins at `:155`, and "GNU coreutils, grep, sed and findutils" loses it; the heading at `:309` becomes "`cp`, `mv` and `rm`", and the paragraph on `sed --sandbox` at `:319` goes; "`cat`, `tail` and `sed -n` read it" at `:95` becomes "`cat` and `tail`"; the counts at `:456`.
 - `documentation/get-started.md`, in part 2's paragraph on programs: with none downloaded, a line has no `sed`, and `sed -n '10,20p' f` is `head -n 20 f | tail -n +10`.
 - `documentation/how-to/take-vfs-to-production.md`: the row for `sed` in part 6's table of words to close; that `sed` is one of the programs to download, 132,617 bytes with `wasiverse download sed`; decision 6; and Security's third point.
@@ -220,18 +235,49 @@ Out:
 
 - `sed` over part 3's and part 4's code, which is not built. The probes ran part 4's prototype, with no place and no budget of part 5's, on SQLite in memory. Part 5's `within` and a wait for a place were not run with `sed`.
 - Postgres, macOS and Windows.
-- How often agents type the forms that changed. The measured log keeps flags and not scripts. Of the five lines of its weighted sample that type `sed`, three are `sed -n 'A,Bp'` and two are macOS's `sed -i ''`, which wasiverse's `sed` serves and the shell's did not.
+- How often callers type the forms that changed on Linux. The log of 12,627 lines comes from macOS. The study of it beside [the shell's coverage](../../context/research/studies/2026-10-15-agent-shell/experiments/r168/skeletons.out) counts 9,006 scripts of `sed`: 7,831 are `N,Np` and 253 are `-i ''`. No shape seen three times or more is in decision 9's table but `-i ''`. The 50 rarer shapes, at most 100 scripts, are not written out. A shape hides the text of an expression and of a replacement, and the order of options and files, so `\U`, `\d`, an odd number of lines and an option typed last cannot be seen in it (READ, `skeletons.py:62-68`).
 - The 0.8 places in use rests on the plan's *assumptions* and on a loaded machine's milliseconds.
 - `cargo test -p vfs-core` and the build of the shell's WebAssembly module without `sed`. *The crate* built and tested `vfs-shell` alone.
 
 ## Choices to confirm
 
-1. **Whether the shell's `sed` is given up at all.** The side taken: yes, ruled 2026-12-15. Three facts were found after the ruling: four common GNU forms now answer wrongly with status 0 and others fail, each `sed` costs a line 16 to 28 ms and two or three verb calls, and a host that downloads nothing has no `sed`. For the move: one home, 2,734 lines fewer, and macOS's `-i ''`. The other side keeps the shell's `sed` and never serves wasiverse's. It costs one line, `"sed"` moved from `UNSERVED_PROGRAMS` to `WITHHELD_WORDS`. Nothing waits on this part, so it can be built last, or after wasiverse answers the asks above, at no cost to the others.
+1. **Whether the shell's `sed` is given up at all. This part waits on it.** The ruling of 2026-12-15 gave `sed` to wasiverse, before the evidence below was found. Each side gives the word one home. Where the two differ:
+
+    | | `sed` leaves the shell | The shell's `sed` stays, and wasiverse's is withheld |
+    |---|---|---|
+    | What the text is | this part as written | the short part below |
+    | Forms in the macOS log | every shape seen three times or more | the same but `-i ''`, 253 of 9,006 scripts and 253 of the 258 uses of `-i`, which it reads as a file's name, so the edit is not made |
+    | GNU's forms | of 142 run, 67 answer otherwise; in 51 of them an edit or its output changes, and seven rows of those are wrong with status 0; `N` with `-i` can drop a file's last line | all served but `s///M`, `e` and `s///e`; 61 cases are held to a record of GNU's `sed` |
+    | A stored script that begins `#!/usr/bin/sed -f` | runs, once part 10 lands | does not run, 126 |
+    | A costly expression | can spend the line's whole `fuel`, 137 | linear in the text |
+    | A line's time | 16 to 28 ms more for each `sed`; a loop of 400 took 21 s, and one of 2,000 meets the deadline | 59 ms and 213 ms for the same loops |
+    | Verb calls: a file, a pipe, `-i` | 4, 3, 11, and one of the four places | 2, 0, 3, and no place |
+    | `sed -i`: the right it needs | write on the file and in its folder | write on the file |
+    | `sed -i`: what it leaves | a copy in the trash that the folder's readers can read | nothing |
+    | Two `sed -i` of one file at once | no edit is lost: the second lands, or is refused, 1 | both answer 0, and one edit can be lost (three rounds of three) |
+    | A byte that is not UTF-8 | kept | turned into U+FFFD (*the review*) |
+    | A policy at `/bin/sed` | holds in a line | does not see a `sed` typed in a line |
+    | A host that downloads nothing | has no `sed` | has it |
+    | Whose program it is | wasiverse's: its manual, its tests, its mends | vfs's: 2,734 lines of Rust and 61 cases stay |
+
+    **For the first side**: one name stands for one real program that vfs does not maintain, macOS's form works, and an edit in place never erases another caller's change. **For the second**: `sed` is the fourth word of a line, no line that works today changes or slows, and no answer turns wrong in silence. The review holds that the gains of the first side can be had in the shell's own `sed` for less, as a spec of its own: `-i ''` read as BSD's, the version it read sent with its write, and bytes carried as they are (INFERRED there; not built or costed). Waiting for wasiverse's mends would close some rows of decision 9 and not the cost, the folder's right or the temporary file.
+
+    **The review's evidence favours the second side, and its author recommends it. The choice is not made here.** If the second is taken, this part becomes a short one, one line of code and its texts:
+
+    - `"sed"` moves from `UNSERVED_PROGRAMS` to `WITHHELD_WORDS`.
+    - Part 6's decision 4 says "names the words that are never served", with a second reason: `sed` has its home in the shell. Its `test_utils_is_never_a_word` names both.
+    - `test_no_word_has_two_homes` compares the served words, and not all of `PROGRAM_WORDS`, with the shell's.
+    - `/bin` holds 112 entries with nothing downloaded and 141 with everything, once parts 9 and 11 land.
+    - The production page says that `wasiverse download sed` adds nothing to vfs.
+    - Decision 1 becomes the move between the two constants, and nothing leaves the crate. Decision 2 speaks of the served words. Decision 3 stays. Decisions 4 to 18, choices 2 to 6, and the sections on security, cost and wasiverse fall.
+    - Part 6's decision 3 says that part 8 moves `sed` to `WITHHELD_WORDS`; part 10's decision 1 adds `sed` to the words not taken and drops its `sed -f` example; the plan's ruling of 2026-12-15 is marked as changed for `sed`, and its rows for part 8 follow, with no `sed` runs in its Cost. None of these edits is made until the ruling.
+
+    Nothing waits on this part, so the choice can be made at any time at no cost to the others. Until it is made, part 6 keeps the shell's `sed`.
 2. **Whether a host with no `sed` downloaded falls back to the shell's.** The side taken: no (decision 4). The other side keeps both programs, and one name then answers in two ways.
 3. **Whether a line says why `sed` is missing.** The side taken: `command not found` alone (decision 4), as for every other word. The other side adds a hint for `sed`, since it is the one word a shell is expected to have. It can be added later.
 4. **What becomes of the 61 cases.** The side taken: deleted, with their forms held by one table of vfs's own (decision 15). The other side keeps them beside bash's records with a second runner, which holds more of a program that is not vfs's.
 5. **Whether `sed` takes one of the four places.** The side taken: yes (Cost). The other side gives small programs places of their own, with a small memory limit, so that no `sed` waits behind Python. It is additive, and is worth building if the first deployment shows lines waiting.
-6. **What becomes of the temporary file of an edit in place.** The side taken: part 4's as it stands, a `delete`, with the exposure in Security told on a page. The other side changes part 4: a file that the run itself made, and whose text a `copy` has just put in its place, is destroyed and not kept in the trash. It closes the lasting half of the exposure and saves 2,875 deleted rows a day. It needs a way for vfs to destroy that one row, since `destroy` is the system actor's (`src/vfs/base.py:2764-2767`). The other side is the better one, and is part 4's to take.
+6. **What becomes of the temporary file of an edit in place.** It is part 4's choice 6, taken there as a `delete`; this part follows it. The other side, which destroys the temporary, is a ruling on rights and is told there.
 
 ## One line
 

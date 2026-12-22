@@ -124,8 +124,49 @@ Not reached: Postgres, a session's guard run again, part 3's and part 4's real c
 
 ## Disposition
 
-Awaits the author.
+2026-12-22. Every finding is answered in the spec. Runs marked *the loop* are the new probe `what_a_loop_a_race_and_a_long_name_do_to_sed`, saved with its output.
+
+- **H1**: taken. The seven silent rows stand first in decision 9, "Alike" says `$!N`, and the table test edits a file of an odd number of lines in place. The row of `:a;…` covers any label with a `;` after it, since `:a;s/-/+/;ta;s/x/X/` is also status 0 with nothing done (EXECUTED).
+- **H2**: taken, with figures of a saved run in place of the review's: 59 ms and 20,971 ms for 400 turns. The loop of 2,000 stopped at the deadline, 124, after 866 turns; unlike the review's, it printed what those turns had printed. The range of turns that meets the deadline is given as 600 to 1,100.
+- **M1**: taken. The forms probe holds 142 forms, 75 alike and 67 not, and is saved again; the counts follow. `R`, `W`, `z` and `v` are now run on this release.
+- **M2**: taken, with one limit added: a shape in `skeletons.out` hides the text of a replacement and the order of options, so it cannot show `\U` or an option typed last.
+- **M3**: taken. Security, the test and choice 6 follow part 4's choice 6.
+- **L1**: taken, and seen again in *the loop*.
+- **L2**: taken, seen again in *the loop*, and given a test.
+- **L3**: taken, for all five comments.
+- **L4**: taken.
+- **L5**: taken; the test of `remove_tool` has a name.
+- **L6**: taken.
+- **The recommendation**: choice 1 sets out both sides with their evidence and says which the review favours. The choice is left open for a ruling. The spec's first paragraph says that the part waits on it.
+
+## Round 2
+
+2026-12-22, the last round, on the amended spec in the working tree over `35135c29`, by the reader of round 1. The text was read again against each disposition, with the outputs saved for *the forms* and *the loop*. No program was run in this round: the figures below are READ from those outputs, or counted from them.
+
+Each earlier finding:
+
+- **H1**: closed. Seven silent rows stand first, "Alike" says `$!N`, and the test reads the file's body after an edit of an odd number of lines.
+- **H2**: closed. Decision 13, the Cost table, the bad case, the page and a test all carry it.
+- **M1**: closed. 142 forms, 75 alike and 67 not, are what the saved output holds.
+- **M2**: closed. The added limit is right: `sed_skeleton` turns a replacement into `S`, and a script's shape says nothing of where its options stood (READ, `skeletons.py:62-68`).
+- **M3**: closed. Security, the test and choice 6 agree with part 4.
+- **L1 to L6**: closed.
+
+**The loop's two figures agree.** 59 ms and 20,971 ms were taken under a load of 9.3, and 35 ms and 16,978 ms under about 3. The output is no contradiction either: round 1 piped the loop into `wc -l`, which prints only at its end, so a stop left nothing; the saved probe has no `wc`. "With nothing printed" in H2 is true of that line alone.
+
+**Are the two sides put fairly?** Nearly. The cost, the rights, the trash, the lost edit, the host with no download and the upkeep are each there, and each cell but those below is what a probe shows. The text says which side the review favours and does not choose. Three things are missing or too strong, two of them against the move and one for it (L7, L8), and the short form leaves two decisions that contradict it (L9). None changes what is built if the ruling is for the move.
+
+New findings, all write-ins:
+
+1. **L7. Two cells of choice 1's table lean against the move.** "67 answer otherwise" reads as 67 edits lost. 16 of the 67 are no lost edit: four that both programs refuse, five that differ only in a status or a message at a misuse, five about a word's faces, `--version`, and `-i ''`, which is a gain (counted from the saved output). And "served as recorded from GNU's `sed`" is said of 142 forms, where the record holds 61 cases, and the shell's `sed` refuses `s///M` and `e`. The row on macOS's form gives its share of all scripts, and not that it is nearly every edit in place in the log. Fix text. The row of GNU's forms: "of 142 run, 67 answer otherwise; in 51 of them an edit or its output changes, and seven rows of those are wrong with status 0; `N` with `-i` can drop a file's last line" and "all served but `s///M`, `e` and `s///e`; 61 cases are held to a record of GNU's `sed`". The row of the log, second cell: "the same but `-i ''`, 253 of 9,006 scripts and 253 of the 258 uses of `-i`, which it reads as a file's name, so the edit is not made".
+2. **L8. Two consequences are not in the table.** A stored script whose first line is `#!/usr/bin/sed -f` runs only where `sed` is a wasiverse word (part 10, decision 1), so the second side leaves it at 126. And wasiverse's expressions have no linear bound, where the shell's do (decision 13). Fix text, two rows: "A stored script that begins `#!/usr/bin/sed -f` | runs, once part 10 lands | does not run, 126" and "A costly expression | can spend the line's whole `fuel`, 137 | linear in the text".
+3. **L9. The short form keeps decisions 1 and 2, which say the opposite of it.** It says that decisions 4 to 18 fall. Decision 1 takes `sed` out of the crate, and decision 2 holds every word of `PROGRAM_WORDS` apart from the shell's. Part 6's decision 3 and part 10's decision 1 also name part 8 as the part that serves `sed`, and the plan records the ruling. Fix text, in place of "Decisions 4 to 18 and choices 2 to 6 fall": "Decision 1 becomes the move between the two constants, and nothing leaves the crate. Decision 2 speaks of the served words. Decision 3 stays. Decisions 4 to 18, choices 2 to 6, and the sections on security, cost and wasiverse fall. Part 6's decision 3 says that part 8 moves `sed` to `WITHHELD_WORDS`; part 10's decision 1 adds `sed` to the words not taken and drops its `sed -f` example; the plan's ruling of 2026-12-15 is marked as changed for `sed`, and its rows for part 8 follow, with no `sed` runs in its Cost."
+4. **L10. "Both answer 0, and one edit is lost" is a race, and not each time.** In round 1 one round of three lost nothing, and in the saved probe one round of wasiverse's three let both land. Fix text: "both answer 0, and one edit can be lost (three rounds of three)" and "no edit is lost: the second lands, or is refused, 1".
+
+Disposition of round 2, on 2026-12-22: L7 to L10 were applied with their fix text.
 
 ## Verdict
 
 2026-12-22, round 1, on the draft as committed at `f15b7ede`: Not yet: H1, H2, M1, M2 and M3, and choice 1, which the evidence now turns toward keeping the shell's `sed`.
+
+2026-12-22, round 2, on the amended draft over `35135c29`, the standing verdict: Fit to build once choice 1 is ruled for the move. No High or Medium stands. L7 to L10 are write-ins, and L7 to L9 should be in the text before the ruling is asked for. If the ruling is for the shell's `sed`, this text is not built, and the short form is written out first.
