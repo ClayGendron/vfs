@@ -50,7 +50,7 @@ import contextlib
 import logging
 import threading
 from collections.abc import Iterable, Mapping
-from contextvars import ContextVar, Token
+from contextvars import Context, ContextVar, Token
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple, TypeVar
@@ -422,6 +422,8 @@ _WRITE_GUARD_DETAIL: Final = "write_guard is True or False"
 _NO_MOUNT_AT_TMP: Final = "no storage is mounted at or beneath /tmp: every session's folder is kept in the root storage"
 _NO_POSTURE_AT_HOME: Final = "a posture at or beneath /home is set by the system alone: a caller shares by a grant"
 _NO_RIGHT_AT_TMP: Final = "no right is stored at or beneath /tmp: a session's folder is reached through its session"
+# The views no right decides beneath: a grant there would be stored and never asked.
+_RIGHTLESS_VIEWS: Final[frozenset[str]] = frozenset({"dev", "proc"})
 
 # A write that states the executable bit, to a mount whose storage keeps none, is refused with these words.
 _KEEPS_NO_BIT: Final = "the storage mounted here keeps no executable bit"
@@ -557,7 +559,7 @@ class AsyncVirtualFileSystem(Kernel):
     ``name``, ``title`` and ``description`` say what this kernel is, and the kernel only keeps them.
     ``hop_budget`` is how many kernels one call may pass through, and how deeply nested ``exec`` calls
     may run, before the call is refused with ``budget_exhausted``. ``close_timeout`` is how many seconds
-    ``close()`` waits for each storage.
+    ``close()`` waits for each storage, and for the connections of each :term:`connected server`.
     ``rerankers`` are the stages that ``search`` runs, in order, over the results of several mounts.
     ``default_authority`` is the caller for a call that names none. Without it, the caller is anonymous. If it is
     the system actor, such a call passes every rights check and is shown to no policy, so the kernel logs one warning
@@ -993,7 +995,10 @@ class AsyncVirtualFileSystem(Kernel):
         storage disposal begins, so no storage is closed under an in-flight start. Each storage that a
         :term:`mount` owns and that has a ``close`` is then closed once, however many mounts hold the
         same object, and so is one whose ``remove_mount`` is still deleting its directory. The storages
-        are closed at the same time, each within ``close_timeout`` seconds. A storage that speaks to a
+        are closed at the same time, each within ``close_timeout`` seconds. A storage lets the
+        transactions running in it end first, so a call in the middle of one finishes, and one that
+        outlasts ``close_timeout`` makes the close raise ``TimeoutError``. A call that asks a storage for
+        more after that is refused as closed, and opens no storage again. A storage that speaks to a
         remote kernel may end its own sessions there, which is a message over the wire. Closing never
         changes the mount table of a remote kernel.
 
@@ -1001,6 +1006,11 @@ class AsyncVirtualFileSystem(Kernel):
         error is raised at the end. Several errors are raised together as a group. A storage that was
         not closed because the call was cancelled is kept, and ``SupportsClose`` promises that closing
         twice is safe. So a second ``close()`` after a cancelled one finishes the job.
+
+        The connections of each :term:`connected server` are ended beside the storages, within the same
+        ``close_timeout``, a caller's connection that was closed earlier and is still ending included.
+        One that has not ended by then raises ``TimeoutError``, and a second ``close()`` waits for it
+        again.
 
         The kernel's own store of records is closed beside the storages, within the same
         ``close_timeout``. It first writes what the file system had not yet written about its sessions
@@ -1045,7 +1055,7 @@ class AsyncVirtualFileSystem(Kernel):
             await asyncio.wait_for(target.close(), timeout=self._close_timeout)
 
         async def _close_mcp(owner: ServerOwner | CallerPool[ServerOwner]) -> None:
-            await owner.stop(timeout=self._close_timeout)
+            await self._mcp.close(owner, timeout=self._close_timeout)
 
         storage_list = list(targets.values())
         mcp_items = list(mcp_targets.items())
@@ -1690,10 +1700,20 @@ class AsyncVirtualFileSystem(Kernel):
         *tool* must be a :class:`~vfs.Tool` created by :func:`~vfs.tool`. Hints are resolved,
         the name is checked against existing tools and the shell's own command tables, and the
         Pydantic schema and manual are compiled before the catalogue snapshot is swapped, so a
-        failed call leaves the catalogue unchanged. Raises ``TypeError`` for a non-``Tool``, an
-        unresolvable annotation, an unsupported parameter type, or a default that cannot be
-        written as JSON; raises ``ValueError`` for a closed kernel, a name clash, or a root storage
-        that keeps no tool entries, one with no ``write_tools``, naming its class.
+        failed call leaves the catalogue unchanged.
+
+        ``bytes`` are base64 in a tool's schemas. A Pydantic model runs under its own config, whose
+        default is text, so a model with a ``bytes`` field, wherever it stands in a parameter's type
+        or in the return's, sets ``val_json_bytes="base64"`` to be read and ``ser_json_bytes="base64"``
+        to be written; one that does not is refused with ``TypeError``, naming the model, the field
+        and the setting. A plain dataclass and a ``TypedDict`` with no config of their own need neither.
+        Pydantic's ``Base64Bytes`` and ``Base64UrlBytes`` decode base64 themselves, so a parameter, or a
+        field under those settings, is refused with either type and declares ``bytes`` instead.
+
+        Raises ``TypeError`` as well for a non-``Tool``, an unresolvable annotation, an unsupported
+        parameter type, or a default that cannot be written as JSON or is a ``default_factory``;
+        raises ``ValueError`` for a closed kernel, a name clash, or a root storage that keeps no tool
+        entries, one with no ``write_tools``, naming its class.
         """
         with self._tool_lock:
             if not self._mounts:
@@ -1840,16 +1860,21 @@ class AsyncVirtualFileSystem(Kernel):
         Raises ``TypeError`` when *name* is not a ``str``; ``ValueError`` when the kernel is closed or
         *name* is not currently connected (including a server still connecting); and ``TimeoutError``
         when the owner does not finish within ``close_timeout`` (leaving it reachable to :meth:`close`).
+        A caller's connection that was closed before the removal and is still ending raises nothing
+        here and does not keep *name* taken; :meth:`close` waits for it.
         """
-        await self._mcp.remove(
-            lock=self._mount_lock,
-            is_open=lambda: bool(self._mounts),
-            close_timeout=self._close_timeout,
-            name=name,
-        )
-        budget = self._mcp_budgets.pop(name, None)
-        if budget is not None:
-            budget.vectors.cancel()
+        try:
+            await self._mcp.remove(
+                lock=self._mount_lock,
+                is_open=lambda: bool(self._mounts),
+                close_timeout=self._close_timeout,
+                name=name,
+            )
+        finally:
+            # The name is withdrawn even where its close timed out or was cancelled, and its vectors go with it.
+            budget = self._mcp_budgets.pop(name, None)
+            if budget is not None:
+                budget.vectors.cancel()
 
     def mcp_servers(self) -> tuple[str, ...]:
         """Return the names of this kernel's :term:`connected server` instances in name order."""
@@ -3586,6 +3611,8 @@ class AsyncVirtualFileSystem(Kernel):
 
         A line that does not parse, holds a refused word or spends a parse budget fails and changes nothing.
         ``limits`` lowers the kernel's budgets for this line, as ``{"verb_calls": 100}``; any other is ``invalid``.
+        A script the line starts, by its path or as ``bash FILE``, has the same ceilings and a count of its own:
+        the deadline and ``hop_budget`` bound the line with all it starts.
         A budget spent while the line runs, a program's verb calls counted, ends it with status 137; one spent
         before it starts (``fuel``, ``tokens``, ``depth``, ``source_bytes``, ``memory_bytes``) fails it with status 2.
         A line never runs as the system actor. :mod:`vfs.shell` holds the whole contract.
@@ -3800,13 +3827,17 @@ class AsyncVirtualFileSystem(Kernel):
         called.
 
         A registered :term:`tool` at ``/bin/<name>`` is run by the kernel for any caller who holds
-        ``read`` at that path, the rung ``exec`` asks of everything it runs. Words are bound to the tool's
-        schema by one table of options, operands, and ``@path`` file reads (read as the caller from
-        ``cwd``), or bypassed via
+        ``read`` at that path, the rung ``exec`` asks of everything it runs. That right is read once, as the
+        call starts: a revoke, a posture or a removal that lands while the call waits for a policy or for a
+        thread is seen by the next call. Words are bound to the tool's schema by one table of options,
+        operands, and ``@path`` file reads (read as the caller from ``cwd``), or bypassed via
         ``arguments=``, ``["--json", text]``, or ``["--json", "-"]`` reading UTF-8 JSON from
-        ``stdin``. Connected ``stdin`` on a word call is bound to the host-named ``stdin=``
-        argument or the sole unset required argument whose type accepts input (text, base64, array,
-        or object), or refused with status ``2`` when no argument is waiting. ``--help`` as the
+        ``stdin``. Arguments whose errors could take more than 256 MiB of memory to list are refused
+        ``budget_exhausted`` (137) before they are checked: that is about 200,000 values in one list, fewer
+        under long keys or many levels, and any one text the input budget holds passes. Connected
+        ``stdin`` on a word call is bound to the host-named ``stdin=`` argument or the sole unset
+        required argument whose type accepts input (text, base64, array, or object), or refused with
+        status ``2`` when no argument is waiting. ``--help`` as the
         first word prints the tool's :term:`manual` at ``read`` without running host code. A tool's
         own failure (raising :class:`~vfs.ToolError`, another exception, or returning an
         unserializable value or failed verb answer) is returned as exit status 1 with ``success``
@@ -4087,7 +4118,7 @@ class AsyncVirtualFileSystem(Kernel):
 
             async def _admit_exec(policy_call: Mapping[str, object]) -> Run | None:
                 admitted = await self._admit("exec", Run, policy_call, plan=())
-                return admitted.answer
+                return self._closed_run() if admitted.answer is None else admitted.answer
 
             async def _stat_file(target: str) -> Rows[EntryRow]:
                 return await self.stat(target, authority=who)
@@ -4169,6 +4200,7 @@ class AsyncVirtualFileSystem(Kernel):
                 stat_file=_stat_file,
                 read_file=_read_file,
                 run_word=_run_word,
+                closed_run=self._closed_run,
             )
             return await answer_bin_exec(
                 selected,
@@ -4212,6 +4244,7 @@ class AsyncVirtualFileSystem(Kernel):
         The caller's ``stat`` of the path is the judgement, and a caller below ``read`` is refused; the
         mark is then read as the system. A marked entry whose function this process does not hold is 126.
         The ``stat`` is the storage's, asked under the exec's own call: no policy is asked and no call is logged.
+        A file system closed while either is awaited is refused as closed, so a closed storage is not opened again.
         """
         storage = root_mount.storage
         if not isinstance(storage, SupportsToolEntries):
@@ -4232,7 +4265,14 @@ class AsyncVirtualFileSystem(Kernel):
             who = caller_for(authority, self._default_authority, op="exec")
             kind = ErrorKind.unauthenticated if who.is_anonymous else ErrorKind.permission_denied
             return run_of(refused("exec", classified(kind, full, detail="requires read")))
-        stored = await storage.stored_tools([str(full)])
+        if (closed := self._closed_run()) is not None:
+            return closed
+        try:
+            stored = await storage.stored_tools([str(full)])
+        except TransportError as exc:
+            stored = classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")
+        if (closed := self._closed_run()) is not None:
+            return closed
         if isinstance(stored, ResultError):
             return run_of(refused("exec", stored))
         entry = stored.get(str(full))
@@ -4240,6 +4280,10 @@ class AsyncVirtualFileSystem(Kernel):
             return None
         found = self._catalogue.entries.get(full[len(BIN_HEAD) + 1 :])
         return _tool_not_here(full, _NOT_IN_THIS_PROCESS) if found is None else found
+
+    def _closed_run(self) -> Run | None:
+        """The refusal an ``exec`` answers once ``close()`` has emptied the mount table, or ``None`` before that."""
+        return None if self._mounts else run_of(refused("exec", closed_error()))
 
     async def _exec_script_streams(
         self,
@@ -4308,8 +4352,13 @@ class AsyncVirtualFileSystem(Kernel):
 
         The call returns a :class:`Grants` whose ``grants`` holds the grant written. The caller must hold
         ``read_write`` at ``path`` and everywhere beneath it, for every subject it acts for, so nobody
-        grants more than it holds. A grant at the path of a word the shell runs itself, such as
-        ``/bin/grep``, is taken as one at a host's tool is: ``read`` there lets the grantee run the word.
+        grants more than it holds. Beneath ``/bin`` and ``/mcp``, where nobody but the system holds more
+        than ``read``, a posture of ``read`` or above refuses no grant made above it, and one below
+        ``read`` refuses it, because the grant would open what the posture closed. A grant at the path of
+        a word the shell runs itself, such as ``/bin/grep``, is taken as one at a host's tool is: ``read``
+        there lets the grantee run the word.
+        No right is stored at or beneath ``/dev``, ``/proc``, ``/tmp`` or ``/trash``, where none would ever be
+        asked: a grant, a revoke, a posture and the list of grants are each refused there with ``invalid``.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
@@ -4336,8 +4385,9 @@ class AsyncVirtualFileSystem(Kernel):
 
         The call returns a :class:`Grants` whose ``grants`` names the grant removed, with no level. The
         caller must hold ``read_write`` at ``path`` and everywhere beneath it, as for :meth:`grant`,
-        because the grant reaches that far. A grant that is not there is a warning and not a failure.
-        A revoke at the path of a word the shell runs itself, or beneath one, is refused ``invalid``.
+        because the grant reaches that far. No posture beneath ``/bin`` or ``/mcp`` refuses a revoke made
+        above it. A grant that is not there is a warning and not a failure. A revoke at the path of a word
+        the shell runs itself, such as ``/bin/grep``, is taken as one at a host's tool is.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
@@ -4907,6 +4957,11 @@ class AsyncVirtualFileSystem(Kernel):
                 f"rights on deleted files follow the live path '{live_trash}'"
             )
             return refused(op, classified(ErrorKind.invalid, full, detail=detail))
+        if op not in _MEMBERSHIP_OPS and view_name(full) in _RIGHTLESS_VIEWS:
+            detail = (
+                f"no right is stored beneath '{view_root_of(full)}': the file system answers it and asks none there"
+            )
+            return refused(op, classified(ErrorKind.invalid, full, detail=detail))
         gated_path = ROOT if op in _MEMBERSHIP_OPS else terminal.rel
         subtree = reaches_beneath(op, terminal.rel, kwargs)
         if (err := self._gate_entry(terminal.mount, op, write_rels=(gated_path,), subtree=subtree)) is not None:
@@ -5430,7 +5485,9 @@ class AsyncVirtualFileSystem(Kernel):
         assert isinstance(query, str) and isinstance(limit, int)
         search = HeadSearch(query, limit, answerers > 1, columns, query_vector)
         roots = tuple(root for root in plan.views if _head_of(root) == head)
-        return self._search_mcp(mount, roots, head in plan.above, filters, search, answer, authority)
+        # The root mount is asked whole only where the search is rooted at / or names no path.
+        above = ROOT in plan.unscoped
+        return self._search_mcp(mount, roots, above, filters, search, answer, authority)
 
     async def _search_mcp(
         self,
@@ -6501,7 +6558,9 @@ class AsyncVirtualFileSystem(Kernel):
 
         A start is one task for each catalogue, made by the first caller that finds the catalogue unstored
         and shared by every caller after it; a caller that leaves, by its deadline or a cancel, leaves the
-        start running. A start that failed is tried again for a new catalogue or after ``TOOLS_RETRY_SECONDS``.
+        start running. The start is the file system's own work and no caller's: it runs in a context of its own,
+        so the versions it writes carry no call's id and no caller's budget or ceiling binds it.
+        A start that failed is tried again for a new catalogue or after ``TOOLS_RETRY_SECONDS``.
         A root that keeps no tool entries, and a closed file system, start nothing.
         """
         root = self._mounts.get(ROOT)
@@ -6517,7 +6576,8 @@ class AsyncVirtualFileSystem(Kernel):
             return
         start = self._tools_start
         if start is None or start[0] is not catalogue or start[1].done():
-            start = (catalogue, asyncio.create_task(self._store_tools(root, root.storage, catalogue)))
+            stores = self._store_tools(root, root.storage, catalogue)
+            start = (catalogue, asyncio.create_task(stores, context=Context()))
             self._tools_start = start
             self._tools_running.add(start[1])
             start[1].add_done_callback(self._tools_running.discard)

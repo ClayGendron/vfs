@@ -28,6 +28,7 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.pool import QueuePool
 
+from tests.support.cancelled_callers import turns_of_the_loop
 from tests.support.database_helpers import _fresh_url, _url, _waits_out_every_lock, begin_as_writer, writer_engine
 from tests.support.plan_store import (
     PATH_INDEXES,
@@ -46,7 +47,7 @@ from vfs.paths import Path
 from vfs.pattern_matching import ScopeChannel, composed_pattern
 from vfs.results import ErrorKind, Severity
 from vfs.results.kinds import ENGINE_ERROR_KEY
-from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import engine as engine_module
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database.dialects import SQLITE
@@ -866,6 +867,26 @@ class TestPlannerStatistics:
         await close
         owning = storage._host._analysis
         assert owning is not None and owning.cancelled() is True
+        assert sorted(path.name for path in tmp_path.iterdir() if path.name.startswith("vfs.sqlite")) == ["vfs.sqlite"]
+
+    async def test_a_crossing_write_that_lands_during_a_close_starts_no_pass(self, tmp_path) -> None:
+        """Guards: a pass requested by the write a close waits for, which opens the database behind the close."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        inside, release = asyncio.Event(), asyncio.Event()
+
+        async def hold() -> None:
+            inside.set()
+            await release.wait()
+
+        with seams.installed("mutate:before-commit", hold):
+            call = asyncio.ensure_future(storage.write(entries=[Entry(path=Path("/one.txt"), content="x")]))
+            await inside.wait()
+            close = asyncio.ensure_future(storage.close())
+            await turns_of_the_loop()
+            release.set()
+            assert (await call).success is True
+            await close
+        assert storage._host._analysis is None
         assert sorted(path.name for path in tmp_path.iterdir() if path.name.startswith("vfs.sqlite")) == ["vfs.sqlite"]
 
     async def test_below_sqlite_3_46_the_step_issues_nothing(self, tmp_path, monkeypatch) -> None:

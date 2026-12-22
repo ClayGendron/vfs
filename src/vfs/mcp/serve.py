@@ -254,13 +254,15 @@ async def serve(
 
     Accepts either a validated :class:`StdioTransport` / :class:`HttpTransport`
     value as *transport* or the legacy ``"stdio"`` / ``"http"`` string plus
-    keyword settings. Validates all settings and inspects every mounted storage
-    for anonymously writable postures before binding a socket or reading stdin.
-    Where an open or unverified mount is found, the refusal names up to the
-    first 20 registered or connected-server tools a caller with no name could
-    call (and the count of the rest), and ``allow_open=True`` logs every
-    callable tool in warnings of twenty names a record. Never closes the
-    host-owned *fs*.
+    keyword settings. Validates all settings, then inspects every mounted
+    storage for anonymously writable postures and every registered or
+    connected-server tool for one a caller with no name could call, before
+    binding a socket or reading stdin. An open or unverified mount refuses the
+    start, and so does such a tool by itself, where no mount is open. The
+    refusal names the mounts and up to the first 20 of the tools (and the
+    count of the rest). ``allow_open=True`` serves all the same, and logs each
+    mount and every such tool in warnings, twenty tools a record. Never closes
+    the host-owned *fs*.
 
     Each keyword is a setting of one or both transports, the fields of the
     two values: ``stdio`` takes *authority*, *tools*, *allow_open* and

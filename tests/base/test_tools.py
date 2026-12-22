@@ -24,13 +24,16 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 import mcp.types as types
+import pydantic_core
 import pytest
 from mcp.server.lowlevel.server import Server
 from pydantic import AfterValidator, BaseModel, Field
+from pydantic_core import PydanticCustomError
 from sqlalchemy import select
 
 from mcp import Client
 from tests.support.base_doubles import BindableStorage, RecorderStorage, RunnerStorage
+from tests.support.clocks import MovedClock
 from tests.support.mcp_http import RecordingServer
 from tests.support.per_caller import CountingStore
 from tests.support.server_schemas import server_storage
@@ -74,22 +77,25 @@ from vfs.kernel_store.turns import NO_TURN
 from vfs.mcp_servers import owner as owner_module
 from vfs.mcp_servers import transport as mcp_transport_module
 from vfs.mcp_servers.snapshot import build_snapshot
-from vfs.offload import MEASURE_OFFLOAD_ITEMS
+from vfs.offload import MEASURE_OFFLOAD_ITEMS, VerifyOffload
 from vfs.ops import VERB_RUNGS
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind, Outcome, ResultError, Rows, Run, Rungs, Severity, classified
 from vfs.session import _SESSION_METHODS
 from vfs.steps import ExecStep, LsStep, MkedgeStep, ReadStep, StatStep, WriteStep
 from vfs.storage import TransportError
+from vfs.storage.backends.database import grep as storage_grep_module
 from vfs.tool_context import build_tool_context
 from vfs.tools import shipped_words
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable, Iterator
+    from collections.abc import AsyncGenerator, Callable, Coroutine, Iterator
+    from concurrent.futures import Executor
     from pathlib import Path as FsPath
 
     from vfs.kernel_store.store import KernelStore, Transaction
     from vfs.ops import Op
+    from vfs.pattern_matching import ContentMatcher
     from vfs.session import AsyncSession
     from vfs.storage.backends.database import DatabaseStorage
     from vfs.tool_context import VerbHost
@@ -100,6 +106,12 @@ ANN = Authority.of(Principal("ann"))
 ANON = Authority.anonymous()
 BARE = frozenset({"path", "kind"})
 SHIPPED_PATHS = tuple(Path(f"/bin/{word}") for word in shipped_words())
+# Seconds no slow runner uses up: a call past it was cut by a test that moved the clock.
+_LONG_DEADLINE = 300.0
+
+
+# The keyword each verb that takes pairs or edges takes its batch by.
+_BATCH_OF = {"mkedge": "edges", "rmedge": "edges", "copy": "copies", "move": "moves"}
 
 
 def _tools_of(paths: tuple[Path, ...]) -> tuple[Path, ...]:
@@ -139,6 +151,18 @@ def _make_tool(name: str, doc: str, spy: list[str] | None = None) -> Any:
 
     _fn.function.__doc__ = doc
     return _fn
+
+
+async def _cut_while_queued(
+    fs: AsyncVirtualFileSystem, clock: MovedClock, *calls: Coroutine[Any, Any, Run]
+) -> list[Run]:
+    """The answers of *calls* where every deadline passes once all of them are queued for a tool place."""
+    running = [asyncio.create_task(call) for call in calls]
+    while fs._tool_places.waiting_count < len(running):
+        assert not any(call.done() for call in running), "a call was answered before it was queued"
+        await asyncio.sleep(0)
+    clock.advance(_LONG_DEADLINE)
+    return await asyncio.gather(*running)
 
 
 async def _drain_ls(
@@ -421,6 +445,19 @@ async def test_hidden_tool_is_indistinguishable_from_absent_including_counts_fai
     searched = [await f.search("secret", paths=["/bin/secret"], authority=ANN) for f in (fs_with, fs_without)]
     assert _signature(searched[0]) == _signature(searched[1])
 
+    # A storage that fails is answered the same whether the hidden tool stands there or not.
+    async def _gone(**_kw: Any) -> Any:
+        raise TransportError("the peer hung up")
+
+    with monkeypatch.context() as failing:
+        for store in (store_with, store_without):
+            for verb in ("stat", "read", "ls", "tree", "glob", "grep"):
+                failing.setattr(store, verb, _gone)
+        for probe in probes:
+            res_with, res_without = await probe(fs_with), await probe(fs_without)
+            assert _signature(res_with) == _signature(res_without)
+            assert [e.kind for e in res_with.errors] == [ErrorKind.backend_unavailable]
+
     # Deeper path beneath a tool the caller holds list on answers wrong_kind at /bin/<name> for every read verb.
     for deeper_call in (
         fs_with.stat("/bin/zeta/x", authority=ANN),
@@ -620,7 +657,23 @@ async def test_unscoped_verbs_mounts_versions_range_version_and_locate() -> None
 
 
 async def test_scoped_grep_unindexable_pattern_and_offload_hop(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Mutant: refuse unindexable patterns on /bin or run large grep on the event loop."""
+    """Mutant: refuse unindexable patterns on /bin or match manuals on the event loop."""
+    matched_on: list[int] = []
+
+    class _Noted:
+        """A matcher that notes the thread each batch is matched on."""
+
+        def __init__(self, matcher: ContentMatcher) -> None:
+            self._matcher = matcher
+
+        def hit_lines(self, *args: Any, **kwargs: Any) -> Any:
+            matched_on.append(threading.get_ident())
+            return self._matcher.hit_lines(*args, **kwargs)
+
+    def _noting(matcher: ContentMatcher, executor: Executor) -> VerifyOffload:
+        return VerifyOffload(cast("ContentMatcher", _Noted(matcher)), executor)
+
+    monkeypatch.setattr(storage_grep_module, "VerifyOffload", _noting)
     fs = AsyncVirtualFileSystem()
     for i in range(MEASURE_OFFLOAD_ITEMS):
         fs.add_tool(_make_tool(f"tool_{i:04d}", f"Needle line {i:04d}."))
@@ -631,6 +684,8 @@ async def test_scoped_grep_unindexable_pattern_and_offload_hop(monkeypatch: pyte
 
     matched = await fs.grep("Needle", paths=["/bin"], authority=SYSTEM)
     assert matched.success and len(matched.rows) == MEASURE_OFFLOAD_ITEMS
+    # Each of the two calls hands its matching to a worker.
+    assert len(matched_on) == 2 and threading.get_ident() not in matched_on
     await fs.close()
 
 
@@ -710,7 +765,9 @@ async def test_grant_between_pages_modes_shadowed_rows_mutations_and_storage_cap
     await fs_open.close()
 
 
-async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_errors() -> None:
+async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Mutant: mishandle batched /bin paths, Slice 2 rungs_at, traverse/search, or TransportError."""
     storage = InMemoryStorage()
     # The search below ranks the manuals by their words, so no vector may lift a manual sharing none.
@@ -810,6 +867,30 @@ async def test_bin_batches_traverse_search_slices_grep_modes_and_transport_error
     deep = f"/bin/{'a' * 200}"
     deep_grant = await fs.grant(deep, "ann", "read", authority=SYSTEM)
     assert [grant.path_prefix for grant in deep_grant.grants or ()] == [deep]
+
+    # A root whose transport fails is an unavailable backend at /bin, one path or a batch, and no verb raises.
+    async def _gone(**_kw: Any) -> Any:
+        raise TransportError("the peer hung up")
+
+    batch = ["/bin", "/bin/alpha"]
+    for verb, call in (
+        ("stat", lambda: fs.stat("/bin/alpha", authority=ANN)),
+        ("stat", lambda: fs.stat(paths=batch, authority=ANN)),
+        ("read", lambda: fs.read("/bin/alpha", authority=ANN)),
+        ("read", lambda: fs.read(paths=batch, authority=ANN)),
+        ("versions", lambda: fs.versions(paths=batch, authority=ANN)),
+        ("ls", lambda: fs.ls(paths=batch, authority=ANN)),
+        ("tree", lambda: fs.tree("/bin", authority=ANN)),
+        ("glob", lambda: fs.glob("*", paths=["/bin"], authority=ANN)),
+        ("grep", lambda: fs.grep("needle", paths=["/bin"], authority=ANN)),
+        ("traverse", lambda: fs.traverse("outbound", "/bin/alpha", authority=ANN)),
+        ("search", lambda: fs.search("Alpha", paths=["/bin"], authority=ANN)),
+    ):
+        with monkeypatch.context() as failing:
+            failing.setattr(storage, verb, _gone)
+            answer = await call()
+        assert not answer.success and {e.kind for e in answer.errors} == {ErrorKind.backend_unavailable}, verb
+        assert "the peer hung up" in answer.errors[0].message
 
     await fs.close()
 
@@ -1014,7 +1095,7 @@ def _annotated_tool(
 
 
 async def test_exec_rung_table_capabilities_mask_head_closed_and_storage_support() -> None:
-    """Mutant: admit below contribute, leak via validator, allow masked exec, or misreport capabilities."""
+    """Mutant: admit below read, leak via validator, allow masked exec, or misreport capabilities."""
     body_calls: list[str] = []
     validator_calls: list[str] = []
 
@@ -1712,6 +1793,14 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     fs.add_tool(plain_dict)
     fs.add_tool(async_big_ret)
 
+    # Short JSON text with many values is parsed and weighed off the loop, as an object with as many is.
+    for count, starts in ((TOOL_CHECK_OFFLOAD_VALUES, 0), (TOOL_CHECK_OFFLOAD_VALUES + 1, 1)):
+        thread_starts.clear()
+        text = json.dumps({"data": [0] * count})
+        assert (await fs.exec("/bin/async_big_ret", ["--json", text], authority=SYSTEM)).exit_code == 2
+        assert len(thread_starts) == starts
+    thread_starts.clear()
+
     # JSON text 1 byte below TOOL_CHECK_OFFLOAD_BYTES -> checked on loop; at TOOL_CHECK_OFFLOAD_BYTES -> offloaded.
     prefix = '{"data":"'
     suffix = '"}'
@@ -1772,6 +1861,7 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     # With TOOL_WORKERS patched to 1 and place held: N offloaded checks to plain & async tools answer 124
     # without entering parser, validator, or policy, and waiting count is 0 afterwards.
     monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    clock = MovedClock(monkeypatch)
     entered_hold = threading.Event()
     release_hold = threading.Event()
     v_entered = 0
@@ -1783,10 +1873,10 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
         v_entered += 1
         return v
 
-    @tool(deadline=0.05)
+    @tool(deadline=_LONG_DEADLINE)
     def blocker() -> str:
         entered_hold.set()
-        release_hold.wait(timeout=5.0)
+        release_hold.wait(timeout=60.0)
         return "done"
 
     def _plain_waiter_impl(data: str) -> str:
@@ -1798,7 +1888,7 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
         _plain_waiter_impl,
         {"data": Annotated[str, AfterValidator(_never_val)], "return": str},
         name="plain_waiter",
-        deadline=0.04,
+        deadline=_LONG_DEADLINE,
     )
 
     async def _async_waiter_impl(data: str) -> str:
@@ -1810,7 +1900,7 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
         _async_waiter_impl,
         {"data": Annotated[str, AfterValidator(_never_val)], "return": str},
         name="async_waiter",
-        deadline=0.04,
+        deadline=_LONG_DEADLINE,
     )
 
     @policy
@@ -1824,21 +1914,21 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     for t in (blocker, plain_waiter, async_waiter):
         qfs.add_tool(t)
     t_block = asyncio.create_task(qfs.exec("/bin/blocker", authority=SYSTEM))
-    await asyncio.to_thread(entered_hold.wait, 2.0)
+    assert await asyncio.to_thread(entered_hold.wait, 30.0)
 
     # 3 plain + 3 async calls with offloaded JSON text all answer 124 without touching validator/policy/body.
     waiters = [qfs.exec("/bin/plain_waiter", ["--json", at_cap], authority=ANN) for _ in range(3)] + [
         qfs.exec("/bin/async_waiter", ["--json", at_cap], authority=ANN) for _ in range(3)
     ]
-    results = await asyncio.gather(*waiters)
+    results = await _cut_while_queued(qfs, clock, *waiters)
     assert all(not r.success and r.exit_code == 124 for r in results)
     assert all(r.errors[0].message.endswith("; it did not start") for r in results)
     assert v_entered == 0 and pol_entered == 0 and body_entered == 0
     assert qfs._tool_places.waiting_count == 0
 
     # Plain calls waiting on a held place also answer 124; after held body releases, next call runs.
-    plain_small = await asyncio.gather(
-        *(qfs.exec("/bin/plain_waiter", arguments={"data": "x"}, authority=SYSTEM) for _ in range(3))
+    plain_small = await _cut_while_queued(
+        qfs, clock, *(qfs.exec("/bin/plain_waiter", arguments={"data": "x"}, authority=SYSTEM) for _ in range(3))
     )
     assert all(not r.success and r.exit_code == 124 for r in plain_small)
     assert all(r.errors[0].message.endswith("; it did not start") for r in plain_small)
@@ -1954,6 +2044,98 @@ async def test_an_async_return_the_walk_cannot_size_is_converted_off_the_loop(
     await fs.close()
 
 
+class _HalfBuilt(BaseModel):
+    a: int
+    b: int
+
+
+@dataclasses.dataclass
+class _Unset:
+    a: int
+    b: int = dataclasses.field(init=False)
+
+
+@dataclasses.dataclass
+class _Detached:
+    """A row whose field raises when it is read, as a mapped row's does once its session is closed."""
+
+    a: int
+
+    def __getattribute__(self, name: str) -> Any:
+        if name == "a":
+            msg = "not bound to a session"
+            raise RuntimeError(msg)
+        return super().__getattribute__(name)
+
+
+async def test_an_async_return_whose_field_cannot_be_read_is_answered() -> None:
+    """Mutant: read a return's fields on the loop with no handler, so the call and its whole line raise."""
+
+    @tool
+    async def looked_up(kind: str) -> Any:
+        shapes = {"half_built": _HalfBuilt.model_construct(a=1), "unset": _Unset(1), "detached": _Detached(1)}
+        return {"row": shapes[kind]}
+
+    @tool
+    def looked_up_plain(kind: str) -> Any:
+        shapes = {"half_built": _HalfBuilt.model_construct(a=1), "unset": _Unset(1), "detached": _Detached(1)}
+        return {"row": shapes[kind]}
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(looked_up)
+    fs.add_tool(looked_up_plain)
+    for kind, code, out in (
+        ("half_built", 0, '{"row":{"a":1}}\n'),
+        ("unset", 1, ""),
+        ("detached", 1, ""),
+    ):
+        for name in ("looked_up", "looked_up_plain"):
+            r = await fs.exec(f"/bin/{name}", [kind], authority=ANN)
+            assert r.success and (r.exit_code, r.stdout) == (code, out), (name, kind)
+            assert r.stderr == ("" if code == 0 else f"{name}: tool failed\n"), (name, kind)
+        line = await fs.cli(f"looked_up {kind}; echo after=$?", authority=ANN)
+        assert line.stdout.endswith(f"after={code}\n"), kind
+    await fs.close()
+
+
+async def test_a_failed_run_whose_status_the_tool_left_unset_answers_1() -> None:
+    """Guards a tool's failure told as a success: a ``Run`` is made with status 0, so a line's ``&&`` went on."""
+    missing = classified(ErrorKind.not_found, Path("/x"))
+    noted = classified(ErrorKind.not_found, Path("/x"), severity=Severity.warning)
+
+    @tool
+    def left_unset() -> Run:
+        return Run(ops=("read",), stdout="part\n", errors=[missing])
+
+    @tool
+    def set_to_0() -> Run:
+        return Run(ops=("read",), errors=[missing], exit_code=0)
+
+    @tool
+    def set_to_7() -> Run:
+        return Run(ops=("read",), errors=[missing], exit_code=7)
+
+    @tool
+    def did_not_fail() -> Run:
+        return Run(ops=("read",), errors=[noted])
+
+    @tool
+    async def passed_on(ctx: AsyncToolContext) -> Run:
+        return await ctx.exec("/bin/no-such-tool")
+
+    fs = AsyncVirtualFileSystem()
+    tools = (left_unset, set_to_0, set_to_7, did_not_fail, passed_on)
+    for each in tools:
+        fs.add_tool(each)
+    runs = [await fs.exec(f"/bin/{name}", authority=ANN) for name in ("left_unset", "set_to_0", "set_to_7")]
+    runs += [await fs.exec(f"/bin/{name}", authority=ANN) for name in ("did_not_fail", "passed_on")]
+    assert [(run.success, run.exit_code) for run in runs] == [(True, 1), (True, 0), (True, 7), (True, 0), (True, 127)]
+    assert [[error.severity for error in run.errors] for run in runs] == [[Severity.warning]] * 5
+    line = await fs.cli("left_unset && echo went on", authority=ANN)
+    assert (line.exit_code, line.stdout) == (1, "part\n")
+    await fs.close()
+
+
 async def test_a_policy_judges_an_object_checked_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """Mutant: skip the policies when the check of a large object runs on a tool thread, in any input shape."""
     checks_off_loop = 0
@@ -2031,14 +2213,15 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Mutant: wait for late threads/tasks at deadline, leak places across cancel/loop/fork, or hang close."""
+    clock = MovedClock(monkeypatch)
     entered = threading.Event()
     release = threading.Event()
     finished = threading.Event()
 
-    @tool(deadline=0.12)
+    @tool(deadline=_LONG_DEADLINE)
     def slow_plain() -> str:
         entered.set()
-        release.wait(timeout=5.0)
+        release.wait(timeout=60.0)
         finished.set()
         return "late-value"
 
@@ -2092,10 +2275,13 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
     # Plain deadline: returns 124 while still waiting with one WARNING; late return logs DEBUG and changes nothing.
     with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
         caplog.clear()
-        r_plain = await fs.exec("/bin/slow_plain", authority=SYSTEM)
+        running = asyncio.create_task(fs.exec("/bin/slow_plain", authority=SYSTEM))
+        assert await asyncio.to_thread(entered.wait, 30.0)
+        clock.advance(_LONG_DEADLINE)
+        r_plain = await running
         assert not r_plain.success and r_plain.exit_code == 124
         assert "still be running" in r_plain.errors[0].message
-        assert entered.is_set() and not finished.is_set()
+        assert not finished.is_set()
         release.set()
         await asyncio.to_thread(finished.wait, 2.0)
         for _ in range(50):
@@ -2271,19 +2457,20 @@ async def test_a_call_with_no_place_did_not_start_and_a_body_that_outlives_its_c
 ) -> None:
     """Mutant: tell a call that never got a place the tool may still be running, or log a held place never or twice."""
     monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    clock = MovedClock(monkeypatch)
     entered = threading.Event()
     release = threading.Event()
     finished = threading.Event()
     quick_entered = 0
 
-    @tool(deadline=0.05)
+    @tool(deadline=_LONG_DEADLINE)
     def hang() -> str:
         entered.set()
-        release.wait(timeout=5.0)
+        release.wait(timeout=60.0)
         finished.set()
         return "late"
 
-    @tool(deadline=0.05)
+    @tool(deadline=_LONG_DEADLINE)
     def quick() -> str:
         nonlocal quick_entered
         quick_entered += 1
@@ -2294,8 +2481,11 @@ async def test_a_call_with_no_place_did_not_start_and_a_body_that_outlives_its_c
     fs.add_tool(quick)
     with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
         caplog.clear()
-        r_hang = await fs.exec("/bin/hang", authority=SYSTEM)
-        assert r_hang.exit_code == 124 and entered.is_set()
+        hanging = asyncio.create_task(fs.exec("/bin/hang", authority=SYSTEM))
+        assert await asyncio.to_thread(entered.wait, 30.0)
+        clock.advance(_LONG_DEADLINE)
+        r_hang = await hanging
+        assert r_hang.exit_code == 124
         assert r_hang.errors[0].message.endswith(": hang: deadline passed; the tool may still be running")
         warnings_seen = [rec for rec in caplog.records if rec.levelno >= logging.WARNING]
         assert len(warnings_seen) == 1
@@ -2304,7 +2494,7 @@ async def test_a_call_with_no_place_did_not_start_and_a_body_that_outlives_its_c
             "tool hang outlived its call; its thread keeps one of the file system's places until it returns"
         )
 
-        r_quick = await fs.exec("/bin/quick", authority=SYSTEM)
+        (r_quick,) = await _cut_while_queued(fs, clock, fs.exec("/bin/quick", authority=SYSTEM))
         assert r_quick.exit_code == 124 and quick_entered == 0
         assert r_quick.errors[0].kind == ErrorKind.timeout
         assert r_quick.errors[0].message.endswith(
@@ -2503,7 +2693,7 @@ async def test_exec_edge_cases_help_denial_validator_failures_self_cancel_and_co
     class _OutModel(BaseModel):
         items: list[str]
 
-    @tool(deadline=0.04)
+    @tool(deadline=_LONG_DEADLINE)
     async def async_ret_shapes(kind: str) -> Any:
         if kind == "big_str_dict":
             return {"s": "x" * TOOL_CHECK_OFFLOAD_BYTES}
@@ -2523,9 +2713,12 @@ async def test_exec_edge_cases_help_denial_validator_failures_self_cancel_and_co
 
     # Offloaded return conversion timing out when places are full -> 124 timeout.
     monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    clock = MovedClock(monkeypatch)
     assert await fs._tool_places.acquire(catalogue_module.Deadline.never())
     try:
-        r_conv_to = await fs.exec("/bin/async_ret_shapes", arguments={"kind": "big_str_dict"}, authority=SYSTEM)
+        (r_conv_to,) = await _cut_while_queued(
+            fs, clock, fs.exec("/bin/async_ret_shapes", arguments={"kind": "big_str_dict"}, authority=SYSTEM)
+        )
         assert not r_conv_to.success and r_conv_to.exit_code == 124
     finally:
         fs._tool_places.release()
@@ -2916,6 +3109,48 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
 
 
 @pytest.mark.filterwarnings("error::RuntimeWarning")
+class _MuteToolError(ToolError):
+    """A domain error whose own words cannot be read."""
+
+    def __str__(self) -> str:
+        msg = "no words"
+        raise RuntimeError(msg)
+
+
+async def test_a_tool_error_whose_words_cannot_be_read_is_a_failed_tool(caplog: pytest.LogCaptureFixture) -> None:
+    """Mutant: read a ToolError's text outside the handler, so ``exec`` raises what its ``__str__`` raised."""
+
+    def _refuse(v: str) -> str:
+        raise _MuteToolError
+
+    def _checked_impl(v: str) -> str:
+        return v
+
+    checked = _annotated_tool(
+        _checked_impl, {"v": Annotated[str, AfterValidator(_refuse)], "return": str}, name="mute_check"
+    )
+
+    @tool
+    def mute_plain() -> str:
+        raise _MuteToolError
+
+    @tool
+    async def mute_async() -> str:
+        raise _MuteToolError
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    for t in (checked, mute_plain, mute_async):
+        fs.add_tool(t)
+    for name, words in (("mute_check", ["x"]), ("mute_plain", []), ("mute_async", [])):
+        caplog.clear()
+        with caplog.at_level(logging.ERROR, logger="vfs.tools"):
+            r = await fs.exec(f"/bin/{name}", words, authority=ANN)
+        assert r.success and (r.exit_code, r.stdout, r.stderr) == (1, "", f"{name}: tool failed\n")
+        logged = [rec.getMessage() for rec in caplog.records if rec.name == "vfs.tools"]
+        assert len(logged) == 1 and name in logged[0] and "no words" in logged[0]
+    await fs.close()
+
+
 async def test_an_async_tool_returning_a_coroutine_closes_it_and_fails() -> None:
     """Mutant: hand an async body's returned coroutine to conversion unclosed, so it is never awaited."""
 
@@ -3506,6 +3741,140 @@ async def test_the_input_budget_counts_everything_brought(monkeypatch: pytest.Mo
     await fs.close()
 
 
+class _TenFields(BaseModel):
+    """A record that ``{}`` lacks ten fields of, so three bytes are ten errors."""
+
+    a: int
+    b: int
+    c: int
+    d: int
+    e: int
+    f: int
+    g: int
+    h: int
+    i: int
+    j: int
+
+
+class _Level(BaseModel):
+    """A record of any depth, whose every level holds the text of the levels below it."""
+
+    number: int
+    text: str = ""
+    inner: _Level | None = None
+
+
+def _levels(depth: int, text: str) -> dict[str, Any]:
+    """*text* below *depth* levels, each of which lacks its number."""
+    value: dict[str, Any] = {"text": text}
+    for _ in range(depth):
+        value = {"inner": value}
+    return value
+
+
+@pytest.mark.parametrize("route", ["object", "json-text"])
+@pytest.mark.parametrize(
+    ("hint", "value"),
+    [
+        pytest.param(list[int], [""] * 250_000, id="many-values"),
+        pytest.param(list[_TenFields], [{}] * 70_000, id="records-without-their-fields"),
+        pytest.param(dict[str, list[int]], {"k" * 100_000: [""] * 3_000}, id="many-values-under-a-long-key"),
+        pytest.param(_Level, _levels(80, "é" * 2_000_000), id="long-text-under-many-levels"),
+    ],
+)
+async def test_arguments_too_large_to_check_are_refused_before_the_check(
+    hint: Any, value: Any, route: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutant: check arguments whose errors alone hold gigabytes, or weigh values and leave out keys and nesting."""
+
+    def take(x: Any) -> int:
+        return 0
+
+    take.__annotations__ = {"x": hint, "return": int}
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(tool(take))
+    checks: list[str] = []
+    monkeypatch.setattr(
+        fs._catalogue.tool("take").input_model, "model_validate_json", lambda text, **_kw: checks.append(text)
+    )
+    if route == "object":
+        r = await fs.exec("/bin/take", arguments={"x": value}, authority=ANN)
+    else:
+        r = await fs.exec("/bin/take", ["--json", "-"], stdin=json.dumps({"x": value}).encode(), authority=ANN)
+    assert checks == []
+    assert (r.success, r.exit_code) == (False, 137)
+    assert [(error.kind, error.message) for error in r.errors] == [
+        (
+            ErrorKind.budget_exhausted,
+            "Budget exhausted: take: arguments would take more than 268435456 bytes to check: "
+            "send fewer values, under shorter keys or fewer levels",
+        )
+    ]
+    await fs.close()
+
+
+@pytest.mark.parametrize("words", [["--json", "-"], []], ids=["whole-object", "one-parameter"])
+async def test_input_with_too_many_values_is_refused_before_it_is_parsed(
+    words: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutant: parse 64 MiB of ``[],[]`` into a gigabyte of lists, and only then count them."""
+
+    def take(x: list[list[int]]) -> int:
+        return 0
+
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(tool(take))
+    body = b"[" + b",".join([b"[]"] * 250_000) + b"]"
+    parses: list[object] = []
+    monkeypatch.setattr(pydantic_core, "from_json", lambda text, **_kw: parses.append(text))
+    r = await fs.exec("/bin/take", words, stdin=b'{"x":' + body + b"}" if words else body, authority=ANN)
+    assert (r.exit_code, [error.kind for error in r.errors], parses) == (137, [ErrorKind.budget_exhausted], [])
+    await fs.close()
+
+
+def test_a_value_weighs_its_errors_its_keys_and_a_copy_for_each_level_around_it() -> None:
+    """Mutant: refuse at the budget and not past it, or drop a value's keys, its text or its levels from its weight."""
+
+    def weighs(arguments: dict[str, Any], weight: int) -> bool:
+        def walk(budget: int) -> object:
+            return tool_input_module.walk_arguments(arguments, value_cap=None, char_cap=None, check_budget=budget)
+
+        return (walk(weight), walk(weight - 1)) == (None, ((), "check_budget"))
+
+    assert weighs({}, 4_096)
+    assert weighs({"key": 1}, 4_096 + (6 + 1_024 + 128))
+    assert weighs({"key": "text"}, 4_096 + (6 + 1_024 + 128 + 4))
+    assert weighs({"clé": "é"}, 4_096 + (8 + 1_024 + 128 + 2))
+    assert weighs({"key": 2**800}, 4_096 + (6 + 1_024 + 128 + 100))
+    assert weighs({"k": [1, {"in": None}]}, 4_096 + 1_154 + 1_282 + (2 + 4_096 + 256) + (6 + 1_024 + 384))
+
+
+async def test_large_text_and_ten_thousand_records_pass_the_check_budget() -> None:
+    """Mutant: cap a call's arguments by their bytes, or count the commas inside a text as values."""
+
+    def measure(text: str = "", rows: list[_TenFields] | None = None) -> str:
+        return f"{len(text)} {len(rows or [])}"
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(tool(stdin="text")(measure))
+    text = 'a,"b",[c],{\\}\n' * 1_000_000
+    records = [dict.fromkeys("abcdefghij", 1_000_000)] * 10_000
+    assert (await fs.write(path="/f.txt", content=text, authority=SYSTEM)).success
+    whole = json.dumps({"text": text}).encode()
+    size = len(text)
+    for words, arguments, stdin, told in (
+        ([], None, text.encode(), f"{size} 0"),
+        (["--text", "@/f.txt"], None, None, f"{size} 0"),
+        (["--json", "-"], None, whole, f"{size} 0"),
+        ([], {"text": text}, None, f"{size} 0"),
+        ([], {"rows": records}, None, "0 10000"),
+        (["--json", "-"], None, json.dumps({"rows": records}).encode(), "0 10000"),
+    ):
+        r = await fs.exec("/bin/measure", words, arguments=arguments, stdin=stdin, authority=SYSTEM)
+        assert (r.exit_code, r.stdout) == (0, told), r.errors
+    await fs.close()
+
+
 async def test_the_check_names_the_option() -> None:
     """Mutant: omit option spelling beside argument path on Pydantic check failure for word calls."""
 
@@ -3525,6 +3894,112 @@ async def test_the_check_names_the_option() -> None:
     r_oob = await fs.exec("/bin/bounded", ["--max-count", "9", "--target", "prod"], authority=SYSTEM)
     assert not r_oob.success and r_oob.exit_code == 2 and r_oob.errors[0].kind == ErrorKind.invalid
     assert "max_count" in r_oob.stderr and "--max-count" in r_oob.stderr
+    await fs.close()
+
+
+async def test_a_refused_object_is_answered_in_bounded_text() -> None:
+    """Mutant: print a line for every error, list errors past the count, or echo a caller's key whole."""
+
+    def _wordy(v: str) -> str:
+        kind = "w" * 5_000
+        raise PydanticCustomError(kind, "no")
+
+    def _wordy_impl(v: str) -> str:
+        return v
+
+    wordy = _annotated_tool(_wordy_impl, {"v": Annotated[str, AfterValidator(_wordy)], "return": str}, name="wordy")
+
+    @tool
+    def tally(xs: list[int], groups: dict[str, list[int]] | None = None) -> str:
+        return str(len(xs))
+
+    shown, read = 20, 10_000
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(tally)
+    fs.add_tool(wordy)
+
+    async def refusal(obj: dict[str, Any]) -> list[str]:
+        r = await fs.exec("/bin/tally", ["--json", json.dumps(obj)], authority=ANN)
+        assert not r.success and r.exit_code == 2 and r.stdout == ""
+        [error] = r.errors
+        lines = r.stderr.splitlines()
+        assert error.kind == ErrorKind.invalid and "; ".join(lines) in error.message
+        assert len(r.stderr) < 10_000 and len(error.message) < 10_000
+        return lines
+
+    # Every error has its line up to the number shown; past it the rest are counted.
+    assert await refusal({"xs": [""] * shown}) == [f"tally: xs.{i}: int_type" for i in range(shown)]
+    for count in (shown + 1, read):
+        assert await refusal({"xs": [""] * count}) == [
+            *(f"tally: xs.{i}: int_type" for i in range(shown)),
+            f"tally: and {count - shown} more",
+        ]
+    assert await refusal({"xs": [""] * (read + 1)}) == [f"tally: {read + 1} errors, too many to list"]
+
+    # A long key keeps its two ends, and the place after it is still named.
+    long_key = "a" * 5_000 + "z" * 5_000
+    [line] = await refusal({"xs": [], "groups": {long_key: [1, ""]}})
+    assert line.startswith("tally: groups.aaa") and line.endswith("zzz.1: int_type")
+    [line] = await refusal({"xs": [], long_key: 1})
+    assert line.startswith("tally: aaa") and "…" in line and line.endswith("zzz: extra_forbidden")
+
+    # A key at the limit is printed whole.
+    fits = "k" * 200
+    assert await refusal({"xs": [], fits: 1}) == [f"tally: {fits}: extra_forbidden"]
+
+    # A validator's own error type is host text, and is cut as a key is.
+    r_wordy = await fs.exec("/bin/wordy", ["x"], authority=ANN)
+    assert r_wordy.exit_code == 2 and r_wordy.stderr.startswith("wordy: v (--v): www") and len(r_wordy.stderr) < 300
+    await fs.close()
+
+
+async def test_a_default_written_as_a_field_reaches_the_function_as_its_value() -> None:
+    """Mutant: hand the function the ``Field(...)`` object itself, or replace a plain default with a model's copy."""
+    kept: list[str] = []
+    hosts_field: Any = Field(["a"])
+    seen: list[Any] = []
+
+    @tool
+    def retry(
+        times: int = Field(5, ge=0, description="How many times."),
+        hosts: list[str] = hosts_field,
+        note: str = "plain",
+        shared: list[str] = kept,
+    ) -> str:
+        seen.append((times, list(hosts), note, shared is kept))
+        hosts.append("b")
+        return str(times)
+
+    @tool
+    def needed(times: int = Field(description="No default.")) -> str:
+        return str(times)
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(retry)
+    fs.add_tool(needed)
+    assert (await fs.exec("/bin/retry", authority=ANN)).stdout == "5"
+    assert (await fs.exec("/bin/retry", ["--times", "2"], authority=ANN)).stdout == "2"
+    assert (await fs.exec("/bin/retry", arguments={"hosts": ["z"]}, authority=ANN)).stdout == "5"
+    # The author's list is copied for each call, so an append in one call is not the next call's default.
+    assert seen == [(5, ["a"], "plain", True), (2, ["a"], "plain", True), (5, ["z"], "plain", True)]
+    refused = await fs.exec("/bin/needed", authority=ANN)
+    assert refused.exit_code == 2 and refused.stderr == "needed: times (--times): missing\n"
+    await fs.close()
+
+
+async def test_a_decimal_word_reaches_the_function_with_every_digit() -> None:
+    """Mutant: hand a Decimal parameter the nearest float of its word."""
+
+    def _pay_impl(price: Any) -> str:
+        return str(price)
+
+    pay = _annotated_tool(_pay_impl, {"price": decimal.Decimal, "return": str}, name="pay")
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(pay)
+    for word in ("100000000000000000.01", "0.1234567890123456789012", "2.5"):
+        for words in (["--price", word], ["--json", json.dumps({"price": word})]):
+            r = await fs.exec("/bin/pay", words, authority=ANN)
+            assert (r.exit_code, r.stdout, r.stderr) == (0, word, ""), words
     await fs.close()
 
 
@@ -3646,11 +4121,11 @@ async def test_part6_review_offload_deadlines_and_surrogates(monkeypatch: pytest
     monkeypatch.setattr(catalogue_module, "TOOL_CHECK_OFFLOAD_BYTES", 64)
     monkeypatch.setattr(catalogue_module, "TOOL_CHECK_OFFLOAD_VALUES", 6)
 
-    @tool(deadline=0.05)
+    @tool(deadline=_LONG_DEADLINE)
     def accept_text(body: str) -> int:
         return len(body)
 
-    @tool(deadline=0.05)
+    @tool(deadline=_LONG_DEADLINE)
     def accept_blob(blob: bytes) -> int:
         return len(blob)
 
@@ -3685,31 +4160,37 @@ async def test_part6_review_offload_deadlines_and_surrogates(monkeypatch: pytest
 
     # 3. When all tool worker places are held, each offloaded stage times out cleanly with status 124.
     monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    clock = MovedClock(monkeypatch)
     h_in = threading.Event()
     h_rel = threading.Event()
 
-    @tool(deadline=5.0)
+    @tool(deadline=10 * _LONG_DEADLINE)
     def occupy() -> str:
         h_in.set()
-        h_rel.wait(timeout=5.0)
+        h_rel.wait(timeout=60.0)
         return "done"
 
     fs.add_tool(occupy)
     holder = asyncio.create_task(fs.exec("/bin/occupy", authority=SYSTEM))
-    await asyncio.to_thread(h_in.wait, 2.0)
+    assert await asyncio.to_thread(h_in.wait, 30.0)
     try:
-        t_words = await fs.exec("/bin/accept_text", ["--body", "W" * 80], authority=SYSTEM)
+        (t_words,) = await _cut_while_queued(
+            fs, clock, fs.exec("/bin/accept_text", ["--body", "W" * 80], authority=SYSTEM)
+        )
         assert not t_words.success and t_words.exit_code == 124 and t_words.errors[0].kind == ErrorKind.timeout
 
-        t_json = await fs.exec(
-            "/bin/accept_text", ["--json", "-"], stdin=json.dumps({"body": "J" * 80}).encode(), authority=SYSTEM
+        json_input = json.dumps({"body": "J" * 80}).encode()
+        (t_json,) = await _cut_while_queued(
+            fs, clock, fs.exec("/bin/accept_text", ["--json", "-"], stdin=json_input, authority=SYSTEM)
         )
         assert not t_json.success and t_json.exit_code == 124 and t_json.errors[0].kind == ErrorKind.timeout
 
-        t_stdin = await fs.exec("/bin/accept_text", stdin=b"S" * 80, authority=SYSTEM)
+        (t_stdin,) = await _cut_while_queued(fs, clock, fs.exec("/bin/accept_text", stdin=b"S" * 80, authority=SYSTEM))
         assert not t_stdin.success and t_stdin.exit_code == 124 and t_stdin.errors[0].kind == ErrorKind.timeout
 
-        t_file = await fs.exec("/bin/accept_blob", ["--blob", "@/work/big.bin"], authority=SYSTEM)
+        (t_file,) = await _cut_while_queued(
+            fs, clock, fs.exec("/bin/accept_blob", ["--blob", "@/work/big.bin"], authority=SYSTEM)
+        )
         assert not t_file.success and t_file.exit_code == 124 and t_file.errors[0].kind == ErrorKind.timeout
     finally:
         h_rel.set()
@@ -4201,6 +4682,67 @@ async def test_a_relative_edge_end_follows_the_working_directory() -> None:
     r = await fs.exec("/bin/link_plain", cwd="/work", authority=SYSTEM)
     assert r.success, r.stderr
     assert json.loads(r.stdout) == [True, True]
+    await fs.close()
+
+
+def _batch_of(shape: str, items: list[Any], reads: list[str]) -> Any:
+    """*items* as a batch of *shape*; one that can be read once notes each reading in *reads*."""
+
+    def once() -> Iterator[Any]:
+        reads.append(shape)
+        yield from items
+
+    return {"list": lambda: items, "generator": once, "view": lambda: dict(enumerate(items)).values()}[shape]()
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+@pytest.mark.parametrize("shape", ["list", "generator", "view"])
+async def test_every_batch_of_pairs_and_edges_a_verb_takes_follows_the_working_directory(
+    shape: str, is_async: bool
+) -> None:
+    """Mutant: join tuples of a sequence alone, or read a generator to join it and hand on an empty one."""
+    reads: list[str] = []
+
+    def batches() -> list[tuple[str, Any]]:
+        edges = [Edge(source="a.md", target="b.md", edge_type="links")]
+        return [
+            ("mkedge", _batch_of(shape, edges, reads)),
+            ("rmedge", _batch_of(shape, edges, reads)),
+            ("copy", _batch_of(shape, [["a.md", "c.md"], ("a.md", "d.md")], reads)),
+            ("move", _batch_of(shape, [["a.md", "m.md"], TwoPathOperation("b.md", "/n.md")], reads)),
+        ]
+
+    def told(verb: str, answer: Any) -> list[str]:
+        assert answer.success and not answer.errors, answer.errors
+        return [verb, *(str(path) for row in answer.rows for path in (row.path, getattr(row, "target", None)) if path)]
+
+    @tool
+    async def batch_async(ctx: AsyncToolContext) -> list[list[str]]:
+        return [told(verb, await getattr(ctx, verb)(**{_BATCH_OF[verb]: batch})) for verb, batch in batches()]
+
+    @tool
+    def batch_plain(ctx: ToolContext) -> list[list[str]]:
+        return [told(verb, getattr(ctx, verb)(**{_BATCH_OF[verb]: batch})) for verb, batch in batches()]
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(batch_async)
+    fs.add_tool(batch_plain)
+    # The same names at the root, so a pair or an end left unjoined acts there and refuses nothing.
+    for path in ("/a.md", "/b.md", "/work/a.md", "/work/b.md"):
+        assert (await fs.write(path=path, content=path, parents=True, authority=SYSTEM)).success
+    r = await fs.exec(f"/bin/batch_{'async' if is_async else 'plain'}", cwd="/work", authority=SYSTEM)
+    assert r.success and r.exit_code == 0, r.stderr
+    assert json.loads(r.stdout) == [
+        ["mkedge", "/work/a.md", "/work/b.md"],
+        ["rmedge", "/work/a.md", "/work/b.md"],
+        ["copy", "/work/c.md", "/work/d.md"],
+        ["move", "/work/m.md", "/n.md"],
+    ]
+    left = await fs.glob("/**/*.md", authority=SYSTEM)
+    at_work = {"/work/c.md", "/work/d.md", "/work/m.md"}
+    assert {str(row.path) for row in left.rows} == {"/a.md", "/b.md", "/n.md"} | at_work
+    assert (await fs.read("/n.md", authority=SYSTEM)).one().content == "/work/b.md"
+    assert reads == (["generator"] * 4 if shape == "generator" else [])
     await fs.close()
 
 
@@ -4963,7 +5505,9 @@ async def test_a_nested_write_in_flight_at_the_end(monkeypatch: pytest.MonkeyPat
     thread_answer: list[Any] = []
     thread_done = threading.Event()
 
-    @tool(deadline=0.12)
+    clock = MovedClock(monkeypatch)
+
+    @tool(deadline=_LONG_DEADLINE)
     def plain_held_write(ctx: ToolContext) -> str:
         ans = ctx.write(path="/held.txt", content="maybe")
         thread_answer.append(ans)
@@ -4971,9 +5515,11 @@ async def test_a_nested_write_in_flight_at_the_end(monkeypatch: pytest.MonkeyPat
         return "done"
 
     fs.add_tool(plain_held_write)
-    r_to = await fs.exec("/bin/plain_held_write", authority=ANN)
+    held = asyncio.create_task(fs.exec("/bin/plain_held_write", authority=ANN))
+    await write_entered.wait()
+    clock.advance(_LONG_DEADLINE)
+    r_to = await held
     assert not r_to.success and r_to.exit_code == 124
-    assert write_entered.is_set()
     # Thread woke immediately without waiting for write_release!
     assert await asyncio.to_thread(thread_done.wait, 2.0)
     ans = thread_answer[0]

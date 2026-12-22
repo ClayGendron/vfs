@@ -33,10 +33,12 @@ from vfs.mounts import Mount, normalize_mount_path
 from vfs.paths import Path
 from vfs.permissions import read_only
 from vfs.results import ErrorKind, Grant, Grants, Graph, Membership, ResultError, Rows, Run, Severity, refused
+from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.sync import VirtualFileSystem
 
 if TYPE_CHECKING:
+    import pathlib
     from collections.abc import Awaitable, Callable, Iterator
 
 # ----------------------------------------------------------------------
@@ -949,6 +951,63 @@ async def test_closed_router_answers_backend_unavailable_for_every_verb(call: An
     assert result.success is False
     assert result.errors[0].kind is ErrorKind.backend_unavailable
     assert result.errors[0].message == "Backend unavailable: the filesystem is closed"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda fs: fs.read("/a.txt"),
+        lambda fs: fs.stat("/a.txt"),
+        lambda fs: fs.glob("*.txt"),
+        lambda fs: fs.write(path="/b.txt", content="late"),
+    ],
+    ids=["read", "stat", "glob", "write"],
+)
+async def test_a_call_a_close_overtakes_in_its_storage_leaves_no_file_beside_the_database(
+    call: Any, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a storage that a call still running opens again, once the file system that owns it has closed it."""
+    storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/vfs.sqlite")
+    fs = AsyncVirtualFileSystem(storage=storage)
+    assert (await fs.write(path="/a.txt", content="x")).success is True
+    ready, past, closed = storage._host.ensure_ready, asyncio.Event(), asyncio.Event()
+
+    async def overtaken() -> ResultError | None:
+        refusal = await ready()
+        past.set()
+        await closed.wait()
+        return refusal
+
+    monkeypatch.setattr(storage._host, "ensure_ready", overtaken)
+    running = asyncio.ensure_future(call(fs))
+    await past.wait()
+    await fs.close()
+    closed.set()
+    result = await running
+    assert [error.message for error in result.errors] == ["Backend unavailable: the filesystem is closed"]
+    assert [entry.name for entry in tmp_path.iterdir()] == ["vfs.sqlite"]
+
+
+async def test_a_close_whose_timeout_a_transaction_outlasts_raises_and_leaves_nothing_open(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Guards a close that returns beside a running write as if all were closed, or one that waits with no bound."""
+    storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/vfs.sqlite")
+    fs = AsyncVirtualFileSystem(storage=storage, close_timeout=0.01)
+    inside, release = asyncio.Event(), asyncio.Event()
+
+    async def hold() -> None:
+        inside.set()
+        await release.wait()
+
+    with seams.installed("mutate:before-commit", hold):
+        running = asyncio.ensure_future(storage.write(entries=[Entry(path=Path("/a.txt"), content="x")]))
+        await inside.wait()
+        with pytest.raises(TimeoutError):
+            await fs.close()
+        release.set()
+        assert (await running).success is True
+    assert [entry.name for entry in tmp_path.iterdir()] == ["vfs.sqlite"]
 
 
 # ----------------------------------------------------------------------

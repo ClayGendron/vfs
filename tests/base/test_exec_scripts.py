@@ -17,6 +17,7 @@ from vfs import (
     ExecStep,
     InMemoryStorage,
     Line,
+    Mutation,
     Principal,
     ReadStep,
     Step,
@@ -1431,6 +1432,38 @@ async def test_every_face_runs_a_script() -> None:
     r_sync, r_ssess = await asyncio.to_thread(_run_sync)
     assert type(r_sync) is Run and (r_sync.success, r_sync.stdout) == (True, "hi sync\n")
     assert type(r_ssess) is Run and (r_ssess.success, r_ssess.stdout) == (True, "hi ssess\n")
+
+
+async def test_each_script_a_line_starts_has_the_lines_ceilings_and_a_count_of_its_own() -> None:
+    """Two scripts under a lowered verb_calls make what one line under it cannot, and neither passes the ceiling."""
+    written: list[str] = []
+
+    @policy
+    async def note_writes(step: Mutation) -> Decision:
+        written.append(step.verb)
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        three = 'for i in 1 2 3; do echo x > "/$1$i"; done\n'
+        nine = 'for i in 1 2 3 4 5 6 7 8 9; do echo x > "/$1$i"; done\n'
+        for path, script in (("/three.sh", three), ("/nine.sh", nine)):
+            assert (await fs.write(path=path, content=script, executable=True, authority=SYSTEM)).success
+        fs.add_policy(note_writes)
+
+        async def under_ten(line: str) -> tuple[int, int]:
+            written.clear()
+            ran = await fs.cli(line, limits={"verb_calls": 10}, authority=ANN)
+            return ran.exit_code or 0, len(written)
+
+        assert await under_ten("/three.sh a; /three.sh b") == (0, 6)
+        assert await under_ten("bash /three.sh c; bash /three.sh d") == (0, 6)
+        status, made = await under_ten('for n in e f; do for i in 1 2 3; do echo x > "/$n$i"; done; done')
+        assert (status, made < 6) == (137, True)
+        status, made = await under_ten("/nine.sh g")
+        assert (status, made < 9) == (137, True)
+    finally:
+        await fs.close()
 
 
 async def test_a_script_started_inside_a_running_line_takes_no_place_of_lines_and_the_lower_budgets(

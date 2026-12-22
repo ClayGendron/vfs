@@ -6,23 +6,27 @@ Each collaborator owns one stateful concern of a single shell line:
 - :class:`OpenFileCache` caches whole-file bodies across chunked reads of an open and evicts LRU
   bodies past its byte budget while pinning each open to the version it first saw.
 - :class:`ProgramRunner` resolves host-served programs, gathers standard input up to the program's
-  declared bound, and streams program writes back across ``feed`` replies.
+  declared bound, and streams program writes back across ``feed`` replies, until the last or a ``drop``.
 - :class:`CommandLookup` resolves command-word candidates in one batched ``stat`` (or metered per-candidate
   ``stat`` calls for anonymous callers) and maps misses to ``UNKNOWN_PROGRAMS`` hints.
 - :class:`ExecRunner` dispatches ``Execute`` requests through ``exec_streams`` (or ``bash``/``sh``),
-  gathers directly connected standard input up to :data:`DEFAULT_STDIN_BYTES`, and streams replies.
+  gathers directly connected standard input up to :data:`DEFAULT_STDIN_BYTES`, and streams replies
+  until the last or a ``drop``.
 """
 
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol
 
+from vfs.offload import call_offloaded, offload_pool
 from vfs.paths import MAX_STORED_PATH_LENGTH, Path, byte_length, is_meta_path, resolve_path, strip_face_trash_head
 from vfs.results import ErrorKind, ResultError, Severity, classified
 from vfs.results.kinds import KIND_CONTRACTS
 from vfs.session_folders import TEMP_PATH_KEY, folder_hint
 from vfs.shell.invocation import (
+    LIST_OFFLOAD_BYTES,
     Invocation,
     Ran,
     Reads,
@@ -311,6 +315,11 @@ class ProgramRunner:
             del self._running[key]
         return "output", reply
 
+    def drop(self, key: str) -> None:
+        """Let go of a program the machine left: one still gathering its input never runs."""
+        self._reading.pop(key, None)
+        self._running.pop(key, None)
+
 
 class CommandLookup:
     """Resolves command-word candidates in one batched ``stat`` (or metered per-candidate ``stat`` for anonymous)."""
@@ -334,13 +343,14 @@ class CommandLookup:
         A ``found`` reply keeps no warning, even with no runnable entry: the ``stat``
         answered, so the machine's 126 or 127 and bash's line are the whole answer. A
         ``stat`` refused whole is kept as a warning before the 126 ``refused`` reply, and
-        a miss of a hinted name keeps one ``vfs.unrecognized`` warning before its 127.
+        a miss of a hinted name keeps one ``vfs.unrecognized`` warning before its 127. A word
+        with a slash whose path goes through a file answers ``not_a_directory``. Candidates of
+        :data:`LIST_OFFLOAD_BYTES` or more in all are judged in one hop to the process pool, since
+        a word too long to be stored costs the event loop its whole length and is asked of nobody.
         """
-        by_path: dict[str, int] = {}
-        for index, raw in enumerate(candidates):
-            valid = _lookup_candidate(raw)
-            if valid is not None:
-                by_path.setdefault(valid, index)
+        judge = partial(_valid_candidates, candidates)
+        short = sum(map(len, candidates)) < LIST_OFFLOAD_BYTES
+        by_path = judge() if short else await call_offloaded(offload_pool(), judge)
         if not by_path:
             return self._miss(command)
         if self._authority.is_anonymous:
@@ -364,6 +374,8 @@ class CommandLookup:
                 _, kind, executable, readable = entry
                 if command is not None and kind == "file" and executable and readable:
                     return "found", entries
+            elif command is None and len(by_path) == 1 and _goes_through_a_file(result.failures):
+                return "error", "not_a_directory"
         if not any(kind == "file" for _, kind, _, _ in entries):
             return self._miss(command, entries)
         return "found", entries
@@ -390,6 +402,8 @@ class CommandLookup:
                 for fact in fatal:
                     self._log.keep(fact)
                 return "refused", (126, lookup_refusal_message(fatal[0]))
+            if command is None and len(by_path) == 1 and _goes_through_a_file(result.failures):
+                return "error", "not_a_directory"
             rows_by_path = {str(row.path): row for row in result.rows}
             entries = [
                 _lookup_entry(index, row)
@@ -507,6 +521,11 @@ class ExecRunner:
             del self._running[key]
         return "output", reply
 
+    def drop(self, key: str) -> None:
+        """Let go of a command the machine left: one still gathering its input never runs."""
+        self._reading.pop(key, None)
+        self._running.pop(key, None)
+
     async def _invoke(
         self,
         path: str,
@@ -609,6 +628,16 @@ class _ExecTimedOut(NamedTuple):
     """An ``Execute`` invocation ended by its ``timeout_ms`` bound."""
 
 
+def _valid_candidates(candidates: Sequence[str]) -> dict[str, int]:
+    """Each distinct valid path of *candidates*, with its first place among them."""
+    by_path: dict[str, int] = {}
+    for index, raw in enumerate(candidates):
+        valid = _lookup_candidate(raw)
+        if valid is not None:
+            by_path.setdefault(valid, index)
+    return by_path
+
+
 def _lookup_candidate(raw: str) -> str | None:
     """Return the normalized candidate path when valid at a face, else ``None``."""
     resolved = resolve_path(raw)
@@ -635,6 +664,11 @@ def _is_lookup_miss(fact: ResultError, *, anonymous: bool) -> bool:
     if anonymous and fact.kind == ErrorKind.unauthenticated:
         return True
     return fact.kind in (ErrorKind.wrong_kind, ErrorKind.invalid) and fact.path is not None
+
+
+def _goes_through_a_file(failures: Sequence[ResultError]) -> bool:
+    """Whether a ``stat`` of one path failed because the path goes through a file."""
+    return any(fact.kind == ErrorKind.wrong_kind for fact in failures)
 
 
 def _exec_refusal_message(fact: ResultError, *, interpreter: bool, target_name: str = "") -> str:

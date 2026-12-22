@@ -44,9 +44,14 @@ lands the statistics, uncapped, whatever happens to the caller. Pooled
 connections of a database in a file replace themselves when the
 statistics move; a connection to an in-memory database reloads at its
 next write instead, because replacing the only connection to one would
-drop it. ``close()`` interrupts a running pass rather than waiting on
-it. Below SQLite 3.46 the listing depends on the connection's own query
+drop it. ``close()`` interrupts a running pass rather than waiting it
+out. Below SQLite 3.46 the listing depends on the connection's own query
 history, so the step issues nothing there.
+
+A closed host stays closed. Every session but the statistics pass's
+comes through a gate (``closing.py``) that ``close()`` shuts, so
+nothing a verb does opens the database again. ``start()`` is the one
+way back.
 """
 
 from __future__ import annotations
@@ -69,6 +74,7 @@ from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.models.vector import NativeEmbeddingConfig
 from vfs.results import ErrorKind, ResultError, Severity, classified
 from vfs.storage.backends.database.attempts import run_out_of_reach
+from vfs.storage.backends.database.closing import SessionGate, StorageClosed
 from vfs.storage.backends.database.core import BEGIN_TAG, EngineCore, advisory_key, begin_statement
 from vfs.storage.backends.database.descent import KeptApart
 from vfs.storage.backends.database.dialects import (
@@ -218,6 +224,10 @@ class EngineHost(EngineCore):
             retry_attempts=retry_attempts,
             retry_base_delay=retry_base_delay,
         )
+        # A statistics pass takes the core's own sessions: a close ends the pass itself, before it waits for the rest.
+        self._pass_sessions = self.session_factory
+        self._gate = SessionGate(self.session_factory)
+        self.session_factory = self._gate
         if not self.tuned:
             _log.warning(_UNSUPPORTED_DIALECT, self._profile.name)
         # Before first touch the schema-qualified table name is the handle,
@@ -290,8 +300,23 @@ class EngineHost(EngineCore):
         assert self._mint is not None, "first touch builds the mint before any verb runs"
         return self._mint
 
+    async def start(self) -> ResultError | None:
+        """First touch now, on a closed host too; ``None`` when the mount is serving.
+
+        It is the host's own act, and the only one that opens a closed
+        host again: a verb never does.
+        """
+        if self._gate.is_shut:
+            # The ready latch falls with the connectivity: another process may have changed the
+            # database since, and one in memory is a new one, so first touch is run again.
+            self._ready = False
+            self._gate.open()
+        return await self.ensure_ready()
+
     async def ensure_ready(self) -> ResultError | None:
-        """Idempotent first touch; ``None`` when the mount is serving."""
+        """Idempotent first touch; ``None`` when the mount is serving. A closed host is refused, and stays closed."""
+        if self._gate.is_shut:
+            return self.classify_failure(StorageClosed(), context="First touch")
         if self._ready:
             return None
         if self._lock is None:
@@ -339,7 +364,7 @@ class EngineHost(EngineCore):
 
         try:
             return await (run_out_of_reach(install) if self.profile.attempts_out_of_reach else install())
-        except DBAPIError as exc:
+        except (DBAPIError, StorageClosed) as exc:
             origin = driver_origin(exc)
             if is_insufficient_privilege(origin):
                 detail = f"this role may not install the extension ({origin}); {function.missing}"
@@ -403,7 +428,11 @@ class EngineHost(EngineCore):
         once whatever happens to the write that found it. Crossings
         requested while a pass runs coalesce into one more pass, which
         re-lists under its own lock and analyzes only what is still due.
+        A write that lands while the host is being closed starts none:
+        its tables stay due, and a later write asks again.
         """
+        if self._gate.is_shut:
+            return
         if self._analysis is not None and not self._analysis.done():
             self._again = True
             return
@@ -454,15 +483,18 @@ class EngineHost(EngineCore):
         return result.model_copy(update={"errors": [*result.errors, *held]})
 
     async def close(self) -> None:
-        """Dispose the engine; every close releases.
+        """Refuse every later session, wait for the sessions in hand, and dispose the engine.
 
-        No close is one-shot: verbs revive after close and re-mint
-        pools and connections, so each close releases whatever the
-        host holds *now*. Idempotence is by cheapness — a second close
-        finds empty pools and does nothing — never by flag, matching
-        the pools underneath; and nothing records teardown ahead of
-        the awaited dispose returning, so a close cancelled mid-dispose
-        leaves a retry that finishes the job.
+        A closed host stays closed until :meth:`start`. A verb called
+        after the close, or overtaken by it between two of its sessions,
+        is refused and opens nothing. A session in hand runs to its end
+        first, since a dispose beneath one leaves its connection open,
+        or in memory a statement that never ends. So a close is as long
+        as the longest transaction in hand, and a router's
+        ``close_timeout`` bounds the wait: a close cut short there
+        leaves the dispose to the last session in hand. Every close
+        disposes, so a second one finds empty pools and does nothing,
+        and one after a close cancelled mid-dispose finishes the job.
 
         Background work never holds close hostage. A running analysis
         pass is interrupted, not awaited: its cancellation handler stops
@@ -480,19 +512,17 @@ class EngineHost(EngineCore):
         verb's one statement, a ``busy_timeout`` at most when it is a
         ``BEGIN IMMEDIATE``, and a router's ``close_timeout`` bounds the
         wait above that. An interrupted pass loses only its statistics;
-        the table stays due and the next write asks again. The dispose
-        below runs either way, in a ``finally``, and the pass leaves no
+        the table stays due and the next write asks again. The pass leaves no
         interrupt pending on a connection it closes: one would stop
         SQLite's last close from folding the log in and deleting it. A
         pass a close cut short leaves running closes its own connection.
         """
+        self._gate.shut()
         try:
             await self.stop_analysis()
+            await self._gate.emptied()
         finally:
-            # The ready latch falls with its connectivity: the next op re-runs
-            # the idempotent first touch instead of serving off a stale latch.
-            self._ready = False
-            await super().close()
+            await self._gate.dispose_once_empty(super().close)
 
     # -------------------------------------------------------------------
     # Internal helpers
@@ -917,7 +947,7 @@ class EngineHost(EngineCore):
         statement = begin_statement(writer=True, tag=STATISTICS_NAME)
         pooled: PoolProxiedConnection | None = None
         try:
-            async with self.session_factory() as session:
+            async with self._pass_sessions() as session:
                 state.pool = self.engine.sync_engine.pool
                 conn = await session.connection(execution_options={"vfs_writer": True, BEGIN_TAG: STATISTICS_NAME})
                 pooled = _record_of(conn)

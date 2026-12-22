@@ -183,6 +183,22 @@ def verb_ceilings(
         _VERB_CEILINGS.reset(token)
 
 
+@contextmanager
+def no_reply_ceilings() -> Generator[None]:
+    """Lift the ambient row ceiling and every verb ceiling for the duration of this block.
+
+    A door that sends a verb's answer as its reply bounds the verb by them. A tool's
+    own calls answer the tool and are no reply, so the context a tool runs in is made
+    under this block, and only what the tool returns is cut for the door.
+    """
+    rows, verbs = _ROW_CEILING.set(None), _VERB_CEILINGS.set(None)
+    try:
+        yield
+    finally:
+        _VERB_CEILINGS.reset(verbs)
+        _ROW_CEILING.reset(rows)
+
+
 def current_read_budget() -> ReadBudget | None:
     """Return the active shared byte ledger for an in-flight batch ``read``, or ``None``."""
     return _READ_BUDGET.get()

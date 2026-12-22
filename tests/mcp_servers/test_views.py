@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any, cast
 
 import pytest
 
+from tests.mcp_servers.test_directory import FakeOwner, _install_fake, _maps_snapshot
 from tests.support.mcp_http import RecordingServer, status
 from tests.support.per_caller import CountingStore, HeldServer, list_by_caller, token_for
-from vfs import AsyncVirtualFileSystem, Authority, Principal
+from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal
 from vfs.credentials import inbound_token
 from vfs.deadline import Deadline
 from vfs.mcp_servers import owner as owner_module
@@ -372,6 +374,123 @@ async def test_a_batched_read_past_its_deadline_opens_no_later_server(monkeypatc
         assert [e.kind for e in hidden.errors] == [e.kind for e in unconnected.errors]
     finally:
         server.release.set()
+        await fs.close()
+
+
+async def test_a_path_beneath_a_hidden_server_answers_as_an_unconnected_name_past_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = HeldServer()
+    fs, mail, _cal_store = await _two_servers(monkeypatch, server)
+    monkeypatch.setattr(fs, "shell_deadline_ms", lambda: 100)
+    try:
+        await fs.set_posture("/mcp", "none", authority=SYSTEM)
+        await fs.grant("/mcp/cal", "ann", "read", authority=SYSTEM)
+
+        async def _answers(name: str) -> list[list[tuple[str, str, str]]]:
+            """What each broad read says of three paths, *name*'s among them, with *name* written as one word."""
+            paths = [f"/mcp/{name}/tools/x", "/mcp/cal/tools/x", f"/mcp/{name}"]
+            found = (
+                await fs.stat(paths=paths, authority=ANN),
+                await fs.read(paths=paths, authority=ANN),
+                await fs.ls(paths=paths, authority=ANN),
+                await fs.glob("**", paths=paths, authority=ANN),
+                await fs.grep("x", paths=paths, authority=ANN),
+            )
+            return [[(e.kind, str(e.path).replace(name, "_"), e.message) for e in read.errors] for read in found]
+
+        hidden = await _answers("mail")
+        assert all((ErrorKind.timeout, "/mcp/cal/tools/x") in [(k, p) for k, p, _m in read] for read in hidden)
+        assert hidden == await _answers("nowhere")
+        assert mail.asked == []
+    finally:
+        server.release.set()
+        await fs.close()
+
+
+@pytest.mark.parametrize("verb", ["glob", "grep", "stat"])
+async def test_a_hidden_server_costs_one_rights_question_more_than_an_unconnected_name(
+    monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    """However many roots a call names: a question a root would cost a slow read, and tell the two apart by time."""
+    server = RecordingServer()
+    list_by_caller(server)
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    asked: list[int] = []
+    real = storage.rungs_at
+
+    async def _counted(**kwargs: Any) -> Any:
+        asked.append(len(kwargs["paths"]))
+        return await real(**kwargs)
+
+    async def _questions(name: str, who: Authority, count: int) -> list[int]:
+        roots = [f"/mcp/{name}/tools/x{i}" for i in range(count)]
+        asked.clear()
+        if verb == "glob":
+            await fs.glob("**", paths=roots, authority=who)
+        elif verb == "grep":
+            await fs.grep("x", paths=roots, authority=who)
+        else:
+            await fs.stat(paths=roots, authority=who)
+        return list(asked)
+
+    try:
+        await fs.add_mcp("mail", URL, credentials=CountingStore())
+        await fs.set_posture("/mcp", "none", authority=SYSTEM)
+        await fs.grant("/mcp/mail", "ann", "read", authority=SYSTEM)
+        monkeypatch.setattr(storage, "rungs_at", _counted)
+        for count in (2, 1_000):
+            assert await _questions("nowhere", BEN, count) == [count]
+            assert await _questions("mail", BEN, count) == [count, count]
+        assert await _questions("mail", ANN, 1_000) == [1_000, 1_000], "the question before the open, then the read's"
+        assert await _questions("mail", ANN, 1_000) == [1_000], "a live connection asks the read's alone"
+    finally:
+        await fs.close()
+
+
+async def test_one_deadline_bounds_the_opens_of_a_glob_or_grep(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = HeldServer()
+    fs, mail, cal = await _two_servers(monkeypatch, server)
+    monkeypatch.setattr(fs, "shell_deadline_ms", lambda: 100)
+    roots = ["/mcp/mail/tools", "/mcp/cal/tools", "/mcp/mail/prompts"]
+    try:
+        for who, verb in ((ANN, "glob"), (BEN, "grep")):
+            asked = len(mail.asked) + len(cal.asked)
+            timed = await (
+                fs.glob("**", paths=roots, authority=who)
+                if verb == "glob"
+                else fs.grep("x", paths=roots, authority=who)
+            )
+            assert [(e.kind, str(e.path)) for e in timed.errors] == [(ErrorKind.timeout, root) for root in roots], verb
+            assert len(mail.asked) + len(cal.asked) == asked + 1, "the first open spends the bound of both"
+    finally:
+        server.release.set()
+        await fs.close()
+
+
+async def test_a_batched_listing_of_the_head_shows_what_a_listing_of_it_alone_shows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fs, mail, cal = await _two_servers(monkeypatch, RecordingServer())
+    _install_fake(fs, FakeOwner(_maps_snapshot("maps")))
+    anonymous = Authority.anonymous()
+    try:
+        await fs.set_posture("/mcp", "none", authority=SYSTEM)
+        await fs.grant("/mcp/mail/tools", "ann", "list", authority=SYSTEM)
+        await fs.grant("/mcp/maps", "ann", "list", authority=SYSTEM)
+        for posture, shown in (("none", set[str]()), ("list", {"/mcp/cal", "/mcp/mail", "/mcp/maps"})):
+            await fs.set_posture("/mcp", cast("Any", posture), authority=SYSTEM)
+            for who in (ANN, BEN, anonymous, SYSTEM):
+                alone, batched = await fs.ls("/mcp", authority=who), await fs.ls(paths=["/mcp"], authority=who)
+                assert (batched.rows, batched.errors) == (alone.rows, alone.errors), (posture, who)
+                assert shown <= {str(row.path) for row in batched.rows}
+        assert mail.asked == [] and cal.asked == []
+        assert (await fs.ls("/mcp/mail/tools", authority=ANN)).success
+        opened = await fs.ls(paths=["/mcp"], authority=ANN)
+        assert [str(row.path) for row in opened.rows] == ["/mcp/cal", "/mcp/mail", "/mcp/maps"]
+    finally:
         await fs.close()
 
 

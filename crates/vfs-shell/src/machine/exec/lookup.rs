@@ -10,7 +10,9 @@ use super::command::{run_host_outcome, run_library};
 use super::{Ctx, Flow, HostOutcome, absolute};
 use crate::machine::io;
 use crate::machine::shell::Shell;
-use crate::machine::{EntryKind, Fatal, LookupEntry, ProgramKind, Reply, Request, ValueKind};
+use crate::machine::{
+    EntryKind, Fatal, HostError, LookupEntry, ProgramKind, Reply, Request, ValueKind,
+};
 
 /// Why an existing path could not be executed (status 126).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +51,8 @@ pub enum LookupOutcome {
         candidates: Vec<String>,
         entries: Vec<LookupEntry>,
     },
+    /// The one path a word with a slash names goes through a file.
+    NotADirectory,
     Refused {
         status: i32,
         message: String,
@@ -142,6 +146,7 @@ pub async fn lookup_candidates(
             })
         }
         Reply::Refused { status, message } => Ok(LookupOutcome::Refused { status, message }),
+        Reply::Error(HostError::NotADirectory) => Ok(LookupOutcome::NotADirectory),
         Reply::Error(error) => Ok(LookupOutcome::Refused {
             status: 126,
             message: error.message().to_owned(),
@@ -193,6 +198,7 @@ pub async fn lookup_all_runnable(
             }
             Ok(Runnable::Found(found))
         }
+        LookupOutcome::NotADirectory => Ok(Runnable::Found(Vec::new())),
         LookupOutcome::Refused { message, .. } => Ok(Runnable::Refused(message)),
     }
 }
@@ -211,7 +217,8 @@ pub async fn lookup_first_runnable(
     )
 }
 
-/// Send one `Execute` request and drive its `Feed` loop to completion.
+/// Send one `Execute` request and drive its `Feed` loop to completion. What runs may read or
+/// append to a file this line still writes, so the bytes held for every open file are written first.
 pub async fn execute_request(
     sh: &mut Shell,
     label: &str,
@@ -220,6 +227,7 @@ pub async fn execute_request(
     interpreter: bool,
     arg0: Option<String>,
 ) -> Result<ExecOutcome, Flow> {
+    sh.sync_path("/").await?;
     let timeout_ms = sh.bounds.min_left();
     let key = sh.key();
     let request = Request::Execute {
@@ -315,6 +323,9 @@ pub async fn resolve_and_execute(
             candidates,
             entries,
         } => (candidates, entries),
+        LookupOutcome::NotADirectory => {
+            return Ok(ExecOutcome::NotRunnable(NotRunnableReason::NotDir));
+        }
         LookupOutcome::Refused { status, message } => {
             return Ok(ExecOutcome::Refused { status, message });
         }

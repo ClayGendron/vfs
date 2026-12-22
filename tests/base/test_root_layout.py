@@ -44,8 +44,8 @@ DEV_STREAMS = ("/dev/null", "/dev/stderr", "/dev/stdin", "/dev/stdout")
 # ---------------------------------------------------------------------------
 
 
-async def test_ls_root_shows_the_four_views_to_system_and_named_caller_under_none_posture() -> None:
-    """Mutant: withhold the four view rows or check rights on them, and ann under posture none sees no views."""
+async def test_ls_root_shows_the_three_listed_views_to_system_and_named_caller_under_none_posture() -> None:
+    """Mutant: withhold the three view rows or check rights on them, and ann under posture none sees no views."""
     fs = AsyncVirtualFileSystem()
     assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
 
@@ -198,6 +198,32 @@ async def test_every_mutation_refused_at_the_trash_view_says_the_one_view_refusa
         for coro in calls:
             res = await coro
             assert [(e.kind, str(e.path), e.message) for e in res.errors] == [(ErrorKind.invalid, target, words)]
+    await fs.close()
+
+
+async def test_the_grant_verbs_are_refused_at_a_view_that_judges_no_right() -> None:
+    """Mutant: store a posture at /dev that no read of the view asks, and answer it as set."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+    stmts = recorded(storage)
+    for target in ("/dev", "/dev/null", "/proc", "/proc/mounts"):
+        view = "/" + target.split("/")[1]
+        for coro in (
+            fs.grant(target, "ann", "read", authority=SYSTEM),
+            fs.revoke(target, "ann", authority=SYSTEM),
+            fs.set_posture(target, "none", authority=SYSTEM),
+            fs.grants(target, authority=SYSTEM),
+        ):
+            res = await coro
+            assert [(e.kind, str(e.path)) for e in res.errors] == [(ErrorKind.invalid, target)]
+            assert f"no right is stored beneath '{view}'" in res.errors[0].message
+    assert stmts == []
+
+    # A connected server is shown by the rights at its path, so /mcp takes them; so does /dev inside a mount.
+    await fs.add_mount(InMemoryStorage(), "/data", authority=SYSTEM)
+    for target in ("/mcp", "/mcp/gh", "/data/dev"):
+        assert (await fs.set_posture(target, "none", authority=SYSTEM)).success
     await fs.close()
 
 
@@ -566,7 +592,9 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
         e.kind for e in (await fs.restore("/trash/mcp/gone.md", to="/docs/escaped.md", authority=SYSTEM)).errors
     ] == [ErrorKind.invalid]
     assert (await fs.ls("/trash", authority=SYSTEM)).paths == ("/trash/docs/gone.md",)
-    assert (await fs.tree("/trash", authority=SYSTEM)).paths == ("/trash/docs/gone.md",)
+    assert (await fs.tree("/trash", authority=SYSTEM)).paths == ("/trash/docs", "/trash/docs/gone.md")
+    for above in ("/trash/mcp", "/trash/trash"):
+        assert [e.kind for e in (await fs.stat(above, authority=SYSTEM)).errors] == [ErrorKind.not_found]
     assert (await fs.glob("**", paths=("/trash",), authority=SYSTEM)).paths == ("/trash", "/trash/docs/gone.md")
     assert (await fs.grep("gone", paths=("/trash",), authority=SYSTEM)).paths == ()
     assert (await fs.search("gone", paths=("/trash",), authority=SYSTEM)).paths == ()
@@ -650,6 +678,8 @@ async def test_shadowed_probe_seeks_four_keys_whatever_the_corpus(env_var: str |
     async with _root_storage(env_var, tmp_path) as storage:
         costs = []
         for start, end in ((0, 1_000), (1_000, 8_000)):
+            # The file system of the step before closed the storage it was given.
+            assert (await storage.first_touch()).success
             entries = [Entry(path=Path(f"/docs/f{i:05}.md"), content="x") for i in range(start, end)]
             assert (await storage.write(entries=entries, parents=True)).success
             costs.append(await _shadowed_probe_cost(storage, tmp_path / "root.db"))

@@ -80,7 +80,7 @@ def bare_file(path: Path) -> EntryRow:
     return EntryRow.model_validate({"path": path, "kind": "file", "populated": BARE_FIELDS})
 
 
-# The four listed root views, merged as bare rows into ``ls /`` and ``tree /`` at zero statement cost.
+# The three listed root views, merged as bare rows into ``ls /`` and ``tree /`` at zero statement cost.
 LISTED_VIEW_ROWS: Final[tuple[EntryRow, ...]] = tuple(bare_directory(Path(f"/{name}")) for name in LISTED_VIEW_NAMES)
 # The bare rows listed by ``ls /dev`` and ``tree /dev``, in byte order.
 DEV_STREAM_ROWS: Final[tuple[EntryRow, ...]] = tuple(bare_file(Path(f"/dev/{name}")) for name in DEV_STREAMS)

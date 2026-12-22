@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from enum import Enum
 from typing import Any, Literal
 
@@ -441,6 +442,13 @@ def test_each_refusal_names_the_option_and_never_the_value() -> None:
     assert t_no_arr.usage_line in ref_surplus.stderr
     assert secret not in ref_surplus.stderr
 
+    # An unknown option is echoed up to a length, and named by its place past it, so no word is echoed whole.
+    longest = "x" * 200
+    ref_named = bind_words(table, ["ok", f"--{longest}"], stdin_connected=False)
+    assert isinstance(ref_named, BindRefusal) and ref_named.reason == f"unknown option --{longest}"
+    ref_long = bind_words(table, ["ok", f"--{longest}x"], stdin_connected=False)
+    assert isinstance(ref_long, BindRefusal) and ref_long.reason == "unknown option at argument 2"
+
     # --force -- false binds false as an operand (after --).
     r_after = bind_words(table, ["--force", "--", "false", "a.md"], stdin_connected=False)
     assert isinstance(r_after, BoundWords)
@@ -618,6 +626,67 @@ def test_schema_variants_overflows_enums_and_operand_errors() -> None:
     assert "argument 1 (--cnt)" in rop_bad.stderr
     assert isinstance(rarr_bad := bind_words(table, ["1", "bad-item"], stdin_connected=False), BindRefusal)
     assert "argument 2 (--arr-ints)" in rarr_bad.stderr
+
+
+def test_a_refusal_of_connected_input_names_the_word_that_took_its_place() -> None:
+    """Mutant: say only that the input was not read, or name an argument the input was not meant for."""
+    schema = _schema_from_fields(text=(str, ...), pattern=(str, ...), limit=(int, 0))
+    pinned = BindingTable.from_schema("find", schema, stdin_property="text")
+
+    def reason(table: BindingTable, *words: str) -> str:
+        refused = bind_words(table, words, stdin_connected=True)
+        assert isinstance(refused, BindRefusal), words
+        assert refused.stderr.startswith(f"find: {refused.reason}\n"), words
+        return refused.reason
+
+    unread = "standard input was not read"
+    assert reason(pinned, "foo") == f"{unread}: argument 1 was bound to --text, which takes it"
+    assert reason(pinned, "--limit", "3", "foo", "bar") == f"{unread}: argument 3 was bound to --text, which takes it"
+    # An option that names the argument is the caller's own choice, and says nothing the caller did not write.
+    assert reason(pinned, "--text", "foo", "--pattern", "bar") == unread
+    # Where the host named no parameter for the input, no one argument was meant for it.
+    assert reason(BindingTable.from_schema("find", schema), "foo", "bar") == unread
+    # An array takes every operand that is left, and the first of them is named.
+    many = BindingTable.from_schema("find", _schema_from_fields(files=(list[str], ...)), stdin_property="files")
+    assert reason(many, "a", "b") == f"{unread}: argument 1 was bound to --files, which takes it"
+    # With the pinned argument left alone the input is bound, by the same rule as before.
+    bound = bind_words(pinned, ["--pattern", "foo"], stdin_connected=True)
+    assert isinstance(bound, BoundWords) and bound.stdin_target is pinned.properties["text"]
+
+
+def test_a_pinned_input_with_no_option_is_named_by_its_parameter() -> None:
+    """Mutant: print ``None`` where the parameter has no option spelling."""
+    schema = {"type": "object", "properties": {"größe": {"type": "string"}}, "required": ["größe"]}
+    refused = bind_words(BindingTable.from_schema("t", schema, stdin_property="größe"), ["x"], stdin_connected=True)
+    assert isinstance(refused, BindRefusal)
+    assert refused.reason == "standard input was not read: argument 1 was bound to größe, which takes it"
+
+
+def test_a_number_a_float_cannot_hold_stays_a_word_where_a_string_is_taken() -> None:
+    """Mutant: round a Decimal's digits through a float, or hand every number of a union over as text."""
+    schema = _schema_from_fields(
+        price=(Decimal, Decimal(0)), prices=(list[Decimal], []), loose=(float | str, 0.0), wild=(Any, None)
+    )
+    table = BindingTable.from_schema("pay", schema)
+
+    def value(*words: str) -> Any:
+        bound = bind_words(table, words, stdin_connected=False)
+        assert isinstance(bound, BoundWords), words
+        [only] = bound.values.values()
+        return only
+
+    # A digit a float would lose, a magnitude it would flush to zero, and an exponent past Decimal's own limits.
+    for word in ("100000000000000000.01", "0.1234567890123456789012", "-1e-400", f"1e-{10**19}"):
+        assert value("--price", word) == word and value("--loose", word) == word
+        assert value("--prices", word) == [word]
+    # A number a float holds is a number still, and a whole one is exact at any size.
+    for word, number in (("19.90", 19.9), ("1e5", 100_000.0), ("-0.0", -0.0), ("0.1", 0.1)):
+        for option in ("--price", "--loose"):
+            got = value(option, word)
+            assert type(got) is float and got == number, (option, word)
+    assert value("--price", "9" * 40) == 10**40 - 1
+    # With no type named there is no string to fall back on, so the JSON value is taken.
+    assert value("--wild", "0.1234567890123456789012") == 0.12345678901234568
 
 
 def test_part6_review_regressions() -> None:

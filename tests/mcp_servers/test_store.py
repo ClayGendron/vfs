@@ -219,12 +219,12 @@ async def test_a_refused_credential_is_reported_to_the_store_once(
     fs, server = await _mail(monkeypatch, store)
     try:
         assert (await fs.exec(TOOL, authority=ANN)).success
+        standing = fs._mcp.pools["mail"].live_owner(ANN)
         server.override["tools/call"] = status(403)
         forbidden = await fs.exec(TOOL, authority=ANN)
-        assert forbidden.errors[0].kind != ErrorKind.permission_denied or not forbidden.errors[0].message.endswith(
-            CALLER_REFUSED_DETAIL
-        )
+        assert not forbidden.success and not forbidden.errors[0].message.endswith(CALLER_REFUSED_DETAIL)
         assert store.rejected_with == []
+        assert standing is not None and fs._mcp.pools["mail"].live_owner(ANN) is standing
     finally:
         await fs.close()
 

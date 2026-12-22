@@ -640,7 +640,7 @@ class TestFirstTouch:
         assert stored_default == 365
         await default_storage.close()
 
-        # Seeded override, set_history_days + close + revive emits no spurious warning.
+        # Seeded override, set_history_days + close + start emits no spurious warning.
         url = _fresh_url(tmp_path)
         s = DatabaseStorage(url=url, history_days=_Days(180))
         assert type(s._host.history_days) is int and s._host.history_days == 180
@@ -649,7 +649,7 @@ class TestFirstTouch:
             assert (await s.set_history_days(_Days(60))).success is True
             assert type(s._host.history_days) is int and s._host.history_days == 60
             await s.close()
-            assert (await s.stat(path=Path("/"))).success is True
+            assert (await s.first_touch()).success is True
         assert [r for r in caplog.records if "history_days" in r.getMessage()] == []
         async with s._host.engine.connect() as conn:
             assert (await conn.execute(select(s._host.tables.meta.c.history_days))).scalar_one() == 60
@@ -659,13 +659,13 @@ class TestFirstTouch:
             with pytest.raises(ValueError, match="history_days"):
                 await s.set_history_days(bad)
 
-        # A mismatching storage warns at most once across close() + revive cycles and obeys stored value.
+        # A mismatching storage warns at most once across close() + start cycles and obeys stored value.
         caplog.clear()
         mismatch = DatabaseStorage(url=url, history_days=14)
         with caplog.at_level(logging.WARNING, logger="vfs.storage.backends.database.engine"):
             assert (await mismatch.first_touch()).success is True
             await mismatch.close()
-            assert (await mismatch.stat(path=Path("/"))).success is True
+            assert (await mismatch.first_touch()).success is True
         warnings = [r for r in caplog.records if "history_days" in r.getMessage()]
         assert len(warnings) == 1
         assert "60" in warnings[0].getMessage() and "14" in warnings[0].getMessage()
@@ -1313,12 +1313,13 @@ class TestLifecycle:
         await storage.close()
         await storage.close()
 
-    async def test_every_close_releases_what_revival_re_minted(self, tmp_path) -> None:
-        # close → verb → close: the revived verb re-mints connections,
+    async def test_every_close_releases_what_a_start_re_minted(self, tmp_path) -> None:
+        # close → start → close: the start re-mints connections,
         # and the second close must release them — close is never one-shot.
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
         assert (await storage.first_touch()).success is True
         await storage.close()
+        assert (await storage.first_touch()).success is True
         result = await storage.stat(path=Path("/"))
         assert result.success is True
         pool = storage._host.engine.sync_engine.pool
@@ -1404,9 +1405,10 @@ class TestWhereAnAttemptRuns:
             ran.append(asyncio.current_task())
 
         await host.with_retry(attempt)
-        session = host.session_factory()
+        async with host.session_factory() as entered:
+            kind = type(entered.sync_session)
         assert ran != [asyncio.current_task()]
-        assert (type(session.sync_session), listeners(host.engine.sync_engine)) == (AttemptSession, 1)
+        assert (kind, listeners(host.engine.sync_engine)) == (AttemptSession, 1)
         await host.close()
 
     async def test_off_sqlite_an_attempt_runs_in_its_callers_task_on_plain_sessions(
@@ -1422,9 +1424,10 @@ class TestWhereAnAttemptRuns:
             ran.append(asyncio.current_task())
 
         await host.with_retry(attempt)
-        session = host.session_factory()
+        async with host.session_factory() as entered:
+            kind = type(entered.sync_session)
         assert ran == [asyncio.current_task()]
-        assert (type(session.sync_session), listeners(host.engine.sync_engine)) == (Session, 0)
+        assert (kind, listeners(host.engine.sync_engine)) == (Session, 0)
         await host.close()
 
 

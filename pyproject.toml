@@ -34,7 +34,8 @@ classifiers = [
 ]
 dependencies = [
     "pydantic>=2.0",
-    "sqlalchemy[asyncio]>=2.0",
+    # 2.0.46 is the first release whose aiosqlite connection can be closed with no event loop to await on.
+    "sqlalchemy[asyncio]>=2.0.46",
     "aiosqlite>=0.20",
     "unidiff>=0.7",
     "pyyaml>=6.0.3",

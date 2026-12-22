@@ -891,7 +891,7 @@ async def test_bash_of_a_text_past_the_source_budget_is_137() -> None:
 
 
 async def test_the_nth_lookup_or_call_ends_a_line_and_a_feed_does_not() -> None:
-    """Each Lookup and Execute draws 1 verb_call; Feed draws 0 even across 1 MiB of piped input."""
+    """Each Lookup and Execute draws 1 verb_call; Feed draws 0 even across 1 MiB of piped input, and Drop 0."""
     fs = AsyncVirtualFileSystem()
     try:
         assert (
@@ -910,6 +910,13 @@ async def test_the_nth_lookup_or_call_ends_a_line_and_a_feed_does_not() -> None:
         assert r2.exit_code == 137
         r3 = await fs.cli("PATH=/work s.sh", limits={"verb_calls": 3}, authority=ANN)
         assert (r3.success, r3.exit_code) == (True, 0)
+
+        # A Drop draws none: the two of the script suffice where its reader has gone.
+        assert (
+            await fs.write(path="/work/loud.sh", content="echo a; echo b >&2; echo c\n", executable=True, authority=ANN)
+        ).success
+        r_drop = await fs.cli("/work/loud.sh | :", limits={"verb_calls": 2}, authority=ANN)
+        assert (r_drop.success, r_drop.exit_code) == (True, 0)
 
         # 1 MiB piped across many Feed requests draws 0 verb_calls for Feed (verb_calls=2 suffices for /work/s.sh).
         r_feed = await fs.cli(
@@ -1507,5 +1514,121 @@ async def test_a_servers_tool_takes_connected_input(monkeypatch: pytest.MonkeyPa
 
         run = await fs.cli("printf 'hello' | PATH=/mcp/txt/tools:$PATH upper", authority=ANN)
         assert (run.success, run.exit_code, run.stdout) == (True, 0, "HELLO\n")
+    finally:
+        await fs.close()
+
+
+async def test_a_command_the_line_stops_reading_is_held_no_longer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A script or a program of the host whose reader has gone leaves none of its output held on the host."""
+    runners: list[Any] = []
+    for name in ("ExecRunner", "ProgramRunner"):
+        original = getattr(host_components, name)
+
+        def made(*args: Any, _original: Any = original, **kwargs: Any) -> Any:
+            runners.append(_original(*args, **kwargs))
+            return runners[-1]
+
+        monkeypatch.setattr(host_module, name, made)
+    held: list[int] = []
+
+    @tool
+    def look() -> None:
+        """Count what the host holds for the commands before this one."""
+        held.append(sum(len(runner._running) + len(runner._reading) for runner in runners))
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        fs.add_tool(look)
+        loud = "for i in 1 2 3; do echo out$i; echo err$i >&2; done\n"
+        assert (
+            await fs.write(path="/work/loud.sh", content=loud, parents=True, executable=True, authority=ANN)
+        ).success
+        # A second version leaves `versions -n1` more to say on its other stream.
+        assert (await fs.write(path="/work/loud.sh", content=f"{loud}:\n", executable=True, authority=ANN)).success
+        for line, said in (
+            ("./loud.sh; look", "out1\nout2\nout3\n"),
+            ("./loud.sh | head -n1; look", "out1\n"),
+            ("bash loud.sh | :; look", ""),
+            ("versions -n1 loud.sh | :; look", ""),
+        ):
+            runners.clear()
+            run = await fs.cli(line, cwd="/work", authority=ANN)
+            assert (run.exit_code, run.stdout) == (0, said), (line, run.stderr)
+            assert held.pop() == 0, line
+    finally:
+        await fs.close()
+
+
+async def test_a_script_reads_what_the_line_has_written_to_a_file_it_still_has_open() -> None:
+    """A script run by path, by name on PATH, and by ``bash FILE`` finds an open file's bytes in order, as in bash."""
+    fs = AsyncVirtualFileSystem()
+    try:
+        for name, content in (("step.sh", "echo detail >> log.txt\n"), ("count.sh", 'grep -c . "$1"\n')):
+            assert (
+                await fs.write(path=f"/work/{name}", content=content, parents=True, executable=True, authority=ANN)
+            ).success
+        for line, stdout, stderr in (
+            ("{ echo start; ./step.sh; echo end; } >> log.txt; cat log.txt", "start\ndetail\nend\n", ""),
+            ("{ echo a; echo b; ./count.sh out.txt >&2; } > out.txt", "", "2\n"),
+            ("{ echo a; echo b; PATH=/work count.sh by_name.txt >&2; } > by_name.txt", "", "2\n"),
+            ("{ echo 'echo hi'; bash made.sh >&2; } > made.sh", "", "hi\n"),
+        ):
+            run = await fs.cli(line, cwd="/work", authority=ANN)
+            assert (run.exit_code, run.stdout, run.stderr) == (0, stdout, stderr), line
+    finally:
+        await fs.close()
+
+
+async def test_wide_candidates_are_judged_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Candidates of 64 KiB or more in all are judged in one hop to the offload pool, and fewer bytes in none."""
+    hops = 0
+    original = host_components.call_offloaded
+
+    async def counted(pool: Any, work: Any) -> Any:
+        nonlocal hops
+        hops += 1
+        return await original(pool, work)
+
+    monkeypatch.setattr(host_components, "call_offloaded", counted)
+    fs = AsyncVirtualFileSystem()
+    try:
+        assert (
+            await fs.write(path="/work/s.sh", content="echo ran\n", parents=True, executable=True, authority=ANN)
+        ).success
+        wide = "/" + "d" * host_components.LIST_OFFLOAD_BYTES
+        for path, taken in (("/bin:/work", 0), (f"{wide}:/work", 1)):
+            hops = 0
+            run = await fs.cli(f"PATH={path} s.sh", authority=ANN)
+            assert (run.exit_code, run.stdout, hops) == (0, "ran\n", taken)
+    finally:
+        await fs.close()
+
+
+async def test_a_word_through_a_file_is_not_a_directory() -> None:
+    """A path through a file is 126 where a slash word names it, and a miss on PATH, for ``type``, and where hidden."""
+    fs = AsyncVirtualFileSystem()
+    try:
+        for name in ("s.sh", "hid.sh"):
+            assert (
+                await fs.write(
+                    path=f"/work/{name}", content="echo ran\n", parents=True, executable=True, authority=SYSTEM
+                )
+            ).success
+        assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+        assert (await fs.set_posture("/work/hid.sh", "none", authority=SYSTEM)).success
+        for who in (ANN, ANON):
+            for line, said, status in (
+                ("./s.sh/x", "bash: line 1: ./s.sh/x: Not a directory\n", 126),
+                ("env ./s.sh/x", "env: ‘./s.sh/x’: Not a directory\n", 126),  # noqa: RUF001
+                ("timeout 5 ./s.sh/x", "timeout: failed to run command ‘./s.sh/x’: Not a directory\n", 126),  # noqa: RUF001
+                ("echo a | xargs ./s.sh/x", "xargs: failed to run command ‘./s.sh/x’: Not a directory\n", 126),  # noqa: RUF001
+                ("type ./s.sh/x", "bash: line 1: type: ./s.sh/x: not found\n", 1),
+                ("PATH=/work/s.sh x", "bash: line 1: x: command not found\n", 127),
+                ("PATH=/work/s.sh type x", "bash: line 1: type: x: not found\n", 1),
+                ("./hid.sh/x", "bash: line 1: ./hid.sh/x: No such file or directory\n", 127),
+                ("./abs.sh/x", "bash: line 1: ./abs.sh/x: No such file or directory\n", 127),
+            ):
+                run = await fs.cli(line, cwd="/work", authority=who)
+                assert (run.stderr, run.exit_code, run.stdout, run.errors) == (said, status, "", []), (who, line)
     finally:
         await fs.close()

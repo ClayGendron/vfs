@@ -30,14 +30,16 @@ import asyncio
 import re
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any, ClassVar, NamedTuple, Protocol, cast
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Protocol, cast
 
 import pytest
 from sqlalchemy import delete as sql_delete
 from sqlalchemy import insert, select, update
 from ulid import ULID
 
+from tests.support.cancelled_callers import turns_of_the_loop
 from tests.support.documents import docx_bytes, pdf_bytes, pptx_bytes, xlsx_bytes
+from tests.support.kernel_store import Connections
 from tests.support.oracles import glob as glob_oracle
 from tests.support.oracles import graph_walk, meeting_subgraph
 from tests.support.plan_store import (
@@ -71,7 +73,7 @@ from vfs.models import (
 )
 from vfs.paths import TRASH_ROOT, TRASH_VIEW, Path
 from vfs.pattern_matching import ScopeChannel, canonical_pattern, composed_pattern, escape_glob
-from vfs.results import ErrorKind, Graph, Ranking, Rows, Severity
+from vfs.results import ErrorKind, Graph, Outcome, Ranking, Rows, Severity
 from vfs.storage import (
     TRAIT_KEYS,
     TRAIT_VALUES,
@@ -86,13 +88,16 @@ from vfs.storage import (
     SupportsTraits,
     SupportsTraversal,
 )
-from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.backends.database.dialects import op_execution_options
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.replace import EditOperation
 from vfs.vid import ABSENT
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 needs = pytest.mark.needs
 """Ops a test requires; the gate fixture skips when capabilities lack any."""
@@ -139,6 +144,18 @@ async def _impatient(storage: ConformanceBackend) -> ConformanceBackend:
         pytest.skip("backend declares no retention window")
     assert (await set_trash_days(0)).success is True
     return storage
+
+
+# What a closed storage answers, in every backend's words the same.
+_IS_CLOSED = "Backend unavailable: the storage is closed; its host starts it again with first_touch()"
+
+
+def _starter_of(storage: ConformanceBackend) -> Callable[[], Awaitable[Outcome]]:
+    """The backend's explicit start, the one way back from ``close()``; backends without one skip these rows."""
+    start = getattr(storage, "first_touch", None)
+    if start is None:
+        pytest.skip("backend declares no start of its own")
+    return start
 
 
 def _rebuilder_of(storage: ConformanceBackend) -> SupportsRebuild:
@@ -1279,11 +1296,14 @@ class StorageContract:
             )
             return [tuple(str(o.path) for o in (await call).rows) for call in calls]
 
-        assert await shown() == [("/.vfs/trash/d/a.txt",)] * 3
+        # /d was never deleted, so the tree alone names it, as the directory above the row.
+        row = "/.vfs/trash/d/a.txt"
+        once = [(row,), ("/.vfs/trash/d", row), (row,)]
+        assert await shown() == once
         assert (await storage.restore(path=Path("/d/a.txt"))).success is True
         aside = await storage.move(operations=[ResolvedPair(src=Path("/d/a.txt"), dest=Path("/d/three.txt"))])
         assert aside.success is True
-        assert await shown() == [("/.vfs/trash/d/a.txt",)] * 3
+        assert await shown() == once
         assert await _rows_at(storage, "/d/a.txt") == (0, 2)
 
     @needs("write", "delete", "move", "mkdir", "ls")
@@ -1309,6 +1329,39 @@ class StorageContract:
                 break
             after = page.next_after
         assert paged == expected
+
+    @needs("write", "delete", "stat", "ls", "tree")
+    async def test_a_path_above_a_deleted_row_is_a_directory_of_the_trash(self, storage: ConformanceBackend) -> None:
+        # Two files are deleted alone beneath a live /é; one name is another's directory with a byte below "/" after it.
+        made = [_file("/é/ü%_/ö.txt", "a"), _file("/é/ü%_.txt", "b"), _file("/é/ü%_/kept.txt", "c")]
+        assert (await storage.write(entries=made, parents=True)).success is True
+        for path in ("/é/ü%_/ö.txt", "/é/ü%_.txt"):
+            assert (await storage.delete(path=Path(path))).success is True
+        head = "/.vfs/trash"
+        for path in (f"{head}/é", f"{head}/é/ü%_"):
+            [row] = (await storage.stat(path=Path(path))).rows
+            assert (str(row.path), row.kind, row.populated) == (path, "directory", {"path", "kind"})
+        children = [f"{head}/é/ü%_", f"{head}/é/ü%_.txt"]
+        assert [str(o.path) for o in (await storage.ls(path=Path(f"{head}/é"))).rows] == children
+        first = await storage.ls(path=Path(f"{head}/é"), limit=1)
+        assert [str(o.path) for o in first.rows] == children[:1] and first.next_after == children[0]
+        rest = await storage.ls(path=Path(f"{head}/é"), after=first.next_after, limit=1)
+        assert [str(o.path) for o in rest.rows] == children[1:] and rest.next_after is None
+        beneath = [*children, f"{head}/é/ü%_/ö.txt"]
+        for root, expected in ((head, [f"{head}/é", *beneath]), (f"{head}/é", beneath)):
+            assert [str(o.path) for o in (await storage.tree(path=Path(root))).rows] == expected
+            paged: list[str] = []
+            after: Path | None = None
+            while True:
+                page = await storage.tree(path=Path(root), after=after, limit=1)
+                paged += [str(o.path) for o in page.rows]
+                if (after := page.next_after) is None:
+                    break
+            assert paged == expected
+        for ghost in (f"{head}/é/nope", f"{head}/é/ü"):
+            assert [(e.kind, e.path) for e in (await storage.stat(path=Path(ghost))).errors] == [
+                (ErrorKind.not_found, ghost)
+            ]
 
     @needs("write", "delete", "stat", "read", "ls", "tree", "glob", "grep")
     async def test_a_trash_view_row_reports_its_trash_path(self, storage: ConformanceBackend) -> None:
@@ -3877,25 +3930,107 @@ class StorageContract:
         assert (await storage.stat(path=copied)).success is False
 
     # ------------------------------------------------------------------
-    # Lifecycle — close releases resources, never service
+    # Lifecycle — a closed storage stays closed until its host starts it
     # ------------------------------------------------------------------
 
-    @needs("write", "glob", "grep")
-    async def test_pattern_search_serves_after_close(self, storage: ConformanceBackend) -> None:
-        """A verb called after ``close()`` re-establishes what it needs and
-        returns a classified answer — grep exactly like its siblings,
-        whatever hidden pools it holds. Durability across close is the
-        backend's own story; the contract here is service: both verbs
-        succeed, and their answers agree with each other."""
-        assert (await storage.write(entries=[Entry(path=Path("/held.txt"), content="needle body")])).success is True
-        warm = await storage.grep(pattern="needle")
-        assert warm.success is True
+    @needs("write", "delete", "glob", "grep")
+    async def test_a_closed_storage_refuses_every_verb_until_its_host_starts_it(
+        self, storage: ConformanceBackend
+    ) -> None:
+        """Guards a verb that opens a closed storage again, and a start that leaves it closed.
+
+        Whether the files are there after the start is the backend's own story; the contract is service.
+        """
+        held = Path("/held.txt")
+        entries = [Entry(path=held, content="needle body")]
+        assert (await storage.write(entries=entries)).success is True
+        assert (await storage.grep(pattern="needle")).success is True
         await storage.close()
+        connections = Connections(cast("DatabaseStorage", storage))
+        answers = [
+            await storage.stat(path=held),
+            await storage.read(path=held),
+            await storage.ls(path=Path("/")),
+            await storage.glob(patterns=("*.txt",)),
+            await storage.grep(pattern="needle"),
+            await storage.write(entries=entries),
+            await storage.delete(path=held),
+        ]
+        assert [[error.kind for error in answer.errors] for answer in answers] == [[ErrorKind.backend_unavailable]] * 7
+        assert {answer.errors[0].message for answer in answers} == {_IS_CLOSED}
+        await storage.close()
+        assert connections.opened == []
+        assert (await _starter_of(storage)()).success is True
         globbed = await storage.glob(patterns=("*.txt",))
         assert globbed.success is True, globbed.errors
         grepped = await storage.grep(pattern="needle")
         assert grepped.success is True, grepped.errors
         assert sorted(str(o.path) for o in grepped.rows) == sorted(str(o.path) for o in globbed.rows)
+
+    @needs("write", "glob", "grep")
+    @pytest.mark.parametrize("verb", ["stat", "read", "glob", "grep", "write"])
+    async def test_a_verb_a_close_overtakes_is_refused_and_opens_nothing(
+        self, storage: ConformanceBackend, verb: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards a verb past its first touch as the close lands: the session it asks for next opened the database."""
+        held = Path("/held.txt")
+        assert (await storage.write(entries=[Entry(path=held, content="needle body")])).success is True
+        verbs: dict[str, Callable[[], Awaitable[Any]]] = {
+            "stat": lambda: storage.stat(path=held),
+            "read": lambda: storage.read(path=held),
+            "glob": lambda: storage.glob(patterns=("*.txt",)),
+            "grep": lambda: storage.grep(pattern="needle"),
+            "write": lambda: storage.write(entries=[Entry(path=Path("/late.txt"), content="late")]),
+        }
+        host = cast("Any", storage)._host
+        ready, past, closed = host.ensure_ready, asyncio.Event(), asyncio.Event()
+
+        async def overtaken() -> Any:
+            refusal = await ready()
+            past.set()
+            await closed.wait()
+            return refusal
+
+        monkeypatch.setattr(host, "ensure_ready", overtaken)
+        call = asyncio.ensure_future(verbs[verb]())
+        await past.wait()
+        await storage.close()
+        connections = Connections(cast("DatabaseStorage", storage))
+        closed.set()
+        answer = await call
+        assert [(error.kind, error.message) for error in answer.errors] == [(ErrorKind.backend_unavailable, _IS_CLOSED)]
+        assert connections.opened == []
+
+    @needs("write")
+    async def test_a_close_waits_for_the_transaction_in_hand_and_no_later_one_begins(
+        self, storage: ConformanceBackend
+    ) -> None:
+        """Guards a close that disposes the engine beneath a transaction: its connection is left open, or never ends."""
+        connections = Connections(cast("DatabaseStorage", storage))
+        assert (await storage.write(entries=[Entry(path=Path("/warm.txt"), content="warm")])).success is True
+        inside, release = asyncio.Event(), asyncio.Event()
+
+        async def hold() -> None:
+            inside.set()
+            await release.wait()
+
+        returned: list[str] = []
+        with seams.installed("write:before-apply", hold):
+            call = asyncio.ensure_future(storage.write(entries=[Entry(path=Path("/in-hand.txt"), content="x")]))
+            await inside.wait()
+            before = len(connections.opened)
+            closing = asyncio.ensure_future(storage.close())
+            closing.add_done_callback(lambda _task: returned.append("close"))
+            call.add_done_callback(lambda _task: returned.append("write"))
+            await turns_of_the_loop()
+            late = await storage.stat(path=Path("/warm.txt"))
+            assert returned == []
+            release.set()
+            landed = await call
+            await closing
+        assert landed.success is True, landed.errors
+        assert [error.kind for error in late.errors] == [ErrorKind.backend_unavailable]
+        assert (returned, len(connections.opened), connections.open) == (["write", "close"], before, 0)
 
     # ------------------------------------------------------------------
     # rebuild — the embed step, on every leg through the hashing provider

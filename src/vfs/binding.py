@@ -17,6 +17,7 @@ import re
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, NoReturn
 
@@ -29,7 +30,7 @@ StdinKind = Literal["string", "base64", "array", "object"]
 # Option names reserved for the tool harness itself; properties of these names have no option.
 RESERVED_OPTIONS: Final[frozenset[str]] = frozenset({"help", "json"})
 
-# Manual line shown after Usage: when the host did not pin a stdin= parameter.
+# Manual line shown after Usage: where no stdin= parameter is pinned and a required argument can take input.
 INPUT_HINT_LINE: Final = (
     "Input: bound to the one required argument the words leave unset, where it is text, base64, an array or an object."
 )
@@ -37,6 +38,9 @@ INPUT_HINT_LINE: Final = (
 # Grammar for usable option names and alias split boundaries.
 _USABLE_NAME_RE: Final = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]*\Z", re.ASCII)
 _ALIAS_BOUNDARY_RE: Final = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", re.ASCII)
+
+# The longest unknown option a refusal names by its text; a longer one is named by its place.
+_NAMED_OPTION_CHARS: Final = 200
 
 # JSON number grammar patterns.
 _INTEGER_RE: Final = re.compile(r"\A-?(?:0|[1-9][0-9]*)\Z", re.ASCII)
@@ -277,7 +281,7 @@ def bind_words(
     if stdin_connected:
         stdin_target = _waiting_stdin_property(table, parsed.set_props)
         if stdin_target is None:
-            return table.format_refusal("standard input was not read")
+            return table.format_refusal(_unread_input_reason(table, parsed))
 
     return BoundWords(values=parsed.values, file_reads=tuple(parsed.file_reads), stdin_target=stdin_target)
 
@@ -315,6 +319,7 @@ class _ParsedOptions(NamedTuple):
     array_options: dict[str, list[Any]]
     file_reads: list[FileReadRequest]
     operands: list[tuple[int, str]]
+    operand_positions: dict[str, int]
 
 
 class _ParsedJson(NamedTuple):
@@ -436,7 +441,7 @@ def _parse_options_and_operands(table: BindingTable, words: Sequence[str]) -> _P
         operands.append((pos, word))
         idx += 1
 
-    return _ParsedOptions(values, set_props, array_options, file_reads, operands)
+    return _ParsedOptions(values, set_props, array_options, file_reads, operands, operand_positions={})
 
 
 def _apply_value_option(
@@ -513,6 +518,7 @@ def _bind_operands(table: BindingTable, parsed: _ParsedOptions) -> BindRefusal |
                 return table.format_refusal(f"argument {word_pos} ({label}) {converted.reason}")
             parsed.values[slot.name] = converted.value
             parsed.set_props.add(slot.name)
+            parsed.operand_positions[slot.name] = word_pos
         elif trailing_array is not None:
             if trailing_array.name in parsed.array_options:
                 label = trailing_array.display_option or trailing_array.name
@@ -524,6 +530,7 @@ def _bind_operands(table: BindingTable, parsed: _ParsedOptions) -> BindRefusal |
                 label = trailing_array.display_option or trailing_array.name
                 return table.format_refusal(f"argument {word_pos} ({label}) {converted.reason}")
             trailing_items.append(converted.value)
+            parsed.operand_positions.setdefault(trailing_array.name, word_pos)
         else:
             return table.format_refusal(f"unexpected argument at position {word_pos}")
 
@@ -793,9 +800,9 @@ def _pick_display_negation(display_opt: str | None, negations: tuple[str, ...]) 
 
 
 def _unknown_option_reason(head: str, pos: int) -> str:
-    """Name an unknown option by *head* if it fits the option grammar, else by its word position."""
+    """Name an unknown option by *head* if it is short and fits the option grammar, else by its word position."""
     stem = head[2:] if head.startswith("--") else head[1:]
-    if _USABLE_NAME_RE.fullmatch(stem) is not None:
+    if len(stem) <= _NAMED_OPTION_CHARS and _USABLE_NAME_RE.fullmatch(stem) is not None:
         return f"unknown option {head}"
     return f"unknown option at argument {pos}"
 
@@ -811,6 +818,16 @@ def _waiting_stdin_property(table: BindingTable, set_props: set[str]) -> Propert
     if len(unset_required) == 1 and unset_required[0].stdin_kind is not None:
         return unset_required[0]
     return None
+
+
+def _unread_input_reason(table: BindingTable, parsed: _ParsedOptions) -> str:
+    """Say that connected input was not read, naming the operand that took the pinned parameter's place."""
+    unread = "standard input was not read"
+    pinned = table.stdin_property
+    if pinned is None or pinned not in parsed.operand_positions:
+        return unread
+    label = table.option_labels.get(pinned, pinned)
+    return f"{unread}: argument {parsed.operand_positions[pinned]} was bound to {label}, which takes it"
 
 
 def _reject_json_constant(token: str) -> NoReturn:
@@ -832,6 +849,16 @@ def _parse_strict_json(word: str) -> _ParsedJson | None:
         return _ParsedJson(json.loads(word, parse_constant=_reject_json_constant, parse_float=_parse_finite_float))
     except (ValueError, RecursionError):
         return None
+
+
+def _loses_digits(word: str, value: Any) -> bool:
+    """Return whether *value*, the float *word* was read as, is another number than the one *word* writes."""
+    if not isinstance(value, float):
+        return False
+    try:
+        return Decimal(word) != Decimal(repr(value))
+    except InvalidOperation:  # an exponent past Decimal's own limits
+        return True
 
 
 def _json_type_of(value: Any) -> str:
@@ -936,7 +963,7 @@ def _convert_word(spec: ValueSpec, word: str) -> _Converted | _ConvertError:
     # Last row: object, model, union of several types, or untyped JSON.
     parsed = _parse_strict_json(word)
     if spec.union_types is not None:
-        if parsed is not None:
+        if parsed is not None and not ("string" in spec.union_types and _loses_digits(word, parsed.value)):
             jtype = _json_type_of(parsed.value)
             if (
                 "*" in spec.union_types

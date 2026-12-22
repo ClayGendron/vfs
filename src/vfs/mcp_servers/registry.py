@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from vfs.mcp_servers import owner as owner_module
 from vfs.mcp_servers.carrier import Carrier
 from vfs.mcp_servers.owner import CallOutcome
-from vfs.mcp_servers.pool import MCP_CALLER_CONNECTIONS, Answered, CallerPool, PoolRefusal
+from vfs.mcp_servers.pool import LOST_DETAIL, MCP_CALLER_CONNECTIONS, Answered, CallerPool, PoolRefusal
 from vfs.mcp_servers.snapshot import ResourceReadResult
 from vfs.mcp_servers.transport import (
     HttpTarget,
@@ -27,6 +27,7 @@ from vfs.mcp_servers.transport import (
     resolve_server_target,
     validate_add_mcp_args,
 )
+from vfs.results import ErrorKind
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
@@ -168,7 +169,11 @@ class McpRegistry:
         close_timeout: float,
         name: str,
     ) -> None:
-        """Withdraw *name* under *lock* and close its owner within *close_timeout*."""
+        """Withdraw *name* under *lock* and close its owner within *close_timeout*.
+
+        A connection the server dropped earlier and that has still not ended is not waited for past its
+        own close, and does not keep the name taken; the server stays among those a close drains until it has.
+        """
         if not isinstance(name, str):
             msg = f"remove_mcp expects a server name str, got {type(name).__name__}"
             raise TypeError(msg)
@@ -184,10 +189,17 @@ class McpRegistry:
                 raise ValueError(msg)
             self._ending[name] = owner
 
-        def _cleanup_ending(_done: asyncio.Task[None]) -> None:
+        def _forget(_done: asyncio.Task[None] | None = None) -> None:
+            self._stranded.pop(id(owner), None)
+
+        def _cleanup_ending(_done: asyncio.Task[None] | None = None) -> None:
             if self._ending.get(name) is owner:
                 del self._ending[name]
-            self._stranded.pop(id(owner), None)
+            if isinstance(owner, CallerPool) and not owner.has_left:
+                self._stranded[id(owner)] = owner
+                owner.add_left_callback(_forget)
+            else:
+                _forget()
 
         try:
             await owner.stop(timeout=close_timeout)
@@ -197,14 +209,11 @@ class McpRegistry:
                     self._stranded[id(owner)] = owner
                     owner.add_done_callback(_cleanup_ending)
                 else:
-                    if self._ending.get(name) is owner:
-                        del self._ending[name]
-                    self._stranded.pop(id(owner), None)
+                    _cleanup_ending()
             raise
         else:
             async with lock:
-                if self._ending.get(name) is owner:
-                    del self._ending[name]
+                _cleanup_ending()
 
     def drain_for_close(self) -> dict[int, ServerOwner | CallerPool[ServerOwner]]:
         """Take ownership of all active, reserving, ending, and stranded servers under the mount lock."""
@@ -222,6 +231,13 @@ class McpRegistry:
         self._ending.clear()
         self._stranded = dict(targets)
         return targets
+
+    async def close(self, owner: ServerOwner | CallerPool[ServerOwner], *, timeout: float) -> None:
+        """End a drained server and join within *timeout* seconds every connection it has, or raise ``TimeoutError``."""
+        if isinstance(owner, CallerPool):
+            await owner.close(timeout=timeout)
+        else:
+            await owner.stop(timeout=timeout)
 
     def mark_closed(self, owner_id: int) -> None:
         """Remove a stopped server from the stranded close table."""
@@ -447,9 +463,12 @@ class CallerServers(Mapping[str, "ServerOwner | CallerOwner"]):
     async def open(self, name: str, deadline: Deadline) -> CallerOwner | PoolRefusal:
         """Open, or join the open of, this caller's connection to the server *name*, and count it in use.
 
-        The credential the open asked for is the one the operation's first request carries.
+        The credential the open asked for is the one the operation's first request carries. A server
+        removed before its open starts is answered as a lost connection.
         """
-        pool = self._pools[name]
+        pool = self._pools.get(name)
+        if pool is None:
+            return PoolRefusal(ErrorKind.backend_unavailable, 126, LOST_DETAIL)
         opened = await pool.open(self._who, deadline)
         if isinstance(opened, PoolRefusal):
             return opened

@@ -29,10 +29,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from yaml.constructor import ConstructorError
 
 from vfs.models import Entry
 from vfs.paths import Path, RelativePath
@@ -54,9 +55,27 @@ _ANGLE_BRACKETS = ("<", ">")
 # a budget on one untrusted text, far past what a name and a description need.
 SKILL_FRONTMATTER_BYTES: Final = 65_536
 
-# The C loader where PyYAML was built with it, else the pure one; both are safe loaders.
-_LOADER: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 _FENCE: Final = "---"
+_MERGE_TAG: Final = "tag:yaml.org,2002:merge"
+
+
+class _RefusesMerges:
+    """What a PyYAML loader is given to raise at a merge key, ``<<``, before a key of it is copied.
+
+    A merge copies the keys of every mapping it names, so a short text that
+    names one mapping many times costs the product of the two. A manifest
+    has no use for one. An alias alone copies nothing and is read.
+    """
+
+    def flatten_mapping(self, node: Any) -> None:
+        for key, _value in node.value:
+            if key.tag == _MERGE_TAG:
+                raise ConstructorError(None, None, "a manifest holds no merge key", key.start_mark)
+        cast("Any", super()).flatten_mapping(node)
+
+
+# The C loader where PyYAML was built with it, else the pure one; both are safe loaders.
+_LOADER: Any = type("_ManifestLoader", (_RefusesMerges, getattr(yaml, "CSafeLoader", yaml.SafeLoader)), {})
 
 
 # ---------------------------------------------------------------------------
@@ -263,7 +282,8 @@ def manifest_head(text: str) -> ManifestHead | None:
 
     Well-formed means: the first line is ``---``; a later whole line ``---``
     closes the frontmatter within :data:`SKILL_FRONTMATTER_BYTES` of the
-    text as UTF-8; the frontmatter is a YAML mapping; ``name`` is text of
+    text as UTF-8; the frontmatter is a YAML mapping, and holds no merge
+    key, ``<<``, at any depth; ``name`` is text of
     lower-case letters, digits and single hyphens, at most 64 characters;
     ``description`` is text, not blank, at most 1,024 characters; and
     neither holds an angle bracket. A carriage return before a line feed
@@ -321,7 +341,7 @@ def _read_manifest(
     """One reading of *text*: the head where no field is at fault, and every fault found."""
     if text.startswith("\ufeff"):
         return None, (ManifestFault("file", "byte_order_mark", "begins with a byte-order mark; remove it"),)
-    located = _frontmatter(text, max(len(text.encode()), size_bytes or 0))
+    located = _frontmatter(text, max(_size(text), size_bytes or 0))
     if isinstance(located, ManifestFault):
         return None, (located,)
     try:
@@ -342,10 +362,10 @@ def _frontmatter(text: str, size: int) -> str | ManifestFault:
     lines = text.split("\n")
     if lines[0].removesuffix("\r") != _FENCE:
         return ManifestFault("frontmatter", "not_opened", "the first line must be `---`")
-    spent = len(lines[0].encode()) + 1
+    spent = _size(lines[0]) + 1
     # The last piece of a split ends with no line feed, so it is no whole line and closes nothing.
     for index, line in enumerate(lines[1:-1], start=1):
-        spent += len(line.encode()) + 1
+        spent += _size(line) + 1
         if spent > SKILL_FRONTMATTER_BYTES:
             return _TOO_LONG
         if line.removesuffix("\r") == _FENCE:
@@ -353,6 +373,11 @@ def _frontmatter(text: str, size: int) -> str | ManifestFault:
     if size > SKILL_FRONTMATTER_BYTES:
         return _TOO_LONG
     return ManifestFault("frontmatter", "not_closed", "no line `---` closes it")
+
+
+def _size(text: str) -> int:
+    """The bytes of *text* as UTF-8, a lone surrogate, which no loader reads, counted as three."""
+    return len(text.encode("utf-8", "surrogatepass"))
 
 
 def _not_yaml(exc: Exception, front: str) -> ManifestFault:

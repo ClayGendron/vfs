@@ -1799,3 +1799,191 @@ fn a_refused_builtin_is_a_file_on_path() {
         out.requests
     );
 }
+
+/// Every request `source` asks, on a host that starts `./s.sh` and `prog`, each reading its input, and
+/// answers each feed with a chunk of standard output, and no status before the `last` feed.
+fn asked_of_a_program_left(
+    source: &str,
+    last: usize,
+    fails: impl Fn(&Request) -> bool,
+) -> Vec<Request> {
+    use shell::machine::{EntryKind, HostError, LookupEntry};
+    use shell::programs;
+
+    let cfg = Config {
+        cwd: "/work".to_owned(),
+        programs: programs::NAMES
+            .iter()
+            .map(|n| ((*n).to_owned(), ProgramKind::Library))
+            .collect(),
+        ..Config::default()
+    };
+    let mut m = Machine::with_library(source, cfg, Some(programs::run_boxed)).unwrap();
+    let mut world = world();
+    world.read_chunk = Some(4);
+    let mut replies = Vec::new();
+    let mut asked = Vec::new();
+    let mut feeds = 0usize;
+    loop {
+        let step = m.step(std::mem::take(&mut replies));
+        if step.status != Status::Running {
+            return asked;
+        }
+        for (key, request) in step.requests {
+            let reply = if fails(&request) {
+                Reply::Error(HostError::Io)
+            } else {
+                match &request {
+                    Request::Start { name, .. } if name != "prog" => {
+                        Reply::Error(HostError::NotFound)
+                    }
+                    Request::Lookup { .. } => Reply::Found {
+                        entries: vec![LookupEntry {
+                            index: 0,
+                            kind: EntryKind::File,
+                            executable: true,
+                            readable: true,
+                        }],
+                    },
+                    Request::Start { piped, .. } | Request::Execute { piped, .. } => {
+                        Reply::Started { input: *piped }
+                    }
+                    Request::Feed { eof, .. } => {
+                        feeds += usize::from(*eof);
+                        Reply::Output {
+                            stdout: if *eof { b"line\n".to_vec() } else { Vec::new() },
+                            stderr: Vec::new(),
+                            status: (feeds >= last).then_some(0),
+                        }
+                    }
+                    Request::Drop { .. } => Reply::Done,
+                    other => world.answer_keyed(&key, other),
+                }
+            };
+            asked.push(request);
+            replies.push((key, reply));
+        }
+    }
+}
+
+#[test]
+fn a_program_the_machine_leaves_is_dropped_once_and_a_finished_one_never() {
+    let started = |asked: &[Request]| {
+        asked
+            .iter()
+            .filter(|r| matches!(r, Request::Start { name, .. } if name == "prog"))
+            .count()
+            + asked
+                .iter()
+                .filter(|r| matches!(r, Request::Execute { .. }))
+                .count()
+    };
+    let dropped = |asked: &[Request]| {
+        asked
+            .iter()
+            .filter(|r| matches!(r, Request::Drop { .. }))
+            .count()
+    };
+    let nothing = |_: &Request| false;
+    for command in ["prog", "./s.sh", "bash s.sh"] {
+        // Its reader has gone before the program said its last.
+        let left = asked_of_a_program_left(&format!("{command} | :"), usize::MAX, nothing);
+        assert_eq!(
+            (started(&left), dropped(&left)),
+            (1, 1),
+            "{command}: {left:?}"
+        );
+
+        // Its input cannot be read to the end: the first chunk comes and the second does not.
+        let source = format!("{command} < a.txt");
+        let lost = asked_of_a_program_left(
+            &source,
+            1,
+            |request| matches!(request, Request::Read { offset, .. } if *offset > 0),
+        );
+        assert_eq!(
+            (started(&lost), dropped(&lost)),
+            (1, 1),
+            "{command}: {lost:?}"
+        );
+
+        // It said its status, so the host holds nothing: with a reader, and as its reader goes.
+        for source in [command.to_owned(), format!("{command} | :")] {
+            let ended = asked_of_a_program_left(&source, 1, nothing);
+            assert_eq!(
+                (started(&ended), dropped(&ended)),
+                (1, 0),
+                "{source}: {ended:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_script_reads_what_the_line_has_written_to_a_file_it_still_has_open() {
+    let on_the_host = |line: &str| {
+        let mut host = world();
+        host.add_executable("/work/step.sh", b"echo detail >> log.txt\n");
+        host.add_executable("/work/count.sh", b"grep -c . \"$1\"\n");
+        let mut cfg = config(&host, Limits::default());
+        cfg.env.push(("PATH".to_owned(), "/work".to_owned()));
+        let out = host.run(line, cfg);
+        (
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+            out.status,
+        )
+    };
+    for (line, stdout, stderr) in [
+        (
+            "{ echo start; ./step.sh; echo end; } >> log.txt; cat log.txt",
+            "start\ndetail\nend\n",
+            "",
+        ),
+        (
+            "{ echo a; echo b; ./count.sh out.txt >&2; } > out.txt",
+            "",
+            "2\n",
+        ),
+        (
+            "{ echo a; echo b; count.sh out.txt >&2; } > out.txt",
+            "",
+            "2\n",
+        ),
+        ("{ echo 'echo hi'; bash o.sh >&2; } > o.sh", "", "hi\n"),
+    ] {
+        assert_eq!(
+            on_the_host(line),
+            (stdout.to_owned(), stderr.to_owned(), 0),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn help_and_man_know_no_word_the_caller_does_not_hold() {
+    let mut host = world();
+    let mut cfg = config(&host, Limits::default());
+    cfg.refused_builtins = vec!["cd".to_owned(), "eval".to_owned()];
+    let script = concat!(
+        "help cd; echo h=$?; man cd; echo m=$?; help eval; echo e=$?; help -d cd pwd; echo d=$?\n",
+        "for word in $(help) $(help -d); do case $word in cd|eval|pwd) echo $word;; esac; done",
+    );
+    let out = host.run(script, cfg);
+    let (stdout, stderr) = (
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    );
+    assert_eq!(
+        stdout,
+        "h=1\nm=16\ne=1\npwd - Print the working directory.\nd=0\npwd\npwd\n"
+    );
+    assert_eq!(
+        stderr,
+        concat!(
+            "bash: line 1: help: no help topics match `cd'.  Try `help' to list the builtins.\n",
+            "No manual entry for cd\n",
+            "bash: line 1: help: no help topics match `eval'.  Try `help' to list the builtins.\n",
+        )
+    );
+}

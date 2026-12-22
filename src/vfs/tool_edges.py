@@ -13,6 +13,7 @@ edge at it is an edge at a file.
 
     end_in_view(Path("/mcp/gh/tools/x"))   # Path("/.vfs/mcp/gh/tools/x"), a server's tool end
     end_in_view(Path("/mcp/gh"))           # invalid: an edge inside /mcp names a tool
+    end_in_view(Path("/dev/null"))         # invalid: no edge names a path inside /dev
     end_in_view(Path("/bin/publish"))      # None, a file end
     end_in_view(Path("/docs/a.md"))        # None, a file end
 """
@@ -28,7 +29,7 @@ from vfs.mcp_servers.pool import OPEN_TIMEOUT_DETAIL, PoolRefusal
 from vfs.models import EdgeRow, Entry, Node
 from vfs.paths import METADATA_ROOT, Path, face_address, seam_address, view_name
 from vfs.result_errors import TARGET_KEY
-from vfs.results import ErrorKind, Graph, ResultError, Rows, classified
+from vfs.results import ErrorKind, Graph, ResultError, Rows, Severity, classified
 from vfs.storage.grants import LEVEL_RANK
 from vfs.views import ask_rungs, root_rights_mode
 
@@ -46,7 +47,7 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 TOOL_END_DETAIL: Final = "an edge inside /mcp names a tool"
-"""Why an end inside a view that is no tool's path is refused."""
+"""Why an end inside ``/mcp`` that is no tool's path is refused; ``/dev`` and ``/proc`` hold no tool to name."""
 
 # The views whose paths are no end but a tool's; the trash view is refused in its own words first.
 _TOOLLESS_VIEWS: Final[frozenset[str]] = frozenset({"dev", "mcp", "proc"})
@@ -88,10 +89,13 @@ def end_in_view(full: Path) -> Path | ResultError | None:
     index, a path beneath a tool, and every path of ``/dev`` and ``/proc``
     are refused.
     """
-    if view_name(full) not in _TOOLLESS_VIEWS:
+    view = view_name(full)
+    if view not in _TOOLLESS_VIEWS:
         return None
-    seam = tool_seam(full)
-    return classified(ErrorKind.invalid, full, detail=TOOL_END_DETAIL) if seam is None else seam
+    if (seam := tool_seam(full)) is not None:
+        return seam
+    detail = TOOL_END_DETAIL if view == "mcp" else f"no edge names a path inside /{view}"
+    return classified(ErrorKind.invalid, full, detail=detail)
 
 
 def tool_seam(full: Path) -> Path | None:
@@ -183,6 +187,8 @@ async def shown_walk(
     no tool the caller may list is removed with its edges, and what is
     then no longer reached is removed too, each depth counted again. A
     walk that holds no such node asks nothing and is answered as it is.
+    Where the question of their rungs fails, every tool it asked about is
+    removed and the failure stands on the answer as a warning.
     """
     anchors = [node for node in graph.nodes if _beneath_meta(node.path)]
     reached = {node.path for node in graph.nodes}
@@ -192,8 +198,11 @@ async def shown_walk(
     rungs = dict(proven)
     asked = sorted({node.path for node in anchors} - rungs.keys())
     answered = await _rungs(mount, asked, who) if asked else {}
+    unanswered: list[ResultError] = []
     if isinstance(answered, dict):
         rungs.update(answered)
+    else:
+        unanswered = [error.model_copy(update={"severity": Severity.warning}) for error in answered]
     shown: dict[Path, Node] = {}
     for node in anchors:
         dressed = _tool_node(tools, node.path, rungs.get(node.path, "none"), columns, node.depth)
@@ -218,7 +227,8 @@ async def shown_walk(
     ]
     if len(shown) < len(anchors):
         nodes, edges = _walked_again(nodes, edges, seeds, method)
-    return _errors_at_face(graph.model_copy(update={"nodes": tuple(nodes), "edges": tuple(edges)}))
+    update = {"nodes": tuple(nodes), "edges": tuple(edges), "errors": [*graph.errors, *unanswered]}
+    return _errors_at_face(graph.model_copy(update=update))
 
 
 # ---------------------------------------------------------------------------

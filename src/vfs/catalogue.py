@@ -37,6 +37,7 @@ from vfs.deadline import (
     Deadline,
     current_exec_depth,
     exec_depth,
+    no_reply_ceilings,
 )
 from vfs.models.version import measure_text
 from vfs.offload import (
@@ -62,13 +63,16 @@ from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.protocol import StoredTool, ToolText
 from vfs.tool_context import build_tool_context
 from vfs.tool_input import (
+    TOOL_CHECK_BYTES,
     TOOL_CHECK_OFFLOAD_BYTES,
     TOOL_CHECK_OFFLOAD_VALUES,
     TOOL_INPUT_BYTES,
     TOOL_OUTPUT_BYTES,
     ArgumentIssue,
     bind_refusal_run,
+    check_budget_run,
     input_budget_run,
+    json_text_is_over_check_budget,
     prepare_call_input,
     timeout_run,
     walk_arguments,
@@ -113,6 +117,15 @@ _tools_log: Final = TOOLS_LOGGER
 
 # Return kinds an async tool's conversion writes in a bounded number of characters, counted as one value each.
 _FIXED_SIZE_RETURNS: Final = (date, time, timedelta, UUID)
+
+# The errors of a refused object given a line each; the rest are counted.
+_ISSUES_SHOWN: Final = 20
+
+# Pydantic writes out every error of an object or none, so past this many only their number is given.
+_ISSUES_READ: Final = 10_000
+
+# The most characters of an error's place, of each key in it, and of its type, that a line of a refusal holds.
+_ISSUE_TEXT_CHARS: Final = 200
 
 
 # ---------------------------------------------------------------------------
@@ -247,7 +260,11 @@ def differing(
 
 @dataclass(frozen=True, slots=True)
 class ToolExecRuntime:
-    """Kernel-owned execution runtime passed into :func:`answer_bin_exec`."""
+    """Kernel-owned execution runtime passed into :func:`answer_bin_exec`.
+
+    ``closed_run`` answers the refusal of a closed file system, or ``None`` while it is open. It is asked
+    just before a tool's body is entered, since a close may land while the call waits for a place.
+    """
 
     fs: VerbHost
     places: ToolPlaces
@@ -259,6 +276,7 @@ class ToolExecRuntime:
     stat_file: StatFile
     read_file: ReadFile
     run_word: WordRun
+    closed_run: Callable[[], Run | None]
 
 
 class LeftToolTasks:
@@ -402,6 +420,7 @@ async def answer_bin_exec(
             stdin=stdin,
             cwd=cwd,
             input_budget=TOOL_INPUT_BYTES,
+            check_budget=TOOL_CHECK_BYTES,
             offload_bytes=TOOL_CHECK_OFFLOAD_BYTES,
             offload_values=TOOL_CHECK_OFFLOAD_VALUES,
             timeout_seconds=timeout_seconds,
@@ -423,16 +442,19 @@ async def answer_bin_exec(
         if mode == "json_text":
             # prepare_call_input already refused a lone surrogate and text over the input budget.
             text_bytes = len(raw_text.encode("utf-8"))
-            offload_check = text_bytes >= TOOL_CHECK_OFFLOAD_BYTES
+            offload_check = text_bytes >= TOOL_CHECK_OFFLOAD_BYTES or raw_text.count(",") >= TOOL_CHECK_OFFLOAD_VALUES
         else:
             assert checked_arguments is not None
             walk = walk_arguments(
-                checked_arguments, value_cap=TOOL_CHECK_OFFLOAD_VALUES, char_cap=TOOL_CHECK_OFFLOAD_BYTES
+                checked_arguments,
+                value_cap=TOOL_CHECK_OFFLOAD_VALUES,
+                char_cap=TOOL_CHECK_OFFLOAD_BYTES,
+                check_budget=TOOL_CHECK_BYTES,
             )
             if walk == "offload":
                 offload_check = True
             elif walk is not None:
-                return _streams_of(_invalid_arguments_run(entry.name, found.face, (walk,), option_labels=option_labels))
+                return _streams_of(_walk_refusal_run(entry.name, found.face, walk, option_labels=option_labels))
 
         want_step_obj = runtime.has_exec_policy()
 
@@ -488,10 +510,10 @@ async def answer_bin_exec(
         body_kwargs = checked.kwargs
         if entry.context_param is not None:
             if entry.descriptor.is_async:
-                with forwarded_tool_place(runtime.places) as place_hop:
+                with no_reply_ceilings(), forwarded_tool_place(runtime.places) as place_hop:
                     call_ctx = contextvars.copy_context()
             else:
-                with held_tool_place(runtime.places) as place_borrow:
+                with no_reply_ceilings(), held_tool_place(runtime.places) as place_borrow:
                     call_ctx = contextvars.copy_context()
             ctx_obj, lifecycle = build_tool_context(
                 fs=runtime.fs,
@@ -509,10 +531,16 @@ async def answer_bin_exec(
             body_awaitable: Any = None
             if not entry.descriptor.is_async:
                 on_plain_done = lifecycle.end_soon if lifecycle is not None else None
+
+                def _enter_plain_body() -> _BodyOutcome:
+                    if (closed := runtime.closed_run()) is not None:
+                        return _BodyOutcome(converted=_ConvertedRun(closed))
+                    return _run_plain_body(entry, found.face, body_kwargs, on_plain_done)
+
                 try:
                     plain_out = await run_in_tool_thread(
                         runtime.places,
-                        partial(_run_plain_body, entry, found.face, body_kwargs, on_plain_done),
+                        _enter_plain_body,
                         deadline,
                         logger=_tools_log,
                         on_drop=_drop_plain_outcome,
@@ -534,6 +562,8 @@ async def answer_bin_exec(
                         )
                     return _converted_to_streams(plain_out.converted)
                 body_awaitable = plain_out.awaitable
+            elif (closed := runtime.closed_run()) is not None:
+                return _streams_of(closed)
 
             return await _run_async_and_convert(
                 entry,
@@ -721,9 +751,9 @@ def _check_and_prepare(
     if mode == "arguments":
         assert arguments is not None
         if walk_full:
-            bad = walk_arguments(arguments, value_cap=None, char_cap=None)
+            bad = walk_arguments(arguments, value_cap=None, char_cap=None, check_budget=TOOL_CHECK_BYTES)
             if isinstance(bad, ArgumentIssue):
-                return _invalid_arguments_run(entry.name, face, (bad,), option_labels=option_labels)
+                return _walk_refusal_run(entry.name, face, bad, option_labels=option_labels)
         try:
             checked_text = json.dumps(arguments, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
             text_bytes = len(checked_text.encode("utf-8"))
@@ -733,6 +763,8 @@ def _check_and_prepare(
             return input_budget_run(entry.name, face, TOOL_INPUT_BYTES)
     else:
         checked_text = raw_text
+        if json_text_is_over_check_budget(checked_text, TOOL_CHECK_BYTES):
+            return check_budget_run(entry.name, face, TOOL_CHECK_BYTES)
         try:
             parsed_json_obj = pydantic_core.from_json(checked_text, allow_inf_nan=False)
         except ValueError:
@@ -744,17 +776,24 @@ def _check_and_prepare(
                 issue = walk_arguments(loose, value_cap=None, char_cap=None)
                 if isinstance(issue, ArgumentIssue):
                     return _invalid_arguments_run(entry.name, face, (issue,))
+        else:
+            over = walk_arguments(parsed_json_obj, value_cap=None, char_cap=None, check_budget=TOOL_CHECK_BYTES)
+            if isinstance(over, ArgumentIssue):
+                return _walk_refusal_run(entry.name, face, over)
 
     try:
         validated = entry.input_model.model_validate_json(checked_text, strict=True)
     except ValidationError as exc:
-        issues = tuple(
-            ArgumentIssue(err["loc"], err["type"])
-            for err in exc.errors(include_url=False, include_context=False, include_input=False)
+        total = exc.error_count()
+        listed = (
+            exc.errors(include_url=False, include_context=False, include_input=False) if total <= _ISSUES_READ else []
         )
-        return _invalid_arguments_run(entry.name, face, issues, option_labels=option_labels)
+        issues = tuple(ArgumentIssue(err["loc"], err["type"]) for err in listed[:_ISSUES_SHOWN])
+        return _invalid_arguments_run(
+            entry.name, face, issues, option_labels=option_labels, unlisted=total - len(issues)
+        )
     except ToolError as exc:
-        converted = _tool_error_run(entry.name, face, str(exc))
+        converted = _tool_error_run(entry.name, face, exc)
         if converted.failed_tb is not None:
             return _CheckFailed(converted.failed_tb)
         return converted.run
@@ -765,7 +804,8 @@ def _check_and_prepare(
     except BaseException:
         return _CheckFailed(_format_safe_traceback())
 
-    kwargs = {field_name: getattr(validated, field_name) for field_name in validated.model_fields_set}
+    handed = validated.model_fields_set | entry.field_defaults
+    kwargs = {field_name: getattr(validated, field_name) for field_name in handed}
     if not build_step_object:
         step_obj = None
     elif isinstance(parsed_json_obj, dict):
@@ -787,7 +827,7 @@ def _run_plain_body(
         returned = entry.descriptor.function(**kwargs)
         is_awaitable = inspect.isawaitable(returned)
     except ToolError as exc:
-        return _BodyOutcome(converted=_tool_error_run(entry.name, face, str(exc)))
+        return _BodyOutcome(converted=_tool_error_run(entry.name, face, exc))
     except BaseException:
         return _BodyOutcome(failed_tb=_format_safe_traceback())
     finally:
@@ -837,7 +877,7 @@ async def _run_async_and_convert(
                 return _BodyOutcome(reraise_kb=exc)
             return _BodyOutcome(failed_tb=_format_safe_traceback())
         except ToolError as exc:
-            return _BodyOutcome(converted=_tool_error_run(entry.name, face, str(exc)))
+            return _BodyOutcome(converted=_tool_error_run(entry.name, face, exc))
         except BaseException:
             return _BodyOutcome(failed_tb=_format_safe_traceback())
         if inspect.iscoroutine(value):  # awaited once only: closed here, its conversion then answers `tool failed`
@@ -896,6 +936,18 @@ async def _run_async_and_convert(
 
 
 def _needs_conversion_offload(value: Any, *, value_cap: int, char_cap: int) -> bool:
+    """Whether an async tool's return is converted off the loop: it reaches a cap, or it cannot be read.
+
+    Reading a field runs host code, which may raise. Such a return is sent off the loop with the large ones,
+    since the conversion reads it again inside its own handler and answers what a plain tool's return would.
+    """
+    try:
+        return _reaches_a_cap(value, value_cap=value_cap, char_cap=char_cap)
+    except Exception:
+        return True
+
+
+def _reaches_a_cap(value: Any, *, value_cap: int, char_cap: int) -> bool:
     """Count values and string/bytes lengths in an async tool's return to decide whether to convert off-loop.
 
     The walk enters a dict, a list, a tuple, a set, a frozenset, a model's fields and a dataclass's fields, takes
@@ -965,7 +1017,9 @@ def _convert_return_to_run(tool_name: str, face: Path, value: Any) -> _Converted
         elif isinstance(value, Run):
             stdout_bytes = value.stdout.encode("utf-8")
             stderr_bytes = value.stderr.encode("utf-8")
-            exit_code = value.exit_code
+            # A failure whose status the tool left unset is no success; one it set, 0 too, is the tool's own word.
+            unset = not value.success and "exit_code" not in value.model_fields_set
+            exit_code = 1 if unset else value.exit_code
             warnings = [
                 err.model_copy(update={"severity": Severity.warning}) if err.is_fatal else err for err in value.errors
             ]
@@ -1007,24 +1061,42 @@ def _convert_return_to_run(tool_name: str, face: Path, value: Any) -> _Converted
     )
 
 
+def _walk_refusal_run(
+    tool_name: str, face: Path, issue: ArgumentIssue, *, option_labels: Mapping[str, str] | None = None
+) -> Run:
+    """Build the refusal of arguments the walk before the check found wrong, or too large to check."""
+    if issue.err_type == "check_budget":
+        return check_budget_run(tool_name, face, TOOL_CHECK_BYTES)
+    return _invalid_arguments_run(tool_name, face, (issue,), option_labels=option_labels)
+
+
 def _invalid_arguments_run(
     tool_name: str,
     face: Path,
     issues: Sequence[ArgumentIssue],
     *,
     option_labels: Mapping[str, str] | None = None,
+    unlisted: int = 0,
 ) -> Run:
-    """Build a status-2 ``Run`` naming only the tool, each argument path (and option on word calls), and error type."""
+    """Build a status-2 ``Run`` naming only the tool, each argument path (and option on word calls), and error type.
+
+    The last line counts the *unlisted* errors. A path is made of the caller's own keys, so a long one is cut.
+    """
     lines: list[str] = []
     for issue in issues:
-        loc_str = ".".join(str(part) for part in issue.loc)
+        loc_str = _shortened(".".join(_shortened(str(part)) for part in issue.loc))
         opt = option_labels.get(issue.loc[0]) if option_labels and issue.loc and isinstance(issue.loc[0], str) else None
+        err_type = _shortened(issue.err_type)
         if loc_str and opt is not None:
-            lines.append(f"{tool_name}: {loc_str} ({opt}): {issue.err_type}")
+            lines.append(f"{tool_name}: {loc_str} ({opt}): {err_type}")
         elif loc_str:
-            lines.append(f"{tool_name}: {loc_str}: {issue.err_type}")
+            lines.append(f"{tool_name}: {loc_str}: {err_type}")
         else:
-            lines.append(f"{tool_name}: {issue.err_type}")
+            lines.append(f"{tool_name}: {err_type}")
+    if unlisted:
+        lines.append(
+            f"{tool_name}: and {unlisted} more" if lines else f"{tool_name}: {unlisted} errors, too many to list"
+        )
     stderr = "\n".join(lines) + "\n"
     detail = "; ".join(lines)
     return Run(
@@ -1036,12 +1108,24 @@ def _invalid_arguments_run(
     )
 
 
-def _tool_error_run(tool_name: str, face: Path, message: str) -> _ConvertedRun:
-    """Build a status-1 ``Run`` for a tool's domain ``ToolError`` bounded by ``TOOL_OUTPUT_BYTES``."""
-    stderr = message if message.endswith("\n") else f"{message}\n"
+def _shortened(text: str) -> str:
+    """Return *text* whole when it is short, else its two ends around an ellipsis, so a last index still shows."""
+    if len(text) <= _ISSUE_TEXT_CHARS:
+        return text
+    tail = _ISSUE_TEXT_CHARS // 4
+    return f"{text[: _ISSUE_TEXT_CHARS - tail - 1]}…{text[-tail:]}"
+
+
+def _tool_error_run(tool_name: str, face: Path, error: ToolError) -> _ConvertedRun:
+    """Build a status-1 ``Run`` for a tool's domain ``ToolError`` bounded by ``TOOL_OUTPUT_BYTES``.
+
+    The words are host code's: an error whose text cannot be read, or written as UTF-8, is a failed tool.
+    """
     try:
+        message = str(error)
+        stderr = message if message.endswith("\n") else f"{message}\n"
         stderr_bytes = stderr.encode("utf-8")
-    except UnicodeEncodeError:
+    except Exception:
         return _ConvertedRun(_tool_failed_run(tool_name), failed_tb=_format_safe_traceback())
     if len(stderr_bytes) > TOOL_OUTPUT_BYTES:
         detail = f"{tool_name}: tool ran, but its output exceeded {TOOL_OUTPUT_BYTES} bytes and was dropped"

@@ -120,8 +120,9 @@ TOOL_DESCRIPTIONS: Final[dict[Op, str]] = {
         "keyed with `request_key`."
     ),
     "exec": (
-        "Run the thing at `path`: a tool listed under `/bin`, or a stored file that carries the executable bit. "
-        "`ls /bin` lists the tools, and `read` of a tool's path is its manual. `args` are the words handed to it; "
+        "Run the thing at `path`: a tool listed under `/bin`, a connected server's tool under `/mcp/<server>/tools`, "
+        "or a stored file that carries the executable bit. `ls /bin` lists the tools and `ls /mcp` the servers, and "
+        "`read` of a tool's path is its manual. `args` are the words handed to it; "
         "`arguments` is one object for a tool, in place of words. Output past the reply is cut and not saved: "
         "narrow it with head, tail or sed -n, or redirect it to a file."
     ),

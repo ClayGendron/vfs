@@ -22,16 +22,17 @@ import types
 import typing
 import warnings
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, overload
 
 from pydantic import (
     BaseModel,
     ConfigDict,
-    PydanticInvalidForJsonSchema,
-    PydanticSchemaGenerationError,
+    EncodedBytes,
+    PydanticUserError,
     TypeAdapter,
     create_model,
 )
+from pydantic.dataclasses import is_pydantic_dataclass
 from pydantic.fields import FieldInfo
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 
@@ -74,6 +75,16 @@ _SHADOW_WARNING_RE: Final = r'Field name ".*" shadows an attribute in parent "Ba
 
 # Pydantic warning emitted when a field default is dropped because it is not JSON-serializable.
 _DEFAULT_WARNING_RE: Final = r"Default value .* is not JSON serializable"
+
+# What Pydantic raises for a type it cannot write a schema for; its own errors all share one parent.
+_SCHEMA_ERRORS: Final = (PydanticUserError, TypeError, ValueError)
+
+# The two settings of a Pydantic config that say how bytes are read from JSON and written to it.
+_BytesSetting = Literal["val_json_bytes", "ser_json_bytes"]
+
+# Keys of a core schema whose values are no schemas of what is written, and of what is read.
+_NOT_WRITTEN: Final = frozenset({"config", "default", "function", "metadata", "serialization"})
+_NOT_READ: Final = _NOT_WRITTEN | {"computed_fields"}
 
 # Shared logger for host tool execution and background tool threads/tasks ("vfs.tools").
 TOOLS_LOGGER: Final = logging.getLogger(__name__)
@@ -201,7 +212,12 @@ def tool(
 
 @dataclass(frozen=True, slots=True)
 class CompiledTool:
-    """A compiled host tool stored inside one file system's catalogue snapshot."""
+    """A compiled host tool stored inside one file system's catalogue snapshot.
+
+    ``field_defaults`` names the parameters whose default in the signature is a Pydantic ``Field(...)``
+    with a default of its own. Python would hand the function the ``Field`` object, so an ``exec`` hands
+    it the model's value for these; every other argument left out is the function's own default.
+    """
 
     descriptor: Tool
     name: str
@@ -213,6 +229,7 @@ class CompiledTool:
     manual: str
     content_hash: str
     context_param: str | None = None
+    field_defaults: frozenset[str] = frozenset()
 
 
 def check_tool_name_available(name: str, existing: Collection[str]) -> None:
@@ -249,6 +266,7 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
     param_names = tuple(name for name in sig.parameters if name != context_param)
     fields: dict[str, Any] = {}
     has_default: dict[str, bool] = {}
+    field_defaults: set[str] = set()
     for param_name in param_names:
         param = sig.parameters[param_name]
         if param.default is inspect.Parameter.empty:
@@ -256,7 +274,16 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
             has_default[param_name] = False
         else:
             fields[param_name] = (hints[param_name], param.default)
-            has_default[param_name] = not (isinstance(param.default, FieldInfo) and param.default.is_required())
+            is_field = isinstance(param.default, FieldInfo)
+            if is_field and param.default.default_factory is not None:
+                msg = (
+                    f"tool {descriptor.name!r}: parameter {param_name!r} uses default_factory, "
+                    "which a tool does not take; give the default itself"
+                )
+                raise TypeError(msg)
+            has_default[param_name] = not (is_field and param.default.is_required())
+            if is_field and has_default[param_name]:
+                field_defaults.add(param_name)
 
     model, input_schema = _build_input_schema(descriptor.name, fields, param_names)
     props = input_schema.get("properties", {})
@@ -266,7 +293,8 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
             raise TypeError(msg)
     _check_defaults(descriptor.name, input_schema, has_default)
     binding = BindingTable.from_schema(descriptor.name, input_schema, stdin_property=descriptor.stdin)
-    output_schema = _build_output_schema(hints)
+    _refuse_wrong_bytes(descriptor.name, model.__pydantic_core_schema__, "val_json_bytes", arguments=model)
+    output_schema = _build_output_schema(descriptor.name, hints)
     manual = _render_manual(doc, param_names, input_schema, output_schema, has_default, binding)
     return CompiledTool(
         descriptor=descriptor,
@@ -279,6 +307,7 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
         manual=manual,
         content_hash=measure_text(manual).content_hash,
         context_param=context_param,
+        field_defaults=frozenset(field_defaults),
     )
 
 
@@ -419,7 +448,7 @@ def _resolve_hints(tool_name: str, hint_target: Any, sig: inspect.Signature) -> 
     """Resolve all annotations on *hint_target*; on failure name the first failing parameter or return."""
     target = inspect.unwrap(hint_target)
     try:
-        return typing.get_type_hints(target, include_extras=True)
+        hints = typing.get_type_hints(target, include_extras=True)
     except Exception:
         raw_annotations = _raw_annotations(target)
         globalns = getattr(target, "__globals__", None)
@@ -438,6 +467,14 @@ def _resolve_hints(tool_name: str, hint_target: Any, sig: inspect.Signature) -> 
                 msg = f"tool {tool_name!r}: cannot resolve the return annotation: {exc}"
                 raise TypeError(msg) from exc
         return resolved
+    for param_name in sig.parameters:
+        if param_name not in hints:
+            msg = (
+                f"tool {tool_name!r}: parameter {param_name!r} is in the signature but has no annotation "
+                "on the function itself; a decorator that sets __signature__ sets __annotations__ too"
+            )
+            raise TypeError(msg)
+    return hints
 
 
 def _resolve_one_hint(name: str, annotation: Any, globalns: dict[str, Any] | None) -> Any:
@@ -547,7 +584,7 @@ def _build_input_schema(
             warnings.filterwarnings("ignore", message=_DEFAULT_WARNING_RE, category=UserWarning)
             model = create_model(tool_name, __config__=config, **fields)
             schema = model.model_json_schema(schema_generator=_ToolJsonSchema)
-    except (PydanticSchemaGenerationError, PydanticInvalidForJsonSchema, TypeError, ValueError) as orig_exc:
+    except _SCHEMA_ERRORS as orig_exc:
         failing = _first_failing_parameter(tool_name, config, fields, param_names)
         msg = f"tool {tool_name!r}: Pydantic cannot build a schema for parameter {failing!r}: {orig_exc}"
         raise TypeError(msg) from orig_exc
@@ -566,7 +603,7 @@ def _first_failing_parameter(
                 warnings.filterwarnings("ignore", message=_DEFAULT_WARNING_RE, category=UserWarning)
                 probe = create_model(tool_name, __config__=config, **{param_name: fields[param_name]})
                 probe.model_json_schema(schema_generator=_ToolJsonSchema)
-        except (PydanticSchemaGenerationError, PydanticInvalidForJsonSchema, TypeError, ValueError):
+        except _SCHEMA_ERRORS:
             return param_name
     return param_names[0]  # pragma: no cover
 
@@ -588,16 +625,124 @@ def _check_defaults(tool_name: str, input_schema: dict[str, Any], has_default: M
             raise TypeError(msg) from exc
 
 
-def _build_output_schema(hints: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Return the JSON schema for the return annotation, or ``None`` if absent or inexpressible."""
+def _build_output_schema(tool_name: str, hints: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return the JSON schema for the return annotation, or ``None`` if absent or inexpressible.
+
+    An expressible one is refused where a model in it writes bytes as text, or as base64 twice.
+    """
     if "return" not in hints:
         return None
     try:
-        schema = TypeAdapter(hints["return"]).json_schema(schema_generator=_ToolJsonSchema)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=_DEFAULT_WARNING_RE, category=UserWarning)
+            adapter = TypeAdapter(hints["return"])
+            schema = adapter.json_schema(schema_generator=_ToolJsonSchema)
         _compact_json(schema)
-    except (PydanticSchemaGenerationError, PydanticInvalidForJsonSchema, TypeError, ValueError):
+    except _SCHEMA_ERRORS:
         return None
+    _refuse_wrong_bytes(tool_name, adapter.core_schema, "ser_json_bytes")
     return schema
+
+
+class _BytesPlace(NamedTuple):
+    """The model and the field a walk of a core schema stands in, and whether bytes there are base64."""
+
+    model: type
+    field: str
+    is_base64: bool
+
+
+def _refuse_wrong_bytes(
+    tool_name: str, schema: Any, setting: _BytesSetting, *, arguments: type[BaseModel] | None = None
+) -> None:
+    """Refuse a tool that would read or write bytes as text, or as base64 twice, where its schema names base64.
+
+    The tool's own config, which *arguments* runs under, has bytes as base64. A Pydantic model runs under its
+    own config alone, whose default is text: base64 sent to it would arrive undecoded, and bytes that are no
+    UTF-8 could not be written. A type that decodes base64 itself is right there and wrong under the other.
+    """
+    place = _wrong_bytes_place(schema, setting, None)
+    if place is None:
+        return
+    model, reads = place.model.__name__, setting == "val_json_bytes"
+    if place.is_base64:
+        where = (
+            f"parameter {place.field!r}" if place.model is arguments else f"field {place.field!r} of model {model!r}"
+        )
+        done, again = ("decoded from", "decodes") if reads else ("encoded to", "encodes")
+        there = "read from base64 there" if reads else "written as base64 there"
+        msg = (
+            f"tool {tool_name!r}: {where} would be {done} base64 twice: bytes are {there} already, "
+            f"and a type such as Base64Bytes {again} them again; use bytes"
+        )
+    else:
+        msg = (
+            f"tool {tool_name!r}: model {model!r} {'reads' if reads else 'writes'} its bytes field {place.field!r} "
+            f"as text, not as the base64 its schema names; set {setting}='base64' in the model's config"
+        )
+    raise TypeError(msg)
+
+
+def _wrong_bytes_place(node: Any, setting: _BytesSetting, place: _BytesPlace | None) -> _BytesPlace | None:
+    """Return the first place under core schema *node* where bytes are text, or base64 twice, or ``None``.
+
+    *place* is where *node* stands, ``None`` outside every class. A core schema is a finite tree in which a
+    model that holds itself is a reference, so the walk ends.
+    """
+    children: list[tuple[str | None, Any]]
+    if isinstance(node, (list, tuple)):
+        children = [(None, child) for child in node]
+    elif isinstance(node, dict) and isinstance(node.get("type"), str):
+        if _is_bytes_coder(node.get("function" if setting == "val_json_bytes" else "serialization")):
+            return place if place is not None and place.is_base64 else None
+        if setting == "ser_json_bytes" and _is_written_by_its_own_code(node):
+            return None
+        place = _bytes_place_of(node, setting, place)
+        if node["type"] == "bytes":
+            return None if place is None or place.is_base64 else place
+        unread = _NOT_WRITTEN if setting == "ser_json_bytes" else _NOT_READ
+        children = [(None, child) for key, child in node.items() if key not in unread]
+    elif isinstance(node, dict):  # a map of names to schemas; a name may be any schema's own key
+        children = list(node.items())
+    else:
+        return None
+    for name, child in children:
+        is_field = isinstance(child, dict) and child.get("type") in ("model-field", "typed-dict-field")
+        at = place._replace(field=name) if is_field and name is not None and place is not None else place
+        if (found := _wrong_bytes_place(child, setting, at)) is not None:
+            return found
+    return None
+
+
+def _bytes_place_of(node: dict[str, Any], setting: _BytesSetting, place: _BytesPlace | None) -> _BytesPlace | None:
+    """Return the place of what core schema *node* holds: a class with a config of its own, a field, or *place*.
+
+    A return is written from its value. A ``TypedDict`` is a ``dict`` there and has no config, and a plain
+    dataclass outside every model is written by the call's own conversion, which has bytes as base64.
+    """
+    kind = node["type"]
+    if (
+        kind == "model"
+        or (kind == "dataclass" and (place is not None or is_pydantic_dataclass(node["cls"])))
+        or (kind == "typed-dict" and setting == "val_json_bytes")
+    ):
+        field = "root" if node.get("root_model") else "__pydantic_extra__"
+        return _BytesPlace(node["cls"], field, node.get("config", {}).get(setting) == "base64")
+    if place is not None and kind in ("dataclass-field", "computed-field"):
+        return place._replace(field=node["name"] if kind == "dataclass-field" else node["property_name"])
+    return place
+
+
+def _is_bytes_coder(step: Any) -> bool:
+    """Whether *step*, a core schema's function or serializer, is Pydantic's ``Base64Bytes`` coder or one like it."""
+    return isinstance(step, dict) and isinstance(getattr(step.get("function"), "__self__", None), EncodedBytes)
+
+
+def _is_written_by_its_own_code(node: Mapping[str, Any]) -> bool:
+    """Whether core schema *node* is written by a serializer of its author's, or is left out of what is written."""
+    serializer = node.get("serialization")
+    has_own = isinstance(serializer, dict) and serializer.get("type") == "function-plain"
+    return has_own or bool(node.get("serialization_exclude"))
 
 
 @functools.cache
@@ -673,7 +818,8 @@ def _render_manual(
         blocks.append(cleaned)
 
     usage_lines = [binding.usage_line]
-    if binding.stdin_property is None:
+    fillable = any(row.required and row.stdin_kind is not None for row in binding.properties.values())
+    if binding.stdin_property is None and fillable:
         usage_lines.append(INPUT_HINT_LINE)
     blocks.append("\n".join(usage_lines))
 

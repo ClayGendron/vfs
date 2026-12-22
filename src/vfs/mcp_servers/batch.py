@@ -27,6 +27,8 @@ from vfs.mcp_servers.directory import (
     stale_warning,
     subdir_leaves,
     subdir_visible,
+    unopened_servers,
+    unopened_visible,
 )
 from vfs.mcp_servers.pool import OPEN_TIMEOUT_DETAIL, PoolRefusal
 from vfs.mcp_servers.registry import CallerServers
@@ -41,6 +43,7 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
 
     from vfs.authority import Authority
+    from vfs.mcp_servers.directory import UnopenedServer
     from vfs.mcp_servers.owner import ServerSource
     from vfs.mounts import Mount
     from vfs.ops import ByteRange, Op, Rung
@@ -88,7 +91,8 @@ async def answer_mcp_batch(
         snaps: dict[str, tuple[ServerSource, ServerSnapshot]] = {
             name: (owner, owner.snapshot) for name, owner in sorted(servers.items())
         }
-        rungs = await _collect_batch_rungs(snaps, mount, paths, op=op, who=who)
+        unopened = unopened_servers(servers) if op == "ls" and MCP_HEAD in paths else []
+        rungs = await _collect_batch_rungs(snaps, mount, paths, op=op, who=who, unopened=unopened)
 
         budget = vfs_deadline.current_read_budget() if op == "read" else None
         row_cap = vfs_deadline.current_row_ceiling() if op == "ls" else None
@@ -118,6 +122,7 @@ async def answer_mcp_batch(
                 columns=cols,
                 byte_range=byte_range,
                 deadline=deadline,
+                unopened=unopened,
             )
             errors.extend(part_errors)
             for row in part_rows:
@@ -148,7 +153,11 @@ async def answer_mcp_batch(
 async def _open_named(
     servers: CallerServers, mount: Mount, paths: Sequence[Path], who: Authority, deadline: vfs_deadline.Deadline
 ) -> dict[Path, ResultError]:
-    """Open each unopened server acting as its caller that *paths* name, once; answer the paths it refused."""
+    """Open each unopened server acting as its caller that *paths* name, once; answer the paths it refused.
+
+    The rungs are asked before *deadline* is read, so a server with no path at ``list`` or above is
+    never named by a timeout: its paths answer as an unconnected name does.
+    """
     named: dict[str, list[tuple[Path, Path]]] = {}
     for target in paths:
         if target == MCP_HEAD:
@@ -159,17 +168,16 @@ async def _open_named(
             named.setdefault(parsed.server, []).append((target, seam))
     refusals: dict[Path, ResultError] = {}
     for name in sorted(named):
-        refusal: PoolRefusal | None = None
+        rungs = await ask_mcp_rungs(mount, dedup_seams([seam for _path, seam in named[name]]), who)
+        if not any(LEVEL_RANK[rungs[seam]] >= _LIST_RANK for _path, seam in named[name]):
+            continue
         if deadline.expired():
-            refusal = PoolRefusal(ErrorKind.timeout, 124, OPEN_TIMEOUT_DETAIL)
+            opened = PoolRefusal(ErrorKind.timeout, 124, OPEN_TIMEOUT_DETAIL)
         else:
-            rungs = await ask_mcp_rungs(mount, dedup_seams([seam for _path, seam in named[name]]), who)
-            if any(LEVEL_RANK[rungs[seam]] >= _LIST_RANK for _path, seam in named[name]):
-                opened = await servers.open(name, deadline)
-                refusal = opened if isinstance(opened, PoolRefusal) else None
-        if refusal is not None:
+            opened = await servers.open(name, deadline)
+        if isinstance(opened, PoolRefusal):
             for target, _seam in named[name]:
-                refusals[target] = classified(refusal.kind, target, detail=refusal.detail)
+                refusals[target] = classified(opened.kind, target, detail=opened.detail)
     return refusals
 
 
@@ -180,8 +188,12 @@ async def _collect_batch_rungs(
     *,
     op: Op,
     who: Authority,
+    unopened: Sequence[UnopenedServer],
 ) -> dict[Path, Rung]:
-    """Prove every seam required by a batched read across *paths* in at most two ``rungs_at`` questions."""
+    """Prove every seam required by a batched read across *paths* in at most two ``rungs_at`` questions.
+
+    An ``ls`` of ``/mcp`` asks the directories of each server in *unopened* as well.
+    """
     seams1: list[Path] = []
     for target in paths:
         if target == MCP_HEAD:
@@ -193,6 +205,8 @@ async def _collect_batch_rungs(
                         seams1.append(snap.server_seam)
                     else:
                         seams1.extend(snap.dir_seams())
+                for u in unopened:
+                    seams1.extend((u.server_seam,) if who.is_anonymous else u.dir_seams())
             elif who.is_anonymous:
                 seams1.append(MCP_SEAM_HEAD)
             continue
@@ -267,6 +281,7 @@ async def _materialize_batch_target(
     columns: frozenset[str] | None,
     byte_range: ByteRange | None,
     deadline: vfs_deadline.Deadline,
+    unopened: Sequence[UnopenedServer],
 ) -> tuple[list[EntryRow], list[ResultError], list[tuple[ServerSource, ServerSnapshot]]]:
     """Build rows, errors, and touched servers for one target in a batch from pre-fetched *snaps* and *rungs*."""
     seen = classify_mcp_target(target, snaps, rungs, who, op)
@@ -277,7 +292,9 @@ async def _materialize_batch_target(
             return [bare_directory(MCP_HEAD)], [], []
         if op == "ls":
             visible = [(owner, snap) for owner, snap in snaps.values() if dir_visible(snap, rungs, who)]
-            return [bare_directory(snap.server_dir) for _o, snap in visible], [], visible
+            shown = [snap.server_dir for _owner, snap in visible]
+            shown += [u.server_dir for u in unopened if unopened_visible(u, rungs, who)]
+            return [bare_directory(path) for path in sorted(shown)], [], visible
         return [], [classified(ErrorKind.wrong_kind, MCP_HEAD, detail="directory")], []
 
     owner, snap = seen.owner, seen.snap

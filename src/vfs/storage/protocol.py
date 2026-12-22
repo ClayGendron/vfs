@@ -836,7 +836,8 @@ class SupportsHomes(Protocol):
     home, ``/home/<owner's segment>``, by a rule its rights compile applies and that stores no
     row. It makes a caller's home the first time that caller writes beneath it, sealing ``/home``
     to everyone the first time a home is made, and a named caller's retention pass takes nothing
-    beneath ``/home``. A storage may keep homes and keep no session folders.
+    beneath ``/home``. The home is committed before that write is judged, so it stays, empty, where
+    the write is refused. A storage may keep homes and keep no session folders.
     """
 
     def keep_homes(self) -> None:
@@ -874,10 +875,12 @@ class SupportsToolEntries(Protocol):
     """Optional: a root storage that keeps the entries of tools beneath ``/bin`` and ``/mcp``.
 
     The kernel calls ``keep_tools`` once, on its root storage, and no caller's verb reaches it.
-    From then on no authority but the system holds a rung above ``read`` at or beneath either
-    of :data:`TOOL_HEADS`, whatever the posture or a grant there or above gives; below ``read``
-    the posture and the grants decide as they do everywhere. A storage mounted anywhere else is
-    never told, and a ``bin`` directory in it is an ordinary directory.
+    From then on no authority but the system holds a rung above ``read`` at or beneath ``/bin``,
+    whatever the posture or a grant there or above gives; below ``read`` the posture and the
+    grants decide as they do everywhere. The storage holds its own ``/mcp`` in the same way, which
+    holds no connected server: the kernel keeps the rights of ``/mcp`` at ``/.vfs/mcp``, by the
+    ordinary rules. A storage mounted anywhere else is never told, and a ``bin`` directory in it
+    is an ordinary directory.
     """
 
     def keep_tools(self) -> None:
@@ -1162,6 +1165,9 @@ class SupportsClose(Protocol):
     contract: ``close`` is idempotent — a second call is a no-op, not an
     error — and dead-peer-tolerant — a wire backend whose peer is already
     gone swallows the transport failure and completes its own teardown.
+    A closed backend stays closed: a verb called after ``close``, or
+    overtaken by it, is answered ``backend_unavailable`` or finishes, and
+    opens nothing again. How its host starts it again is its own to say.
     """
 
     async def close(self) -> None: ...

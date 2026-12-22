@@ -33,9 +33,9 @@ await fs.add_mcp("local", ["python", "-m", "my_mcp_server"])
 assert fs.mcp_servers() == ("local", "maps")
 ```
 
-For a child process, the first word is resolved once when registered via `shutil.which` and made absolute via `os.path.abspath`, so later reconnects start the exact same executable. The child receives only the host's `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, and `USER` environment variables, runs in the host's working directory, and writes its standard error straight to the host's own terminal (not into any VFS log).
+For a child process, the first word is resolved once when registered via `shutil.which` and made absolute via `os.path.abspath`, so later reconnects start the exact same executable. A command that is not found raises `ValueError`, and nothing is started. The child receives only the host's `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, and `USER` environment variables, runs in the host's working directory, and writes its standard error straight to the host's own terminal (not into any VFS log).
 
-`add_mcp` connects and completes the first snapshot walk before it returns. A connection or initial walk that fails raises `ConnectionError` with one of five fixed phrases (`could not be started`, `could not be reached`, `did not answer in time`, `sent a list that was rejected`, or `speaks no protocol this client does`) and no underlying cause attached. The wait is bounded by `MCP_CONNECT_MS` (30 seconds), leaving the client of a failed attempt included. Disconnect with `await fs.remove_mcp(name)`; leaving a server's client takes at most five seconds, and a session `DELETE` the server holds open past that is abandoned. Inspect connected names in sorted order with `fs.mcp_servers()`.
+`add_mcp` connects and completes the first snapshot walk before it returns. A connection or initial walk that fails raises `ConnectionError` with one of six fixed phrases (`could not be started`, `could not be reached`, `did not answer in time`, `sent a list that was rejected`, `speaks no protocol this client does`, or `refused the credential it was connected with`) and no underlying cause attached. The wait is bounded by `MCP_CONNECT_MS` (30 seconds), leaving the client of a failed attempt included. Disconnect with `await fs.remove_mcp(name)`; leaving a server's client takes at most five seconds, and a session `DELETE` the server holds open past that is abandoned. Inspect connected names in sorted order with `fs.mcp_servers()`.
 
 A connection to an `https` URL goes through the proxy the environment names, as `curl` and most HTTP clients do: `HTTPS_PROXY` (or `ALL_PROXY`) names the proxy, and a host listed in `NO_PROXY` is reached directly. The proxy is asked for a tunnel and relays it without reading it, so a credential's header crosses inside the tunnel and is never shown to the proxy. A connection to an `http` URL is always direct, since a proxy would read its headers. A proxy that refuses the tunnel is answered as a server that `could not be reached`, and a user and password in the proxy's address are sent to the proxy alone and appear in no error or log record.
 
@@ -90,6 +90,8 @@ assert listed.paths == ("/mcp/maps/tools/geocode",)
 
 A named caller granted `list` or above on a leaf sees the directories leading to it; a caller with no name is shown no road and gets `vfs.unauthenticated` on closed directories.
 
+`read` at `/mcp/<server>/resources/index` shows the id, URI, name and description of every resource the server lists, also of a resource the caller may not list. Where a resource must stay unknown to a caller, give that caller `read` at the paths of the other resources, and not at the index, at `resources` or at the server.
+
 If an open posture (`read` or above) covers `/mcp/<server>/tools`, any tool the server adds after `serve()` started is immediately open under that posture and is reported by nothing until the server is restarted.
 
 ## Step 4: Read Manuals and Resources
@@ -130,7 +132,7 @@ When a connected server loses its connection or its latest background walk fails
 
 `search` ranks a server's tool manuals beside the files, by their words and by their vectors, and a tool's row carries one region, its manual. A search with no path, rooted at `/`, at `/mcp`, at `/mcp/<server>`, at its `tools` directory or at one tool reaches them; a caller who may not `read` a tool is never shown it, and `globs_not=("/bin/**", "/mcp/**")` searches the files alone. A search reads only the snapshot already held: it sends nothing to any server and opens no connection to a server that acts as its caller, so such a server's tools are found only through the caller's own connection, once a read or a call has opened it. A search that finds a server's list due starts its walk and does not wait for it.
 
-Each tool's region text, its first 4,096 bytes, is sent to the file system's tool embedder (`tool_embedder=`, by default the root storage's own) to make its vector, unless the server was connected with `add_mcp(..., embed=False)`, which leaves its tools ranked by their words alone. Two bounds hold what one server can cost: at most 4,096 of its distinct texts hold a vector (`MCP_EMBED_MANUALS`), and a tool whose text changed is embedded again no sooner than an hour after its name was last embedded (`MCP_EMBED_FLOOR_MS`). A text held back by either bound is ranked by its words, and one `WARNING` names the server and how many texts were held back.
+Each tool's region text, its first 4,096 bytes, is sent to the file system's tool embedder (`tool_embedder=`, by default the root storage's own) to make its vector, unless the server was connected with `add_mcp(..., embed=False)`, which leaves its tools ranked by their words alone. Two bounds hold what one server can cost: at most 4,096 of its distinct texts hold a vector and at most as many are embedded within an hour, whatever names its tools are given (`MCP_EMBED_MANUALS`), and a tool whose text changed is embedded again no sooner than an hour after its name was last embedded (`MCP_EMBED_FLOOR_MS`). A text held back by either bound is ranked by its words, and one `WARNING` names the server and how many texts were held back. A text the embedder refuses is ranked by its words too, and is tried again no sooner than an hour later; the server's other texts are embedded without it.
 
 ## Step 5: Run a Tool
 
@@ -209,9 +211,9 @@ from vfs import Credential, CredentialRequest
 # One secret for every caller: a bearer token, or a header
 # the server names.
 await fs.add_mcp(
-    "maps",
-    "https://maps.example/mcp",
-    credentials=Credential.bearer(maps_token),
+    "traffic",
+    "https://traffic.example/mcp",
+    credentials=Credential.bearer(traffic_token),
 )
 await fs.add_mcp(
     "weather",

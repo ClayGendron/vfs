@@ -97,9 +97,9 @@ schedule.close()
 
 On SQLite the pass shares the file's one writer with your writes, so run a long pass while the file is quiet. Postgres has no such wait.
 
-## Step 7: Close `/bin` Before Giving Agents Tools
+## Step 7: Close a Tool Before Giving It to Some Agents Alone
 
-Because a new file system gives everyone `read_write` at `/`, and `read` at a [tool](../reference/glossary.md#tool)'s path both shows its manual and runs it, any caller holding `read` or above at `/` can call every tool unless `/bin` has its own posture. Before registering tools for agents, close `/bin` with `set_posture("/bin", "none", authority=Authority.system())` and grant `read` (to inspect the manual and run) or `list` (to see the tool's name alone) per tool and principal. A posture of `list` at `/bin` lets a caller list the tools and not run them or find them by `search`, which ranks only the manuals a caller may read.
+Because a new file system gives everyone `read_write` at `/`, and `read` at a [tool](../reference/glossary.md#tool)'s path both shows its manual and runs it, any caller holding `read` or above at `/` can call every tool that has no posture of its own. Before registering a tool for some callers alone, close it with `set_posture("/bin/<name>", "none", authority=Authority.system())`, which is taken before the tool is added, and grant `read` (to inspect the manual and run) or `list` (to see the tool's name alone) per principal. The posture closes the tool to callers who hold `/` by its posture; a caller or a group granted `read` at `/` still runs it, because a grant only adds access. A posture at `/bin` itself also decides the shell's own words, which are files there: `"none"` takes `ls`, `cat` and `cd` from every caller, and `"list"` lets a caller list the tools and the words and run none of them.
 
 ## Step 8: Treat Connected MCP Servers as Untrusted Peer Text
 
@@ -107,7 +107,7 @@ Connecting an external MCP server with `add_mcp` places text written by that ser
 
 A connected server's tool acts outside VFS — it may send messages, mutate external systems, or start deployments that VFS cannot roll back. Because `read` both shows the manual and runs the tool, grant `read` at `/mcp/<server>/tools/<tool>` with the same care as granting a deployment key, and grant `list` alone where a caller should only see that the tool exists.
 
-A connected server's tool manuals are ranked by `search`, and each one's region text, its first 4,096 bytes, is sent to the file system's tool embedder to make its vector, unless the server was connected with `embed=False`. One server can cost at most 4,096 region texts an hour: at most 4,096 of its distinct texts hold a vector, counted across every caller's lists of a per-caller server, and a tool whose text changed is embedded again no sooner than an hour after its name was last embedded.
+A connected server's tool manuals are ranked by `search`, and each one's region text, its first 4,096 bytes, is sent to the file system's tool embedder to make its vector, unless the server was connected with `embed=False`. One server can cost at most 4,096 region texts an hour, counted across every caller's lists of a per-caller server. At most 4,096 of its distinct texts hold a vector, and a tool whose text changed is embedded again no sooner than an hour after its name was last embedded. A server that gives its tools new names is held to the same 4,096 an hour. A text the embedder refuses counts as one of them. A request that fails whole counts none, and is made again after a wait that grows to 30 seconds.
 
 Over Streamable HTTP and stdio, the MCP Python SDK reads a plain JSON HTTP reply or a child-process line whole into memory before VFS's descriptor or resource byte bounds apply. Connecting a server is therefore also an act of trust in the size of replies it sends.
 
@@ -115,7 +115,7 @@ Finally, two loggers write a server's URL, query string included. The SDK logs t
 
 ### A Server That Needs a Credential
 
-A [credential](../reference/glossary.md#credential) is written in one header of a request to the one origin you registered, and in no path, row, reply, error or log record. Six facts bound what that promises.
+A [credential](../reference/glossary.md#credential) is written in one header of a request to the one origin you registered, and in no path, row, reply, error or log record. Seven facts bound what that promises.
 
 - **The echo search finds the exact text only.** A reply that holds a credential its connection carried is withheld. A server that returns the credential encoded, in base64 or split across fields, is not caught.
 - **Python cannot wipe a string.** A credential lives in memory until the connection that carries it is dropped.
@@ -139,6 +139,6 @@ Upgrade every process on a store before you run `rebuild`. A process older than 
 - **You kept the records with the files.** A database mounted beneath a memory root keeps only its files, and VFS warns once when that is the shape.
 - **You chose the engine for the load.** SQLite for a local application, Postgres for long batches and many writers.
 - **You scheduled the retention pass.** `destroy`, run once a day as the system actor beside `rebuild`, removes what has expired from the trash and the kernel's records including the call log, and nothing is removed until it runs.
-- **You closed `/bin` before granting tools.** Setting a `"none"` posture on `/bin` ensures tools are invisible and uncallable until granted.
+- **You closed a tool before granting it.** A `"none"` posture at `/bin/<name>` keeps the tool from callers who were granted nothing, and leaves them the shell.
 - **You bounded and isolated connected MCP servers.** You closed `/mcp`, treated server descriptions as peer text, trusted connected servers with reply sizing, and kept the SDK's transport logger above `INFO`.
 - **You rebuild after an upgrade.** Until the rebuild publishes, a `grep` that reads the index may answer `unavailable`.

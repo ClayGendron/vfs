@@ -311,6 +311,8 @@ _MALFORMED: tuple[tuple[str, str, str], ...] = (
     (_manifest("name: a\ndescription: " + "[" * 900 + "]" * 900), "description", "not_text"),
     (_manifest("name: a\ndescription: 2001-99-99"), "frontmatter", "not_yaml"),
     (_manifest("name: a\ndescription: " + "9" * 5_000), "frontmatter", "not_yaml"),
+    (_manifest("name: a\ndescription: b\nx: &x {k: v}\n<<: *x"), "frontmatter", "not_yaml"),
+    (_manifest("name: a\ndescription: b\nx: &x {k: v}\ny: {z: {<<: [*x, *x]}}"), "frontmatter", "not_yaml"),
     ("\ufeff" + _manifest("name: a\ndescription: b"), "file", "byte_order_mark"),
     (_manifest("name: 123\ndescription: b"), "name", "not_text"),
     (_manifest("name: yes\ndescription: b"), "name", "not_text"),
@@ -354,6 +356,20 @@ class TestManifestHead:
         assert len(at_limit.encode()) > SKILL_FRONTMATTER_BYTES
         assert manifest_head(at_limit) == ManifestHead("a", "b")
         assert manifest_head(_closing_at(SKILL_FRONTMATTER_BYTES + 1)) is None
+
+    def test_a_text_with_a_lone_surrogate_is_read_and_raises_nothing(self) -> None:
+        lone = "\ud800"
+        fault = [("frontmatter", "not_yaml")]
+        for text in (_manifest(f"name: a\ndescription: {lone}"), _manifest(f"name: a\ndescription: b\nx: {lone}")):
+            assert manifest_head(text) is None
+            assert [(f.field, f.code) for f in manifest_faults(text)] == fault
+        assert manifest_head(_manifest("name: a\ndescription: b", lone)) == ManifestHead("a", "b")
+        assert [f.code for f in manifest_faults(f"---{lone}\n")] == ["not_opened"]
+        assert [f.code for f in manifest_faults(f"---\nname: a{lone}\n")] == ["not_closed"]
+        # A lone surrogate is three bytes, as every other character of its range is.
+        within = "---\nx: " + lone * ((SKILL_FRONTMATTER_BYTES - 13) // 3) + "\n"
+        assert [f.code for f in manifest_faults(within + "---\n")] == ["not_yaml"]
+        assert [f.code for f in manifest_faults(within + lone + "\n---\n")] == ["too_long"]
 
     def test_frontmatter_unclosed_reads_the_fences_alone(self) -> None:
         unclosed = (
@@ -426,6 +442,22 @@ class TestManifestFaults:
             assert faults, text
             assert not any("MARKER-word" in f.message or "MARKER:" in f.message for f in faults), faults
             assert not any("MARKER" in f.message and "MARKER-dir-not" not in f.message for f in faults), faults
+
+    @pytest.mark.parametrize("loader", [yaml.SafeLoader, getattr(yaml, "CSafeLoader", yaml.SafeLoader)])
+    def test_a_merge_key_is_refused_before_a_key_of_it_is_copied(
+        self, loader: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A merge copies every key of each mapping it names, so one alias repeated costs their product."""
+        reading = type("Reading", (skills_module._RefusesMerges, loader), {})
+        monkeypatch.setattr(skills_module, "_LOADER", reading)
+        merged = "name: a\ndescription: b\nx: &x {k: v}\n"
+        for front, line in ((merged + "<<: *x", 5), (merged + "<<: [*x, *x]", 5), (merged + "y:\n  <<: *x", 6)):
+            faults = manifest_faults(_manifest(front))
+            assert [(f.code, f.message) for f in faults] == [("not_yaml", f"is not valid YAML, near line {line}")]
+            assert manifest_head(_manifest(front)) is None
+        # An alias alone is one object named twice, and a quoted `<<` is a key like any other.
+        for front in (merged + "y: [*x, *x]", merged + "'<<': *x", merged + "=: 1"):
+            assert manifest_head(_manifest(front)) == ManifestHead("a", "b"), front
 
     def test_a_loader_that_raises_any_exception_is_a_yaml_fault(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def broken(*_args: Any, **_kwargs: Any) -> Any:

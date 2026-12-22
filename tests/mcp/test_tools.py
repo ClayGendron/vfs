@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import json
 import threading
 from typing import TYPE_CHECKING, Any
 
@@ -17,18 +18,31 @@ from tests.mcp.conftest import SYSTEM, mcp_http_client
 from tests.support.base_doubles import NO_TOOLS, ReadFamilyStorage, RecorderStorage
 from tests.support.integrity_contract import plant_rewrite
 from tests.support.tokens import lawful_claims, sign, verifier
-from vfs import AsyncVirtualFileSystem, Authority, DatabaseStorage, EditOperation, InMemoryStorage, Principal
+from vfs import (
+    AsyncToolContext,
+    AsyncVirtualFileSystem,
+    Authority,
+    DatabaseStorage,
+    EditOperation,
+    InMemoryStorage,
+    Principal,
+    ToolContext,
+    tool,
+)
 from vfs import offload as offload_mod
 from vfs.deadline import row_ceiling, verb_ceilings
 from vfs.mcp import HttpTransport, http_app
+from vfs.mcp import line_tool as line_tool_mod
 from vfs.mcp import verb_tool as verb_tool_mod
+from vfs.mcp.budgets import WireBudgets
+from vfs.mcp.line_tool import call_cli
 from vfs.mcp.verb_tool import WIRE_LIST_ROWS, wire_ceilings
 from vfs.models import EntryRow, GrepHit, GrepLine
 from vfs.models import version as version_mod
 from vfs.ops import ByteRange, TwoPathOperation
 from vfs.params import INT_CEILING
 from vfs.paths import Path
-from vfs.results import ErrorKind, Rows
+from vfs.results import ErrorKind, Rows, Run
 from vfs.storage.backends.database.point_reads import _charged_body_bytes
 
 if TYPE_CHECKING:
@@ -965,3 +979,66 @@ async def test_multi_mount_and_non_db_grep_content_shares_one_read_byte_budget(
         assert custom_all.errors == []
     finally:
         await fs.close()
+
+
+@pytest.mark.parametrize("name", ["survey_async", "survey_plain"])
+async def test_a_tools_own_calls_carry_no_reply_ceiling_and_its_reply_is_still_cut(
+    name: str, verbs_fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutant: hand a tool the ceilings of the door that ran it, or lift them for the reply as well."""
+    for module in (verb_tool_mod, line_tool_mod):
+        monkeypatch.setattr(module, "WIRE_LIST_ROWS", 2)
+    monkeypatch.setattr(verb_tool_mod, "WIRE_READ_BYTES", 10)
+    monkeypatch.setattr(verb_tool_mod, "WIRE_SEARCH_LIMIT", 2)
+    paths = [f"/three/{index}.md" for index in range(3)]
+    asked: dict[str, dict[str, Any]] = {
+        "read": {"paths": paths},
+        "ls": {"paths": ["/three"]},
+        "glob": {"pattern": "/three/*.md", "max_count": 3},
+        "search": {"query": "lantern", "limit": 3, "paths": ["/three"]},
+    }
+
+    def told(verb: str, answer: Any) -> list[Any]:
+        return [verb, answer.success, len(answer.rows), [error.message for error in answer.errors]]
+
+    @tool
+    async def survey_async(ctx: AsyncToolContext) -> str:
+        """Count what each verb answers, then print more than a reply holds."""
+        counts = [told(verb, await getattr(ctx, verb)(**given)) for verb, given in asked.items()]
+        return json.dumps(counts) + "\n" + "x" * 5_000
+
+    @tool
+    def survey_plain(ctx: ToolContext) -> str:
+        """Count what each verb answers, then print more than a reply holds."""
+        counts = [told(verb, getattr(ctx, verb)(**given)) for verb, given in asked.items()]
+        return json.dumps(counts) + "\n" + "x" * 5_000
+
+    verbs_fs.add_tool(survey_async)
+    verbs_fs.add_tool(survey_plain)
+    for path in paths:
+        written = await verbs_fs.write(path=path, content="lantern " * 4, parents=True, authority=SYSTEM)
+        assert written.success, written.errors
+    caller = Authority.of(Principal("member-7"))
+    whole = [["read", True, 3, []], ["ls", True, 3, []], ["glob", True, 3, []], ["search", True, 3, []]]
+
+    called = verb_tool_mod.VerbCall.parse("exec", {"path": f"/bin/{name}"}, authority=caller)
+    assert isinstance(called, verb_tool_mod.VerbCall)
+    ran = await called.run(verbs_fs)
+    assert isinstance(ran, Run)
+    budgets = WireBudgets(text=1_000)
+    replies = [
+        called.reply(ran, revision="2025-06-18", budgets=budgets),
+        await call_cli(verbs_fs, {"line": name}, authority=caller, revision="2025-06-18", budgets=budgets),
+    ]
+    for reply in replies:
+        [block] = reply.content
+        assert isinstance(block, mcp_types.TextContent)
+        assert json.loads(block.text.splitlines()[0]) == whole
+        assert len(block.text) <= budgets.text
+
+    # The same read as a call of the endpoint is held to the ceiling the tool's was not.
+    read = verb_tool_mod.VerbCall.parse("read", {"paths": paths}, authority=caller)
+    assert isinstance(read, verb_tool_mod.VerbCall)
+    held = await read.run(verbs_fs)
+    assert isinstance(held, Rows)
+    assert (len(held.rows), [error.kind for error in held.errors]) == (1, [ErrorKind.truncated])

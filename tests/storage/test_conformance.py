@@ -55,6 +55,7 @@ from tests.support.statements import is_statistics_statement
 from tests.support.storage_contract import StorageContract
 from tests.support.tool_entries_contract import ToolEntriesContract
 from tests.support.vid_contract import VidContract
+from vfs.authority import Authority, Principal
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Entry
 from vfs.models.rows import LIVE_CHILDREN_INDEX, LIVE_NAME_INDEX
@@ -631,6 +632,46 @@ async def _serialization_point_blocks_a_rival_topology_verb(env_var: str) -> Non
         assert (await storage.stat(path=Path("/y.txt"))).success is False
 
 
+async def _a_first_home_write_waits_for_no_other(env_var: str) -> None:
+    """One caller's first write into its home ends while another's is still open.
+
+    Each make of a home raises the version of the one row at ``/home``,
+    so a make inside the write's own transaction would hold that row, and
+    every other caller's first write, for as long as the write's bodies take.
+    """
+    ann, bob, zed = (Authority.of(Principal(name)) for name in ("ann", "bob", "zed"))
+    async with _server_storage(env_var) as storage:
+        storage.keep_homes()
+        # /home is made and sealed here, so what is left to make below is a home alone.
+        assert (await storage.write(entries=[Entry(path=Path("/home/zed/z.txt"), content="z")], authority=zed)).success
+        backends: list[int] = []
+        tasks: list[asyncio.Task[Rows[Change]]] = []
+        ended: list[bool] = []
+        crossed: list[str] = []
+
+        def writer_reached(conn: Connection, options: dict[str, object]) -> None:
+            driver = conn.connection.driver_connection
+            if options.get("vfs_writer") and driver is not None:
+                backends[:] = [driver.get_server_pid()]
+
+        async def rival() -> None:
+            crossed.append("home" if not crossed else "file")
+            if crossed == ["home"]:
+                return
+            seams.clear("write:before-apply")
+            event.listen(storage._host.engine.sync_engine, "set_connection_execution_options", writer_reached)
+            first = storage.write(entries=[Entry(path=Path("/home/ann/a.txt"), content="a")], authority=ann)
+            tasks.append(asyncio.ensure_future(first))
+            await _waits_on_a_lock_or_ends(storage, backends, tasks[0])
+            ended.append(tasks[0].done())
+
+        with seams.installed("write:before-apply", rival):
+            batch = await storage.write(entries=[Entry(path=Path("/home/bob/b.txt"), content="b")], authority=bob)
+        small = await tasks[0]
+        assert batch.success is True and small.success is True, (batch.errors, small.errors)
+        assert crossed == ["home", "file"] and ended == [True], "the one waited for the other's transaction to end"
+
+
 _WAITING = text("SELECT wait_event_type FROM pg_stat_activity WHERE pid = :pid")
 """What the backend with ``:pid`` waits on; ``Lock`` while it queues behind another transaction's lock."""
 
@@ -654,6 +695,9 @@ class TestPostgresTopologyRivals:
 
     async def test_the_serialization_point_blocks_a_rival_topology_verb(self) -> None:
         await _serialization_point_blocks_a_rival_topology_verb("VFS_TEST_POSTGRES_URL")
+
+    async def test_a_first_home_write_waits_for_no_other(self) -> None:
+        await _a_first_home_write_waits_for_no_other("VFS_TEST_POSTGRES_URL")
 
 
 async def _segment_postings_mirror(storage: DatabaseStorage) -> None:

@@ -992,6 +992,10 @@ class _Host:
             if self._executor.owns(args["program"]):
                 return await self._executor.feed(args)
             return await self._programs.feed(self, args)
+        if op == "drop":
+            self._executor.drop(args["program"])
+            self._programs.drop(args["program"])
+            return "done", None
         return await self._mutate(op, args)
 
     async def _start(self, args: dict[str, Any]) -> tuple[str, object]:

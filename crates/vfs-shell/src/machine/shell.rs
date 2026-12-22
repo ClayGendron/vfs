@@ -670,6 +670,7 @@ impl Shell {
         crate::manuals::ManualEnv {
             commands: self.programs.keys().map(String::as_str).collect(),
             builtins: super::builtin_names(),
+            not_held: &self.refused_builtins,
             host_manuals: &self.host_manuals,
             host_spellings: &self.host_spellings,
         }

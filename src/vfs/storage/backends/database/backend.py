@@ -13,7 +13,8 @@ destroy in ``trash.py``, over the kit in ``serialized.py``; and
     storage = DatabaseStorage(url="sqlite+aiosqlite:///vfs.sqlite")
 
 A storage builds and owns its engine, and ``close()`` disposes it. First touch runs at the
-first routed op or at ``first_touch``, on the caller's loop. Each protocol method runs in one
+first routed op or at ``first_touch``, on the caller's loop. A closed storage refuses every
+verb until its host calls ``first_touch``. Each protocol method runs in one
 session under retry: a retryable outcome restarts it from its first read, and a driver failure
 that escapes retry returns a classified answer, never an exception. A commit whose outcome
 is unknown is never run again: it answers ``vfs.unavailable.in_doubt``, and the caller reads first.
@@ -77,7 +78,13 @@ from vfs.storage.backends.database.embed import (
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.grep import grep_rows
 from vfs.storage.backends.database.history import version_rows
-from vfs.storage.backends.database.homes import UnsealedHomeError, WantedHome, home_wanted, make_home
+from vfs.storage.backends.database.homes import (
+    HomeNotReadyError,
+    WantedHome,
+    home_wanted,
+    make_home,
+    require_home,
+)
 from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.judgements import (
     accept_body_prelude,
@@ -869,8 +876,7 @@ class DatabaseStorage:
         wanted = home_wanted(host.keeps_homes, who, [entry.path for entry in entries])
 
         async def run(session: AsyncSession) -> Rows[Change]:
-            if (made := await make_home(session, host, wanted)) is not None and not made.success:
-                return made
+            await require_home(session, host, wanted)
             judged = await judge_write(
                 session,
                 host,
@@ -1074,8 +1080,7 @@ class DatabaseStorage:
         wanted = home_wanted(self._host.keeps_homes, who, [str(to)] if to is not None else targets_of(path, paths))
 
         async def judge(session: AsyncSession) -> tuple[tuple[ResultError, ...], RestorePlan | None]:
-            if (made := await make_home(session, self._host, wanted)) is not None and not made.success:
-                return tuple(made.errors), None
+            await require_home(session, self._host, wanted)
             judged = await judge_restore(
                 session,
                 self._host,
@@ -1205,10 +1210,11 @@ class DatabaseStorage:
         if isinstance(keyed, Rows):
             return keyed
         wanted = home_wanted(host.keeps_homes, who, [path], itself=True)
-        itself = wanted is not None and wanted.itself
 
         async def run(session: AsyncSession) -> Rows[Change]:
-            if (made := await make_home(session, host, wanted)) is not None and (not made.success or itself):
+            if wanted is None or not wanted.itself:
+                await require_home(session, host, wanted)
+            elif (made := await make_home(session, host, wanted)) is not None:
                 return made
             judged = await judge_mkdir(session, host, self._gate, who, path=path, parents=parents, exist_ok=exist_ok)
             if judged.refusals:
@@ -1843,8 +1849,12 @@ class DatabaseStorage:
     # -------------------------------------------------------------------
 
     async def first_touch(self) -> Outcome:
-        """Provision-or-verify now instead of at the first routed op."""
-        if (refusal := await self._host.ensure_ready()) is not None:
+        """Provision-or-verify now instead of at the first routed op; on a closed storage, start it again.
+
+        A storage that ``close()`` has closed answers every verb
+        ``vfs.unavailable.backend`` until this is called.
+        """
+        if (refusal := await self._host.start()) is not None:
             return Outcome(ops=("first_touch",), errors=[refusal])
         return Outcome(ops=("first_touch",))
 
@@ -1990,6 +2000,10 @@ class DatabaseStorage:
         return report, list(reclaimed.errors)
 
     async def close(self) -> None:
+        """Refuse every later verb, wait for the transactions in hand, and dispose the engine.
+
+        ``first_touch()`` starts the storage again; a verb never does.
+        """
         await self._host.close()
 
     # -------------------------------------------------------------------
@@ -2217,22 +2231,41 @@ class DatabaseStorage:
     async def _homed(
         self, op: str, wanted: WantedHome | None, call: Callable[[], Awaitable[Rows[Change]]]
     ) -> Rows[Change]:
-        """*call*, run again once ``/home`` is sealed where its try of a home's make found it unsealed.
+        """*call*, run again once ``/home`` is sealed and the home made, where its try found either missing.
 
-        The try that found no posture at ``/home`` rolled back whole, so
-        no claim of its key, no filing and no kept answer outlives it.
+        That try rolled back whole, so no claim of its key, no filing and
+        no kept answer outlives it. The home is committed before *call*
+        is judged, so it stays, empty, where *call* is then refused.
         """
         if wanted is None:
             return await call()
         try:
             return await call()
-        except UnsealedHomeError:
-            refusal = await self._seal_home()
+        except HomeNotReadyError as lacking:
+            refusal = None if lacking.sealed else await self._seal_home()
         try:
+            if refusal is None and wanted.path is not None and not wanted.itself:
+                refusal = await self._make_home(wanted)
             return await call()
-        except UnsealedHomeError:
-            removed = classified(ErrorKind.unavailable, detail="the posture at /home was removed while a home was made")
+        except HomeNotReadyError:
+            removed = classified(
+                ErrorKind.unavailable, detail="the home, or the posture at /home, was removed meanwhile"
+            )
             return refused(op, refusal or removed, answer=Rows[Change])
+
+    async def _make_home(self, wanted: WantedHome) -> ResultError | None:
+        """Make *wanted*'s home in a transaction of its own, which ends before the call that wanted it begins.
+
+        Its answer is not the caller's, so it takes no held advisory: that rides on the call that follows.
+        """
+
+        async def run(session: AsyncSession) -> Rows[Change]:
+            made = await make_home(session, self._host, wanted)
+            return made if made is not None else Rows[Change](ops=("mkdir",))
+
+        options = write_execution_options(self._host.profile)
+        made = await self._mutate("mkdir", fenced(run, self._host), options, Rows[Change])
+        return None if made.success else made.errors[0]
 
     async def _seal_home(self) -> ResultError | None:
         """Make ``/home`` and set everyone's posture there to ``none``, each by the storage's own verb as the system."""
@@ -2357,8 +2390,7 @@ class DatabaseStorage:
         wanted = home_wanted(host.keeps_homes, who, [pair.dest for pair in operations])
 
         async def gate(session: AsyncSession) -> list[ResultError]:
-            if (made := await make_home(session, host, wanted)) is not None and not made.success:
-                return list(made.errors)
+            await require_home(session, host, wanted)
             if op == "move":
                 judged = await judge_move(
                     session,

@@ -21,6 +21,8 @@ from vfs.shell import invocation as invocation_module
 from vfs.shell import manuals as manuals_module
 from vfs.shell import unavailable as unavailable_module
 from vfs.shell.host_components import ExecRunner, OpenFileCache, ProgramRunner, RefusalLog
+from vfs.shell.invocation import READS, Ran, Reads
+from vfs.shell.programs import PROGRAMS
 
 if TYPE_CHECKING:
     from vfs.results.execution import ExecStreams
@@ -167,8 +169,8 @@ def test_vfs_grep_manual_derives_from_crate_and_does_not_list_served_flags_as_no
     assert host_opts == crate_opts.replace("FILE: host index", "FILE: see On vfs")
 
 
-async def test_exec_runner_reraises_non_expired_timeout_and_handles_invalid_pending_path() -> None:
-    """ExecRunner re-raises an inner TimeoutError when its own scope did not expire and never crashes on bad paths."""
+async def test_exec_runner_reraises_a_timeout_its_own_bound_did_not_cause() -> None:
+    """ExecRunner re-raises an inner TimeoutError when its own scope did not expire."""
     fs = AsyncVirtualFileSystem()
     try:
         log = RefusalLog()
@@ -191,5 +193,39 @@ async def test_exec_runner_reraises_non_expired_timeout_and_handles_invalid_pend
                     "timeout_ms": 5_000,
                 }
             )
+    finally:
+        await fs.close()
+
+
+async def test_a_command_dropped_while_it_gathers_its_input_never_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A script and a program of the host left before their input ends are let go of, and neither is called with it."""
+    ran: list[str] = []
+
+    async def script(**_kwargs: object) -> ExecStreams:
+        ran.append("script")
+        raise AssertionError
+
+    async def program(_caller: object, asked: invocation_module.Invocation) -> Ran | Reads:
+        if asked.stdin is None:
+            return READS
+        ran.append("program")
+        return Ran((), 0)
+
+    monkeypatch.setitem(PROGRAMS, "reader", program)
+    fs = AsyncVirtualFileSystem()
+    try:
+        scripts = ExecRunner(fs, ADA, RefusalLog(), run_interpreter=script)
+        programs = ProgramRunner(RefusalLog())
+        started = {"key": "0#1", "cwd": "/", "args": [], "piped": True}
+        fed = {"program": "0#1", "data": b"half", "eof": False}
+        asked = {**started, "path": "/work/s.sh", "env": [], "interpreter": True}
+        assert await scripts.execute(asked) == ("started", True)
+        assert await scripts.feed(fed) == ("output", (b"", b"", None))
+        caller: Any = None
+        assert await programs.start(caller, {**started, "name": "reader"}) == ("started", True)
+        assert await programs.feed(caller, fed) == ("output", (b"", b"", None))
+        scripts.drop("0#1")
+        programs.drop("0#1")
+        assert (scripts.owns("0#1"), scripts._reading, programs._reading, ran) == (False, {}, {}, [])
     finally:
         await fs.close()

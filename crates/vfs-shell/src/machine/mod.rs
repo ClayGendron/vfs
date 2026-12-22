@@ -61,8 +61,8 @@ pub struct Limits {
     pub slice: u64,
     /// Bytes the line may write to its standard output and error, together.
     pub output_bytes: u64,
-    /// Requests the line may send that its host may answer with a call of a verb: every
-    /// request but a `Value`, a `Wait` and a `Feed`, which the host answers without one.
+    /// Requests the line may send that its host may answer with a call of a verb: every request
+    /// but a `Value`, a `Wait`, a `Feed` and a `Drop`, which the host answers without one.
     pub verb_calls: u64,
 }
 
@@ -350,9 +350,15 @@ pub enum Request {
         data: Vec<u8>,
         eof: bool,
     },
+    /// Leave a program before its status came: its reader has gone, or its input cannot be read.
+    /// The host ends it, lets go of all it holds for it, and answers `Done`; no `Feed` of it follows.
+    Drop {
+        program: RequestKey,
+    },
     /// Look up command candidates on `PATH` (or a single slash path) in one batch.
     /// `command` is the bare command name when resolving a command to execute, so a miss
-    /// may answer with a host hint; `None` for slash paths and query builtins.
+    /// may answer with a host hint; `None` for slash paths and query builtins. A single slash
+    /// path that goes through a file answers `HostError::NotADirectory`.
     Lookup {
         candidates: Vec<String>,
         command: Option<String>,
@@ -420,7 +426,10 @@ impl Request {
     pub const fn is_counted(&self) -> bool {
         !matches!(
             self,
-            Request::Value { .. } | Request::Wait { .. } | Request::Feed { .. }
+            Request::Value { .. }
+                | Request::Wait { .. }
+                | Request::Feed { .. }
+                | Request::Drop { .. }
         )
     }
 

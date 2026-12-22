@@ -21,6 +21,7 @@ from mcp.shared.exceptions import MCPError
 from pydantic import BaseModel
 
 from mcp import Client
+from tests.support.mcp_http import RESOURCE_URI, RecordingServer, error, json_reply, ok
 from vfs import AsyncVirtualFileSystem, Authority, Principal
 from vfs.deadline import Deadline
 from vfs.mcp_servers import call as call_module
@@ -347,7 +348,7 @@ async def test_the_seventeenth_read_waits_for_a_place(monkeypatch: pytest.Monkey
     srv = Server("maps", on_list_resources=on_list_resources, on_read_resource=on_read_resource)
     _patch_server(monkeypatch, lambda _t: srv)
 
-    fs = AsyncVirtualFileSystem(shell_budgets={"deadline_ms": 5_000})
+    fs = AsyncVirtualFileSystem()
     try:
         await fs.add_mcp("maps", "https://maps.example/mcp")
         alice = Authority.of(Principal("alice"))
@@ -1991,3 +1992,126 @@ async def test_a_cancellation_during_a_leave_passes_through() -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
     assert exit_cancelled == ["cancelled"]
+
+
+def _goes_away(request: httpx2.Request, _body: Any) -> httpx2.Response:
+    raise httpx2.ConnectError("connection refused", request=request)
+
+
+async def test_a_read_that_meets_a_dying_connection_is_answered_and_not_left_to_its_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uris = [f"maps://doc-{number}" for number in range(3)]
+
+    def _lists(request: httpx2.Request, body: Any) -> httpx2.Response:
+        resources = [{"uri": uri, "name": "doc", "mimeType": "text/plain"} for uri in uris]
+        return json_reply(request, ok(body["id"], {"resources": resources}))
+
+    # A batch reads one body after another; with one place, reads side by side wait for it.
+    async def _batch(fs: AsyncVirtualFileSystem, paths: list[str]) -> list[Any]:
+        return list((await fs.read(paths=paths, authority=Authority.system())).errors)
+
+    async def _side_by_side(fs: AsyncVirtualFileSystem, paths: list[str]) -> list[Any]:
+        reads = await asyncio.gather(*(fs.read(path, authority=Authority.system()) for path in paths))
+        return [error for read in reads for error in read.errors]
+
+    for read_all, places in ((_batch, MCP_IN_FLIGHT), (_side_by_side, 1)):
+        server = RecordingServer()
+        server.override["resources/list"] = _lists
+        monkeypatch.setattr(transport_module, "build_http_transport", lambda server=server: server)
+        fs = AsyncVirtualFileSystem()
+        try:
+            await fs.add_mcp("maps", "https://maps.example/mcp", in_flight=places)
+            for rpc in ("resources/read", "server/discover", "initialize"):
+                server.override[rpc] = _goes_away
+            errors = await read_all(fs, [f"/mcp/maps/resources/{resource_id_of(uri)}" for uri in uris])
+            assert [error.kind for error in errors] == [ErrorKind.backend_unavailable] * 3
+        finally:
+            await fs.close()
+
+
+async def test_a_reconnect_whose_first_walk_fails_leaves_its_client_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = RecordingServer()
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    path = f"/mcp/maps/resources/{resource_id_of(RESOURCE_URI)}"
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("maps", "https://maps.example/mcp")
+        server.override["resources/read"] = _goes_away
+        assert not (await fs.read(path, authority=Authority.system())).success
+        server.override["tools/list"] = lambda request, body: json_reply(request, error(body["id"], -32603, "no"))
+        assert not (await fs.read(path, authority=Authority.system())).success
+        assert len(server.rpc_seen("initialize")) == 2
+        # No operation follows, so only the owner can end the session it opened and could not use.
+        for _ in range(200):
+            if sum(seen.method == "DELETE" for seen in server.seen) == 2:
+                break
+            await asyncio.sleep(0.01)
+        assert sum(seen.method == "DELETE" for seen in server.seen) == 2
+    finally:
+        await fs.close()
+
+
+async def test_a_first_walk_that_dies_in_the_transport_is_a_failed_connect(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("vfs.deadline.monotonic", lambda: now[0])
+    server = RecordingServer()
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    path = f"/mcp/maps/resources/{resource_id_of(RESOURCE_URI)}"
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("maps", "https://maps.example/mcp")
+        server.override["resources/read"] = server.override["tools/list"] = _goes_away
+        # The clock stands still, so past the first reconnect every read is inside the wait it set.
+        for _ in range(4):
+            answer = await asyncio.wait_for(fs.read(path, authority=Authority.system()), timeout=5.0)
+            assert [found.kind for found in answer.errors] == [ErrorKind.backend_unavailable]
+        assert len(server.rpc_seen("initialize")) == 2, "one connect, and one reconnect that failed"
+        with pytest.raises(ConnectionError, match="other: could not be reached"):
+            await fs.add_mcp("other", "https://other.example/mcp")
+    finally:
+        await fs.close()
+
+
+async def test_a_failed_reconnect_keeps_its_wait_when_leaving_its_client_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("vfs.deadline.monotonic", lambda: now[0])
+    opened = 0
+    broken = False
+
+    async def on_list_resources(ctx: Any, params: Any) -> types.ListResourcesResult:
+        if broken:
+            raise MCPError(code=-32603, message="no")
+        return types.ListResourcesResult(resources=[types.Resource(uri="maps://r", name="r")])
+
+    async def on_read_resource(ctx: Any, params: types.ReadResourceRequestParams) -> types.ReadResourceResult:
+        raise MCPError(code=-32000, message="Connection closed")
+
+    @asynccontextmanager
+    async def _open(_target: Any, *, frame_bytes: int) -> AsyncGenerator[Any, None]:
+        nonlocal opened
+        opened += 1
+        srv = Server("maps", on_list_resources=on_list_resources, on_read_resource=on_read_resource)
+        async with Client(srv, cache=None, input_required_max_rounds=0) as client:
+            yield client
+        if broken:
+            raise OSError("the close failed")
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _open)
+    path = f"/mcp/maps/resources/{resource_id_of('maps://r')}"
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("maps", "https://maps.example/mcp")
+        assert not (await fs.read(path, authority=Authority.system())).success
+        broken = True
+        for _ in range(3):
+            assert not (await fs.read(path, authority=Authority.system())).success
+            await asyncio.sleep(0.01)
+        assert opened == 2, "the wait after a failed reconnect stands, however its client was left"
+        now[0] += 0.26
+        assert not (await fs.read(path, authority=Authority.system())).success
+        assert opened == 3
+    finally:
+        await fs.close()

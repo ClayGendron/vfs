@@ -14,7 +14,7 @@ The examples use three people, Ann, Ben and Cat. Each Python block is one notebo
 
 ## Step 1: Close the Root
 
-Create the file system and close its root, so that nobody may read or write anything the host has not granted. This is the posture a deployment that holds real data wants.
+Create the file system and close its root, so that nobody may read or write anything the host has not granted. This is the posture a deployment that holds real data wants. The shell's words, such as `echo` and `ls`, are files of `/bin`, so closing the root closes them too, and the second posture gives them back to everyone.
 
 ```python
 from vfs import Authority, Principal, VirtualFileSystem
@@ -22,6 +22,7 @@ from vfs import Authority, Principal, VirtualFileSystem
 fs = VirtualFileSystem()
 system = Authority.system()
 fs.set_posture("/", "none", authority=system)
+fs.set_posture("/bin", "read", authority=system)
 
 ann = Authority.of(Principal("ann"))
 ben = Authority.of(Principal("ben"))
@@ -33,6 +34,19 @@ print(line.stdout, end="")
 ```text
 /home/ann
 ```
+
+**Close the root before anyone else uses the file system.** On an open root, any caller may grant itself `read_write` at `/`. A grant only adds, so closing the root later does not take that grant away, and it reads and writes every home made after it. If the root was ever open to other callers, list the grants that reach `/home` first, and revoke each one you did not make:
+
+```python
+held = fs.grants("/home", authority=system).grants
+print([(row.principal_id, row.level) for row in held])
+```
+
+```text
+[('*', 'none')]
+```
+
+The one row here is the posture of the closed root. `*` stands for everyone.
 
 Ann has not written anything yet, and her home is not stored yet. A line of the shell still names it in `HOME`, so `~` and a bare `cd` reach it. `ls /` shows Ann `/home` beside the four directories VFS keeps at the root.
 
@@ -50,7 +64,7 @@ print(fs.ls("/", authority=ann))
 
 ## Step 2: Write in the Home
 
-Ann writes two files in her home. The first write beneath it makes the home, owned by Ann. No read makes it.
+Ann writes two files in her home. The first write beneath it makes the home, owned by Ann. No read makes it. The home is made just before the write itself, so it is there, empty, even where that write is refused.
 
 ```python
 print(fs.write(
@@ -75,7 +89,7 @@ write success: 1 file
 /home/ann/q3/
 ```
 
-The first time any caller makes a home, VFS also closes `/home` to everyone with one posture row, written as the system. That row is what keeps each home private. A host may replace it, and a host sets any posture beneath `/home` as the system: a caller who tries is refused, and shares by a grant instead.
+Before any caller but the system makes a path at or beneath `/home`, VFS closes `/home` to everyone with one posture row, written as the system. A directory you made there yourself is closed by it too. That row is what keeps each home private. A host may replace it, and a host sets any posture beneath `/home` as the system: a caller who tries is refused, and shares by a grant instead.
 
 ## Step 3: Share One Folder
 

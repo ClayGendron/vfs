@@ -234,7 +234,7 @@ async def test_the_refusals_before_a_send(monkeypatch: pytest.MonkeyPatch) -> No
 
         tool_path = "/mcp/maps/tools/geocode"
 
-        # Anonymous below contribute -> unauthenticated (126).
+        # Anonymous below read -> unauthenticated (126).
         for p in ("/mcp", "/mcp/maps", "/mcp/maps/tools", tool_path, "/mcp/maps/tools/absent"):
             r = await fs.exec(p, authority=ANON)
             assert (r.success, r.exit_code, r.errors[0].kind) == (False, 126, ErrorKind.unauthenticated)
@@ -1811,17 +1811,17 @@ async def test_exec_admission_help_policy_and_hop_budget_edges(monkeypatch: pyte
         assert (r_help_deny.success, r_help_deny.errors[0].kind) == (False, ErrorKind.policy_denied)
         deny_help[0] = False
 
-        # Bad word option -> prepare_call_input refusal (line 246).
+        # Bad word option -> prepare_call_input refusal.
         r_bad_opt = await fs.exec("/mcp/srv/tools/act", ["--unknown-flag"], authority=ANN)
         assert (r_bad_opt.success, r_bad_opt.exit_code) == (False, 2)
 
-        # hop_budget exhausted (lines 224-226).
+        # hop_budget exhausted.
         monkeypatch.setattr(call_module, "current_exec_depth", lambda: 10_000)
         r_hop = await fs.exec("/mcp/srv/tools/act", authority=ANN)
         assert (r_hop.exit_code, r_hop.errors[0].kind) == (137, ErrorKind.budget_exhausted)
         monkeypatch.setattr(call_module, "current_exec_depth", lambda: 0)
 
-        # RungsRefusalError on /mcp and on /mcp/srv/tools/act (lines 178-179, 392-393).
+        # RungsRefusalError on /mcp and on /mcp/srv/tools/act.
         orig_rungs = call_module.ask_mcp_rungs
 
         async def _rungs_fail(*_a: Any, **_kw: Any) -> Any:
@@ -1832,7 +1832,7 @@ async def test_exec_admission_help_policy_and_hop_budget_edges(monkeypatch: pyte
         assert (await fs.exec("/mcp/srv/tools/act", authority=ANN)).errors[0].kind is ErrorKind.backend_unavailable
         monkeypatch.setattr(call_module, "ask_mcp_rungs", orig_rungs)
 
-        # Freshness disconnected and timeout (lines 287, 293).
+        # Freshness disconnected and timeout.
         owner = fs._mcp.servers["srv"]
         orig_fresh = owner.ensure_fresh_snapshot
 
@@ -1850,7 +1850,7 @@ async def test_exec_admission_help_policy_and_hop_budget_edges(monkeypatch: pyte
         assert (r_fto.exit_code, r_fto.errors[0].kind) == (124, ErrorKind.timeout)
         monkeypatch.setattr(owner, "ensure_fresh_snapshot", orig_fresh)
 
-        # settle_claim returning a warning on outcome error (line 334) and on ReplyRefusal (line 427).
+        # settle_claim returning a warning on outcome error and on ReplyRefusal.
         orig_settle = call_module.settle_claim
 
         async def _warn_settle(*_a: Any, **_kw: Any) -> Any:
@@ -1865,7 +1865,7 @@ async def test_exec_admission_help_policy_and_hop_budget_edges(monkeypatch: pyte
         assert len(r_ref_w.errors) == 2 and r_ref_w.errors[1].severity is Severity.warning
         monkeypatch.setattr(call_module, "settle_claim", orig_settle)
 
-        # render_reply_stream over output limit with and without session folder (lines 348, 362).
+        # render_reply_stream over output limit with and without session folder.
         mode[0] = "img"
         session = await fs.session("s1", principal="ann")
         orig_render = call_module.render_reply_stream
@@ -1879,6 +1879,35 @@ async def test_exec_admission_help_policy_and_hop_budget_edges(monkeypatch: pyte
         r_over_nosess = await fs.exec("/mcp/srv/tools/act", authority=ANN)
         assert (r_over_nosess.exit_code, r_over_nosess.errors[0].kind) == (137, ErrorKind.budget_exhausted)
         monkeypatch.setattr(call_module, "render_reply_stream", orig_render)
+    finally:
+        await fs.close()
+
+
+async def test_a_number_json_cannot_hold_is_refused_unsent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """JSON text may write a number past a float's range; it reads as infinity, and would be sent as ``null``."""
+    received: list[Any] = []
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[_tool("act", schema={"type": "object"})])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        received.append(params.arguments)
+        return types.CallToolResult(content=[])
+
+    srv = Server("json-range", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+    _patch_inproc(monkeypatch, lambda _t: srv)
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("srv", "https://srv.example/mcp")
+        await fs.grant("/mcp/srv/tools", "ann", "read", authority=SYSTEM)
+        for text in ('{"x": 1e400}', '{"x": {"deep": [1, -1e999]}}'):
+            for args, stdin in ((["--json", text], None), (["--json", "-"], text.encode())):
+                run = await fs.exec("/mcp/srv/tools/act", args, stdin=stdin, authority=ANN)
+                assert (run.exit_code, [error.kind for error in run.errors]) == (2, [ErrorKind.invalid]), text
+                assert "'x" in run.errors[0].message and "inf" not in run.errors[0].message
+        assert received == []
+        largest = await fs.exec("/mcp/srv/tools/act", ["--json", '{"x": 1.7976931348623157e308}'], authority=ANN)
+        assert largest.success and received == [{"x": 1.7976931348623157e308}]
     finally:
         await fs.close()
 

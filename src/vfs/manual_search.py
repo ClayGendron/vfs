@@ -22,6 +22,7 @@ import asyncio
 import hashlib
 import logging
 import math
+from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeVar
 
@@ -46,7 +47,7 @@ TOOL_REGION_BYTES: Final = 4096
 """The most bytes of a manual a hit carries and a vector is made from, cut at a line end."""
 
 MCP_EMBED_MANUALS: Final = 4096
-"""The most distinct region texts of one connected server that hold a vector."""
+"""The most distinct region texts of one connected server that hold a vector, and the most sent in one floor."""
 
 MCP_EMBED_FLOOR_MS: Final = 3_600_000
 """The least time between two embeddings of one server's tool, by its name, in milliseconds."""
@@ -55,7 +56,13 @@ EMBED_RETRY_FIRST_S: Final = 0.25
 """The wait before a batch is sent again after a provider's first failure, in seconds."""
 
 EMBED_RETRY_LAST_S: Final = 30.0
-"""The longest wait between two tries of a provider that keeps failing, in seconds."""
+"""The longest wait between two tries of a provider that keeps failing, and the wait of a refused text, in seconds."""
+
+EMBED_TIMEOUT_SECONDS: Final = 120.0
+"""One provider request's wall, as the storage's embed pass sets it; a request that does not return is a failed one."""
+
+EMBED_CANARY: Final = "vfs embedding canary"
+"""The fixed text sent once before a run's first refusal is held against its text: refused too, the provider fails."""
 
 SEARCH_WALL_HINT: Final = "narrow the globs to judge fewer tool paths"
 """The hint of the truncation a search carries when the wall cut short the judging of its filters at a head's tools."""
@@ -66,6 +73,7 @@ EMBEDDER_SILENT: Final = "the tools were ranked by their words alone; the embedd
 K = TypeVar("K")
 _FUSION: Final = Convex()
 _log: Final = logging.getLogger(__name__)
+_INPUT_REFUSAL_STATUSES: Final = frozenset({400, 413, 422})
 _META_FIELDS: Final[frozenset[str]] = frozenset({"source", "mime_type", "size_bytes", "executable"})
 _HIT_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind", "score", "regions"})
 
@@ -268,10 +276,18 @@ class ManualVectors:
     """The vectors of manuals made by one provider, each held under its region text's key, and the task that makes them.
 
     A text with no vector is embedded by one task, started by a search, in batches inside the provider's
-    caps. A batch that raises leaves its texts with none, logs one ``WARNING`` for a run of failures, and
-    sets an instant before which no batch is sent, 250 ms doubling to 30 s until a batch succeeds; no
-    timer runs, and the next search at or after the instant starts the task again. *clock* reads seconds,
-    by default on the clock the deadlines read; *on_held* is told each key a vector is held under.
+    caps. A batch that raises, or does not return within ``EMBED_TIMEOUT_SECONDS``, leaves its texts with
+    none, logs one ``WARNING`` for a run of failures, and sets an instant before which no batch is sent,
+    250 ms doubling to 30 s until a batch succeeds; no timer runs, and the next search at or after the
+    instant starts the task again.
+
+    A batch the provider refuses for its input, an HTTP 400, 413 or 422 with no ``Retry-After``, is halved
+    until its other texts are embedded. A text refused alone is skipped, with one ``WARNING`` a run, and is
+    not sent again for 30 s. Where a run has had no answer yet, one fixed text is sent first: a provider
+    that refuses that too is failing, and no text is held to blame.
+
+    *clock* reads seconds, by default on the clock the deadlines read; *on_answered* is told each key a
+    vector is held under and each key whose text was refused.
     """
 
     def __init__(
@@ -279,16 +295,17 @@ class ManualVectors:
         provider: EmbeddingProvider,
         *,
         clock: Callable[[], float] | None = None,
-        on_held: Callable[[str], None] | None = None,
+        on_answered: Callable[[str], None] | None = None,
     ) -> None:
         self.provider = provider
-        self._on_held = on_held
+        self._on_answered = on_answered
         self.generation = 0
         self._held: dict[str, bytes] = {}
         self._clock = _now if clock is None else clock
         self._task: asyncio.Task[None] | None = None
         self._retry_at = 0.0
         self._backoff = 0.0
+        self._refused_until: dict[str, float] = {}
         self._kept_for: TermIndex | None = None
 
     def held(self, key: str) -> bytes | None:
@@ -331,28 +348,67 @@ class ManualVectors:
             self._task.cancel()
 
     async def _embed(self, pending: Callable[[], Mapping[str, str]]) -> None:
-        texts = {key: text for key, text in pending().items() if key not in self._held}
+        now = self._clock()
+        self._refused_until = {key: until for key, until in self._refused_until.items() if now < until}
+        texts = {
+            key: text for key, text in pending().items() if key not in self._held and key not in self._refused_until
+        }
         try:
-            batches = _batches(self.provider, texts)
+            batches = deque(_batches(self.provider, texts))
         except Exception as exc:
             self._failed(exc)
             return
-        for batch in batches:
+        answers = refused = False
+        while batches:
+            batch = batches.popleft()
             try:
-                embedded = await self.provider.embed_documents([text for _key, text in batch])
-                if len(embedded.vectors) != len(batch):
-                    msg = f"{len(embedded.vectors)} vectors for {len(batch)} texts"
-                    raise ValueError(msg)
-                packed = [pack_vector(unit_vector(_dimensioned(self.provider, vector))) for vector in embedded.vectors]
+                packed = await self._packed_vectors([text for _key, text in batch])
             except Exception as exc:
-                self._failed(exc)
-                return
+                if not _input_refusal(exc):
+                    self._failed(exc)
+                    return
+                if len(batch) > 1:
+                    middle = len(batch) // 2
+                    batches.extendleft((batch[middle:], batch[:middle]))
+                    continue
+                if not answers and not await self._answers():
+                    self._failed(exc)
+                    return
+                if not refused:
+                    _log.warning(
+                        "the tool embedder refused a manual (%s); it is ranked by its words", type(exc).__name__
+                    )
+                answers = refused = True
+                [(key, _text)] = batch
+                self._refused_until[key] = self._clock() + EMBED_RETRY_LAST_S
+                self._answered(key)
+                continue
             for (key, _text), vector in zip(batch, packed, strict=True):
                 self._held[key] = vector
-                if self._on_held is not None:
-                    self._on_held(key)
+                self._answered(key)
             self.generation += 1
             self._backoff = 0.0
+            answers = True
+
+    async def _packed_vectors(self, texts: Sequence[str]) -> list[bytes]:
+        """The packed unit vector of each of *texts*, made by one request under its wall."""
+        embedded = await asyncio.wait_for(self.provider.embed_documents(texts), EMBED_TIMEOUT_SECONDS)
+        if len(embedded.vectors) != len(texts):
+            msg = f"{len(embedded.vectors)} vectors for {len(texts)} texts"
+            raise ValueError(msg)
+        return [pack_vector(unit_vector(_dimensioned(self.provider, vector))) for vector in embedded.vectors]
+
+    async def _answers(self) -> bool:
+        """Whether the provider embeds a fixed short text, so that what it refused was the text it was sent."""
+        try:
+            await self._packed_vectors([EMBED_CANARY])
+        except Exception:
+            return False
+        return True
+
+    def _answered(self, key: str) -> None:
+        if self._on_answered is not None:
+            self._on_answered(key)
 
     def _failed(self, exc: Exception) -> None:
         if self._backoff == 0.0:
@@ -367,7 +423,11 @@ class ManualVectors:
 
 class ServerBudget:
     """What one connected server's manuals may cost the embedder: at most ``MCP_EMBED_MANUALS`` texts held,
-    and a tool whose text changed embedded again no sooner than ``MCP_EMBED_FLOOR_MS`` after its name was.
+    as many sent within one ``MCP_EMBED_FLOOR_MS``, and a tool whose text changed embedded again no sooner
+    than that after its name was. A name older than the floor is forgotten.
+
+    A text counts as sent once the embedder has embedded it or refused it. A request that failed whole
+    counts for none of its texts: the provider's own wait bounds how often it is made.
 
     A text held back is counted, and a ``WARNING`` that names the server and the count is logged each time
     the count of one snapshot's texts held back changes to one that is not zero; it carries no text the
@@ -389,7 +449,7 @@ class ServerBudget:
         self._clock = _now if clock is None else clock
         self._sent: dict[str, str] = {}
         self._embedded_at: dict[str, float] = {}
-        self.vectors = ManualVectors(provider, clock=clock, on_held=self._held)
+        self.vectors = ManualVectors(provider, clock=clock, on_answered=self._answered)
 
     def pending(self, tools: Sequence[tuple[str, ManualFacts]], cell: IndexCell) -> dict[str, str]:
         """The region texts of *tools*, each a name and its facts, that may be embedded now.
@@ -398,13 +458,16 @@ class ServerBudget:
         """
         out: dict[str, str] = {}
         skipped = 0
-        held = len(self.vectors)
         now = self._clock()
+        self._embedded_at = {name: at for name, at in self._embedded_at.items() if now < at + self._floor_s}
+        # What an earlier run was given and never answered is asked for anew here.
+        self._sent = {}
+        # A name is embedded once a floor, so the names kept are the texts sent within it.
+        spent = max(len(self.vectors), len(self._embedded_at))
         for name, facts in tools:
             if facts.key in out or self.vectors.held(facts.key) is not None:
                 continue
-            last = self._embedded_at.get(name)
-            if (last is not None and now < last + self._floor_s) or held + len(out) >= self._limit:
+            if name in self._embedded_at or spent + len(out) >= self._limit:
                 skipped += 1
                 continue
             out[facts.key] = facts.region
@@ -416,7 +479,7 @@ class ServerBudget:
         cell.held_back = skipped
         return out
 
-    def _held(self, key: str) -> None:
+    def _answered(self, key: str) -> None:
         name = self._sent.pop(key, None)
         if name is not None:
             self._embedded_at[name] = self._clock()
@@ -636,9 +699,14 @@ def _nearest(
 
 
 def _packed(index: TermIndex, vectors: ManualVectors) -> PackedVectors:
-    """The held vectors of *index*'s manuals as one buffer, read again only when the store has changed."""
+    """The held vectors of *index*'s manuals as one buffer, read again only when the store has changed.
+
+    It may run on a pool's thread beside the loop that lands a batch, so the store's generation is read
+    first: a batch that lands during the read leaves the buffer behind the store, and it is read again.
+    """
     packed = index.packed
-    if packed.generation == vectors.generation and packed.store == id(vectors):
+    generation = vectors.generation
+    if packed.generation == generation and packed.store == id(vectors):
         return packed
     ids: list[int] = []
     parts: list[bytes] = []
@@ -648,7 +716,7 @@ def _packed(index: TermIndex, vectors: ManualVectors) -> PackedVectors:
             ids.append(position)
             parts.append(vector)
     packed.generation, packed.store, packed.ids, packed.buffer = (
-        vectors.generation,
+        generation,
         id(vectors),
         tuple(ids),
         b"".join(parts),
@@ -662,6 +730,15 @@ def _dimensioned(provider: EmbeddingProvider, vector: Sequence[float]) -> list[f
         msg = f"a vector of {len(vector)} components from a provider of {provider.dimension}"
         raise ValueError(msg)
     return [float(value) for value in vector]
+
+
+def _input_refusal(exc: Exception) -> bool:
+    """Whether the provider refused the batch's input, by the rule of the storage's embed pass."""
+    response = getattr(exc, "response", None)
+    status = getattr(exc, "status_code", None) or getattr(response, "status_code", None)
+    headers = getattr(response, "headers", None) or {}
+    waits = headers.get("retry-after-ms") or headers.get("retry-after")
+    return status in _INPUT_REFUSAL_STATUSES and not waits
 
 
 def _batches(provider: EmbeddingProvider, texts: Mapping[str, str]) -> list[list[tuple[str, str]]]:

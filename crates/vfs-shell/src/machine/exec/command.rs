@@ -630,11 +630,31 @@ pub enum HostOutcome {
 /// Run a program the host runs: feed it standard input a chunk at a time, and write what it
 /// writes, until it exits or is refused. A host that answers a feed with anything else ends it.
 /// A program whose host says it reads no `input` is fed none: its input stays for the next reader.
+/// One left before the host ended it is dropped, so the host holds nothing for it.
 pub async fn run_host_outcome(
     sh: &mut Shell,
     name: &str,
     program: RequestKey,
     input: bool,
+) -> Result<HostOutcome, Flow> {
+    let mut ended = false;
+    let outcome = feed_to_its_end(sh, name, &program, input, &mut ended).await;
+    // A fatal end is the line's own, and the host lets go of every program with the line.
+    if !ended && !matches!(outcome, Err(Flow::Fatal(_))) {
+        let key = sh.key();
+        io::host_call(&sh.hub, key, Request::Drop { program }).await?;
+    }
+    outcome
+}
+
+/// The loop of [`run_host_outcome`]. `ended` is set as soon as the host has answered the last of
+/// the program, before its last bytes are written.
+async fn feed_to_its_end(
+    sh: &mut Shell,
+    name: &str,
+    program: &RequestKey,
+    input: bool,
+    ended: &mut bool,
 ) -> Result<HostOutcome, Flow> {
     let mut eof = !input;
     loop {
@@ -660,7 +680,9 @@ pub async fn run_host_outcome(
             data,
             eof,
         };
-        match io::host_call(&sh.hub, key, feed).await? {
+        let reply = io::host_call(&sh.hub, key, feed).await?;
+        *ended = !matches!(reply, Reply::Output { status: None, .. });
+        match reply {
             Reply::Output {
                 stdout,
                 stderr,

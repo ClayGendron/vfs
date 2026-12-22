@@ -118,7 +118,7 @@ class PooledOwner(Protocol):
 
     def signal_stop(self) -> None: ...
 
-    async def stop(self, *, timeout: float) -> None: ...
+    async def stop(self, *, timeout: float | None) -> None: ...
 
 
 _O = TypeVar("_O", bound=PooledOwner)
@@ -306,12 +306,15 @@ class CallerPool(Generic[_O]):
         self._clock = _now if clock is None else clock
         self._entries: dict[CallerKey, _Entry[_O]] = {}
         self._closing: dict[CallerKey, list[asyncio.Task[None]]] = {}
+        # Each dropped connection until it has ended, which may be after its close gave its place back.
+        self._leaving: set[asyncio.Task[None]] = set()
         self._room = asyncio.Event()
         self._server_at = 0.0
         self._server_backoff_ms = _BACKOFF_INITIAL_MS
         self._server_failed = False
         self._stopped = False
         self._stop_task: asyncio.Task[None] | None = None
+        self._left_task: asyncio.Task[None] | None = None
         self.shelf = SnapshotShelf(MCP_POOL_SNAPSHOTS * catalogue_bytes)
         self.shelf.make_room = self._close_for_bytes
 
@@ -377,6 +380,8 @@ class CallerPool(Generic[_O]):
 
         The order is: the caller's shape; the caller's instant after a refused credential and the
         server's after a failed open; the store; the comparison; room; the open, started or joined.
+        The pool is read again after each wait, so a pool stopped meanwhile opens nothing, and a
+        connection another operation of the caller opened meanwhile is used or joined.
         The credential the store answered is returned beside the owner, so the operation does not
         ask again. A caller whose deadline passes is answered ``vfs.timeout`` and the open goes on.
         """
@@ -389,29 +394,32 @@ class CallerPool(Generic[_O]):
         closing = self._closing.get(key)
         if closing and not await _wait(closing, deadline):
             return PoolRefusal(ErrorKind.timeout, 124, OPEN_TIMEOUT_DETAIL)
-        entry = self._entries.get(key)
-        now = self._clock()
-        if entry is not None and entry.owner is not None and not entry.is_live() and entry.opening is None:
-            self._drop(key, entry, closing_request=False)
-        if self._held_off(key):
-            return PoolRefusal(ErrorKind.permission_denied, 126, CALLER_REFUSED_DETAIL)
-        if now < self._server_at or (self._server_failed and self._any_opening(other_than=key)):
-            return PoolRefusal(ErrorKind.backend_unavailable, 126, UNREACHABLE_DETAIL)
+        self._drop_broken(key)
+        refusal = self._refusal_before_open(key)
+        if refusal is not None:
+            return refusal
         answered = await self.credential(who, deadline)
         if isinstance(answered, PoolRefusal):
             return answered
-        entry = self._entries.get(key)
-        if entry is not None and entry.is_live():
-            assert entry.owner is not None
-            return entry.owner, answered
-        if entry is None or entry.opening is None:
+        while True:
+            # Other operations ran while the store or room was awaited, so the pool is read again here.
+            if self._stopped:
+                return PoolRefusal(ErrorKind.backend_unavailable, 126, LOST_DETAIL)
+            self._drop_broken(key)
+            entry = self._entries.get(key)
+            if entry is not None and entry.is_live():
+                assert entry.owner is not None
+                return entry.owner, answered
+            if entry is not None and entry.opening is not None:
+                return await self._await_open(entry, answered, deadline, starter=False)
+            refusal = self._refusal_before_open(key)
+            if refusal is not None:
+                return refusal
+            # A refused caller's own entry holds a place already, and its open takes no other.
+            if entry is not None or self.held() < self._size:
+                return await self._await_open(self._start_open(key, answered), answered, deadline, starter=True)
             if not await self._make_room(deadline):
                 return PoolRefusal(ErrorKind.timeout, 124, OPEN_TIMEOUT_DETAIL)
-            entry = self._start_open(key, answered)
-            starter = True
-        else:
-            starter = False
-        return await self._await_open(entry, answered, deadline, starter=starter)
 
     async def refused(self, who: Authority, owner: _O, answered: Answered, deadline: Deadline) -> None:
         """The server answered 401 to *answered*'s credential, sent by an operation of *who* that waits, over *owner*.
@@ -429,8 +437,9 @@ class CallerPool(Generic[_O]):
         await self._tell_rejected(answered.request, answered.credential, deadline)
 
     def signal_stop(self) -> None:
-        """Signal every connection of the server to end at once."""
+        """Signal every connection of the server to end at once, and wake each open that waits for room."""
         self._stopped = True
+        self._room.set()
         for entry in self._entries.values():
             if entry.owner is not None:
                 entry.owner.signal_stop()
@@ -438,24 +447,38 @@ class CallerPool(Generic[_O]):
                 entry.opening.cancel()
 
     async def stop(self, *, timeout: float) -> None:
-        """End every connection of the server together and join them all within *timeout* seconds."""
-        if self._stop_task is None:
-            self.signal_stop()
-            owners = [entry.owner for entry in self._entries.values() if entry.owner is not None]
-            openings = [entry.opening for entry in self._entries.values() if entry.opening is not None]
-            self._entries.clear()
-            self._stop_task = asyncio.create_task(self._stop_all(owners, openings, timeout))
-        await asyncio.wait_for(asyncio.shield(self._stop_task), timeout=timeout)
+        """End every connection of the server together and join them all within *timeout* seconds.
+
+        A stop that raised ``TimeoutError`` goes on, and a later one waits for what still runs. A
+        connection dropped before the stop is waited for no longer than the bound of its own close.
+        """
+        stopping, _ = self._begin_stop()
+        await asyncio.wait_for(asyncio.shield(stopping), timeout=timeout)
+
+    async def close(self, *, timeout: float) -> None:
+        """End every connection as :meth:`stop` does, and join within *timeout* seconds each dropped before it too."""
+        _, leaving = self._begin_stop()
+        await asyncio.wait_for(asyncio.shield(leaving), timeout=timeout)
 
     @property
     def is_done(self) -> bool:
-        """Whether every connection of a stopped server has ended."""
+        """Whether :meth:`stop` has ended."""
         return self._stop_task is not None and self._stop_task.done()
+
+    @property
+    def has_left(self) -> bool:
+        """Whether every connection of a stopped server has ended, each dropped before the stop included."""
+        return self._left_task is not None and self._left_task.done()
 
     def add_done_callback(self, callback: Callable[[asyncio.Task[None]], None]) -> None:
         """Attach *callback* to the end of :meth:`stop`."""
         if self._stop_task is not None:
             self._stop_task.add_done_callback(callback)
+
+    def add_left_callback(self, callback: Callable[[asyncio.Task[None]], None]) -> None:
+        """Attach *callback* to the end of the server's last connection."""
+        if self._left_task is not None:
+            self._left_task.add_done_callback(callback)
 
     # -------------------------------------------------------------------
     # Internal: the store, room, the open and the close
@@ -482,25 +505,41 @@ class CallerPool(Generic[_O]):
         _log.warning("mcp server %s: the host's credential store failed with %s", self._name, kind.__name__)
         return PoolRefusal(ErrorKind.unavailable, 126, STORE_FAILED_DETAIL)
 
+    def _refusal_before_open(self, key: CallerKey) -> PoolRefusal | None:
+        """Why no open for *key* may start now: its instant is ahead, or the server failed and is not due again."""
+        if self._held_off(key):
+            return PoolRefusal(ErrorKind.permission_denied, 126, CALLER_REFUSED_DETAIL)
+        if self._clock() < self._server_at or (self._server_failed and self._any_opening(other_than=key)):
+            return PoolRefusal(ErrorKind.backend_unavailable, 126, UNREACHABLE_DETAIL)
+        return None
+
+    def _drop_broken(self, key: CallerKey) -> None:
+        """End *key*'s connection where it has broken and nothing is opening it again."""
+        entry = self._entries.get(key)
+        if entry is not None and entry.owner is not None and entry.opening is None and not entry.is_live():
+            self._drop(key, entry, closing_request=False)
+
     async def _make_room(self, deadline: Deadline) -> bool:
-        while self.held() >= self._size:
-            # A close in progress already makes room; another victim is taken only when none would.
-            victim = None
-            if len(self._entries) >= self._size:
-                victim = min(
-                    (e for e in self._entries.values() if e.uses == 0 and e.opening is None),
-                    key=lambda e: e.last_used,
-                    default=None,
-                )
+        """Close the connection idle longest, or wait for a place to come free; ``False`` at the deadline.
+
+        A place that came free may be taken before the caller runs, so the caller counts again.
+        """
+        # A close in progress already makes room; another victim is taken only when none would.
+        if len(self._entries) >= self._size:
+            victim = min(
+                (e for e in self._entries.values() if e.uses == 0 and e.opening is None),
+                key=lambda e: e.last_used,
+                default=None,
+            )
             if victim is not None:
                 self._drop(victim.key, victim, closing_request=True)
-                continue
-            self._room.clear()
-            try:
-                async with asyncio.timeout(deadline.remaining()):
-                    await self._room.wait()
-            except TimeoutError:
-                return False
+                return True
+        self._room.clear()
+        try:
+            async with asyncio.timeout(deadline.remaining()):
+                await self._room.wait()
+        except TimeoutError:
+            return False
         return True
 
     def _close_for_bytes(self, short: Callable[[], int], publisher: object) -> None:
@@ -550,6 +589,7 @@ class CallerPool(Generic[_O]):
         return entry
 
     async def _run_open(self, entry: _Entry[_O], owner: _O) -> str:
+        began = self._clock()
         try:
             await owner.start()
         except asyncio.CancelledError:
@@ -568,9 +608,11 @@ class CallerPool(Generic[_O]):
                     return "refused"
                 self._forget(entry)
                 return "refused_unseen"
-            self._server_at = self._clock() + self._server_backoff_ms / 1000.0
-            self._server_backoff_ms = min(self._server_backoff_ms * 2, _BACKOFF_MAX_MS)
-            self._server_failed = True
+            # Opens that ran beside one that has failed already are the same failure, and lengthen no wait.
+            if began >= self._server_at:
+                self._server_at = self._clock() + self._server_backoff_ms / 1000.0
+                self._server_backoff_ms = min(self._server_backoff_ms * 2, _BACKOFF_MAX_MS)
+                self._server_failed = True
             self._forget(entry)
             return "failed"
         entry.opening = None
@@ -585,8 +627,9 @@ class CallerPool(Generic[_O]):
     async def _await_open(
         self, entry: _Entry[_O], answered: Answered, deadline: Deadline, *, starter: bool
     ) -> tuple[_O, Answered] | PoolRefusal:
-        opening = entry.opening
-        assert opening is not None
+        opening, task = entry.opening, asyncio.current_task()
+        assert opening is not None and task is not None
+        cancels_before = task.cancelling()
         entry.uses += 1
         try:
             try:
@@ -599,7 +642,8 @@ class CallerPool(Generic[_O]):
             except asyncio.CancelledError:
                 if starter:
                     entry.starter_waiting = False
-                if opening.cancelled():
+                # The open's own cancellation is a lost connection; a request to end this operation is not.
+                if opening.cancelled() and task.cancelling() == cancels_before:
                     return PoolRefusal(ErrorKind.backend_unavailable, 126, LOST_DETAIL)
                 raise
         finally:
@@ -668,7 +712,7 @@ class CallerPool(Generic[_O]):
     def _end_owner(
         self, key: CallerKey, owner: _O, opening: asyncio.Task[str] | None, *, closing_request: bool
     ) -> None:
-        """End *owner*'s connection in a close task that holds the caller's place until it has left.
+        """End *owner*'s connection in a close task that holds the caller's place until it has left or is overdue.
 
         The owner is told to stop at once, so a walk of it that ends later publishes nothing on the shelf.
         """
@@ -679,7 +723,11 @@ class CallerPool(Generic[_O]):
         # An open in progress is cancelled; its waiters are then answered a lost connection.
         if opening is not None:
             opening.cancel()
-        task = asyncio.get_running_loop().create_task(self._close(owner, opening), context=contextvars.Context())
+        loop = asyncio.get_running_loop()
+        leaving = loop.create_task(self._leave(owner, opening), context=contextvars.Context())
+        self._leaving.add(leaving)
+        leaving.add_done_callback(self._leaving.discard)
+        task = loop.create_task(self._close(leaving), context=contextvars.Context())
         self._closing.setdefault(key, []).append(task)
         task.add_done_callback(partial(self._closed, key))
 
@@ -690,21 +738,40 @@ class CallerPool(Generic[_O]):
             del self._closing[key]
         self._room.set()
 
-    async def _close(self, owner: _O, opening: asyncio.Task[str] | None) -> None:
+    async def _leave(self, owner: _O, opening: asyncio.Task[str] | None) -> None:
+        """End *owner*'s connection, however long it takes."""
+        if opening is not None:
+            await asyncio.gather(opening, return_exceptions=True)
+        await owner.stop(timeout=None)
+
+    async def _close(self, leaving: asyncio.Task[None]) -> None:
+        """Wait for a dropped connection to end under one bound, and leave one that runs past it to :meth:`close`."""
         try:
-            # One bound over the whole close, so an open that ignored its stop holds the place no longer.
-            async with asyncio.timeout(self._close_timeout):
-                if opening is not None:
-                    await asyncio.gather(opening, return_exceptions=True)
-                await owner.stop(timeout=self._close_timeout)
+            await asyncio.wait_for(asyncio.shield(leaving), timeout=self._close_timeout)
         except (TimeoutError, Exception):
             _log.warning("mcp server %s: a connection did not close in time", self._name)
 
-    async def _stop_all(self, owners: list[_O], openings: list[asyncio.Task[str]], timeout: float) -> None:
+    def _begin_stop(self) -> tuple[asyncio.Task[None], asyncio.Task[None]]:
+        """Start the end of every connection once; the task :meth:`stop` waits for, and the one :meth:`close` does."""
+        if self._stop_task is None or self._left_task is None:
+            self.signal_stop()
+            owners = [entry.owner for entry in self._entries.values() if entry.owner is not None]
+            openings = [entry.opening for entry in self._entries.values() if entry.opening is not None]
+            self._entries.clear()
+            self._stop_task = asyncio.create_task(self._stop_all(owners, openings))
+            self._left_task = asyncio.create_task(self._leave_all(self._stop_task))
+        return self._stop_task, self._left_task
+
+    async def _stop_all(self, owners: list[_O], openings: list[asyncio.Task[str]]) -> None:
+        """Join every owner however long it takes; each caller of :meth:`stop` waits under its own bound."""
         closing = [task for tasks in self._closing.values() for task in tasks]
         await asyncio.gather(
-            *(owner.stop(timeout=timeout) for owner in owners), *openings, *closing, return_exceptions=True
+            *(owner.stop(timeout=None) for owner in owners), *openings, *closing, return_exceptions=True
         )
+
+    async def _leave_all(self, stopping: asyncio.Task[None]) -> None:
+        """Join what *stopping* joins, and each connection dropped before it however long it takes."""
+        await asyncio.gather(stopping, *self._leaving, return_exceptions=True)
 
 
 # ---------------------------------------------------------------------------

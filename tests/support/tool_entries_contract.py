@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any, cast
 
+import pytest
 from sqlalchemy import event, func, select
 
 from tests.support.integrity_contract import plant_rewrite
@@ -22,7 +23,7 @@ from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry
 from vfs.models.version import measure_text
-from vfs.paths import Path
+from vfs.paths import ROOT, Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair, StorageBackend, StoredTool, ToolText
 from vfs.storage.backends.database import DatabaseStorage
@@ -32,10 +33,10 @@ from vfs.storage.replace import EditOperation
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    import pytest
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.results import Outcome
+    from vfs.storage.grants import GrantLevel
 
 SYSTEM = Authority.system()
 ANON = Authority.anonymous()
@@ -342,6 +343,60 @@ class ToolEntriesContract:
             ]
             assert all(r.success for r in done), [r.errors for r in done]
 
+    @pytest.mark.parametrize(
+        ("posture", "granted", "revoked"),
+        [("read_write", True, True), ("read", True, True), ("list", False, True), ("none", False, True)],
+    )
+    @pytest.mark.parametrize("head", ["/bin", "/bin/a", "/mcp/s"])
+    async def test_a_grant_at_the_root_is_refused_only_where_it_would_open_a_closed_tool(
+        self, storage: StorageBackend, head: str, posture: GrantLevel, granted: bool, revoked: bool
+    ) -> None:
+        # Ann may write everywhere but beneath a head, which holds her at read whatever stands there.
+        store = await _open_world(storage)
+        assert (await store.grant(path=ROOT, principal="bob", level="read", authority=SYSTEM)).success
+        assert (await store.set_posture(path=ROOT, posture="none", authority=SYSTEM)).success
+        assert (await store.set_posture(path=Path(head), posture=posture, authority=SYSTEM)).success
+        gave = await store.grant(path=ROOT, principal="carol", level="read_write", authority=ANN)
+        took = await store.revoke(path=ROOT, principal="bob", authority=ANN)
+        assert (gave.success, took.success) == (granted, revoked), (gave.errors, took.errors)
+        assert [e.kind for e in gave.errors] == ([] if granted else [ErrorKind.permission_denied])
+        assert await _rungs(store, CAROL, "/bin/a", "/docs/a.md") == (
+            ["read", "read_write"] if granted else [posture if head != "/mcp/s" else "none", "none"]
+        )
+
+    async def test_a_closed_file_beside_the_heads_still_refuses_a_grant_and_a_revoke_at_the_root(
+        self, storage: StorageBackend
+    ) -> None:
+        store = await _open_world(storage)
+        steps = [
+            await store.revoke(path=ROOT, principal="ann", authority=SYSTEM),
+            await store.set_posture(path=Path("/bin"), posture="read", authority=SYSTEM),
+            await store.set_posture(path=Path("/binder"), posture="none", authority=SYSTEM),
+        ]
+        assert all(step.success for step in steps), [step.errors for step in steps]
+        refused = [
+            await store.grant(path=ROOT, principal="bob", level="read", authority=ANN),
+            await store.revoke(path=ROOT, principal="bob", authority=ANN),
+        ]
+        assert [r.errors[0].kind for r in refused] == [ErrorKind.permission_denied] * 2
+
+    async def test_a_posture_beneath_bin_is_judged_as_any_other_where_no_tools_are_kept(
+        self, storage: StorageBackend
+    ) -> None:
+        store = await _open_world(storage, keeping=False)
+        assert (await store.revoke(path=ROOT, principal="ann", authority=SYSTEM)).success
+        assert (await store.set_posture(path=Path("/bin"), posture="read", authority=SYSTEM)).success
+        refused = await store.grant(path=ROOT, principal="bob", level="read", authority=ANN)
+        assert refused.errors[0].kind == ErrorKind.permission_denied
+
+    async def test_a_posture_closes_a_tool_to_a_posture_and_never_to_a_grant_above_it(
+        self, storage: StorageBackend
+    ) -> None:
+        store = await _open_world(storage)
+        assert (await store.set_posture(path=Path("/bin/a"), posture="none", authority=SYSTEM)).success
+        held = [(await store.rungs_at(paths=[Path("/bin/a")], authority=who)).rungs for who in (ANN, BOB)]
+        assert held == [{"/bin/a": "read"}, {"/bin/a": "none"}], "ann holds a grant at the root"
+
     async def test_the_cap_holds_from_keep_tools_on(self, storage: StorageBackend) -> None:
         store = await _open_world(storage, keeping=False)
         assert (await store.write(entries=[Entry(path=Path("/bin/x"), content="1")], authority=ANN)).success
@@ -370,7 +425,7 @@ class ToolEntriesContract:
         kept = await store.stat(path=Path("/.vfs/trash/bin/a"), authority=SYSTEM)
         assert kept.success is True, kept.errors
 
-    async def test_the_cap_costs_no_statement(self, storage: StorageBackend) -> None:
+    async def test_the_cap_costs_a_subtree_delete_two_reads_and_nothing_else(self, storage: StorageBackend) -> None:
         """A caller whose compile is not whole, counted cold and then warm, without the cap and with it.
 
         A write and a ``rungs_at`` send what they send without it; a subtree delete sends two reads

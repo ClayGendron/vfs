@@ -59,8 +59,13 @@ def _failure(result: Outcome) -> tuple[ErrorKind | str, str | None]:
 
 async def test_an_edge_to_a_tool_is_an_edge_to_a_file() -> None:
     fs, storage = await _closed()
-    assert (await fs.grant("/bin/grep", "ann", "read", authority=SYSTEM)).success
     edge: dict[str, Any] = {"source": "/docs/a.md", "target": "/bin/grep", "edge_type": "uses"}
+    # A word the caller may not list answers as a name no word has, and no edge is made at it.
+    for target in ("/bin/grep", "/bin/nope"):
+        refused = await fs.mkedge(source="/docs/a.md", target=target, edge_type="uses", authority=ANN)
+        assert _failure(refused) == (ErrorKind.not_found, "/bin")
+    assert _walked(await fs.traverse("outbound", "/docs/a.md", authority=SYSTEM)) == ({"/docs/a.md": 0}, [])
+    assert (await fs.grant("/bin/grep", "ann", "read", authority=SYSTEM)).success
     assert (await fs.mkedge(**edge, authority=ANN)).success
     assert await _meta_rows(storage) == []
     walked = await fs.traverse("outbound", "/docs/a.md", authority=ANN)
@@ -119,4 +124,15 @@ async def test_a_deleted_file_hides_its_edge_and_a_restore_returns_it() -> None:
     assert (await fs.restore("/docs/a.md", authority=SYSTEM)).success
     walked = await fs.traverse("inbound", "/bin/publish", authority=SYSTEM)
     assert _walked(walked)[0] == {"/bin/publish": 0, "/docs/a.md": 1}
+    await fs.close()
+
+
+async def test_an_end_inside_a_view_with_no_tool_is_refused_in_that_views_name() -> None:
+    fs, _storage = await _closed()
+    for end, view in (("/dev", "/dev"), ("/dev/null", "/dev"), ("/proc", "/proc"), ("/proc/jobs", "/proc")):
+        for source, target in ((end, "/docs/a.md"), ("/docs/a.md", end)):
+            refused = await fs.mkedge(source=source, target=target, edge_type="uses", authority=SYSTEM)
+            assert _failure(refused) == (ErrorKind.invalid, end)
+            message = refused.errors[0].message
+            assert view in message and "/mcp" not in message, message
     await fs.close()

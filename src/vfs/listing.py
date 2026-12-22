@@ -49,7 +49,7 @@ from vfs.pattern_matching import ScopeChannel, compile_gates
 from vfs.permissions import PermissionLayer
 from vfs.results import ErrorKind, Graph, Outcome, ResultError, Rows, classified
 from vfs.results.kinds import TARGET_KEY, Severity, kind_family
-from vfs.views import LISTED_VIEW_ROWS, WALL_NARROW_HINT, bare_directory
+from vfs.views import LISTED_VIEW_ROWS, WALL_NARROW_HINT, bare_directory, bare_file
 
 if TYPE_CHECKING:
     from collections.abc import Container, Coroutine, Iterable, Mapping, Sequence
@@ -373,7 +373,7 @@ class MountListing:
         """Answer ``ls``, ``stat`` or ``tree`` for one path or one batch that ``mount`` holds.
 
         :meth:`tree` answers ``tree``. For the other two, a target that is not a directory above a
-        mount point (or ``/`` itself for ``ls``, which merges the four listed root views) is
+        mount point (or ``/`` itself for ``ls``, which merges the three listed root views) is
         answered by the storage alone. A call with no such target is one storage call, as it is with
         no mounts. ``stat`` is one storage call for the whole batch. A directory above a mount point
         is there, so a bare row stands in for a ``not_found`` of it and for nothing else. Each
@@ -719,10 +719,10 @@ class MountListing:
         that is not there is reported as an error by the storage itself. ``gates`` decide whether the
         row of a root that is there joins the result. For ``glob`` it joins when a name arm matches and no
         exclusion, extension filter or ``kind`` drops it. A root is tested like any other row and is
-        never let through untested. For ``grep``, ``gates`` is ``None`` and no row joins, because
-        only a storage can test content. The rows are judged in one hop, within a time budget that
-        starts when the judging starts. If the hop does not finish, only the rows it judged are
-        returned, with one warning.
+        never let through untested. A root in the trash is tested at its live path, as every deleted row
+        is. For ``grep``, ``gates`` is ``None`` and no row joins, because only a storage can test
+        content. The rows are judged in one hop, within a time budget that starts when the judging
+        starts. If the hop does not finish, only the rows it judged are returned, with one warning.
         """
         probe = list(dict.fromkeys(rels))
         result = await self.listed(ask, mount, "stat", paths=probe, columns=columns, authority=authority)
@@ -730,8 +730,11 @@ class MountListing:
         records: list[ResultError] = []
         if gates is not None:
             deadline = Deadline.after(WALL_TIME_BUDGET)
-            judged, completed = await judge_in_hand(gates, list(result.rows), deadline)
-            kept = [row for row in judged if kind is None or row.kind == kind]
+            lives = [_at_live_path(row) for row in result.rows]
+            judged, completed = await judge_in_hand(gates, lives, deadline)
+            admitted = {row.path for row in judged}
+            pairs = zip(result.rows, lives, strict=True)
+            kept = [row for row, live in pairs if live.path in admitted and (kind is None or row.kind == kind)]
             if not completed:
                 records.append(wall_truncation(SCOPED_REFINE_GUIDANCE))
         # The probe answers for the caller's verb, not as a verb of its own:
@@ -794,7 +797,7 @@ class MountListing:
         views know, beside the storage's other rows and records. Any other refusal stands. The
         answer is then returned with its rows and records, less the directory beneath each mount.
         Otherwise the listing adds the row of each mount point in the directory, a bare row for
-        each directory in it that leads to a mount, and at ``/`` the four listed root views, in
+        each directory in it that leads to a mount, and at ``/`` the three listed root views, in
         path order among the storage's own rows. The answer keeps the storage's own envelope.
         """
         inside = self.inside.get(full, ())
@@ -1022,6 +1025,12 @@ def _target(error: ResultError) -> Path | None:
     """Return the path ``error`` was raised for, which is ``data["vfs.target"]`` when set and its own path when not."""
     target = (error.data or {}).get(TARGET_KEY)
     return error.path if target is None else Path(target)
+
+
+def _at_live_path(row: EntryRow) -> EntryRow:
+    """Return ``row``, or for a row beneath the head of the trash a bare row at its live path."""
+    live = strip_face_trash_head(row.path)
+    return row if live is None or live == ROOT else bare_file(live)
 
 
 def _in_path_order(rows: Sequence[EntryRow], extras: Iterable[EntryRow]) -> list[EntryRow]:

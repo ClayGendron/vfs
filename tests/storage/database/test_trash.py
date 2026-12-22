@@ -1138,11 +1138,11 @@ class TestTrashView:
                 assert set(error.data or {}) <= {"vfs.target"}, (target, error)
                 answers.append((error.kind, error.path))
         assert set(answers) == {(ErrorKind.not_found, "/.vfs/trash/ann")}, answers
-        # The owner sees her row at its trash path and the same ladder for a ghost beside it.
+        # The owner sees her row at its trash path, so the directory above it is there and a ghost is blamed on itself.
         shown = await storage.stat(path=Path("/.vfs/trash/ann/secret.md"), authority=ANN)
         assert shown.success is True and str(shown.rows[0].path) == "/.vfs/trash/ann/secret.md"
         ghost = await storage.stat(path=Path("/.vfs/trash/ann/nope.md"), authority=ANN)
-        assert ghost.errors[0].kind == ErrorKind.not_found and ghost.errors[0].path == "/.vfs/trash/ann"
+        assert ghost.errors[0].kind == ErrorKind.not_found and ghost.errors[0].path == "/.vfs/trash/ann/nope.md"
         await storage.close()
 
     async def test_a_hidden_directory_on_the_road_through_the_view_is_a_step_not_an_answer(self, tmp_path) -> None:
@@ -1394,6 +1394,37 @@ class TestScale:
         assert (await storage.delete(paths=paths[::2])).success is True
         # The misses ask the deleted side for their hint: one driven statement for 5,000 of them.
         assert await statements_for(paths) == live + 1
+        await storage.close()
+
+    @pytest.mark.parametrize("who", [None, ANN], ids=["system", "ann"])
+    async def test_a_trash_directory_seeks_the_deleted_rows_beneath_it(self, tmp_path, who: Authority | None) -> None:
+        # The question whether a path is above a deleted row, and the listing of its children, each read the range
+        # beneath the paths asked: planned from the other side they would walk every deleted row of the mount.
+        storage = DatabaseStorage(url=_url(tmp_path))
+        crowd = [Entry(path=Path(f"/crowd/f{i:04}.txt"), content="x") for i in range(500)]
+        files = [*crowd, Entry(path=Path("/d/e/f.txt"), content="x")]
+        assert (await storage.write(entries=files, parents=True)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="read", authority=Authority.system())).success is True
+        assert (await storage.delete(paths=[Path("/crowd"), Path("/d/e/f.txt")])).success is True
+        await storage._host.settle_statistics()
+        statements: list[tuple[str, Any]] = []
+
+        def record(conn, cursor, statement, parameters, context, executemany) -> None:
+            statements.append((statement, parameters))
+
+        event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
+        try:
+            listed = await storage.ls(path=Path("/.vfs/trash/d"), authority=who)
+        finally:
+            event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
+        assert [(str(row.path), row.kind) for row in listed.rows] == [("/.vfs/trash/d/e", "directory")]
+        beneath = [(sql, params) for sql, params in statements if sql.startswith("WITH doors")]
+        assert len(beneath) == 2
+        async with storage._host.engine.connect() as conn:
+            for sql, params in beneath:
+                plan = [row[-1] for row in (await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + sql, params)).all()]
+                [seek] = [step for step in plan if step.startswith(("SEARCH r ", "SEARCH vfs_entries "))]
+                assert seek.endswith("(path>? AND path<?)") and "ix_vfs_entries_trashed_" in seek, plan
         await storage.close()
 
     async def test_the_live_visible_read_seeks_an_index(self, tmp_path) -> None:
@@ -3785,22 +3816,22 @@ class TestStoredTrashRetention:
         s = DatabaseStorage(url=url, trash_days=_Days(90))
         assert type(s._host.trash_days) is int and s._host.trash_days == 90
 
-        # set_trash_days() + close() + revive must not emit a spurious mismatch warning.
+        # set_trash_days() + close() + start must not emit a spurious mismatch warning.
         with caplog.at_level(logging.WARNING, logger="vfs.storage.backends.database.engine"):
             assert (await s.first_touch()).success is True
             assert (await s.set_trash_days(_Days(30))).success is True
             assert type(s._host.trash_days) is int and s._host.trash_days == 30
             await s.close()
-            assert (await s.stat(path=Path("/"))).success is True
+            assert (await s.first_touch()).success is True
         assert [r for r in caplog.records if "trash_days" in r.getMessage()] == []
 
-        # A mismatching storage warns at most once across close() + revive cycles.
+        # A mismatching storage warns at most once across close() + start cycles.
         caplog.clear()
         mismatch = DatabaseStorage(url=url, trash_days=0)
         with caplog.at_level(logging.WARNING, logger="vfs.storage.backends.database.engine"):
             assert (await mismatch.first_touch()).success is True
             await mismatch.close()
-            assert (await mismatch.stat(path=Path("/"))).success is True
+            assert (await mismatch.first_touch()).success is True
         mismatch_warnings = [r for r in caplog.records if "trash_days" in r.getMessage()]
         assert len(mismatch_warnings) == 1
         await mismatch.close()

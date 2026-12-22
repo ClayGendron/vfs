@@ -47,6 +47,7 @@ The manifest begins with its frontmatter, a block of YAML.
 - The first line is exactly `---`.
 - A later line that is exactly `---` closes it. That line ends within the first 65,536 bytes of the file, counted as UTF-8. A manifest whose frontmatter runs longer is no skill.
 - Between the two, the lines are `key: value` pairs of YAML, a mapping. A list, or nothing at all, is not.
+- No mapping in it holds a YAML merge key, `<<`, which copies another mapping's keys. Write the keys out. A manifest that holds one is no skill, and the check prints it as YAML that is not valid.
 - A line may end with LF or with CRLF. A file that begins with a byte-order mark is refused.
 
 Only `name` and `description` decide whether the directory is a skill. Of a key written twice, the last is read.
@@ -116,7 +117,7 @@ That second manifest holds `name: Tidy Notes` and no `description`. The check pr
 | `frontmatter` | the first line must be `---` | Begin the file with a line `---`. |
 | `frontmatter` | no line `---` closes it | Add a line `---` after the last key. |
 | `frontmatter` | does not close within 65,536 bytes | Shorten the frontmatter: only `name` and `description` are read. |
-| `frontmatter` | is not valid YAML, near line `N` | Mend the YAML near that line. A colon in a value needs quotes. |
+| `frontmatter` | is not valid YAML, near line `N` | Mend the YAML near that line. A colon in a value needs quotes, and a merge key, `<<`, is written out as the keys it copies. |
 | `frontmatter` | must be lines of `key: value` | Write the frontmatter as keys and values, not as a list. |
 | `name` | is missing | Add `name:` with the directory's name. |
 | `name` | must be text; put the value in quotes | Quote the name, such as `name: '123'`. |

@@ -515,6 +515,16 @@ fn a_directory_or_a_path_through_a_file_is_refused_in_each_programs_quoted_form(
             "timeout: failed to run command ‘./a.txt/’: Not a directory\n",
         ),
         ("env ./a.txt/", "env: ‘./a.txt/’: Not a directory\n"),
+        (
+            "echo x | xargs ./a.txt/x",
+            "xargs: failed to run command ‘./a.txt/x’: Not a directory\n",
+        ),
+        (
+            "timeout 1 ./a.txt/x",
+            "timeout: failed to run command ‘./a.txt/x’: Not a directory\n",
+        ),
+        ("env ./a.txt/x", "env: ‘./a.txt/x’: Not a directory\n"),
+        ("./a.txt/x", "bash: line 1: ./a.txt/x: Not a directory\n"),
     ] {
         let (_, stderr, status) = out(source);
         assert_eq!((stderr.as_str(), status), (expected, 126), "{source}");

@@ -426,7 +426,7 @@ class Rights:
     admits inside it is a span added after the seal, which is how a
     call made through a session holds its own folder
     (:meth:`with_folder`). It is empty unless the storage keeps session
-    folders.
+    folders or tools.
     """
 
     level: GrantLevel
