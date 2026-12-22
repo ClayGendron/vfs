@@ -63,13 +63,16 @@ from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.protocol import StoredTool, ToolText
 from vfs.tool_context import build_tool_context
 from vfs.tool_input import (
+    TOOL_CHECK_BYTES,
     TOOL_CHECK_OFFLOAD_BYTES,
     TOOL_CHECK_OFFLOAD_VALUES,
     TOOL_INPUT_BYTES,
     TOOL_OUTPUT_BYTES,
     ArgumentIssue,
     bind_refusal_run,
+    check_budget_run,
     input_budget_run,
+    json_text_is_over_check_budget,
     prepare_call_input,
     timeout_run,
     walk_arguments,
@@ -417,6 +420,7 @@ async def answer_bin_exec(
             stdin=stdin,
             cwd=cwd,
             input_budget=TOOL_INPUT_BYTES,
+            check_budget=TOOL_CHECK_BYTES,
             offload_bytes=TOOL_CHECK_OFFLOAD_BYTES,
             offload_values=TOOL_CHECK_OFFLOAD_VALUES,
             timeout_seconds=timeout_seconds,
@@ -438,16 +442,19 @@ async def answer_bin_exec(
         if mode == "json_text":
             # prepare_call_input already refused a lone surrogate and text over the input budget.
             text_bytes = len(raw_text.encode("utf-8"))
-            offload_check = text_bytes >= TOOL_CHECK_OFFLOAD_BYTES
+            offload_check = text_bytes >= TOOL_CHECK_OFFLOAD_BYTES or raw_text.count(",") >= TOOL_CHECK_OFFLOAD_VALUES
         else:
             assert checked_arguments is not None
             walk = walk_arguments(
-                checked_arguments, value_cap=TOOL_CHECK_OFFLOAD_VALUES, char_cap=TOOL_CHECK_OFFLOAD_BYTES
+                checked_arguments,
+                value_cap=TOOL_CHECK_OFFLOAD_VALUES,
+                char_cap=TOOL_CHECK_OFFLOAD_BYTES,
+                check_budget=TOOL_CHECK_BYTES,
             )
             if walk == "offload":
                 offload_check = True
             elif walk is not None:
-                return _streams_of(_invalid_arguments_run(entry.name, found.face, (walk,), option_labels=option_labels))
+                return _streams_of(_walk_refusal_run(entry.name, found.face, walk, option_labels=option_labels))
 
         want_step_obj = runtime.has_exec_policy()
 
@@ -744,9 +751,9 @@ def _check_and_prepare(
     if mode == "arguments":
         assert arguments is not None
         if walk_full:
-            bad = walk_arguments(arguments, value_cap=None, char_cap=None)
+            bad = walk_arguments(arguments, value_cap=None, char_cap=None, check_budget=TOOL_CHECK_BYTES)
             if isinstance(bad, ArgumentIssue):
-                return _invalid_arguments_run(entry.name, face, (bad,), option_labels=option_labels)
+                return _walk_refusal_run(entry.name, face, bad, option_labels=option_labels)
         try:
             checked_text = json.dumps(arguments, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
             text_bytes = len(checked_text.encode("utf-8"))
@@ -756,6 +763,8 @@ def _check_and_prepare(
             return input_budget_run(entry.name, face, TOOL_INPUT_BYTES)
     else:
         checked_text = raw_text
+        if json_text_is_over_check_budget(checked_text, TOOL_CHECK_BYTES):
+            return check_budget_run(entry.name, face, TOOL_CHECK_BYTES)
         try:
             parsed_json_obj = pydantic_core.from_json(checked_text, allow_inf_nan=False)
         except ValueError:
@@ -767,6 +776,10 @@ def _check_and_prepare(
                 issue = walk_arguments(loose, value_cap=None, char_cap=None)
                 if isinstance(issue, ArgumentIssue):
                     return _invalid_arguments_run(entry.name, face, (issue,))
+        else:
+            over = walk_arguments(parsed_json_obj, value_cap=None, char_cap=None, check_budget=TOOL_CHECK_BYTES)
+            if isinstance(over, ArgumentIssue):
+                return _walk_refusal_run(entry.name, face, over)
 
     try:
         validated = entry.input_model.model_validate_json(checked_text, strict=True)
@@ -1044,6 +1057,15 @@ def _convert_return_to_run(tool_name: str, face: Path, value: Any) -> _Converted
         ),
         writes=tuple(writes),
     )
+
+
+def _walk_refusal_run(
+    tool_name: str, face: Path, issue: ArgumentIssue, *, option_labels: Mapping[str, str] | None = None
+) -> Run:
+    """Build the refusal of arguments the walk before the check found wrong, or too large to check."""
+    if issue.err_type == "check_budget":
+        return check_budget_run(tool_name, face, TOOL_CHECK_BYTES)
+    return _invalid_arguments_run(tool_name, face, (issue,), option_labels=option_labels)
 
 
 def _invalid_arguments_run(

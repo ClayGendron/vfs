@@ -138,6 +138,7 @@ When calling a tool with words:
 - **Options and operands.** Each property answers to `--<exact-name>` and its lowercase hyphenated alias (such as `--max-count` for `max_count`, when uncontested), as `--name value` or `--name=value`. Booleans take `--name`, `--no-name`, `--name=true`, and `--name=false` (passing a separate `true` or `false` word after a boolean option is refused). Positional operands fill required scalar arguments left unset by options in declaration order, and a trailing required array takes any remaining operands. Use `--` to end options. Any property the manual marks `(by --json only)` has no option or operand and takes an object via `arguments=` or `--json`.
 - **Connected input (`stdin`).** Pin the input parameter explicitly with `@tool(stdin="body")`. When none is pinned, connected input binds to the sole required argument left unset by the words, provided its type is text, base64, an array, or an object; otherwise connected input is refused with status `2` and the tool does not run.
 - **Reading files with `@path`.** As the value of a string or base64-string option, `@path` reads that file from `cwd` as the caller (subject to caller rights and `TOOL_INPUT_BYTES`), and `@@text` passes literal `@text`. Because any string option reads `@path`, send a word built from untrusted or arbitrary data as an object (`arguments=` or `--json`) or with its leading `@` doubled (`@@`).
+- **Large input.** Send large content as one text or base64 parameter, by `@path` or standard input: it may take the whole 64 MiB of the input budget. Many separate values cost far more memory to check than their bytes, so a call whose errors could take more than 256 MiB is refused before it is checked. One list may hold about 200,000 numbers or short texts, and 10,000 records of 10 fields pass; long keys and deep nesting lower the count.
 
 Every `exec` call returns a `Run`. Check `run.success` and `run.exit_code`:
 
@@ -147,7 +148,7 @@ Every `exec` call returns a `Run`. Check `run.success` and `run.exit_code`:
 - `124` — deadline passed (`vfs.timeout`); the message notes that the tool may still be running, or, where every plain-tool place was held until the deadline, that the tool did not start.
 - `126` — refused without running (insufficient rung, policy denial, masked `exec`, or unauthenticated caller).
 - `127` — unknown tool or one the caller may not list (`vfs.not_found`).
-- `137` — input (words, connected input, `@path` files, base64 growth, and serialized JSON) or output exceeded its byte budget, or nested `exec` depth exceeded `hop_budget` (`vfs.budget_exhausted`).
+- `137` — input (words, connected input, `@path` files, base64 growth, and serialized JSON) or output exceeded its byte budget, the arguments hold more values than may be checked in 256 MiB, or nested `exec` depth exceeded `hop_budget` (`vfs.budget_exhausted`).
 
 ## Step 6: Read and Write Files Through a Context
 

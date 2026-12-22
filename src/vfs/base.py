@@ -3809,9 +3809,12 @@ class AsyncVirtualFileSystem(Kernel):
         thread is seen by the next call. Words are bound to the tool's schema by one table of options,
         operands, and ``@path`` file reads (read as the caller from ``cwd``), or bypassed via
         ``arguments=``, ``["--json", text]``, or ``["--json", "-"]`` reading UTF-8 JSON from
-        ``stdin``. Connected ``stdin`` on a word call is bound to the host-named ``stdin=``
-        argument or the sole unset required argument whose type accepts input (text, base64, array,
-        or object), or refused with status ``2`` when no argument is waiting. ``--help`` as the
+        ``stdin``. Arguments whose errors could take more than 256 MiB of memory to list are refused
+        ``budget_exhausted`` (137) before they are checked: that is about 200,000 values in one list, fewer
+        under long keys or many levels, and any one text the input budget holds passes. Connected
+        ``stdin`` on a word call is bound to the host-named ``stdin=`` argument or the sole unset
+        required argument whose type accepts input (text, base64, array, or object), or refused with
+        status ``2`` when no argument is waiting. ``--help`` as the
         first word prints the tool's :term:`manual` at ``read`` without running host code. A tool's
         own failure (raising :class:`~vfs.ToolError`, another exception, or returning an
         unserializable value or failed verb answer) is returned as exit status 1 with ``success``

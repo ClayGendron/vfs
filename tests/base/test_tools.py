@@ -24,6 +24,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 import mcp.types as types
+import pydantic_core
 import pytest
 from mcp.server.lowlevel.server import Server
 from pydantic import AfterValidator, BaseModel, Field
@@ -1793,6 +1794,14 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     fs.add_tool(async_echo)
     fs.add_tool(plain_dict)
     fs.add_tool(async_big_ret)
+
+    # Short JSON text with many values is parsed and weighed off the loop, as an object with as many is.
+    for count, starts in ((TOOL_CHECK_OFFLOAD_VALUES, 0), (TOOL_CHECK_OFFLOAD_VALUES + 1, 1)):
+        thread_starts.clear()
+        text = json.dumps({"data": [0] * count})
+        assert (await fs.exec("/bin/async_big_ret", ["--json", text], authority=SYSTEM)).exit_code == 2
+        assert len(thread_starts) == starts
+    thread_starts.clear()
 
     # JSON text 1 byte below TOOL_CHECK_OFFLOAD_BYTES -> checked on loop; at TOOL_CHECK_OFFLOAD_BYTES -> offloaded.
     prefix = '{"data":"'
@@ -3693,6 +3702,140 @@ async def test_the_input_budget_counts_everything_brought(monkeypatch: pytest.Mo
     r_esc = await fs.exec("/bin/combine", ["--a", "", "--b", ""], stdin=b'"' * 40, authority=ANN)
     assert not r_esc.success and r_esc.exit_code == 137 and r_esc.errors[0].kind == ErrorKind.budget_exhausted
     monkeypatch.setattr(catalogue_module, "TOOL_INPUT_BYTES", TOOL_INPUT_BYTES)
+    await fs.close()
+
+
+class _TenFields(BaseModel):
+    """A record that ``{}`` lacks ten fields of, so three bytes are ten errors."""
+
+    a: int
+    b: int
+    c: int
+    d: int
+    e: int
+    f: int
+    g: int
+    h: int
+    i: int
+    j: int
+
+
+class _Level(BaseModel):
+    """A record of any depth, whose every level holds the text of the levels below it."""
+
+    number: int
+    text: str = ""
+    inner: _Level | None = None
+
+
+def _levels(depth: int, text: str) -> dict[str, Any]:
+    """*text* below *depth* levels, each of which lacks its number."""
+    value: dict[str, Any] = {"text": text}
+    for _ in range(depth):
+        value = {"inner": value}
+    return value
+
+
+@pytest.mark.parametrize("route", ["object", "json-text"])
+@pytest.mark.parametrize(
+    ("hint", "value"),
+    [
+        pytest.param(list[int], [""] * 250_000, id="many-values"),
+        pytest.param(list[_TenFields], [{}] * 70_000, id="records-without-their-fields"),
+        pytest.param(dict[str, list[int]], {"k" * 100_000: [""] * 3_000}, id="many-values-under-a-long-key"),
+        pytest.param(_Level, _levels(80, "é" * 2_000_000), id="long-text-under-many-levels"),
+    ],
+)
+async def test_arguments_too_large_to_check_are_refused_before_the_check(
+    hint: Any, value: Any, route: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutant: check arguments whose errors alone hold gigabytes, or weigh values and leave out keys and nesting."""
+
+    def take(x: Any) -> int:
+        return 0
+
+    take.__annotations__ = {"x": hint, "return": int}
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(tool(take))
+    checks: list[str] = []
+    monkeypatch.setattr(
+        fs._catalogue.tool("take").input_model, "model_validate_json", lambda text, **_kw: checks.append(text)
+    )
+    if route == "object":
+        r = await fs.exec("/bin/take", arguments={"x": value}, authority=ANN)
+    else:
+        r = await fs.exec("/bin/take", ["--json", "-"], stdin=json.dumps({"x": value}).encode(), authority=ANN)
+    assert checks == []
+    assert (r.success, r.exit_code) == (False, 137)
+    assert [(error.kind, error.message) for error in r.errors] == [
+        (
+            ErrorKind.budget_exhausted,
+            "Budget exhausted: take: arguments would take more than 268435456 bytes to check: "
+            "send fewer values, under shorter keys or fewer levels",
+        )
+    ]
+    await fs.close()
+
+
+@pytest.mark.parametrize("words", [["--json", "-"], []], ids=["whole-object", "one-parameter"])
+async def test_input_with_too_many_values_is_refused_before_it_is_parsed(
+    words: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutant: parse 64 MiB of ``[],[]`` into a gigabyte of lists, and only then count them."""
+
+    def take(x: list[list[int]]) -> int:
+        return 0
+
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(tool(take))
+    body = b"[" + b",".join([b"[]"] * 250_000) + b"]"
+    parses: list[object] = []
+    monkeypatch.setattr(pydantic_core, "from_json", lambda text, **_kw: parses.append(text))
+    r = await fs.exec("/bin/take", words, stdin=b'{"x":' + body + b"}" if words else body, authority=ANN)
+    assert (r.exit_code, [error.kind for error in r.errors], parses) == (137, [ErrorKind.budget_exhausted], [])
+    await fs.close()
+
+
+def test_a_value_weighs_its_errors_its_keys_and_a_copy_for_each_level_around_it() -> None:
+    """Mutant: refuse at the budget and not past it, or drop a value's keys, its text or its levels from its weight."""
+
+    def weighs(arguments: dict[str, Any], weight: int) -> bool:
+        def walk(budget: int) -> object:
+            return tool_input_module.walk_arguments(arguments, value_cap=None, char_cap=None, check_budget=budget)
+
+        return (walk(weight), walk(weight - 1)) == (None, ((), "check_budget"))
+
+    assert weighs({}, 4_096)
+    assert weighs({"key": 1}, 4_096 + (6 + 1_024 + 128))
+    assert weighs({"key": "text"}, 4_096 + (6 + 1_024 + 128 + 4))
+    assert weighs({"clé": "é"}, 4_096 + (8 + 1_024 + 128 + 2))
+    assert weighs({"key": 2**800}, 4_096 + (6 + 1_024 + 128 + 100))
+    assert weighs({"k": [1, {"in": None}]}, 4_096 + 1_154 + 1_282 + (2 + 4_096 + 256) + (6 + 1_024 + 384))
+
+
+async def test_large_text_and_ten_thousand_records_pass_the_check_budget() -> None:
+    """Mutant: cap a call's arguments by their bytes, or count the commas inside a text as values."""
+
+    def measure(text: str = "", rows: list[_TenFields] | None = None) -> str:
+        return f"{len(text)} {len(rows or [])}"
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs.add_tool(tool(stdin="text")(measure))
+    text = 'a,"b",[c],{\\}\n' * 1_000_000
+    records = [dict.fromkeys("abcdefghij", 1_000_000)] * 10_000
+    assert (await fs.write(path="/f.txt", content=text, authority=SYSTEM)).success
+    whole = json.dumps({"text": text}).encode()
+    size = len(text)
+    for words, arguments, stdin, told in (
+        ([], None, text.encode(), f"{size} 0"),
+        (["--text", "@/f.txt"], None, None, f"{size} 0"),
+        (["--json", "-"], None, whole, f"{size} 0"),
+        ([], {"text": text}, None, f"{size} 0"),
+        ([], {"rows": records}, None, "0 10000"),
+        (["--json", "-"], None, json.dumps({"rows": records}).encode(), "0 10000"),
+    ):
+        r = await fs.exec("/bin/measure", words, arguments=arguments, stdin=stdin, authority=SYSTEM)
+        assert (r.exit_code, r.stdout) == (0, told), r.errors
     await fs.close()
 
 

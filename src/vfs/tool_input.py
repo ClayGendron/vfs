@@ -3,8 +3,9 @@
 Shared by host tools under ``/bin`` and connected server tools under ``/mcp``.
 Enforces ``TOOL_INPUT_BYTES`` across words, connected input, ``@path`` file
 bodies, and base64 growth, offloads large binding/decoding/encoding work off
-the event loop under the call's deadline, and propagates refused file reads
-with exit status ``1`` and at least one fatal error.
+the event loop under the call's deadline, weighs a host tool's arguments
+against ``TOOL_CHECK_BYTES`` before its model checks them, and propagates
+refused file reads with exit status ``1`` and at least one fatal error.
 
 This module is not public.
 """
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import math
+import re
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
@@ -58,7 +60,26 @@ TOOL_OUTPUT_BYTES: Final[int] = _DEFAULT_SHELL_BUDGETS.output_bytes
 TOOL_CHECK_OFFLOAD_BYTES: Final[int] = 262_144
 TOOL_CHECK_OFFLOAD_VALUES: Final[int] = 4_096
 
+TOOL_CHECK_BYTES: Final[int] = 268_435_456
+"""The most memory the errors of one call's arguments may take, were every value in them wrong (256 MiB).
+
+Pydantic collects every error, and each holds the keys that lead to its value and a copy of the value whole.
+A few bytes of input can therefore cost gigabytes to refuse: a value is weighed by :func:`_check_weight`,
+and a text by its length once for each object or list around it, so one long text costs little.
+"""
+
 _BIG_INT_BITS: Final[int] = 14_000
+
+# What one value's errors take: an object may lack several fields, and another value fails few ways.
+_OBJECT_ERRORS_BYTES: Final[int] = 4_096
+_VALUE_ERRORS_BYTES: Final[int] = 1_024
+# What one value takes, beside its text, in the copy of an object or a list around it.
+_VALUE_COPY_BYTES: Final[int] = 128
+
+# The parser refuses text nested deeper than this, so a value below it is never copied by an error.
+_PARSED_LEVELS: Final[int] = 200
+
+_JSON_STRING: Final = re.compile(r'"(?:[^"\\]++|\\.)*+"', re.DOTALL)
 
 
 class ArgumentIssue(NamedTuple):
@@ -76,15 +97,18 @@ def walk_arguments(
     check_utf8_and_int: bool = False,
     allow_tuples: bool = False,
     max_bytes: int | None = None,
+    check_budget: int | None = None,
 ) -> Literal["offload"] | ArgumentIssue | None:
     """Walk *root* iteratively: reject bad keys/values/cycles/budget, or request offload at caps.
 
-    Nesting is not bounded here: the JSON parser that reads the written text refuses depth past its own limit.
+    *check_budget* bounds what the errors of a check could take, were every value wrong. Nesting has no bound
+    of its own here: the JSON parser that reads the written text refuses depth past its own limit.
     """
     active: set[int] = set()
     values = 0
     chars = 0
     byte_floor = 0
+    check_weight = 0
     path: list[str | int] = []
     frames: list[_WalkFrame] = []
     container_types: tuple[type[Any], ...] = (dict, list, tuple) if allow_tuples else (dict, list)
@@ -96,11 +120,16 @@ def walk_arguments(
             return ArgumentIssue((), "input_budget")
         return None
 
-    def _enter(obj: Any) -> Literal["offload", "pushed"] | ArgumentIssue | None:
-        nonlocal values, chars
+    def _enter(obj: Any, keys_bytes: int) -> Literal["offload", "pushed"] | ArgumentIssue | None:
+        nonlocal values, chars, check_weight
         values += 1
         if value_cap is not None and values >= value_cap:
             return "offload"
+        if check_budget is not None:
+            # The keys that lead to a value are held twice: by its error, and by the list the errors are read as.
+            check_weight += 2 * keys_bytes + _check_weight(obj, levels=min(len(frames), _PARSED_LEVELS))
+            if check_weight > check_budget:
+                return ArgumentIssue((), "check_budget")
         if obj is None or isinstance(obj, bool):
             return _charge_bytes(4)
         if isinstance(obj, int):
@@ -135,11 +164,11 @@ def walk_arguments(
             active.add(obj_id)
             is_dict = isinstance(obj, dict)
             entries = iter(obj.items()) if is_dict else iter(enumerate(obj))
-            frames.append(_WalkFrame(obj_id, entries, is_dict=is_dict))
+            frames.append(_WalkFrame(obj_id, entries, is_dict=is_dict, keys_bytes=keys_bytes))
             return "pushed"
         return ArgumentIssue(tuple(path), "value_type")
 
-    first = _enter(root)
+    first = _enter(root, 0)
     if first != "pushed":
         return first
     while frames:
@@ -152,6 +181,7 @@ def walk_arguments(
             if path:
                 path.pop()
             continue
+        keys_bytes = frame.keys_bytes
         if frame.is_dict:
             if not isinstance(key, str):
                 return ArgumentIssue(tuple(path), "key_type")
@@ -165,14 +195,29 @@ def walk_arguments(
                     return ArgumentIssue(tuple(path), "invalid_utf8")
             if (over := _charge_bytes(len(key) + 3)) is not None:
                 return over
+            if check_budget is not None:
+                keys_bytes += _text_bytes(key)
         path.append(key)
-        step = _enter(val)
+        step = _enter(val, keys_bytes)
         if step == "pushed":
             continue
         if step is not None:
             return step
         path.pop()
     return None
+
+
+def json_text_is_over_check_budget(text: str, check_budget: int) -> bool:
+    """Whether JSON *text* holds too many values for *check_budget*, told from its commas and brackets.
+
+    Asked before the text is parsed, since the parsed values alone could take a gigabyte. It counts too few and
+    never too many, so text that passes is still weighed value by value once it is parsed.
+    """
+    fits = check_budget // (_VALUE_ERRORS_BYTES + _VALUE_COPY_BYTES)
+    if len(text) <= fits:
+        return False
+    marks = _JSON_STRING.sub("", text)
+    return max(marks.count(","), marks.count("[") + marks.count("{") - 1) > fits
 
 
 async def words_take_stdin_checked(
@@ -232,6 +277,15 @@ def input_budget_run(tool_name: str, face: Path, input_budget: int) -> Run:
     return run_of(refused("exec", classified(ErrorKind.budget_exhausted, face, detail=detail)))
 
 
+def check_budget_run(tool_name: str, face: Path, check_budget: int) -> Run:
+    """Build a status-137 ``Run`` refusing arguments whose check could take over *check_budget* bytes."""
+    detail = (
+        f"{tool_name}: arguments would take more than {check_budget} bytes to check: "
+        "send fewer values, under shorter keys or fewer levels"
+    )
+    return run_of(refused("exec", classified(ErrorKind.budget_exhausted, face, detail=detail)))
+
+
 def bind_refusal_run(face: Path, refusal: BindRefusal) -> Run:
     """Convert a pure :class:`BindRefusal` into a status-2 ``vfs.invalid`` ``Run``."""
     return Run(
@@ -280,8 +334,12 @@ async def prepare_call_input(
     read_file: ReadFile,
     deadline: Deadline | None = None,
     unsent_timeout: bool = False,
+    check_budget: int | None = None,
 ) -> PreparedCallInput | Run:
-    """Bind words, connected ``stdin``, and ``@path`` reads into :class:`PreparedCallInput` or a refusal ``Run``."""
+    """Bind words, connected ``stdin``, and ``@path`` reads into :class:`PreparedCallInput` or a refusal ``Run``.
+
+    With a *check_budget*, connected JSON for one parameter is refused unparsed where its values alone pass it.
+    """
     if arguments is not None:
         if stdin is not None:
             return bind_refusal_run(face, table.format_refusal("standard input was not read"))
@@ -350,14 +408,25 @@ async def prepare_call_input(
             try:
                 stdin_bound = await run_in_tool_thread(
                     places,
-                    partial(_bind_stdin_value, table, face, bound.stdin_target, stdin, total_brought, input_budget),
+                    partial(
+                        _bind_stdin_value,
+                        table,
+                        face,
+                        bound.stdin_target,
+                        stdin,
+                        total_brought,
+                        input_budget,
+                        check_budget,
+                    ),
                     deadline,
                     logger=logger,
                 )
             except TimeoutError as exc:
                 return on_timeout(exc)
         else:
-            stdin_bound = _bind_stdin_value(table, face, bound.stdin_target, stdin, total_brought, input_budget)
+            stdin_bound = _bind_stdin_value(
+                table, face, bound.stdin_target, stdin, total_brought, input_budget, check_budget
+            )
         if isinstance(stdin_bound, Run):
             return stdin_bound
         stdin_val, total_brought = stdin_bound
@@ -405,6 +474,27 @@ class _WalkFrame(NamedTuple):
     obj_id: int
     entries: Iterator[tuple[Any, Any]]
     is_dict: bool
+    keys_bytes: int
+
+
+def _text_bytes(text: str) -> int:
+    """Return the UTF-8 length of *text*, copying it only where it is not ASCII."""
+    return len(text) if text.isascii() else len(text.encode("utf-8", "surrogatepass"))
+
+
+def _check_weight(value: Any, *, levels: int) -> int:
+    """Return what the errors of a check may hold of *value*, which stands in *levels* objects and lists.
+
+    That is its own errors, and one copy of it in the errors of each object or list around it. The values
+    inside it are weighed for themselves.
+    """
+    own = _OBJECT_ERRORS_BYTES if isinstance(value, dict) else _VALUE_ERRORS_BYTES
+    copied = _VALUE_COPY_BYTES
+    if isinstance(value, str):
+        copied += _text_bytes(value)
+    elif isinstance(value, int):
+        copied += value.bit_length() // 8
+    return own + levels * copied
 
 
 def _invalid_json_run(tool_name: str, face: Path) -> Run:
@@ -434,6 +524,7 @@ def _bind_stdin_value(
     stdin: bytes,
     total_brought: int,
     input_budget: int,
+    check_budget: int | None,
 ) -> tuple[Any, int] | Run:
     """Decode connected *stdin* bytes for *target* while enforcing *input_budget*."""
     kind = target.stdin_kind
@@ -458,6 +549,8 @@ def _bind_stdin_value(
         return text, new_total
     if stdin == b"":
         return ([] if kind == "array" else {}), new_total
+    if check_budget is not None and json_text_is_over_check_budget(text, check_budget):
+        return check_budget_run(table.tool_name, face, check_budget)
     try:
         parsed = pydantic_core.from_json(text, allow_inf_nan=False)
     except ValueError:
