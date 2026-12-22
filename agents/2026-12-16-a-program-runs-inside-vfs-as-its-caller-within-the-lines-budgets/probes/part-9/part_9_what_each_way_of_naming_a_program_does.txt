@@ -1,0 +1,150 @@
+--- A. a script by absolute path: argv ['/work/show.py', 'a', 'b c'] stdin None
+    exit 0 trapped None
+    out| argv ['/work/show.py', 'a', 'b c']
+    out| path ['/usr/local/lib/python315.zip']
+    out| flags isolated 1 safe_path True no_site 1 dont_write_bytecode 1 ignore_environment 1
+    out| exe /usr/local/bin/python.wasm prefix /usr/local cwd /
+    out| env [('HOME', '/'), ('LC_ALL', 'C.UTF-8'), ('PATH', '/bin'), ('PYTHONTZPATH', ''), ('TMPDIR', '/tmp'), ('TZ', 'UTC')]
+    out| main_file /work/show.py
+    provider calls 23; verb calls 6; paths read ['/work/show.py']
+    write-shaped calls []; host-looking text in output []
+--- B. a script by a relative name (no cwd before 222): argv ['s.py'] stdin None
+    exit 0 trapped None
+    out| the top-level s.py ran
+    provider calls 23; verb calls 6; paths read ['/s.py']
+    write-shaped calls []; host-looking text in output []
+--- C. -c: argv ['-c', "import sys, os\nprint('argv', sys.argv)\nprint('path', sys.path)\nprint('flags', 'isolated', sys.flags.isolated, 'safe_path', sys.flags.safe_path, 'no_site', sys.flags.no_site, 'dont_write_bytecode', sys.flags.dont_write_bytecode, 'ignore_environment', sys.flags.ignore_environment)\nprint('exe', sys.executable, 'prefix', sys.prefix, 'cwd', os.getcwd())\nprint('env', sorted(os.environ.items()))\nprint('main_file', globals().get('__file__'))\n", 'x', 'y'] stdin None
+    exit 0 trapped None
+    out| argv ['-c', 'x', 'y']
+    out| path ['/usr/local/lib/python315.zip']
+    out| flags isolated 1 safe_path True no_site 1 dont_write_bytecode 1 ignore_environment 1
+    out| exe /usr/local/bin/python.wasm prefix /usr/local cwd /
+    out| env [('HOME', '/'), ('LC_ALL', 'C.UTF-8'), ('PATH', '/bin'), ('PYTHONTZPATH', ''), ('TMPDIR', '/tmp'), ('TZ', 'UTC')]
+    out| main_file None
+    provider calls 0; verb calls 0; paths read []
+    write-shaped calls []; host-looking text in output []
+--- D. -m of a module the runtime ships (json.tool) with input: argv ['-m', 'json.tool'] stdin b'{"a": 1}'
+    exit 0 trapped None
+    out| {
+    out|     "a": 1
+    out| }
+    provider calls 3; verb calls 3; paths read []
+    write-shaped calls []; host-looking text in output []
+--- E. -m of a stored module, no folder on the path: argv ['-m', 'mod'] stdin None
+    exit 1 trapped None
+    err| /usr/local/bin/python.wasm: No module named mod
+    provider calls 0; verb calls 0; paths read []
+    write-shaped calls []; host-looking text in output []
+--- F. no words: the program is read from standard input: argv [] stdin b"import sys\nprint('stdin ran', sys.argv)\n"
+    exit 0 trapped None
+    out| stdin ran ['']
+    provider calls 0; verb calls 0; paths read []
+    write-shaped calls []; host-looking text in output []
+--- G. '-' and words: the program from standard input: argv ['-', 'p', 'q'] stdin b'import sys\nprint(sys.argv)\n'
+    exit 0 trapped None
+    out| ['-', 'p', 'q']
+    provider calls 0; verb calls 0; paths read []
+    write-shaped calls []; host-looking text in output []
+--- H. no words and no input: argv [] stdin None
+    exit 0 trapped None
+    provider calls 0; verb calls 0; paths read []
+    write-shaped calls []; host-looking text in output []
+--- I. -i: argv ['-i', '-c', 'print(1)'] stdin None
+    exit 2 trapped None
+    err| unknown option -i
+    provider calls 0; verb calls 0; paths read []
+    write-shaped calls []; host-looking text in output []
+--- J. -V: argv ['-V'] stdin None
+    exit 0 trapped None
+    out| Python 3.15.2 (wasm32-wasip1: numpy's default integer is 32-bit; no threads; no ctypes, mmap, sockets, ssl or scipy.odr; compute about 1.3 to 2.3 times slower than native)
+    provider calls 0; verb calls 0; paths read []
+    write-shaped calls []; host-looking text in output []
+--- K. -u, -I, -E, -s, -B, -X dev before -c: argv ['-u', '-I', '-E', '-s', '-B', '-X', 'dev', '-c', "print('flags ok')"] stdin None
+    exit 0 trapped None
+    out| flags ok
+    provider calls 0; verb calls 0; paths read []
+    write-shaped calls []; host-looking text in output []
+--- L. -O: argv ['-O', '-c', 'print(1)'] stdin None
+    exit 2 trapped None
+    err| unknown option -O
+    provider calls 0; verb calls 0; paths read []
+    write-shaped calls []; host-looking text in output []
+--- M. -W error: argv ['-W', 'error', '-c', 'print(1)'] stdin None
+    exit 2 trapped None
+    err| unknown option -W
+    provider calls 0; verb calls 0; paths read []
+    write-shaped calls []; host-looking text in output []
+--- N. -h: argv ['-h'] stdin None
+    exit 2 trapped None
+    err| unknown option -h
+    provider calls 0; verb calls 0; paths read []
+    write-shaped calls []; host-looking text in output []
+--- O. an import the runtime lacks, from a stored script: argv ['/work/boom.py'] stdin None
+    exit 1 trapped None
+    err| Traceback (most recent call last):
+    err|   File "/work/boom.py", line 1, in <module>
+    err|     import helpers_absent_name
+    err| ModuleNotFoundError: No module named 'helpers_absent_name'. Site initialization is disabled, did you forget to add the site-packages directory to sys.path or to enable your virtual environment?
+    provider calls 31; verb calls 9; paths read ['/<unknown>', '/work/boom.py']
+    write-shaped calls []; host-looking text in output [b'site-packages']
+--- P. a traceback in a stored script: argv ['/work/bad.py'] stdin None
+    exit 1 trapped None
+    err| Traceback (most recent call last):
+    err|   File "/work/bad.py", line 3, in <module>
+    err|     f()
+    err|     ~^^
+    err|   File "/work/bad.py", line 2, in f
+    err|     return 1 / 0
+    err|            ~~^~~
+    err| ZeroDivisionError: division by zero
+    provider calls 29; verb calls 8; paths read ['/work/bad.py']
+    write-shaped calls []; host-looking text in output []
+--- Q. a traceback inside pandas: argv ['/work/pdbad.py'] stdin None
+    exit 1 trapped None
+    err|     pd.read_csv('/work/nothere.csv')
+    err|     ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+    err|   File "/usr/local/lib/python315.zip/pandas/io/parsers/readers.py", line 1866, in read_csv
+    err|   File "/usr/local/lib/python315.zip/pandas/io/parsers/readers.py", line 423, in _read
+    err|   File "/usr/local/lib/python315.zip/pandas/io/parsers/readers.py", line 2721, in __init__
+    err|   File "/usr/local/lib/python315.zip/pandas/io/parsers/readers.py", line 2988, in _make_engine
+    err|   File "/usr/local/lib/python315.zip/pandas/io/common.py", line 972, in get_handle
+    err| FileNotFoundError: [Errno 44] No such file or directory: '/work/nothere.csv'
+    provider calls 49; verb calls 28; paths read ['/sys/fs/cgroup/cpu.max', '/sys/fs/cgroup/cpu/cpu.cfs_period_us', '/sys/fs/cgroup/cpu/cpu.cfs_quota_us', '/work/nothere.csv', '/work/pdbad.py']
+    write-shaped calls []; host-looking text in output []
+--- R. a script that is absent: argv ['/work/absent.py'] stdin None
+    exit 2 trapped None
+    err| /usr/local/bin/python.wasm: can't open file '/work/absent.py': [Errno 44] No such file or directory
+    provider calls 4; verb calls 4; paths read ['/work/absent.py']
+    write-shaped calls []; host-looking text in output []
+--- S. sys.exit(3) and sys.exit('a message'): argv ['/work/exit3.py'] stdin None
+    exit 3 trapped None
+    provider calls 23; verb calls 6; paths read ['/work/exit3.py']
+    write-shaped calls []; host-looking text in output []
+--- S2.: argv ['/work/exitmsg.py'] stdin None
+    exit 1 trapped None
+    err| a message
+    provider calls 23; verb calls 6; paths read ['/work/exitmsg.py']
+    write-shaped calls []; host-looking text in output []
+--- T. a folder holding __main__.py, run as a script: argv ['/work/pkgdir'] stdin None
+    exit 0 trapped None
+    out| a folder run as a script
+    provider calls 14; verb calls 9; paths read ['/work/pkgdir/__main__.py', '/work/pkgdir/__pycache__/__main__.cpython-315.pyc']
+    write-shaped calls []; host-looking text in output []
+--- U. PYTHONPATH, PYTHONSTARTUP and PYTHONSAFEPATH in env: argv ['-c', 'import sys; print(sys.path)'] stdin None
+    exit 0 trapped None
+    out| ['/usr/local/lib/python315.zip']
+    provider calls 0; verb calls 0; paths read []
+    write-shaped calls []; host-looking text in output []
+--- V. what a program reaches of the host: argv ['-c', "import os, platform\nprint(platform.platform(), os.uname().nodename)\nfor m in ('socket', 'subprocess', 'ssl', 'ctypes', 'threading'):\n    try:\n        __import__(m); print(m, 'imports')\n    except Exception as e:\n        print(m, type(e).__name__)\nimport subprocess\ntry:\n    subprocess.run(['ls'])\nexcept Exception as e:\n    print('subprocess.run', type(e).__name__, e)\nimport socket\ntry:\n    socket.create_connection(('example.com', 80), timeout=1)\nexcept Exception as e:\n    print('connect', type(e).__name__, e)\ntry:\n    print(open('/etc/passwd').read()[:20])\nexcept OSError as e:\n    print('/etc/passwd', e.errno)\n"] stdin None
+    exit 0 trapped None
+    out| wasi-0.0.0-wasm32-32bit (none)
+    out| socket imports
+    out| subprocess imports
+    out| ssl ModuleNotFoundError
+    out| ctypes imports
+    out| threading imports
+    out| subprocess.run OSError [Errno 58] wasi does not support processes.
+    out| connect AttributeError module '_socket' has no attribute 'getaddrinfo'
+    out| /etc/passwd 44
+    provider calls 2; verb calls 2; paths read ['/etc/passwd']
+    write-shaped calls []; host-looking text in output []

@@ -1,0 +1,9 @@
+A. a text body with a NUL on the #! line
+  write success: False [('vfs.invalid', "Invalid: Value error, content contains null bytes (path='/work/n')")]
+  '#!/bin/bash<NUL>' write: False
+B. a #! line of 200,000 bytes
+  exec: 126 errors=[('vfs.wrong_kind', 'Wrong kind: /usr/bin/perl: bad interpreter: No such file or directory', 69)] stdout=''
+  long interpreter exec: 126 errors=[('vfs.wrong_kind', 'Wrong kind: /usr/bin/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp: bad interpreter: No', 183)] stdout=''
+C. the steps a recording policy is shown for one exec of a stored shell script
+  exec: 0 errors=[] stdout='hi'
+  steps: ['ExecStep /work/sh args=()', 'ReadStep /work/sh args=None']

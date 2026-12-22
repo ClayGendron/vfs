@@ -1,0 +1,20 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+--- a plain command (50 bytes)
+    stored    exit 0 trapped None stdout ''; compiled +1
+    appended  exit 0 trapped None stdout ''; compiled +1
+--- with a name section (67 bytes)
+    stored    exit 0 trapped None stdout ''; compiled +1
+    appended  exit 0 trapped None stdout ''; compiled +1
+--- with a vfs.path section of its own (93 bytes)
+    stored    exit 0 trapped None stdout ''; compiled +1
+    appended  exit 0 trapped None stdout ''; compiled +1
+--- with a start section and a data-count section (bulk memory) (97 bytes)
+    stored    exit 0 trapped None stdout ''; compiled +1
+    appended  exit 0 trapped None stdout ''; compiled +1
+--- with one trailing byte (51 bytes)
+    stored    raised RuntimeError: 'Wasmtime error: failed to compile arbitrary wasm: failed to parse WebAssembly module: malformed section id (at offset 0x32)'; compiled +0
+    appended  raised RuntimeError: 'Wasmtime error: failed to compile arbitrary wasm: failed to parse WebAssembly module: malformed section id (at offset 0x32)'; compiled +0
+--- a data section left open for 43 bytes (132 bytes)
+    stored    raised RuntimeError: 'Wasmtime error: failed to compile arbitrary wasm: failed to parse WebAssembly module: unexpected end-of-file (at offset 0x7e)'; compiled +0
+    appended  exit 0 trapped None stdout '0029087666732e7061746882978e74a8f12ba5bc1d6013e7a2894d440d685738729df101b17265a8a1a0bb'; compiled +1
+    the appended section was 0029087666732e7061746882978e74a8f12ba5bc1d6013e7a2894d440d685738729df101b17265a8a1a0bb

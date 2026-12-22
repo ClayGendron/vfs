@@ -1,0 +1,47 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+cores 4; resident at start 28 MiB
+--- many functions, 20,000: 384,189 bytes
+    first    0.45 s (exit None trapped 'out of fuel')
+    again    0.00 s (exit None trapped 'out of fuel')
+    compiled +1; resident 46 -> 150 MiB
+--- many functions, 80,000: 1,644,189 bytes
+    first    2.01 s (exit None trapped 'out of fuel')
+    again    0.01 s (exit None trapped 'out of fuel')
+    compiled +1; resident 223 -> 547 MiB
+--- one long function, 100,000 statements: 700,063 bytes
+    first    2.88 s (exit None trapped 'out of fuel')
+    again    0.01 s (exit None trapped 'out of fuel')
+    compiled +1; resident 548 -> 579 MiB
+--- one long function, 400,000 statements: 2,800,065 bytes
+    first   12.49 s (exit None trapped 'out of fuel')
+    again    0.02 s (exit None trapped 'out of fuel')
+    compiled +1; resident 536 -> 537 MiB
+--- nested blocks, 10,000 deep: 30,060 bytes
+    first    0.02 s (exit None trapped 'out of fuel')
+    again    0.00 s (exit None trapped 'out of fuel')
+    compiled +1; resident 537 -> 537 MiB
+--- br_table of 1,000,000 targets: 1,000,071 bytes
+    first    0.02 s (raised RuntimeError: 'Wasmtime error: failed to compile arbitrary wasm: failed to compile: wasm[0]::function[0]::t: WebAssembly translation error: Unsupported feature: `br_table` has')
+    again    0.02 s (raised RuntimeError: 'Wasmtime error: failed to compile arbitrary wasm: failed to compile: wasm[0]::function[0]::t: WebAssembly translation error: Unsupported feature: `br_table` has')
+    compiled +0; resident 537 -> 537 MiB
+--- 50,000 locals each set once: 375,293 bytes
+    first    0.03 s (exit None trapped 'out of fuel')
+    again    0.00 s (exit None trapped 'out of fuel')
+    compiled +1; resident 537 -> 537 MiB
+--- utils (catalogue module): 193,428 bytes
+    first    0.10 s (exit None trapped 'out of fuel')
+    again    0.00 s (exit None trapped 'out of fuel')
+    compiled +1; resident 537 -> 539 MiB
+--- jq (catalogue module): 3,041,978 bytes
+    first    1.10 s (exit None trapped 'out of fuel')
+    again    0.03 s (exit None trapped 'out of fuel')
+    compiled +1; resident 539 -> 549 MiB
+--- perl (catalogue module): 8,675,833 bytes
+    first    1.75 s (raised RuntimeError: 'disallowed guest import `wasiverse_host::call`: host door import is not enabled for this run')
+    again    0.07 s (raised RuntimeError: 'disallowed guest import `wasiverse_host::call`: host door import is not enabled for this run')
+    compiled +1; resident 549 -> 574 MiB
+--- python (catalogue module): 111,234,551 bytes
+    first   38.85 s (raised RuntimeError: 'disallowed guest import `host::call`: host door import is not enabled for this run')
+    again    0.92 s (raised RuntimeError: 'disallowed guest import `host::call`: host door import is not enabled for this run')
+    compiled +1; resident 680 -> 2,581 MiB
+stats at end: {'compiled': 10, 'loaded': 0, 'written': 0, 'snapshots_made': 0, 'snapshots_restored': 0, 'sessions_open': 0, 'tool_threads_running': 0}

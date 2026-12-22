@@ -1,0 +1,301 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+--- rev a.txt  [utils handle provider]
+exit 0 trapped None  stdout b'oll\xc3\xa9h\ndlrow\n'
+calls {'open': 1, 'stat_handle': 1, 'read_at': 2, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'read_at': 2, 'close': 1} faults ()
+    ('open', '/work/a.txt', 'ro', {'follow_symlinks': True})
+    ('stat_handle', '/work/a.txt')
+    ('read_at', '/work/a.txt', 0, 13)
+    ('read_at', '/work/a.txt', 13, 32)
+    ('close', '/work/a.txt', True)
+--- sha256sum big.bin (3 MiB)  [utils handle provider]
+exit 0 trapped None  stdout b'f6dd7fec8584ad00219a447071c1fa368a1caee4d9c146083d233713ddccd2c0  /work/big.bin\n'
+calls {'open': 1, 'stat_handle': 1, 'read_at': 49, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'read_at': 49, 'close': 1} faults ()
+    ('open', '/work/big.bin', 'ro', {'follow_symlinks': True})
+    ('stat_handle', '/work/big.bin')
+    ('read_at', '/work/big.bin', 0, 65536) ... 49 calls ... ('read_at', '/work/big.bin', 3145728, 32)
+    ('close', '/work/big.bin', True)
+--- sha256sum big.bin (3 MiB)  [utils path provider]
+exit 0 trapped None  stdout b'f6dd7fec8584ad00219a447071c1fa368a1caee4d9c146083d233713ddccd2c0  /work/big.bin\n'
+calls {'read': 1}  files.calls {'stat': 0, 'list': 0, 'read': 1, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} faults ()
+    ('read', '/work/big.bin', 3145728)
+--- du -a /work/sub  [utils handle provider]
+exit 0 trapped None  stdout b'5\t/work/sub\n'
+calls {'stat_path': 3, 'open': 1, 'readdir_page': 1, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 3, 'open': 1, 'readdir_page': 1, 'close': 1} faults ()
+    ('stat_path', '/work/sub', False)
+    ('open', '/work/sub', 'ro', {'folder_only': True, 'follow_symlinks': True, 'directory': True})
+    ('readdir_page', '/work/sub', None, 256)
+    ('stat_path', '/work/sub/deep.txt', False)
+    ('stat_path', '/work/sub/deep.txt', False)
+    ('close', '/work/sub', True)
+--- du -s /work/many (600 children)  [utils handle provider]
+exit 0 trapped None  stdout b'604\t/work/many\n'
+calls {'stat_path': 1201, 'open': 1, 'readdir_page': 3, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 1201, 'open': 1, 'readdir_page': 3, 'close': 1} faults ()
+    ('stat_path', '/work/many', False)
+    ('open', '/work/many', 'ro', {'folder_only': True, 'follow_symlinks': True, 'directory': True})
+    ('readdir_page', '/work/many', None, 256)
+    ('stat_path', '/work/many/f0000.txt', False)
+    ('stat_path', '/work/many/f0000.txt', False)
+    ('stat_path', '/work/many/f0001.txt', False)
+    ('stat_path', '/work/many/f0001.txt', False)
+    ('stat_path', '/work/many/f0002.txt', False)
+    ('stat_path', '/work/many/f0002.txt', False)
+    ('stat_path', '/work/many/f0003.txt', False)
+    ('stat_path', '/work/many/f0003.txt', False)
+    ('stat_path', '/work/many/f0004.txt', False)
+    ('stat_path', '/work/many/f0004.txt', False)
+    ('stat_path', '/work/many/f0005.txt', False)
+    ('stat_path', '/work/many/f0005.txt', False)
+    ('stat_path', '/work/many/f0006.txt', False)
+    ('stat_path', '/work/many/f0006.txt', False)
+    ('stat_path', '/work/many/f0007.txt', False)
+    ('stat_path', '/work/many/f0007.txt', False)
+    ('stat_path', '/work/many/f0008.txt', False)
+    ('stat_path', '/work/many/f0008.txt', False)
+    ('stat_path', '/work/many/f0009.txt', False)
+    ('stat_path', '/work/many/f0009.txt', False)
+    ('stat_path', '/work/many/f0010.txt', False)
+    ('stat_path', '/work/many/f0010.txt', False)
+    ('stat_path', '/work/many/f0011.txt', False)
+    ('stat_path', '/work/many/f0011.txt', False)
+    ('stat_path', '/work/many/f0012.txt', False)
+    ('stat_path', '/work/many/f0012.txt', False)
+    ('stat_path', '/work/many/f0013.txt', False)
+    ('stat_path', '/work/many/f0013.txt', False)
+    ('stat_path', '/work/many/f0014.txt', False)
+    ('stat_path', '/work/many/f0014.txt', False)
+    ('stat_path', '/work/many/f0015.txt', False)
+    ('stat_path', '/work/many/f0015.txt', False)
+    ('stat_path', '/work/many/f0016.txt', False)
+    ('stat_path', '/work/many/f0016.txt', False)
+    ('stat_path', '/work/many/f0017.txt', False)
+    ('stat_path', '/work/many/f0017.txt', False)
+    ('stat_path', '/work/many/f0018.txt', False)
+    ... 1166 more lines
+--- du -s /work/many (600 children)  [utils path provider]
+exit 0 trapped None  stdout b'604\t/work/many\n'
+calls {'stat': 1202, 'list': 1}  files.calls {'stat': 1202, 'list': 1, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} faults ()
+    ('stat', '/work/many')
+    ('stat', '/work/many')
+    ('list', '/work/many')
+    ('stat', '/work/many/f0000.txt')
+    ('stat', '/work/many/f0000.txt')
+    ('stat', '/work/many/f0001.txt')
+    ('stat', '/work/many/f0001.txt')
+    ('stat', '/work/many/f0002.txt')
+    ('stat', '/work/many/f0002.txt')
+    ('stat', '/work/many/f0003.txt')
+    ('stat', '/work/many/f0003.txt')
+    ('stat', '/work/many/f0004.txt')
+    ('stat', '/work/many/f0004.txt')
+    ('stat', '/work/many/f0005.txt')
+    ('stat', '/work/many/f0005.txt')
+    ('stat', '/work/many/f0006.txt')
+    ('stat', '/work/many/f0006.txt')
+    ('stat', '/work/many/f0007.txt')
+    ('stat', '/work/many/f0007.txt')
+    ('stat', '/work/many/f0008.txt')
+    ('stat', '/work/many/f0008.txt')
+    ('stat', '/work/many/f0009.txt')
+    ('stat', '/work/many/f0009.txt')
+    ('stat', '/work/many/f0010.txt')
+    ('stat', '/work/many/f0010.txt')
+    ('stat', '/work/many/f0011.txt')
+    ('stat', '/work/many/f0011.txt')
+    ('stat', '/work/many/f0012.txt')
+    ('stat', '/work/many/f0012.txt')
+    ('stat', '/work/many/f0013.txt')
+    ('stat', '/work/many/f0013.txt')
+    ('stat', '/work/many/f0014.txt')
+    ('stat', '/work/many/f0014.txt')
+    ('stat', '/work/many/f0015.txt')
+    ('stat', '/work/many/f0015.txt')
+    ('stat', '/work/many/f0016.txt')
+    ('stat', '/work/many/f0016.txt')
+    ('stat', '/work/many/f0017.txt')
+    ('stat', '/work/many/f0017.txt')
+    ('stat', '/work/many/f0018.txt')
+    ... 1163 more lines
+--- realpath /work/sub/../a.txt  [utils handle provider]
+exit 0 trapped None  stdout b'/work/a.txt\n'
+calls {'stat_path': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'readlink': 2, 'stat_path': 1} faults ()
+    ('stat_path', '/work/a.txt', False)
+--- readlink /work/a.txt  [utils handle provider]
+exit 1 trapped None  stdout b''
+calls {}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'readlink': 1} faults ()
+
+--- realpath, readlink answering EINVAL  [utils handle provider]
+exit 0 trapped None  stdout b'/work/a.txt\n'
+calls {'readlink': 2, 'stat_path': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'readlink': 2, 'stat_path': 1} faults ()
+    ('readlink', 'work')
+    ('readlink', 'work/a.txt')
+    ('stat_path', '/work/a.txt', False)
+--- readlink, readlink answering EINVAL  [utils handle provider]
+exit 1 trapped None  stdout b''
+calls {'readlink': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'readlink': 1} faults ()
+    ('readlink', 'work/a.txt')
+--- rev absent  [utils handle provider]
+exit 1 trapped None  stdout b''
+stderr b'rev: /work/none.txt: cannot read\n'
+calls {'open': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1} faults ()
+    ('open', '/work/none.txt', 'ro', {'follow_symlinks': True})
+--- rev denied (EACCES)  [utils handle provider]
+exit 1 trapped None  stdout b''
+stderr b'rev: /secret.txt: cannot read\n'
+calls {'open': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1} faults ()
+    ('open', '/secret.txt', 'ro', {'follow_symlinks': True})
+--- rev a directory  [utils handle provider]
+exit 1 trapped None  stdout b''
+stderr b'rev: /work: cannot read\n'
+calls {'open': 1, 'stat_handle': 1, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'close': 1} faults ()
+    ('open', '/work', 'ro', {'follow_symlinks': True})
+    ('stat_handle', '/work')
+    ('close', '/work', True)
+--- jq . d.json  [jq handle provider]
+exit 0 trapped None  stdout b'41\n'
+calls {'open': 2, 'stat_handle': 2, 'read_at': 2, 'close': 2}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 2, 'stat_handle': 2, 'read_at': 2, 'close': 2} faults ()
+    ('open', '/work/d.json', 'ro', {'follow_symlinks': True})
+    ('stat_handle', '/work/d.json')
+    ('open', '/work/d.json', 'ro', {'follow_symlinks': True})
+    ('stat_handle', '/work/d.json')
+    ('read_at', '/work/d.json', 0, 23)
+    ('read_at', '/work/d.json', 23, 32)
+    ('close', '/work/d.json', True)
+    ('close', '/work/d.json', True)
+--- perl opendir many  [perl handle provider]
+exit 0 trapped None  stdout b'600\n'
+calls {'stat_path': 1, 'open': 1, 'readdir_page': 3, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 1, 'open': 1, 'readdir_page': 3, 'close': 1} faults ()
+    ('stat_path', '/work/many', True)
+    ('open', '/work/many', 'ro', {'folder_only': True, 'follow_symlinks': True, 'directory': True})
+    ('readdir_page', '/work/many', None, 256)
+    ('readdir_page', '/work/many', '256', 256)
+    ('readdir_page', '/work/many', '512', 256)
+    ('close', '/work/many', True)
+--- perl -e -d -s  [perl handle provider]
+exit 0 trapped None  stdout b'1,1,13,0\n'
+calls {'stat_path': 4}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 4} faults ()
+    ('stat_path', '/work/a.txt', True)
+    ('stat_path', '/work', True)
+    ('stat_path', '/work/a.txt', True)
+    ('stat_path', '/work/none', True)
+--- perl read big in 64k chunks  [perl handle provider]
+exit 0 trapped None  stdout b'3145728\n'
+calls {'stat_path': 1, 'open': 1, 'stat_handle': 1, 'read_at': 49, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 1, 'open': 1, 'stat_handle': 1, 'read_at': 49, 'close': 1} faults ()
+    ('stat_path', '/work/big.bin', True)
+    ('open', '/work/big.bin', 'ro', {'follow_symlinks': True})
+    ('stat_handle', '/work/big.bin')
+    ('read_at', '/work/big.bin', 0, 65536) ... 49 calls ... ('read_at', '/work/big.bin', 3145728, 65536)
+    ('close', '/work/big.bin', True)
+--- perl absent and /dev/null  [perl handle provider]
+exit 0 trapped None  stdout b'absent: No such file or directory\ndevnull ok\n'
+calls {'stat_path': 1, 'open': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 1, 'open': 1} faults ()
+    ('stat_path', '/work/none', True)
+    ('open', '/work/none', 'ro', {'follow_symlinks': True})
+--- python read a.txt  [python handle provider]
+exit 0 trapped None  stdout b'h\xc3\xa9llo\nworld\n'
+calls {'open': 1, 'stat_handle': 1, 'read_at': 2, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'read_at': 2, 'close': 1} faults ()
+    ('open', '/work/a.txt', 'ro', {'follow_symlinks': True})
+    ('stat_handle', '/work/a.txt')
+    ('read_at', '/work/a.txt', 0, 14)
+    ('read_at', '/work/a.txt', 13, 1)
+    ('close', '/work/a.txt', True)
+--- python os.stat  [python handle provider]
+exit 0 trapped None  stdout b'13 0o100000\n'
+calls {'stat_path': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 1} faults ()
+    ('stat_path', '/work/a.txt', True)
+--- python listdir many  [python handle provider]
+exit 0 trapped None  stdout b"600 ['f0000.txt', 'f0001.txt']\n"
+calls {'open': 1, 'readdir_page': 3, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'readdir_page': 3, 'close': 1} faults ()
+    ('open', '/work/many', 'ro', {'folder_only': True, 'follow_symlinks': True, 'directory': True})
+    ('readdir_page', '/work/many', None, 256)
+    ('readdir_page', '/work/many', '256', 256)
+    ('readdir_page', '/work/many', '512', 256)
+    ('close', '/work/many', True)
+--- python absent  [python handle provider]
+exit 0 trapped None  stdout b'FileNotFoundError 44\n'
+calls {'open': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1} faults ()
+    ('open', '/work/none.txt', 'ro', {'follow_symlinks': True})
+--- python denied  [python handle provider]
+exit 0 trapped None  stdout b'PermissionError 2\n'
+calls {'open': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1} faults ()
+    ('open', '/secret.txt', 'ro', {'follow_symlinks': True})
+--- python seek+read 100 of 3 MiB  [python handle provider]
+exit 0 trapped None  stdout b'100 80818283\n'
+calls {'open': 1, 'stat_handle': 1, 'read_at': 1, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'read_at': 1, 'close': 1} faults ()
+    ('open', '/work/big.bin', 'ro', {'follow_symlinks': True})
+    ('stat_handle', '/work/big.bin')
+    ('read_at', '/work/big.bin', 2000000, 65536)
+    ('close', '/work/big.bin', True)
+--- python read whole 3 MiB  [python handle provider]
+exit 0 trapped None  stdout b'3145728\n'
+calls {'open': 1, 'stat_handle': 1, 'read_at': 49, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'stat_handle': 1, 'read_at': 49, 'close': 1} faults ()
+    ('open', '/work/big.bin', 'ro', {'follow_symlinks': True})
+    ('stat_handle', '/work/big.bin')
+    ('read_at', '/work/big.bin', 0, 65536) ... 49 calls ... ('read_at', '/work/big.bin', 3145728, 1)
+    ('close', '/work/big.bin', True)
+--- python os.walk  [python handle provider]
+exit 0 trapped None  stdout b"/work/sub [] ['deep.txt']\n"
+calls {'open': 1, 'readdir_page': 1, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 1, 'readdir_page': 1, 'close': 1} faults ()
+    ('open', '/work/sub', 'ro', {'folder_only': True, 'follow_symlinks': True, 'directory': True})
+    ('readdir_page', '/work/sub', None, 256)
+    ('close', '/work/sub', True)
+--- python path forms  [python handle provider]
+exit 0 trapped None  stdout b'/work/./a.txt 12\n/work//a.txt 12\n/work/sub/../a.txt 12\n/work/a.txt/ NotADirectoryError 54\n'
+calls {'open': 4, 'stat_handle': 3, 'read_at': 6, 'close': 3}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'open': 4, 'stat_handle': 3, 'read_at': 6, 'close': 3} faults ()
+    ('open', '/work/a.txt', 'ro', {'follow_symlinks': True})
+    ('stat_handle', '/work/a.txt')
+    ('read_at', '/work/a.txt', 0, 14)
+    ('read_at', '/work/a.txt', 13, 1)
+    ('close', '/work/a.txt', True)
+    ('open', '/work/a.txt', 'ro', {'follow_symlinks': True})
+    ('stat_handle', '/work/a.txt')
+    ('read_at', '/work/a.txt', 0, 14)
+    ('read_at', '/work/a.txt', 13, 1)
+    ('close', '/work/a.txt', True)
+    ('open', '/work/a.txt', 'ro', {'follow_symlinks': True})
+    ('stat_handle', '/work/a.txt')
+    ('read_at', '/work/a.txt', 0, 14)
+    ('read_at', '/work/a.txt', 13, 1)
+    ('close', '/work/a.txt', True)
+    ('open', '/work/a.txt', 'ro', {'folder_only': True, 'follow_symlinks': True})
+--- python write on read-only mount  [python handle provider]
+exit 0 trapped None  stdout b'PermissionError 63\n'
+calls {}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} faults ()
+
+--- python exists/isdir/isfile  [python handle provider]
+exit 0 trapped None  stdout b'False True True\n'
+calls {'stat_path': 3}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 3} faults ()
+    ('stat_path', '/work/none.txt', True)
+    ('stat_path', '/work', True)
+    ('stat_path', '/work/a.txt', True)
+--- python pd.read_csv  [python handle provider]
+exit 0 trapped None  stdout b'2150\n'
+calls {'stat_path': 16, 'open': 4, 'stat_handle': 1, 'read_at': 3, 'close': 1}  files.calls {'stat': 0, 'list': 0, 'read': 0, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0, 'stat_path': 16, 'open': 4, 'stat_handle': 1, 'read_at': 3, 'close': 1} faults ()
+    ('stat_path', '/usr', False)
+    ('stat_path', '/usr/local', False)
+    ('stat_path', '/usr/local/bin', False)
+    ('stat_path', '/usr/local/bin/python.wasm', False)
+    ('stat_path', '/usr/local/bin/Modules/Setup', True)
+    ('stat_path', '/usr/local/bin/Modules/Setup.local', True)
+    ('stat_path', '/usr', False)
+    ('stat_path', '/usr/local', False)
+    ('stat_path', '/usr/share/zoneinfo/UTC', True)
+    ('stat_path', '/usr/share/zoneinfo/UTC', True)
+    ('stat_path', '/usr/lib/zoneinfo/UTC', True)
+    ('stat_path', '/usr/lib/zoneinfo/UTC', True)
+    ('stat_path', '/usr/share/lib/zoneinfo/UTC', True)
+    ('stat_path', '/usr/share/lib/zoneinfo/UTC', True)
+    ('stat_path', '/etc/zoneinfo/UTC', True)
+    ('stat_path', '/etc/zoneinfo/UTC', True)
+    ('open', '/sys/fs/cgroup/cpu.max', 'ro', {'follow_symlinks': True})
+    ('open', '/sys/fs/cgroup/cpu/cpu.cfs_quota_us', 'ro', {'follow_symlinks': True})
+    ('open', '/sys/fs/cgroup/cpu/cpu.cfs_period_us', 'ro', {'follow_symlinks': True})
+    ('open', '/work/data.csv', 'ro', {'follow_symlinks': True})
+    ('stat_handle', '/work/data.csv')
+    ('read_at', '/work/data.csv', 0, 65536)
+    ('read_at', '/work/data.csv', 32, 65536)
+    ('read_at', '/work/data.csv', 32, 65536)
+    ('close', '/work/data.csv', True)
+--- python read whole 3 MiB  [python path provider]
+exit 0 trapped None  stdout b'3145728\n'
+calls {'read': 1}  files.calls {'stat': 0, 'list': 0, 'read': 1, 'write': 0, 'mkdir': 0, 'remove': 0, 'rmdir': 0, 'rename': 0} faults ()
+    ('read', '/work/big.bin', 3145728)

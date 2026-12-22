@@ -1,0 +1,6 @@
+concurrent future: done callback
+wrapped future: done callback
+run: cancel received, now settling
+--- the caller has been answered; the run has not settled
+run: finally
+task on the second loop: done callback

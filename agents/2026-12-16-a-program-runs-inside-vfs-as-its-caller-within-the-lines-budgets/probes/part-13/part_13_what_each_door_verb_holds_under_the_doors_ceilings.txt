@@ -1,0 +1,39 @@
+stored: 200 files of 262144 bytes, 52428800 bytes
+== A. bodies through columns
+stat paths=200 columns=path,content [none]: success=True rows=200 errors=[] peak=621142 answer_json=27458
+glob ** columns=path,content [none]: success=True rows=200 errors=[] peak=511346 answer_json=27458
+search needle limit=200 columns=path,content [none]: success=True rows=200 errors=[] peak=105394401 answer_json=83501
+grep needle columns=path,content [none]: success=True rows=128 errors=['vfs.budget_exhausted.truncated'] peak=877410567 answer_json=134932754
+stat paths=200 columns=path,content [door]: success=True rows=200 errors=[] peak=573708 answer_json=27458
+glob ** columns=path,content [door]: success=True rows=200 errors=[] peak=564643 answer_json=27458
+search needle limit=200 columns=path,content [door]: success=True rows=200 errors=[] peak=105180118 answer_json=83501
+grep needle columns=path,content [door]: success=True rows=32 errors=['vfs.budget_exhausted.truncated'] peak=465316404 answer_json=33733458
+== B. grep's lines, files of one long line
+grep needle output_mode=lines over 200 one-line files [none]: success=True rows=200 errors=[] peak=101145630 answer_json=52542258
+grep needle output_mode=lines over 200 one-line files [door]: success=True rows=200 errors=[] peak=100950268 answer_json=52542258
+== C. read
+read paths=200 no range [none]: success=True rows=200 errors=[] peak=105772228 answer_json=54280058
+read paths=200 range=(0, 41943) [none]: success=True rows=200 errors=[] peak=17640192 answer_json=8795658
+read paths=200 no range [door]: success=True rows=32 errors=['vfs.budget_exhausted.truncated'] peak=17055645 answer_json=8685120
+read paths=200 range=(0, 41943) [door]: success=True rows=200 errors=[] peak=17557562 answer_json=8795658
+read path=6 MB file no range [none]: success=True rows=1 errors=[] peak=12067366 answer_json=6200583
+  row: size_bytes=6000000 range_start=None range_length=None len(content)=6000000
+read path=6 MB file no range [door]: success=True rows=1 errors=[] peak=12069465 answer_json=6200583
+  row: size_bytes=6000000 range_start=None range_length=None len(content)=6000000
+read path=6 MB file range=(0, 1 MiB) [none]: success=True rows=1 errors=[] peak=3220391 answer_json=1084228
+== D. edit and write
+edit path=6 MB file [none]: success=True rows=1 errors=[] peak=78773012 answer_json=365
+edit path=6 MB file back [none]: success=True rows=1 errors=[] peak=77537477 answer_json=365
+edit path=6 MB file [door]: success=True rows=1 errors=[] peak=78737425 answer_json=365
+edit path=6 MB file back [door]: success=True rows=1 errors=[] peak=77536957 answer_json=365
+write entries=250 of 4000 bytes (one 1 MiB frame) [none]: success=True rows=250 errors=[] peak=5231020 answer_json=75559
+== E. a folder's tree in one call
+copy /t/src -> /t/dst (20,000 files) [none]: success=True rows=1 errors=[] peak=79230946 answer_json=224
+  statements=105
+move /t/dst -> /t/moved (20,000 files) [none]: success=True rows=1 errors=[] peak=25587535 answer_json=226
+  statements=32
+delete /t/moved cascade (20,000 files) [none]: success=True rows=1 errors=[] peak=166752 answer_json=287
+  statements=15
+== F. ls of a folder of 20,000 files
+ls /t/src [none]: success=True rows=20000 errors=[] peak=58353623 answer_json=9920056
+ls /t/src [door]: success=True rows=10000 errors=['vfs.budget_exhausted.truncated'] peak=53895382 answer_json=4960231

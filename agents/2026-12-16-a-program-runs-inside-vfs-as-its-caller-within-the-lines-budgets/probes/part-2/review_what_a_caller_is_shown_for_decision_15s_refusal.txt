@@ -1,0 +1,5 @@
+kind: vfs.unavailable ; exit status: 126 ; retryable field: False
+the kind's retry class: transient ; its hint: Retry shortly; the resource is temporarily unavailable.
+rendered for the caller:
+ERROR /bin/jq: Unavailable: the host's program store no longer holds this program's files — Retry shortly; the resource is temporarily unavailable. (retry: transient)
+exec /bin/jq today: [<ErrorKind.not_found: 'vfs.not_found'>] exit 127

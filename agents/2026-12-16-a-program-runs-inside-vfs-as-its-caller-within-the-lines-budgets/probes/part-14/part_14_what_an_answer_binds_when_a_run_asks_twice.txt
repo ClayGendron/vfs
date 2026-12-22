@@ -1,0 +1,9 @@
+== A. two asked reads, then a write
+stored step only: still asking after 8 starts, ended by the cap
+place by path: finished, exit 0 after 3 starts | calls carried out under an answer given for another step: 0
+place by canonical digest: finished, exit 0 after 3 starts | calls carried out under an answer given for another step: 0
+== B. an asked write whose body holds a uuid4
+stored step only: still asking after 8 starts, ended by the cap | stored body: b''
+place by path: finished, exit 0 after 3 starts | calls carried out under an answer given for another step: 1 | stored body: b'report ee798201-4a7f-4ada-9b3b-f0fd7138d4e4\n'
+place by canonical digest: still asking after 8 starts, ended by the cap | stored body: b''
+place by canonical digest, seeded DeterminismConfig: finished, exit 0 after 3 starts | calls carried out under an answer given for another step: 0

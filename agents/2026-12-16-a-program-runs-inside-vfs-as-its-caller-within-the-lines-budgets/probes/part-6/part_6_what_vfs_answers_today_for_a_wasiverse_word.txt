@@ -1,0 +1,11 @@
+A. the 31 words: 31 of which in the hint table: ['awk', 'base64', 'column', 'comm', 'df', 'du', 'less', 'ln', 'md5sum', 'paste', 'perl', 'python', 'python3', 'readlink', 'realpath', 'rev', 'rg', 'sha256sum', 'yes']
+B. exec /bin/jq: 127 [<ErrorKind.not_found: 'vfs.not_found'>]
+C. stat /bin/jq: [<ErrorKind.not_found: 'vfs.not_found'>] 0
+D. exec_takes_input /bin/jq: False
+E. line "echo '{}' | jq ." -> 127 'bash: line 1: jq: command not found' ''
+E. line 'python3 -c 1' -> 127 'bash: line 1: python3: command not found; vfs runs no interpreter inside a line' ''
+E. line 'rev /dev/null' -> 127 'bash: line 1: rev: command not found; not a program in this shell' ''
+E. line 'sed -n 1p /dev/null; echo sed=$?' -> 0 '' 'sed=0'
+F. add_tool named jq: taken; tools ['jq']
+G. add_tool named sed: cannot register tool 'sed': clashes with a library shell program
+H. exec of a stored script as the system actor: 2 ['kind=<ErrorKind.invalid: \'vfs.invalid\'> message="Invalid: a line never runs as the system actor; name the caller\'s authority" severity=<Severity.error: \'error\'> path=None source=None data=None retryable=False']

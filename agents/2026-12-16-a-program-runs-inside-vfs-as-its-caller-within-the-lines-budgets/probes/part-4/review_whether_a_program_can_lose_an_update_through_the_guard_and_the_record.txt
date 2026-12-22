@@ -1,0 +1,45 @@
+== A. a line's write is held to what the session was shown; a program's open to write is not
+session reads a.txt: ok  v1 vid=742d188028181cec7562
+a line's write (no read first): FAIL vfs.conflict.changed
+program open to write, decision 9's read range (0, 0): ok  v2 vid=7053aa6a980abfe7e45c
+program commit through the guard, if_vid dropped: ok updated v3 vid=a7a245829aa01755dc7f
+store: 'program\n' (v2 erased; the session was never shown it)
+same, the open by stat instead: ok  v2 vid=2f1e45b921f82ee1cbe3
+program commit through the guard: FAIL vfs.conflict.changed
+store: 'v2 by another caller\n'
+
+== B. the session's stamp is not the run's record: another call of the same session moves it
+program reads b.txt, record: 71c339f6dd1a056c815b
+another call of the same session reads b.txt: ok  v2 vid=17ae9ea9206f75df7749
+program commit through the guard, record dropped: ok updated v3 vid=adeef3b645d6f2961bb3
+store: 'V1 UPPER\n' (v2 erased; the program read v1)
+the kernel with the record as if_vid would have answered: FAIL vfs.conflict
+
+== C. an append's commit moves the record past bytes the program never saw (decisions 10 and 18)
+program reads log.txt: 5e6b05739bbbe23f4d4c 'line1\n'
+program's append commit, the record becomes: ok updated v3 vid=854b0c673cab6f982e40
+program's write open sees 854b0c673cab6f982e40 == record: True
+program's commit of its v1-based body with if_vid=record: ok updated v4 vid=6d7c0234765ce09ddccd
+store: "line1\nprogram's line\nsummary\n" (the other caller's line is gone)
+through a session, a write after the session's own append: ok updated v4 vid=c73204fbfbd480b24e0a 'rewritten\n'
+
+== D. a hidden file, as a caller holding nothing, under each guard a commit can carry
+carol write plain: FAIL vfs.not_found
+carol write if_absent: FAIL vfs.not_found
+carol write if_vid absent: FAIL vfs.not_found
+carol read range (0, 0): FAIL vfs.not_found
+carol mkdir over it: FAIL vfs.not_found
+carol move onto it, replace: FAIL vfs.not_found
+
+== E. a directory's move: does a child keep its vid?
+move /work/d /work/e: ok created v2 vid=e9928c250de31cd0f987
+child vid before fd35871e55757f069d64 after fd35871e55757f069d64 same: True
+commit at the new path with the old vid: ok updated v2 vid=6deefa503e3d68073ebc
+
+== F. rename over a file the run never read, then restore
+move tmp over target, replace, no dest guard: ok created v2 vid=c3e50d0146c5f8aa9d9a
+trash rows: [] failures ['vfs.not_found']
+
+== G. a valid UTF-8 body holding a NUL, sent as data
+write data b'a\x00b': ok created v1 vid=a5a64ef93991828cb4ff
+read back: bytes b'a\x00b' 3

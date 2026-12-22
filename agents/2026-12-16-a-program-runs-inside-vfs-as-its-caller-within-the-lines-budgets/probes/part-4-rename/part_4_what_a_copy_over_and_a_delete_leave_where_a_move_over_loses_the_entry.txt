@@ -1,0 +1,21 @@
+A. copy over, then delete of the temporary, each guarded
+   copy: True [] rows [('/work/a.txt', None)]
+   the vid the copy's row holds is the file's new vid: True
+   delete: True [] rows [('/work/.!42!a.txt', None)]
+   after: executable True versions 3; /work ['/work/a.txt']; /trash ['/trash/work/.!42!a.txt']; body 'a FIXME\nb\n'
+B. the same when bob changed a.txt after alice read it
+   copy: False ['vfs.conflict'] rows []
+   after: executable True versions 3; /work ['/work/.!42!a.txt', '/work/a.txt']; /trash []; body "bob's change\n"
+C. the same with no record of the destination (a program that never read it)
+   copy: True [] rows [('/work/a.txt', None)]
+   delete: True [] rows [('/work/.!42!a.txt', None)]
+   after: executable True versions 3; /work ['/work/a.txt']; /trash ['/trash/work/.!42!a.txt']; body 'new\n'
+D. the same onto a path that holds nothing
+   copy: True [] rows [('/work/b.txt', None)]
+   delete: True [] rows [('/work/.!42!a.txt', None)]
+   /work ['/work/a.txt', '/work/b.txt']
+E. a body the copy leaves unchanged
+   copy: True [] rows [('/work/a.txt', None)] the file's vid is the one read: True
+F. move over, as mapped before, for comparison
+   move: True [] rows [('/work/a.txt', None)]
+   after: executable False versions 1; /work ['/work/a.txt']; /trash ['/trash/work/a.txt']; body 'a FIXME\nb\n'

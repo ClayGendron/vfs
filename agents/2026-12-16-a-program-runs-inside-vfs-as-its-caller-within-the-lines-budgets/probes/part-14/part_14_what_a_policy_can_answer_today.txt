@@ -1,0 +1,30 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+== A. what a Decision holds and what the file system offers
+Decision fields: ['allowed', 'reason']
+Decision(allowed=None): TypeError Decision.allowed must be a bool, got NoneType
+public names with interrupt/approval/resume/job: []
+fs has resume: False  jobs: False
+ErrorKind members naming interrupt: []
+'exec' in KEYED_OPS: False
+== B. a policy that waits for a person, under its default and a short timeout
+default policy timeout: 10.0
+policy waits timed out on write after 0.2 seconds
+write under a waiting policy: success False kind vfs.permission_denied.policy | detail: Refused by a policy: the policy waits did not decide within 0.2 seconds, so the step was refused
+== C. a policy with a long timeout holds the verb until the caller's own deadline cancels it
+the caller's deadline ended the call: TimeoutError
+b.txt stored afterwards: False
+== D. a stop raised as a BaseException inside a policy
+escaped the verb as Asked needs a person
+c.txt stored afterwards: False
+== E. the system authority's step reaches no policy
+policy calls: system 0 expected, alice 1 expected -> 1
+== F. the status of kinds the tree does not name
+exit_status('vfs.interrupted') = 126
+exit_status('vfs.interrupt.denied') = 126
+exit_status('vfs.interrupt.cancelled') = 126
+exit_status('vfs.cancelled') = 130
+exit_status('vfs.permission_denied.policy') = 126
+== G. who names a person: the kind of each subject
+Principal('alice').kind: user
+service subject kind: service
+anonymous authority subjects: ['anonymous']
