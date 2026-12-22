@@ -1799,3 +1799,122 @@ fn a_refused_builtin_is_a_file_on_path() {
         out.requests
     );
 }
+
+/// Every request `source` asks, on a host that starts `./s.sh` and `prog`, each reading its input, and
+/// answers each feed with a chunk of standard output, and no status before the `last` feed.
+fn asked_of_a_program_left(
+    source: &str,
+    last: usize,
+    fails: impl Fn(&Request) -> bool,
+) -> Vec<Request> {
+    use shell::machine::{EntryKind, HostError, LookupEntry};
+    use shell::programs;
+
+    let cfg = Config {
+        cwd: "/work".to_owned(),
+        programs: programs::NAMES
+            .iter()
+            .map(|n| ((*n).to_owned(), ProgramKind::Library))
+            .collect(),
+        ..Config::default()
+    };
+    let mut m = Machine::with_library(source, cfg, Some(programs::run_boxed)).unwrap();
+    let mut world = world();
+    world.read_chunk = Some(4);
+    let mut replies = Vec::new();
+    let mut asked = Vec::new();
+    let mut feeds = 0usize;
+    loop {
+        let step = m.step(std::mem::take(&mut replies));
+        if step.status != Status::Running {
+            return asked;
+        }
+        for (key, request) in step.requests {
+            let reply = if fails(&request) {
+                Reply::Error(HostError::Io)
+            } else {
+                match &request {
+                    Request::Start { name, .. } if name != "prog" => {
+                        Reply::Error(HostError::NotFound)
+                    }
+                    Request::Lookup { .. } => Reply::Found {
+                        entries: vec![LookupEntry {
+                            index: 0,
+                            kind: EntryKind::File,
+                            executable: true,
+                            readable: true,
+                        }],
+                    },
+                    Request::Start { piped, .. } | Request::Execute { piped, .. } => {
+                        Reply::Started { input: *piped }
+                    }
+                    Request::Feed { eof, .. } => {
+                        feeds += usize::from(*eof);
+                        Reply::Output {
+                            stdout: if *eof { b"line\n".to_vec() } else { Vec::new() },
+                            stderr: Vec::new(),
+                            status: (feeds >= last).then_some(0),
+                        }
+                    }
+                    Request::Drop { .. } => Reply::Done,
+                    other => world.answer_keyed(&key, other),
+                }
+            };
+            asked.push(request);
+            replies.push((key, reply));
+        }
+    }
+}
+
+#[test]
+fn a_program_the_machine_leaves_is_dropped_once_and_a_finished_one_never() {
+    let started = |asked: &[Request]| {
+        asked
+            .iter()
+            .filter(|r| matches!(r, Request::Start { name, .. } if name == "prog"))
+            .count()
+            + asked
+                .iter()
+                .filter(|r| matches!(r, Request::Execute { .. }))
+                .count()
+    };
+    let dropped = |asked: &[Request]| {
+        asked
+            .iter()
+            .filter(|r| matches!(r, Request::Drop { .. }))
+            .count()
+    };
+    let nothing = |_: &Request| false;
+    for command in ["prog", "./s.sh", "bash s.sh"] {
+        // Its reader has gone before the program said its last.
+        let left = asked_of_a_program_left(&format!("{command} | :"), usize::MAX, nothing);
+        assert_eq!(
+            (started(&left), dropped(&left)),
+            (1, 1),
+            "{command}: {left:?}"
+        );
+
+        // Its input cannot be read to the end: the first chunk comes and the second does not.
+        let source = format!("{command} < a.txt");
+        let lost = asked_of_a_program_left(
+            &source,
+            1,
+            |request| matches!(request, Request::Read { offset, .. } if *offset > 0),
+        );
+        assert_eq!(
+            (started(&lost), dropped(&lost)),
+            (1, 1),
+            "{command}: {lost:?}"
+        );
+
+        // It said its status, so the host holds nothing: with a reader, and as its reader goes.
+        for source in [command.to_owned(), format!("{command} | :")] {
+            let ended = asked_of_a_program_left(&source, 1, nothing);
+            assert_eq!(
+                (started(&ended), dropped(&ended)),
+                (1, 0),
+                "{source}: {ended:?}"
+            );
+        }
+    }
+}

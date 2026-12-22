@@ -104,6 +104,7 @@ fn every_request_reads_back_as_itself() {
             data: b"chunk\n".to_vec(),
             eof: true,
         },
+        Request::Drop { program: key(4) },
     ];
     for (ordinal, request) in requests.into_iter().enumerate() {
         let key = key(u32::try_from(ordinal).unwrap());

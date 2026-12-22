@@ -492,6 +492,10 @@ pub fn encode_request(key: &RequestKey, request: &Request) -> String {
             quote(&program.to_string()),
             base64_encode(data)
         ),
+        Request::Drop { program } => format!(
+            "{{\"key\":{key},\"op\":\"drop\",\"program\":{}}}",
+            quote(&program.to_string())
+        ),
         Request::Lookup {
             candidates,
             command,
@@ -994,6 +998,9 @@ pub fn decode_request(item: &Json) -> Option<(RequestKey, Request)> {
             program: parse_key(&text("program")?)?,
             data: item.get("data").map(Json::bytes).unwrap_or_default(),
             eof: flag("eof"),
+        },
+        "drop" => Request::Drop {
+            program: parse_key(&text("program")?)?,
         },
         "lookup" => Request::Lookup {
             candidates: item

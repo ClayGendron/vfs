@@ -6,11 +6,12 @@ Each collaborator owns one stateful concern of a single shell line:
 - :class:`OpenFileCache` caches whole-file bodies across chunked reads of an open and evicts LRU
   bodies past its byte budget while pinning each open to the version it first saw.
 - :class:`ProgramRunner` resolves host-served programs, gathers standard input up to the program's
-  declared bound, and streams program writes back across ``feed`` replies.
+  declared bound, and streams program writes back across ``feed`` replies, until the last or a ``drop``.
 - :class:`CommandLookup` resolves command-word candidates in one batched ``stat`` (or metered per-candidate
   ``stat`` calls for anonymous callers) and maps misses to ``UNKNOWN_PROGRAMS`` hints.
 - :class:`ExecRunner` dispatches ``Execute`` requests through ``exec_streams`` (or ``bash``/``sh``),
-  gathers directly connected standard input up to :data:`DEFAULT_STDIN_BYTES`, and streams replies.
+  gathers directly connected standard input up to :data:`DEFAULT_STDIN_BYTES`, and streams replies
+  until the last or a ``drop``.
 """
 
 from __future__ import annotations
@@ -311,6 +312,11 @@ class ProgramRunner:
             del self._running[key]
         return "output", reply
 
+    def drop(self, key: str) -> None:
+        """Let go of a program the machine left: one still gathering its input never runs."""
+        self._reading.pop(key, None)
+        self._running.pop(key, None)
+
 
 class CommandLookup:
     """Resolves command-word candidates in one batched ``stat`` (or metered per-candidate ``stat`` for anonymous)."""
@@ -506,6 +512,11 @@ class ExecRunner:
         if not replies:
             del self._running[key]
         return "output", reply
+
+    def drop(self, key: str) -> None:
+        """Let go of a command the machine left: one still gathering its input never runs."""
+        self._reading.pop(key, None)
+        self._running.pop(key, None)
 
     async def _invoke(
         self,

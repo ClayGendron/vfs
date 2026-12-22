@@ -581,6 +581,10 @@ impl MemoryHost {
                     }
                 }
             }
+            Request::Drop { program } => {
+                self.running.remove(program);
+                Ok(Reply::Done)
+            }
             Request::Read {
                 path,
                 offset,

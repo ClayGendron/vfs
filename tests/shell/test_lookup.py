@@ -891,7 +891,7 @@ async def test_bash_of_a_text_past_the_source_budget_is_137() -> None:
 
 
 async def test_the_nth_lookup_or_call_ends_a_line_and_a_feed_does_not() -> None:
-    """Each Lookup and Execute draws 1 verb_call; Feed draws 0 even across 1 MiB of piped input."""
+    """Each Lookup and Execute draws 1 verb_call; Feed draws 0 even across 1 MiB of piped input, and Drop 0."""
     fs = AsyncVirtualFileSystem()
     try:
         assert (
@@ -910,6 +910,13 @@ async def test_the_nth_lookup_or_call_ends_a_line_and_a_feed_does_not() -> None:
         assert r2.exit_code == 137
         r3 = await fs.cli("PATH=/work s.sh", limits={"verb_calls": 3}, authority=ANN)
         assert (r3.success, r3.exit_code) == (True, 0)
+
+        # A Drop draws none: the two of the script suffice where its reader has gone.
+        assert (
+            await fs.write(path="/work/loud.sh", content="echo a; echo b >&2; echo c\n", executable=True, authority=ANN)
+        ).success
+        r_drop = await fs.cli("/work/loud.sh | :", limits={"verb_calls": 2}, authority=ANN)
+        assert (r_drop.success, r_drop.exit_code) == (True, 0)
 
         # 1 MiB piped across many Feed requests draws 0 verb_calls for Feed (verb_calls=2 suffices for /work/s.sh).
         r_feed = await fs.cli(
@@ -1507,5 +1514,46 @@ async def test_a_servers_tool_takes_connected_input(monkeypatch: pytest.MonkeyPa
 
         run = await fs.cli("printf 'hello' | PATH=/mcp/txt/tools:$PATH upper", authority=ANN)
         assert (run.success, run.exit_code, run.stdout) == (True, 0, "HELLO\n")
+    finally:
+        await fs.close()
+
+
+async def test_a_command_the_line_stops_reading_is_held_no_longer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A script or a program of the host whose reader has gone leaves none of its output held on the host."""
+    runners: list[Any] = []
+    for name in ("ExecRunner", "ProgramRunner"):
+        original = getattr(host_components, name)
+
+        def made(*args: Any, _original: Any = original, **kwargs: Any) -> Any:
+            runners.append(_original(*args, **kwargs))
+            return runners[-1]
+
+        monkeypatch.setattr(host_module, name, made)
+    held: list[int] = []
+
+    @tool
+    def look() -> None:
+        """Count what the host holds for the commands before this one."""
+        held.append(sum(len(runner._running) + len(runner._reading) for runner in runners))
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        fs.add_tool(look)
+        loud = "for i in 1 2 3; do echo out$i; echo err$i >&2; done\n"
+        assert (
+            await fs.write(path="/work/loud.sh", content=loud, parents=True, executable=True, authority=ANN)
+        ).success
+        # A second version leaves `versions -n1` more to say on its other stream.
+        assert (await fs.write(path="/work/loud.sh", content=f"{loud}:\n", executable=True, authority=ANN)).success
+        for line, said in (
+            ("./loud.sh; look", "out1\nout2\nout3\n"),
+            ("./loud.sh | head -n1; look", "out1\n"),
+            ("bash loud.sh | :; look", ""),
+            ("versions -n1 loud.sh | :; look", ""),
+        ):
+            runners.clear()
+            run = await fs.cli(line, cwd="/work", authority=ANN)
+            assert (run.exit_code, run.stdout) == (0, said), (line, run.stderr)
+            assert held.pop() == 0, line
     finally:
         await fs.close()

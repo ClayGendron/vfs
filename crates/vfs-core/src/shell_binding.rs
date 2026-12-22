@@ -53,7 +53,7 @@ pub const ENV_BYTES: usize = SHELL_ENV_BYTES;
 pub const HOST_SET: &[&str] = &SHELL_HOST_SET;
 
 /// Request op names that do not count against `verb_calls` (matches `Request::is_counted`).
-pub const UNCOUNTED_OPS: &[&str] = &["value", "wait", "feed"];
+pub const UNCOUNTED_OPS: &[&str] = &["value", "wait", "feed", "drop"];
 
 /// Every budget a line runs under by name, at its default: the machine's, the module's and its fuel.
 pub fn default_budgets() -> Vec<(&'static str, u64)> {
@@ -1014,6 +1014,10 @@ fn encode_request<'py>(
             args.set_item("eof", eof)?;
             "feed"
         }
+        Request::Drop { program } => {
+            args.set_item("program", program.to_string())?;
+            "drop"
+        }
         Request::Lookup {
             candidates,
             command,
@@ -1057,7 +1061,7 @@ mod tests {
             task: vec![0],
             ordinal: 0,
         };
-        let samples: [(&str, Request); 16] = [
+        let samples: [(&str, Request); 17] = [
             (
                 "read",
                 Request::Read {
@@ -1152,11 +1156,12 @@ mod tests {
             (
                 "feed",
                 Request::Feed {
-                    program: key,
+                    program: key.clone(),
                     data: Vec::new(),
                     eof: true,
                 },
             ),
+            ("drop", Request::Drop { program: key }),
             (
                 "lookup",
                 Request::Lookup {
