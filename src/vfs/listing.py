@@ -373,7 +373,7 @@ class MountListing:
         """Answer ``ls``, ``stat`` or ``tree`` for one path or one batch that ``mount`` holds.
 
         :meth:`tree` answers ``tree``. For the other two, a target that is not a directory above a
-        mount point (or ``/`` itself for ``ls``, which merges the four listed root views) is
+        mount point (or ``/`` itself for ``ls``, which merges the three listed root views) is
         answered by the storage alone. A call with no such target is one storage call, as it is with
         no mounts. ``stat`` is one storage call for the whole batch. A directory above a mount point
         is there, so a bare row stands in for a ``not_found`` of it and for nothing else. Each
@@ -797,7 +797,7 @@ class MountListing:
         views know, beside the storage's other rows and records. Any other refusal stands. The
         answer is then returned with its rows and records, less the directory beneath each mount.
         Otherwise the listing adds the row of each mount point in the directory, a bare row for
-        each directory in it that leads to a mount, and at ``/`` the four listed root views, in
+        each directory in it that leads to a mount, and at ``/`` the three listed root views, in
         path order among the storage's own rows. The answer keeps the storage's own envelope.
         """
         inside = self.inside.get(full, ())

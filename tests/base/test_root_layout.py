@@ -44,8 +44,8 @@ DEV_STREAMS = ("/dev/null", "/dev/stderr", "/dev/stdin", "/dev/stdout")
 # ---------------------------------------------------------------------------
 
 
-async def test_ls_root_shows_the_four_views_to_system_and_named_caller_under_none_posture() -> None:
-    """Mutant: withhold the four view rows or check rights on them, and ann under posture none sees no views."""
+async def test_ls_root_shows_the_three_listed_views_to_system_and_named_caller_under_none_posture() -> None:
+    """Mutant: withhold the three view rows or check rights on them, and ann under posture none sees no views."""
     fs = AsyncVirtualFileSystem()
     assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
 

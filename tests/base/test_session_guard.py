@@ -1217,11 +1217,8 @@ async def test_every_other_verb_of_a_line_is_the_file_systems_own(op: Op) -> Non
     direct = await getattr(fs, op)(**CALLS[op], authority=session.authority)
     through = await getattr(guard, op)(**CALLS[op], authority=session.authority)
 
-    # A search asks the rights of the shipped words too; whatever is sent, the guard sends the same.
-    half = len(storage.calls) // 2
-    assert through == direct and half in (1, 2) and len(storage.calls) == 2 * half
-    assert storage.calls[:half] == storage.calls[half:]
-    assert storage.authorities == [session.authority] * len(storage.calls)
+    assert through == direct and len(storage.calls) == 2
+    assert storage.calls[0] == storage.calls[1] and storage.authorities == [session.authority] * 2
     await fs.close()
 
 
