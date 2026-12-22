@@ -167,8 +167,8 @@ def test_vfs_grep_manual_derives_from_crate_and_does_not_list_served_flags_as_no
     assert host_opts == crate_opts.replace("FILE: host index", "FILE: see On vfs")
 
 
-async def test_exec_runner_reraises_non_expired_timeout_and_handles_invalid_pending_path() -> None:
-    """ExecRunner re-raises an inner TimeoutError when its own scope did not expire and never crashes on bad paths."""
+async def test_exec_runner_reraises_a_timeout_its_own_bound_did_not_cause() -> None:
+    """ExecRunner re-raises an inner TimeoutError when its own scope did not expire."""
     fs = AsyncVirtualFileSystem()
     try:
         log = RefusalLog()
