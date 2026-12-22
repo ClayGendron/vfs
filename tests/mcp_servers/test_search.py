@@ -56,14 +56,15 @@ async def test_a_servers_tool_is_ranked_from_the_snapshot_and_nothing_is_sent(mo
     try:
         await fs.add_mcp("mail", URL)
         assert "mail" in fs._mcp_budgets
-        sent = len(server.seen)
+        # The client opens its listening GET again on its own clock; only a request with a method is a call sent.
+        sent = [seen for seen in server.seen if seen.rpc]
         for roots in (None, ["/mcp"], ["/mcp/mail"], ["/mcp/mail/tools"], ["/mcp/mail/tools/act"]):
             found = await fs.search("act", paths=roots, authority=SYSTEM)
             assert found.success, (roots, found.errors)
             assert "/mcp/mail/tools/act" in _paths(found), roots
         for roots in (["/mcp/mail/prompts"], ["/bin"]):
             assert "/mcp/mail/tools/act" not in _paths(await fs.search("act", paths=roots, authority=SYSTEM)), roots
-        assert len(server.seen) == sent
+        assert [seen for seen in server.seen if seen.rpc] == sent
         await fs.add_mcp("quiet", URL.replace("mail", "quiet"), embed=False)
         assert "quiet" not in fs._mcp_budgets
         with pytest.raises(TypeError, match="embed"):

@@ -1700,6 +1700,32 @@ class GrantsContract:
         eve = Authority.of(Principal("eve"))
         assert _kind(await storage.read(path=Path("/open/closed/k.md"), authority=eve)) == ErrorKind.not_found
 
+    @needs("grant", "revoke", "set_posture")
+    async def test_the_closed_tmp_of_a_root_that_keeps_folders_refuses_no_grant_at_the_root(
+        self, storage: GrantsBackend
+    ) -> None:
+        # No grant reaches /tmp there, so one at the root opens nothing in it; elsewhere /tmp is a directory as any.
+        if not isinstance(storage, SupportsSessionFolders):
+            pytest.skip("backend keeps no session folders")
+        root = Path("/")
+        steps = [
+            await storage.set_posture(path=root, posture="none", authority=SYSTEM),
+            await storage.set_posture(path=Path("/tmp"), posture="none", authority=SYSTEM),
+            await storage.grant(path=root, principal="dave", level="read_write", authority=SYSTEM),
+        ]
+        assert all(step.success for step in steps), [step.errors for step in steps]
+        storage.keep_session_folders()
+        assert (await storage.grant(path=root, principal="eve", level="read", authority=DAVE)).success
+        eve = Authority.of(Principal("eve"))
+        answered = await storage.rungs_at(paths=[Path("/tmp"), Path("/tmp/dave/s1")], authority=eve)
+        assert answered.rungs is not None and set(answered.rungs.values()) == {"none"}
+        assert (await storage.revoke(path=root, principal="eve", authority=DAVE)).success
+        assert (await storage.revoke(path=root, principal="dave", authority=SYSTEM)).success
+        for path, posture in ((root, "read_write"), (Path("/shut"), "none")):
+            assert (await storage.set_posture(path=path, posture=posture, authority=SYSTEM)).success
+        refused = await storage.grant(path=root, principal="eve", level="read", authority=DAVE)
+        assert _kind(refused) == ErrorKind.permission_denied
+
     @needs("grant", "set_posture")
     async def test_the_hole_read_pages_past_its_first_page(
         self, storage: GrantsBackend, monkeypatch: pytest.MonkeyPatch

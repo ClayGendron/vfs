@@ -129,6 +129,7 @@ from vfs.storage.grants import (
     GroupClosures,
     Rights,
     ancestors_and_self,
+    contains,
     pieces,
     postures_of,
     resolve,
@@ -1176,9 +1177,10 @@ async def grant_refusal(
     posture rows on its chain, as a creation's does; anonymous is judged
     there too. With *subtree* (grant and revoke, whose row reaches every
     path beneath), an everyone row beneath *path* narrower than the rung
-    refuses unless the caller's own spans cover it; a posture changes
-    labels only down to the next deeper everyone row, so it is judged at
-    *path* alone.
+    refuses unless the caller's own spans cover it, or no such row could
+    add there what the caller lacks (:func:`_hole_beneath`); a posture
+    changes labels only down to the next deeper everyone row, so it is
+    judged at *path* alone.
     """
     if principal is not None and not _lawful_principal(principal):
         detail = f"{op}: {describe_name(principal)} is not a grantable principal id"
@@ -1193,7 +1195,7 @@ async def grant_refusal(
         return refusal
     rights = gate.resolution.at(gate.needs.primary)
     if rights.reaches(str(path), label):
-        if subtree and await _hole_beneath(session, tables, rights, path):
+        if subtree and await _hole_beneath(session, tables, gate, path, adds=op == "grant"):
             return denied(path)
         return None
     if gate.resolution.at("list").reaches(str(path), label):
@@ -1689,16 +1691,33 @@ async def _beneath(
     return hits
 
 
-async def _hole_beneath(session: AsyncSession, tables: VFSTables, rights: Rights, path: Path) -> bool:
-    """Whether an everyone row strictly beneath *path* stands below *rights*' rung where its spans do not reach.
+async def _hole_beneath(session: AsyncSession, tables: VFSTables, gate: WriteGate, path: Path, *, adds: bool) -> bool:
+    """Whether a row on *path* would reach an everyone row beneath it that the caller may not decide.
 
-    Nothing is read when the spans cover *path*'s subtree whole. Otherwise
-    the everyone rows below the rung are paged by prefix over the bytewise
-    range ``(path/, path0)`` — every row but the root's, at the root — and
-    the first one the spans do not cover whole answers true.
+    Such a row stands strictly beneath *path*, below the gate's rung, where the
+    caller's own spans do not reach. Nothing is read when the spans cover
+    *path*'s subtree whole. Otherwise the everyone rows below the rung are paged
+    by prefix over the bytewise range ``(path/, path0)`` — every row but the
+    root's, at the root — and the first hole answers true.
+
+    A sealed region is held below the rung for every caller but the system, so a
+    row there is judged by what the call could add. ``/tmp`` is sealed at every
+    rung, and a grant adds nothing in it. A tool head is sealed above ``read``: a
+    grant (*adds*) would open a row that stands below ``read`` there, and a
+    revoke, which only takes away, opens none.
     """
+    rights, rungs = gate.resolution.at(gate.needs.primary), gate.resolution.compiled()
     if rights.whole or rights.covers_subtree(str(path)):
         return False
+
+    def is_hole(prefix: str, level: Rung) -> bool:
+        if rights.covers_subtree(prefix):
+            return False
+        if not contains(rights.sealed, prefix):
+            return True
+        ceiling = max((each.need for each in rungs if not contains(each.sealed, prefix)), default=LEVEL_RANK["none"])
+        return adds and LEVEL_RANK[level] < ceiling
+
     grants = tables.grants
     lower = [rung for rung, rank in LEVEL_RANK.items() if rank < rights.need]
     if path == ROOT:
@@ -1708,7 +1727,7 @@ async def _hole_beneath(session: AsyncSession, tables: VFSTables, rights: Rights
     last = str(path)
     while True:
         stmt = (
-            select(grants.c.path_prefix)
+            select(grants.c.path_prefix, grants.c.level)
             .where(
                 grants.c.principal_id == EVERYONE_NAME,
                 grants.c.level.in_(lower),
@@ -1718,12 +1737,12 @@ async def _hole_beneath(session: AsyncSession, tables: VFSTables, rights: Rights
             .order_by(grants.c.path_prefix)
             .limit(_POSTURE_PAGE)
         )
-        prefixes = list((await session.execute(stmt)).scalars())
-        if any(not rights.covers_subtree(prefix) for prefix in prefixes):
+        page = (await session.execute(stmt)).all()
+        if any(is_hole(prefix, level) for prefix, level in page):
             return True
-        if len(prefixes) < _POSTURE_PAGE:
+        if len(page) < _POSTURE_PAGE:
             return False
-        last = prefixes[-1]
+        last = page[-1].path_prefix
 
 
 def membership_refusal(op: str, group: str, member: str, authority: Authority) -> ResultError | None:

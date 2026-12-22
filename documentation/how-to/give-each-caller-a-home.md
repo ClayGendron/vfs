@@ -35,6 +35,19 @@ print(line.stdout, end="")
 /home/ann
 ```
 
+**Close the root before anyone else uses the file system.** On an open root, any caller may grant itself `read_write` at `/`. A grant only adds, so closing the root later does not take that grant away, and it reads and writes every home made after it. If the root was ever open to other callers, list the grants that reach `/home` first, and revoke each one you did not make:
+
+```python
+held = fs.grants("/home", authority=system).grants
+print([(row.principal_id, row.level) for row in held])
+```
+
+```text
+[('*', 'none')]
+```
+
+The one row here is the posture of the closed root. `*` stands for everyone.
+
 Ann has not written anything yet, and her home is not stored yet. A line of the shell still names it in `HOME`, so `~` and a bare `cd` reach it. `ls /` shows Ann `/home` beside the four directories VFS keeps at the root.
 
 ```python

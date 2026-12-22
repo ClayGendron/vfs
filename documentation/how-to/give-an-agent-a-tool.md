@@ -174,6 +174,38 @@ async def list_titles(ctx: AsyncToolContext) -> list[str]:
     return [row.path.name for row in listed]
 ```
 
+A tool may also run a line of the shell, with `ctx.cli`. Quote every value the caller gave before it goes into the line:
+
+```python
+import shlex
+
+@tool
+def count_todos(folder: str, ctx: ToolContext) -> int:
+    """Count the lines that say TODO in a folder."""
+    line = f"grep -r TODO {shlex.quote(folder)} | wc -l"
+    run = ctx.cli(line)
+    if run.exit_code != 0:
+        raise ToolError(run.stderr)
+    return int(run.stdout)
+
+fs.add_tool(count_todos)
+await fs.write(
+    path="/docs/plan.md",
+    content="TODO: name the owner\nDone\n",
+    parents=True,
+    authority=system,
+)
+```
+
+The shell runs a tool by its name, as it runs any other word. So one line may start the tool, and the tool runs a line of its own:
+
+```python
+run = await fs.cli("count_todos /docs", authority=ada)
+assert run.stdout == "1\n", run.stderr
+```
+
+Call a verb of the context, such as `ctx.read` or `ctx.grep`, where one is enough. It costs less than a line, and it takes none of the places the shell has for running lines (`shell_budgets={"lines": ...}`), which the whole file system shares.
+
 **A tool does through its context only what its caller may do.** Every verb called on the context carries the caller's authority, passes path validation and matching host policies, and leaves a call-log entry whose parent is the enclosing `exec`.
 
 - **Relative paths.** A relative path passed to a context verb as a string is joined to `ctx.cwd`, the directory the tool was started in: a `path` or `paths` argument, `src`/`dest` and each pair of `moves` and `copies`, `to=` of `restore`, `source=`/`target=` of `mkedge` and `rmedge`, and `cwd=` of `cli` and `exec`. `glob`, `grep`, and `search` default to `ctx.cwd` when `paths` is omitted. The path of an `Entry` and each end of an `Edge` follow `ctx.cwd` the same way, wherever the model was built: `Entry(path="notes.md", content=...)` written through the context lands at `ctx.cwd / "notes.md"`, as `path="notes.md"` does. A `..` that climbs above the root stops at `/` by either spelling. A `Path` value names an absolute place: `Entry(path=Path("notes.md"))` is `/notes.md` wherever the tool runs. Outside a tool, a relative path names a place beneath `/`.
