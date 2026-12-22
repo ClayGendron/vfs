@@ -266,7 +266,7 @@ async def main() -> None:
     print("  rows of the turn", [(r["verb"], r["session_id"], r["turn_id"]) for r in await rows(select(calls)) if r["turn_id"] == "t2"])
     print("  before the rewind", (await fs.read("/work/plan.md", authority=SYSTEM)).rows[0].content)
     done = await session.rewind(before_turn="t2", files=True)
-    print("  rewind", [str(e.kind) for e in done.errors] or "ok")
+    print("  rewind", [(str(r.path), r.status) for r in done.files.rows], [str(e.kind) for e in done.files.errors])
     print("  after it", (await fs.read("/work/plan.md", authority=SYSTEM)).rows[0].content, (await fs.stat("/work/new.md", authority=SYSTEM)).success)
     await fs.close()
 

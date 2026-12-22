@@ -1,0 +1,96 @@
+eight tools made from their hints and docstrings in 1.4 ms
+from host import tools
+
+def search(query: str, limit: int = 10, paths: list[str] | None = None):
+    """Rank the caller's files against a query.
+
+    Args:
+        query: What to look for, in words.
+        limit: The most rows to answer.
+        paths: Folders to search beneath; the run's directory where none is given.
+    """
+
+$ cd /work && python3 find.py
+search True [('/work/plan.md', 1.0), ('/work/find.js', 0.52), ('/work/find.pl', 0.48), ('/work/notes.md', 0.15), ('/work/find.py', 0.0)]
+read ['content', 'content_hash', 'created_at', 'executable', 'kind', 'path', 'populated', 'range_length', 'range_start', 'range_verified', 'size_bytes', 'source', 'updated_at', 'version', 'vid']
+guarded write updated
+stale write [('vfs.conflict', '/work/plan.md')]
+/private/secret.txt False [('vfs.not_found', 'Not found')]
+/private/none.txt False [('vfs.not_found', 'Not found')]
+denied.txt False [('vfs.permission_denied.policy', 'Refused by a policy: not today (policy watch)')]
+mixed ['/work/notes.md']
+ToolArgumentError - search(): missing a required argument: 'query'
+ToolArgumentError - search: argument limit: expected integer, got string
+AttributeError - module 'host.tools' has no tool 'move'; this run offers: search, glob, grep, stat, read, write, edit, delete
+ToolArgumentError - grep: argument output_mode: 'lines' is not one of the allowed values
+ToolArgumentError - search(): got an unexpected keyword argument 'authority'
+[exit 0]
+  door calls ['search', 'read', 'write', 'write', 'read', 'read', 'read', 'read', 'read', 'read', 'read']
+  rows beneath the exec ['stat', 'stat', 'stat', 'read', 'read', 'stat', 'read', 'read', 'search', 'read', 'write', 'write', 'read', 'read', 'read', 'read', 'read', 'read', 'read']
+  steps ['stat', 'stat', 'exec', 'stat', 'stat', 'stat', 'read', 'read', 'stat', 'read', 'read', 'search', 'read', 'write', 'write', 'read', 'read', 'read', 'read', 'read', 'read', 'read']; via a line [True]
+  router AsyncVirtualFileSystem; tool thread ['MainThread'], the exec's MainThread
+  frames 14: [('list', None, 'ok'), ('call', 'search', 'ok')]; raised None
+$ exec /bin/node
+/work/plan.md /work/find.js /work/find.pl /work/notes.md /work/find.py
+/work/find.js /work/find.pl /work/find.py /work/notes.md /work/plan.md
+true invalid_arguments search: the arguments: unknown argument 'authority'
+[exit 0]
+  door calls ['search', 'grep']
+  rows beneath the exec ['stat', 'search', 'grep']
+  steps ['exec', 'stat', 'search', 'grep']; via a line [False]
+  router AsyncVirtualFileSystem; tool thread ['MainThread'], the exec's MainThread
+  frames 4: [('list', None, 'ok'), ('call', 'search', 'ok')]; raised None
+$ exec /bin/perl
+/work/plan.md /work/find.js /work/find.pl /work/notes.md /work/find.py
+vfs.not_found
+invalid_arguments search: the arguments: unknown argument 'authority'
+[exit 0]
+  door calls ['search', 'read']
+  rows beneath the exec ['stat', 'search', 'read']
+  steps ['exec', 'stat', 'search', 'read']; via a line [False]
+  router AsyncVirtualFileSystem; tool thread ['MainThread'], the exec's MainThread
+  frames 4: [('list', None, 'ok'), ('call', 'search', 'ok')]; raised None
+$ exec /bin/jq, handed tools
+2
+[exit 0]
+  door calls []
+  rows beneath the exec ['stat']
+  steps ['exec', 'stat']; via a line [False]
+  router AsyncVirtualFileSystem; tool thread [], the exec's MainThread
+  frames 0: []; raised None
+## two callers at once
+['/work/plan.md /work/find.js /work/find.pl /work/find.py /work/notes.md /bin/skills\n', '/bob/own.md /bin/skills\n']
+## a session
+$ node reads notes.md
+true 
+[exit 0]
+  door calls ['read']
+  rows beneath the exec ['stat', 'read']
+  steps ['exec', 'stat', 'read']; via a line [False]
+  router SessionGuard; tool thread ['MainThread'], the exec's MainThread
+  frames 2: [('list', None, 'ok'), ('call', 'read', 'ok')]; raised None
+$ node writes notes.md, which moved on
+false vfs.conflict.changed
+[exit 0]
+  door calls ['write']
+  rows beneath the exec ['stat', 'write']
+  steps ['exec', 'stat', 'write']; via a line [False]
+  router SessionGuard; tool thread ['MainThread'], the exec's MainThread
+  frames 2: [('list', None, 'ok'), ('call', 'write', 'ok')]; raised None
+$ node writes and edits
+true 
+true 
+[exit 0]
+  door calls ['write', 'edit']
+  rows beneath the exec ['stat', 'write', 'edit']
+  steps ['exec', 'stat', 'write', 'edit']; via a line [False]
+  router SessionGuard; tool thread ['MainThread'], the exec's MainThread
+  frames 3: [('list', None, 'ok'), ('call', 'write', 'ok')]; raised None
+  rows of the turn [('stat', 's1', 't2'), ('write', 's1', 't2'), ('edit', 's1', 't2'), ('exec', 's1', 't2')]
+  before the rewind the quarterly budget PLAN
+done
+
+  rewind [('/work/plan.md', 'updated'), ('/work/new.md', 'deleted')] []
+  after it the quarterly budget plan
+done
+ False

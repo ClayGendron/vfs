@@ -13,7 +13,6 @@ import dataclasses
 from types import MappingProxyType
 from typing import Any
 
-import a_prototype_write_half_over_vfs_verbs as part_4
 import wasiverse
 from wasiverse import Mount
 
@@ -26,6 +25,11 @@ from vfs.models.version import measure_text
 from vfs.paths import Path
 from vfs.results import Run
 
+_run = asyncio.run
+asyncio.run = lambda coroutine: coroutine.close()  # the prototype runs itself as it is imported
+import a_prototype_write_half_over_vfs_verbs as part_4  # noqa: E402
+
+asyncio.run = _run
 SYSTEM, ANN = Authority.system(), part_4.ANN
 LIMITS = {"max_fuel": 20_000_000_000, "timeout_s": 30, "max_file_calls": 10_240_000, "max_output_bytes": 16 << 20}
 RUNS: list[dict[str, Any]] = []  # one for each run of wasiverse's sed: its words, its verbs, its fuel, its refusals
@@ -82,8 +86,3 @@ def file_system(storage: Any = None, *, downloaded: bool = True, **kw: Any) -> A
     if downloaded:
         fs._catalogue = with_sed(fs._catalogue)
     return fs
-
-
-async def every_other_run_of_wasiverse_ready() -> None:
-    """Compile and load `sed` before anything is counted."""
-    await wasiverse.run_async("sed", ["p"], stdin=b"")

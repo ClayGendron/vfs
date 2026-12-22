@@ -1,0 +1,41 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+cases that type sed, but for which/names-programs: 61
+with the shell's sed, as a vfs line: 61 as recorded
+with wasiverse's sed, as a vfs line: 49 as recorded, 87 runs
+-- wasiverse's: programs/sed/address-zero-regex-range
+     stdout: 'x\n---\nx\nx\n' -> '---\nx\nx\n'
+-- wasiverse's: programs/sed/append-insert-change-one-liners
+     stdout: 'top\n# beta\nbeta mentions alpha once\n# beta\nafter one\nbeta mentions alpha once\n# beta\nreplaced\n' -> ''
+     status: 0 -> 1
+     stderr: '' -> 'sed: 1: "1i\\top": extra characters after \\ at the end of i command\nsed: 1: "1a after one": command a expects \\ followed by text\nsed: 1: "2c replaced": command c'
+-- wasiverse's: programs/sed/braces-group-commands-under-an-address
+     stdout: 'write the intro\ncheck the numbers\n' -> ''
+     status: 0 -> 1
+     stderr: '' -> 'sed: 1: "/TODO/{s/TODO: //;p}": extra characters at the end of p command\n'
+-- wasiverse's: programs/sed/case-conversion-escapes
+     stdout: 'Hello World\nHELLO WORLD\nhello World\n' -> 'uhello uworld\nUhello world\nLHELLOE World\n'
+-- wasiverse's: programs/sed/line-numbers-continue-across-files-without-s
+     stdout: '5\n3\n2\n' -> '5\n'
+     status: 0 -> 1
+     stderr: '' -> 'sed: unrecognized option: s\nusage: sed script [-Ealnru] [-i extension] [file ...]\n\tsed [-Ealnu] [-i extension] [-e script] ... [-f script_file] ... [file ...]\n'
+-- wasiverse's: programs/sed/missing-file-fails-but-processes-others
+     stdout: '# betA\nbetA mentions alpha once\nstatus=2\n' -> '# betA\nbetA mentions alpha once\nstatus=1\n'
+-- wasiverse's: programs/sed/options-through-one-reader
+     stdout: 'a\nb\nstatus=1\nstatus=1\nstatus=1\nstatus=1\n' -> 'a\nstatus=1\nstatus=1\nstatus=1\nstatus=1\n'
+     stderr: "sed: option '--s' is ambiguous; possibilities: '--silent' '--sandbox' '--separate'\nUsage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\nTry '" -> 'sed: unrecognized option: -\nusage: sed script [-Ealnru] [-i extension] [file ...]\n\tsed [-Ealnu] [-i extension] [-e script] ... [-f script_file] ... [file ...]\ns'
+-- wasiverse's: programs/sed/reads-stdin-and-dash
+     stdout: 'y\n# beta\nbeta mentions alpha once\nw\n' -> 'y\n# beta\nbeta mentions alpha once\n'
+     status: 0 -> 1
+     stderr: '' -> 'sed: -: No such file or directory\n'
+-- wasiverse's: programs/sed/step-address-first-tilde-step
+     stdout: '42 19 100 42 15 \n19 3 15 \n' -> '\n\n'
+     stderr: '' -> 'sed: 1: "1~2p": invalid command code ~\nsed: 1: "0~3p": invalid command code ~\n'
+-- wasiverse's: programs/sed/substitute-nth-occurrence
+     stdout: 'a-b+c-d\na-b+c+d\n' -> 'a-b+c-d\n'
+     status: 0 -> 1
+     stderr: '' -> 'sed: 1: "s/-/+/2g": more than one number or \'g\' in substitute flags\n'
+-- wasiverse's: programs/sed/unterminated-s-is-an-error
+     stderr: "sed: -e expression #1, char 5: unterminated `s' command\n" -> 'sed: 1: "s/a/b": unterminated substitute in regular expression\n'
+-- wasiverse's: programs/sed/z-separates-on-nul
+     stdout: 'a,b,\n' -> '\n'
+     stderr: '' -> 'sed: unrecognized option: z\nusage: sed script [-Ealnru] [-i extension] [file ...]\n\tsed [-Ealnu] [-i extension] [-e script] ... [-f script_file] ... [file ...]\n'

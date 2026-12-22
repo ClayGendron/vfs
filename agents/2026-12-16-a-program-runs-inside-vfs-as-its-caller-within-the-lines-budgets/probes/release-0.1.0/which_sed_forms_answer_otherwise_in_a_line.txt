@@ -1,0 +1,190 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+105 forms, 64 answered alike:
+   'sed -n 2,4p f'
+   "sed -n '2p;4p' f"
+   "sed -n '/foo/,/TODO/p' f"
+   "sed -n '$p' f"
+   "sed -n '$=' f"
+   'sed 2q f'
+   "sed -n '3,$p' f"
+   "sed 's/a/A/;s/b/B/g' f"
+   "sed -e 1d -e 's/x/X/' f"
+   "sed -E 's/([a-z])([0-9])/\\2\\1/g' f"
+   "sed -r 's/ +/ /' f"
+   "sed 's/-/+/2' f"
+   "sed 's|x|/|' f"
+   "sed '/^z$/d' f"
+   "sed '1!d' f"
+   "sed -n '/x/Ip' f"
+   "sed 's/x/X/I' f"
+   "sed 's/\\bfoo\\b/F/' f"
+   "sed 's/\\<foo\\>/F/' f"
+   "sed 's/\\w\\+/W/' f"
+   "sed 's/\\s/_/g' f"
+   "sed 's/x/\\n/' f"
+   "sed 's/ /\\t/' f"
+   "sed '2,+1d' f"
+   "sed -e ':a' -e 'N;$!ba' -e 's/\\n/,/g' f"
+   "sed 'n;d' f"
+   "sed '$!N;s/\\n/ /' f"
+   "sed '1!G;h;$!d' f"
+   "sed 'y/abc/ABC/' f"
+   'sed = f'
+   'sed -n l f'
+   'sed \'s/.*/"&"/\' f'
+   "sed 's/[^,]*$//' f"
+   "sed '/foo/s/ //g' f"
+   "sed -n '/x/{p;q;}' f"
+   'sed -f s.sed f'
+   "printf '1d\\n' | sed -f - f"
+   'cat f | sed -n 1p'
+   'sed -n 1p < f'
+   'sed -n 1p f f'
+   "sed 's/x/X/w out' f; cat out"
+   "sed -i 's/a/A/' f; cat f"
+   "sed -i -e 's/a/A/' f; cat f"
+   "sed -ie 's/a/A/' f; ls"
+   "sed -i.bak 's/a/A/' f; cat f.bak f"
+   "sed -Ei 's/a+/A/' f; cat f"
+   "sed -i -E 's/a+/A/' f; cat f"
+   'sed -n -i 1p f; cat f'
+   'sed -i 1d f g; cat f g'
+   'echo a > n; sed -i s/a/b/ n; cat n'
+   'sed 1d f > n; cat n'
+   'sed -n 1p f | tr a-z A-Z'
+   'sed p f | head -1'
+   'ls f g | xargs sed -n 1p'
+   'find . -name f -exec sed -n 1p {} \\;'
+   'find . -name f -exec sed -i 1d {} +; cat f'
+   'x=$(sed -n 1p f); echo $x'
+   'timeout 5 sed -n 1p f'
+   'env A=1 sed -n 1p f'
+   'command sed -n 1p f'
+   'while read l; do echo $l | sed s/a/A/; done < f'
+   'which sed; echo $?'
+   '/bin/sed -n 1p f'
+   'sed() { echo mine; }; sed'
+answered otherwise, the shell's sed and then wasiverse's:
+-- "sed -E 's/\\d/D/' f"
+     0 'a1 b2\nfoo  bar\nx-y-z\ny TODO\nz\n' []
+     0 'aD b2\nfoo  bar\nx-y-z\ny TODO\nz\n' []
+-- "sed ':a;N;$!ba;s/\\n/,/g' f"
+     0 'a1 b2,foo  bar,x-y-z,y TODO,z\n' []
+     0 'a1 b2\nfoo  bar\nx-y-z\ny TODO\nz\n' ['sed: 1: ":a;N;$!ba;s/\\n/,/g": unused label \'a;N;$!ba;s/\\n/,/g\'']
+-- 'cat f | sed -n 1p -'
+     0 'a1 b2\n' []
+     1 '' ['sed: -: No such file or directory']
+-- 'cat f | sed -n 1p /dev/stdin'
+     0 'a1 b2\n' []
+     1 '' ['sed: /dev/stdin: Invalid argument']
+-- "sed 's/x/X/w /dev/stdout' f"
+     0 'a1 b2\nfoo  bar\nX-y-z\nX-y-z\ny TODO\nz\n' []
+     1 '' ['sed: /dev/stdout: Permission denied']
+-- "sed -n '/x/{p;q}' f"
+     0 'x-y-z\n' []
+     1 '' ['sed: 1: "/x/{p;q}": extra characters at the end of q command']
+-- "sed '/x/{s/x/X/}' f"
+     0 'a1 b2\nfoo  bar\nX-y-z\ny TODO\nz\n' []
+     1 '' ['sed: 1: "/x/{s/x/X/}": bad flag in substitute command: \'}\'']
+-- "sed '$a end' f"
+     0 'a1 b2\nfoo  bar\nx-y-z\ny TODO\nz\nend\n' []
+     1 '' ['sed: 1: "$a end": command a expects \\ followed by text']
+-- "sed '1i top' f"
+     0 'top\na1 b2\nfoo  bar\nx-y-z\ny TODO\nz\n' []
+     1 '' ['sed: 1: "1i top": command i expects \\ followed by text']
+-- "sed '1i\\\ntop' f"
+     0 'top\na1 b2\nfoo  bar\nx-y-z\ny TODO\nz\n' []
+     0 'topa1 b2\nfoo  bar\nx-y-z\ny TODO\nz\n' []
+-- "sed '2c\\\nnew' f"
+     0 'a1 b2\nnew\nx-y-z\ny TODO\nz\n' []
+     0 'a1 b2\nnewx-y-z\ny TODO\nz\n' []
+-- "sed '/foo/a\\  in' f"
+     0 'a1 b2\nfoo  bar\n  in\nx-y-z\ny TODO\nz\n' []
+     1 '' ['sed: 1: "/foo/a\\  in": extra characters after \\ at the end of a command']
+-- "sed 's/a/\\U&/' f"
+     0 'A1 b2\nfoo  bAr\nx-y-z\ny TODO\nz\n' []
+     0 'Ua1 b2\nfoo  bUar\nx-y-z\ny TODO\nz\n' []
+-- "sed 's/.*/\\L\\u&/' f"
+     0 'A1 b2\nFoo  bar\nX-y-z\nY todo\nZ\n' []
+     0 'Lua1 b2\nLufoo  bar\nLux-y-z\nLuy TODO\nLuz\n' []
+-- "sed 's/-/+/2g' f"
+     0 'a1 b2\nfoo  bar\nx-y+z\ny TODO\nz\n' []
+     1 '' ['sed: 1: "s/-/+/2g": more than one number or \'g\' in substitute flags']
+-- "sed '0,/x/d' f"
+     0 'y TODO\nz\n' []
+     0 'a1 b2\nfoo  bar\nx-y-z\ny TODO\nz\n' []
+-- "sed '1~2d' f"
+     0 'foo  bar\ny TODO\n' []
+     1 '' ['sed: 1: "1~2d": invalid command code ~']
+-- "sed '2,~2d' f"
+     0 'a1 b2\nz\n' []
+     1 '' ['sed: 1: "2,~2d": expected context address']
+-- 'sed 2q5 f'
+     5 'a1 b2\nfoo  bar\n' []
+     1 '' ['sed: 1: "2q5": extra characters at the end of q command']
+-- 'sed 2Q f'
+     0 'a1 b2\n' []
+     1 '' ['sed: 1: "2Q": invalid command code Q']
+-- 'sed -s 1d f f'
+     0 'foo  bar\nx-y-z\ny TODO\nz\nfoo  bar\nx-y-z\ny TODO\nz\n' []
+     1 '' ['sed: unrecognized option: s']
+-- "sed -z 's/\\n/,/g' f"
+     0 'a1 b2,foo  bar,x-y-z,y TODO,z,' []
+     1 '' ['sed: unrecognized option: z']
+-- 'sed --quiet 1p f'
+     0 'a1 b2\n' []
+     1 '' ['sed: unrecognized option: -']
+-- 'sed --expression=1d f'
+     0 'foo  bar\nx-y-z\ny TODO\nz\n' []
+     1 '' ['sed: unrecognized option: -']
+-- 'sed --in-place 1d f'
+     0 '' []
+     1 '' ['sed: unrecognized option: -']
+-- 'sed 1d f --version'
+     0 "sed (vfs shell) 0.1.0\nServes a subset of the options of GNU sed; 'sed --help' lists them.\n" []
+     1 'foo  bar\nx-y-z\ny TODO\nz\n' ['sed: --version: No such file or directory']
+-- 'sed --sandbox p f'
+     0 'a1 b2\na1 b2\nfoo  bar\nfoo  bar\nx-y-z\nx-y-z\ny TODO\ny TODO\nz\nz\n' []
+     1 '' ['sed: unrecognized option: -']
+-- 'sed --posix p f'
+     0 'a1 b2\na1 b2\nfoo  bar\nfoo  bar\nx-y-z\nx-y-z\ny TODO\ny TODO\nz\nz\n' []
+     1 '' ['sed: unrecognized option: -']
+-- "sed 'N;s/^b/B/M' f"
+     1 '' ["sed: -e expression #1, char 10: the `M' modifier is not supported"]
+     1 '' ['sed: 1: "N;s/^b/B/M": bad flag in substitute command: \'M\'']
+-- "sed 's/a/b/e' f"
+     1 '' ["sed: -e expression #1, char 7: the `e' option to `s' is not supported"]
+     1 '' ['sed: 1: "s/a/b/e": substitute flag \'e\' is not available in the sandbox']
+-- "sed '1e date' f"
+     1 '' ["sed: -e expression #1, char 2: the `e' command is not supported"]
+     1 '' ['sed: 1: "1e date": command \'e\' is not available in the sandbox']
+-- 'sed p none f'
+     2 'a1 b2\na1 b2\nfoo  bar\nfoo  bar\nx-y-z\nx-y-z\ny TODO\ny TODO\nz\nz\n' ["sed: can't read none: No such file or directory"]
+     1 'a1 b2\na1 b2\nfoo  bar\nfoo  bar\nx-y-z\nx-y-z\ny TODO\ny TODO\nz\nz\n' ['sed: none: No such file or directory']
+-- 'sed s/a/b'
+     1 '' ["sed: -e expression #1, char 5: unterminated `s' command"]
+     1 '' ['sed: 1: "s/a/b": unterminated substitute in regular expression']
+-- 'sed'
+     1 '' ['Usage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...']
+     0 '' []
+-- "sed -i '' 's/a/A/' f; cat f"
+     0 'a1 b2\nfoo  bar\nx-y-z\ny TODO\nz\n' ["sed: can't read s/a/A/: No such file or directory"]
+     0 'A1 b2\nfoo  bAr\nx-y-z\ny TODO\nz\n' []
+-- 'sed -i 1d none; echo $?'
+     0 '2\n' ["sed: can't read none: No such file or directory"]
+     0 '1\n' ['sed: none: No such file or directory']
+-- 'type -t sed'
+     0 'builtin\n' []
+     0 'file\n' []
+-- 'command -v sed'
+     0 'sed\n' []
+     0 '/bin/sed\n' []
+-- 'sed --help | head -1'
+     0 'Usage: sed [OPTION]... SCRIPT [FILE]...\n' []
+     0 'NAME\n' []
+-- 'man sed | head -1'
+     0 'Usage: sed [OPTION]... SCRIPT [FILE]...\n' []
+     0 '' ['No manual entry for sed']
+-- 'builtin sed p f'
+     0 'a1 b2\na1 b2\nfoo  bar\nfoo  bar\nx-y-z\nx-y-z\ny TODO\ny TODO\nz\nz\n' []
+     1 '' ['bash: line 1: builtin: sed: not a shell builtin']

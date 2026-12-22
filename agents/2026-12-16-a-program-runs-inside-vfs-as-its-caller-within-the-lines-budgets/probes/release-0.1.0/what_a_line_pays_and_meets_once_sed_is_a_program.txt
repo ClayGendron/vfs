@@ -1,0 +1,55 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+A. a line's time, the shell's sed and then wasiverse's, medians of 9 in ms (f is 4 KiB, m is 1 MiB)
+   'true': 8.4 -> 12.0   
+   'sed -n 2,4p f': 39.5 -> 49.7   fuel 89,423 memory 1,114,192 verbs {'stat': 1, 'read': 1}
+   'cat f | sed s/TODO/X/': 23.5 -> 66.6   fuel 436,867 memory 1,114,192 verbs {'stat': 1}
+   'sed -n 2,4p m': 115.6 -> 109.8   fuel 17,947,583 memory 1,114,192 verbs {'stat': 1, 'read': 1}
+   'sed s/TODO/X/ m > o': 254.0 -> 252.1   fuel 96,710,023 memory 1,114,192 verbs {'stat': 1, 'read': 1}
+   'sed -i s/a/a/ f': 100.0 -> 126.0   fuel 273,230 memory 1,114,192 verbs {'stat': 5, 'read': 1, 'write': 1, 'copy': 1, 'delete': 1}
+   'for i in 1 2 3 4 5 6 7 8 9 10; do sed -n 1p g; done': 220.7 -> 383.5   fuel 19,570 memory 1,114,192 verbs {'stat': 1, 'read': 1}
+   40 lines of it at once: 1654 in all
+   wasiverse alone, `sed -n 1p` of 2 bytes: 0.6, fuel 13,803
+B. an edit in place, its verbs
+   'sed -i s/TODO/X/ f': [('stat', '/w'), ('stat', '/w/f'), ('stat', '/w/.!42!f'), ('stat', '/w/.!42!f'), ('stat', '/w'), ('read', '/w/f'), ('write', '/w/.!42!f'), ('copy', '/w/.!42!f', '/w/f'), ('delete', '/w/.!42!f')]
+   'sed -i s/TODO/X/ f g': [('stat', '/w'), ('stat', '/w/f'), ('stat', '/w/.!42!f'), ('stat', '/w/.!42!f'), ('stat', '/w'), ('read', '/w/f'), ('write', '/w/.!42!f'), ('copy', '/w/.!42!f', '/w/f'), ('delete', '/w/.!42!f'), ('stat', '/w/g'), ('stat', '/w/.!42!g'), ('stat', '/w/.!42!g'), ('read', '/w/g'), ('write', '/w/.!42!g'), ('copy', '/w/.!42!g', '/w/g'), ('delete', '/w/.!42!g')]
+   'sed -i.bak s/ab/AB/ g': [('stat', '/w'), ('stat', '/w/g'), ('stat', '/w/.!42!g'), ('stat', '/w/.!42!g'), ('stat', '/w'), ('read', '/w/g'), ('stat', '/w/g.bak'), ('move', '/w/g', '/w/g.bak'), ('write', '/w/.!42!g'), ('move', '/w/.!42!g', '/w/g')]
+   'sed -n 1p f g': [('stat', '/w'), ('read', '/w/f'), ('read', '/w/g')]
+   'cd /; sed -n 1p /w/g': [('read', '/w/g')]
+   /trash/w holds ['.!42!f', '.!42!g']
+C. input past 16 MiB, and a stop
+   cat big | sed -n 1p: 137 '' 'bash: line 1: sed: standard input exceeded 16777216 bytes\n' ['vfs.budget_exhausted']
+   runs made: 0
+D. who may
+   bob may write the file and not its folder, echo >> f: 0 'more\n' '' []
+   the same, sed -i: 0 '0\n' '' []
+   bob may read alone, sed -i g: 0 '0\n' '' []
+   a policy denies bob exec of /bin/sed: 126 '' 'bash: line 1: sed: Permission denied\n' ['vfs.permission_denied.policy']
+   and not ann: 0 'ab X cd id=1234 the quick brown fox jumps over the lazy dogs\n' '' []
+   a posture of none at /bin/sed: 127 '' 'bash: line 1: sed: command not found\n' []
+E. through a session's guard
+   'cat /a.md': 0 'first\n' '' []
+   'sed -i s/first/mine/ /a.md; cat /a.md': 0 'theirs, mine\n' '' []
+   'cat /a.md; sed -i s/first/x/ /a.md; sed -i s/x/y/ /a.md; cat /a.md': 0 'theirs, first\ntheirs, y\n' '' []
+   versions of /a.md: 6
+F. a file system whose host downloaded no sed
+   ls /bin | grep -c .: 0 '111\n' '' []
+   sed: 127 '' 'bash: line 1: sed: command not found\n' []
+   in a pipe: 0 '0\n0 127 0\n' 'bash: line 1: sed: command not found\n' []
+   type, which: 0 '1\n' '' []
+   exec, stat: 127 ['vfs.not_found']
+G. one storage, started by the shell's sed, then by no sed, then by wasiverse's
+   the shell's: 0 'Usage: sed [OPTION]... SCRIPT [FILE]...\nab TODO cd id=1234 the quick brown fox jumps over the lazy dogs\n' '' []
+   none: 0 '112\nUsage: sed [OPTION]... SCRIPT [FILE]...\n126\n' 'sed: the tool is not available in this process\n' ['vfs.unsupported']
+   wasiverse's: 0 '112\nNAME\nab TODO cd id=1234 the quick brown fox jumps over the lazy dogs\n0\n' '' []
+H. text and patterns
+   i, its text ended by a newline: 0 None b'top\na\n' b'' fuel 13,906, 5 ms
+   i, its text ended by the script: 0 None b'topa\n' b'' fuel 13,787, 4 ms
+   i in two -e: 1 None b'' b'sed: 2: "top\n": undefined label \'op\'\n' fuel 17,128, 8 ms
+   a on the last line: 0 None b'a\nend' b'' fuel 14,060, 2 ms
+   bytes that are not UTF-8: 0 None b'\xff a\n' b'' fuel 36,048, 1 ms
+   the same, p alone: 0 None b'\xff a\n' b'' fuel 13,551, 1 ms
+   no script: 0 None b'a\n' b'' fuel 10,301, 1 ms
+   a NUL: 0 None b'b\x00a\n' b'' fuel 37,239, 1 ms
+   (a|a)*$ over 4,000 a: 0 None b'-\n' b'' fuel 5,289,000, 1 ms
+   (a*)*b over 200 a: 0 None b'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' b'' fuel 241,862, 2 ms
+   \(a*\)*\1b over 60 a: None out of fuel b'' b'' fuel 20,000,000,000, 2479 ms

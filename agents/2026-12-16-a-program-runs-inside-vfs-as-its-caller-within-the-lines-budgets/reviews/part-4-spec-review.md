@@ -195,6 +195,56 @@ Answered 2026-12-22 in [part 4](../part-4-a-program-writes-the-callers-files-and
 - L5: fixed with the fix text, in decision 9. Not run: no storage at hand issues no vid.
 - L6: fixed with the fix text, in decision 26.
 
+## Round 2
+
+2026-12-22, the last round, on the text as amended in the working tree and on parts 3, 5 and 6 as they then stood. The box was 25 minutes and was not reached. `what_the_write_half_answers_when_called_directly` was run again and gave its saved output line for line (EXECUTED). `a_prototype_write_half_over_vfs_verbs` was not run again whole; its code and saved output were read, and its provider was called directly for four new cases: an append whose first answer is `in_doubt`, a truncating open beside an append at the rung `add`, a cut of a body whose `stat` gave no vid, and a cut after the run's own append with another caller's write between (EXECUTED).
+
+### The earlier findings
+
+- H1: closed. A guarded append is sent first and a bare one follows only a refusal; a cut after the run's own append is still refused where another caller wrote since (EXECUTED).
+- H2: closed. The check is now in decision 6, for each way a body becomes whole.
+- H3: closed. Both departures are right. A lost middle write leaves a wrong body whatever refused it, so every refusal must mark it. A fact added at the mark would be false for a program that begins the body again, and a close with `commit` true follows each run that ends by itself, so the fact is not missed there.
+- H4: closed. The vid alone is a sound pin, since it names one entry at one version. L7 is the one case with no vid. The first window through `router` is the seam part 3's review hands over, and decision 7 answers it: the guard and the record move together to a version the program was in fact shown, and a gather for a change moves neither.
+- M1, M2, M3 and M4: closed.
+- L1, L2, L3 and L6: closed.
+- L4 and L5: closed for a first open. L7 is what is left of both for a second one.
+
+### The seams
+
+- Part 3: the constructor, `windows`, `OpenHandle` and the pin agree. Decision 7 replaces the `content_hash` half of part 3's pin only for a body, where the vid carries it.
+- Part 5: `hold_bytes`, `EFBIG` with the run going on, and the awaited cancel agree with decisions 3 and 8.
+- Part 6: `CallerFiles(router, who, windows=windows, charge=meter.charge, hold_bytes=budget.hold_bytes)` agrees. It leaves out of `evidence` only refused reads and listings beneath four folders of a host, so no refused change is hidden.
+
+### New findings
+
+None is High or Medium. Each is a write-in, most severe first.
+
+#### L7. A second open, or a cut, of a body opened to append skips two checks of the open
+
+[Decision 6](../part-4-a-program-writes-the-callers-files-and-a-write-is-guarded-by-the-version-it-read.md) answers a second open from the pending body, and an append's open read neither `can_write` nor the lack of a vid. Where the file's row has no vid, a `set_size` to 0 passes, since the record is empty, and the commit is sent with `if_vid=None`: another caller's change was erased (EXECUTED, with a `stat` that hid the vid; no storage at hand issues none). At the rung `add` a second open with `'w'` succeeded and was refused only at the close (EXECUTED), which `node` does not report.
+
+Fix text, added to decision 6's bullet on an append-only body: "A body whose guard is `None` never becomes whole: each of the three ways answers `ENOTSUP`, and so does a read through its handles. A truncating open of a body whose `stat` did not say `can_write` answers `EACCES`, so `PendingBody` keeps `can_write`; it is true for a file the run creates." Both cases join `test_an_append_only_body_is_held_to_the_record_before_it_is_made_whole`.
+
+#### L8. An append whose answer is `in_doubt` can be added twice
+
+A `sync` answered `unavailable.in_doubt` leaves the guard as it was. If the append had landed, the close sends it under the old guard, is refused `conflict`, takes the run's own append for another caller's, and sends it bare. The line stood twice (EXECUTED: `one|mine|mine|`). Decision 22 says that the next commit is refused, which is false for an append.
+
+Fix text, added to decision 15: "After an append answered `in_doubt`, a later refusal under the guard is not sent again bare. It answers `ESTALE` and is kept in `evidence`, since the bytes may already be there." `PendingBody` gains `doubted: bool`. In decision 22: "After `in_doubt` the record and the guard stay as they were, and an append is not sent bare (decision 15)." An append of a body that has no vid or is `mixed` marks the body `failed` with `EIO` on `in_doubt`, since nothing can tell whether it landed. The case joins `test_an_append_moves_the_record_only_when_nothing_came_between`, with a router that lands the write and answers `in_doubt`; the line stands once.
+
+#### L9. A refused save past the hundredth refusal is counted and not named
+
+`evidence` is one `RefusalLog` of 100 facts, and later ones are only counted (READ, `src/vfs/shell/host_components.py`, `RefusalLog.keep`). A `node` program that meets 100 files it may not read, and then has a save refused, exits 0 with no warning that names the file.
+
+Fix text, added to decision 23: "Refused changes and unsaved bodies are kept in a `RefusalLog` of their own, of `LINE_FACTS`, and `evidence` gives them before the refused reads." A test: `test_a_refused_save_is_named_after_a_hundred_refused_reads`.
+
+#### L10. Part 6's page names two of the three programs
+
+Part 4 now says that `awk`, `node` and Perl can exit 0 when a save was refused. Part 6's list for the page says `awk` and `node`.
+
+Fix text, for part 6: "that `awk`, `node` and Perl can exit 0 when a save was refused, so the warnings must be read".
+
+Disposition of round 2, on 2026-12-22: L7, L8 and L9 were applied with their fix text, and L10 in part 6.
+
 ## Verdict
 
-Not yet: H1, H2, H3 and H4 stand, with M1 to M4. The design is sound and each has fix text; none asks for a different one.
+**Fit to build.** 2026-12-22, on the text as amended in the working tree. Round 1 stood at "Not yet: H1, H2, H3 and H4, with M1 to M4", and each is closed. Nothing High or Medium stands. L7 to L10 are write-ins, each with its text.

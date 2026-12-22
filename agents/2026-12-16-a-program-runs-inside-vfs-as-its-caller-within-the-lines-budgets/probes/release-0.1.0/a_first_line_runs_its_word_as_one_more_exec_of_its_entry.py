@@ -110,7 +110,13 @@ async def main() -> None:
     await show(fs, "exec of a line that names env", await fs.exec("/work/env.pl", authority=ANN))
     given = {"cwd": "/work", "stdin": b"in", "authority": ANN}
     await show(fs, "exec", await fs.exec("/work/s.pl", ["a b", "*"], **given))
-    for line in ("./s.pl 'a b' c", "PATH=/work:$PATH; s.pl", "printf x | ./s.pl | cat", "./count.awk three.txt", "./outer.sh"):
+    for line in (
+        "./s.pl 'a b' c",
+        "PATH=/work:$PATH; s.pl",
+        "printf x | ./s.pl | cat",
+        "./count.awk three.txt",
+        "./outer.sh",
+    ):
         await show(fs, f"$ {line}", await fs.cli(f"cd /work; {line}", authority=ANN))
     await show(fs, "a word that is not served", await fs.exec("/work/s.py", authority=ANN))
     await show(fs, "--help on the line", await fs.exec("/work/help.jq", authority=ANN))
@@ -121,9 +127,13 @@ async def main() -> None:
     await fs.grant("/bin/perl", "bob", "read", authority=SYSTEM)
     for name, who in (("ann", ANN), ("bob", BOB), ("no name", Authority.anonymous())):
         await show(fs, f"{name}, perl closed", await fs.exec("/work/env.pl", authority=who))
-        await show(fs, f"{name}, awk at list", await fs.exec("/work/count.awk", ["three.txt"], cwd="/work", authority=who))
+        await show(
+            fs, f"{name}, awk at list", await fs.exec("/work/count.awk", ["three.txt"], cwd="/work", authority=who)
+        )
     await show(fs, "ann in a line, perl closed", await fs.cli("cd /work; ./env.pl; echo $?", authority=ANN))
-    await show(fs, "ann in a line, awk at list", await fs.cli("cd /work; ./count.awk three.txt; echo $?", authority=ANN))
+    await show(
+        fs, "ann in a line, awk at list", await fs.cli("cd /work; ./count.awk three.txt; echo $?", authority=ANN)
+    )
 
     print("== what a policy is asked")
 
@@ -143,16 +153,19 @@ async def main() -> None:
     again._catalogue = WORD["with_programs"](again._catalogue)
     await again.ls("/bin", authority=SYSTEM)
     body = "#!/usr/bin/awk -f\nBEGIN { print 1 }\n"
+    gone = await again.delete("/bin/awk", authority=SYSTEM)
     wrote = await again.write(path="/bin/awk", content=body, executable=True, authority=SYSTEM)
-    print("written by the system over /bin/awk:", wrote.success)
+    print("deleted and written again by the system at /bin/awk:", gone.success, wrote.success)
     DEPTHS.clear()
-    before, sys_limit = len(DEPTHS), 40
     task = asyncio.ensure_future(again.exec("/bin/awk", authority=ANN))
-    while not task.done() and len(DEPTHS) - before < sys_limit:
+    while not task.done() and len(DEPTHS) < 40:
         await asyncio.sleep(0)
     print("the word looked for its own entry", len(DEPTHS), "times, still going:", not task.done())
     task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
+    [ended] = await asyncio.gather(task, return_exceptions=True)
+    print(
+        "    ", type(ended).__name__, getattr(ended, "exit_code", ""), [e.message for e in getattr(ended, "errors", ())]
+    )
 
 
 asyncio.run(main())

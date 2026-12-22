@@ -126,16 +126,16 @@ What follows, decided in part 9 unless another part is named:
 | Part | What is true when it is done | State of its text |
 |---|---|---|
 | 1 | This plan. | rewritten 2026-12-22 |
-| [2](part-2-vfs-depends-on-wasiverse-and-a-programs-files-are-found-in-a-local-store.md) | vfs depends on wasiverse 0.1.0, both engines run in one process, a program's files are found in a local store, and no verb call downloads anything. | rewritten 2026-12-22 |
-| [3](part-3-a-program-reads-the-callers-files-and-each-file-call-is-a-verb-judged-as-the-caller.md) | A program reads the caller's files, each file call a verb judged as the caller. | 2026-12-18 |
-| [4](part-4-a-program-writes-the-callers-files-and-a-write-is-guarded-by-the-version-it-read.md) | A program writes the caller's files. A write is refused if the file changed since the program read it. | 2026-12-18 |
-| [5](part-5-a-run-is-bounded-by-the-lines-budgets.md) | A run is bounded: work, time, memory, output, file calls and input. | 2026-12-18 |
-| [6](part-6-exec-of-a-wasiverse-word-runs-it-as-the-caller-and-a-line-can-type-the-word.md) | Every downloaded program's words are entries of `/bin`, and `exec` of one runs it. | 2026-12-18; it absorbs part 7 |
+| [2](part-2-vfs-depends-on-wasiverse-and-a-programs-files-are-found-in-a-local-store.md) | vfs depends on wasiverse 0.1.0, both engines run in one process, a program's files are found in a local store, and no verb call downloads anything. | rewritten 2026-12-22, reviewed twice |
+| [3](part-3-a-program-reads-the-callers-files-and-each-file-call-is-a-verb-judged-as-the-caller.md) | A program reads the caller's files, each file call a verb judged as the caller. | rewritten 2026-12-22, reviewed twice |
+| [4](part-4-a-program-writes-the-callers-files-and-a-write-is-guarded-by-the-version-it-read.md) | A program writes the caller's files. A write is refused if the file changed since the program read it. | rewritten 2026-12-22, reviewed twice |
+| [5](part-5-a-run-is-bounded-by-the-lines-budgets.md) | A run is bounded: work, time, memory, output, file calls and input. | rewritten 2026-12-22, reviewed twice |
+| [6](part-6-exec-of-a-wasiverse-word-runs-it-as-the-caller-and-a-line-can-type-the-word.md) | Every downloaded program's words are entries of `/bin`, and `exec` of one runs it. | rewritten 2026-12-22, reviewed twice; it absorbs part 7 |
 | [7](part-7-every-wasiverse-word-is-listed-in-bin-with-its-manual.md) | Withdrawn on 2026-12-22. Its outcome is met by spec 5 as built and part 6. | kept as a record |
 | [8](part-8-each-name-has-one-home-and-sed-leaves-the-shell.md) | Each name has one home, and `sed` leaves the shell. | 2026-12-18 |
-| [9](part-9-python3-runs-a-script-with-numpy-and-pandas-and-one-stored-file-imports-another.md) | `python3` runs as a fork of the image, and one stored file imports another. | revised 2026-12-22 |
+| [9](part-9-python3-runs-a-script-with-numpy-and-pandas-and-one-stored-file-imports-another.md) | `python3` runs as a fork of the image, and one stored file imports another. | revised 2026-12-22, reviewed twice |
 | [10](part-10-a-script-whose-first-line-names-a-wasiverse-word-runs-by-that-word.md) | A script whose first line names `python3`, `node`, `perl` or `awk` runs by that word. | 2026-12-18 |
-| [11](part-11-node-runs-a-javascript-program-and-one-stored-file-imports-another.md) | `node` and `bun` run a JavaScript program, and one stored file imports another. | 2026-12-18 |
+| [11](part-11-node-runs-a-javascript-program-and-one-stored-file-imports-another.md) | `node` and `bun` run a JavaScript program, and one stored file imports another. | rewritten 2026-12-22, reviewed twice |
 | [12](part-12-exec-of-a-stored-webassembly-module-runs-it.md) | `exec` of a stored WebAssembly module runs it. | 2026-12-18 |
 | [13](part-13-a-program-calls-a-verb-directly-through-the-door.md) | A program calls a verb directly, such as `search`. | 2026-12-18 |
 | [14](part-14-a-program-that-needs-an-approval-is-stopped-asked-about-and-continues.md) | A program that needs an approval is stopped, asked about, and continues. | 2026-12-18 |
