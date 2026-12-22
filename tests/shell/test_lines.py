@@ -21,6 +21,7 @@ from vfs.offload import OFFLOAD_WORKERS, SHELL_WORKERS, offload_pool, shell_pool
 from vfs.results import ErrorKind
 from vfs.shell import host as host_module
 from vfs.shell import run_line
+from vfs.shell.line_turns import runs_inside
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -331,7 +332,7 @@ async def test_a_line_leaves_no_turn_held_in_its_callers_context(monkeypatch: py
     fs = AsyncVirtualFileSystem(shell_budgets={"lines": 1})
     turns = fs._lines.turns
     assert (await fs.cli("echo one", authority=ADA)).stdout == "one\n"
-    assert host_module._HELD.get() == (), "the line's turn ended with the line"
+    assert not runs_inside(turns), "the line's turn ended with the line"
     await turns.acquire()
     made = len(hops.made)
     # The only turn is held by hand, so a second line of this task must wait, and only its deadline ends it.

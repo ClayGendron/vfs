@@ -58,6 +58,7 @@ from vfs.results import (
     refused,
 )
 from vfs.results.execution import ExecStreams, run_of, writes_from_run
+from vfs.shell.line_turns import tool_call
 from vfs.shell.manuals import manual as shell_word_manual
 from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.protocol import StoredTool, ToolText
@@ -262,12 +263,14 @@ def differing(
 class ToolExecRuntime:
     """Kernel-owned execution runtime passed into :func:`answer_bin_exec`.
 
+    ``places`` bounds the plain functions that run at once, and ``turns`` the lines, a tool's own among them.
     ``closed_run`` answers the refusal of a closed file system, or ``None`` while it is open. It is asked
     just before a tool's body is entered, since a close may land while the call waits for a place.
     """
 
     fs: VerbHost
     places: ToolPlaces
+    turns: asyncio.Semaphore
     left_tasks: LeftToolTasks
     default_deadline_ms: int
     hop_budget: int
@@ -409,7 +412,7 @@ async def answer_bin_exec(
         detail = f"{entry.name}: exec depth exceeds {runtime.hop_budget}"
         return _streams_of(run_of(refused("exec", classified(ErrorKind.budget_exhausted, found.face, detail=detail))))
 
-    with exec_depth():
+    with exec_depth(), tool_call(runtime.turns, holds_place=not entry.descriptor.is_async) as own_turn:
         tool_deadline = entry.descriptor.deadline
         timeout_seconds = tool_deadline if tool_deadline is not None else runtime.default_deadline_ms / 1000.0
         prepared = await prepare_call_input(
@@ -550,6 +553,7 @@ async def answer_bin_exec(
                 except TimeoutError as exc:
                     return _streams_of(timeout_run(entry.name, found.face, exc))
                 finally:
+                    own_turn.ended = True
                     if place_borrow is not None:
                         place_borrow.revoke()
                 if plain_out.failed_tb is not None:

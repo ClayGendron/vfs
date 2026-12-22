@@ -1287,13 +1287,12 @@ async def test_tool_places_and_run_in_tool_thread_edges(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Mutant: leak places across loop close or wake/cancel races, ignore expired deadlines, or drop worker errors."""
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
-    places = ToolPlaces()
+    places = ToolPlaces(1)
 
     # Already-expired deadline while full returns False immediately without queuing.
     assert await places.acquire(Deadline.never())
     expired = Deadline(at=-1.0)
-    assert await places.acquire(expired) is False
+    assert await places.acquire(expired) is None
     assert places.waiting_count == 0
 
     # Waiter with unbounded Deadline.never() is woken by release() and takes the place.
@@ -1301,7 +1300,7 @@ async def test_tool_places_and_run_in_tool_thread_edges(
     await asyncio.sleep(0)
     assert places.waiting_count == 1
     places.release()
-    assert await waiter_task is True
+    assert await waiter_task is places
     assert places.held_count == 1 and places.waiting_count == 0
 
     # release() skips waiters whose loop is closed or future is already done, then wakes next live waiter
@@ -1318,10 +1317,10 @@ async def test_tool_places_and_run_in_tool_thread_edges(
     live_task2 = asyncio.create_task(places.acquire(Deadline.after(2.0)))
     await asyncio.sleep(0)
     places.release()
-    assert await live_task1 is True
+    assert await live_task1 is places
     assert places.held_count == 1 and places.waiting_count == 1
     places.release()
-    assert await live_task2 is True
+    assert await live_task2 is places
     assert places.held_count == 1 and places.waiting_count == 0
 
     # Leaving when already passed over and waking a waiter that already left change nothing.
@@ -1349,7 +1348,7 @@ async def test_tool_places_and_run_in_tool_thread_edges(
     assert await places.acquire(Deadline.never())
     await asyncio.to_thread(_run_closed_waiter_loop)
     assert places.held_count == 0
-    assert await places.acquire(Deadline.after(1.0)) is True
+    assert await places.acquire(Deadline.after(1.0)) is places
     places.release()
     assert places.held_count == 0
 
@@ -1430,12 +1429,9 @@ async def test_tool_places_and_run_in_tool_thread_edges(
     assert dropped_closed == ["closed-drop"]
 
 
-async def test_a_given_back_place_goes_to_the_longest_waiter_and_a_leaver_passes_it_on(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_given_back_place_goes_to_the_longest_waiter_and_a_leaver_passes_it_on() -> None:
     """Mutant: let a newcomer take a place a waiter is owed, requeue a woken waiter, or strand a handed place."""
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
-    places = ToolPlaces()
+    places = ToolPlaces(1)
     order: list[str] = []
 
     async def _wait(name: str, deadline: Deadline) -> None:
@@ -1492,12 +1488,12 @@ async def test_a_given_back_place_goes_to_the_longest_waiter_and_a_leaver_passes
     assert order == ["second", "last"] and places.held_count == 1
     late = asyncio.create_task(_wait("late", Deadline.after(0.05)))
     await bounded
-    assert await places.acquire(Deadline.after(0.01)) is False
+    assert await places.acquire(Deadline.after(0.01)) is None
     await late
     assert order == ["second", "last"] and places.held_count == 1 and places.waiting_count == 0
 
     # A place handed to a waiter whose loop then closes before it runs is taken back by the next caller.
-    def _strand_on_a_closed_loop() -> asyncio.Task[bool]:
+    def _strand_on_a_closed_loop() -> asyncio.Task[Any]:
         other = asyncio.new_event_loop()
         stranded = other.create_task(places.acquire(Deadline.never()))
         other.run_until_complete(asyncio.sleep(0))
@@ -1507,7 +1503,7 @@ async def test_a_given_back_place_goes_to_the_longest_waiter_and_a_leaver_passes
 
     stranded = await asyncio.to_thread(_strand_on_a_closed_loop)
     assert places.held_count == 1 and places.waiting_count == 0
-    assert await places.acquire(Deadline.after(1.0)) is True
+    assert await places.acquire(Deadline.after(1.0)) is places
     places.release()
     assert places.held_count == 0
     # The stranded waiter's coroutine closed afterwards gives back nothing a second time.
@@ -1517,10 +1513,9 @@ async def test_a_given_back_place_goes_to_the_longest_waiter_and_a_leaver_passes
     assert places.held_count == 0 and places.waiting_count == 0
 
 
-async def test_a_lent_place_goes_back_once_and_a_hop_lends_only_while_live(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_lent_place_goes_back_once_and_a_hop_lends_only_while_live() -> None:
     """Mutant: give a lent place back while it is borrowed, give it back twice, or let a revoked hop lend it."""
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 2)
-    places = ToolPlaces()
+    places = ToolPlaces(2)
 
     # An owner that finishes while its slot is lent keeps the place held until the borrower releases it.
     # An unrelated held place makes a second give-back visible, since the count never drops below zero.
@@ -1536,7 +1531,7 @@ async def test_a_lent_place_goes_back_once_and_a_hop_lends_only_while_live(monke
     assert places.held_count == 1
     places.release()
     assert places.held_count == 0
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    places = ToolPlaces(1)
 
     # An owner whose slot is not lent gives the place back as it finishes.
     idle = PlaceBorrow(places)
@@ -1565,6 +1560,110 @@ async def test_a_lent_place_goes_back_once_and_a_hop_lends_only_while_live(monke
         bound.revoke()
         with pytest.raises(TimeoutError):
             await run_in_tool_thread(places, lambda: "late", Deadline.after(0.05))
+    places.release()
+    assert places.held_count == 0
+
+
+async def _lent(places: ToolPlaces) -> PlaceBorrow:
+    """A lease on the one place of *places*, which it lends to a call that is running."""
+    assert await places.acquire(Deadline.never()) is places
+    lease = PlaceBorrow(places)
+    assert lease.try_acquire()
+    return lease
+
+
+async def _queued(places: ToolPlaces, lease: PlaceBorrow | None, deadline: Deadline | None = None) -> asyncio.Task[Any]:
+    """A call that waits for a place, in the queue before this returns."""
+    before = places.waiting_count
+    waiting = asyncio.create_task(places.acquire(deadline or Deadline.never(), lease))
+    await asyncio.sleep(0)
+    assert places.waiting_count == before + 1
+    return waiting
+
+
+async def test_a_call_beneath_a_lent_place_takes_that_place_or_a_shared_one_whichever_comes_first() -> None:
+    """Mutant: wait for one of the two alone, take both, or let a sibling that came later go first."""
+    places = ToolPlaces(1)
+    lease = await _lent(places)
+    first, stranger, second = [await _queued(places, each) for each in (lease, None, PlaceBorrow(places, lease))]
+
+    # The lent place goes to the calls beneath the lease in the order they came, and never to a stranger.
+    lease.release()
+    assert await first is lease
+    lease.release()
+    assert await second is lease and not stranger.done()
+    lease.release()
+    assert places.waiting_count == places.held_count == 1 and lease.try_acquire()
+
+    # A shared place goes to the longest waiter of all, and one that waits beneath the lease may be that.
+    third = await _queued(places, lease)
+    places.release()
+    assert await stranger is places
+    places.release()
+    assert await third is places
+    lease.release()
+    assert not lease.waiters and places.waiting_count == 0
+    places.release()
+    assert places.held_count == 0
+
+
+async def test_a_lent_place_is_handed_to_no_call_whose_lease_has_ended() -> None:
+    """Mutant: hand the place to a task an ``async`` body left behind, or lose that task's turn for a shared one."""
+    places = ToolPlaces(1)
+    lease = await _lent(places)
+    hop = PlaceBorrow(places, lease)
+    left, beneath, stranger = [await _queued(places, each) for each in (hop, lease, None)]
+    hop.revoke()
+    lease.release()
+    assert await beneath is lease and not left.done()
+
+    # The owner ends while its place is lent: the place goes back once, to the longest waiter of all.
+    lease.retire(places.release)
+    assert places.held_count == 1 and not left.done()
+    lease.release()
+    assert await left is places and not stranger.done()
+    assert not PlaceBorrow(places, lease).try_acquire(), "a hop above an owner that ended lends nothing"
+    places.release()
+    assert await stranger is places
+    places.release()
+    assert places.held_count == 0
+
+
+async def test_a_call_that_gives_up_beneath_a_lent_place_passes_on_what_it_was_handed() -> None:
+    """Mutant: a waiter that leaves stays in one of its two queues, or keeps the lent place it never used."""
+    places = ToolPlaces(1)
+    lease = await _lent(places)
+    assert await places.acquire(Deadline.after(0.01), lease) is None
+    assert not lease.waiters and places.waiting_count == 0
+
+    # Handed the lent place and cancelled before it ran, the first passes the place to the second.
+    first, second = await _queued(places, lease), await _queued(places, lease)
+    lease.release()
+    first.cancel()
+    assert await second is lease
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    lease.release()
+
+    def _strand_beneath_the_lease() -> asyncio.Task[Any]:
+        other = asyncio.new_event_loop()
+        stranded = other.create_task(places.acquire(Deadline.never(), lease))
+        other.run_until_complete(asyncio.sleep(0))
+        lease.release()
+        other.close()
+        return stranded
+
+    # Handed to a waiter whose loop then closes before it runs, the lent place goes back to the lease, once.
+    assert lease.try_acquire()
+    stranded = await asyncio.to_thread(_strand_beneath_the_lease)
+    assert not lease.try_acquire()
+    assert await places.acquire(Deadline.after(0.01)) is None
+    assert lease.try_acquire()
+    coro = stranded.get_coro()
+    assert coro is not None
+    coro.close()
+    assert not lease.try_acquire()
+    lease.release()
     places.release()
     assert places.held_count == 0
 

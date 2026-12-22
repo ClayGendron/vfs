@@ -175,7 +175,7 @@ from vfs.mounts import (
     validate_posture,
     version_read_refusal,
 )
-from vfs.offload import ToolPlaces, judge_rows, measured_entry, offload_pool, wall_truncation
+from vfs.offload import TOOL_WORKERS, ToolPlaces, judge_rows, measured_entry, offload_pool, wall_truncation
 from vfs.ops import (
     ACCEPT_BODY_SYSTEM_ONLY,
     MUTATING_OPS,
@@ -591,15 +591,25 @@ class AsyncVirtualFileSystem(Kernel):
     session past its lifetime, and until one does the session is found and used as any other. Anything but ``None``
     or a ``timedelta`` above zero raises ``ValueError``.
 
+    ``tool_places`` is how many plain tools, the ones written with ``def``, run at once here. It is a whole number
+    from 1, and 32 by default. A call of a plain tool runs on a thread and holds one of these places until its
+    function returns. A call that finds none free waits for one inside its own deadline, first come first served.
+    A tool written with ``async def`` holds no place while it runs, so write one that waits on a network that way.
+    To choose the number, multiply the calls that arrive in a second by the seconds one call holds its place, then
+    add room for bursts. A line of the shell holds a line turn in the same way, from its start to its end, and
+    ``lines`` of ``shell_budgets`` is how many there are. A plain tool's call has one line turn of its own beside
+    them, so the line it runs never waits for a line that waits for its place. The places and the turns belong to
+    this object, and another over the same database has its own.
+
     ``tool_embedder`` and ``tool_vectors`` control vector ranking for connected MCP servers' tool manuals under
     ``/mcp`` (by default using the root storage's embedder when ``tool_vectors`` is true); manuals under ``/bin``
     are stored files of the root storage and are embedded by the storage's own index pass.
 
     A ``storage`` that cannot be read or is a kernel, a reranker with no ``rerank`` method, a ``log`` or ``log_text``
     that is not a ``bool``, or a ``log_lifetime`` that is neither a ``timedelta`` nor ``None`` raises ``TypeError``. A
-    ``deny_ops`` that masks a read operation, a ``shell_budgets`` that names no budget or no count, or a
-    ``log_lifetime`` not above zero raises ``ValueError``. A router serves one event loop: from a second, a line that
-    waits its turn raises ``RuntimeError``.
+    ``deny_ops`` that masks a read operation, a ``shell_budgets`` that names no budget or no count, a ``tool_places``
+    that is no whole number from 1, or a ``log_lifetime`` not above zero raises ``ValueError``. A router serves one
+    event loop: from a second, a line that waits its turn raises ``RuntimeError``.
 
     Every verb takes ``authority``, which names the caller. With none, the caller is
     ``default_authority``, or else the anonymous caller. Every verb returns an :class:`Outcome` of its
@@ -650,6 +660,7 @@ class AsyncVirtualFileSystem(Kernel):
         default_authority: Authority | None = None,
         policies: Iterable[Policy] = (),
         shell_budgets: Mapping[str, int] | None = None,
+        tool_places: int = TOOL_WORKERS,
         log: bool = True,
         log_text: bool = True,
         log_lifetime: timedelta | None = LOG_LIFETIME,
@@ -679,7 +690,7 @@ class AsyncVirtualFileSystem(Kernel):
         self._policies = PolicySet.from_policies(policies)
         self._tool_lock = threading.Lock()
         self._catalogue: Catalogue = shipped_catalogue()
-        self._tool_places = ToolPlaces()
+        self._tool_places = ToolPlaces(tool_places)
         self._left_tool_tasks = LeftToolTasks()
         self.name = name
         self.title = title
@@ -4192,6 +4203,7 @@ class AsyncVirtualFileSystem(Kernel):
             runtime = ToolExecRuntime(
                 fs=self,
                 places=self._tool_places,
+                turns=self._lines.turns,
                 left_tasks=self._left_tool_tasks,
                 default_deadline_ms=self.shell_deadline_ms(),
                 hop_budget=self._hop_budget_default,

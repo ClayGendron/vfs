@@ -55,8 +55,8 @@ short-lived thread each slice of a line runs on, started by the extension
 from a shell pool worker with a stack of the module's own size; and the
 daemon thread each admitted plain host tool call (or offloaded large tool
 check or return conversion) runs on, bounded per file system by
-:class:`ToolPlaces` (:data:`TOOL_WORKERS`, 32) and started by
-:func:`run_in_tool_thread`.
+:class:`ToolPlaces` (:data:`TOOL_WORKERS`, 32, unless its host sets
+``tool_places``) and started by :func:`run_in_tool_thread`.
 
 Across a fork, a child forgets the inherited pools and makes each anew
 on its first hop to it, and resets every live :class:`ToolPlaces` count to
@@ -111,7 +111,7 @@ OFFLOAD_WORKERS: Final = os.cpu_count() or 1
 # work that releases the GIL, and wider only oversubscribes.
 SHELL_WORKERS: Final = os.cpu_count() or 1
 
-# Concurrent plain host tool threads (and offloaded tool checks/conversions) admitted per file system.
+# Concurrent plain host tool threads (and offloaded tool checks/conversions) a file system admits by default.
 TOOL_WORKERS: Final = 32
 
 # Bytes of bodies one hop holds at once: content is fetched, matched or
@@ -382,20 +382,29 @@ class ToolNotStartedError(TimeoutError):
 class ToolPlaces:
     """Loop-independent count of concurrent plain tool threads admitted for one file system.
 
+    ``limit`` is how many places there are, the host's ``tool_places``. One that is no whole number
+    from 1, a ``bool`` among them, raises ``ValueError``.
+
     Places are handed out first-come: a place given back goes straight to the
     longest live waiter, whatever its loop, so a newcomer never takes a place
     while a waiter is queued, and a woken waiter never queues again. A waiter
-    that leaves by its deadline or by cancellation drops out of the queue, and
-    passes on a place handed to it before it ran. A place handed to a waiter
-    whose loop closed before it ran is taken back by the next acquire or release.
+    beneath a :class:`PlaceBorrow` lease waits for the lent place too, and takes
+    the one that comes first. A waiter that leaves by its deadline or by
+    cancellation drops out of the queue, and passes on a place handed to it
+    before it ran. A place handed to a waiter whose loop closed before it ran is
+    taken back by the next acquire or release.
 
     Guarded by its own lock so a file system may be used from one event loop
     after another, and tracked weakly so a forked child resets every live
     instance to zero held places when parent threads vanish.
     """
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
+    def __init__(self, limit: int = TOOL_WORKERS) -> None:
+        if type(limit) is not int or limit < 1:
+            msg = f"tool_places is a whole number from 1, got {limit!r}: with no place no plain tool would ever run"
+            raise ValueError(msg)
+        self.limit = limit
+        self.lock = threading.Lock()
         self._held = 0
         self._waiters: deque[_ToolWaiter] = deque()
         self._handed: list[_ToolWaiter] = []
@@ -405,28 +414,36 @@ class ToolPlaces:
     @property
     def held_count(self) -> int:
         """Number of tool thread places currently held, counting those handed to a waiter not yet woken."""
-        with self._lock:
+        with self.lock:
             return self._held
 
     @property
     def waiting_count(self) -> int:
         """Number of callers currently queued waiting for a place."""
-        with self._lock:
+        with self.lock:
             return len(self._waiters)
 
-    async def acquire(self, deadline: Deadline) -> bool:
-        """Acquire one place within *deadline*, after every caller already waiting; ``False`` on timeout."""
+    async def acquire(self, deadline: Deadline, lease: PlaceBorrow | None = None) -> ToolPlaces | PlaceBorrow | None:
+        """Acquire a place within *deadline*: the one *lease* lends where that is free, else one of these.
+
+        Returns what the place is given back to, by its ``release``, or ``None`` on timeout. With neither
+        free the caller waits for both, after every caller already waiting for each, and takes the first.
+        """
         loop = asyncio.get_running_loop()
         self._reclaim_stranded()
-        with self._lock:
-            if self._held < TOOL_WORKERS:
+        with self.lock:
+            if lease is not None and lease.claim():
+                return lease
+            if self._held < self.limit:
                 self._held += 1
-                return True
+                return self
             remaining = deadline.remaining()
             if remaining is not None and remaining <= 0:
-                return False
-            waiter = _ToolWaiter(loop, loop.create_future())
+                return None
+            waiter = _ToolWaiter(loop, loop.create_future(), lease)
             self._waiters.append(waiter)
+            if lease is not None:
+                lease.root.waiters.append(waiter)
         try:
             if remaining is None:
                 await waiter.future
@@ -434,65 +451,91 @@ class ToolPlaces:
                 await asyncio.wait_for(asyncio.shield(waiter.future), timeout=remaining)
         except TimeoutError:
             self._leave(waiter)
-            return False
+            return None
         except BaseException:
             self._leave(waiter)
             raise
-        with self._lock:
+        with self.lock:
             self._handed.remove(waiter)
-        return True
+        return waiter.source
 
     def release(self) -> None:
         """Hand one held place to the longest live waiter, or return it to the count when none waits."""
         self._reclaim_stranded()
         self._hand_on()
 
-    def _hand_on(self) -> None:
-        """Pass one held place to the front live waiter, skipping waiters whose loop closed or who left."""
+    def take_back(self, lease: PlaceBorrow) -> None:
+        """Hand the place *lease* lent to the longest live waiter beneath it, or end the loan when none waits."""
+        if self._hand_on(lease):
+            return
+        with self.lock:
+            give_back, lease.give_back = lease.give_back, None
+        if give_back is not None:
+            give_back()
+
+    def _hand_on(self, lease: PlaceBorrow | None = None) -> bool:
+        """Pass one held place, or the one *lease* lent, to its front live waiter; ``False`` where none waits.
+
+        A waiter whose loop closed or who left is dropped. One whose lease has ended leaves the
+        queue of the lent place alone, and keeps its turn in the queue of the file system's places.
+        """
         while True:
-            with self._lock:
+            with self.lock:
+                queue = self._waiters if lease is None else lease.waiters
                 waiter = None
-                while self._waiters and waiter is None:
-                    front = self._waiters.popleft()
-                    if not (front.loop.is_closed() or front.future.done()):
+                while queue and waiter is None:
+                    front = queue.popleft()
+                    if not (front.loop.is_closed() or front.future.done()) and (lease is None or front.may_borrow()):
                         waiter = front
                 if waiter is None:
-                    self._held = max(0, self._held - 1)
-                    return
-                waiter.granted = True
+                    if lease is None:
+                        self._held = max(0, self._held - 1)
+                    else:
+                        lease.active = False
+                    return False
+                self._unqueue(waiter)
+                waiter.source = self if lease is None else lease
                 self._handed.append(waiter)
             try:
                 waiter.loop.call_soon_threadsafe(_wake_tool_waiter, waiter.future)
             except RuntimeError:  # pragma: no cover - loop closed between is_closed() and call_soon_threadsafe
-                with self._lock:
+                with self.lock:
                     self._handed.remove(waiter)
                 continue
-            return
+            return True
 
     def _leave(self, waiter: _ToolWaiter) -> None:
-        """Take *waiter* out of the queue, passing on the place if one was already handed to it."""
-        with self._lock:
-            if not waiter.granted:
-                with suppress(ValueError):
-                    self._waiters.remove(waiter)
+        """Take *waiter* out of its queues, passing on the place if one was already handed to it."""
+        with self.lock:
+            source = waiter.source
+            if source is None:
+                self._unqueue(waiter)
                 return
             if waiter not in self._handed:  # its loop closed and the place was already taken back
                 return
             self._handed.remove(waiter)
-        self._hand_on()
+        source.release()
+
+    def _unqueue(self, waiter: _ToolWaiter) -> None:
+        """Take *waiter* out of each queue it stands in; the lock is held."""
+        lent = () if waiter.lease is None else (waiter.lease.root.waiters,)
+        for queue in (self._waiters, *lent):
+            with suppress(ValueError):
+                queue.remove(waiter)
 
     def _reclaim_stranded(self) -> None:
         """Pass on every place handed to a waiter whose loop closed before the waiter could run."""
-        with self._lock:
+        with self.lock:
             stranded = [w for w in self._handed if w.loop.is_closed()]
             for waiter in stranded:
                 self._handed.remove(waiter)
-        for _ in stranded:
-            self._hand_on()
+        for waiter in stranded:
+            assert waiter.source is not None
+            waiter.source.release()
 
     def _reset_after_fork(self) -> None:  # pragma: no cover - runs only in a forked child
         """Reset lock, held count, and waiters in a forked child where no parent thread runs."""
-        self._lock = threading.Lock()
+        self.lock = threading.Lock()
         self._held = 0
         self._waiters = deque()
         self._handed = []
@@ -502,51 +545,57 @@ class PlaceBorrow:
     """Single-borrow lease on one held :class:`ToolPlaces` slot while its owning plain thread is blocked.
 
     A lease with a *parent* is the hop of an ``async`` tool body: it lends its parent's slot to
-    the body's nested plain calls, one at a time, until it is revoked as the body ends. A slot
-    the owner retires while it is lent goes back when the borrower releases it, never twice.
+    the body's nested plain calls, one at a time, until it is revoked as the body ends. The first
+    lease of the chain, its ``root``, holds the slot's state: whether it is lent, and who waits for
+    it. A slot the owner retires while it is lent goes back when the borrower releases it, never
+    twice. Everything here is guarded by the lock of *places*.
     """
 
-    __slots__ = ("_active", "_give_back", "_lock", "_revoked", "parent", "places")
+    __slots__ = ("active", "give_back", "parent", "places", "revoked", "root", "waiters")
 
     def __init__(self, places: ToolPlaces, parent: PlaceBorrow | None = None) -> None:
         self.places = places
         self.parent = parent
-        self._lock = threading.Lock()
-        self._active = False
-        self._revoked = False
-        self._give_back: Callable[[], None] | None = None
+        self.root: PlaceBorrow = self if parent is None else parent.root
+        self.revoked = False
+        self.active = False
+        self.give_back: Callable[[], None] | None = None
+        self.waiters: deque[_ToolWaiter] = deque()
+
+    def live(self) -> bool:
+        """Whether neither this lease nor one above it has ended; the lock is held."""
+        lease: PlaceBorrow | None = self
+        while lease is not None and not lease.revoked:
+            lease = lease.parent
+        return lease is None
+
+    def claim(self) -> bool:
+        """Claim the slot if it is still live and not lent to another call; the lock is held."""
+        if self.root.active or not self.live():
+            return False
+        self.root.active = True
+        return True
 
     def try_acquire(self) -> bool:
         """Claim the borrowed slot if it is still live and not currently borrowed by another thread."""
-        with self._lock:
-            if self._revoked or self._active:
-                return False
-            if self.parent is not None and not self.parent.try_acquire():
-                return False
-            self._active = True
-            return True
+        with self.places.lock:
+            return self.claim()
 
     def release(self) -> None:
-        """Return the borrowed slot, giving the owner's place back if the owner retired meanwhile."""
-        with self._lock:
-            self._active = False
-            give_back, self._give_back = self._give_back, None
-        if self.parent is not None:
-            self.parent.release()
-        if give_back is not None:
-            give_back()
+        """Return the borrowed slot, to a call that waits beneath the lease or to an owner that retired meanwhile."""
+        self.places.take_back(self.root)
 
     def revoke(self) -> None:
         """Prevent any further borrowing once the owner has finished or its body has ended."""
-        with self._lock:
-            self._revoked = True
+        with self.places.lock:
+            self.revoked = True
 
     def retire(self, give_back: Callable[[], None]) -> None:
         """Revoke the lease and run *give_back* now, or when the slot's current borrower releases it."""
-        with self._lock:
-            self._revoked = True
-            if self._active:
-                self._give_back = give_back
+        with self.places.lock:
+            self.revoked = True
+            if self.active:
+                self.give_back = give_back
                 return
         give_back()
 
@@ -600,9 +649,11 @@ async def run_in_tool_thread(
     holds an active, unborrowed :class:`PlaceBorrow` lease on *places* (entered
     via :func:`held_tool_place`, or forwarded through an ``async`` body by
     :func:`forwarded_tool_place`), one nested plain call at a time borrows that
-    place without awaiting a second slot; concurrent calls from spawned threads
-    acquire their own slots from *places*. *lends* is the lease *work* lends to
-    its own nested calls: the slot goes back only once no nested call borrows it.
+    place without awaiting a second slot. Concurrent calls from spawned threads
+    acquire their own slots from *places*, and one that finds none free runs on
+    whichever comes first, a slot or the lent place. *lends* is the lease *work*
+    lends to its own nested calls: the slot goes back only once no nested call
+    borrows it.
 
     Raises :class:`ToolNotStartedError`, a ``TimeoutError``, if *deadline*
     passes before *work* got a place, and ``TimeoutError`` if it passes while
@@ -613,22 +664,16 @@ async def run_in_tool_thread(
     late value to *on_drop* if provided) and logged at ``DEBUG`` on *logger*.
     """
     lease = _nearest_lease(_HELD_TOOL_PLACES.get(), places)
-    borrowed = lease if (lease is not None and lease.try_acquire()) else None
-
-    def _give_back() -> None:
-        if borrowed is not None:
-            borrowed.release()
-        else:
-            places.release()
+    place = await places.acquire(deadline, lease)
+    if place is None:
+        raise ToolNotStartedError
 
     def _release_place() -> None:
         if lends is None:
-            _give_back()
+            place.release()
         else:
-            lends.retire(_give_back)
+            lends.retire(place.release)
 
-    if borrowed is None and not await places.acquire(deadline):
-        raise ToolNotStartedError
     remaining = deadline.remaining()
     if remaining is not None and remaining <= 0:
         _release_place()
@@ -694,14 +739,24 @@ def _nearest_lease(held: tuple[PlaceBorrow, ...], places: ToolPlaces) -> PlaceBo
 
 
 class _ToolWaiter:
-    """One queued waiter awaiting a :class:`ToolPlaces` slot on its own event loop; *granted* once handed one."""
+    """One queued waiter for a :class:`ToolPlaces` slot on its own event loop, or for the one *lease* lends.
 
-    __slots__ = ("future", "granted", "loop")
+    ``source`` is what the place is given back to, once one was handed to it.
+    """
 
-    def __init__(self, loop: asyncio.AbstractEventLoop, future: asyncio.Future[None]) -> None:
+    __slots__ = ("future", "lease", "loop", "source")
+
+    def __init__(
+        self, loop: asyncio.AbstractEventLoop, future: asyncio.Future[None], lease: PlaceBorrow | None = None
+    ) -> None:
         self.loop = loop
         self.future = future
-        self.granted = False
+        self.lease = lease
+        self.source: ToolPlaces | PlaceBorrow | None = None
+
+    def may_borrow(self) -> bool:
+        """Whether the lease it waits beneath still lends; the lock of its places is held."""
+        return self.lease is not None and self.lease.live()
 
 
 class _ThreadOutcome(NamedTuple):

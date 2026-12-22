@@ -10,7 +10,6 @@ from sqlalchemy import select
 
 import vfs.base as base_module
 import vfs.catalogue as catalogue_module
-import vfs.offload as offload_module
 from tests.support.base_doubles import RecorderStorage
 from vfs import (
     AsyncVirtualFileSystem,
@@ -1065,11 +1064,11 @@ async def test_a_close_while_a_policy_is_asked_is_refused_as_closed(words: list[
 async def test_a_close_while_a_call_waits_for_a_tool_place_enters_no_body(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
     if name == "awaited":  # an async body takes no place, so its call waits for the place of its check
         monkeypatch.setattr(catalogue_module, "TOOL_CHECK_OFFLOAD_VALUES", 1)
     fs, _storage, entered = await _closing_file_system()
     places = fs._tool_places
+    monkeypatch.setattr(places, "limit", 1)
     assert await places.acquire(Deadline.never())
     running = asyncio.create_task(fs.exec(f"/bin/{name}", []))
     while not places.waiting_count and not running.done():
