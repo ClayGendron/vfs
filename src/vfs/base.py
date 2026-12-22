@@ -3788,9 +3788,10 @@ class AsyncVirtualFileSystem(Kernel):
         called.
 
         A registered :term:`tool` at ``/bin/<name>`` is run by the kernel for any caller who holds
-        ``read`` at that path, the rung ``exec`` asks of everything it runs. Words are bound to the tool's
-        schema by one table of options, operands, and ``@path`` file reads (read as the caller from
-        ``cwd``), or bypassed via
+        ``read`` at that path, the rung ``exec`` asks of everything it runs. That right is read once, as the
+        call starts: a revoke, a posture or a removal that lands while the call waits for a policy or for a
+        thread is seen by the next call. Words are bound to the tool's schema by one table of options,
+        operands, and ``@path`` file reads (read as the caller from ``cwd``), or bypassed via
         ``arguments=``, ``["--json", text]``, or ``["--json", "-"]`` reading UTF-8 JSON from
         ``stdin``. Connected ``stdin`` on a word call is bound to the host-named ``stdin=``
         argument or the sole unset required argument whose type accepts input (text, base64, array,

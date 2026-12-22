@@ -301,6 +301,7 @@ A tool is a file at `/bin/<name>` of the root storage, of `text/plain` with the 
 ## Operational Notes
 
 - **Validators run before policies or approvals.** Any Pydantic validator (such as `AfterValidator`) on a tool's parameter runs for every caller who holds `read` before host policies or approvals are asked. Keep validators pure, side-effect-free, and non-blocking.
+- **The right to run a tool is read once, as the call starts.** A grant revoked, a posture changed or a tool removed while a call waits for a policy or for a thread does not stop that call. The caller's next call sees it.
 - **Do not block the event loop.** An `async def` tool body or a validator that performs blocking work without awaiting holds the kernel's event loop — and every call on that file system — until it returns.
 - **Cancellation on the blocking face.** On `VirtualFileSystem`, `close()` waits for cancelled tasks on its background loop thread. An `async def` tool body that catches `asyncio.CancelledError` and never returns will hold `VirtualFileSystem.close()` open.
 - **Do not send secrets as tool arguments.** The [call log](../reference/call-log.md) keeps the arguments passed to `exec` (as given in `args` or `arguments=`) for the log's lifetime, including refused calls.
