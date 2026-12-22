@@ -72,7 +72,7 @@ from vfs.views import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
     from vfs.authority import Authority
     from vfs.cursor import Cursor
@@ -199,7 +199,8 @@ async def answer_mcp_search(
         if any(error.is_fatal for error in errors):
             return Ranking(ops=("search",), errors=errors)
         snaps = {name: (owner, owner.snapshot) for name, owner in sorted(servers.items())}
-        chosen = _search_candidates(snaps, roots, whole=above or MCP_HEAD in roots)
+        whole = above or MCP_HEAD in roots
+        chosen = _search_candidates(snaps, roots, whole=whole)
         if chosen and (filters.admissions or filters.exclusions or filters.ext or filters.ext_not):
             faces = [leaf.face for _name, leaf in chosen]
             deadline = vfs_deadline.Deadline.after(vfs_deadline.WALL_TIME_BUDGET)
@@ -222,16 +223,18 @@ async def answer_mcp_search(
     except Exception as exc:
         failed = classified(ErrorKind.unavailable, MCP_HEAD, detail=f"the rights question failed: {type(exc).__name__}")
         return refused("search", failed)
+    named = frozenset(roots)
     parts: list[ManualPart] = []
     searched: list[tuple[ServerSource, ServerSnapshot]] = []
     for name in dict.fromkeys(name for name, _leaf in chosen):
         owner, snap = snaps[name]
         index = snap.search_index.index
         assert index is not None
+        every = _shown_every_tool(snap, named, rungs, who, whole=whole)
         readable = {
             index.positions[leaf.face]: LEVEL_RANK[rungs[leaf.seam]] >= _RUN_RANK
             for leaf_name, leaf in chosen
-            if leaf_name == name and LEVEL_RANK[rungs[leaf.seam]] >= _READ_RANK and _shown(snap, rungs, who)
+            if leaf_name == name and LEVEL_RANK[rungs[leaf.seam]] >= _READ_RANK and (every or leaf.face in named)
         }
         if not readable:
             continue
@@ -283,13 +286,25 @@ def _anonymous_seams(snaps: Mapping[str, tuple[ServerSource, ServerSnapshot]], n
     return (snap.server_seam, snap.subdir_seam("tools"))
 
 
-def _shown(snap: ServerSnapshot, rungs: Mapping[Path, Rung], who: Authority) -> bool:
-    """Whether *who* may be shown *snap*'s tools at all: always for a named caller, by the directories otherwise."""
+def _shown_every_tool(
+    snap: ServerSnapshot, roots: Collection[Path], rungs: Mapping[Path, Rung], who: Authority, *, whole: bool
+) -> bool:
+    """Whether a directory the search names shows *who* every tool of *snap*: always, for a named caller.
+
+    An anonymous caller must read each directory from the one named down to ``tools``, as a ``grep`` of it
+    asks. *whole* names ``/mcp`` itself. A tool named by its own path is not judged here.
+    """
     if not who.is_anonymous:
         return True
-    return all(
-        LEVEL_RANK[rungs[seam]] >= _READ_RANK for seam in (MCP_SEAM_HEAD, snap.server_seam, snap.subdir_seam("tools"))
-    )
+    tools = snap.subdir_seam("tools")
+    roads: list[tuple[Path, ...]] = []
+    if whole:
+        roads.append((MCP_SEAM_HEAD, snap.server_seam, tools))
+    if snap.server_dir in roots:
+        roads.append((snap.server_seam, tools))
+    if snap.subdir_dir("tools") in roots:
+        roads.append((tools,))
+    return any(all(LEVEL_RANK[rungs[seam]] >= _READ_RANK for seam in road) for road in roads)
 
 
 async def _judge_faces(

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests.mcp_servers.test_directory import ALICE, SYSTEM, FakeOwner, _install_fake
+from tests.mcp_servers.test_directory import ALICE, ANON, SYSTEM, FakeOwner, _install_fake
 from vfs import AsyncVirtualFileSystem
 from vfs.mcp_servers.snapshot import ServerSnapshot, build_snapshot
 
@@ -112,6 +112,44 @@ async def test_the_filters_choose_at_mcp_what_they_choose_among_stored_files(ver
         assert sum(bool(stored) for _connected, stored in answered.values()) > len(answered) // 2, (
             "the table is no void"
         )
+    finally:
+        await fs.close()
+
+
+@pytest.mark.parametrize("closed", [None, "/maps", "/maps/tools", "/maps/tools/geocode"])
+async def test_an_anonymous_search_is_shown_what_a_grep_of_the_same_root_is_shown(closed: str | None) -> None:
+    """With no name, by the directories at and beneath the root named; and as stored files where all above is open."""
+    fs = await _tree_twice()
+
+    async def _shown(verb: str, head: str, roots: Sequence[str]) -> tuple[list[str], list[tuple[str, str]]]:
+        paths = [head + root for root in roots]
+        if verb == "grep":
+            found = await fs.grep("coordinates", paths=paths, output_mode="files", authority=ANON)
+        else:
+            found = await fs.search("coordinates", paths=paths, limit=50, authority=ANON)
+        refused = [(error.kind, str(error.path).removeprefix(head)) for error in found.errors]
+        return sorted(str(path).removeprefix(head) for path in found.paths), refused
+
+    try:
+        if closed is not None:
+            for head in (CONNECTED, STORED):
+                assert (await fs.set_posture(head + closed, "none", authority=SYSTEM)).success
+        for roots in ROOTS:
+            shown = await _shown("search", CONNECTED, roots)
+            grepped, refused = await _shown("grep", CONNECTED, roots)
+            assert shown[1] == refused and (refused or shown[0] == grepped), roots
+            above_is_open = closed is None or all(not (root + "/").startswith(closed + "/") for root in roots)
+            assert not above_is_open or shown == await _shown("search", STORED, roots), roots
+
+        assert (await fs.set_posture("/mcp", "none", authority=SYSTEM)).success
+        assert (await fs.set_posture("/mcp/maps", "read", authority=SYSTEM)).success
+        for roots in (["/maps"], ["/maps/tools"], ["/maps/tools/geocode"], ["/maps/prompts", "/maps/tools/geocode"]):
+            shown = await _shown("search", CONNECTED, roots)
+            assert shown == await _shown("grep", CONNECTED, roots), roots
+            assert closed not in (None, "/maps") or "/maps/tools/geocode" in shown[0], roots
+        for paths in (["/mcp"], ["/"], None):
+            nothing = await fs.search("coordinates", paths=paths, authority=ANON)
+            assert not [path for path in nothing.paths if str(path).startswith("/mcp/")], paths
     finally:
         await fs.close()
 
