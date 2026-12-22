@@ -8,12 +8,20 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from tests.mcp_servers.test_directory import FakeOwner, _install_fake, _maps_snapshot
+from tests.support.embedding_doubles import ScriptedProvider
 from tests.support.mcp_http import RecordingServer, json_reply, ok
 from tests.support.per_caller import CountingStore
 from tests.support.scripted_embedder import Scripted
 from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal
 from vfs.embedding import HashEmbeddingProvider
-from vfs.manual_search import MCP_EMBED_FLOOR_MS, IndexCell, ServerBudget, manual_facts
+from vfs.manual_search import (
+    EMBED_RETRY_LAST_S,
+    MCP_EMBED_FLOOR_MS,
+    IndexCell,
+    ManualFacts,
+    ServerBudget,
+    manual_facts,
+)
 from vfs.mcp_servers import fanout as fanout_module
 from vfs.mcp_servers import transport as transport_module
 from vfs.results import ErrorKind, Ranking, Severity
@@ -86,10 +94,81 @@ async def test_a_peers_manual_is_bounded_in_what_is_embedded(caplog: pytest.LogC
     ]
     assert all(secret not in record.getMessage() for record in caplog.records)
     budget.vectors.keep({tools[1][1].key})
+    # A vector dropped with its snapshot gives nothing of the hour back.
     changed = [("tool0", manual_facts(f"{secret} again")), tools[1], tools[2]]
-    assert list(budget.pending(changed, IndexCell())) == [tools[2][1].key]
+    assert budget.pending(changed, IndexCell()) == {}
     now[0] = MCP_EMBED_FLOOR_MS / 1000.0
     assert list(budget.pending(changed, IndexCell())) == [changed[0][1].key]
+
+
+async def test_a_server_that_renames_its_tools_at_each_walk_is_sent_the_hours_texts_and_no_more() -> None:
+    """Mutant: keep the floor by the tool's name alone, or keep every name a server ever gave."""
+    now = [0.0]
+    provider = Scripted()
+    budget = ServerBudget("maps", provider, limit=50, clock=lambda: now[0])
+    floor = MCP_EMBED_FLOOR_MS / 1000.0
+
+    async def walk(turn: int) -> None:
+        tools = [(f"walk{turn}_{n}", manual_facts(f"walk {turn} tool {n}")) for n in range(20)]
+        budget.vectors.keep({facts.key for _name, facts in tools})
+        budget.vectors.want(lambda: budget.pending(tools, IndexCell()))
+        await budget.vectors.settled()
+
+    for turn in range(6):
+        now[0] = turn * 60.0
+        await walk(turn)
+    assert len(provider.documents) == 50
+    # The first walk's 20 texts are an hour old, and the later walks' 30 are not.
+    now[0] = floor
+    await walk(6)
+    assert len(provider.documents) == 70
+    await walk(7)
+    assert len(provider.documents) == 70
+    assert len(budget._embedded_at) == 50
+
+
+async def test_a_tool_whose_text_changed_waits_its_own_hour_where_the_servers_has_room() -> None:
+    now = [0.0]
+    budget = ServerBudget("maps", HashEmbeddingProvider(8), limit=9, clock=lambda: now[0])
+    first = [("tool0", manual_facts("before"))]
+    budget.vectors.want(lambda: budget.pending(first, IndexCell()))
+    await budget.vectors.settled()
+    changed = [("tool0", manual_facts("after")), ("tool1", manual_facts("new"))]
+    assert list(budget.pending(changed, IndexCell())) == [changed[1][1].key]
+    now[0] = MCP_EMBED_FLOOR_MS / 1000.0
+    assert list(budget.pending(changed, IndexCell())) == [facts.key for _name, facts in changed]
+
+
+async def test_a_text_the_embedder_refuses_counts_as_one_sent_and_a_failed_request_as_none() -> None:
+    """Mutant: count what is held alone, which lets a server's refused texts be sent at every search."""
+    now = [0.0]
+    provider = ScriptedProvider(token_of=len, real_input_tokens=50)
+    budget = ServerBudget("maps", provider, limit=2, clock=lambda: now[0])
+    refused, changed = manual_facts("the peer's words " * 8), manual_facts("the peer's other words " * 8)
+    tools = [("tool0", refused), ("tool1", manual_facts("short")), ("tool2", manual_facts("late"))]
+
+    async def search(asked: list[tuple[str, ManualFacts]]) -> int:
+        """Search once more at this instant, and answer how many requests it made."""
+        before = len(provider.calls)
+        budget.vectors.want(lambda: budget.pending(asked, IndexCell()))
+        await budget.vectors.settled()
+        return len(provider.calls) - before
+
+    # The two of them, the refused one alone, the fixed text, and the other.
+    assert await search(tools) == 4
+    assert len(budget.vectors) == 1
+    for turn in range(1, 60):
+        now[0] = turn * 60.0
+        assert await search([*tools, ("tool0", changed)]) == 0
+    # A request that failed whole embedded nothing: the texts are sent again after the provider's wait.
+    failing = ScriptedProvider(failures=[OSError(), OSError()])
+    lost = ServerBudget("maps", failing, limit=2, clock=lambda: now[0])
+    for turn in range(3):
+        now[0] += EMBED_RETRY_LAST_S
+        walked = [("tool0", manual_facts(f"text {turn}"))]
+        lost.vectors.want(lambda walked=walked: lost.pending(walked, IndexCell()))
+        await lost.vectors.settled()
+    assert (len(failing.calls), len(lost.vectors), lost._sent) == (3, 1, {})
 
 
 async def test_a_search_starts_a_due_walk_and_does_not_wait() -> None:

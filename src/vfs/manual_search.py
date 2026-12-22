@@ -47,7 +47,7 @@ TOOL_REGION_BYTES: Final = 4096
 """The most bytes of a manual a hit carries and a vector is made from, cut at a line end."""
 
 MCP_EMBED_MANUALS: Final = 4096
-"""The most distinct region texts of one connected server that hold a vector."""
+"""The most distinct region texts of one connected server that hold a vector, and the most sent in one floor."""
 
 MCP_EMBED_FLOOR_MS: Final = 3_600_000
 """The least time between two embeddings of one server's tool, by its name, in milliseconds."""
@@ -423,7 +423,11 @@ class ManualVectors:
 
 class ServerBudget:
     """What one connected server's manuals may cost the embedder: at most ``MCP_EMBED_MANUALS`` texts held,
-    and a tool whose text changed embedded again no sooner than ``MCP_EMBED_FLOOR_MS`` after its name was.
+    as many sent within one ``MCP_EMBED_FLOOR_MS``, and a tool whose text changed embedded again no sooner
+    than that after its name was. A name older than the floor is forgotten.
+
+    A text counts as sent once the embedder has embedded it or refused it. A request that failed whole
+    counts for none of its texts: the provider's own wait bounds how often it is made.
 
     A text held back is counted, and a ``WARNING`` that names the server and the count is logged each time
     the count of one snapshot's texts held back changes to one that is not zero; it carries no text the
@@ -454,13 +458,16 @@ class ServerBudget:
         """
         out: dict[str, str] = {}
         skipped = 0
-        held = len(self.vectors)
         now = self._clock()
+        self._embedded_at = {name: at for name, at in self._embedded_at.items() if now < at + self._floor_s}
+        # What an earlier run was given and never answered is asked for anew here.
+        self._sent = {}
+        # A name is embedded once a floor, so the names kept are the texts sent within it.
+        spent = max(len(self.vectors), len(self._embedded_at))
         for name, facts in tools:
             if facts.key in out or self.vectors.held(facts.key) is not None:
                 continue
-            last = self._embedded_at.get(name)
-            if (last is not None and now < last + self._floor_s) or held + len(out) >= self._limit:
+            if name in self._embedded_at or spent + len(out) >= self._limit:
                 skipped += 1
                 continue
             out[facts.key] = facts.region
