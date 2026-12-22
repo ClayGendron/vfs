@@ -1296,11 +1296,14 @@ class StorageContract:
             )
             return [tuple(str(o.path) for o in (await call).rows) for call in calls]
 
-        assert await shown() == [("/.vfs/trash/d/a.txt",)] * 3
+        # /d was never deleted, so the tree alone names it, as the directory above the row.
+        row = "/.vfs/trash/d/a.txt"
+        once = [(row,), ("/.vfs/trash/d", row), (row,)]
+        assert await shown() == once
         assert (await storage.restore(path=Path("/d/a.txt"))).success is True
         aside = await storage.move(operations=[ResolvedPair(src=Path("/d/a.txt"), dest=Path("/d/three.txt"))])
         assert aside.success is True
-        assert await shown() == [("/.vfs/trash/d/a.txt",)] * 3
+        assert await shown() == once
         assert await _rows_at(storage, "/d/a.txt") == (0, 2)
 
     @needs("write", "delete", "move", "mkdir", "ls")
@@ -1326,6 +1329,39 @@ class StorageContract:
                 break
             after = page.next_after
         assert paged == expected
+
+    @needs("write", "delete", "stat", "ls", "tree")
+    async def test_a_path_above_a_deleted_row_is_a_directory_of_the_trash(self, storage: ConformanceBackend) -> None:
+        # Two files are deleted alone beneath a live /é; one name is another's directory with a byte below "/" after it.
+        made = [_file("/é/ü%_/ö.txt", "a"), _file("/é/ü%_.txt", "b"), _file("/é/ü%_/kept.txt", "c")]
+        assert (await storage.write(entries=made, parents=True)).success is True
+        for path in ("/é/ü%_/ö.txt", "/é/ü%_.txt"):
+            assert (await storage.delete(path=Path(path))).success is True
+        head = "/.vfs/trash"
+        for path in (f"{head}/é", f"{head}/é/ü%_"):
+            [row] = (await storage.stat(path=Path(path))).rows
+            assert (str(row.path), row.kind, row.populated) == (path, "directory", {"path", "kind"})
+        children = [f"{head}/é/ü%_", f"{head}/é/ü%_.txt"]
+        assert [str(o.path) for o in (await storage.ls(path=Path(f"{head}/é"))).rows] == children
+        first = await storage.ls(path=Path(f"{head}/é"), limit=1)
+        assert [str(o.path) for o in first.rows] == children[:1] and first.next_after == children[0]
+        rest = await storage.ls(path=Path(f"{head}/é"), after=first.next_after, limit=1)
+        assert [str(o.path) for o in rest.rows] == children[1:] and rest.next_after is None
+        beneath = [*children, f"{head}/é/ü%_/ö.txt"]
+        for root, expected in ((head, [f"{head}/é", *beneath]), (f"{head}/é", beneath)):
+            assert [str(o.path) for o in (await storage.tree(path=Path(root))).rows] == expected
+            paged: list[str] = []
+            after: Path | None = None
+            while True:
+                page = await storage.tree(path=Path(root), after=after, limit=1)
+                paged += [str(o.path) for o in page.rows]
+                if (after := page.next_after) is None:
+                    break
+            assert paged == expected
+        for ghost in (f"{head}/é/nope", f"{head}/é/ü"):
+            assert [(e.kind, e.path) for e in (await storage.stat(path=Path(ghost))).errors] == [
+                (ErrorKind.not_found, ghost)
+            ]
 
     @needs("write", "delete", "stat", "read", "ls", "tree", "glob", "grep")
     async def test_a_trash_view_row_reports_its_trash_path(self, storage: ConformanceBackend) -> None:

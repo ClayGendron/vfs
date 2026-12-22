@@ -592,7 +592,9 @@ async def test_shadowed_root_row_is_hidden_and_logged_once(
         e.kind for e in (await fs.restore("/trash/mcp/gone.md", to="/docs/escaped.md", authority=SYSTEM)).errors
     ] == [ErrorKind.invalid]
     assert (await fs.ls("/trash", authority=SYSTEM)).paths == ("/trash/docs/gone.md",)
-    assert (await fs.tree("/trash", authority=SYSTEM)).paths == ("/trash/docs/gone.md",)
+    assert (await fs.tree("/trash", authority=SYSTEM)).paths == ("/trash/docs", "/trash/docs/gone.md")
+    for above in ("/trash/mcp", "/trash/trash"):
+        assert [e.kind for e in (await fs.stat(above, authority=SYSTEM)).errors] == [ErrorKind.not_found]
     assert (await fs.glob("**", paths=("/trash",), authority=SYSTEM)).paths == ("/trash", "/trash/docs/gone.md")
     assert (await fs.grep("gone", paths=("/trash",), authority=SYSTEM)).paths == ()
     assert (await fs.search("gone", paths=("/trash",), authority=SYSTEM)).paths == ()

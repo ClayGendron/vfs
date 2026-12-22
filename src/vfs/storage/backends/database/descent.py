@@ -394,7 +394,7 @@ def outside_kept(entry: FromClause, profile: DialectProfile, kept: KeptApart) ->
     return [not_(or_(entry.c.path == root, descendants(entry.c.path, root, profile))) for root in kept.roots()]
 
 
-def descendant_filter(entry: Table, root: str, profile: DialectProfile) -> ColumnElement[bool]:
+def descendant_filter(entry: FromClause, root: str, profile: DialectProfile) -> ColumnElement[bool]:
     """Strict descendants of *root*, on the entry table's path."""
     return descendants(entry.c.path, root, profile)
 
@@ -454,7 +454,7 @@ def tombstoned_roots(entry: FromClause) -> ColumnElement[bool]:
 
 
 def liveness_filters(
-    entry: Table, profile: DialectProfile, *, include_meta: bool, trashed: bool = False
+    entry: FromClause, profile: DialectProfile, *, include_meta: bool, trashed: bool = False
 ) -> list[ColumnElement[bool]]:
     """Enumeration-scope predicates: the tombstone term, then meta hidden unless anchored inside it.
 
@@ -492,32 +492,25 @@ async def classify_unresolved(
     profile: DialectProfile,
     membership_budget: int,
     rows: Mapping[str, RowMapping],
-    gone: Mapping[str, RowMapping],
+    gone: Mapping[str, str],
     targets: Sequence[Path],
     view: Visibility | None,
 ) -> dict[Path, ResultError]:
     """The descent ladder for every target no row answered, walked on the side each addresses.
 
-    *rows* and *gone* are the point fetch of each side. The live side climbs the
+    *rows* is the point fetch of the live side, and *gone* the kind of each
+    path the trash shows the caller among the targets and their ancestors:
+    a deleted row's, or a directory above one. The live side climbs the
     live rows the view shows, and only its refusals ask the deleted side
     for the hint, at a row the view lets the caller list. The trash side
-    climbs the deleted rows it shows — admitted, or a directory on the
-    road to one — keyed at their view addresses beneath the synthesized
+    climbs *gone*, keyed at the view addresses beneath the synthesized
     heads, so the first missing component is named in the caller's own
     coordinates and a hidden row reads as an absent one.
     """
     if not targets:
         return {}
-    if view is None:
-        kinds = {path: row["kind"] for path, row in rows.items()}
-        viewed = {path: row["kind"] for path, row in gone.items()}
-    else:
-        kinds = await view.seen_kinds(session, rows)
-        viewed = {path: row["kind"] for path, row in gone.items() if view.shows(row)}
-        doors = [path for path, row in gone.items() if path not in viewed and row["kind"] == "directory"]
-        if doors:
-            viewed |= dict.fromkeys(await view.road(session, doors, trashed=True), "directory")
-    trash_kinds = _VIEW_HEADS | {TRASH_ROOT + path: kind for path, kind in viewed.items()}
+    kinds = {p: row["kind"] for p, row in rows.items()} if view is None else await view.seen_kinds(session, rows)
+    trash_kinds = _VIEW_HEADS | {TRASH_ROOT + path: kind for path, kind in gone.items()}
     misses = {target: classify_miss(target, trash_kinds) for target in targets if address_of(str(target)).trashed}
     live = [target for target in targets if target not in misses]
     plain = [classify_miss(target, kinds) for target in live]
@@ -563,7 +556,7 @@ def _with_hint(error: ResultError, found: Mapping[str, datetime]) -> ResultError
     return error.model_copy(update={"data": {**(error.data or {}), **trashed_hint(deleted_at, path=path)}})
 
 
-def _newest_id(entry: Table, path: ColumnElement[Any], owner: str | None = None) -> ColumnElement[Any]:
+def _newest_id(entry: FromClause, path: ColumnElement[Any], owner: str | None = None) -> ColumnElement[Any]:
     """The id of the newest deleted row at *path*, or the newest *owner* owns there: one ordered, limited select."""
     newest = entry.alias("newest")
     terms = [newest.c.path == path, newest.c.deleted_at.is_not(None)]

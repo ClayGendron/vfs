@@ -830,3 +830,129 @@ async def test_a_batch_that_names_a_path_live_and_through_the_trash_is_refused_a
         (ErrorKind.unauthenticated, "/docs/a.md"),
     }
     await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# A path above a deleted row is a directory of the trash
+# ---------------------------------------------------------------------------
+
+
+async def _drained(ask: Any, path: str, limit: int, **kwargs: Any) -> list[str]:
+    """Every path of a listing read ``limit`` rows a page, each page a success with no error."""
+    seen: list[str] = []
+    after: Path | None = None
+    while True:
+        page = await ask(path, after=after, limit=limit, **kwargs)
+        assert page.success and page.errors == [], page.errors
+        seen += [str(row.path) for row in page.rows]
+        if page.next_after is None:
+            return seen
+        after = page.next_after
+
+
+async def _make_roads_fs() -> AsyncVirtualFileSystem:
+    """``/a/top`` deleted whole beside a mount at ``/a/b``, and one file deleted alone far beneath a live ``/p``."""
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mount(InMemoryStorage(), "/a/b", parents=True, authority=SYSTEM)
+    for path in ("/a/top/data/x.md", "/p/q/r.md", "/p/q.txt", "/p/q/kept.md", "/a/b/in/deep/y.md"):
+        assert (await fs.write(path=path, content="needle", parents=True, authority=SYSTEM)).success
+    assert (await fs.delete("/a/top", cascade=True, authority=SYSTEM)).success
+    for path in ("/p/q/r.md", "/p/q.txt", "/a/b/in/deep/y.md"):
+        assert (await fs.delete(path, authority=SYSTEM)).success
+    return fs
+
+
+@pytest.mark.parametrize("who", [SYSTEM, ANN, ANON], ids=["system", "ann", "anonymous"])
+async def test_a_trash_path_above_a_deleted_row_is_a_bare_directory_to_every_reader(who: Authority) -> None:
+    """Mutant: answer it not_found, so ls and tree above a mount drop the outer rows and a scoped glob cannot page."""
+    fs = await _make_roads_fs()
+    whole = await fs.tree("/trash", authority=who)
+    assert whole.success and whole.errors == []
+    every = sorted(str(path) for path in whole.paths)
+    assert every == [
+        "/trash/a",
+        "/trash/a/b",
+        "/trash/a/b/in",
+        "/trash/a/b/in/deep",
+        "/trash/a/b/in/deep/y.md",
+        "/trash/a/top",
+        "/trash/a/top/data",
+        "/trash/a/top/data/x.md",
+        "/trash/p",
+        "/trash/p/q",
+        "/trash/p/q.txt",
+        "/trash/p/q/r.md",
+    ]
+    children = {
+        "/trash/a": ["/trash/a/b", "/trash/a/top"],
+        "/trash/a/b/in": ["/trash/a/b/in/deep"],
+        "/trash/a/top": ["/trash/a/top/data"],
+        "/trash/p": ["/trash/p/q", "/trash/p/q.txt"],
+        "/trash/p/q": ["/trash/p/q/r.md"],
+    }
+    for root, listed in children.items():
+        assert [row.kind for row in (await fs.stat(root, authority=who)).rows] == ["directory"]
+        assert [e.kind for e in (await fs.read(root, authority=who)).errors] == [ErrorKind.wrong_kind]
+        beneath = [path for path in every if path.startswith(root + "/")]
+        assert sorted(str(path) for path in (await fs.tree(root, authority=who)).paths) == beneath
+        assert [str(path) for path in (await fs.ls(root, authority=who)).paths] == listed
+        for limit in (1, 2):
+            assert await _drained(fs.tree, root, limit, authority=who) == beneath
+            assert await _drained(fs.ls, root, limit, authority=who) == listed
+        files = [path for path in beneath if path.endswith((".md", ".txt"))]
+        for found in (
+            await fs.glob("*.*", paths=(root,), authority=who),
+            await fs.grep("needle", paths=(root,), allow_scan=True, authority=who),
+        ):
+            assert found.errors == [] and sorted(str(path) for path in found.paths) == files
+    for limit in (1, 2, 5):
+        assert await _drained(fs.tree, "/trash", limit, authority=who) == every
+    batch = await fs.ls(paths=["/trash/p", "/p", "/trash/a/top"], authority=who)
+    assert batch.paths == ("/trash/p/q", "/trash/p/q.txt", "/p/q", "/trash/a/top/data")
+    # A path above nothing deleted is absent, blamed at the first part that is no directory of the trash.
+    for path, blamed in (("/trash/p/nope", "/trash/p/nope"), ("/trash/no/such", "/trash/no")):
+        assert [(e.kind, e.path) for e in (await fs.stat(path, authority=who)).errors] == [
+            (ErrorKind.not_found, blamed)
+        ]
+    await fs.close()
+
+
+@pytest.mark.parametrize("who", [ANN, ANON], ids=["ann", "anonymous"])
+async def test_a_road_of_the_trash_never_tells_of_a_deleted_row_the_caller_may_not_see(who: Authority) -> None:
+    """Mutant: probe the deleted rows without the caller's rights, and an absent path and a hidden one differ."""
+    fs = AsyncVirtualFileSystem()
+    for path in ("/s/open/x.md", "/s/shut/deep/y.md", "/t/shut/z.md"):
+        assert (await fs.write(path=path, content="needle", parents=True, authority=SYSTEM)).success
+    assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+    for path in ("/s/shut", "/t"):
+        assert (await fs.set_posture(path, "none", authority=SYSTEM)).success
+    for path in ("/s/open/x.md", "/s/shut/deep/y.md", "/t/shut"):
+        assert (await fs.delete(path, cascade=True, authority=SYSTEM)).success
+    assert (await fs.ls("/trash/s", authority=who)).paths == ("/trash/s/open",)
+    assert (await fs.tree("/trash/s", authority=who)).paths == ("/trash/s/open", "/trash/s/open/x.md")
+    assert (await fs.ls("/trash/s", authority=SYSTEM)).paths == ("/trash/s/open", "/trash/s/shut")
+    for hidden, absent in (("/trash/s/shut/deep", "/trash/s/shut/none"), ("/trash/t/shut", "/trash/t/none")):
+        for verb in (fs.stat, fs.ls, fs.tree, fs.read):
+            one, other = await verb(hidden, authority=who), await verb(absent, authority=who)
+            assert not one.success and one.model_dump_json().replace(hidden, absent) == other.model_dump_json()
+    await fs.close()
+
+
+async def test_the_roads_of_a_batch_are_one_question() -> None:
+    """Mutant: ask the deleted side once a path, and fifty misses cost fifty statements."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    for index in range(50):
+        assert (await fs.write(path=f"/d{index}/x.md", content="x", parents=True, authority=SYSTEM)).success
+        assert (await fs.delete(f"/d{index}/x.md", authority=SYSTEM)).success
+    # The caller's rights are read by the first call and kept.
+    assert (await fs.stat("/trash/d0", authority=ANN)).success
+    statements = recorded(storage)
+    counts: list[int] = []
+    for size in (1, 50):
+        statements.clear()
+        found = await fs.stat(paths=[f"/trash/d{index}" for index in range(size)], authority=ANN)
+        assert found.success and len(found.rows) == size
+        counts.append(len(statements.verbs()))
+    assert counts[0] == counts[1]
+    await fs.close()

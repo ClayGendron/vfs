@@ -154,6 +154,8 @@ LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
 LIVE_PATH_INDEX: Final = "ix_vfs_entries_live_path"
 # The live rows by name, in path order: a glob for one whole name seeks it and reads no other row.
 LIVE_NAME_INDEX: Final = "ix_vfs_entries_live_name"
+# The deleted rows alone, by path and then newest last: the children of a trash directory are read from it.
+TRASHED_PATH_INDEX: Final = "ix_vfs_entries_trashed_path"
 
 # ULIDs render as 26 Crockford-base32 characters.
 ULID_LENGTH: Final = 26
@@ -531,7 +533,7 @@ def build_vfs_tables(
         Index(LIVE_NAME_INDEX, "name", "path", **_on_side(trashed=False)),
         # The newest deleted row at a path is the last entry for it here, the generation breaking a tie,
         # and the second index leads to the newest one caller owns there.
-        Index("ix_vfs_entries_trashed_path", "path", "deleted_at", "name_generation", **_on_side(trashed=True)),
+        Index(TRASHED_PATH_INDEX, "path", "deleted_at", "name_generation", **_on_side(trashed=True)),
         Index(
             "ix_vfs_entries_trashed_owner_path",
             "path",

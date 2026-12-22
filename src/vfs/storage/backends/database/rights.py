@@ -77,7 +77,7 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
-from sqlalchemy import and_, column, delete, insert, or_, select, text, update, values
+from sqlalchemy import and_, column, delete, insert, or_, select, text, true, update, values
 
 from vfs.authority import (
     ANONYMOUS_NAME,
@@ -97,6 +97,7 @@ from vfs.storage.backends.database.descent import (
     classify_miss,
     descendant_filter,
     hinted,
+    liveness_filters,
     reached_deleted,
     rows_by_path,
     targets_with_ancestors,
@@ -175,6 +176,9 @@ the system actor needs no grant, and anonymous holds only the posture."""
 
 # Pieces per owner-arm unit: each is at most two binds and one OR level deep.
 _OWNER_PIECES_PER_UNIT: Final = 50
+
+# The binds a test of a deleted row spends beside the rights: the meta exclusion's three and one limit, with room.
+DELETED_TEST_BINDS: Final = 8
 
 # Subtree rows read per page when a subtree mutation must check each row.
 _SUBTREE_PAGE: Final = 1_000
@@ -666,7 +670,7 @@ def posture_wall_refusal() -> ResultError:
 
 
 def visibility_clauses(
-    entry: Table, rights: Rights, profile: DialectProfile, parameter_budget: int
+    entry: FromClause, rights: Rights, profile: DialectProfile, parameter_budget: int
 ) -> list[Clause] | None:
     """*rights* as OR-clauses on *entry*, each inside the budgets; ``None`` when every row passes.
 
@@ -808,6 +812,11 @@ class Visibility:
         clauses = self.clauses()
         return [stmt] if clauses is None else [stmt.where(clause.predicate) for clause in clauses]
 
+    def naming(self, entry: FromClause) -> list[ColumnElement[bool]]:
+        """The tests, one a statement, that admit a row of *entry* the caller may name: this view's ``list`` compile."""
+        clauses = visibility_clauses(entry, self._listing, self._profile, self._parameter_budget)
+        return [true()] if clauses is None else [clause.predicate for clause in clauses]
+
     async def road(self, session: AsyncSession, candidates: Iterable[str], *, trashed: bool = False) -> set[str]:
         """The *candidates* (directory paths) a row the caller may name lies beneath; the root always.
 
@@ -861,6 +870,38 @@ class Visibility:
             found = await rows_by_path(session, entry, roots, [entry.c.path], self._profile, budget, side=side)
             self._roots[trashed] = set(found)
         return self._roots[trashed]
+
+
+def deleted_shown(
+    row: FromClause, profile: DialectProfile, view: Visibility | None, *, include_meta: bool
+) -> list[ColumnElement[bool]]:
+    """The tests, one a statement, of a deleted *row* the trash names to this caller: the newest at its path.
+
+    Each spends at most half the membership budget and :data:`DELETED_TEST_BINDS` more.
+    """
+    sided = liveness_filters(row, profile, include_meta=include_meta, trashed=True)
+    return [and_(named, *sided) for named in ([true()] if view is None else view.naming(row))]
+
+
+async def trash_roads(
+    session: AsyncSession,
+    entry: Table,
+    profile: DialectProfile,
+    membership_budget: int,
+    candidates: set[str],
+    view: Visibility | None,
+) -> set[str]:
+    """The *candidates*, stored paths, that a deleted row the trash names to this caller lies beneath.
+
+    Such a path is a directory of the trash, shown as a bare name, whether
+    or not a directory was deleted there, and to every caller alike, the
+    system and anonymous among them. One above deleted rows the caller may
+    not name is none, so it answers as an absent path does.
+    """
+    row = entry.alias("r")
+    per_chunk = max(1, membership_budget // 2 - DELETED_TEST_BINDS)
+    tests = deleted_shown(row, profile, view, include_meta=False)
+    return await _beneath(session, entry, profile, per_chunk, row, tests, candidates)
 
 
 # ---------------------------------------------------------------------------
@@ -1589,7 +1630,7 @@ def _size(value: object, seen: set[int]) -> int:
     return sys.getsizeof(value)
 
 
-def _units(entry: Table, rights: Rights, bind_cap: int) -> list[Clause]:
+def _units(entry: FromClause, rights: Rights, bind_cap: int) -> list[Clause]:
     """The everyone units, one unit per piece of the spans, and per slice of each owner arm's pieces under *bind_cap*.
 
     The everyone unit is the level alone; with holes in the rights it is
