@@ -1,6 +1,6 @@
 """Real runs of Python from the one image, over the caller's files: what a script finds, imports, leaves and costs.
 
-No two of its runs are alive at once in one worker: each holds from 475 to 750 MiB of the machine.
+No two of its runs are alive at once in one worker: each holds from 240 to 512 MiB of the machine.
 """
 
 from __future__ import annotations

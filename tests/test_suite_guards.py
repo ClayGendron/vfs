@@ -30,7 +30,6 @@ from pathlib import Path
 from typing import Final, cast
 
 import pytest
-import wasiverse
 import yaml
 
 from tests.conftest import (
@@ -44,6 +43,7 @@ from tests.conftest import (
     _engine_leg_without_url,
     hang_grace,
 )
+from tests.support.programs import binary_in
 from vfs import Authority
 from vfs import base as base_module
 from vfs import fanout as fanout_module
@@ -599,7 +599,7 @@ def _asserts(name: str) -> bool:
 
 def _a_store_with_jq_alone(folder: Path) -> Path:
     """A program store whose one file stands where jq's binary does: enough to be present, never enough to run."""
-    binary = folder / f"wasiverse-v{wasiverse.__version__}" / "jq" / "jq.wasm"
+    binary = binary_in(folder, "jq")
     binary.parent.mkdir(parents=True)
     binary.write_bytes(b"")
     return folder

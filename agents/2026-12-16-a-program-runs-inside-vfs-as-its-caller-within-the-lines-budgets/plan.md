@@ -121,6 +121,31 @@ What follows, decided in part 9 unless another part is named:
 - **The gap of the loop is wasiverse's to close.** The image is copied for each run while Python's interpreter lock is held (READ, wasiverse `crates/wasiverse-py/src/front.rs:684-687`, `crates/wasiverse-core/src/snapshot.rs:125`), so a thread of vfs's own does not help (EXECUTED). It is the first ask below.
 - **Nearly all of a start is setup, not Python** (EXECUTED, `where_a_python_start_spends_its_time`). `print(1)` is 0.6 ms as a turn of an open session, 191 ms as a run with no image and 497 ms as a fork of the every-package image. Almost all of the 191 ms is the check of the program's files, 203 MB read and hashed on every run. The other 306 ms is the image copied whole three times: 182,214 page faults, where one copy makes 60,737. A `print(1)` changes 245 of the image's 60,736 pages, 1.0 MiB, and a small pandas job 4.7 MiB. Asks 1 and 2 below remove both costs, and with them most of what a fork holds: 237 MiB of its own, and a second copy of the image that wasiverse keeps until the run ends, so about 475 MiB of the host's memory for one idle fork.
 
+## Measured again on wasiverse 0.1.1
+
+wasiverse 0.1.1 came out on 2026-12-22, and the pin moved to it the same day. Its programs are those of 0.1.0, file for file: the catalogue's release is still `wasiverse-v0.1.0`, so a store and a compiled cache filled for 0.1.0 pass `wasiverse verify --all --cache` unchanged and nothing is downloaded again (EXECUTED). An image saved by 0.1.0 loads, passes its check and runs (EXECUTED). What changed is the library: a process checks a program's files once and again only when a file's identity, size or times change, and a start from an image copies it once, off the interpreter lock. The same probes, on the same machine (EXECUTED, `probes/release-0.1.1/`; the clock readings are research and bind no test):
+
+| | 0.1.0 | 0.1.1 |
+|---|---|---|
+| `print(1)`, no image | 191 ms | 12 ms |
+| `print(1)`, a fork of the every-package image | 497 ms, 182,214 page faults | 116 ms, 60,743 page faults |
+| Bytes read from the program's files by one run | 202,815,789 | 5,685 |
+| Longest gap of the event loop, one fork and eight | 113 ms, 503 ms | 3 ms, 6 ms |
+| Eight forks at once | 1.60 s | 0.29 s |
+| Memory one live fork adds to the host | 475 MiB | 238 MiB |
+| The same, the fork holding 250 MiB more | 725 MiB | 487 MiB |
+| Through `exec`, a later `python3 -c 'print(1)'` | 592 ms | 129 ms |
+| Through `exec`, a later `perl`, `node`, `jq` | 55, 31, 21 ms | 18, 22, 15 ms |
+| Through `exec`, four `python3` at once, and the loop's longest gap | 1,015 ms, 130 ms | 230 ms, 8 ms |
+
+What follows:
+
+- **Ask 2 is met, and ask 1 half met.** No run reads the program's files again. A fork still copies the image once, 124 ms for the copy alone, where mapping it copy-on-write took 0.3 ms; wasiverse's roadmap names that for 0.1.2. A live fork now holds one copy and not two.
+- **The memory figures of part 5 and part 9 changed, and nothing else did.** A live fork holds what the run itself holds, from about 240 MiB to its limit, where it held from 475 to about 750. The production page, the docstring of `PROGRAM_RUNS` and one test's docstring say so. The default of four runs at once was set by the old figure and is not changed here: four now hold 2 GiB at their limits where they held 3.
+- **A program's files are no longer checked on every run.** Part 2 recorded that they were. On Linux and macOS a file changed with its identity, size and times kept is not noticed until the process starts again, as wasiverse's security page says; the store was already trusted.
+- **Every test of the programs passes but three, which read the store's folder from the library's version.** The folder is named for the catalogue's release, which 0.1.1 shows to be another thing. The tests now ask wasiverse's command for it, since the library has no name for it; that is ask 9.
+- **The other asks stand as they were**, since the programs did not change: `wasiverse download` still fails with `UnknownIssuer` behind a proxy whose certificate the machine trusts (EXECUTED), and each harm a test holds, of SQLite, of `node`'s write flags and of a refused save that exits 0, is still held by its test.
+
 ## The parts
 
 | Part | What is true when it is done | State of its text |
@@ -192,7 +217,7 @@ The multiplier is the verb call: about 150,000 a day, about 20 a second at peak.
 
 ## What vfs asks of wasiverse
 
-None of these blocks a part. wasiverse is changed by its own work, where 1 and 2 are being fixed as of 2026-12-22. The release that holds them moves part 2's pin, and part 5's and part 9's figures of memory and time are measured again on it.
+None of these blocks a part. wasiverse is changed by its own work. Version 0.1.1 met ask 2 and half of ask 1, and "Measured again on wasiverse 0.1.1" above has the figures; the others stand.
 
 1. **Map a snapshot copy-on-write into each new instance, as a start with no snapshot already maps Python's own starting memory, so that no start copies it.** Today each start copies the image three times, the first under the interpreter lock: one fork of the every-package image held the event loop for 113 ms and eight for up to 503 ms (EXECUTED). Mapping the image and writing the pages a `print(1)` changes took 0.4 ms outside wasiverse (EXECUTED). A second copy of the image also stays until the run ends, which doubles what a live fork holds of the host's memory.
 2. **Check a program's files once for each path and stat stamp in a process**, so a Python run does not read and hash 203 MB each time. The price is that a file altered with its size and times kept is not noticed until the process restarts.
@@ -202,6 +227,7 @@ None of these blocks a part. wasiverse is changed by its own work, where 1 and 2
 6. **Four of JavaScript, none blocking** (EXECUTED, part 11): a compiled decoder and encoder of UTF-8, since `readFileSync(p, "utf8")` costs about 4,800 million of fuel a MiB; a `#!` line skipped in a CommonJS file as it is in an ES module; a status of 13 where a top-level `await` never settles; and an error for a refused `close`, which `writeFileSync` now drops, so that a save refused at the close exits 0. The `bun` manual also says every file is read as TypeScript, which is true only of `.ts`, `.tsx` and `.jsx` files.
 7. **Three of a stored module, none blocking while modules are off by default** (EXECUTED, part 12): a size for the compiled cache that its caller sets, counted in what the compiled code holds; a compile that ends with its deadline or a cancel, or runs apart from the workers other programs need; and a bound on the whole file, its types, globals and elements as well as its functions. Until the last two exist, a host that turns stored modules on trusts its writers with gigabytes of memory.
 8. **Four more, found by the reviews of parts 6, 9 and 11** (EXECUTED): SQLite built with `journal_mode=memory` and `cache_spill=off` as its defaults, for the word `sqlite3`, `bun:sqlite` and the `sqlite3` module of Python, which pandas uses, since over a store that saves a file whole a journal left by a refused save erases another caller's save at the next open, and the first setting alone stores a corrupt database for a program that ends inside a large transaction; the third argument of `writeFileSync`, `writeFile` and `copyFileSync` heeded, since `{ flag: "a" }`, `{ flag: "wx" }` and `COPYFILE_EXCL` replace the file today and an encoding is not applied; Perl able to open `/dev/null` to write; and a lock of Python's SQLite that ends with its run and that a reader does not need, since the folder `t.db.lock` is left by a run stopped inside a transaction, after which no Python run opens the database, and cannot be made by a caller who may only read.
+9. **A name in the library for the catalogue's release, or for the folder a store keeps a program in** (EXECUTED, on 0.1.1). The store's folder is named for the release the programs came from, `wasiverse-v0.1.0` under the library 0.1.1, and only the command's `catalog --json` says it. A test that builds a store by hand asks the command.
 
 ## What is left out, and where it goes
 

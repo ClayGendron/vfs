@@ -42,7 +42,7 @@ LARGEST_PROGRAM_MEMORY: Final = 4 << 30
 
 PROGRAM_RUNS: Final = 4
 """How many programs one file system runs at once unless its host says otherwise. A run holds memory of the host's
-for as long as it lasts, and a Python run at its limit about 750 MiB, so the count follows memory and not cores."""
+for as long as it lasts, and a Python run at its limit 512 MiB, so the count follows memory and not cores."""
 
 HOST_BUDGETS: Final[frozenset[str]] = BUDGETS | {"lines", "deadline_ms", "program_memory_bytes", "program_runs"}
 """The budgets a host sets on its router by name. They are :data:`BUDGETS` and four more:

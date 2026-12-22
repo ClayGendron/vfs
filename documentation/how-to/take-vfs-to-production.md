@@ -187,7 +187,7 @@ vfs serve --transport stdio --as alice \
 
 **Without a file, or with one that is refused, the first run of Python makes an image in memory.** Each process then pays about ten seconds, against a second to load the file, and the runs that wait for it hold their places. Your log has one `WARNING` on the logger `vfs.programs.image` that says why. If no image can be made, a caller is answered `vfs.unavailable` and 126, the log gives the cause, and the next run tries again.
 
-**Plan for the memory.** A process that has run Python keeps the image, 237 MiB. Each run holds about 475 MiB while it is alive and up to about 750, so four at once, the default of `program_runs`, can hold 3 GiB. Set `program_runs` in `shell_budgets` to what the host has room for.
+**Plan for the memory.** A process that has run Python keeps the image, 237 MiB. Each run holds a copy of it while it is alive, about 240 MiB, and up to its own limit of 512 MiB, so four at once, the default of `program_runs`, can hold 2 GiB. Set `program_runs` in `shell_budgets` to what the host has room for.
 
 `program_memory_bytes` is what one run may hold, 512 MiB by default, and the image is part of it. A figure near the image's size gives a Python that fails on small tables, and one below it refuses every run of Python with 137. The other programs still run.
 

@@ -11,6 +11,7 @@ import pytest
 import wasiverse
 
 from tests.support.base_doubles import RecorderStorage
+from tests.support.programs import binary_in
 from vfs import AsyncVirtualFileSystem, Authority, tool
 from vfs.authority import Principal
 from vfs.programs import PROGRAMS_LOGGER, store
@@ -217,7 +218,7 @@ async def test_files_gone_logs_the_program_the_store_and_the_command(
     """The error is wasiverse's own, raised by a run over a store with no file and over one whose file is wrong."""
     named = "jq is not downloaded"
     if changed:
-        binary = tmp_path / f"wasiverse-v{wasiverse.__version__}" / "jq" / "jq.wasm"
+        binary = binary_in(tmp_path, "jq")
         binary.parent.mkdir(parents=True)
         binary.write_bytes(b"not the pinned bytes")
         named = "jq.wasm"

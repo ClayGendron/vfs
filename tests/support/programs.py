@@ -10,7 +10,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import subprocess
+import sys
 import threading
+from functools import cache
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -20,6 +24,7 @@ from vfs.programs.store import PROGRAM_WORDS
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from pathlib import Path
 
     from vfs.programs.caller_files import CallerFiles
 
@@ -100,6 +105,24 @@ class ProgramDouble:
     def load(self, path: str) -> ImageDouble:
         self.loads.append(ImageWork.here(path))
         return self.read()
+
+
+@cache
+def release_of_the_programs() -> str:
+    """The release the installed wasiverse takes its programs from, which names their folder in a store.
+
+    It is the catalogue's and not the library's: a wasiverse whose programs did not change keeps the release
+    of the one before it. The library has no name for it, so wasiverse's own command is asked, once.
+    """
+    asked = subprocess.run(
+        [sys.executable, "-m", "wasiverse", "catalog", "--json"], capture_output=True, text=True, check=True, timeout=60
+    )
+    return json.loads(asked.stdout)["release_tag"]
+
+
+def binary_in(store: Path, program: str) -> Path:
+    """Where *store* holds the binary of *program*, whether or not it is there."""
+    return store / release_of_the_programs() / program / f"{program}.wasm"
 
 
 def completed(**changes: Any) -> Completed:
