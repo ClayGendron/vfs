@@ -27,7 +27,15 @@ from vfs import (
 from vfs.authority import Principal
 from vfs.base import TOOLS_RETRY_SECONDS
 from vfs.catalogue import differing, shipped_catalogue
-from vfs.deadline import Deadline
+from vfs.deadline import (
+    Deadline,
+    current_read_budget,
+    current_row_ceiling,
+    current_stored_path_budget,
+    read_budget,
+    row_ceiling,
+    stored_path_budget,
+)
 from vfs.models.version import measure_text
 from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, Run, Severity, classified, refused
@@ -161,6 +169,39 @@ async def test_the_first_calls_share_one_start(monkeypatch: pytest.MonkeyPatch) 
     fs, spied = _file_system(monkeypatch)
     await asyncio.gather(*(fs._tools_ready() for _ in range(20)))
     assert (spied.reads, spied.writes) == (1, 1)
+    await fs.close()
+
+
+async def test_the_start_is_no_part_of_the_call_that_makes_it() -> None:
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    fs.add_tool(shout)
+    session = await fs.session("thread-7", principal="ann")
+    assert (await session.ls("/")).success
+    versions = storage._host.tables.versions
+    async with storage._host.engine.connect() as conn:
+        written_by = set((await conn.execute(select(versions.c.call_id))).scalars())
+    # The versions of /bin are the file system's own: no call of the log is theirs.
+    assert written_by == {None}
+    await fs.close()
+
+
+async def test_a_callers_budgets_do_not_reach_the_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    held: list[tuple[object, ...]] = []
+    read_tools = spied.read_tools
+
+    async def stored_tools(paths):
+        held.append((current_read_budget(), current_row_ceiling(), current_stored_path_budget()))
+        return await read_tools(paths)
+
+    monkeypatch.setattr(spied, "read_tools", stored_tools)
+    # Eight bytes hold /bin/cat and refuse /bin/shout, so a start under the caller's ceiling stores nothing.
+    with read_budget(1), row_ceiling(1), stored_path_budget(8):
+        await fs._tools_ready()
+    assert held == [(None, None, None)]
+    stored = await spied.storage.stored_tools(["/bin/shout"])
+    assert isinstance(stored, dict) and stored["/bin/shout"].tool
     await fs.close()
 
 

@@ -50,7 +50,7 @@ import contextlib
 import logging
 import threading
 from collections.abc import Iterable, Mapping
-from contextvars import ContextVar, Token
+from contextvars import Context, ContextVar, Token
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple, TypeVar
@@ -6528,7 +6528,9 @@ class AsyncVirtualFileSystem(Kernel):
 
         A start is one task for each catalogue, made by the first caller that finds the catalogue unstored
         and shared by every caller after it; a caller that leaves, by its deadline or a cancel, leaves the
-        start running. A start that failed is tried again for a new catalogue or after ``TOOLS_RETRY_SECONDS``.
+        start running. The start is the file system's own work and no caller's: it runs in a context of its own,
+        so the versions it writes carry no call's id and no caller's budget or ceiling binds it.
+        A start that failed is tried again for a new catalogue or after ``TOOLS_RETRY_SECONDS``.
         A root that keeps no tool entries, and a closed file system, start nothing.
         """
         root = self._mounts.get(ROOT)
@@ -6544,7 +6546,8 @@ class AsyncVirtualFileSystem(Kernel):
             return
         start = self._tools_start
         if start is None or start[0] is not catalogue or start[1].done():
-            start = (catalogue, asyncio.create_task(self._store_tools(root, root.storage, catalogue)))
+            stores = self._store_tools(root, root.storage, catalogue)
+            start = (catalogue, asyncio.create_task(stores, context=Context()))
             self._tools_start = start
             self._tools_running.add(start[1])
             start[1].add_done_callback(self._tools_running.discard)
