@@ -26,10 +26,11 @@ The remaining three (`bin`, `home` and `tmp`) are directories held in the root s
 
 ## What a Host May Not Do at a Reserved Name
 
-Two rules keep the root unambiguous:
+Three rules keep the root unambiguous:
 
 - **No storage may be mounted at or beneath a reserved name.** `add_mount` refuses `/bin`, `/bin/x`, `/dev`, `/home`, `/mcp`, `/proc`, `/tmp`, `/trash`, and any path beneath them with `MountError` carrying `vfs.invalid` before issuing any storage statement.
 - **No file mutation may target a view.** `write`, `mkdir`, `delete`, `move`, `copy`, `edit`, `chmod`, and `accept_body` at or beneath `/dev`, `/mcp`, `/proc`, or `/trash` are refused by the path grammar with `vfs.invalid` before touching storage. Only `restore` and `destroy` beneath `/trash` pass, since they act on deleted entries.
+- **No right is stored where none would be asked.** `grant`, `revoke`, `set_posture`, and `grants` at or beneath `/dev`, `/proc`, `/tmp`, or `/trash` are refused with `vfs.invalid` before touching storage. The streams of `/dev` are the same for every named caller, and the posture at `/` decides for a caller with no name; a deleted file keeps the rights of its live path; a session's folder is reached through its session. A right at `/mcp`, `/bin`, or `/home` is stored and decides what is shown there.
 
 If an existing storage that already contains live rows at a view's name (for example, written while it was mounted at `/data`) is opened as the root storage, the router checks once on first use, logs one `WARNING` naming each shadowed directory and advising that the storage be mounted beneath the root to read it, and hides those shadowed rows from every listing, read, glob, grep, search, and traversal.
 

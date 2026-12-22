@@ -421,6 +421,8 @@ _WRITE_GUARD_DETAIL: Final = "write_guard is True or False"
 _NO_MOUNT_AT_TMP: Final = "no storage is mounted at or beneath /tmp: every session's folder is kept in the root storage"
 _NO_POSTURE_AT_HOME: Final = "a posture at or beneath /home is set by the system alone: a caller shares by a grant"
 _NO_RIGHT_AT_TMP: Final = "no right is stored at or beneath /tmp: a session's folder is reached through its session"
+# The views no right decides beneath: a grant there would be stored and never asked.
+_RIGHTLESS_VIEWS: Final[frozenset[str]] = frozenset({"dev", "proc"})
 
 # A write that states the executable bit, to a mount whose storage keeps none, is refused with these words.
 _KEEPS_NO_BIT: Final = "the storage mounted here keeps no executable bit"
@@ -4334,6 +4336,8 @@ class AsyncVirtualFileSystem(Kernel):
         ``read`` refuses it, because the grant would open what the posture closed. A grant at the path of
         a word the shell runs itself, such as ``/bin/grep``, is taken as one at a host's tool is: ``read``
         there lets the grantee run the word.
+        No right is stored at or beneath ``/dev``, ``/proc``, ``/tmp`` or ``/trash``, where none would ever be
+        asked: a grant, a revoke, a posture and the list of grants are each refused there with ``invalid``.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
@@ -4930,6 +4934,11 @@ class AsyncVirtualFileSystem(Kernel):
             detail = (
                 f"no right is stored beneath '{TRASH_VIEW}': "
                 f"rights on deleted files follow the live path '{live_trash}'"
+            )
+            return refused(op, classified(ErrorKind.invalid, full, detail=detail))
+        if op not in _MEMBERSHIP_OPS and view_name(full) in _RIGHTLESS_VIEWS:
+            detail = (
+                f"no right is stored beneath '{view_root_of(full)}': the file system answers it and asks none there"
             )
             return refused(op, classified(ErrorKind.invalid, full, detail=detail))
         gated_path = ROOT if op in _MEMBERSHIP_OPS else terminal.rel
