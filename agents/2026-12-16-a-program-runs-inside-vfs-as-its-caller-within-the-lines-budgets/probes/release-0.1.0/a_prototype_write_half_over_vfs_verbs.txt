@@ -1,0 +1,52 @@
+--- python: read, then rewrite
+    exit 0 stopped None stdout '' stderr ''
+    verbs {'stat': 2, 'read': 1, 'write': 1}: [('stat', '/work'), ('read', '/work/a.txt'), ('stat', '/work/a.txt'), ('write', '/work/a.txt')]
+    /work/a.txt: v2, 2 versions, text, executable True: 'ABC\n'
+--- python: read, then rewrite, another caller's write in between
+    exit 1 stopped None stdout '' stderr ['OSError: [Errno 72] Stale file handle']
+    verbs {'stat': 2, 'read': 1, 'write': 1}: [('stat', '/work'), ('read', '/work/a.txt'), ('stat', '/work/a.txt'), ('write', '/work/a.txt')]
+    refused [('write', 'vfs.conflict')] faults ()
+    /work/a.txt: v3, 3 versions, text, executable True: 'theirs\n'
+--- python: open to write and write nothing
+    exit 0 stopped None stdout '' stderr ''
+    verbs {'stat': 3, 'write': 1}: [('stat', '/work'), ('stat', '/work/e.txt'), ('stat', '/work'), ('write', '/work/e.txt')]
+    /work/e.txt: v1, 1 versions, text, executable False: ''
+--- python: append, another caller's append in between, then a rewrite
+    exit 0 stopped None stdout "[Errno 72] Stale file handle: 'a.txt'\n" stderr ''
+    verbs {'stat': 3, 'read': 1, 'write': 1}: [('stat', '/work'), ('read', '/work/a.txt'), ('stat', '/work/a.txt'), ('write', '/work/a.txt'), ('stat', '/work/a.txt')]
+    /work/a.txt: v5, 5 versions, text, executable True: 'theirs\ntheirs too\nmine\n'
+--- python: append to a file that is absent, nothing written
+    exit 0 stopped None stdout '' stderr ''
+    verbs {'stat': 3, 'write': 1}: [('stat', '/work'), ('stat', '/work/log'), ('stat', '/work'), ('write', '/work/log')]
+    /work/log: v1, 1 versions, text, executable False: ''
+--- python: a reader opened before a write in the middle
+    exit 0 stopped None stdout "b't__irs' b't__irs'\n" stderr ''
+    verbs {'stat': 2, 'read': 3, 'write': 1}: [('stat', '/work'), ('read', '/work/a.txt'), ('stat', '/work/a.txt'), ('read', '/work/a.txt'), ('write', '/work/a.txt'), ('read', '/work/a.txt')]
+--- python: write, flush, stat and read back before the close
+    exit 0 stopped None stdout '3 abc\n' stderr ''
+    verbs {'stat': 3, 'write': 1}: [('stat', '/work'), ('stat', '/work/p'), ('stat', '/work'), ('write', '/work/p')]
+--- python: remove while open, then write and close
+    exit 0 stopped None stdout '' stderr ''
+    verbs {'stat': 3, 'delete': 1}: [('stat', '/work'), ('stat', '/work/p'), ('stat', '/work/p'), ('delete', '/work/p')]
+    /work/p: absent
+--- python: remove while open a file never written to the store
+    exit 0 stopped None stdout '' stderr ''
+    verbs {'stat': 3}: [('stat', '/work'), ('stat', '/work/zz'), ('stat', '/work')]
+    /work/zz: absent
+--- python: rename while open, then write and close
+    exit 0 stopped None stdout '' stderr ''
+    verbs {'stat': 3, 'write': 2, 'move': 1}: [('stat', '/work'), ('stat', '/work/t'), ('stat', '/work'), ('write', '/work/t'), ('move', '/work/t', '/work/u'), ('write', '/work/u')]
+    /work/t: absent
+    /work/u: v3, 2 versions, text, executable False: '12'
+--- python: save by a temporary file and os.replace, the target never read
+    exit 0 stopped None stdout '' stderr ''
+    verbs {'stat': 3, 'write': 1, 'move': 1, 'copy': 1, 'delete': 1}: [('stat', '/work'), ('stat', '/work/.tmp'), ('stat', '/work'), ('write', '/work/.tmp'), ('move', '/work/.tmp', '/work/a.txt'), ('copy', '/work/.tmp', '/work/a.txt'), ('delete', '/work/.tmp')]
+    /work/a.txt: v7, 7 versions, text, executable True: 'new body\n'
+    /work/.tmp: absent
+--- python: a missing folder, a read-only file, a folder with no right to create
+    exit 0 stopped None stdout "[Errno 44] No such file or directory: 'no/x'\n[Errno 2] Permission denied: '/ro/r.txt'\n[Errno 2] Permission denied: '/ro/new'\n[Errno 44] No such file or directory: '/hidden/x'\n" stderr ''
+    verbs {'stat': 3}: [('stat', '/work'), ('stat', '/work/no/x'), ('stat', '/work/no')]
+--- python: at the rung `add`: append to another's file, overwrite it, make a file, overwrite it
+    exit 0 stopped None stdout "[Errno 2] Permission denied: '/adds/log'\n" stderr ''
+    verbs {'stat': 1}: [('stat', '/work')]
+  

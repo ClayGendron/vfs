@@ -1,0 +1,11 @@
+a read that waits 5 s: caller answered at 0.50 s, run ended first: False; its task ended 0.001 s later, cancelled
+  the provider's calls: ['open /a', 'read_at', 'read_at cancelled']
+a tight loop: caller answered at 0.50 s, run ended first: False; its task ended 0.001 s later, cancelled
+a tight loop with a file open: caller answered at 0.50 s, run ended first: False; its task ended 0.001 s later, cancelled
+  the provider's calls: ['open /a', 'read_at']
+output forever: caller answered at 0.50 s, run ended first: False; its task ended 0.001 s later, cancelled
+the next run on the same one worker: exit 0, 0.002 s
+20 runs alive at once with no pooling: 20 exited 0
+20 tasks cancelled before their first step: bodies entered 0, done callbacks 20
+a first run that compiles js into an empty cache: caller answered at 0.20 s, run ended first: False; its task ended 2.127 s later, cancelled
+  the next js run: exit 0, 0.02 s

@@ -1,0 +1,52 @@
+modules it has: assert assert/strict buffer crypto events fs fs/promises os path process querystring url util zlib bun:sqlite bun:test wasiverse:host
+modules it refuses: child_process cluster dgram dns http https net tls worker_threads
+modules it cannot find: async_hooks console constants diagnostics_channel http2 inspector module path/posix perf_hooks punycode readline readline/promises repl stream stream/promises string_decoder sys test timers timers/promises tty util/types v8 vm wasi bun bun:ffi bun:jsc
+globals of node, has: Buffer Bun TextDecoder TextEncoder URL URLSearchParams atob btoa clearImmediate clearTimeout console crypto fetch globalThis performance process queueMicrotask require setImmediate setTimeout structuredClone
+    lacks: AbortController Blob Event EventTarget FormData Headers Intl MessageChannel Request Response WebAssembly WebSocket clearInterval global navigator setInterval crypto.subtle
+globals of bun, has: Buffer Bun TextDecoder TextEncoder URL URLSearchParams atob btoa clearImmediate clearTimeout console crypto fetch globalThis performance process queueMicrotask require setImmediate setTimeout structuredClone
+    lacks: AbortController Blob Event EventTarget FormData Headers Intl MessageChannel Request Response WebAssembly WebSocket clearInterval global navigator setInterval crypto.subtle
+process, has: argv env cwd chdir exit exitCode on hrtime stdin stdout stderr
+    lacks: nextTick memoryUsage uptime pid kill
+console, has: log info debug dir warn error
+    lacks: table time timeEnd group assert trace count
+Buffer.prototype, has: equals slice toString
+    lacks: readUInt32LE writeUInt32LE readInt32BE copy
+require('fs'), has: readFileSync writeFileSync appendFileSync existsSync statSync lstatSync readdirSync mkdirSync unlinkSync rmdirSync renameSync copyFileSync rmSync readSync promises
+    lacks: openSync closeSync accessSync mkdtempSync symlinkSync chmodSync utimesSync readFile writeFile createReadStream createWriteStream watch
+require('fs').promises, has: readFile writeFile appendFile stat lstat readdir mkdir unlink rmdir rename rm
+    lacks: copyFile access open
+require('crypto'), has: createHash createHmac randomBytes randomUUID timingSafeEqual
+    lacks: randomInt pbkdf2Sync scryptSync createCipheriv
+require('zlib'), has: gzipSync gunzipSync deflateSync inflateSync
+    lacks: brotliCompressSync gzip
+require('util'), has: inspect format promisify isDeepStrictEqual
+    lacks: parseArgs types styleText
+Bun, has: file write Glob TOML YAML semver hash CryptoHasher gzipSync inspect deepEquals spawn spawnSync serve $
+    lacks: argv env sleep stdin stdout password sql which main
+hashes: {"md5":true,"sha1":"Unsupported hash algorithm: sha1","sha256":true,"sha384":"Unsupported hash algorithm: sha384","sha512":true}
+node -e setInterval(() => {}, 1)
+    ReferenceError: setInterval is not defined
+node -e fetch('http://x').catch(e => console.log(e.message))
+    fetch/network is not available in the sandbox
+node -e Bun.spawn(['ls'])
+    Error: Bun.spawn is not available in the sandbox
+node -e Bun.serve({})
+    Error: Bun.serve is not available in the sandbox
+node -e console.log('%s is %d', 'a', 1)
+    %s is %d a 1
+node -e console.log({a: [1, 'b'], m: new Map([[1, 2]])})
+    { a: [ 1, "b" ], m: {  } }
+node -e const n: number = 1
+    SyntaxError: missing initializer for variable
+node -e console.log(process.platform, process.version)
+    wasi v0.1.0-wasiverse
+node -e console.log(process.hrtime())
+    [ 0, 0 ]
+node -e console.log(new Intl.NumberFormat('en').format(1e6))
+    ReferenceError: Intl is not defined
+node -e console.log((1234567.5).toLocaleString())
+    1234567.5
+bun -e const n: number = 1; console.log(n)
+    1
+import.meta: ["undefined","undefined","undefined","function"]
+one start 17 ms, eight at once 43 ms, longest gap of the loop 9 ms

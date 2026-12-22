@@ -1,0 +1,28 @@
+fuel, a tight loop: exit None, stopped 'out of fuel', truncated (), stdout 7, stderr 0 '', fuel_used a count, peak 1 MiB
+fuel of 0: exit None, stopped 'out of fuel', truncated (), stdout 0, stderr 0 '', fuel_used a count, peak 0 MiB
+time, a tight loop: exit None, stopped 'timeout', truncated (), stdout 7, stderr 0 '', fuel_used None, peak 1 MiB
+memory, perl asks 400 MiB at 256: exit 12, stopped None, truncated (), stdout 0, stderr 101 'panic: fold_constants JMPENV_PUSH returned 2 at -e line 1.', fuel_used a count, peak 14 MiB
+memory, awk starts at 64 KiB: exit None, stopped 'memory limit exceeded', truncated (), stdout 0, stderr 0 '', fuel_used a count, peak 0 MiB
+file calls, 20: exit None, stopped 'out of file calls', truncated (), stdout 7, stderr 0 '', fuel_used a count, peak 1 MiB, provider calls 10, recorded 20
+open files, 8: exit 0, stopped None, truncated (), stdout 38, stderr 0 '', fuel_used a count, peak 14 MiB
+  it printed b'open 9: No file descriptors available\n'
+output, 600 bytes to each stream at 1,000: exit 3, stopped None, truncated (), stdout 600, stderr 600 '123456789', fuel_used a count, peak 1 MiB, chunks 122
+output, 600 bytes to each stream at 100: exit 3, stopped None, truncated ('stdout', 'stderr'), stdout 100, stderr 100 '123456789', fuel_used a count, peak 1 MiB, chunks [('stdout', 10, False), ('stderr', 9, False), ('stderr', 1, False), ('stderr', 9, False), ('stderr', 1, False), ('stderr', 9, False), ('stderr', 1, False), ('stderr', 9, False), ('stderr', 1, False), ('stderr', 9, False), ('stderr', 1, False), ('stderr', 9, False), ('stderr', 1, False), ('stderr', 9, False), ('stderr', 1, False), ('stderr', 9, False), ('stderr', 1, False), ('stderr', 9, False), ('stderr', 1, False), ('stderr', 9, False), ('stderr', 1, False), ('stderr', 0, True), ('stdout', 90, True)]
+output, 600 bytes to each stream at 600: exit 3, stopped None, truncated (), stdout 600, stderr 600 '123456789', fuel_used a count, peak 1 MiB, any chunk truncated: False
+output forever at 1 MiB, time 1 s: exit None, stopped 'timeout', truncated ('stdout',), stdout 1,048,576, stderr 0 '', fuel_used None, peak 1 MiB, 1.0 s, largest chunk 1,055, kept by on_output 1,048,576
+  a run stopped by fuel: on_output had b'before\n', Completed b'before\n'
+stdin of 0: jq printed b'0\n', exit 0; process peak 62 to 65 MiB
+stdin of 16,777,216: jq printed b'16777216\n', exit 0; process peak 65 to 129 MiB
+stdin of 67,108,864: jq printed b'67108864\n', exit 0; process peak 129 to 401 MiB
+stdin None: b'0\n'
+stdin of text: TypeError, stdin must be bytes-like or None, not str
+max_fuel=18446744073709551615: exit 0, stopped None
+max_output_bytes=18446744073709551615: exit 0, stopped None
+max_file_calls=18446744073709551615: exit 0, stopped None
+max_file_calls=295147905179352825840: ValueError, max_file_calls must be at most 18446744073709551615; got 295147905179352825840
+max_open_files=1024: exit 0, stopped None
+timeout_s=1.844674407370955e+16: exit 0, stopped None
+timeout_s=0: ValueError, timeout must be positive, or None for no limit
+max_memory_bytes=4294967296: exit 0, stopped None
+max_memory_bytes=4294967297: ValueError, max_memory_bytes cannot exceed 4 GiB (4294967296)
+max_memory_bytes=0: ValueError, max_memory_bytes must be positive, or None for no limit

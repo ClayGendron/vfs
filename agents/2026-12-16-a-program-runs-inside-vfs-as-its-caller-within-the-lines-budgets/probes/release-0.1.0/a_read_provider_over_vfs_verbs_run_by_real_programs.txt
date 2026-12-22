@@ -1,0 +1,105 @@
+delete /gone/below.txt True
+delete /top.txt True
+## reading
+--- jq reads a JSON file: exit 0 
+    | 41
+    verbs {'read': 2}, policy steps 2, file calls 8, faults []
+--- jq by a relative name: exit 0 
+    | 41
+    verbs {'stat': 1, 'read': 2}, policy steps 3, file calls 9, faults []
+--- rev of a hidden file: exit 1 
+    err b'rev: /private/hidden.txt: cannot read\n'
+    verbs {'read': 1}, policy steps 1, file calls 1, faults []
+    refused ['read /private/hidden.txt vfs.not_found']
+--- awk reads 3 MiB, 1,024 bytes a call: exit 0 
+    | 1 3145728
+    verbs {'read': 3}, policy steps 3, file calls 3076, faults []
+--- rg over /work/sub: exit 0 
+    | /work/sub/deep.txt:deep
+    verbs {'stat': 24, 'read': 2, 'ls': 1}, policy steps 27, file calls 34, faults []
+    refused ['read /etc/gitconfig vfs.not_found', 'stat /.git vfs.not_found', 'stat /.jj vfs.not_found', 'stat /.rgignore vfs.not_found', 'stat /.ignore vfs.not_found', 'stat /.gitignore vfs.not_found', 'stat /.git/info/exclude vfs.not_found', 'stat /work/.git vfs.not_found', 'stat /work/.jj vfs.not_found'] ...
+--- sqlite3 with no file: exit 0 
+    | 1
+    err b'-- warning: cannot find home directory; cannot read ~/.sqliterc\n'
+    verbs {'stat': 1, 'read': 1}, policy steps 2, file calls 5, faults []
+    refused ['stat /select 1 vfs.not_found', 'read /dev/urandom vfs.not_found']
+--- python reads 3 MiB, seeks, reads bytes, lists 10,000: exit 0 
+    | 3145729 True
+    | 100
+    | ff00fe41ff00fe41ff00fe41ff00fe41
+    | 10000 f00000.txt f09999.txt
+    verbs {'read': 7, 'stat': 1, 'ls': 40}, policy steps 48, file calls 106, faults []
+--- python opens five paths as ann: exit 0 
+    | /work/none.txt FileNotFoundError 44
+    | /private/hidden.txt FileNotFoundError 44
+    | /private/listed.txt PermissionError 2
+    | /work/a.txt read 12
+    | /work IsADirectoryError 31
+    verbs {'read': 5, 'stat': 1}, policy steps 6, file calls 11, faults []
+    refused ['read /work/none.txt vfs.not_found', 'read /private/hidden.txt vfs.not_found', 'read /private/listed.txt vfs.permission_denied', 'read /work vfs.wrong_kind']
+--- python opens five paths as carol, with no grant: exit 0 
+    | /work/none.txt FileNotFoundError 44
+    | /private/hidden.txt FileNotFoundError 44
+    | /private/listed.txt FileNotFoundError 44
+    | /work/a.txt FileNotFoundError 44
+    | /work FileNotFoundError 44
+    verbs {'read': 5}, policy steps 5, file calls 5, faults []
+    refused ['read /work/none.txt vfs.not_found', 'read /private/hidden.txt vfs.not_found', 'read /private/listed.txt vfs.not_found', 'read /work/a.txt vfs.not_found', 'read /work vfs.not_found']
+--- python opens five paths as a caller with no name: exit 0 
+    | /work/none.txt PermissionError 2
+    | /private/hidden.txt PermissionError 2
+    | /private/listed.txt PermissionError 2
+    | /work/a.txt PermissionError 2
+    | /work PermissionError 2
+    verbs {'read': 5}, policy steps 5, file calls 5, faults []
+    refused ['read /work/none.txt vfs.unauthenticated', 'read /private/hidden.txt vfs.unauthenticated', 'read /private/listed.txt vfs.unauthenticated', 'read /work/a.txt vfs.unauthenticated', 'read /work vfs.unauthenticated']
+--- python opens the root's own names and refused forms: exit 0 
+    | /dev IsADirectoryError 31
+    | /bin IsADirectoryError 31
+    | /mcp IsADirectoryError 31
+    | /trash IsADirectoryError 31
+    | /trash/top.txt read 2
+    | /trash/gone/below.txt read 2
+    | /trash/below.txt FileNotFoundError 44
+    | / IsADirectoryError 31
+    | /bin/ls read 1689
+    | /dev/null read 0
+    | /dev/stdin OSError 28
+    | /proc FileNotFoundError 44
+    | /tmp FileNotFoundError 44
+    | /home FileNotFoundError 44
+    | /.vfs OSError 28
+    | /work/10:30.log OSError 28
+    | /work/a.txt OSError 28
+    | /work/éééééééééééééééééééééééééééééééééé FileNotFoundError 44
+    | /work/y/y/y/y/y/y/y/y/y/y/y/y/y/y/y/y/y/ OSError 28
+    | ['bin', 'dev', 'gone', 'home', 'mcp', 'private', 'trash', 'work'] ['10:30.log', 'a.txt'] ['below.txt', 'top.txt']
+    verbs {'read': 16, 'stat': 9, 'ls': 3}, policy steps 25, file calls 53, faults []
+    refused ['read /dev vfs.wrong_kind', 'read /bin vfs.wrong_kind', 'read /mcp vfs.wrong_kind', 'read /trash vfs.wrong_kind', 'read /trash/below.txt vfs.not_found', 'read /dev/stdin vfs.invalid', 'read /proc vfs.not_found', 'read /tmp vfs.not_found', 'read /home vfs.not_found'] ...
+--- pandas reads a CSV, as a fork of the image: exit 0 
+    | 2150
+    verbs {'read': 4}, policy steps 4, file calls 9, faults []
+    refused ['read /sys/fs/cgroup/cpu.max vfs.not_found', 'read /sys/fs/cgroup/cpu/cpu.cfs_quota_us vfs.not_found', 'read /sys/fs/cgroup/cpu/cpu.cfs_period_us vfs.not_found']
+## a file changed between two windows
+--- python reads on: exit 0 
+    | OSError 72
+    verbs {'read': 2}, policy steps 2, file calls 21, faults []
+## the row, the line and the session of each verb
+    read of the root's directories: [('/', 'vfs.wrong_kind', {'kind': 'directory'}), ('/trash', 'vfs.wrong_kind', {'kind': 'directory'}), ('/bin', 'vfs.wrong_kind', {'kind': 'directory'}), ('/dev', 'vfs.wrong_kind', None), ('/mcp', 'vfs.wrong_kind', None), ('/work', 'vfs.wrong_kind', {'kind': 'directory'})]
+    a direct exec: '41'; rows beneath the exec [('read', None, None), ('read', None, None)]; steps beneath it [True, True], via a line [False, False]
+    a line: '41'; rows beneath the exec [('read', None, None), ('read', None, None)]; steps beneath it [True, True], via a line [True, True]
+    a session's exec: '41'; rows beneath the exec [('read', 's1', 't1'), ('read', 's1', 't1')]; steps beneath it [True, True], via a line [False, False]
+    stamps: [('/work/d.json', True)]
+## a run cancelled while a policy holds its read
+    tasks started since and still running: ['run_out_of_reach.<locals>.marked']
+    0.2 s later: 0
+## statements of one verb as ann, warm, on SQLite
+    read /work/a.txt: 3 statements, 1
+    read /work/none.txt: 4 statements, ['vfs.not_found']
+    read /private/hidden.txt: 5 statements, ['vfs.not_found']
+    read /none/x: 4 statements, ['vfs.not_found']
+    read /work: 3 statements, ['vfs.wrong_kind']
+    stat /work/a.txt: 3 statements, 1
+    stat /work/none.txt: 4 statements, ['vfs.not_found']
+    ls /work/many: 4 statements, 256
+    a window over a whole small file: range_verified True | vid beside version: True

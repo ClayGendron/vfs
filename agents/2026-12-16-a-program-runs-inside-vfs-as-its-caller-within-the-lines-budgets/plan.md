@@ -93,7 +93,7 @@ The earlier plan ran each program on a thread of a vfs pool, with a loop of its 
 
 ### Two WebAssembly engines in one process need one line of Rust
 
-vfs's shell and wasiverse each hold a wasmtime engine, and each takes the process's handler for memory faults. wasiverse 0.1.0 refuses to run a program once another engine has taken its handler. If wasiverse's engine starts first and a line runs after it, every later program in that process is refused (EXECUTED, `which_engine_starts_first`). That is the natural order: a file system reads wasiverse's catalogue when it is made, and runs its first line later. The probe at `b79f2eb` passed because the check was not there yet.
+vfs's shell and wasiverse each hold a wasmtime engine, and each takes the process's handler for memory faults. wasiverse 0.1.0 refuses to run a program once another engine has taken its handler. If wasiverse's engine starts first and a line runs after it, every later program in that process is refused (EXECUTED, `which_engine_starts_first`). That is the natural order: a file system reads wasiverse's catalogue at its start, before its first line runs. The probe at `b79f2eb` passed because the check was not there yet.
 
 With `config.signals_based_traps(false)` in the shell's engine (`crates/vfs-core/src/shell_binding.rs`), the shell takes no handler and every order works, after a memory fault in a program too. It cost a tight loop 4 to 5% and an ordinary line nothing measurable (EXECUTED). **Part 2 makes this change.**
 
@@ -211,7 +211,7 @@ None of these blocks a part. wasiverse is changed by its own work, where 1 and 2
 2. **Whether part 12, a stored WebAssembly module, is in 0.1.0.** The side taken: it is, built last. Nothing waits on it, so it can move to 0.2 at no cost.
 3. **Whether every file call is one policy step and one row of the call log.** The side taken: it is, as a stored script's verbs are, so a policy can deny one read. The other side writes one row a run with its counts.
 
-Settled since 2026-12-18: how vfs depends on wasiverse (an exact pin of the release), what hosts JavaScript (wasiverse's program, which runs), where a run's work runs (on wasiverse's workers, awaited on the file system's loop), whether a program's files are checked again on every run (they are), and where the program store is named (wasiverse's own setting, one for the process).
+Settled since 2026-12-18: how vfs depends on wasiverse (an exact pin of the release), what hosts JavaScript (wasiverse's program, which runs), where a run's work runs (on wasiverse's workers, awaited on the file system's loop), whether a program's files are checked again on every run (they are), where the program store is named (wasiverse's own setting, one for the process), and what vfs calls wasiverse through (one `Wasiverse` for the process, part 2 decision 7).
 
 ## Not checked
 
