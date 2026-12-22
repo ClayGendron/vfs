@@ -1918,3 +1918,44 @@ fn a_program_the_machine_leaves_is_dropped_once_and_a_finished_one_never() {
         }
     }
 }
+
+#[test]
+fn a_script_reads_what_the_line_has_written_to_a_file_it_still_has_open() {
+    let on_the_host = |line: &str| {
+        let mut host = world();
+        host.add_executable("/work/step.sh", b"echo detail >> log.txt\n");
+        host.add_executable("/work/count.sh", b"grep -c . \"$1\"\n");
+        let mut cfg = config(&host, Limits::default());
+        cfg.env.push(("PATH".to_owned(), "/work".to_owned()));
+        let out = host.run(line, cfg);
+        (
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+            out.status,
+        )
+    };
+    for (line, stdout, stderr) in [
+        (
+            "{ echo start; ./step.sh; echo end; } >> log.txt; cat log.txt",
+            "start\ndetail\nend\n",
+            "",
+        ),
+        (
+            "{ echo a; echo b; ./count.sh out.txt >&2; } > out.txt",
+            "",
+            "2\n",
+        ),
+        (
+            "{ echo a; echo b; count.sh out.txt >&2; } > out.txt",
+            "",
+            "2\n",
+        ),
+        ("{ echo 'echo hi'; bash o.sh >&2; } > o.sh", "", "hi\n"),
+    ] {
+        assert_eq!(
+            on_the_host(line),
+            (stdout.to_owned(), stderr.to_owned(), 0),
+            "{line}"
+        );
+    }
+}

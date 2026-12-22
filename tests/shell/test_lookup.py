@@ -1557,3 +1557,23 @@ async def test_a_command_the_line_stops_reading_is_held_no_longer(monkeypatch: p
             assert held.pop() == 0, line
     finally:
         await fs.close()
+
+
+async def test_a_script_reads_what_the_line_has_written_to_a_file_it_still_has_open() -> None:
+    """A script run by path, by name on PATH, and by ``bash FILE`` finds an open file's bytes in order, as in bash."""
+    fs = AsyncVirtualFileSystem()
+    try:
+        for name, content in (("step.sh", "echo detail >> log.txt\n"), ("count.sh", 'grep -c . "$1"\n')):
+            assert (
+                await fs.write(path=f"/work/{name}", content=content, parents=True, executable=True, authority=ANN)
+            ).success
+        for line, stdout, stderr in (
+            ("{ echo start; ./step.sh; echo end; } >> log.txt; cat log.txt", "start\ndetail\nend\n", ""),
+            ("{ echo a; echo b; ./count.sh out.txt >&2; } > out.txt", "", "2\n"),
+            ("{ echo a; echo b; PATH=/work count.sh by_name.txt >&2; } > by_name.txt", "", "2\n"),
+            ("{ echo 'echo hi'; bash made.sh >&2; } > made.sh", "", "hi\n"),
+        ):
+            run = await fs.cli(line, cwd="/work", authority=ANN)
+            assert (run.exit_code, run.stdout, run.stderr) == (0, stdout, stderr), line
+    finally:
+        await fs.close()

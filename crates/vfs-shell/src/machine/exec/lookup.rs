@@ -211,7 +211,8 @@ pub async fn lookup_first_runnable(
     )
 }
 
-/// Send one `Execute` request and drive its `Feed` loop to completion.
+/// Send one `Execute` request and drive its `Feed` loop to completion. What runs may read or
+/// append to a file this line still writes, so the bytes held for every open file are written first.
 pub async fn execute_request(
     sh: &mut Shell,
     label: &str,
@@ -220,6 +221,7 @@ pub async fn execute_request(
     interpreter: bool,
     arg0: Option<String>,
 ) -> Result<ExecOutcome, Flow> {
+    sh.sync_path("/").await?;
     let timeout_ms = sh.bounds.min_left();
     let key = sh.key();
     let request = Request::Execute {
