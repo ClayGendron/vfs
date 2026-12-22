@@ -1,4 +1,4 @@
-"""The caller's files as a program meets them: which verb each file call is, what is kept, and each errno.
+"""The caller's files as a program reads them: which verb each file call is, what is kept, and each errno.
 
 Every test calls the provider's methods directly, with no program, over a file system in memory. It counts the
 verb calls a router was asked for and the charges made before them, and reads no clock.
@@ -33,7 +33,6 @@ from vfs.programs.caller_files import (
     READ_COLUMNS,
     STAT_COLUMNS,
     WINDOW_BYTES,
-    WRITE_KINDS,
     CallerFiles,
     caller_mount,
     errno_of,
@@ -41,6 +40,7 @@ from vfs.programs.caller_files import (
 )
 from vfs.result_errors import ErrorKind, ResultError, Severity, classified
 from vfs.results import Rows
+from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -184,6 +184,32 @@ async def test_a_file_changed_between_windows_answers_estale(fs: AsyncVirtualFil
     assert [(fact.kind, str(fact.path), fact.severity) for fact in made.files.evidence] == [
         (ErrorKind.conflict, "/work/big.txt", Severity.warning)
     ]
+
+
+async def test_a_file_put_back_as_it_was_is_another_version(fs: AsyncVirtualFileSystem) -> None:
+    """Guards a pin held by the hash alone, and a handle that forgets which version it saw."""
+    body = "x" * (WINDOW_BYTES + 9)
+    row = await put(fs, "/work/big.txt", body)
+    made = Provider(fs)
+    handle = await made.opened("/work/big.txt")
+    assert made.files._handles[handle].vid == row.vid is not None
+    await put(fs, "/work/big.txt", "y")
+    await put(fs, "/work/big.txt", body)
+    assert await made.files.read_at(handle, WINDOW_BYTES, 9) is Errno.ESTALE
+
+
+async def test_a_file_with_no_version_and_no_hash_is_held_to_its_size_and_time(fs: AsyncVirtualFileSystem) -> None:
+    """Guards a pin of nothing against nothing, which holds for any two bodies."""
+    size = WINDOW_BYTES + 9
+    await put(fs, "/work/big.txt", "x" * size)
+    made = Provider(fs, alter=_changing("read", version=None, content_hash=None))
+    handle = await made.opened("/work/big.txt")
+    assert await made.files.read_at(handle, WINDOW_BYTES, 9) == b"x" * 9
+    await put(fs, "/work/big.txt", "y" * size)
+    assert await made.files.read_at(handle, 0, 1) is Errno.ESTALE
+    unsized = Provider(fs, alter=_changing("read", 1, version=None, content_hash=None))
+    handle = await unsized.opened("/work/big.txt")
+    assert await unsized.files.read_at(handle, WINDOW_BYTES, 9) is Errno.ESTALE
 
 
 async def test_another_refusal_of_a_later_window_is_its_own_errno(fs: AsyncVirtualFileSystem) -> None:
@@ -400,6 +426,18 @@ async def test_a_listing_of_the_trash_is_a_tree(fs: AsyncVirtualFileSystem, most
     assert await made.files.readdir_page(handle, cursor, 2) == await made.files.readdir_page(handle, cursor, 2)
 
 
+@pytest.mark.parametrize("most", [1, 2, 256])
+async def test_a_listing_of_a_mounts_trash_is_a_tree(fs: AsyncVirtualFileSystem, most: int) -> None:
+    """Guards a name given once for each file deleted below it, which a walk then visits as often."""
+    await fs.add_mount(InMemoryStorage(), "/data", parents=True, authority=SYSTEM)
+    for path in ("/data/src/old.py", "/data/src/older.py", "/data/src-old/a.py", "/data/src.txt"):
+        await put(fs, path)
+        assert (await fs.delete(path, authority=SYSTEM)).success
+    assert (await fs.delete("/data/src", authority=SYSTEM)).success
+    pages = await Provider(fs).pages("/trash/data", most)
+    assert sorted(name for page in pages for name in page) == [("src", "dir"), ("src-old", "dir"), ("src.txt", "file")]
+
+
 async def test_a_cursor_of_the_trash_carries_only_the_names_that_can_come_again(fs: AsyncVirtualFileSystem) -> None:
     """Guards a cursor that grows by each name the listing gave."""
     for path in ("/other.txt", "/src/old.py", "/src-old/a.py", "/src.txt"):
@@ -452,7 +490,7 @@ async def test_calls_answered_from_memory_make_no_verb_call_and_no_charge(fs: As
     assert made.files.stat_handle(handle) == stat
     assert await made.files.read_at(handle, 3, 9) == b""
     assert made.files.set_flags(handle, append=False, nonblock=True) is None
-    assert made.files.sync(handle, data_only=True) is None
+    assert await made.files.sync(handle, data_only=True) is None
     assert made.files.readlink({"path": "work/a.txt"}) is Errno.EINVAL
     assert made.files.readlink({"path": "work/none"}) is Errno.EINVAL
     assert made.files.close(handle, commit=False) is None
@@ -467,8 +505,10 @@ async def test_an_unknown_handle_answers_ebadf(fs: AsyncVirtualFileSystem) -> No
     files = made.files
     assert await files.read_at(handle, 0, 1) is Errno.EBADF
     assert await files.readdir_page(handle) is Errno.EBADF
-    for call in (files.stat_handle, files.set_flags, files.sync, files.close):
+    for call in (files.stat_handle, files.set_flags, files.close):
         assert call(handle) is Errno.EBADF
+    for answer in (files.sync(handle), files.write(handle, b"x", offset=0), files.set_size(handle, 0)):
+        assert await answer is Errno.EBADF
     assert await made.opened("/work/a.txt") == handle + 1
 
 
@@ -489,28 +529,14 @@ async def test_a_refused_charge_is_the_answer_and_calls_no_verb(fs: AsyncVirtual
     assert (made.router.asked, made.charge.count, made.files.evidence) == ([], 5, [])
 
 
-async def test_the_write_half_answers_erofs_with_no_verb_call(fs: AsyncVirtualFileSystem) -> None:
+async def test_a_handle_open_to_read_writes_nothing(fs: AsyncVirtualFileSystem) -> None:
     await put(fs, "/work/a.txt")
     made = Provider(fs)
     handle = await made.opened("/work/a.txt")
-    made.router.asked.clear()
-    plain = {"create": False, "exclusive": False, "truncate": False, "append": False, "access": "ro"}
-    for flag in ({"create": True}, {"exclusive": True}, {"truncate": True}, {"append": True}, {"access": "rw"}):
-        asked: Any = plain | flag
-        answer = await made.files.open("/work/a.txt", folder_only=False, follow_symlinks=True, **asked)
-        assert answer is Errno.EROFS, flag
-    files = made.files
-    for answer in (
-        files.write(handle, b"x", offset=0),
-        files.set_size(handle, 0),
-        files.mkdir("/work/d"),
-        files.remove("/work/a.txt"),
-        files.rmdir("/work"),
-        files.rename("/work/a.txt", "/work/b.txt"),
-    ):
-        assert answer is Errno.EROFS
-    assert not {"set_times", "symlink", "link"} & set(dir(files))
-    assert made.router.asked == []
+    assert await made.files.write(handle, b"x", offset=0) is Errno.EBADF
+    assert await made.files.set_size(handle, 0) is Errno.EBADF
+    assert not {"symlink", "link"} & set(dir(made.files))
+    assert made.router.verbs == {"read": 1}
 
 
 # ---------------------------------------------------------------------------
@@ -518,14 +544,13 @@ async def test_the_write_half_answers_erofs_with_no_verb_call(fs: AsyncVirtualFi
 # ---------------------------------------------------------------------------
 
 
-def test_every_error_kind_is_in_the_errno_table_or_is_a_write_kind() -> None:
+def test_every_error_kind_is_in_the_errno_table() -> None:
     """Guards a new kind that no one gave an errno."""
-    assert (len(ERRNO_OF), len(WRITE_KINDS), len(ErrorKind)) == (25, 6, 31)
-    assert set(ERRNO_OF) | WRITE_KINDS == set(ErrorKind)
+    assert (len(ERRNO_OF), len(ErrorKind)) == (31, 31)
+    assert set(ERRNO_OF) == set(ErrorKind)
     for kind, errno in (
         ("vfs.not_found.child", Errno.ENOENT),
         ("vfs.permission_denied.child", Errno.EACCES),
-        ("vfs.exists", Errno.EIO),
         ("x.vendor.kind", Errno.EIO),
     ):
         assert errno_of(ResultError(kind=kind, message="refused"), "/work/a") is errno
@@ -559,6 +584,12 @@ def test_every_error_kind_is_in_the_errno_table_or_is_a_write_kind() -> None:
         (ErrorKind.program_unavailable, Errno.EIO),
         (ErrorKind.internal, Errno.EIO),
         (ErrorKind.replayed, Errno.EIO),
+        (ErrorKind.exists, Errno.EEXIST),
+        (ErrorKind.not_empty, Errno.ENOTEMPTY),
+        (ErrorKind.read_only, Errno.EROFS),
+        (ErrorKind.busy, Errno.EBUSY),
+        (ErrorKind.cross_mount, Errno.EXDEV),
+        (ErrorKind.in_doubt, Errno.EIO),
     ],
 )
 def test_each_kind_answers_its_errno(kind: ErrorKind, errno: Errno) -> None:
@@ -781,19 +812,21 @@ async def test_a_verbs_exception_passes_through(fs: AsyncVirtualFileSystem, rais
 # ---------------------------------------------------------------------------
 
 
-def test_only_the_four_calls_that_ask_the_store_are_coroutines() -> None:
+def test_only_the_calls_that_may_ask_the_store_are_coroutines() -> None:
     """Guards a ``close`` that is a coroutine, which wasiverse drops unawaited when a run is cancelled."""
     methods = {name: member for name, member in vars(CallerFiles).items() if inspect.isfunction(member)}
     public = {name: inspect.iscoroutinefunction(member) for name, member in methods.items() if name[0] != "_"}
-    assert {name for name, waits in public.items() if waits} == {"open", "read_at", "readdir_page", "stat_path"}
-    assert {"close", "stat_handle", "set_flags", "sync", "readlink"} <= set(public)
+    reads = {"open", "read_at", "readdir_page", "stat_path"}
+    changes = {"write", "set_size", "sync", "mkdir", "remove", "rmdir", "rename", "set_times"}
+    assert {name for name, waits in public.items() if waits} == reads | changes
+    assert {name for name, waits in public.items() if not waits} == {"close", "stat_handle", "set_flags", "readlink"}
 
 
-async def test_the_mount_is_read_only_at_the_root(fs: AsyncVirtualFileSystem) -> None:
+async def test_the_mount_is_writable_at_the_root(fs: AsyncVirtualFileSystem) -> None:
     files = Provider(fs).files
     mount = caller_mount(files)
     assert isinstance(mount, wasiverse.Mount)
-    assert (mount.source, mount.sandbox_path, mount.writable, mount.kind) == (files, "/", False, "handles")
+    assert (mount.source, mount.sandbox_path, mount.writable, mount.kind) == (files, "/", True, "handles")
 
 
 def test_no_module_imports_the_bare_name_mount_from_wasiverse() -> None:

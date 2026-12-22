@@ -701,6 +701,140 @@ async def test_a_file_the_session_was_not_shown_is_changed_as_written(
 
 
 # ---------------------------------------------------------------------------
+# A vid the caller gives
+# ---------------------------------------------------------------------------
+
+GIVEN: dict[str, tuple[str, dict[str, Any]]] = {
+    "write": ("/a.md", {"path": "/a.md", "content": "mine"}),
+    "delete": ("/a.md", {"path": "/a.md"}),
+    "move": ("/a.md", {"src": "/a.md", "dest": "/b.md"}),
+    "copy": ("/a.md", {"src": "/a.md", "dest": "/b.md"}),
+    "move over": ("/b.md", {"src": "/a.md", "dest": "/b.md", "replace": True}),
+    "copy over": ("/b.md", {"src": "/a.md", "dest": "/b.md", "replace": True}),
+}
+"""Each verb that takes a vid of its caller, the path the vid is of, and the call."""
+
+
+def given(change: str, vid: str) -> tuple[str, str, dict[str, Any], dict[str, Any]]:
+    """The verb of *change*, the path it is given *vid* for, its call, and what a storage is then asked to require."""
+    path, call = GIVEN[change]
+    over = change.endswith("over")
+    asked = {**call, "if_dest_vid" if over else "if_vid": vid}
+    return change.split()[0], path, asked, {"if_dest_vids" if over else "if_vids": {path: vid}}
+
+
+def guard_of(fs: AsyncVirtualFileSystem, session: AsyncSession) -> SessionGuard:
+    """The guard one call through *session* is made with."""
+    return fs._guarded(session._ref, write_guard=session.write_guard, turn_number=NO_TURN)
+
+
+@pytest.mark.parametrize("stamp", ["none", "equal", "another", "unguarded"])
+@pytest.mark.parametrize("change", GIVEN)
+async def test_a_given_vid_is_sent_and_a_differing_stamp_refuses(
+    fs: AsyncVirtualFileSystem, storage: Recording, change: str, stamp: str
+) -> None:
+    """Guards a caller's own vid that hides a version its session was shown, or a stamp sent in its place."""
+    session = await fs.session("thread-7", principal="ann", write_guard=stamp != "unguarded")
+    vids = {path: await rival(fs, path, "first") for path in ("/a.md", "/b.md")}
+    path = GIVEN[change][0]
+    if stamp in ("another", "unguarded"):
+        await shown(session, path)
+        vids[path] = await rival(fs, path)
+    elif stamp == "equal":
+        await shown(session, path)
+    verb, _, asked, required = given(change, vids[path])
+    if "over" not in change and "dest" in asked:
+        assert (await fs.delete("/b.md", authority=SYSTEM)).success
+    storage.sent.clear()
+
+    answer = await getattr(guard_of(fs, session), verb)(**asked, authority=session.authority)
+
+    if stamp == "another":
+        refused_as_changed(answer, path)
+        assert storage.sent == [] and await body(fs, path) == "theirs"
+    else:
+        assert answer.success and storage.required(verb) == [required]
+
+
+@pytest.mark.parametrize("change", GIVEN)
+async def test_a_given_vid_that_the_file_moved_past_is_refused_as_changed(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording, change: str
+) -> None:
+    first = {path: await rival(fs, path, "first") for path in ("/a.md", "/b.md")}
+    verb, path, asked, required = given(change, first[GIVEN[change][0]])
+    await rival(fs, path)
+
+    refused = await getattr(guard_of(fs, session), verb)(**asked, authority=session.authority)
+
+    refused_as_changed(refused, path)
+    assert storage.required(verb)[-1] == required and await body(fs, path) == "theirs"
+
+
+async def test_a_path_given_as_absent_is_refused_where_the_session_holds_a_vid(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording
+) -> None:
+    """Guards a file the session was shown, deleted by another caller, made again as if it had never been there."""
+    who: Any = {"authority": session.authority}
+    await rival(fs, "/a.md", "first")
+    await shown(session, "/a.md")
+    assert (await fs.delete("/a.md", authority=SYSTEM)).success
+    storage.sent.clear()
+
+    refused = await guard_of(fs, session).write(path="/a.md", content="mine", if_vid="absent", **who)
+    made = await guard_of(fs, session).write(path="/new.md", content="mine", if_vid="absent", **who)
+
+    refused_as_changed(refused, "/a.md")
+    assert made.success and storage.required("write") == [{"if_vids": {"/new.md": "absent"}}]
+
+
+async def test_an_append_is_held_only_to_a_vid_it_is_given(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording
+) -> None:
+    who: Any = {"authority": session.authority, "append": True}
+    await rival(fs, "/log.md", "one\n")
+    await shown(session, "/log.md")
+    second = await rival(fs, "/log.md", "two\n")
+    storage.sent.clear()
+
+    refused = await guard_of(fs, session).write(path="/log.md", content="mine\n", if_vid=second, **who)
+    bare = await guard_of(fs, session).write(path="/log.md", content="mine\n", **who)
+    again = await guard_of(fs, session).write(path="/log.md", content="more\n", if_vid=bare.rows[0].vid, **who)
+
+    refused_as_changed(refused, "/log.md")
+    assert bare.success and again.success and await body(fs, "/log.md") == "two\nmine\nmore\n"
+    assert storage.required("write") == [{}, {"if_vids": {"/log.md": bare.rows[0].vid}}]
+    assert (await held(fs, session, "/log.md"))["/log.md"].vid is None
+
+
+async def test_if_absent_is_sent_past_a_vid_the_session_holds(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording
+) -> None:
+    await rival(fs, "/a.md", "first")
+    await shown(session, "/a.md")
+    refused = await guard_of(fs, session).write(path="/a.md", content="x", if_absent=True, authority=session.authority)
+    assert [error.kind for error in refused.errors] == [ErrorKind.exists]
+    assert storage.required("write")[-1] == {}
+
+
+async def test_a_vid_given_where_none_is_taken_is_left_to_the_gate(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording
+) -> None:
+    vid = await rival(fs, "/a.md", "first")
+    await shown(session, "/a.md")
+    storage.sent.clear()
+    guard: Any = guard_of(fs, session)
+    for call in (
+        guard.write([Entry(path="/a.md", content="x")], if_vid=vid, authority=session.authority),
+        guard.write(path="/a.md", content="x", if_vid="no vid", authority=session.authority),
+        guard.delete(paths=["/a.md"], if_vid=vid, authority=session.authority),
+        guard.move(moves=[("/a.md", "/b.md")], if_vid=vid, authority=session.authority),
+        guard.copy("/a.md", "/b.md", if_dest_vid=vid, authority=session.authority),
+    ):
+        assert [error.kind for error in (await call).errors] == [ErrorKind.invalid]
+    assert storage.sent == []
+
+
+# ---------------------------------------------------------------------------
 # What the lookup costs
 # ---------------------------------------------------------------------------
 

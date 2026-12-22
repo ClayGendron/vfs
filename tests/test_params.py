@@ -205,6 +205,8 @@ def test_the_filing_keyword_sits_on_the_twelve_changing_methods_of_a_storage_and
 
 GUARDED = ("read", "write", "edit", "delete", "move", "copy", "chmod", "restore", "accept_body")
 PRECONDITIONS = frozenset({"if_vid", "if_vids", "if_dest_vid", "if_dest_vids"})
+GIVEN = frozenset({"write", "delete", "move", "copy"})
+"""The verbs a caller of the guard may give a vid of its own, for the one path a call names."""
 
 
 @pytest.mark.parametrize("op", GUARDED)
@@ -213,9 +215,11 @@ def test_a_guarded_verb_takes_the_kernels_arguments_but_the_preconditions_it_fil
         taken = inspect.signature(getattr(owner, op)).parameters.values()
         return [(each.name, each.default, each.kind) for each in taken if each.name not in without]
 
-    guard = shape(SessionGuard, without=set())
-    assert guard == shape(AsyncVirtualFileSystem, without=PRECONDITIONS)
-    assert shape(AsyncSession, without=set()) == [each for each in guard if each[0] != "authority"]
+    filled = {"if_vids", "if_dest_vids"} if op in GIVEN else PRECONDITIONS
+    assert shape(SessionGuard, without=set()) == shape(AsyncVirtualFileSystem, without=filled)
+    session = shape(AsyncSession, without=set())
+    assert session == shape(AsyncVirtualFileSystem, without=PRECONDITIONS | {"authority"})
+    assert PRECONDITIONS.isdisjoint(name for name, _, _ in session)
     protocol = [each.name for each in inspect.signature(getattr(GuardedVerbs, op)).parameters.values()]
     assert protocol == [name for name, _, _ in shape(AsyncVirtualFileSystem, without=set())]
 
