@@ -280,7 +280,7 @@ class PendingBody:
     caller's change stands among the bytes added, and ``doubted`` that a save was sent and never answered.
     ``shown`` says that the program was given bytes of the stored file, which the body then stays held to.
 
-    ``failed`` is the first refused write, after which nothing is saved, and ``told`` that its caller was told.
+    ``failed`` is the first refused write, after which nothing is saved.
     ``writers`` are the handles that write the body, ``users`` counts those that read it too, and ``counted`` is
     what the body holds of the run's ``hold_bytes``.
     """
@@ -297,7 +297,6 @@ class PendingBody:
     mixed: bool = False
     shown: bool = False
     failed: FailedWrite | None = None
-    told: bool = False
     can_write: bool = True
     doubted: bool = False
     writers: set[int] = field(default_factory=set)
@@ -658,8 +657,8 @@ class CallerFiles:
     async def remove(self, path: str) -> Errno | None:
         """Delete the file at *path*, at the version the run last saw, by one ``stat`` and one ``delete``.
 
-        A handle still open on it goes on in memory, and what it writes is not saved. A file the run made and never
-        saved is forgotten with no verb.
+        A handle that has changed the file goes on in memory, and what it writes is not saved; one that has not can
+        read no more than the window it holds. A file the run made and never saved is forgotten with no verb.
         """
         key = normalize_path(path)
         body = self._bodies.get(key)
@@ -700,7 +699,8 @@ class CallerFiles:
         A program that saves a file by writing a temporary one and renaming it over the first keeps the first: a
         file the run made is copied over it and deleted, so the file keeps its history, its owner and its
         executable bit. Any other file is moved, and the one it replaces goes to the trash. What is written to the
-        file and not saved is saved first, and handles still open follow it to its new name.
+        file and not saved is saved first, and handles that write it follow it to its new name; one open to read
+        keeps the window it holds and answers ``ESTALE`` past it.
         """
         old, new = normalize_path(old_path), normalize_path(new_path)
         if old == new:
@@ -1108,9 +1108,8 @@ class CallerFiles:
         if not self._at_its_path(body):
             return None
         if body.failed is not None:
-            if body.failed.fact is not None and not body.told:
+            if body.failed.fact is not None:
                 self._refused_changes.keep(body.failed.fact)
-                body.told = True
             return body.failed.errno
         if not body.changed:
             return None
@@ -1126,14 +1125,14 @@ class CallerFiles:
         )
         if answer.failures:
             fact = answer.failures[0]
-            body.doubted = kind_family(fact.kind) is ErrorKind.in_doubt
+            body.doubted = body.doubted or kind_family(fact.kind) is ErrorKind.in_doubt
             taken = Errno.EEXIST if body.exclusive else Errno.ESTALE
             return self._refused_change(fact, body.path, {body.path: body.guard}, taken=taken)
         row = answer.rows[0]
         self._keep_made(row, body.path)
         self._saw(body.path, row.vid)
         body.guard, body.size = row.vid, len(body.data)
-        body.changed = body.exclusive = body.doubted = False
+        body.changed = body.doubted = False
         return None
 
     async def _saved_added(self, body: PendingBody, tail: bytearray) -> Errno | None:
@@ -1183,7 +1182,7 @@ class CallerFiles:
         if kind_family(fact.kind) is ErrorKind.in_doubt:
             body.doubted = True
             if held is None:
-                body.failed, body.told = FailedWrite(errno, fact), True
+                body.failed = FailedWrite(errno, fact)
         return errno
 
     # -------------------------------------------------------------------

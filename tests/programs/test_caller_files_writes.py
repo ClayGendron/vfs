@@ -714,6 +714,68 @@ async def test_a_new_file_whose_save_was_never_answered_is_removed_from_the_stor
     assert await made.closed(handle) is None
 
 
+@pytest.mark.parametrize("way", ["a second sync", "a cut append"])
+async def test_a_new_file_in_doubt_and_then_refused_is_still_removed_from_the_store(
+    fs: AsyncVirtualFileSystem, way: str
+) -> None:
+    """Guards a program told that a file is gone which still stands, since a later refusal ended the doubt."""
+    await put(fs, A)
+    made = Provider(fs, alter=answering("write", ErrorKind.in_doubt))
+    handle = await made.writing(FREE, "w" if way == "a second sync" else "a")
+    await made.files.write(handle, b"mine\n", append=True)
+    assert await made.files.sync(handle) is Errno.EIO
+    if way == "a cut append":
+        assert await made.files.set_size(handle, 0) is None
+    assert await made.files.sync(handle) is Errno.ESTALE
+    assert await made.files.remove(FREE) is None
+    assert (await body_of(fs, FREE), made.router.verbs["delete"]) == (None, 1)
+
+
+async def test_a_new_file_added_to_beside_another_callers_is_removed_from_the_store(
+    fs: AsyncVirtualFileSystem,
+) -> None:
+    """Guards a removal answered from memory where the bytes stand in a file that another caller made."""
+    await put(fs, A)
+    made = Provider(fs)
+    handle = await made.writing(FREE, "a")
+    await put(fs, FREE, "theirs\n")
+    await made.files.write(handle, b"mine\n", append=True)
+    assert await made.files.sync(handle) is None
+    assert await made.files.remove(FREE) is None
+    assert (await body_of(fs, FREE), made.router.verbs["delete"]) == (None, 1)
+
+
+class _Losing:
+    """A router whose first ``write`` never reaches the store and is never answered."""
+
+    def __init__(self, router: AsyncVirtualFileSystem) -> None:
+        self._router = router
+        self._lost = False
+
+    def __getattr__(self, verb: str) -> Any:
+        return getattr(self._router, verb)
+
+    async def write(self, *, path: str, **asked: Any) -> Rows[Change]:
+        if self._lost:
+            return await self._router.write(path=path, **asked)
+        self._lost = True
+        return Rows[Change](ops=("write",), errors=[classified(ErrorKind.in_doubt, Path(path))])
+
+
+async def test_an_append_that_lands_after_a_doubt_is_in_doubt_no_more(fs: AsyncVirtualFileSystem) -> None:
+    """Guards an append refused beside another caller's for a doubt that a landed one has ended."""
+    await put(fs, A, "one\n")
+    made = Provider(_Losing(fs))
+    handle = await made.writing(A, "a")
+    await made.files.write(handle, b"mine\n", append=True)
+    assert await made.files.sync(handle) is Errno.EIO
+    assert await made.files.sync(handle) is None
+    await added(fs, A, "theirs\n")
+    await made.files.write(handle, b"more\n", append=True)
+    assert await made.closed(handle) is None
+    assert await body_of(fs, A) == "one\nmine\ntheirs\nmore\n"
+
+
 async def test_an_append_refused_for_more_than_a_change_is_kept(fs: AsyncVirtualFileSystem) -> None:
     await put(fs, A, "one\n")
     made = Provider(fs, alter=answering("write", ErrorKind.permission_denied))
@@ -927,6 +989,22 @@ async def test_a_fetch_past_hold_bytes_answers_efbig(fs: AsyncVirtualFileSystem)
     assert (await grown.closed(handle), await body_of(fs, B)) == (None, "x" * 60 + "y")
 
 
+@pytest.mark.parametrize("way", ["a write", "a new size"])
+async def test_the_added_bytes_of_a_body_made_whole_are_counted_once(fs: AsyncVirtualFileSystem, way: str) -> None:
+    """Guards a change that fits refused for its size, since what was added is held twice until then."""
+    await put(fs, A, "abcde")
+    made = Provider(fs, hold_bytes=20)
+    handle = await made.writing(A, "a", access="rw")
+    await made.files.write(handle, b"fghij", append=True)
+    assert await made.files.read_at(handle, 0, 20) == b"abcdefghij"
+    if way == "a write":
+        assert await made.files.write(handle, b"z" * 8, offset=8) == 8
+    else:
+        assert await made.files.set_size(handle, 16) is None
+    assert await made.closed(handle) is None
+    assert await body_of(fs, A) == ("abcdefgh" + "z" * 8 if way == "a write" else b"abcdefghij" + b"\0" * 6)
+
+
 @pytest.mark.parametrize("kind", ["efbig", "estale"])
 async def test_a_body_with_a_refused_write_is_never_saved(fs: AsyncVirtualFileSystem, kind: str) -> None:
     """Guards half a file saved over a good one by a program that checks no write."""
@@ -981,6 +1059,19 @@ async def test_the_first_refused_write_is_the_answer_of_the_close(fs: AsyncVirtu
     assert await made.files.set_size(handle, 0) is Errno.ESTALE
     assert await made.closed(handle) is Errno.EFBIG
     assert (await body_of(fs, A), kept(made.files)) == ("theirs", [(ErrorKind.budget_exhausted, A)])
+
+
+async def test_a_body_begun_again_and_refused_again_is_named_again(fs: AsyncVirtualFileSystem) -> None:
+    """Guards a second reason a file was not saved, hidden by the first, which a cut had cleared."""
+    await put(fs, A)
+    made = Provider(fs, hold_bytes=20, alter=answering("write", ErrorKind.in_doubt))
+    handle = await made.writing(FREE, "a")
+    await made.files.write(handle, b"mine\n", append=True)
+    assert await made.files.sync(handle) is Errno.EIO
+    assert await made.files.set_size(handle, 0) is None
+    assert await made.files.write(handle, b"x" * 21, offset=0) is Errno.EFBIG
+    assert await made.closed(handle) is Errno.EFBIG
+    assert kept(made.files) == [(ErrorKind.in_doubt, FREE), (ErrorKind.budget_exhausted, FREE)]
 
 
 async def test_a_write_refused_by_the_charge_is_not_saved_and_says_nothing(fs: AsyncVirtualFileSystem) -> None:
@@ -1126,6 +1217,32 @@ async def test_remove_of_an_open_file_detaches_its_body(fs: AsyncVirtualFileSyst
     assert await made.closed(second) is None
     assert (await body_of(fs, FREE), await body_of(fs, A), made.files._held_bytes) == (None, None, 0)
     assert "write" not in made.router.verbs
+
+
+async def test_the_close_of_a_removed_file_leaves_the_one_that_took_its_name(fs: AsyncVirtualFileSystem) -> None:
+    """Guards a new file lost in silence, let go by the close of the removed one whose name it took."""
+    await put(fs, A)
+    made = Provider(fs)
+    first = await made.writing(FREE)
+    await made.files.write(first, b"old", offset=0)
+    assert await made.files.remove(FREE) is None
+    second = await made.writing(FREE)
+    await made.files.write(second, b"new", offset=0)
+    assert (await made.closed(first), await made.closed(second)) == (None, None)
+    assert await body_of(fs, FREE) == "new"
+
+
+async def test_a_removed_file_that_was_added_to_may_be_cut(fs: AsyncVirtualFileSystem) -> None:
+    """Guards a handle held to a version of a file that the run itself removed."""
+    await put(fs, A)
+    made = Provider(fs)
+    handle = await made.writing(FREE, "a")
+    await made.files.write(handle, b"mine\n", append=True)
+    assert await made.files.sync(handle) is None
+    assert await made.files.remove(FREE) is None
+    assert await made.files.set_size(handle, 2) is None
+    assert await made.files.read_at(handle, 0, 9) == b"mi"
+    assert (await made.closed(handle), await body_of(fs, FREE)) == (None, None)
 
 
 async def test_a_removed_file_is_never_read_as_the_one_that_took_its_name(fs: AsyncVirtualFileSystem) -> None:
