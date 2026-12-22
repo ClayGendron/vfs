@@ -135,6 +135,7 @@ from vfs.shell.host_components import (
     ProgramRunner,
     RefusalLog,
 )
+from vfs.shell.line_turns import line_on_a_turn, runs_inside, take_turn
 from vfs.shell.manuals import DOT, DOT_HELD_AT, HOST_MANUALS, HOST_SPELLINGS, SHELL_BRAND
 from vfs.shell.programs import PROGRAMS
 from vfs.shell.scripts import read_stored_script
@@ -239,8 +240,6 @@ class ActiveLineBudget:
     deadline: Deadline
 
 
-# The turns the running task's lines hold, so a line run from inside one of them takes no second turn.
-_HELD: ContextVar[tuple[asyncio.Semaphore, ...]] = ContextVar("vfs.shell.held_turns", default=())
 # The active running line's ceilings and deadline, so a nested script takes the lower of each and the sooner deadline.
 _LINE_CEILINGS: ContextVar[ActiveLineBudget | None] = ContextVar("vfs.shell.line_ceilings", default=None)
 
@@ -302,7 +301,8 @@ async def run_line(
     ``turns`` bounds how many lines run at once, as a router's ``lines`` budget does: the line takes
     one before its machine is made and gives it back however it ends. While it waits it holds no
     worker and no machine and sends nothing, and the wait spends its deadline, never its fuel or its
-    verb calls. A line run from inside a line that holds the same ``turns`` takes no second one.
+    verb calls. A line run from inside a line that holds the same ``turns`` takes no second one. A line
+    that a tool started takes one of ``turns`` or a turn of its own (:mod:`vfs.shell.line_turns`).
 
     The deadline bounds the whole call: the wait for a turn, the wait for a worker, each slice and
     each verb. A line whose deadline passed before it started runs nothing; past it, no request is dispatched, and
@@ -587,7 +587,6 @@ async def _line_run(
         return refused_line(classified(ErrorKind.invalid, detail=_SYSTEM_ACTOR_DETAIL)), (), None
     if fuel is not None and not is_budget_count(fuel):
         return refused_line(classified(ErrorKind.invalid, detail="fuel is a count from 0 to 2**64 - 1")), (), None
-    held = _HELD.get()
     via = Line(text=line, cwd=cwd)
 
     async def _run_bound() -> tuple[Run, _Writes, _End | None]:
@@ -631,18 +630,17 @@ async def _line_run(
         finally:
             _LINE_CEILINGS.reset(budget_token)
 
-    if turns is None or turns in held:
+    if turns is None or runs_inside(turns):
         return await _run_bound()
     try:
-        await _within(deadline, turns.acquire)
+        turn = await _within(deadline, partial(take_turn, turns))
     except _DeadlinePassedError:
         return _timed_out(), (), None
-    token = _HELD.set((*held, turns))
     try:
-        return await _run_bound()
+        with line_on_a_turn(turns):
+            return await _run_bound()
     finally:
-        _HELD.reset(token)
-        turns.release()
+        turn.release()
 
 
 def _word_tables(words: frozenset[str]) -> dict[str, Any]:

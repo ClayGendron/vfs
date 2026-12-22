@@ -37,7 +37,8 @@ HOST_BUDGETS: Final[frozenset[str]] = BUDGETS | {"lines", "deadline_ms"}
 """The budgets a host sets on its router by name: :data:`BUDGETS`, ``lines`` (how many lines the router
 runs at once, :data:`RUNNING_LINES` by default and a count from 1), and ``deadline_ms`` (the wall-time
 ceiling in milliseconds, :data:`DEFAULT_DEADLINE_MS` by default and a count from 1). A line past ``lines``
-waits for its turn, in arrival order, under its own deadline. No ``cli`` call names ``lines``: one caller's
+waits for its turn, in arrival order, under its own deadline. A plain tool and a line each have one turn more for
+the lines of the tools beneath them (:mod:`vfs.shell.line_turns`). No ``cli`` call names ``lines``: one caller's
 line does not choose how many others run."""
 
 LOWERABLE: Final[frozenset[str]] = (BUDGETS - {"module_memory_bytes"}) | {"deadline_ms"}

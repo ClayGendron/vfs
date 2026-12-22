@@ -593,7 +593,12 @@ class AsyncVirtualFileSystem(Kernel):
     ``tool_places`` is how many plain tools, the ones written with ``def``, run at once here. It is a whole number
     from 1, and 32 by default. A call of a plain tool runs on a thread and holds one of these places until its
     function returns. A call that finds none free waits for one inside its own deadline, first come first served.
-    A tool written with ``async def`` holds no place while it runs, so one that waits on a network belongs there.
+    A tool written with ``async def`` holds no place while it runs, so write one that waits on a network that way.
+    To choose the number, multiply the calls that arrive in a second by the seconds one call holds its place, then
+    add room for bursts. A line of the shell holds a line turn in the same way, from its start to its end, and
+    ``lines`` of ``shell_budgets`` is how many there are. A plain tool's call has one line turn of its own beside
+    them, so the line it runs never waits for a line that waits for its place. The places and the turns belong to
+    this object, and another over the same database has its own.
 
     ``tool_embedder`` and ``tool_vectors`` control vector ranking for connected MCP servers' tool manuals under
     ``/mcp`` (by default using the root storage's embedder when ``tool_vectors`` is true); manuals under ``/bin``
@@ -4180,6 +4185,7 @@ class AsyncVirtualFileSystem(Kernel):
             runtime = ToolExecRuntime(
                 fs=self,
                 places=self._tool_places,
+                turns=self._lines.turns,
                 left_tasks=self._left_tool_tasks,
                 default_deadline_ms=self.shell_deadline_ms(),
                 hop_budget=self._hop_budget_default,

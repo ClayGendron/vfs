@@ -205,7 +205,7 @@ run = await fs.cli("count_todos /docs", authority=ada)
 assert run.stdout == "1\n", run.stderr
 ```
 
-Call a verb of the context, such as `ctx.read` or `ctx.grep`, where one is enough. It costs less than a line, and it takes none of the places the shell has for running lines (`shell_budgets={"lines": ...}`), which the whole file system shares.
+Call a verb of the context, such as `ctx.read` or `ctx.grep`, where one is enough. It costs less than a line, and it takes no [line turn](../reference/shell.md#budgets), of which the whole file system shares a fixed number (`shell_budgets={"lines": ...}`).
 
 **A tool does through its context only what its caller may do.** Every verb called on the context carries the caller's authority, passes path validation and matching host policies, and leaves a call-log entry whose parent is the enclosing `exec`.
 
@@ -335,6 +335,17 @@ The tool places belong to that one file system object. Another object has tool p
 **To choose the number, multiply the calls that arrive in a second by the seconds one call holds its place.** Ten calls a second of a tool that takes two seconds hold twenty places. Then add room for bursts, because calls do not arrive evenly: with exactly twenty places, a few calls that arrive together already wait. A call that waits past its deadline answers `124`. Each place in use is a thread, so a larger number helps tools that wait and does little for tools that compute, which share the machine's cores.
 
 **A tool written with `async def` holds no tool place while it runs.** It runs on the event loop and gives the loop back at every `await`, so many of them wait side by side. Write a tool that waits on a network as `async def`, and keep the tool places for functions that have to block a thread.
+
+A tool that a shell line started keeps that line waiting, and the line holds a [line turn](../reference/shell.md#budgets) until the tool returns, whichever way the tool is written. So where agents start slow tools from lines, raise `lines` together with `tool_places`:
+
+```python
+patient_fs = AsyncVirtualFileSystem(
+    tool_places=64,
+    shell_budgets={"lines": 64},
+)
+```
+
+A tool may start lines of its own with `ctx.cli`. Those run on the line turns the file system shares, and a plain tool has one more that is its own, so its line never waits for a line that is waiting for its tool place.
 
 ## How a Tool's Entry Is Kept
 
