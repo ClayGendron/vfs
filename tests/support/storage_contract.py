@@ -4015,19 +4015,26 @@ class StorageContract:
             await release.wait()
 
         returned: list[str] = []
+
+        async def named(name: str, answer: Awaitable[Any]) -> Any:
+            # Named inside its own task: a task's callbacks run a turn after it is done, and may miss the check.
+            answered = await answer
+            returned.append(name)
+            return answered
+
+        in_hand = [Entry(path=Path("/in-hand.txt"), content="x")]
         with seams.installed("write:before-apply", hold):
-            call = asyncio.ensure_future(storage.write(entries=[Entry(path=Path("/in-hand.txt"), content="x")]))
+            call = asyncio.ensure_future(named("write", storage.write(entries=in_hand)))
             await inside.wait()
             before = len(connections.opened)
-            closing = asyncio.ensure_future(storage.close())
-            closing.add_done_callback(lambda _task: returned.append("close"))
-            call.add_done_callback(lambda _task: returned.append("write"))
+            closing = asyncio.ensure_future(named("close", storage.close()))
             await turns_of_the_loop()
             late = await storage.stat(path=Path("/warm.txt"))
-            assert returned == []
+            beside = list(returned)
             release.set()
             landed = await call
             await closing
+        assert beside == [], "the close returned beside a transaction in hand"
         assert landed.success is True, landed.errors
         assert [error.kind for error in late.errors] == [ErrorKind.backend_unavailable]
         assert (returned, len(connections.opened), connections.open) == (["write", "close"], before, 0)
