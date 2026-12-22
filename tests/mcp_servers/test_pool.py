@@ -187,6 +187,8 @@ async def test_an_owner_starts_in_an_empty_context(monkeypatch: pytest.MonkeyPat
 async def test_a_server_that_refuses_connections_is_tried_once_for_ten_callers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The clock stands still, so every call is inside the wait the first one set, however slow the machine.
+    monkeypatch.setattr(pool_module, "_now", lambda: 1000.0)
     server = RecordingServer()
     server.override["initialize"] = status(503)
     store = CountingStore()
