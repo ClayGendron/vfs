@@ -115,3 +115,25 @@ The method is `.claude/skills/security-audit/SKILL.md` in guidance mode, with no
 ## Verdict
 
 Does not land yet: M1, a cancelled caller's run that can go on calling verbs, closed by one line and its test; and M2, two bounds whose loss no test sees, closed by their two tests.
+
+## Round 2
+
+2026-12-22, on `a8497392`, a detached worktree, clean before and after. The diff from `79c53d54` was read over `src/vfs/programs/limits.py`, `src/vfs/offload.py`, `tests/programs/test_limits.py`, `tests/test_offload.py` and the text of part 5; the change to `caller_files.py` between them was not reviewed here. Every mutation was made in a copy.
+
+EXECUTED at the commit: the four test files of round 1 that hold this part's tests, `tests/lint/test_code_shape.py` and the seven files that name `ToolPlaces` or `tool_places`, 559 passed on three workers, the runs of real programs among them. `ruff check` and `ruff format --check` are at zero over `src` and `tests`, and `ty check` is at zero over `src/vfs/programs`, `src/vfs/offload.py`, `tests/programs` and `tests/test_offload.py`. The whole suite, the engine legs, `scripts/ci.sh` and `scripts/docs.sh check` were not run.
+
+- M1: closed. EXECUTED: the run of round 1, `awk` writing 40 files while one cancel is swallowed, made no verb call after the cancel of its caller, where it made 118, and the caller was answered at once, where it was held 24.8 s. With the new line removed, `test_a_cancelled_run_that_goes_on_is_charged_for_no_more` fails.
+- M2: closed. EXECUTED: each of the two mutations now fails, the first in `test_inside_a_line_a_run_takes_the_lower_of_each_and_the_sooner_deadline`, the second in `test_a_run_cut_short_by_a_closed_loop_gives_its_place_back`.
+- L1: closed. EXECUTED on Python 3.11.18 and 3.12.3, over the class cut out of the module: a cancel landed in each of eight turns after the hand-over was never lost, and no place stayed held. With `asyncio.wait_for` put back, `test_a_cancel_that_lands_as_a_place_is_handed_over_is_raised` fails.
+- L2: closed. EXECUTED: each of the three mutations fails in the test written for it.
+- L3: closed. EXECUTED: with `max(1, ...)` removed, `test_a_run_of_no_verb_calls_may_still_ask_for_a_file` fails.
+
+The rewritten wait of `ToolPlaces.acquire` was attacked by itself, on 3.11.18 and 3.12.3. EXECUTED: 80 waits whose timeout and hand-over fell due in one turn of the loop, in both orders, each answered the place or `None`, and the count of held places agreed with the answer every time. 2,000 callers over 3 places, with random deadlines, some with none, and random cancels: at most 3 held at once, and at the end no place held, no waiter and none handed over and not taken. 800 runs through `within` over 3 places ended the same way. READ: a place handed to a waiter whose timeout comes first is passed on by `_leave`, and the late wake finds a future nobody waits for, which does no harm.
+
+Two mutations of the new lines were tried as well. Without `_leave` on a cancel, the test of L1 fails. Without `_leave` on a timeout, the test files of this part pass, but `tests/base/test_tools.py` does not end: its 104 tests that are not `slow` pass in 25 s at the commit, and under the mutation the run was still held at 150 s, with `test_a_call_with_no_place_did_not_start_and_a_body_that_outlives_its_call_warns_once` among the four that had not finished. So the line is held there.
+
+The text agrees with the code: the row of `file_calls` in decision 3, the bullet of decision 19 on a cancel of the caller, and the three paragraphs added to `## Built`. No new finding.
+
+### Verdict of round 2
+
+2026-12-22, re-read on `a8497392`: Lands. Every finding of round 1 is closed, by a fix or a test seen to fail without it, and the fixes brought no new one.
