@@ -4,7 +4,6 @@ A line runs some programs that are not part of the shell, such as `jq`, `awk` an
 
 **A program is a file of `/bin`, as a tool and a shell word are.** Its name is a [Wasiverse word](glossary.md#wasiverse-word). Type the word in a line, or call `exec` of its path:
 
-<!-- skip: next -->
 ```python
 await fs.cli("cat names.txt | rev | sort | head -1", cwd="/work", authority=alice)
 await fs.exec("/bin/rev", ["names.txt"], cwd="/work", authority=alice)
