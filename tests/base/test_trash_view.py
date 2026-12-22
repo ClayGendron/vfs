@@ -614,6 +614,14 @@ async def test_grants_traverse_copy_locate_cli_and_grep_file_root_contracts() ->
         )
     ).paths == ()
 
+    # glob judges a trash root's own row at its live path too: in and out by that path, and the head by its name.
+    for root, drop, keep in (("/trash/data/c.md", "/data/**", "/trash/**"), ("/trash/docs/a.md", "docs/*", "x/*.md")):
+        gone = await fs.glob("*.md", paths=(root,), globs_not=(drop,), authority=SYSTEM)
+        assert gone.success and gone.paths == ()
+        kept = await fs.glob("*.md", paths=(root,), globs_not=(keep,), authority=SYSTEM)
+        assert kept.success and kept.paths == (Path(root),)
+    assert "/trash" in (await fs.glob("trash", paths=("/trash",), authority=SYSTEM)).paths
+
     # S-H4: cross-mount copy from /trash/<mount>/... refuses with '/trash', never '/.vfs/trash'.
     cross_copy = await fs.copy("/trash/data/c.md", "/copied.md", authority=SYSTEM)
     assert cross_copy.success is False and cross_copy.errors[0].kind is ErrorKind.invalid
