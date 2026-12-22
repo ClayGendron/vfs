@@ -366,7 +366,13 @@ def _made(made: list[_FakeOwner], carrier: Any, gate: asyncio.Event | None = Non
     return made[-1]
 
 
-def _soon(seconds: float = 1.0) -> Deadline:
+def _made_refused(made: list[_FakeOwner], carrier: Any) -> _FakeOwner:
+    made.append(_FakeOwner(carrier, outcome="refused"))
+    return made[-1]
+
+
+def _soon(seconds: float = 60.0) -> Deadline:
+    """A deadline no test means to pass, unless it says how short: the first open of a process imports the SDK."""
     return Deadline.after(seconds)
 
 
@@ -556,6 +562,34 @@ async def test_a_server_removed_while_the_store_is_asked_is_sent_nothing(monkeyp
         assert server.seen == [], "a removed server is sent nothing"
     finally:
         await fs.close()
+
+
+async def test_a_server_that_fails_while_the_store_is_asked_is_not_tried_by_each_that_asked() -> None:
+    hold = asyncio.Event()
+    store = CountingStore(hold=hold)
+    pool, made = _pool(store, owner={"outcome": "failed"})
+    late = [asyncio.create_task(pool.open(_who(f"caller-{number}"), _soon())) for number in range(5)]
+    await _settled(lambda: len(store.asked) == 5)
+    store.hold = None
+    assert _refused(await pool.open(_who("ann"), _soon())).detail == UNREACHABLE_DETAIL
+    hold.set()
+    assert {_refused(answer).detail for answer in await asyncio.gather(*late)} == {UNREACHABLE_DETAIL}
+    assert len(made) == 1, "the server's wait is read again once the store has answered"
+
+
+async def test_a_refused_caller_opens_again_in_the_place_it_holds() -> None:
+    now = [100.0]
+    ann, ben = _who("ann"), _who("ben")
+    pool, made = _pool(CountingStore(), size=2, clock=lambda: now[0])
+    assert not isinstance(await pool.open(ben, _soon()), PoolRefusal)
+    pool._make_owner = partial(_made_refused, made)
+    for wait in (0.25, 0.5, 1.0):
+        assert _refused(await pool.open(ann, _soon())).detail == CALLER_REFUSED_DETAIL
+        assert pool._entries[_key(ann)].instant == now[0] + wait, "its own wait is kept, and doubles"
+        now[0] += wait
+    pool._make_owner = partial(_made, made)
+    assert not isinstance(await pool.open(ann, _soon()), PoolRefusal)
+    assert pool.held() == 2 and pool.live_owner(ben) is not None, "no other caller's connection is closed for it"
 
 
 async def test_an_operation_cancelled_as_its_open_is_cancelled_stays_cancelled() -> None:

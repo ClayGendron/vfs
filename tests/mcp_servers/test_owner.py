@@ -2019,7 +2019,7 @@ async def test_a_read_that_meets_a_dying_connection_is_answered_and_not_left_to_
         server = RecordingServer()
         server.override["resources/list"] = _lists
         monkeypatch.setattr(transport_module, "build_http_transport", lambda server=server: server)
-        fs = AsyncVirtualFileSystem(shell_budgets={"deadline_ms": 3_000})
+        fs = AsyncVirtualFileSystem()
         try:
             await fs.add_mcp("maps", "https://maps.example/mcp", in_flight=places)
             for rpc in ("resources/read", "server/discover", "initialize"):
