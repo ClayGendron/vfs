@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, get_args
 
 import pytest
 from wasiverse import Completed, Errno, NotDownloaded, OutputChunk, StopReason
 
+from tests.support.cancelled_callers import collect_what_a_closed_loop_left
 from vfs.catalogue import LeftToolTasks
 from vfs.deadline import Deadline
 from vfs.offload import ToolPlaces
@@ -621,7 +623,10 @@ async def test_runs_are_served_in_arrival_order() -> None:
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 def test_a_run_cut_short_by_a_closed_loop_gives_its_place_back() -> None:
-    """Guards a place lost for ever to a run whose loop was closed by hand, where no callback of its task runs."""
+    """Guards a place lost for ever to a run whose loop was closed by hand, where no callback of its task runs.
+
+    The tasks the closed loop left are collected here, so the loop's report of them reaches no later test's log.
+    """
     bounded = Bounded(1)
 
     async def begun() -> asyncio.Task[RunEnd]:
@@ -641,6 +646,10 @@ def test_a_run_cut_short_by_a_closed_loop_gives_its_place_back() -> None:
     loop.close()
     assert (cut_short.done(), bounded.places.held_count) == (False, 1)
     assert asyncio.run(next_run()).end is End.exited
+    left = weakref.ref(cut_short)
+    del cut_short, loop
+    collect_what_a_closed_loop_left()
+    assert left() is None
 
 
 async def test_a_run_holds_its_place_across_a_wait_in_start() -> None:

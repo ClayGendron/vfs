@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import threading
+import weakref
 from concurrent.futures import Executor, ThreadPoolExecutor
 from time import monotonic
 from typing import TYPE_CHECKING, Any
@@ -23,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from tests.support.base_doubles import DictStorageFS
+from tests.support.cancelled_callers import collect_what_a_closed_loop_left
 from tests.support.database_helpers import _url
 from tests.support.loop_ticks import LoopTicker
 from vfs import deadline as deadline_module
@@ -1004,6 +1006,10 @@ def test_a_place_held_on_a_closed_loop_is_given_back_at_the_next_acquire() -> No
     assert asyncio.run(again()) == 1
     places.release()
     assert places.held_count == 0
+    left = weakref.ref(task)
+    del task, loop
+    collect_what_a_closed_loop_left()
+    assert left() is None
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
@@ -1033,6 +1039,10 @@ def test_a_place_given_back_as_its_task_ends_is_given_back_once() -> None:
     places._reclaim_stranded()
     places._task_ended(swept)
     assert places.held_count == 1
+    left = weakref.ref(swept)
+    del swept, called_back, loop
+    collect_what_a_closed_loop_left()
+    assert left() is None
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
@@ -1052,6 +1062,10 @@ def test_a_place_taken_back_from_a_closed_loop_goes_to_the_waiter_in_front() -> 
 
     asyncio.run(in_turn())
     assert (places.held_count, held.done()) == (1, False)
+    left = weakref.ref(held)
+    del held
+    collect_what_a_closed_loop_left()
+    assert left() is None
 
 
 async def _wait_for_of_python_3_11(future: asyncio.Future[Any], timeout: float) -> Any:
