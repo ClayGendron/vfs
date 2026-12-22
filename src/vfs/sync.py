@@ -35,6 +35,7 @@ from vfs.base import AsyncVirtualFileSystem
 from vfs.call_log import LOG_LIFETIME
 from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.mounts import Kernel
+from vfs.offload import TOOL_WORKERS
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 from vfs.rerank import BM25Rerank
 from vfs.results import ErrorKind, Grants, Graph, Outcome, Ranking, Rows, Versions, classified, refused
@@ -132,6 +133,9 @@ class VirtualFileSystem(Kernel):
     ``homes`` gives each named caller a home beneath ``/home``, as on :class:`~vfs.base.AsyncVirtualFileSystem`: on
     by default, and off with ``homes=False``.
 
+    ``tool_places`` is how many plain tools, the ones written with ``def``, run at once here, as on
+    :class:`~vfs.base.AsyncVirtualFileSystem`: a whole number from 1, and 32 by default.
+
     ``tool_embedder`` and ``tool_vectors`` say how ``search`` ranks connected MCP servers' tool manuals
     under ``/mcp`` by their vectors, as on :class:`~vfs.base.AsyncVirtualFileSystem`.
     """
@@ -154,6 +158,7 @@ class VirtualFileSystem(Kernel):
         default_authority: Authority | None = None,
         policies: Iterable[Policy] = (),
         shell_budgets: Mapping[str, int] | None = None,
+        tool_places: int = TOOL_WORKERS,
         log: bool = True,
         log_text: bool = True,
         log_lifetime: timedelta | None = LOG_LIFETIME,
@@ -178,6 +183,7 @@ class VirtualFileSystem(Kernel):
             default_authority=default_authority,
             policies=policies,
             shell_budgets=shell_budgets,
+            tool_places=tool_places,
             log=log,
             log_text=log_text,
             log_lifetime=log_lifetime,

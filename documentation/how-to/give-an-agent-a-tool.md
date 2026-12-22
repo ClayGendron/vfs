@@ -228,7 +228,7 @@ async def fetch_note(name: str) -> str:
     return name
 ```
 
-Set `deadline=` (in seconds) on `@tool` when a tool needs a shorter or longer ceiling than the file system's default (`shell_deadline_ms`, 30 seconds). Write tools that talk to slow or hanging external services as `async def` so cancellation reaches them at the deadline instead of leaving a daemon thread occupying one of the file system's 32 plain-tool worker places. Each plain body that outlives its call logs one `WARNING` on `vfs.tools` naming the tool; while all 32 places are held, every later plain tool call answers `124` saying the tool did not start.
+Set `deadline=` (in seconds) on `@tool` when a tool needs a shorter or longer ceiling than the file system's default (`shell_deadline_ms`, 30 seconds). Write tools that talk to slow or hanging external services as `async def` so cancellation reaches them at the deadline instead of leaving a daemon thread that holds one of the file system's [tool places](#how-many-tools-run-at-once). Each plain body that outlives its call logs one `WARNING` on `vfs.tools` naming the tool; while every place is held, every later plain tool call answers `124` saying the tool did not start.
 
 ## Step 8: Link a Skill to the Tool It Uses
 
@@ -319,6 +319,22 @@ assert not any(
 `grep` and `glob` reach `/bin` as any directory of the root storage: one that names no path reads the manuals the caller may read, and `globs_not=("/bin/**",)` leaves them out. A caller needs `read` at a tool's path for `search` and `grep` to find its text, as at any file.
 
 A manual is ranked as a file is: by its words from the moment its entry is written, and by its vector after the next index pass. `/bin` has no ranker of its own; `tool_embedder=` and `tool_vectors=` concern the tools of a connected server beneath `/mcp` alone.
+
+## How Many Tools Run at Once
+
+A **tool place** is room for one plain tool to run. A plain tool is one written with `def`. Each call of one runs on a thread of its own, and it holds a tool place from just before its function starts until the function returns. A file system has 32 of them. A call that finds none free waits for one, first come first served, and the wait counts against its deadline. Checking a very large argument, or writing out a very large return, holds a tool place for as long as it takes.
+
+Set the number with `tool_places` when you build the file system. It is a whole number from 1.
+
+```python
+busy_fs = AsyncVirtualFileSystem(tool_places=64)
+```
+
+The tool places belong to that one file system object. Another object has tool places of its own, even over the same database, and so does every process.
+
+**To choose the number, multiply the calls that arrive in a second by the seconds one call holds its place.** Ten calls a second of a tool that takes two seconds hold twenty places. Then add room for bursts, because calls do not arrive evenly: with exactly twenty places, a few calls that arrive together already wait. A call that waits past its deadline answers `124`. Each place in use is a thread, so a larger number helps tools that wait and does little for tools that compute, which share the machine's cores.
+
+**A tool written with `async def` holds no tool place while it runs.** It runs on the event loop and gives the loop back at every `await`, so many of them wait side by side. Write a tool that waits on a network as `async def`, and keep the tool places for functions that have to block a thread.
 
 ## How a Tool's Entry Is Kept
 

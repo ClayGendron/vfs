@@ -1287,8 +1287,7 @@ async def test_tool_places_and_run_in_tool_thread_edges(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Mutant: leak places across loop close or wake/cancel races, ignore expired deadlines, or drop worker errors."""
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
-    places = ToolPlaces()
+    places = ToolPlaces(1)
 
     # Already-expired deadline while full returns False immediately without queuing.
     assert await places.acquire(Deadline.never())
@@ -1430,12 +1429,9 @@ async def test_tool_places_and_run_in_tool_thread_edges(
     assert dropped_closed == ["closed-drop"]
 
 
-async def test_a_given_back_place_goes_to_the_longest_waiter_and_a_leaver_passes_it_on(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_given_back_place_goes_to_the_longest_waiter_and_a_leaver_passes_it_on() -> None:
     """Mutant: let a newcomer take a place a waiter is owed, requeue a woken waiter, or strand a handed place."""
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
-    places = ToolPlaces()
+    places = ToolPlaces(1)
     order: list[str] = []
 
     async def _wait(name: str, deadline: Deadline) -> None:
@@ -1517,10 +1513,9 @@ async def test_a_given_back_place_goes_to_the_longest_waiter_and_a_leaver_passes
     assert places.held_count == 0 and places.waiting_count == 0
 
 
-async def test_a_lent_place_goes_back_once_and_a_hop_lends_only_while_live(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_lent_place_goes_back_once_and_a_hop_lends_only_while_live() -> None:
     """Mutant: give a lent place back while it is borrowed, give it back twice, or let a revoked hop lend it."""
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 2)
-    places = ToolPlaces()
+    places = ToolPlaces(2)
 
     # An owner that finishes while its slot is lent keeps the place held until the borrower releases it.
     # An unrelated held place makes a second give-back visible, since the count never drops below zero.
@@ -1536,7 +1531,7 @@ async def test_a_lent_place_goes_back_once_and_a_hop_lends_only_while_live(monke
     assert places.held_count == 1
     places.release()
     assert places.held_count == 0
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    places = ToolPlaces(1)
 
     # An owner whose slot is not lent gives the place back as it finishes.
     idle = PlaceBorrow(places)

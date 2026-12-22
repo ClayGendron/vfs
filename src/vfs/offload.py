@@ -55,8 +55,8 @@ short-lived thread each slice of a line runs on, started by the extension
 from a shell pool worker with a stack of the module's own size; and the
 daemon thread each admitted plain host tool call (or offloaded large tool
 check or return conversion) runs on, bounded per file system by
-:class:`ToolPlaces` (:data:`TOOL_WORKERS`, 32) and started by
-:func:`run_in_tool_thread`.
+:class:`ToolPlaces` (:data:`TOOL_WORKERS`, 32, unless its host sets
+``tool_places``) and started by :func:`run_in_tool_thread`.
 
 Across a fork, a child forgets the inherited pools and makes each anew
 on its first hop to it, and resets every live :class:`ToolPlaces` count to
@@ -111,7 +111,7 @@ OFFLOAD_WORKERS: Final = os.cpu_count() or 1
 # work that releases the GIL, and wider only oversubscribes.
 SHELL_WORKERS: Final = os.cpu_count() or 1
 
-# Concurrent plain host tool threads (and offloaded tool checks/conversions) admitted per file system.
+# Concurrent plain host tool threads (and offloaded tool checks/conversions) a file system admits by default.
 TOOL_WORKERS: Final = 32
 
 # Bytes of bodies one hop holds at once: content is fetched, matched or
@@ -382,6 +382,9 @@ class ToolNotStartedError(TimeoutError):
 class ToolPlaces:
     """Loop-independent count of concurrent plain tool threads admitted for one file system.
 
+    ``limit`` is how many places there are, the host's ``tool_places``. One that is no whole number
+    from 1, a ``bool`` among them, raises ``ValueError``.
+
     Places are handed out first-come: a place given back goes straight to the
     longest live waiter, whatever its loop, so a newcomer never takes a place
     while a waiter is queued, and a woken waiter never queues again. A waiter
@@ -394,7 +397,11 @@ class ToolPlaces:
     instance to zero held places when parent threads vanish.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, limit: int = TOOL_WORKERS) -> None:
+        if type(limit) is not int or limit < 1:
+            msg = f"tool_places is a whole number from 1, got {limit!r}: with no place no plain tool would ever run"
+            raise ValueError(msg)
+        self.limit = limit
         self._lock = threading.Lock()
         self._held = 0
         self._waiters: deque[_ToolWaiter] = deque()
@@ -419,7 +426,7 @@ class ToolPlaces:
         loop = asyncio.get_running_loop()
         self._reclaim_stranded()
         with self._lock:
-            if self._held < TOOL_WORKERS:
+            if self._held < self.limit:
                 self._held += 1
                 return True
             remaining = deadline.remaining()

@@ -1860,9 +1860,8 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     assert (await fs.exec("/bin/async_big_ret", arguments={"big": True}, authority=ANN)).success
     assert len(thread_starts) == 1
 
-    # With TOOL_WORKERS patched to 1 and place held: N offloaded checks to plain & async tools answer 124
+    # With one place and that place held: N offloaded checks to plain & async tools answer 124
     # without entering parser, validator, or policy, and waiting count is 0 afterwards.
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
     clock = MovedClock(monkeypatch)
     entered_hold = threading.Event()
     release_hold = threading.Event()
@@ -1912,7 +1911,7 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
             pol_entered += 1
         return Decision.allow()
 
-    qfs = AsyncVirtualFileSystem(policies=[count_pol])
+    qfs = AsyncVirtualFileSystem(policies=[count_pol], tool_places=1)
     for t in (blocker, plain_waiter, async_waiter):
         qfs.add_tool(t)
     t_block = asyncio.create_task(qfs.exec("/bin/blocker", authority=SYSTEM))
@@ -2335,7 +2334,7 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
     assert cancel_seen
 
     # Cancel while awaiting a place leaves count whole.
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    monkeypatch.setattr(fs._tool_places, "limit", 1)
     h_in = threading.Event()
     h_rel = threading.Event()
 
@@ -2381,7 +2380,6 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
     script = (
         "import asyncio, logging, os, threading, time\n"
         "from vfs import AsyncVirtualFileSystem, Authority, tool\n"
-        "from vfs import offload as offload_module\n"
         "records = []\n"
         "class _Capture(logging.Handler):\n"
         "    def emit(self, record): records.append((record.levelno, record.getMessage()))\n"
@@ -2390,7 +2388,6 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
         "log.addHandler(_Capture())\n"
         "thread_errors = []\n"
         "threading.excepthook = lambda args: thread_errors.append(args.exc_value)\n"
-        "offload_module.TOOL_WORKERS = 1\n"
         "entered = threading.Event()\n"
         "release = threading.Event()\n"
         "done = threading.Event()\n"
@@ -2403,7 +2400,7 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
         "@tool\n"
         "def quick():\n"
         "    return 'fast'\n"
-        "fs = AsyncVirtualFileSystem(log=False)\n"
+        "fs = AsyncVirtualFileSystem(log=False, tool_places=1)\n"
         "fs.add_tool(hold)\n"
         "fs.add_tool(quick)\n"
         "loop1 = asyncio.new_event_loop()\n"
@@ -2458,7 +2455,6 @@ async def test_a_call_with_no_place_did_not_start_and_a_body_that_outlives_its_c
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Mutant: tell a call that never got a place the tool may still be running, or log a held place never or twice."""
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
     clock = MovedClock(monkeypatch)
     entered = threading.Event()
     release = threading.Event()
@@ -2478,7 +2474,7 @@ async def test_a_call_with_no_place_did_not_start_and_a_body_that_outlives_its_c
         quick_entered += 1
         return "fast"
 
-    fs = AsyncVirtualFileSystem()
+    fs = AsyncVirtualFileSystem(tool_places=1)
     fs.add_tool(hang)
     fs.add_tool(quick)
     with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
@@ -2714,7 +2710,7 @@ async def test_exec_edge_cases_help_denial_validator_failures_self_cancel_and_co
         assert rk.success and rk.exit_code == 0
 
     # Offloaded return conversion timing out when places are full -> 124 timeout.
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    monkeypatch.setattr(fs._tool_places, "limit", 1)
     clock = MovedClock(monkeypatch)
     assert await fs._tool_places.acquire(catalogue_module.Deadline.never())
     try:
@@ -4161,7 +4157,7 @@ async def test_part6_review_offload_deadlines_and_surrogates(monkeypatch: pytest
     assert not r_sur.success and r_sur.exit_code == 2 and r_sur.errors[0].kind == ErrorKind.invalid
 
     # 3. When all tool worker places are held, each offloaded stage times out cleanly with status 124.
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    monkeypatch.setattr(fs._tool_places, "limit", 1)
     clock = MovedClock(monkeypatch)
     h_in = threading.Event()
     h_rel = threading.Event()
@@ -5318,9 +5314,8 @@ async def test_plain_tool_context_loop_thread_refusal_awaitable_current_call_and
     await fs.close()
 
 
-async def test_a_plain_tool_runs_a_plain_tool_under_one_place(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Mutant: deadlock when a plain tool runs a plain tool under TOOL_WORKERS=1."""
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+async def test_a_plain_tool_runs_a_plain_tool_under_one_place() -> None:
+    """Mutant: deadlock when a plain tool runs a plain tool with one place."""
     inner_entries = 0
 
     @tool(deadline=2.0)
@@ -5335,7 +5330,7 @@ async def test_a_plain_tool_runs_a_plain_tool_under_one_place(monkeypatch: pytes
         assert r.success and r.exit_code == 0, r.stderr
         return r.stdout
 
-    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), tool_places=1)
     fs.add_tool(inner_plain)
     fs.add_tool(outer_plain)
     assert (await fs.mkdir("/work", authority=SYSTEM)).success
@@ -5348,11 +5343,8 @@ async def test_a_plain_tool_runs_a_plain_tool_under_one_place(monkeypatch: pytes
 
 
 @pytest.mark.parametrize("places", [1, 4])
-async def test_n_callers_of_a_plain_async_plain_chain_finish_at_n_places(
-    monkeypatch: pytest.MonkeyPatch, places: int
-) -> None:
+async def test_n_callers_of_a_plain_async_plain_chain_finish_at_n_places(places: int) -> None:
     """Mutant: the async hop drops its caller's place, so every outer plain call waits on a place nobody frees."""
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", places)
     leaf_entries = 0
     leaf_lock = threading.Lock()
 
@@ -5373,7 +5365,7 @@ async def test_n_callers_of_a_plain_async_plain_chain_finish_at_n_places(
         r = ctx.exec("/bin/chain_middle")
         return f"top:{r.exit_code}:{r.stdout}"
 
-    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), tool_places=places)
     for t in (chain_leaf, chain_middle, chain_top):
         fs.add_tool(t)
     runs = await asyncio.gather(*(fs.exec("/bin/chain_top", authority=ANN) for _ in range(places)))
@@ -5965,7 +5957,7 @@ async def test_part7_review_regressions(
         monkeypatch.setattr(fs, "stat", real_stat)
 
     # S-H3: AsyncToolContext ends BEFORE offloaded return conversion runs.
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    monkeypatch.setattr(fs._tool_places, "limit", 1)
     conv_entered = threading.Event()
     conv_release = threading.Event()
     real_convert = catalogue_module._convert_return_to_run
@@ -6000,7 +5992,7 @@ async def test_part7_review_regressions(
     monkeypatch.setattr(catalogue_module, "_convert_return_to_run", real_convert)
 
     # S-H4: Single-borrow PlaceBorrow blocks concurrent thread fan-out bypass and revokes before returned awaitable.
-    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    monkeypatch.setattr(fs._tool_places, "limit", 1)
     active_lock = threading.Lock()
     active_now = 0
     max_active = 0
@@ -6047,7 +6039,7 @@ async def test_part7_review_regressions(
     fs.add_tool(plain_fanout_parent)
     r_fan = await fs.exec("/bin/plain_fanout_parent", authority=ANN)
     assert r_fan.success and json.loads(r_fan.stdout) == [0, 124]
-    # At TOOL_WORKERS=1, outer holds place #1; only ONE child may borrow it at a time -> max_active == 1!
+    # With one place, outer holds it; only ONE child may borrow it at a time -> max_active == 1!
     assert max_active == 1
 
     # Returned awaitable from plain tool cannot borrow the already-released place.
