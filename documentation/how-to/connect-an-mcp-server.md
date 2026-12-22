@@ -90,6 +90,8 @@ assert listed.paths == ("/mcp/maps/tools/geocode",)
 
 A named caller granted `list` or above on a leaf sees the directories leading to it; a caller with no name is shown no road and gets `vfs.unauthenticated` on closed directories.
 
+`read` at `/mcp/<server>/resources/index` shows the id, URI, name and description of every resource the server lists, also of a resource the caller may not list. Where a resource must stay unknown to a caller, give that caller `read` at the paths of the other resources, and not at the index, at `resources` or at the server.
+
 If an open posture (`read` or above) covers `/mcp/<server>/tools`, any tool the server adds after `serve()` started is immediately open under that posture and is reported by nothing until the server is restarted.
 
 ## Step 4: Read Manuals and Resources
