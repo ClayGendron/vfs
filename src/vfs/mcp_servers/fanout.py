@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from vfs import deadline as vfs_deadline
 from vfs.chain import judge_in_hand
+from vfs.listing import PathFilters
 from vfs.manual_search import SEARCH_WALL_HINT, HeadSearch, ManualPart, ServerBudget, rank_parts
 from vfs.mcp_servers.directory import (
     ABOVE_DETAIL,
@@ -52,11 +53,16 @@ from vfs.models import EntryRow, GrepHit
 from vfs.offload import MEASURE_OFFLOAD_ITEMS, call_offloaded, offload_pool, wall_truncation
 from vfs.ops import VERB_RUNGS, GrepOutputMode, Op, Rung
 from vfs.paths import ObjectKind, Path, seam_address
-from vfs.pattern_matching import PatternError, ScopeChannel, compile_gates, compile_verifier, match_texts
+from vfs.pattern_matching import (
+    PatternError,
+    ScopeChannel,
+    compile_gates,
+    compile_verifier,
+    match_texts,
+)
 from vfs.results import ErrorKind, Ranking, ResultError, Rows, as_answer, classified, refused
 from vfs.storage.grants import LEVEL_RANK
 from vfs.views import (
-    BARE_FIELDS,
     WALL_NARROW_HINT,
     GrepViewOptions,
     bare_directory,
@@ -70,7 +76,6 @@ if TYPE_CHECKING:
 
     from vfs.authority import Authority
     from vfs.cursor import Cursor
-    from vfs.listing import PathFilters
     from vfs.mcp_servers.directory import UnopenedServer
     from vfs.mcp_servers.owner import ServerSource
     from vfs.mounts import Mount
@@ -181,30 +186,28 @@ async def answer_mcp_search(
 ) -> Ranking:
     """Rank the manuals of the servers' tools the caller may read, for a search rooted at *roots* or above.
 
-    Only the snapshots held are read: no connection is opened, and a server that acts as its caller is
-    read through the caller's own live connection alone. The filters are judged at each tool's whole
-    path first; then one ``rungs_at`` asks the caller's rung at every tool left. A tool below ``read`` is
-    no document of the ranking. A server whose walk is due is asked to walk, and not waited for; a
-    server that answered with a stale list carries its warning.
+    *above* says the search also reaches the servers from ``/``, by naming it or by naming no path. Only
+    the snapshots held are read: no connection is opened, and a server that acts as its caller is read
+    through the caller's own live connection alone. The *roots* are proven first, by at most two
+    ``rungs_at`` questions, and none where there are none. The filters are then judged as a ``grep``
+    judges them, and one more ``rungs_at`` asks the caller's rung at every tool left. A tool below
+    ``read`` is no document of the ranking. A server whose walk is due is asked to walk, and not waited
+    for; a server that answered with a stale list carries its warning.
     """
-    admissions, exclusions, ext, ext_not, _fold = filters
     try:
         errors = await _validate_search_roots(servers, mount, roots, who) if roots else []
         if any(error.is_fatal for error in errors):
             return Ranking(ops=("search",), errors=errors)
         snaps = {name: (owner, owner.snapshot) for name, owner in sorted(servers.items())}
         chosen = _search_candidates(snaps, roots, whole=above or MCP_HEAD in roots)
-        if chosen and (admissions or exclusions or ext or ext_not):
-            gates = compile_gates(admissions or ("**",), exclusions, ext=ext, ext_not=ext_not)
-            kept, completed = await judge_in_hand(
-                gates,
-                [bare_file(leaf.face) for _name, leaf in chosen],
-                vfs_deadline.Deadline.after(vfs_deadline.WALL_TIME_BUDGET),
-            )
+        if chosen and (filters.admissions or filters.exclusions or filters.ext or filters.ext_not):
+            faces = [leaf.face for _name, leaf in chosen]
+            deadline = vfs_deadline.Deadline.after(vfs_deadline.WALL_TIME_BUDGET)
+            kept, completed = await _judge_faces(faces, roots, filters, deadline, above=above)
             if not completed:
                 errors.append(wall_truncation(SEARCH_WALL_HINT))
-            faces = {row.path for row in kept}
-            chosen = [(name, leaf) for name, leaf in chosen if leaf.face in faces]
+            passed = frozenset(kept)
+            chosen = [(name, leaf) for name, leaf in chosen if leaf.face in passed]
         if not chosen:
             return Ranking(ops=("search",), errors=errors)
         seams = [leaf.seam for _name, leaf in chosen]
@@ -287,6 +290,40 @@ def _shown(snap: ServerSnapshot, rungs: Mapping[Path, Rung], who: Authority) -> 
     return all(
         LEVEL_RANK[rungs[seam]] >= _READ_RANK for seam in (MCP_SEAM_HEAD, snap.server_seam, snap.subdir_seam("tools"))
     )
+
+
+async def _judge_faces(
+    faces: Sequence[Path],
+    roots: Sequence[Path],
+    filters: PathFilters,
+    deadline: vfs_deadline.Deadline,
+    *,
+    above: bool = False,
+) -> tuple[list[Path], bool]:
+    """The *faces* a ``grep`` or a ``search`` of *roots* keeps, as of stored files, and whether all were judged.
+
+    A pattern with a ``/`` is matched from each root, and from ``/`` where the call names that too (*above*).
+    A face that is itself a root is kept when the filters pass its whole path.
+    """
+    admissions, exclusions, ext, ext_not, _fold = filters
+    arms = admissions or ("**",)
+    rows = [bare_file(face) for face in faces]
+    named = frozenset(roots)
+    directories = tuple(named.difference(faces))
+    scope = ScopeChannel(roots=directories, arms=arms, arms_not=exclusions) if directories else None
+    if above or scope is None:
+        gates = compile_gates(arms, exclusions, ext=ext, ext_not=ext_not, scope=scope)
+        kept, judged = await judge_in_hand(gates, rows, deadline)
+        return [row.path for row in kept], judged
+    beneath, judged = await judge_in_hand(compile_gates((), (), ext=ext, ext_not=ext_not, scope=scope), rows, deadline)
+    whole_path = compile_gates(arms, exclusions, ext=ext, ext_not=ext_not)
+    own, own_judged = await judge_in_hand(whole_path, [row for row in rows if row.path in named], deadline)
+    # An exclusion matched from a directory root bars a face named beside it, as one matched at its whole path does.
+    shut = compile_gates((), (), scope=ScopeChannel(roots=directories, arms=exclusions))
+    barred, all_barred = await judge_in_hand(shut, own if exclusions else [], deadline)
+    passed = {row.path for row in own}.difference(row.path for row in barred) if all_barred else set[Path]()
+    passed.update(row.path for row in beneath)
+    return [face for face in faces if face in passed], judged and own_judged and all_barred
 
 
 def _record_cursor(cursor: Cursor | None, key: Path | None) -> None:
@@ -566,7 +603,7 @@ async def _answer_grep(
 
     errors: list[ResultError] = list(refusals)
     candidates: dict[Path, tuple[ServerSource, LeafRef, Rung]] = {}
-    dir_roots: list[Path] = []
+    valid_roots: list[Path] = []
 
     for root in roots:
         target = classify_mcp_target(root, snaps, rungs, who, "grep")
@@ -574,18 +611,19 @@ async def _answer_grep(
             errors.append(target)
             continue
         if isinstance(target, McpHeadTarget):
-            dir_roots.append(MCP_HEAD)
+            valid_roots.append(MCP_HEAD)
             for owner, snap in snaps.values():
                 _collect_grep_leaves(owner, snap, rungs, who, candidates)
             above = (unopened_record(u, ABOVE_DETAIL) for u in unopened if unopened_visible(u, rungs, who))
             errors.extend(record for record in above if record not in errors)
         elif isinstance(target, McpServerTarget):
-            dir_roots.append(target.snap.server_dir)
+            valid_roots.append(target.snap.server_dir)
             _collect_grep_leaves(target.owner, target.snap, rungs, who, candidates)
         elif isinstance(target, McpSubdirTarget):
-            dir_roots.append(target.snap.subdir_dir(target.subdir))
+            valid_roots.append(target.snap.subdir_dir(target.subdir))
             _collect_grep_leaves(target.owner, target.snap, rungs, who, candidates, only_subdir=target.subdir)
         elif target.leaf.kind != "resource" and LEVEL_RANK[target.rung] >= _READ_RANK:
+            valid_roots.append(target.leaf.face)
             candidates[target.leaf.face] = (target.owner, target.leaf, target.rung)
 
     if not candidates:
@@ -594,18 +632,10 @@ async def _answer_grep(
     deadline = vfs_deadline.Deadline.after(vfs_deadline.WALL_TIME_BUDGET)
     ordered_paths = sorted(candidates)
     if admissions or exclusions or ext or ext_not:
-        probe_rows = [
-            EntryRow.model_validate({"path": p, "kind": "file", "populated": BARE_FIELDS}) for p in ordered_paths
-        ]
-        if dir_roots:
-            scope = ScopeChannel(roots=tuple(dir_roots), arms=admissions or ("**",), arms_not=exclusions)
-            gates = compile_gates((), (), ext=ext, ext_not=ext_not, scope=scope)
-        else:
-            gates = compile_gates(admissions or ("**",), exclusions, ext=ext, ext_not=ext_not)
-        kept, ok = await judge_in_hand(gates, probe_rows, deadline)
+        filters = PathFilters(admissions, exclusions, ext, ext_not)
+        ordered_paths, ok = await _judge_faces(ordered_paths, valid_roots, filters, deadline)
         if not ok:
             errors.append(wall_truncation(_GREP_WALL_HINT))
-        ordered_paths = [row.path for row in kept]
         if not ordered_paths:
             return Rows[GrepHit](ops=("grep",), errors=errors)
 

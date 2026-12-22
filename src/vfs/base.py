@@ -5433,7 +5433,9 @@ class AsyncVirtualFileSystem(Kernel):
         assert isinstance(query, str) and isinstance(limit, int)
         search = HeadSearch(query, limit, answerers > 1, columns, query_vector)
         roots = tuple(root for root in plan.views if _head_of(root) == head)
-        return self._search_mcp(mount, roots, head in plan.above, filters, search, answer, authority)
+        # The root mount is asked whole only where the search is rooted at / or names no path.
+        above = ROOT in plan.unscoped
+        return self._search_mcp(mount, roots, above, filters, search, answer, authority)
 
     async def _search_mcp(
         self,
