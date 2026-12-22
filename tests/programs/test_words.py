@@ -205,6 +205,13 @@ def test_no_module_of_the_programs_reads_the_hosts_environment_for_a_run() -> No
     assert named == {"store.py"}
 
 
+async def test_a_run_holds_no_more_unsaved_bytes_than_its_budget(double: ProgramDouble) -> None:
+    """Guards a program that fills the host's memory with files it never closes."""
+    fs = AsyncVirtualFileSystem(shell_budgets={"memory_bytes": 8 << 20})
+    await fs.exec("/bin/perl", authority=ANN)
+    assert double.runs[0].files._hold_bytes == 8 << 20
+
+
 async def test_a_program_row_adds_its_keywords_inside_the_deadline(
     fs: AsyncVirtualFileSystem, double: ProgramDouble, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -619,6 +626,36 @@ async def test_refusals_are_warnings_and_faults_are_logged_once(
     assert caplog.messages == ["awk: the file call open of /a failed inside vfs, and 1 more: TypeError: a secret"]
 
 
+@pytest.mark.parametrize(("who", "home"), [(ANN, "/home/ann"), (NOBODY, "")], ids=["a home", "no home"])
+async def test_only_a_programs_settings_in_its_home_may_be_missing_in_silence(
+    fs: AsyncVirtualFileSystem, double: ProgramDouble, who: Authority, home: str
+) -> None:
+    """Guards a closed ``.env`` that a program exits 0 without, which ``not_found`` tells as it tells a missing one."""
+    for path in ("/work/a", "/work/.env"):
+        await put(fs, path, "x")
+    assert (await fs.set_posture("/work/.env", "none", authority=SYSTEM)).success
+
+    async def reads(run: Handed) -> Completed:
+        for path in (f"{home}/.sqliterc", "/work/.env", "/work/.gone"):
+            opened = await run.files.open(
+                path,
+                folder_only=False,
+                follow_symlinks=True,
+                create=False,
+                exclusive=False,
+                truncate=False,
+                access="ro",
+                append=False,
+            )
+            assert isinstance(opened, Errno)
+        return completed()
+
+    double.act = reads
+    ran = await fs.exec("/bin/perl", authority=who)
+    assert ran.exit_code == 0
+    assert [str(error.path) for error in ran.errors] == ["/work/.env", "/work/.gone"]
+
+
 @pytest.mark.parametrize("kind", [ErrorKind.not_found, ErrorKind.unauthenticated])
 async def test_an_absent_host_folder_is_no_warning(fs: AsyncVirtualFileSystem, kind: ErrorKind) -> None:
     """Guards a warning on every run of ``rg`` and ``sqlite3``, and a lost save that no warning tells of."""
@@ -638,7 +675,6 @@ async def test_an_absent_host_folder_is_no_warning(fs: AsyncVirtualFileSystem, k
         "/proc/self/maps",
         "/etc",
         "/etc/x",
-        "/work/.rc",
     ):
         assert isinstance(await made.open(path), Errno)
     folder = await made.opened("/etc", folder_only=True)

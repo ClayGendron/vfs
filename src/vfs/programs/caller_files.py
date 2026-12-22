@@ -364,6 +364,8 @@ class CallerFiles:
     ``hold_bytes`` is the most bytes that files written and not yet saved hold in memory together. A write past
     it answers ``EFBIG``, and the file it was meant for is not saved until the program begins it again.
 
+    ``home`` is the program's ``HOME``, where a file of its settings may be missing in silence (:attr:`evidence`).
+
     A run is remembered by its open handles, at most :data:`HELD_WINDOWS` windows, the bodies it has not saved,
     and one version for each path it opened. A second open, a second question and a second listing each ask again,
     so a change of rights is met at the next call. Each change stands on its own: a program refused at its third
@@ -383,12 +385,14 @@ class CallerFiles:
         charge: Callable[[], Errno | None],
         hold_bytes: int,
         windows: Router | None = None,
+        home: str | None = None,
     ) -> None:
         self._router = router
         self._windows: Router | ProgramRouter = router if windows is None else windows
         self._authority = authority
         self._charge = charge
         self._hold_bytes = hold_bytes
+        self._home = None if home is None else normalize_path(home)
         self._refused_reads = RefusalLog()
         self._refused_changes = RefusalLog()
         self._numbers = count(1)
@@ -413,8 +417,9 @@ class CallerFiles:
         program that exits 0 after a refused close this is the only sign of it, so no number of refused reads
         hides one. Then each refused ``read`` or ``ls``, and each file that changed while it was open. A ``stat``
         that found nothing is not kept, since a program asks after many paths that need not be there. Nor is a
-        ``read`` or ``ls`` that found nothing in one of :data:`HOST_FOLDERS`, or at a name that begins with a dot,
-        as a program's own settings do: ``sqlite3`` asks for both at every start.
+        ``read`` or ``ls`` that found nothing in one of :data:`HOST_FOLDERS`, or at a name that begins with a dot
+        in the run's ``home``, where a program keeps its settings: ``sqlite3`` asks for both at every start. A dot
+        name in any other folder is kept, since a file closed to the caller is told as one that is not there.
         """
         return [*self._refused_changes.evidence, *self._refused_reads.evidence]
 
@@ -895,7 +900,7 @@ class CallerFiles:
 
     def _refused(self, fact: ResultError, path: str) -> Errno:
         """The errno of a refused ``read``, ``ls`` or ``stat``, kept as evidence unless programs ask it at a start."""
-        if not _is_a_start_miss(fact, path):
+        if not _is_a_start_miss(fact, path, self._home):
             self._refused_reads.keep(fact)
         return errno_of(fact, path)
 
@@ -1345,12 +1350,14 @@ def _names_a_directory(fact: ResultError) -> bool:
     return kind_family(fact.kind) is ErrorKind.wrong_kind and (fact.data or {}).get("kind") == "directory"
 
 
-def _is_a_start_miss(fact: ResultError, path: str) -> bool:
-    """Whether *fact* says that the caller sees nothing at *path*, a file of a host's or a program's own settings."""
+def _is_a_start_miss(fact: ResultError, path: str, home: str | None) -> bool:
+    """Whether *fact* says that the caller sees nothing at *path*, a file of a host's or a program's own in *home*."""
     if kind_family(fact.kind) not in (ErrorKind.not_found, ErrorKind.unauthenticated):
         return False
     key = normalize_path(path)
-    return key.rpartition("/")[2].startswith(".") or any(_within(key, folder) for folder in HOST_FOLDERS)
+    folder, _, name = key.rpartition("/")
+    is_a_setting = name.startswith(".") and (folder or "/") == home
+    return is_a_setting or any(_within(key, host) for host in HOST_FOLDERS)
 
 
 def _is_too_long(path: str) -> bool:

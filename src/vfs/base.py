@@ -3895,8 +3895,8 @@ class AsyncVirtualFileSystem(Kernel):
         its program before the file system's first call. The program runs in place of a shell, over the caller's
         files alone, each file call a verb of the caller's, and within the budgets of a line. One that ended by
         itself is ``success`` whatever its status; a budget that ended it is ``budget_exhausted`` (137) and its
-        deadline ``timeout`` (124). Each change refused to it is a warning, since a program may lose a save and
-        exit 0.
+        deadline ``timeout`` (124). Each save, rename and delete refused to it is a warning, since a program
+        may lose a save and exit 0; a file it could not open to write is told to the program alone.
 
         On any other mount that serves ``read`` and does not mask ``exec``, the kernel runs a stored
         file in a new shell as the caller. Proofs run in order: the system actor is refused

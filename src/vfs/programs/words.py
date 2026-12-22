@@ -11,8 +11,8 @@ directory, the variables a shell word would begin with, and one mount at ``/`` w
 the caller (:mod:`vfs.programs.caller_files`). It has no folder, network, process or variable of the host.
 
 **What it answers is a ``Run``** of the bytes it wrote and its status, whatever that is, or the budget that ended it
-(:mod:`vfs.programs.limits`). Each change that was refused to it is a warning, since a program can lose a save and
-exit 0.
+(:mod:`vfs.programs.limits`). Each save, rename and delete refused to it is a warning, since a program can
+lose a save and exit 0; a file it could not open to write is told to the program alone.
 """
 
 from __future__ import annotations
@@ -100,7 +100,8 @@ async def run_program(
 
     *windows* is what the later windows of a file are read from, and is *router* where it is ``None``
     (:class:`~vfs.programs.caller_files.CallerFiles`). *left* keeps a run that is let go at its deadline.
-    *python_image* is the file of the image a run of Python starts from (:mod:`vfs.programs.image`).
+    *python_image* is the file of the image a run of Python starts from (:mod:`vfs.programs.image`). *env* holds no
+    ``PWD``, as :func:`~vfs.shell.host.start_environment` makes it: wasiverse sets its own and refuses to be given one.
 
     The words are handed as they are, and none is read here but by :func:`python_refusal`. Nothing else checks
     *cwd*: a program started in a directory that is not there says so itself and exits 125.
@@ -114,7 +115,9 @@ async def run_program(
         return ExecStreams((), run_of(refused("exec", refusal)))
     budget = budget_for(lines)
     meter = RunMeter(budget)
-    files = CallerFiles(router, who, charge=meter.charge, hold_bytes=budget.hold_bytes, windows=windows)
+    files = CallerFiles(
+        router, who, charge=meter.charge, hold_bytes=budget.hold_bytes, windows=windows, home=dict(env).get("HOME")
+    )
 
     async def start(limits: dict[str, Any]) -> Completed:
         return await shared_wasiverse().run_async(
@@ -122,7 +125,7 @@ async def run_program(
             list(words),
             root=False,
             mounts=[caller_mount(files)],
-            env=program_environment(env),
+            env=dict(env),
             cwd=str(cwd),
             stdin=stdin,
             **limits,
@@ -150,11 +153,6 @@ def input_refusal(
         detail = f"names beginning {RESERVED_VARIABLES} are reserved by the program runner"
         return classified(ErrorKind.invalid, face, detail=detail)
     return None
-
-
-def program_environment(env: Sequence[tuple[str, str]]) -> dict[str, str]:
-    """*env* as wasiverse takes it: without ``PWD``, which it sets itself from the directory and refuses to be given."""
-    return {name: value for name, value in env if name != "PWD"}
 
 
 def python_refusal(face: Path, words: Sequence[str], cwd: Path) -> ResultError | None:

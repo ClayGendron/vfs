@@ -38,6 +38,8 @@ def test_a_words_entry_holds_the_manual_wasiverse_ships_and_its_hash() -> None:
     assert (entry.manual, entry.content_hash) == (text, measure_text(text).content_hash)
     assert text.startswith("NAME\n")
     assert _word("jaq") is entry, "a manual is read once a process"
+    rev = shipped_catalogue().with_programs({"rev": "utils"}).entries["rev"]
+    assert rev.manual == shared_wasiverse().manual("rev"), "the word's own, not its program's"
 
 
 def test_the_shells_own_words_do_not_change() -> None:

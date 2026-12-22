@@ -103,6 +103,19 @@ The method is `.claude/skills/security-audit/SKILL.md` in guidance mode, with no
 - The production posture: no statement grows with a batch, and no lock or transaction is held across a run.
 - Tooling: comments of two lines at most, imports at the top, no spec number in the code, and each `assert` narrows.
 
+## Disposition
+
+2026-12-22, on the working tree above `30db289f`.
+
+- M1: closed. `CallerFiles` takes `home`, and a dot name is left out in that folder alone. `test_only_a_programs_settings_in_its_home_may_be_missing_in_silence` was seen failing for a named caller and for one with no name, over a closed file and a missing one. Decision 16, choice 3, `## Built` and choice 7 of the plan say so. The page's sentence, "a name that begins with a dot", is still the wide rule: the section "Files" is corrected in another tree.
+- M2: closed in the docstrings of `exec` and of `vfs.programs.words`. The page's sentence is corrected in another tree.
+- L1: closed by `test_a_run_holds_no_more_unsaved_bytes_than_its_budget` and by one more check in `test_a_words_entry_holds_the_manual_wasiverse_ships_and_its_hash`, each seen failing under its mutation.
+- L2: closed on the page, in the opening of "How a Program Ends" and in the sentence on what a stopped program had written.
+- L3: closed by a paragraph under "Names a Program Cannot Open".
+- L4: not built. It is listed under Scope in part 6 as separate work, with the fact.
+- L5: closed. "input" left the row of status 2, and the row of 137 names it. `node` stays, since part 11 serves it.
+- L6: closed. `program_environment` is removed, and `start_environment` alone drops `PWD`. Part 12's text still names the function.
+
 ## Verdict
 
 Does not land yet: M1, the rule that hides a closed or missing dot file in every folder, closed by the narrower rule and its test; and M2, a promise of a warning that the page and two docstrings make and the code does not keep, closed by text.

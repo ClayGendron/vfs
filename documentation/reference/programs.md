@@ -114,12 +114,12 @@ A run has the memory the host gives a program, 512 MiB by default, and the image
 
 ## How a Program Ends
 
-`exec` answers a `Run`. **`success` is true for a program that ended by itself, whatever its exit status.** A line goes on after a program in every case below.
+`exec` answers a `Run`. **`success` is true for a program that ended by itself, whatever its exit status.** A line goes on after a program in every case below but one. A program in a line shares the line's deadline, so when it passes the line ends too, and what the program had written is not shown. Use `timeout` to stop a program sooner.
 
 | Status | What happened | Kind |
 |---|---|---|
 | the program's own | it ended by itself | none |
-| 2 | its words, input or variables were refused, and it did not run | `vfs.invalid` |
+| 2 | its words or variables were refused, and it did not run | `vfs.invalid` |
 | 124 | the deadline passed, or passed before the program got its turn | `vfs.timeout` |
 | 125 | it could not enter its directory | none |
 | 126 | the caller may not run it, a policy denied it, or this process cannot run it | the refusal's own |
@@ -128,9 +128,9 @@ A run has the memory the host gives a program, 512 MiB by default, and the image
 | 126 | VFS itself failed, and the host's log holds the cause | `vfs.internal` |
 | 127 | there is no such word, or it is hidden from a named caller | `vfs.not_found` |
 | 134 | the program crashed | none |
-| 137 | a budget was spent, and the error's data names it | `vfs.budget_exhausted` |
+| 137 | a budget was spent, or its input was too long for it to run, and the error's data names the budget | `vfs.budget_exhausted` |
 
-A program runs within the budgets of a line, which the host sets with `shell_budgets`. They are its instructions, its memory, its output, its verb calls and its time. What a stopped program had written is in the answer, and the reason is the last line of its standard error.
+A program runs within the budgets of a line, which the host sets with `shell_budgets`. They are its instructions, its memory, its output, its verb calls and its time. What a program that `exec` ran had written when it was stopped is in the answer, and the reason is the last line of its standard error.
 
 ## Files
 
@@ -177,3 +177,5 @@ A program sees an error number and no more. The kind in the second column is wha
 Some names that a verb takes cannot be opened by a program, and it cannot start in a directory that has one in its path. They are a name with a colon or a backslash, a name that ends in a dot or a space, and a device name of Windows, such as `aux`. The program sees `EINVAL`.
 
 `rg` over a folder that holds such a name prints an error for it, goes on, and exits 2. A program that stops at its first error stops there. `/bin` holds one, `:`, so `du /bin` exits 1 with no total. Use the verbs, or a word of the shell, for such a file.
+
+A program cannot open `/dev/stdin`, `/dev/stdout` or `/dev/stderr` either, though `awk` writes to `/dev/stderr`. Write `-` where the program takes it. `rg` over `/` meets the three, and exits 2. `perl` cannot open `/dev/null` for writing, so use `>/dev/null` in the line.
