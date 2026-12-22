@@ -32,6 +32,7 @@ from sqlalchemy import select
 
 from mcp import Client
 from tests.support.base_doubles import BindableStorage, RecorderStorage, RunnerStorage
+from tests.support.clocks import MovedClock
 from tests.support.mcp_http import RecordingServer
 from tests.support.per_caller import CountingStore
 from tests.support.server_schemas import server_storage
@@ -87,7 +88,7 @@ from vfs.tool_context import build_tool_context
 from vfs.tools import shipped_words
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable, Iterator
+    from collections.abc import AsyncGenerator, Callable, Coroutine, Iterator
     from concurrent.futures import Executor
     from pathlib import Path as FsPath
 
@@ -104,6 +105,8 @@ ANN = Authority.of(Principal("ann"))
 ANON = Authority.anonymous()
 BARE = frozenset({"path", "kind"})
 SHIPPED_PATHS = tuple(Path(f"/bin/{word}") for word in shipped_words())
+# Seconds no slow runner uses up: a call past it was cut by a test that moved the clock.
+_LONG_DEADLINE = 300.0
 
 
 # The keyword each verb that takes pairs or edges takes its batch by.
@@ -147,6 +150,18 @@ def _make_tool(name: str, doc: str, spy: list[str] | None = None) -> Any:
 
     _fn.function.__doc__ = doc
     return _fn
+
+
+async def _cut_while_queued(
+    fs: AsyncVirtualFileSystem, clock: MovedClock, *calls: Coroutine[Any, Any, Run]
+) -> list[Run]:
+    """The answers of *calls* where every deadline passes once all of them are queued for a tool place."""
+    running = [asyncio.create_task(call) for call in calls]
+    while fs._tool_places.waiting_count < len(running):
+        assert not any(call.done() for call in running), "a call was answered before it was queued"
+        await asyncio.sleep(0)
+    clock.advance(_LONG_DEADLINE)
+    return await asyncio.gather(*running)
 
 
 async def _drain_ls(
@@ -1839,6 +1854,7 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     # With TOOL_WORKERS patched to 1 and place held: N offloaded checks to plain & async tools answer 124
     # without entering parser, validator, or policy, and waiting count is 0 afterwards.
     monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    clock = MovedClock(monkeypatch)
     entered_hold = threading.Event()
     release_hold = threading.Event()
     v_entered = 0
@@ -1850,10 +1866,10 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
         v_entered += 1
         return v
 
-    @tool(deadline=0.05)
+    @tool(deadline=_LONG_DEADLINE)
     def blocker() -> str:
         entered_hold.set()
-        release_hold.wait(timeout=5.0)
+        release_hold.wait(timeout=60.0)
         return "done"
 
     def _plain_waiter_impl(data: str) -> str:
@@ -1865,7 +1881,7 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
         _plain_waiter_impl,
         {"data": Annotated[str, AfterValidator(_never_val)], "return": str},
         name="plain_waiter",
-        deadline=0.04,
+        deadline=_LONG_DEADLINE,
     )
 
     async def _async_waiter_impl(data: str) -> str:
@@ -1877,7 +1893,7 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
         _async_waiter_impl,
         {"data": Annotated[str, AfterValidator(_never_val)], "return": str},
         name="async_waiter",
-        deadline=0.04,
+        deadline=_LONG_DEADLINE,
     )
 
     @policy
@@ -1891,21 +1907,21 @@ async def test_exec_offload_thresholds_and_worker_places(monkeypatch: pytest.Mon
     for t in (blocker, plain_waiter, async_waiter):
         qfs.add_tool(t)
     t_block = asyncio.create_task(qfs.exec("/bin/blocker", authority=SYSTEM))
-    await asyncio.to_thread(entered_hold.wait, 2.0)
+    assert await asyncio.to_thread(entered_hold.wait, 30.0)
 
     # 3 plain + 3 async calls with offloaded JSON text all answer 124 without touching validator/policy/body.
     waiters = [qfs.exec("/bin/plain_waiter", ["--json", at_cap], authority=ANN) for _ in range(3)] + [
         qfs.exec("/bin/async_waiter", ["--json", at_cap], authority=ANN) for _ in range(3)
     ]
-    results = await asyncio.gather(*waiters)
+    results = await _cut_while_queued(qfs, clock, *waiters)
     assert all(not r.success and r.exit_code == 124 for r in results)
     assert all(r.errors[0].message.endswith("; it did not start") for r in results)
     assert v_entered == 0 and pol_entered == 0 and body_entered == 0
     assert qfs._tool_places.waiting_count == 0
 
     # Plain calls waiting on a held place also answer 124; after held body releases, next call runs.
-    plain_small = await asyncio.gather(
-        *(qfs.exec("/bin/plain_waiter", arguments={"data": "x"}, authority=SYSTEM) for _ in range(3))
+    plain_small = await _cut_while_queued(
+        qfs, clock, *(qfs.exec("/bin/plain_waiter", arguments={"data": "x"}, authority=SYSTEM) for _ in range(3))
     )
     assert all(not r.success and r.exit_code == 124 for r in plain_small)
     assert all(r.errors[0].message.endswith("; it did not start") for r in plain_small)
@@ -2152,14 +2168,15 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Mutant: wait for late threads/tasks at deadline, leak places across cancel/loop/fork, or hang close."""
+    clock = MovedClock(monkeypatch)
     entered = threading.Event()
     release = threading.Event()
     finished = threading.Event()
 
-    @tool(deadline=0.12)
+    @tool(deadline=_LONG_DEADLINE)
     def slow_plain() -> str:
         entered.set()
-        release.wait(timeout=5.0)
+        release.wait(timeout=60.0)
         finished.set()
         return "late-value"
 
@@ -2213,10 +2230,13 @@ async def test_exec_deadlines_cancellation_close_second_loop_and_fork(
     # Plain deadline: returns 124 while still waiting with one WARNING; late return logs DEBUG and changes nothing.
     with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
         caplog.clear()
-        r_plain = await fs.exec("/bin/slow_plain", authority=SYSTEM)
+        running = asyncio.create_task(fs.exec("/bin/slow_plain", authority=SYSTEM))
+        assert await asyncio.to_thread(entered.wait, 30.0)
+        clock.advance(_LONG_DEADLINE)
+        r_plain = await running
         assert not r_plain.success and r_plain.exit_code == 124
         assert "still be running" in r_plain.errors[0].message
-        assert entered.is_set() and not finished.is_set()
+        assert not finished.is_set()
         release.set()
         await asyncio.to_thread(finished.wait, 2.0)
         for _ in range(50):
@@ -2392,19 +2412,20 @@ async def test_a_call_with_no_place_did_not_start_and_a_body_that_outlives_its_c
 ) -> None:
     """Mutant: tell a call that never got a place the tool may still be running, or log a held place never or twice."""
     monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    clock = MovedClock(monkeypatch)
     entered = threading.Event()
     release = threading.Event()
     finished = threading.Event()
     quick_entered = 0
 
-    @tool(deadline=0.05)
+    @tool(deadline=_LONG_DEADLINE)
     def hang() -> str:
         entered.set()
-        release.wait(timeout=5.0)
+        release.wait(timeout=60.0)
         finished.set()
         return "late"
 
-    @tool(deadline=0.05)
+    @tool(deadline=_LONG_DEADLINE)
     def quick() -> str:
         nonlocal quick_entered
         quick_entered += 1
@@ -2415,8 +2436,11 @@ async def test_a_call_with_no_place_did_not_start_and_a_body_that_outlives_its_c
     fs.add_tool(quick)
     with caplog.at_level(logging.DEBUG, logger="vfs.tools"):
         caplog.clear()
-        r_hang = await fs.exec("/bin/hang", authority=SYSTEM)
-        assert r_hang.exit_code == 124 and entered.is_set()
+        hanging = asyncio.create_task(fs.exec("/bin/hang", authority=SYSTEM))
+        assert await asyncio.to_thread(entered.wait, 30.0)
+        clock.advance(_LONG_DEADLINE)
+        r_hang = await hanging
+        assert r_hang.exit_code == 124
         assert r_hang.errors[0].message.endswith(": hang: deadline passed; the tool may still be running")
         warnings_seen = [rec for rec in caplog.records if rec.levelno >= logging.WARNING]
         assert len(warnings_seen) == 1
@@ -2425,7 +2449,7 @@ async def test_a_call_with_no_place_did_not_start_and_a_body_that_outlives_its_c
             "tool hang outlived its call; its thread keeps one of the file system's places until it returns"
         )
 
-        r_quick = await fs.exec("/bin/quick", authority=SYSTEM)
+        (r_quick,) = await _cut_while_queued(fs, clock, fs.exec("/bin/quick", authority=SYSTEM))
         assert r_quick.exit_code == 124 and quick_entered == 0
         assert r_quick.errors[0].kind == ErrorKind.timeout
         assert r_quick.errors[0].message.endswith(
@@ -2624,7 +2648,7 @@ async def test_exec_edge_cases_help_denial_validator_failures_self_cancel_and_co
     class _OutModel(BaseModel):
         items: list[str]
 
-    @tool(deadline=0.04)
+    @tool(deadline=_LONG_DEADLINE)
     async def async_ret_shapes(kind: str) -> Any:
         if kind == "big_str_dict":
             return {"s": "x" * TOOL_CHECK_OFFLOAD_BYTES}
@@ -2644,9 +2668,12 @@ async def test_exec_edge_cases_help_denial_validator_failures_self_cancel_and_co
 
     # Offloaded return conversion timing out when places are full -> 124 timeout.
     monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    clock = MovedClock(monkeypatch)
     assert await fs._tool_places.acquire(catalogue_module.Deadline.never())
     try:
-        r_conv_to = await fs.exec("/bin/async_ret_shapes", arguments={"kind": "big_str_dict"}, authority=SYSTEM)
+        (r_conv_to,) = await _cut_while_queued(
+            fs, clock, fs.exec("/bin/async_ret_shapes", arguments={"kind": "big_str_dict"}, authority=SYSTEM)
+        )
         assert not r_conv_to.success and r_conv_to.exit_code == 124
     finally:
         fs._tool_places.release()
@@ -3915,11 +3942,11 @@ async def test_part6_review_offload_deadlines_and_surrogates(monkeypatch: pytest
     monkeypatch.setattr(catalogue_module, "TOOL_CHECK_OFFLOAD_BYTES", 64)
     monkeypatch.setattr(catalogue_module, "TOOL_CHECK_OFFLOAD_VALUES", 6)
 
-    @tool(deadline=0.05)
+    @tool(deadline=_LONG_DEADLINE)
     def accept_text(body: str) -> int:
         return len(body)
 
-    @tool(deadline=0.05)
+    @tool(deadline=_LONG_DEADLINE)
     def accept_blob(blob: bytes) -> int:
         return len(blob)
 
@@ -3954,31 +3981,37 @@ async def test_part6_review_offload_deadlines_and_surrogates(monkeypatch: pytest
 
     # 3. When all tool worker places are held, each offloaded stage times out cleanly with status 124.
     monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    clock = MovedClock(monkeypatch)
     h_in = threading.Event()
     h_rel = threading.Event()
 
-    @tool(deadline=5.0)
+    @tool(deadline=10 * _LONG_DEADLINE)
     def occupy() -> str:
         h_in.set()
-        h_rel.wait(timeout=5.0)
+        h_rel.wait(timeout=60.0)
         return "done"
 
     fs.add_tool(occupy)
     holder = asyncio.create_task(fs.exec("/bin/occupy", authority=SYSTEM))
-    await asyncio.to_thread(h_in.wait, 2.0)
+    assert await asyncio.to_thread(h_in.wait, 30.0)
     try:
-        t_words = await fs.exec("/bin/accept_text", ["--body", "W" * 80], authority=SYSTEM)
+        (t_words,) = await _cut_while_queued(
+            fs, clock, fs.exec("/bin/accept_text", ["--body", "W" * 80], authority=SYSTEM)
+        )
         assert not t_words.success and t_words.exit_code == 124 and t_words.errors[0].kind == ErrorKind.timeout
 
-        t_json = await fs.exec(
-            "/bin/accept_text", ["--json", "-"], stdin=json.dumps({"body": "J" * 80}).encode(), authority=SYSTEM
+        json_input = json.dumps({"body": "J" * 80}).encode()
+        (t_json,) = await _cut_while_queued(
+            fs, clock, fs.exec("/bin/accept_text", ["--json", "-"], stdin=json_input, authority=SYSTEM)
         )
         assert not t_json.success and t_json.exit_code == 124 and t_json.errors[0].kind == ErrorKind.timeout
 
-        t_stdin = await fs.exec("/bin/accept_text", stdin=b"S" * 80, authority=SYSTEM)
+        (t_stdin,) = await _cut_while_queued(fs, clock, fs.exec("/bin/accept_text", stdin=b"S" * 80, authority=SYSTEM))
         assert not t_stdin.success and t_stdin.exit_code == 124 and t_stdin.errors[0].kind == ErrorKind.timeout
 
-        t_file = await fs.exec("/bin/accept_blob", ["--blob", "@/work/big.bin"], authority=SYSTEM)
+        (t_file,) = await _cut_while_queued(
+            fs, clock, fs.exec("/bin/accept_blob", ["--blob", "@/work/big.bin"], authority=SYSTEM)
+        )
         assert not t_file.success and t_file.exit_code == 124 and t_file.errors[0].kind == ErrorKind.timeout
     finally:
         h_rel.set()
@@ -5293,7 +5326,9 @@ async def test_a_nested_write_in_flight_at_the_end(monkeypatch: pytest.MonkeyPat
     thread_answer: list[Any] = []
     thread_done = threading.Event()
 
-    @tool(deadline=0.12)
+    clock = MovedClock(monkeypatch)
+
+    @tool(deadline=_LONG_DEADLINE)
     def plain_held_write(ctx: ToolContext) -> str:
         ans = ctx.write(path="/held.txt", content="maybe")
         thread_answer.append(ans)
@@ -5301,9 +5336,11 @@ async def test_a_nested_write_in_flight_at_the_end(monkeypatch: pytest.MonkeyPat
         return "done"
 
     fs.add_tool(plain_held_write)
-    r_to = await fs.exec("/bin/plain_held_write", authority=ANN)
+    held = asyncio.create_task(fs.exec("/bin/plain_held_write", authority=ANN))
+    await write_entered.wait()
+    clock.advance(_LONG_DEADLINE)
+    r_to = await held
     assert not r_to.success and r_to.exit_code == 124
-    assert write_entered.is_set()
     # Thread woke immediately without waiting for write_release!
     assert await asyncio.to_thread(thread_done.wait, 2.0)
     ans = thread_answer[0]

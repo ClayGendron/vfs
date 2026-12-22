@@ -6,10 +6,16 @@ reads and is past every wall from then on. ``answers_cut_at_each_read``
 runs one call again and again, the clock going late one read later each
 time, so every place the call reads its deadline cuts it once. No test
 that uses either reads the runner's clock.
+
+``MovedClock`` is for a call that waits on the event loop until its
+deadline: the runner's clock goes on, and the test moves it past the
+deadline when the call stands where it should be cut. The deadline can then
+be a long one, so a slow runner never cuts a call that is to succeed.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, TypeVar
 
 from vfs import deadline as deadline_module
@@ -58,3 +64,21 @@ async def answers_cut_at_each_read(monkeypatch: pytest.MonkeyPatch, call: Callab
             late_from += 1
     finally:
         monkeypatch.setattr(deadline_module, "monotonic", lambda: 0.0)
+
+
+class MovedClock:
+    """The clock ``vfs.deadline`` reads and the running loop's own, moved forward together by :meth:`advance`.
+
+    A wait for a deadline is a timer of the loop, so moving the first clock alone would leave the caller asleep.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        loop = asyncio.get_running_loop()
+        wall, ticks = deadline_module.monotonic, loop.time
+        self.ahead = 0.0
+        monkeypatch.setattr(deadline_module, "monotonic", lambda: wall() + self.ahead)
+        monkeypatch.setattr(loop, "time", lambda: ticks() + self.ahead)
+
+    def advance(self, seconds: float) -> None:
+        """Move both clocks *seconds* forward, so every deadline sooner than that has passed."""
+        self.ahead += seconds
