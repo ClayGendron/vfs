@@ -120,3 +120,24 @@ The skill at `.claude/skills/security-audit/SKILL.md` in guidance mode, with no 
 ## Verdict
 
 Does not land yet: M1, a `remove` that reports a file gone which still stands, closed by the one-line change and its test; and M2, a condition whose loss would drop a saved file in silence, closed by its test.
+
+## Round 2
+
+2026-12-22, re-read on `ff4357cd`: the diff of `src/vfs/programs/caller_files.py` and `tests/programs/test_caller_files_writes.py` over `da58bd41`, the Disposition above, and decisions 6 and 8 and `## Built` of the spec. `79c53d54`, which is part 5, stands between the two commits and was not reviewed. The tree was a detached worktree, clean before and after, and the mutations were made in a copy of it.
+
+EXECUTED: `tests/programs/test_caller_files.py`, `tests/programs/test_caller_files_writes.py`, `tests/programs/test_caller_files_write_runs.py` and `tests/base/test_session_guard.py`, 388 passed with a full program store. `ruff check` and `ruff format --check` are at zero over `src/vfs/programs` and `tests/programs`. `ty check` was not run again.
+
+- M1 is closed. EXECUTED: round 1's script, a new file synced twice in doubt and then removed, now sends one `delete` and leaves nothing in the store. With line 1128 put back as it was, both forms of `test_a_new_file_in_doubt_and_then_refused_is_still_removed_from_the_store` fail.
+- M2 is closed. EXECUTED: under round 1's mutation, `test_the_close_of_a_removed_file_leaves_the_one_that_took_its_name` fails, and it alone.
+- L1 is closed. The field and its three uses are gone. EXECUTED: round 1's script now finds both facts, the save in doubt and the write past `hold_bytes`. `test_a_body_begun_again_and_refused_again_is_named_again` fails where the second fact is held back. An append in doubt that is then closed still gives one fact, by `test_an_append_beside_another_never_answered_is_not_sent_again`. Decision 6 no longer lists `told`, and decision 8 says "each distinct fact once", as the code does. READ.
+- L2 is closed. EXECUTED: each of the five mutations fails its own test and no other, the two of the added bytes failing one form each.
+- L3 is closed. The reset is removed, and no test changed its answer. EXECUTED.
+- L4 is closed. The docstrings of `remove` and `rename` agree with what round 1 ran, and `## Built` says the same. READ.
+
+The random runs of round 1 were made again at a smaller count, EXECUTED: 80 runs of appends beside another caller with answers lost, and 60 runs of 12 attempts to read, change and write back, on new seeds and through a session in two of three. No line was doubled or lost. Of the 720 attempts, 404 were saved, 38 answered `EIO` and 278 `ESTALE`.
+
+No fix brought a new finding. One more mutation survives and needs no test: a doubt left standing after a whole body lands changes nothing, since the body then names a vid, and `remove` reads the doubt only where the guard is `absent`.
+
+### Verdict of round 2
+
+Lands: M1, M2 and L1 to L4 are closed, and the fixes brought no new finding.
