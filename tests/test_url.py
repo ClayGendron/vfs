@@ -48,9 +48,10 @@ def test_mcp_reexports_kernel_from_url() -> None:
 def test_kernel_from_url_signature_keyword_only_options() -> None:
     """``url`` is positional-or-keyword and every optional argument is keyword-only in fixed order."""
     sig = inspect.signature(kernel_from_url)
-    assert list(sig.parameters) == ["url", "schema", "embedder", "posture", "authority", "engine_arguments"]
+    options = ["schema", "embedder", "posture", "authority", "engine_arguments", "python_image"]
+    assert list(sig.parameters) == ["url", *options]
     assert sig.parameters["url"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
-    for name in ("schema", "embedder", "posture", "authority", "engine_arguments"):
+    for name in options:
         assert sig.parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
 
 

@@ -46,7 +46,9 @@ process pool; the shell's pool (:func:`shell_pool`), as wide, on which
 every line's machine is made and every slice of it runs, so a line can
 delay other lines and never a hop of this pool; the engine's rayon workers, a global pool the Rust kernels
 start on their first parallel call, as wide as the machine, which the
-Python side neither owns nor re-makes; the synchronous face's loop
+Python side neither owns nor re-makes; the thread that loads or makes the
+image of Python at the first run of a process, and then ends
+(``vfs.programs.image``); the synchronous face's loop
 thread (``vfs.sync``); the executor a local embedding provider is
 constructed with; and the shell runtime's epoch thread, one per process
 in the extension, which advances the WebAssembly engine's clock every

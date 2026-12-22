@@ -5,8 +5,9 @@ A line runs some programs that are not part of the shell, such as `jq`, `awk` an
 **A program is a file of `/bin`, as a tool and a shell word are.** Its name is a [Wasiverse word](glossary.md#wasiverse-word). Type the word in a line, or call `exec` of its path:
 
 ```python
-await fs.cli("cat names.txt | rev | sort | head -1", cwd="/work", authority=alice)
-await fs.exec("/bin/rev", ["names.txt"], cwd="/work", authority=alice)
+asked = {"cwd": "/work", "authority": alice}
+await fs.cli("cat names.txt | rev | sort | head -1", **asked)
+await fs.exec("/bin/rev", ["names.txt"], **asked)
 ```
 
 A program works on the files of the caller and on nothing else. Each file it opens, lists or saves is a verb of VFS called as that caller, so the access levels, the [policies](glossary.md#policy) and the [call log](glossary.md#call-log) hold for a program as they do for a line.
@@ -20,6 +21,7 @@ A word is there when the host downloaded its program before the file system star
 | `awk` | `awk` |
 | `jq` | `jq`, `jaq` |
 | `perl` | `perl` |
+| `python` | `python`, `python3` |
 | `rg` | `rg`, `ripgrep` |
 | `sqlite3` | `sqlite3` |
 | `utils` | `base64`, `cmp`, `column`, `comm`, `df`, `diff`, `du`, `less`, `ln`, `md5sum`, `paste`, `readlink`, `realpath`, `rev`, `sha256sum`, `yes` |
@@ -51,6 +53,65 @@ It cannot reach a folder, a variable or a process of the host, or the network. I
 
 A terminal shows standard output first and then standard error, because the two are kept apart while the program runs.
 
+## Python
+
+`python3` runs a Python script over your files, and `python` is the same program. This script reads two files beside it and writes a third:
+
+```text
+$ cd /work
+$ cat report.py
+import pandas as pd
+from helpers import clean
+sales = clean(pd.read_csv("sales.csv"))
+totals = sales.groupby("region")["total"].sum()
+totals.to_csv("out.csv")
+$ python3 report.py
+$ cat out.csv
+region,total
+east,1200.0
+west,950.0
+```
+
+**numpy, pandas, scikit-learn, matplotlib and the rest of 90 packages are there and already loaded.** Every run starts from one image, which is the memory of a Python that has imported them all. Nothing can be installed: there is no `pip`.
+
+**Nothing of one run reaches the next.** A name, a module or an open file ends with its run, whoever makes the next one. Keep what you need in a file.
+
+### Naming the Code
+
+| What you type | What runs | The folder it imports from |
+|---|---|---|
+| `python3 script.py` | the file, which needs no executable bit | the script's folder |
+| `python3 folder`, `python3 file.zip` | the `__main__.py` in it | the folder or the zip itself |
+| `python3 -c CODE`, `python3 -m MODULE` | the code, or the module | the directory the run starts in |
+| `python3` or `python3 -`, with input | the program read from its input | the directory the run starts in |
+
+**Nothing is imported from `/`.** A script stored at `/` finds no file beside it, and neither does `-c`, `-m` or a piped program started in `/`. `vfs sh` starts there, so change to a folder first. In any other folder `import helpers` finds `helpers.py`.
+
+There is no prompt, because the input is gathered before the run.
+
+**Python takes these flags and no other**: `-u`, `-B`, `-E`, `-s`, `-I`, `-V`, `--version` and `-X`, each a word of its own. Any other, such as `-O`, `-W`, `-S`, `-P`, `-q`, `-i`, `-h` or the joined `-Bu`, is "unknown option" and exit status 2. `-X dev` changes nothing. `-I` sets its flag and still imports from the folder. A flag that begins with `-Xhost` belongs to the program runner and is refused as `vfs.invalid`.
+
+**Python cannot start in `/usr/local/lib` or beneath it**, where its own library is. The call is refused as `vfs.invalid`. A Python run cannot see your own files there either, so keep a script elsewhere.
+
+### What a Script Can Import
+
+A script imports from the packages in memory first, then from Python's own library, and last from the folder. `PYTHONPATH`, `PYTHONSTARTUP` and `HOME` add nothing.
+
+- **A stored file never takes the place of a loaded package.** A `random.py`, `json.py` or `numpy.py` beside a script is never imported.
+- **That holds for a folder and for a zip run as the script too.** Its own `numpy.py` is not imported, where Python elsewhere would take it. Give such a file another name.
+- **A name that Python lacks is looked for in the folder, whoever asks for it.** `pandas.read_csv("s3://...")` asks for `fsspec`, which is not there, so a stored `fsspec.py` would run.
+- **Stored code in a folder is read from its source.** Bytecode in `__pycache__` is never run, and none is written. A zip is read as Python reads one, its bytecode first.
+
+**An imported file runs with your rights, whoever wrote it.** Anyone who may write in the folder you run from can put a file there that your script imports, and its code can then read and change whatever you may. Run Python in a folder that only you may write, such as your [home](glossary.md#home). A host can give each caller a folder of that kind.
+
+### What a Script Leaves
+
+**A plot writes one file, the one you save.** The fonts of matplotlib are in the image, so it makes no folder for them. Settings that a package reads as it is imported were read when the image was made, so a `matplotlibrc` of yours has no effect. Set `matplotlib.rcParams` in the script.
+
+An error prints Python's own traceback. The paths in it are yours and those of Python's library.
+
+A run has the memory the host gives a program, 512 MiB by default, and the image takes 237 MiB of it before the script begins. A script that needs more than what is left ends with a `MemoryError` or with status 137.
+
 ## How a Program Ends
 
 `exec` answers a `Run`. **`success` is true for a program that ended by itself, whatever its exit status.** A line goes on after a program in every case below.
@@ -63,6 +124,7 @@ A terminal shows standard output first and then standard error, because the two 
 | 125 | it could not enter its directory | none |
 | 126 | the caller may not run it, a policy denied it, or this process cannot run it | the refusal's own |
 | 126 | the program's files have gone from the host | `vfs.unavailable.program` |
+| 126 | the image Python starts from could not be made; the next run tries again | `vfs.unavailable` |
 | 126 | VFS itself failed, and the host's log holds the cause | `vfs.internal` |
 | 127 | there is no such word, or it is hidden from a named caller | `vfs.not_found` |
 | 134 | the program crashed | none |

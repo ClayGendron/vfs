@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import threading
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from wasiverse import Completed
@@ -35,14 +37,39 @@ class Handed(NamedTuple):
         return mount.source
 
 
-class ProgramDouble:
-    """The one object of wasiverse, of which vfs runs programs alone; ``act`` answers each run, or raises.
+class ImageDouble:
+    """What stands for an image of Python: how much memory it holds, and what its check raises."""
 
-    ``downloaded`` is what a file system that starts now finds in the program store.
+    def __init__(self, memory_bytes: int = 1 << 20, *, refused: Exception | None = None) -> None:
+        self.origin = SimpleNamespace(memory_bytes=memory_bytes)
+        self._refused = refused
+
+    def check(self) -> None:
+        if self._refused is not None:
+            raise self._refused
+
+
+class ImageWork(NamedTuple):
+    """One load or one making of an image: the thread it ran on, and what it was asked."""
+
+    thread: str
+    asked: Any
+
+
+class ProgramDouble:
+    """The one object of wasiverse, of which vfs runs programs and makes Python's image alone.
+
+    ``act`` answers each run, ``make`` each making of the image, and ``read`` each load of a saved one, or raises.
+    ``downloaded`` is what a file system that starts now finds in the program store. It stands for wasiverse's
+    ``Snapshot`` too, whose one name used is ``load``.
     """
 
     def __init__(self) -> None:
         self.downloaded = frozenset(PROGRAM_WORDS.values())
+        self.loads: list[ImageWork] = []
+        self.makings: list[ImageWork] = []
+        self.make: Callable[[], ImageDouble] = ImageDouble
+        self.read: Callable[[], ImageDouble] = ImageDouble
         self.runs: list[Handed] = []
         self.act: Callable[[Handed], Awaitable[Completed]] = answering(completed())
 
@@ -51,11 +78,28 @@ class ProgramDouble:
         self.runs.append(run)
         return await self.act(run)
 
+    def make_snapshot(self, program: str, **asked: Any) -> ImageDouble:
+        self.makings.append(ImageWork(threading.current_thread().name, (program, asked)))
+        return self.make()
+
+    def load(self, path: str) -> ImageDouble:
+        self.loads.append(ImageWork(threading.current_thread().name, path))
+        return self.read()
+
 
 def completed(**changes: Any) -> Completed:
     """A program that wrote nothing and exited 0, *changes* made to it."""
     plain: dict[str, Any] = {"exit_code": 0, "stdout": b"", "stderr": b"", "stopped": None, "fuel_used": 0}
     return Completed(**{**plain, **changes})
+
+
+def raising(error: Exception) -> Callable[[], ImageDouble]:
+    """A ``make`` or a ``read`` that raises *error* each time."""
+
+    def refused() -> ImageDouble:
+        raise error
+
+    return refused
 
 
 def answering(answer: Completed | Exception) -> Callable[[Handed], Awaitable[Completed]]:

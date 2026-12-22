@@ -1019,7 +1019,7 @@ def test_the_facade_is_the_only_thread_hop_in_the_package() -> None:
         if "threading.Thread(" in path.read_text()
     )
     assert hops == ["src/vfs/sync.py"]
-    assert threads == ["src/vfs/offload.py", "src/vfs/sync.py"]
+    assert threads == ["src/vfs/offload.py", "src/vfs/programs/image.py", "src/vfs/sync.py"]
 
 
 def test_the_reference_page_is_in_the_nav() -> None:

@@ -153,9 +153,47 @@ A cache that is refused or missing costs a compile. Where the folder cannot be w
 
 The other way is to give the cache a folder that outlives the container, and to run the download there once, as the application's user. The setting is then not needed.
 
+### Make the Image Python Starts From
+
+**Every run of Python starts from one image, a file you make once, after the download.** The image is the memory of a Python that has imported every bundled package, so a script finds pandas already loaded.
+
+```bash
+wasiverse download --all
+vfs python-image /srv/app/python.image
+```
+
+Making it takes about ten seconds and writes 98 MB. The command prints the path. If it fails, it prints one line that says why and exits 78. It opens no database and downloads nothing.
+
+Name the file where you build the file system, or to the command that serves it:
+
+```python
+from vfs import AsyncVirtualFileSystem
+
+with_python = AsyncVirtualFileSystem(
+    python_image="/srv/app/python.image",
+)
+```
+
+```bash
+vfs serve --transport stdio --as alice \
+  --python-image /srv/app/python.image
+```
+
+`vfs sh` takes the same flag. The variable `VFS_PYTHON_IMAGE` stands in for it with both.
+
+**Run the command as the user the application runs as.** An image made by another user is refused, root's included. So is one that others may write, one behind a symbolic link, and one in a folder that others may write. Whoever writes the image writes code that runs with the rights of every caller of Python, so keep the file as the command made it.
+
+**Make it again when you upgrade VFS or download the programs again.** An image that another release made is refused.
+
+**Without a file, or with one that is refused, the first run of Python makes an image in memory.** Each process then pays about ten seconds, against a second to load the file, and the runs that wait for it hold their places. Your log has one `WARNING` on the logger `vfs.programs.image` that says why. If no image can be made, a caller is answered `vfs.unavailable` and 126, the log gives the cause, and the next run tries again.
+
+**Plan for the memory.** A process that has run Python keeps the image, 237 MiB. Each run holds about 475 MiB while it is alive and up to about 750, so four at once, the default of `program_runs`, can hold 3 GiB. Set `program_runs` in `shell_budgets` to what the host has room for.
+
+`program_memory_bytes` is what one run may hold, 512 MiB by default, and the image is part of it. A figure near the image's size gives a Python that fails on small tables, and one below it refuses every run of Python with 137. The other programs still run.
+
 ### Who May Run a Program
 
-**A posture of `"read"` at `/bin` opens the programs you download, on the day you download them.** An application that closed its root and gave back `/bin` gives every caller, one with no name among them, `perl` and `awk` as well. A program reaches only what its caller reaches, and it is stopped at the budgets of a line, but it is code the caller writes. Set a posture before you download a program to keep it closed: a posture at a path stands when the file comes.
+**A posture of `"read"` at `/bin` opens the programs you download, on the day you download them.** An application that closed its root and gave back `/bin` gives every caller, one with no name among them, `python3` and `perl` as well. A program reaches only what its caller reaches, and it is stopped at the budgets of a line, but it is code the caller writes. Set a posture before you download a program to keep it closed: a posture at a path stands when the file comes.
 
 **To close a program, close each of its words.** A posture, a grant or a policy at one path does not hold for another name of the same program. With `/bin/jq` closed, `jaq` still runs.
 
@@ -163,6 +201,7 @@ The other way is to give the cache a folder that outlives the container, and to 
 |---|---|
 | `awk`, `perl`, `sqlite3` | the word itself |
 | `jq` | `/bin/jq`, `/bin/jaq` |
+| `python` | `/bin/python`, `/bin/python3` |
 | `rg` | `/bin/rg`, `/bin/ripgrep` |
 | `utils` | each of its 16 words by itself; none runs another |
 
@@ -192,3 +231,4 @@ Which programs are there is read once, when a file system starts. After you fill
 - **You bounded and isolated connected MCP servers.** You closed `/mcp`, treated server descriptions as peer text, trusted connected servers with reply sizing, and kept the SDK's transport logger above `INFO`.
 - **You rebuild after an upgrade.** Until the rebuild publishes, a `grep` that reads the index may answer `unavailable`.
 - **You gave the application its programs.** `wasiverse download` ran in the build, as the user the application runs as, and no call downloads anything. A posture at each word of a program closes it.
+- **You made the image Python starts from.** `vfs python-image` ran after the download, as the same user, and you named its file to the application.

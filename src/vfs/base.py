@@ -228,6 +228,7 @@ from vfs.permissions import (
     reaches_beneath,
 )
 from vfs.preconditions import Site, required_by_mount, routed_vids, single_or_batch, vids_unissued
+from vfs.programs.image import image_path
 from vfs.programs.store import downloaded_programs
 from vfs.programs.words import run_program, served_words
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
@@ -346,6 +347,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Generator, Sequence
     from collections.abc import Set as AbstractSet
     from datetime import timedelta
+    from os import PathLike
 
     from vfs.call_ids import SessionLabel
     from vfs.credentials import Credential, CredentialStore
@@ -612,10 +614,18 @@ class AsyncVirtualFileSystem(Kernel):
     ``/mcp`` (by default using the root storage's embedder when ``tool_vectors`` is true); manuals under ``/bin``
     are stored files of the root storage and are embedded by the storage's own index pass.
 
+    ``python_image`` is the file every run of Python starts from, with each bundled package already loaded. Its host
+    makes it with the command ``vfs python-image <path>`` as the application is built, by the user the application
+    runs as. The path is made absolute now, and the file is read once, by the first run of Python in the process.
+    With ``None``, or where the file is refused, that first run makes an image in memory, which takes about ten
+    seconds, and a warning on the logger ``vfs.programs.image`` says so.
+
     A ``storage`` that cannot be read or is a kernel, a reranker with no ``rerank`` method, a ``log`` or ``log_text``
-    that is not a ``bool``, or a ``log_lifetime`` that is neither a ``timedelta`` nor ``None`` raises ``TypeError``. A
+    that is not a ``bool``, a ``log_lifetime`` that is neither a ``timedelta`` nor ``None``, or a ``python_image``
+    that is neither a path nor ``None`` raises ``TypeError``. A
     ``deny_ops`` that masks a read operation, a ``shell_budgets`` that names no budget or no count, a ``tool_places``
-    that is no whole number from 1, or a ``log_lifetime`` not above zero raises ``ValueError``. A router serves one
+    that is no whole number from 1, an empty ``python_image`` or a ``log_lifetime`` not above zero raises
+    ``ValueError``. A router serves one
     event loop: from a second, a line that waits its turn raises ``RuntimeError``.
 
     Every verb takes ``authority``, which names the caller. With none, the caller is
@@ -675,7 +685,9 @@ class AsyncVirtualFileSystem(Kernel):
         homes: bool = True,
         tool_embedder: EmbeddingProvider | None = None,
         tool_vectors: bool = True,
+        python_image: str | PathLike[str] | None = None,
     ) -> None:
+        self._python_image = image_path(python_image)
         self._session_lifetime = checked_lifetime(session_lifetime)
         validated_log, validated_text, validated_lifetime = validate_log_options(
             log=log,
@@ -4224,6 +4236,7 @@ class AsyncVirtualFileSystem(Kernel):
                             stdin=word_stdin,
                             cwd=word_cwd,
                             env=start_environment(router, who, word_env),
+                            python_image=self._python_image,
                         )
                     return await run_script_streams(
                         router,

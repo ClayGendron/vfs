@@ -785,7 +785,8 @@ async def test_a_file_another_caller_wrote_under_a_habit_word_does_not_run() -> 
         r_git = await fs.cli("git", authority=ANN)
         assert r_git.exit_code == 127 and UNKNOWN_PROGRAMS["git"] in r_git.stderr and r_git.stdout == ""
         r_py = await fs.cli("python3", authority=ANN)
-        assert r_py.exit_code == 127 and UNKNOWN_PROGRAMS["python3"] in r_py.stderr and r_py.stdout == ""
+        assert (r_py.exit_code, r_py.stdout) == (127, "")
+        assert r_py.stderr == "bash: line 1: python3: command not found\n"
 
         rows = await _fetch_call_rows(fs)
         assert not any(row["verb"] == "exec" for row in rows)

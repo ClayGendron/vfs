@@ -70,14 +70,15 @@ def _kinds(run: Run) -> list[Any]:
 # ---------------------------------------------------------------------------
 
 
-async def test_the_served_words_are_23_and_the_words_of_unserved_programs_are_not_listed(
+async def test_the_served_words_are_25_and_the_words_of_unserved_programs_are_not_listed(
     fs: AsyncVirtualFileSystem,
 ) -> None:
     listed = await _listed(fs)
-    assert (len(SERVED), len(listed)) == (23, SHELL_ENTRIES + 23)
+    assert (len(SERVED), len(listed)) == (25, 137)
     assert set(SERVED) <= set(listed)
-    assert not {"python", "python3", "js", "node", "bun", "qjs"} & set(listed)
-    assert {"js", "python", "sed"} == UNSERVED_PROGRAMS
+    assert {"python", "python3"} <= set(listed)
+    assert not {"js", "node", "bun", "qjs"} & set(listed)
+    assert {"js", "sed"} == UNSERVED_PROGRAMS
     assert (await fs.exec("/bin/sed", ["-n", "1p"], stdin=b"a\nb\n", authority=ANN)).stdout == "a\n"
 
 
@@ -133,7 +134,7 @@ async def test_the_start_adds_the_words_once(monkeypatch: pytest.MonkeyPatch, fs
     asked: list[object] = []
     monkeypatch.setattr("vfs.base.served_words", lambda found: asked.append(found) or served_words(found))
     both = await asyncio.gather(_listed(fs), _listed(fs))
-    assert [len(names) for names in both] == [SHELL_ENTRIES + 23] * 2
+    assert [len(names) for names in both] == [SHELL_ENTRIES + 25] * 2
     kept = fs._catalogue
     await fs.exec("/bin/true", authority=ANN)
     assert (asked, fs._catalogue is kept) == ([EVERY], True)
@@ -207,20 +208,21 @@ def test_no_module_of_the_programs_reads_the_hosts_environment_for_a_run() -> No
 async def test_a_program_row_adds_its_keywords_inside_the_deadline(
     fs: AsyncVirtualFileSystem, double: ProgramDouble, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    asked: list[int] = []
+    asked: list[tuple[int, dict[str, Any]]] = []
 
-    async def row() -> dict[str, Any]:
-        asked.append(fs._lines.run_places.held_count)
+    async def row(**given: Any) -> dict[str, Any]:
+        asked.append((fs._lines.run_places.held_count, given))
         return {"local_imports": True}
 
-    async def never() -> dict[str, Any]:
+    async def never(**given: Any) -> dict[str, Any]:
         await asyncio.Event().wait()
         return {}
 
     monkeypatch.setattr(words, "PROGRAM_KEYWORDS", MappingProxyType({"jq": row, "awk": never}))
     await fs.exec("/bin/jaq", authority=ANN)
     await fs.exec("/bin/rev", authority=ANN)
-    assert ([run.keywords.get("local_imports") for run in double.runs], asked) == ([True, None], [1])
+    given = {"path": "/bin/jaq", "python_image": None, "memory_bytes": 512 << 20}
+    assert ([run.keywords.get("local_imports") for run in double.runs], asked) == ([True, None], [(1, given)])
     quick = AsyncVirtualFileSystem(shell_budgets={"deadline_ms": 30})
     late = await quick.exec("/bin/awk", authority=ANN)
     assert (late.exit_code, _kinds(late), len(double.runs)) == (124, [ErrorKind.timeout], 2)
@@ -516,7 +518,7 @@ async def test_a_run_its_row_refuses_answers_the_very_error_the_row_raised(
 ) -> None:
     error = classified(ErrorKind.wrong_kind, detail="not a script", data={"kind": "directory"})
 
-    async def refuses() -> dict[str, Any]:
+    async def refuses(**given: Any) -> dict[str, Any]:
         raise RunRefused(error)
 
     monkeypatch.setattr(words, "PROGRAM_KEYWORDS", MappingProxyType({"jq": refuses}))

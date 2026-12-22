@@ -1,7 +1,7 @@
-"""Command-line entry point for ``vfs serve``, ``vfs sh``, and ``vfs rebuild``.
+"""Command-line entry point for ``vfs serve``, ``vfs sh``, ``vfs rebuild``, and ``vfs python-image``.
 
-The core install owns ``vfs --help``, ``vfs --version``, ``vfs sh``, and
-``vfs rebuild`` without importing ``vfs.mcp``, ``mcp``, ``mcp_types``,
+The core install owns ``vfs --help``, ``vfs --version``, ``vfs sh``,
+``vfs rebuild``, and ``vfs python-image`` without importing ``vfs.mcp``, ``mcp``, ``mcp_types``,
 ``pyjwt``, ``starlette``, or ``uvicorn``. It owns ``vfs serve --help`` and
 every ``serve`` usage error too: the options and their checks are
 :mod:`vfs.serve_options`. :mod:`vfs.mcp.command`, which builds the transport
@@ -23,15 +23,18 @@ from vfs.command_line import (
     EX_OK,
     EX_USAGE,
     CommandParser,
+    add_python_image_option,
     add_storage_options,
     exit_code,
     open_database,
     open_kernel,
     parse_principal_authority,
     report_error,
+    resolve_python_image,
     resolve_storage_args,
 )
 from vfs.paths import resolve_path
+from vfs.programs.image import save_python_image
 from vfs.results.render import render_errors
 from vfs.serve_options import add_serve_options, checked_serve_options
 from vfs.storage.protocol import SupportsRebuild
@@ -70,6 +73,7 @@ def _build_main_parser(*, prog: str, stdout: TextIO, stderr: TextIO) -> CommandP
         stderr_stream=stderr,
     )
     add_storage_options(sh_p)
+    add_python_image_option(sh_p)
     sh_p.add_argument("--as", dest="as_principal", default=None, help="Caller principal (default: anon)")
     sh_p.add_argument("--cwd", default="/", help="Starting working directory (default: /)")
     sh_p.add_argument("-c", dest="shell_command", default=None, help="Execute one shell line and exit")
@@ -85,6 +89,14 @@ def _build_main_parser(*, prog: str, stdout: TextIO, stderr: TextIO) -> CommandP
     rebuild_p.add_argument(
         "--refresh", action="store_true", default=False, help="Run incremental refresh instead of full rebuild"
     )
+
+    image_p = subparsers.add_parser(
+        "python-image",
+        help="Make the file every run of Python starts from, as an application is built",
+        stdout_stream=stdout,
+        stderr_stream=stderr,
+    )
+    image_p.add_argument("path", help="The file to write; one already there is replaced")
 
     return parser
 
@@ -189,7 +201,7 @@ def _handle_sh(args: argparse.Namespace, *, prog: str, stdin: TextIO, stdout: Te
     if resolved.path is None:
         return report_error(stderr, prog, f"invalid --cwd {args.cwd!r}: {resolved.error}", EX_USAGE)
 
-    fs = open_kernel(storage.url, storage, prog=prog, stderr=stderr)
+    fs = open_kernel(storage.url, storage, prog=prog, stderr=stderr, python_image=resolve_python_image(args))
     if fs is None:
         return EX_CONFIG
 
@@ -246,6 +258,18 @@ def _handle_rebuild(args: argparse.Namespace, *, prog: str, stdout: TextIO, stde
     return asyncio.run(_run_rebuild_async(fs, refresh=bool(args.refresh), prog=prog, stdout=stdout, stderr=stderr))
 
 
+def _handle_python_image(path: str, *, prog: str, stdout: TextIO, stderr: TextIO) -> int:
+    """Make the image of Python and save it at *path*. No database is opened and nothing is downloaded."""
+    if not path.strip():
+        return report_error(stderr, prog, "the path must not be blank", EX_USAGE)
+    try:
+        save_python_image(path)
+    except Exception as exc:
+        return report_error(stderr, prog, " ".join(f"{exc}".split()) or type(exc).__name__, EX_CONFIG)
+    stdout.write(f"{path}\n")
+    return EX_OK
+
+
 def _run(
     argv: Sequence[str] | None = None,
     *,
@@ -267,4 +291,6 @@ def _run(
         return _handle_serve(args, prog=f"{prog} serve", stderr=err_stream)
     if args.command == "sh":
         return _handle_sh(args, prog=f"{prog} sh", stdin=in_stream, stdout=out_stream, stderr=err_stream)
+    if args.command == "python-image":
+        return _handle_python_image(args.path, prog=f"{prog} python-image", stdout=out_stream, stderr=err_stream)
     return _handle_rebuild(args, prog=f"{prog} rebuild", stdout=out_stream, stderr=err_stream)

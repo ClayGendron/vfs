@@ -4,23 +4,26 @@ from __future__ import annotations
 
 import asyncio
 import io
+from pathlib import Path as FsPath
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from wasiverse import NotDownloaded, SnapshotFailed
 
 import vfs.command_line
 from tests.support import command_line as command_line_support
+from tests.support.programs import ImageDouble, ProgramDouble, raising
 from vfs.base import AsyncVirtualFileSystem
 from vfs.cli import _run, _write_run_output, main
 from vfs.command_line import EX_CONFIG, EX_OK, EX_USAGE
 from vfs.models import EntryRow
+from vfs.programs import image as image_module
 from vfs.result_errors import ErrorKind, Severity, classified
 from vfs.results import Maintenance, RenderingReport, Rows, Run
 from vfs.storage.backends import SQLiteStorage
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path as FsPath
 
 
 class _TtyStringIO(io.StringIO):
@@ -425,3 +428,104 @@ def test_write_run_output_renders_errors_when_stderr_empty() -> None:
         stderr=err,
     )
     assert "deadline" in err.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# vfs python-image, and the option that names its file
+# ---------------------------------------------------------------------------
+
+
+class _Saved(ImageDouble):
+    """An image whose save writes one byte, or raises."""
+
+    def __init__(self, broken: Exception | None = None) -> None:
+        super().__init__()
+        self._broken = broken
+
+    def save(self, path: str) -> None:
+        if self._broken is not None:
+            raise self._broken
+        FsPath(path).write_bytes(b"i")
+
+
+@pytest.fixture
+def maker(monkeypatch: pytest.MonkeyPatch) -> ProgramDouble:
+    """What stands for wasiverse as the command makes an image."""
+    made = ProgramDouble()
+    made.make = _Saved
+    monkeypatch.setattr(image_module, "shared_wasiverse", lambda: made)
+    return made
+
+
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The keywords of each file system a command builds; the one it gets is in memory."""
+    kernels: list[dict[str, Any]] = []
+
+    def build(url: str, **asked: Any) -> AsyncVirtualFileSystem:
+        kernels.append(asked)
+        return AsyncVirtualFileSystem()
+
+    monkeypatch.setattr(vfs.command_line, "kernel_from_url", build)
+    return kernels
+
+
+def test_python_image_prints_the_path_and_exits_0(
+    maker: ProgramDouble, opened: list[dict[str, Any]], tmp_path: FsPath
+) -> None:
+    out, err = io.StringIO(), io.StringIO()
+    path = tmp_path / "python.image"
+    assert _run(["python-image", str(path)], stdout=out, stderr=err) == EX_OK
+    assert (out.getvalue(), err.getvalue(), path.read_bytes()) == (f"{path}\n", "", b"i")
+    assert [work.asked for work in maker.makings] == [("python", {"packages": True, "root": True})]
+    assert opened == []
+
+
+_NOT_SAVED = OSError("cache ancestor '/srv'\n  is writable by group or others")
+_IMAGE_FAILURES: dict[str, tuple[Callable[[], ImageDouble], str]] = {
+    "not-downloaded": (raising(NotDownloaded("run 'wasiverse download python' first")), "wasiverse download python"),
+    "failed-making": (raising(SnapshotFailed("the engine broke")), "the engine broke"),
+    "save-refused": (lambda: _Saved(_NOT_SAVED), "cache ancestor '/srv' is writable by group or others"),
+    "no-words": (raising(MemoryError()), "MemoryError"),
+}
+
+
+@pytest.mark.parametrize(("make", "said"), _IMAGE_FAILURES.values(), ids=_IMAGE_FAILURES.keys())
+def test_python_image_that_fails_prints_one_line_and_exits_78(
+    maker: ProgramDouble, opened: list[dict[str, Any]], tmp_path: FsPath, make: Callable[[], ImageDouble], said: str
+) -> None:
+    maker.make = make
+    out, err = io.StringIO(), io.StringIO()
+    assert _run(["python-image", str(tmp_path / "python.image")], stdout=out, stderr=err) == EX_CONFIG == 78
+    assert (out.getvalue(), err.getvalue().count("\n"), said in err.getvalue()) == ("", 1, True)
+    assert err.getvalue().startswith("vfs python-image: ")
+    assert opened == []
+
+
+@pytest.mark.parametrize("words", [[], [" "]], ids=["none", "blank"])
+def test_python_image_with_no_path_is_a_usage_error(maker: ProgramDouble, words: list[str]) -> None:
+    out, err = io.StringIO(), io.StringIO()
+    assert _run(["python-image", *words], stdout=out, stderr=err) == EX_USAGE
+    assert (out.getvalue(), err.getvalue().startswith("vfs python-image: "), maker.makings) == ("", True, [])
+
+
+@pytest.mark.parametrize(
+    ("flag", "variable", "handed"),
+    [(["--python-image", "/a"], "/b", "/a"), ([], "/b", "/b"), ([], None, None), (["--python-image", " "], None, None)],
+    ids=["flag", "variable", "neither", "blank"],
+)
+def test_serve_and_sh_take_the_image_by_flag_and_variable(
+    monkeypatch: pytest.MonkeyPatch,
+    opened: list[dict[str, Any]],
+    flag: list[str],
+    variable: str | None,
+    handed: str | None,
+) -> None:
+    if variable is not None:
+        monkeypatch.setenv("VFS_PYTHON_IMAGE", variable)
+    out, err = io.StringIO(), io.StringIO()
+    url = ["--url", "sqlite+aiosqlite:///:memory:", *flag]
+    assert _run(["sh", *url, "-c", "true"], stdout=out, stderr=err) == EX_OK, err.getvalue()
+    # The server over an open store is refused once the file system is built, so nothing is served.
+    assert _run(["serve", *url, "--as", "alice"], stdout=out, stderr=err) == EX_CONFIG
+    assert [asked["python_image"] for asked in opened] == [handed, handed]

@@ -1,6 +1,6 @@
 # `python3` runs as a fork of one image with every package loaded, and one stored file imports another
 
-A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0 and for the ruling that Python starts from one image with every bundled package loaded. It is part 9 of [the plan](plan.md). Nothing is built. It was reviewed twice on 2026-12-22 and amended for every finding of [the review](reviews/part-9-spec-review.md), whose standing verdict is "Fit to build". It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe under [probes/release-0.1.0/](probes/release-0.1.0/), each beside its output. Where no probe is named it is `what_a_script_can_import_in_a_fork`.
+A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0 and for the ruling that Python starts from one image with every bundled package loaded. It is part 9 of [the plan](plan.md). It was built on 2026-12-22. It was reviewed twice on 2026-12-22 and amended for every finding of [the review](reviews/part-9-spec-review.md), whose standing verdict is "Fit to build". It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe under [probes/release-0.1.0/](probes/release-0.1.0/), each beside its output. Where no probe is named it is `what_a_script_can_import_in_a_fork`.
 
 ## The outcome wanted
 
@@ -55,9 +55,9 @@ An image is also a file that is run as every caller's Python, so where it comes 
 2. **`vfs python-image <path>` makes it and saves it, and a host runs that when it builds its application, after the fill step.** The file is 98 MB. Reason: making it took 8 to 13 s and loading it 1.1 to 1.3 s (EXECUTED, `what_a_fork_of_the_python_image_costs` and `what_the_images_one_load_costs_and_who_can_share_it`), so it is made once an application and not once a process.
    - **It is run as the user the application runs as.** wasiverse loads an image only for the user who owns the file, so one made by root and read by a service's user is refused (EXECUTED, `which_image_files_are_refused_and_how_a_making_fails`). The production page says so, beside the same rule for the compiled cache.
    - **It prints the path and exits `EX_OK`.** A file already there is replaced whole, a missing parent folder is made, and the file's mode is 0600: `Snapshot.save` does all three (EXECUTED, the same probe).
-   - **Any failure prints one line on standard error and exits `EX_CONFIG`.** Python not downloaded is one, and its line names the fill step. A folder others may write is another, since the save refuses it (EXECUTED, the same probe). No path is `EX_USAGE`. The codes are those of `src/vfs/command_line.py:37-43`.
+   - **Any failure prints one line on standard error and exits `EX_CONFIG`.** Python not downloaded is one, and its line names the fill step. A folder others may write is another, since the save refuses it (EXECUTED, the same probe). No path, or a blank one, is `EX_USAGE`. The codes are those of `src/vfs/command_line.py:37-43`.
    - **It opens no database and downloads nothing.**
-3. **A file system is given the file by the keyword `python_image`**, a path or `None`, and `vfs serve` and `vfs sh` by `--python-image` or `VFS_PYTHON_IMAGE`. The path is made absolute when the file system is made, and nothing is read then. Reason: the host names the file it built, and vfs guesses no folder.
+3. **A file system is given the file by the keyword `python_image`**, a path or `None`, and `vfs serve` and `vfs sh` by `--python-image` or `VFS_PYTHON_IMAGE`. The path is made absolute when the file system is made, without following a symbolic link, and nothing is read then. An empty path is `ValueError` and a value that is no path is `TypeError`. Reason: the host names the file it built, and vfs guesses no folder.
 4. **The image is loaded by the first `python3` run of a process, off the event loop, and kept.** A process that never runs Python holds no 237 MiB, and a server forks its workers before any run. `src/vfs/programs/image.py` holds `async def python_image(path: str | None) -> Snapshot`:
    - **The thread.** The load or the making runs on the image's thread, a daemon, made for that one load. It is never a worker of `offload_pool`, which serves grep and search, nor of `shell_pool`, which serves lines (`src/vfs/offload.py:162`, `:193`). Reason: a making of 8 s or more would take that worker from every caller.
    - **The sharing.** Under a `threading.Lock` the module keeps one `concurrent.futures.Future` for each path, `None` being the image made in memory. File systems of one process that name one file share it, and so do the loops of synchronous file systems, each of which has its own (`src/vfs/sync.py:1036`).
@@ -93,7 +93,7 @@ An image is also a file that is run as every caller's Python, so where it comes 
     **Where the folder is `/`, nothing is added, which is wasiverse's rule.** A script at `/`, or `-c`, `-m` and standard input run in `/`, imports no stored file (EXECUTED). `/` is where `vfs sh` starts (`src/vfs/cli.py:74`), so the reference page says it early.
 
     **The program takes fewer flags than CPython**: `-u`, `-B`, `-E`, `-s`, `-I`, `-V`, `--version` and `-X`, each a word of its own. `-X dev` changes nothing. `-I` sets its flag and still imports from the folder. Every other flag tried, `-O`, `-W`, `-S`, `-P`, `-q`, `-i`, `-h` and the joined `-Bu` among them, is "unknown option", status 2. It is the same with no image (EXECUTED, `what_python_takes_of_its_own_words_and_directory`). The reference page lists them.
-11. **Two calls of `python` are refused before the run and before a place is asked for, each `vfs.invalid`, 2.** `python_refusal(words, cwd) -> ResultError | None`, in `src/vfs/programs/words.py`, is asked beside part 6's own refusals. Both are for `python` alone.
+11. **Two calls of `python` are refused before the run and before a place is asked for, each `vfs.invalid`, 2.** `python_refusal(face, words, cwd) -> ResultError | None`, in `src/vfs/programs/words.py`, is asked beside part 6's own refusals. Both are for `python` alone.
     - **A word beginning `-Xhost`, before the code is named**: "flags beginning -Xhost belong to the program runner". The words are read as wasiverse reads them: up to the first that is `-c`, `-m`, `-` or does not begin with `-`, and the word after a bare `-X` is skipped. Reason: wasiverse keeps such flags for its caller and raises `ValueError` for those it knows, behind other flags too (EXECUTED, `what_python_takes_of_its_own_words_and_directory`). For any other program they are ordinary words: `rev` looked for a file of that name (EXECUTED; READ, wasiverse `crates/wasiverse/src/lower.rs:259-282`).
     - **A working directory that is `/usr/local/lib` or beneath it**: "python cannot run in /usr/local/lib, where its own library is; start it from another directory". Reason: wasiverse serves Python's library there and raises `ValueError` for such a directory (EXECUTED, the same probe; READ, `crates/wasiverse/src/program.rs:471-493`). `/usr/local` is free, and so is that directory for every other program (EXECUTED). A caller's own files there cannot be seen by a Python run, and a script stored there is "can't open file", status 2 (EXECUTED). The reference page says so.
 
@@ -109,7 +109,7 @@ An image is also a file that is run as every caller's Python, so where it comes 
 ### What a run leaves
 
 18. **A library's own files are the caller's writes, and matplotlib now makes none.** Its font cache is in the image, so a plot wrote `p.png` and nothing else (EXECUTED). With no image each such run made and removed a folder, leaving rows in the trash. What a package reads from its settings as it is imported was read when the image was made, so a caller's `matplotlibrc` has no effect; a script sets `matplotlib.rcParams` itself. The reference page says so.
-19. **A traceback is the program's, unchanged, and names guest paths alone.**
+19. **A traceback is the program's, unchanged, and names guest paths alone**, a script by the words it was named with: `python3 s.py` in `/work` gives `File "s.py"`.
 20. **A run's start costs a counted number of verb calls, pinned in a test.** Through a sketch of part 3's provider (EXECUTED, `how_many_verb_calls_a_python_start_makes`):
 
     | The run | Verb calls | Which |
@@ -200,3 +200,17 @@ The text of 2026-12-16, whose decision 3 started Python from wasiverse's own sta
 ## One line
 
 `python3` runs each call as a fork of one image, made when the application is built, in which every bundled package is already loaded; a file beside a script is imported last, from source and as the caller, and can never take the place of a loaded module.
+
+## Built
+
+Built on 2026-12-22. Departures: a script that asks for more than its memory meets Python's own `MemoryError`, and the run then ends by itself with status 1 and no error, not at the budget with 137 (EXECUTED on the build, 100 MiB asked for under a budget of 300 MiB). `test_a_python_run_ends_at_its_fuel_and_at_its_memory` holds both ends.
+
+A file that was refused is remembered as refused for the life of the process, so it is read once and warned of once. The failure of a making, or of a load for any other reason, is what is not kept (decisions 4 and 5).
+
+The path of an image is made absolute and its links are not followed, since a link followed there would hide it from wasiverse's refusal of one (decisions 3 and 6). `test_a_symbolic_link_is_handed_over_as_one` holds it.
+
+Where no file is named, the warning is logged once the image has been made, so a making that fails logs one line and not two (decision 5).
+
+`python_refusal` takes the word's path first, as `input_refusal` does (decision 11). The type of a row of `PROGRAM_KEYWORDS` is the protocol `ProgramRow`: a row takes `path`, `python_image` and `memory_bytes` by name (decision 8).
+
+The doubles of an image, of a load and of a making are in `tests/support/programs.py`, and the fixture `double` puts them in place with no image held. The fixture `python_image` in `tests/programs/conftest.py` is the path of the one real image of a test run, and lets go of the memory the process holds of it as a module ends.

@@ -19,12 +19,13 @@ from __future__ import annotations
 
 import logging
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from wasiverse import NotDownloaded
 
 from vfs.programs.caller_files import CallerFiles, caller_mount
-from vfs.programs.limits import End, RunMeter, answer_of, budget_for, stdin_refusal, within
+from vfs.programs.image import python_image as shared_image
+from vfs.programs.limits import End, RunMeter, RunRefused, answer_of, budget_for, stdin_refusal, within
 from vfs.programs.store import PROGRAM_WORDS, files_gone, shared_wasiverse
 from vfs.result_errors import ErrorKind, Severity, classified
 from vfs.results import Run, refused
@@ -32,7 +33,7 @@ from vfs.results.execution import ExecStreams, run_of
 from vfs.shell.host import NOT_UNICODE
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Mapping, Sequence
 
     from wasiverse import Completed
 
@@ -47,7 +48,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-UNSERVED_PROGRAMS: Final = frozenset({"js", "python", "sed"})
+UNSERVED_PROGRAMS: Final = frozenset({"js", "sed"})
 """The programs vfs does not run yet, whose words are listed nowhere."""
 
 WITHHELD_WORDS: Final = frozenset({"utils"})
@@ -56,9 +57,11 @@ WITHHELD_WORDS: Final = frozenset({"utils"})
 RESERVED_VARIABLES: Final = "_PYTHON_"
 """How the names of the variables begin that wasiverse keeps for itself."""
 
-PROGRAM_KEYWORDS: Final[Mapping[str, Callable[[], Awaitable[dict[str, Any]]]]] = MappingProxyType({})
-"""What a program's runs are handed beside what every run is, by program. Each function is awaited inside the run's
-deadline, and raises :class:`~vfs.programs.limits.RunRefused` where it forbids the run."""
+PYTHON_LIBRARY: Final = "/usr/local/lib"
+"""Where wasiverse serves Python's own library in the program's view, over any file of the caller's there."""
+
+HOST_FLAGS: Final = "-Xhost"
+"""How the flags of ``python`` begin that wasiverse keeps for the application that embeds it."""
 
 
 # ---------------------------------------------------------------------------
@@ -91,19 +94,24 @@ async def run_program(
     stdin: bytes | None,
     cwd: Path,
     env: Sequence[tuple[str, str]],
+    python_image: str | None = None,
 ) -> ExecStreams:
     """Run *word* with *words* as *who*, over the files *router* serves that caller, within the budgets of *lines*.
 
     *windows* is what the later windows of a file are read from, and is *router* where it is ``None``
     (:class:`~vfs.programs.caller_files.CallerFiles`). *left* keeps a run that is let go at its deadline.
+    *python_image* is the file of the image a run of Python starts from (:mod:`vfs.programs.image`).
 
-    The words are handed as they are, and none is read here. Nothing checks *cwd*: a program started in a
-    directory that is not there says so itself and exits 125.
+    The words are handed as they are, and none is read here but by :func:`python_refusal`. Nothing else checks
+    *cwd*: a program started in a directory that is not there says so itself and exits 125.
     """
-    if (refusal := input_refusal(word.face, words, env, stdin)) is not None:
-        return ExecStreams((), run_of(refused("exec", refusal)))
     program = word.program
     assert program is not None
+    refusal = input_refusal(word.face, words, env, stdin)
+    if refusal is None and program == "python":
+        refusal = python_refusal(word.face, words, cwd)
+    if refusal is not None:
+        return ExecStreams((), run_of(refused("exec", refusal)))
     budget = budget_for(lines)
     meter = RunMeter(budget)
     files = CallerFiles(router, who, charge=meter.charge, hold_bytes=budget.hold_bytes, windows=windows)
@@ -118,7 +126,9 @@ async def run_program(
             cwd=str(cwd),
             stdin=stdin,
             **limits,
-            **await program_keywords(program),
+            **await program_keywords(
+                program, path=word.face, python_image=python_image, memory_bytes=budget.program_memory_bytes
+            ),
         )
 
     ended = await within(start, budget, meter, places=lines.run_places, left=left, word=word.name)
@@ -147,10 +157,61 @@ def program_environment(env: Sequence[tuple[str, str]]) -> dict[str, str]:
     return {name: value for name, value in env if name != "PWD"}
 
 
-async def program_keywords(program: str) -> dict[str, Any]:
+def python_refusal(face: Path, words: Sequence[str], cwd: Path) -> ResultError | None:
+    """Why Python at *face* cannot be started with *words* in *cwd*, or ``None`` where it can.
+
+    Wasiverse raises for each, which would read as a fault of vfs's. A flag of the host's is looked for where
+    Python looks for flags, before the code is named, and to any other program it is a word like another.
+    """
+    if _names_a_host_flag(words):
+        return classified(ErrorKind.invalid, face, detail=f"flags beginning {HOST_FLAGS} belong to the program runner")
+    if cwd == PYTHON_LIBRARY or cwd.startswith(f"{PYTHON_LIBRARY}/"):
+        detail = f"python cannot run in {PYTHON_LIBRARY}, where its own library is; start it from another directory"
+        return classified(ErrorKind.invalid, face, detail=detail)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# What one program's runs are handed beside what every run is
+# ---------------------------------------------------------------------------
+
+
+class ProgramRow(Protocol):
+    """A row of :data:`PROGRAM_KEYWORDS`: the keywords of a run of the word at *path*, which may hold *memory_bytes*.
+
+    It is awaited inside the run's deadline, and raises :class:`~vfs.programs.limits.RunRefused` where it forbids
+    the run.
+    """
+
+    def __call__(self, *, path: Path, python_image: str | None, memory_bytes: int) -> Awaitable[dict[str, Any]]: ...
+
+
+async def python_keywords(*, path: Path, python_image: str | None, memory_bytes: int) -> dict[str, Any]:
+    """The image a run of Python starts from, and leave to import the files beside its script."""
+    try:
+        image = await shared_image(python_image)
+    except NotDownloaded:
+        raise
+    except Exception as exc:
+        detail = "its image could not be made; the host's log holds the cause"
+        raise RunRefused(classified(ErrorKind.unavailable, path, detail=detail, retryable=True)) from exc
+    needs = image.origin.memory_bytes
+    if needs > memory_bytes:
+        budget = "program_memory_bytes"
+        detail = f"its image needs {needs} bytes, more than its {budget} budget of {memory_bytes}"
+        data = {"budget": budget, "limit": memory_bytes}
+        raise RunRefused(classified(ErrorKind.budget_exhausted, path, detail=detail, data=data))
+    return {"snapshot": image, "local_imports": True}
+
+
+PROGRAM_KEYWORDS: Final[Mapping[str, ProgramRow]] = MappingProxyType({"python": python_keywords})
+"""What a program's runs are handed beside what every run is, by program."""
+
+
+async def program_keywords(program: str, *, path: Path, python_image: str | None, memory_bytes: int) -> dict[str, Any]:
     """What a run of *program* is handed beside what every run is: its row of :data:`PROGRAM_KEYWORDS`, or nothing."""
     row = PROGRAM_KEYWORDS.get(program)
-    return {} if row is None else await row()
+    return {} if row is None else await row(path=path, python_image=python_image, memory_bytes=memory_bytes)
 
 
 # ---------------------------------------------------------------------------
@@ -193,6 +254,22 @@ def _is_unicode(text: str) -> bool:
     except UnicodeEncodeError:
         return False
     return True
+
+
+def _names_a_host_flag(words: Sequence[str]) -> bool:
+    """Whether a word before the one that names Python's code begins with :data:`HOST_FLAGS`.
+
+    The code is named by ``-c``, ``-m``, ``-`` or a word that is no flag. The word after a bare ``-X`` is its value.
+    """
+    read = iter(words)
+    for word in read:
+        if word in ("-c", "-m", "-") or not word.startswith("-"):
+            return False
+        if word == "-X":
+            next(read, None)
+        elif word.startswith(HOST_FLAGS):
+            return True
+    return False
 
 
 def _error_of(ended: RunEnd, answer: Ended, face: Path, name: str) -> ResultError | None:
