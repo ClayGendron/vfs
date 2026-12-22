@@ -260,7 +260,8 @@ async def test_a_per_caller_server_is_ranked_from_the_callers_own_snapshot(monke
         assert "/mcp/mail/tools/act" not in _paths(before)
         assert (store.asked, server.seen) == ([], [])
         assert (await fs.exec("/mcp/mail/tools/act", authority=ANN)).success
-        sent = len(server.seen)
+        # The client opens its listening GET again on its own clock; only a request with a method is a call sent.
+        sent = [seen for seen in server.seen if seen.rpc]
         asked = len(store.asked)
         own = await fs.search("act", globs_not=NO_FILES, authority=ANN)
         assert "/mcp/mail/tools/act" in _paths(own)
@@ -268,7 +269,7 @@ async def test_a_per_caller_server_is_ranked_from_the_callers_own_snapshot(monke
         assert "/mcp/mail/tools/act" not in _paths(other)
         at_server = await fs.search("act", paths=["/mcp/mail"], authority=BEN)
         assert [error.kind for error in at_server.errors] == [ErrorKind.truncated]
-        assert (len(server.seen), len(store.asked)) == (sent, asked)
+        assert ([seen for seen in server.seen if seen.rpc], len(store.asked)) == (sent, asked)
     finally:
         await fs.close()
 
