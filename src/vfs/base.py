@@ -48,6 +48,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import threading
 from collections.abc import Iterable, Mapping
 from contextvars import Context, ContextVar, Token
@@ -228,6 +229,7 @@ from vfs.permissions import (
 )
 from vfs.preconditions import Site, required_by_mount, routed_vids, single_or_batch, vids_unissued
 from vfs.programs.store import downloaded_programs
+from vfs.programs.words import run_program, served_words
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
 from vfs.results import (
     ANSWERS,
@@ -299,6 +301,7 @@ from vfs.shell.host import (
     run_script_streams,
     run_session_cli,
     run_stored_script_streams,
+    start_environment,
 )
 from vfs.steps import STEPS, Mutation
 from vfs.storage import (
@@ -714,6 +717,9 @@ class AsyncVirtualFileSystem(Kernel):
         self._tools_clock: Callable[[], int] = clock_millis
         # The programs on this machine, read once at the first start: never here, before a server forks its workers.
         self._downloaded_programs: frozenset[str] | None = None
+        # The process that read them, the only one that can run them, and whether another was told so in the log.
+        self._programs_pid: int | None = None
+        self._programs_elsewhere_logged = False
         self._shadowed_attempts = 0
         self._posture_writes: set[int] = set()
         self._removals = Removals()
@@ -1715,9 +1721,9 @@ class AsyncVirtualFileSystem(Kernel):
         """Register *tool* on this kernel so its :term:`manual` is served at ``/bin/<name>``.
 
         *tool* must be a :class:`~vfs.Tool` created by :func:`~vfs.tool`. Hints are resolved,
-        the name is checked against existing tools and the shell's own command tables, and the
-        Pydantic schema and manual are compiled before the catalogue snapshot is swapped, so a
-        failed call leaves the catalogue unchanged.
+        the name is checked against existing tools, the shell's own command tables and every
+        :term:`wasiverse word`, downloaded or not, and the Pydantic schema and manual are compiled
+        before the catalogue snapshot is swapped, so a failed call leaves the catalogue unchanged.
 
         ``bytes`` are base64 in a tool's schemas. A Pydantic model runs under its own config, whose
         default is text, so a model with a ``bytes`` field, wherever it stands in a parameter's type
@@ -1751,8 +1757,9 @@ class AsyncVirtualFileSystem(Kernel):
         A delete that fails leaves the catalogue as it was: ``ConnectionError`` where the storage failed
         (unavailable, a timeout, a cancel or an internal failure), since a retry may succeed, and
         ``ValueError`` with the storage's words for a refusal. Raises ``TypeError`` for a name that is not
-        a ``str``, and ``ValueError`` when the kernel is closed, the name is shipped with vfs, or no tool
-        with *name* is registered, before anything is sent. A removed name may be registered again.
+        a ``str``, and ``ValueError`` when the kernel is closed, the name is shipped with vfs, as a shell's
+        word and a program's are, or no tool with *name* is registered, before anything is sent. A removed
+        name may be registered again.
         The removal first waits, with no bound, for every start of this process still running, so it waits
         as long as such a start waits on the storage: behind a writer's lock, the length of that writer.
         """
@@ -1921,7 +1928,7 @@ class AsyncVirtualFileSystem(Kernel):
         if [(mount.path, id(mount.storage)) for mount in self.mounts()] != mounts_before:
             msg = "mount topology changed while inspecting open postures"
             raise RuntimeError(msg)
-        if self._catalogue is not catalogue:
+        if self._catalogue.descriptors() != catalogue.descriptors():
             msg = "tool catalogue changed while inspecting open postures"
             raise RuntimeError(msg)
         return found
@@ -3872,6 +3879,13 @@ class AsyncVirtualFileSystem(Kernel):
         ``exec`` depth are held as for a stored file. The run counts one in the depth of ``exec``,
         and through a session its verbs pass the session's guard.
 
+        A :term:`wasiverse word` (``/bin/jq``, ``/bin/awk``) is run by the same rules where the host downloaded
+        its program before the file system's first call. The program runs in place of a shell, over the caller's
+        files alone, each file call a verb of the caller's, and within the budgets of a line. One that ended by
+        itself is ``success`` whatever its status; a budget that ended it is ``budget_exhausted`` (137) and its
+        deadline ``timeout`` (124). Each change refused to it is a warning, since a program may lose a save and
+        exit 0.
+
         On any other mount that serves ``read`` and does not mask ``exec``, the kernel runs a stored
         file in a new shell as the caller. Proofs run in order: the system actor is refused
         ``invalid`` (2); ``arguments`` is refused ``invalid`` (2); words and an environment whose
@@ -4193,9 +4207,26 @@ class AsyncVirtualFileSystem(Kernel):
                     detail = f"exec depth exceeded the budget of {self._hop_budget_default}"
                     depth_error = classified(ErrorKind.budget_exhausted, word.face, detail=detail)
                     return ExecStreams((), run_of(refused("exec", depth_error)))
+                router = self if guard is None else guard
                 with exec_depth():
+                    if word.program is not None:
+                        if os.getpid() != self._programs_pid:
+                            elsewhere = self._programs_elsewhere(word.face)
+                            return ExecStreams(writes_from_run(elsewhere), elsewhere)
+                        return await run_program(
+                            word,
+                            word_args,
+                            router=router,
+                            windows=None if guard is None else self,
+                            who=who,
+                            lines=self._lines,
+                            left=self._left_tool_tasks,
+                            stdin=word_stdin,
+                            cwd=word_cwd,
+                            env=start_environment(router, who, word_env),
+                        )
                     return await run_script_streams(
-                        self if guard is None else guard,
+                        router,
                         _WORD_LINE,
                         who,
                         self._lines,
@@ -4298,6 +4329,19 @@ class AsyncVirtualFileSystem(Kernel):
             return None
         found = self._catalogue.entries.get(full[len(BIN_HEAD) + 1 :])
         return _tool_not_here(full, _NOT_IN_THIS_PROCESS) if found is None else found
+
+    def _programs_elsewhere(self, full: Path) -> Run:
+        """The refusal of a program in a process forked after the start, told to the host's log once.
+
+        No run is tried, since wasiverse's engine does not survive a fork.
+        """
+        if not self._programs_elsewhere_logged:
+            self._programs_elsewhere_logged = True
+            _log.error(
+                "programs cannot run in this process, which was forked after the file system's first call; "
+                "make that call in the worker"
+            )
+        return _tool_not_here(full, _NOT_IN_THIS_PROCESS)
 
     def _closed_run(self) -> Run | None:
         """The refusal an ``exec`` answers once ``close()`` has emptied the mount table, or ``None`` before that."""
@@ -6581,15 +6625,15 @@ class AsyncVirtualFileSystem(Kernel):
         A start that failed is tried again for a new catalogue or after ``TOOLS_RETRY_SECONDS``.
         A root that keeps no tool entries, and a closed file system, start nothing.
 
-        The first start also reads which programs are downloaded, and the answer is kept for the file system's
-        life. It is one short look at the program store on the event loop, outside the wait above, so the store
-        belongs on a local disk. The read starts wasiverse's engine, which no process forked after it can use.
+        The first start also reads which programs are downloaded, adds their words to the catalogue, and keeps
+        the answer for the file system's life. It is one short look at the program store on the event loop,
+        outside the wait above, so the store belongs on a local disk. The read starts wasiverse's engine, which
+        no process forked after it can use.
         """
         root = self._mounts.get(ROOT)
         if root is None or not isinstance(root.storage, SupportsToolEntries):
             return
-        if self._downloaded_programs is None:
-            self._downloaded_programs = downloaded_programs()
+        self._programs_ready()
         catalogue = self._catalogue
         if catalogue is self._tools_stored:
             return
@@ -6608,6 +6652,19 @@ class AsyncVirtualFileSystem(Kernel):
             self._tools_running.add(start[1])
             start[1].add_done_callback(self._tools_running.discard)
         await asyncio.wait({start[1]}, timeout=TOOLS_START_WAIT_MS / 1000)
+
+    def _programs_ready(self) -> None:
+        """Read which programs are downloaded, once, and add the words they serve to the catalogue.
+
+        Nothing is awaited, so two first calls add the words once.
+        """
+        if self._downloaded_programs is not None:
+            return
+        self._downloaded_programs = downloaded_programs()
+        self._programs_pid = os.getpid()
+        words = served_words(self._downloaded_programs)
+        with self._tool_lock:
+            self._catalogue = self._catalogue.with_programs(words)
 
     async def _store_tools(self, root: Mount, storage: SupportsToolEntries, catalogue: Catalogue) -> None:
         """Write, as the system, the entries of *catalogue* that differ from what the root storage holds.

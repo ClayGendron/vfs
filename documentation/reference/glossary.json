@@ -228,5 +228,10 @@
     "term": "View",
     "summary": "A reserved root name (dev, mcp, proc, trash) answered directly by the kernel and stored in no storage.",
     "types": []
+  },
+  {
+    "term": "Wasiverse word",
+    "summary": "A command word of a downloaded program, such as jq or awk, a file of /bin run in a sandbox as its caller.",
+    "types": []
   }
 ]

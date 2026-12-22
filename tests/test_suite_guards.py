@@ -44,6 +44,7 @@ from tests.conftest import (
     _engine_leg_without_url,
     hang_grace,
 )
+from vfs import Authority
 from vfs import base as base_module
 from vfs import fanout as fanout_module
 from vfs import listing as listing_module
@@ -473,6 +474,20 @@ def test_an_absent_program_ends_a_run_that_requires_every_program_before_a_worke
     assert ran.returncode == pytest.ExitCode.USAGE_ERROR, ran.stdout
     absent = "awk js perl python rg sed sqlite3 utils"
     assert f"run 'wasiverse download {absent}'" in ran.stderr, ran.stderr
+
+
+async def test_a_test_with_no_marker_sees_no_program() -> None:
+    """Guards ``/bin`` that holds what this machine has downloaded, in a test that states what it holds."""
+    fs = AsyncVirtualFileSystem()
+    assert len((await fs.ls("/bin", authority=Authority.system())).rows) == 112
+    assert fs._downloaded_programs == frozenset()
+
+
+@pytest.mark.programs("jq")
+async def test_a_marked_test_sees_the_programs_it_names_alone() -> None:
+    fs = AsyncVirtualFileSystem()
+    assert len((await fs.ls("/bin", authority=Authority.system())).rows) == 114
+    assert fs._downloaded_programs == frozenset({"jq"})
 
 
 def test_the_tests_job_fills_the_store_and_requires_every_program() -> None:

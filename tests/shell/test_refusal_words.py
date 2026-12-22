@@ -16,6 +16,8 @@ from vfs.exceptions import ValidationError, exception_for_kind
 from vfs.models import EntryRow
 from vfs.native import extension
 from vfs.paths import Path
+from vfs.programs.store import PROGRAM_WORDS
+from vfs.programs.words import served_words
 from vfs.result_errors import KIND_CONTRACTS, kind_family
 from vfs.results import ErrorKind, Rows, Run, classified, refused
 from vfs.results.kinds import Severity
@@ -424,39 +426,14 @@ def test_the_syntax_kind_is_a_child_of_invalid() -> None:
 # A program the shell does not run explains itself; trav is traverse
 # ---------------------------------------------------------------------------
 
-# The fifteen of the scope, less `man`, which prints manuals.
-THE_FIFTEEN = [
-    "rev",
-    "comm",
-    "paste",
-    "column",
-    "readlink",
-    "realpath",
-    "ln",
-    "du",
-    "df",
-    "yes",
-    "md5sum",
-    "sha256sum",
-    "base64",
-    "less",
-]
 
-
-async def test_awk_and_the_fifteen_answer_127_and_awk_names_its_substitutes() -> None:
-    fs = AsyncVirtualFileSystem()
-    names = ["awk", *THE_FIFTEEN]
-    result = await fs.cli("; ".join(f"{name} x; echo $?" for name in names), authority=ADA)
-    assert result.stdout == "127\n" * len(names)
-    awk = result.stderr.splitlines()[0]
-    assert awk.startswith("bash: line 1: awk: command not found; ")
-    assert all(word in awk for word in ("cut", "sed", "while read"))
-    assert len(result.stderr.splitlines()) == len(names)
-
-
-def test_rg_is_not_found_and_names_grep_r_which_searches_through_the_index() -> None:
-    assert UNAVAILABLE_PROGRAMS["rg"] == "command not found; use grep -r, which searches a tree through the index"
-    assert host_module.UNKNOWN_PROGRAMS["rg"] == UNAVAILABLE_PROGRAMS["rg"]
+async def test_no_served_word_has_a_hint() -> None:
+    """Guards "not a program in this shell" printed for a word that another host serves."""
+    words = served_words(frozenset(PROGRAM_WORDS.values()))
+    assert not words.keys() & host_module.UNKNOWN_PROGRAMS.keys()
+    result = await AsyncVirtualFileSystem().cli("; ".join(f"{word} x" for word in words), authority=ADA)
+    assert result.stderr.splitlines() == [f"bash: line 1: {word}: command not found" for word in words]
+    assert (result.exit_code, result.errors) == (127, [])
 
 
 async def test_each_unavailable_program_prints_its_hint_and_leaves_one_warning() -> None:

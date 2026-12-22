@@ -93,6 +93,9 @@ KIND_COLUMNS: Final = frozenset({"kind", "version"})
 NULL_DEVICE: Final = "/dev/null"
 """The one device a program may write to: it takes every byte and keeps none."""
 
+HOST_FOLDERS: Final = ("/dev", "/etc", "/proc", "/sys")
+"""The folders of a host that programs look in at every start: a file that is not there is no evidence."""
+
 ERRNO_OF: Final[Mapping[ErrorKind, Errno]] = MappingProxyType(
     {
         ErrorKind.not_found: Errno.ENOENT,
@@ -409,7 +412,9 @@ class CallerFiles:
         First every change that was refused, and every file that was not saved because a write to it was. For a
         program that exits 0 after a refused close this is the only sign of it, so no number of refused reads
         hides one. Then each refused ``read`` or ``ls``, and each file that changed while it was open. A ``stat``
-        that found nothing is not kept, since a program asks after many paths that need not be there.
+        that found nothing is not kept, since a program asks after many paths that need not be there. Nor is a
+        ``read`` or ``ls`` that found nothing in one of :data:`HOST_FOLDERS`, or at a name that begins with a dot,
+        as a program's own settings do: ``sqlite3`` asks for both at every start.
         """
         return [*self._refused_changes.evidence, *self._refused_reads.evidence]
 
@@ -889,8 +894,9 @@ class CallerFiles:
         return refusal.errno
 
     def _refused(self, fact: ResultError, path: str) -> Errno:
-        """The errno of a refusal, which is kept as evidence."""
-        self._refused_reads.keep(fact)
+        """The errno of a refused ``read``, ``ls`` or ``stat``, kept as evidence unless programs ask it at a start."""
+        if not _is_a_start_miss(fact, path):
+            self._refused_reads.keep(fact)
         return errno_of(fact, path)
 
     def _handed(self, opened: OpenHandle) -> tuple[int, Stat]:
@@ -1337,6 +1343,14 @@ def _carried(known: Mapping[str, _V], old: str, new: str) -> dict[str, _V]:
 def _names_a_directory(fact: ResultError) -> bool:
     """Whether *fact* refuses a verb because a directory is at the path, and says so."""
     return kind_family(fact.kind) is ErrorKind.wrong_kind and (fact.data or {}).get("kind") == "directory"
+
+
+def _is_a_start_miss(fact: ResultError, path: str) -> bool:
+    """Whether *fact* says that the caller sees nothing at *path*, a file of a host's or a program's own settings."""
+    if kind_family(fact.kind) not in (ErrorKind.not_found, ErrorKind.unauthenticated):
+        return False
+    key = normalize_path(path)
+    return key.rpartition("/")[2].startswith(".") or any(_within(key, folder) for folder in HOST_FOLDERS)
 
 
 def _is_too_long(path: str) -> bool:

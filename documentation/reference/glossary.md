@@ -500,3 +500,9 @@ Every [row](#row) a call returns with a version carries its vid, as `EntryRow.vi
 A view is one of the four [reserved names](#reserved-name) at the root that the [kernel](#kernel) answers directly and no [storage](#storage) stores: `dev`, `mcp`, `proc`, and `trash`.
 
 The three served views (`dev`, `mcp`, and `trash`) appear as bare directories in `ls /` and `tree /` at zero storage statement cost; `/proc` is held and answers `not_found` until served. Mutations beneath a view are refused by the path grammar (except `restore` and `destroy` beneath `/trash`), and any shadowed rows stored at those names in a root storage are hidden at every face. See [The Root of a File System](../explanation/the-root-of-a-file-system.md).
+
+## Wasiverse word
+
+A Wasiverse word is a command word that a program of wasiverse, the library that runs programs in a sandbox, answers to: `jq`, `awk` and `rev` are three. It is a file of `/bin` with a [manual](#manual), as a [tool](#tool) is, and a caller who holds `read` there may run it.
+
+Some programs have several words. `jaq` runs the program `jq`, and `rev` is one of 16 words of the program `utils`. Each word is a file of its own, so an access level or a [policy](#policy) at one word says nothing of another. A word is listed where its program was in the [program store](#program-store) when the file system started. See [The Programs a Line Can Run](programs.md).

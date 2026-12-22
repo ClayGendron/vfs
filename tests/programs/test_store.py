@@ -139,6 +139,7 @@ def test_a_downloaded_program_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("real_program_store")
 async def test_making_a_file_system_reads_no_catalogue(monkeypatch: pytest.MonkeyPatch) -> None:
     """Guards a server that makes its file system and then forks: a read as it is made would start the engine."""
     double = _standing_in(monkeypatch, _Catalogued("jq"))
@@ -146,6 +147,7 @@ async def test_making_a_file_system_reads_no_catalogue(monkeypatch: pytest.Monke
     assert (double.reads, fs._downloaded_programs) == (0, None)
 
 
+@pytest.mark.usefixtures("real_program_store")
 async def test_a_file_system_reads_the_catalogue_once_at_its_start(monkeypatch: pytest.MonkeyPatch) -> None:
     double = _standing_in(monkeypatch, _Catalogued("jq"))
     fs = AsyncVirtualFileSystem()
@@ -157,6 +159,7 @@ async def test_a_file_system_reads_the_catalogue_once_at_its_start(monkeypatch: 
     assert (double.reads, fs._downloaded_programs) == (1, frozenset({"jq"}))
 
 
+@pytest.mark.usefixtures("real_program_store")
 async def test_a_root_that_keeps_no_tool_entries_reads_no_catalogue(monkeypatch: pytest.MonkeyPatch) -> None:
     double = _standing_in(monkeypatch, _Catalogued("jq"))
     fs = AsyncVirtualFileSystem(storage=RecorderStorage())
@@ -164,6 +167,7 @@ async def test_a_root_that_keeps_no_tool_entries_reads_no_catalogue(monkeypatch:
     assert (double.reads, fs._downloaded_programs) == (0, None)
 
 
+@pytest.mark.usefixtures("real_program_store")
 @pytest.mark.parametrize(
     "error", [RuntimeError("the engine belongs to another process"), ImportError("no native module")], ids=repr
 )

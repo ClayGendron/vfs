@@ -40,6 +40,7 @@ from vfs.binding import INPUT_HINT_LINE, BindingTable
 from vfs.models.version import measure_text
 from vfs.native import extension
 from vfs.paths import MAX_SEGMENT_LENGTH, Path
+from vfs.programs.store import PROGRAM_WORDS
 from vfs.shell.manuals import DOT, SPELLINGS
 from vfs.shell.programs import PROGRAMS
 from vfs.shell.unavailable import REFUSED_PROGRAMS
@@ -233,13 +234,20 @@ class CompiledTool:
 
 
 def check_tool_name_available(name: str, existing: Collection[str]) -> None:
-    """Raise ``ValueError`` if *name* is in *existing*, the registered names, or clashes with a shell command word."""
+    """Raise ``ValueError`` if *name* is in *existing*, the registered names, or is a word of the shell or a program.
+
+    Every word wasiverse answers to is refused, whether or not its program is downloaded, so what an application
+    may add does not depend on the machine it runs on.
+    """
     if name in existing:
         msg = f"cannot register tool {name!r}: clashes with another registered tool"
         raise ValueError(msg)
     clash = _shell_clash(name)
     if clash is not None:
         msg = f"cannot register tool {name!r}: clashes with {clash}"
+        raise ValueError(msg)
+    if name in PROGRAM_WORDS:
+        msg = f"cannot register tool {name!r}: clashes with a wasiverse program"
         raise ValueError(msg)
 
 

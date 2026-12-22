@@ -320,15 +320,14 @@ To shorten a step, hand it fewer paths, or name a directory in place of the file
 
 ### Other names
 
-`curl` and `wget` are refused outright before `PATH` is searched. Every other bare name that is no keyword, function, or builtin is looked up on `PATH` first, so a registered tool or a script on `PATH` runs under that name; only when nothing is found does vfs answer with a hint from the table below:
+`awk`, `jq`, `perl`, `rg`, `sqlite3` and 18 more names are programs, each there when the host downloaded it: [The Programs a Line Can Run](programs.md) lists them. Where one is not there, its name answers as any unknown name does. `rg` reads a pipe only where `-` is its path, as in `cat log | rg x -`, and it reads every file beneath its folder, where `grep -r` reads the index.
+
+`curl` and `wget` are refused outright before `PATH` is searched. Every other bare name that is no keyword, function, or builtin is looked up on `PATH` first, so a registered tool, a program the host downloaded or a script on `PATH` runs under that name; only when nothing is found does vfs answer with a hint from the table below:
 
 | Name | What happens |
 |---|---|
 | `curl`, `wget` | Refused before lookup, exit 126: the line prints that network access is not available. |
-| `git`, `sudo`, `python3`, `python`, `perl` | Exit 127 on a miss, `command not found`, and a hint at what does the work here. |
-| `awk` | Exit 127 on a miss, `command not found; use cut, sed, or a while read loop`. |
-| `rg` | Exit 127 on a miss, `command not found; use grep -r, which searches a tree through the index`. `rg` is not served: it would read every file beneath its root, where `grep -r` reads the index, so its cost follows what matched. |
-| `rev`, `comm`, `paste`, `column`, `readlink`, `realpath`, `ln`, `du`, `df`, `yes`, `md5sum`, `sha256sum`, `base64`, `less` | Exit 127 on a miss, `command not found`, and a hint where one exists: `less` says `use head or tail`, `du` that `wc -c` counts a file's bytes; one with no substitute says `not a program in this shell`. |
+| `git`, `sudo`, `python3`, `python` | Exit 127 on a miss, `command not found`, and a hint at what does the work here. |
 | Host tools: `uv`, `cargo`, `npm`, `npx`, `pip`, `make`, `gh`, `docker`, `psql`, `ssh`, `ps`, `top`, `su`, `chown`, `mount`, `id`, `clear`, and others of their kind | Exit 127 on a miss, `command not found`, and a hint that says why the program has no place inside a line. |
 | `destroy`, `set_posture`, `add_member`, `remove_member`, `add_mount`, `remove_mount`, `update_mount`, `install_extensions` | Exit 127 on a miss, `command not found`, with the hint that the name is a developer's verb, left off the tools a line is given. |
 | `scrub` | Exit 127 on a miss: storage maintenance is not done inside a shell line. |

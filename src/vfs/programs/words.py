@@ -1,0 +1,225 @@
+"""The wasiverse words a file system serves in ``/bin``, and the one function that runs one.
+
+A word is an entry of ``/bin`` like a shell's word or a tool, listed where its program was downloaded when the file
+system started. ``exec`` judges its caller, asks the policies and answers ``--help`` before it calls
+:func:`run_program`, so what is left here is the run:
+
+    answer = await run_program(word, ("names.txt",), router=fs, windows=None, who=alice, lines=lines, ...)
+
+**A program is handed its caller's files and nothing of the host's**: its words as they were given, its input, its
+directory, the variables a shell word would begin with, and one mount at ``/`` whose every call is a verb called as
+the caller (:mod:`vfs.programs.caller_files`). It has no folder, network, process or variable of the host.
+
+**What it answers is a ``Run``** of the bytes it wrote and its status, whatever that is, or the budget that ended it
+(:mod:`vfs.programs.limits`). Each change that was refused to it is a warning, since a program can lose a save and
+exit 0.
+"""
+
+from __future__ import annotations
+
+import logging
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Final
+
+from wasiverse import NotDownloaded
+
+from vfs.programs.caller_files import CallerFiles, caller_mount
+from vfs.programs.limits import End, RunMeter, answer_of, budget_for, stdin_refusal, within
+from vfs.programs.store import PROGRAM_WORDS, files_gone, shared_wasiverse
+from vfs.result_errors import ErrorKind, Severity, classified
+from vfs.results import Run, refused
+from vfs.results.execution import ExecStreams, run_of
+from vfs.shell.host import NOT_UNICODE
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
+
+    from wasiverse import Completed
+
+    from vfs.authority import Authority
+    from vfs.catalogue import LeftToolTasks, ShippedWord
+    from vfs.paths import Path
+    from vfs.programs.caller_files import ProgramRouter
+    from vfs.programs.limits import Ended, RunBudget, RunEnd
+    from vfs.result_errors import ResultError
+    from vfs.shell.budgets import RouterLines
+    from vfs.shell.invocation import Router
+
+logger = logging.getLogger(__name__)
+
+UNSERVED_PROGRAMS: Final = frozenset({"js", "python", "sed"})
+"""The programs vfs does not run yet, whose words are listed nowhere."""
+
+WITHHELD_WORDS: Final = frozenset({"utils"})
+"""The word that is never served: it runs the other words of its program by name, with none of them judged."""
+
+RESERVED_VARIABLES: Final = "_PYTHON_"
+"""How the names of the variables begin that wasiverse keeps for itself."""
+
+PROGRAM_KEYWORDS: Final[Mapping[str, Callable[[], Awaitable[dict[str, Any]]]]] = MappingProxyType({})
+"""What a program's runs are handed beside what every run is, by program. Each function is awaited inside the run's
+deadline, and raises :class:`~vfs.programs.limits.RunRefused` where it forbids the run."""
+
+
+# ---------------------------------------------------------------------------
+# Which words are served
+# ---------------------------------------------------------------------------
+
+
+def served_words(downloaded: frozenset[str]) -> Mapping[str, str]:
+    """Each word served where the programs *downloaded* are present, and the program that runs it."""
+    served = downloaded - UNSERVED_PROGRAMS
+    return {
+        word: program for word, program in PROGRAM_WORDS.items() if program in served and word not in WITHHELD_WORDS
+    }
+
+
+# ---------------------------------------------------------------------------
+# Running a word
+# ---------------------------------------------------------------------------
+
+
+async def run_program(
+    word: ShippedWord,
+    words: tuple[str, ...],
+    *,
+    router: ProgramRouter,
+    windows: Router | None,
+    who: Authority,
+    lines: RouterLines,
+    left: LeftToolTasks,
+    stdin: bytes | None,
+    cwd: Path,
+    env: Sequence[tuple[str, str]],
+) -> ExecStreams:
+    """Run *word* with *words* as *who*, over the files *router* serves that caller, within the budgets of *lines*.
+
+    *windows* is what the later windows of a file are read from, and is *router* where it is ``None``
+    (:class:`~vfs.programs.caller_files.CallerFiles`). *left* keeps a run that is let go at its deadline.
+
+    The words are handed as they are, and none is read here. Nothing checks *cwd*: a program started in a
+    directory that is not there says so itself and exits 125.
+    """
+    if (refusal := input_refusal(word.face, words, env, stdin)) is not None:
+        return ExecStreams((), run_of(refused("exec", refusal)))
+    program = word.program
+    assert program is not None
+    budget = budget_for(lines)
+    meter = RunMeter(budget)
+    files = CallerFiles(router, who, charge=meter.charge, hold_bytes=budget.hold_bytes, windows=windows)
+
+    async def start(limits: dict[str, Any]) -> Completed:
+        return await shared_wasiverse().run_async(
+            word.name,
+            list(words),
+            root=False,
+            mounts=[caller_mount(files)],
+            env=program_environment(env),
+            cwd=str(cwd),
+            stdin=stdin,
+            **limits,
+            **await program_keywords(program),
+        )
+
+    ended = await within(start, budget, meter, places=lines.run_places, left=left, word=word.name)
+    return streams_of(ended, word.face, word.name, files, budget)
+
+
+def input_refusal(
+    face: Path, words: Sequence[str], env: Sequence[tuple[str, str]], stdin: bytes | None
+) -> ResultError | None:
+    """Why the program at *face* cannot be handed *words*, *env* and *stdin*, or ``None`` where it can.
+
+    Wasiverse raises for each of these but a long *stdin*, and a raise would read as a fault of vfs's.
+    """
+    if (refusal := stdin_refusal(face, stdin)) is not None:
+        return refusal
+    if not all(map(_is_unicode, (*words, *(text for named in env for text in named)))):
+        return classified(ErrorKind.invalid, face, detail=NOT_UNICODE)
+    if any(name.startswith(RESERVED_VARIABLES) for name, _ in env):
+        detail = f"names beginning {RESERVED_VARIABLES} are reserved by the program runner"
+        return classified(ErrorKind.invalid, face, detail=detail)
+    return None
+
+
+def program_environment(env: Sequence[tuple[str, str]]) -> dict[str, str]:
+    """*env* as wasiverse takes it: without ``PWD``, which it sets itself from the directory and refuses to be given."""
+    return {name: value for name, value in env if name != "PWD"}
+
+
+async def program_keywords(program: str) -> dict[str, Any]:
+    """What a run of *program* is handed beside what every run is: its row of :data:`PROGRAM_KEYWORDS`, or nothing."""
+    row = PROGRAM_KEYWORDS.get(program)
+    return {} if row is None else await row()
+
+
+# ---------------------------------------------------------------------------
+# What a run answers
+# ---------------------------------------------------------------------------
+
+
+def streams_of(ended: RunEnd, face: Path, name: str, files: CallerFiles, budget: RunBudget) -> ExecStreams:
+    """The answer of ``exec`` for *ended*, a run of the program at *face* under *budget*, which its lines call *name*.
+
+    A program that ended by itself succeeded whatever its status. The two streams are kept apart by wasiverse, so
+    standard output stands whole before standard error, which ends with the reason where the run was stopped. What
+    was refused to *files* are warnings, and a file call that broke inside vfs is one more, its cause in the
+    host's log alone.
+    """
+    answer = answer_of(ended, name, budget)
+    error = _error_of(ended, answer, face, name)
+    stderr = ended.stderr + answer.line.encode()
+    faulted = _faulted(ended, face, name)
+    run = Run(
+        ops=("exec",),
+        errors=[*([] if error is None else [error]), *files.evidence, *([] if faulted is None else [faulted])],
+        stdout=ended.stdout.decode(errors="replace"),
+        stderr=stderr.decode(errors="replace"),
+        exit_code=answer.status,
+        fuel_used=0 if ended.completed is None else ended.completed.fuel_used or 0,
+    )
+    return ExecStreams(tuple((stream, body) for stream, body in ((1, ended.stdout), (2, stderr)) if body), run)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _is_unicode(text: str) -> bool:
+    """Whether *text* can be written as UTF-8, which a lone surrogate cannot."""
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _error_of(ended: RunEnd, answer: Ended, face: Path, name: str) -> ResultError | None:
+    """The error of a run that did not end by itself, or ``None`` for one that did, one that trapped among them."""
+    if ended.end is End.files_gone:
+        assert isinstance(ended.failure, NotDownloaded)
+        return files_gone(name, ended.failure)
+    if answer.error is not None or answer.kind is None:
+        return answer.error
+    assert isinstance(answer.kind, ErrorKind)
+    detail = answer.line.removeprefix(f"{name}: ").rstrip("\n")
+    return classified(answer.kind, face, detail=detail, data=answer.data)
+
+
+def _faulted(ended: RunEnd, face: Path, name: str) -> ResultError | None:
+    """The warning of a run that a fault inside vfs met, logged with its first cause, or ``None`` where none did."""
+    faults = () if ended.completed is None else ended.completed.files.faults
+    if not faults:
+        return None
+    first = faults[0]
+    logger.error(
+        "%s: the file call %s of %s failed inside vfs, and %d more: %s",
+        name,
+        first.method,
+        first.path,
+        len(faults) - 1,
+        first.error,
+    )
+    detail = "a file call failed inside vfs; the host's log holds the cause"
+    return classified(ErrorKind.internal, face, detail=detail, severity=Severity.warning)

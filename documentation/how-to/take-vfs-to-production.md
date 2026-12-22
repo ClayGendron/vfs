@@ -153,9 +153,24 @@ A cache that is refused or missing costs a compile. Where the folder cannot be w
 
 The other way is to give the cache a folder that outlives the container, and to run the download there once, as the application's user. The setting is then not needed.
 
+### Who May Run a Program
+
+**A posture of `"read"` at `/bin` opens the programs you download, on the day you download them.** An application that closed its root and gave back `/bin` gives every caller, one with no name among them, `perl` and `awk` as well. A program reaches only what its caller reaches, and it is stopped at the budgets of a line, but it is code the caller writes. Set a posture before you download a program to keep it closed: a posture at a path stands when the file comes.
+
+**To close a program, close each of its words.** A posture, a grant or a policy at one path does not hold for another name of the same program. With `/bin/jq` closed, `jaq` still runs.
+
+| Program | Close each of |
+|---|---|
+| `awk`, `perl`, `sqlite3` | the word itself |
+| `jq` | `/bin/jq`, `/bin/jaq` |
+| `rg` | `/bin/rg`, `/bin/ripgrep` |
+| `utils` | each of its 16 words by itself; none runs another |
+
+**A file system that runs programs needs a root that VFS may write at `/bin`.** Where the root is mounted at `"read"`, or masks `write`, no program is listed and a line that names one answers 127. The words of the shell still run in a line there.
+
 ### Before a Server Forks Its Workers
 
-**Make no call of VFS's verbs, and no call of wasiverse, before the process forks.** A server may make its file system and then fork its workers, and each worker can run programs. A server that makes a call first starts wasiverse's engine in the parent, and no worker it forks afterwards can run a program.
+**Make no call of VFS's verbs, and no call of wasiverse, before the process forks.** A server may make its file system and then fork its workers, and each worker can run programs. A server that makes a call first starts wasiverse's engine in the parent, and no worker it forks afterwards can run a program. **Make the first call in the worker, after the fork.** In a worker forked too late, a program answers 126, and your log has one `ERROR` on the logger `vfs.base` that says so.
 
 ### When a Program's Files Have Gone
 
@@ -176,4 +191,4 @@ Which programs are there is read once, when a file system starts. After you fill
 - **You closed a tool before granting it.** A `"none"` posture at `/bin/<name>` keeps the tool from callers who were granted nothing, and leaves them the shell.
 - **You bounded and isolated connected MCP servers.** You closed `/mcp`, treated server descriptions as peer text, trusted connected servers with reply sizing, and kept the SDK's transport logger above `INFO`.
 - **You rebuild after an upgrade.** Until the rebuild publishes, a `grep` that reads the index may answer `unavailable`.
-- **You gave the application its programs.** `wasiverse download` ran in the build, as the user the application runs as, and no call downloads anything.
+- **You gave the application its programs.** `wasiverse download` ran in the build, as the user the application runs as, and no call downloads anything. A posture at each word of a program closes it.

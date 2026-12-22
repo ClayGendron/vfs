@@ -16,7 +16,8 @@ drops a worker's stderr, so a stack written there is lost.
 
 A test names the wasiverse programs it runs with the ``programs`` marker
 and is deselected where one is not downloaded, unless the run says with
-``VFS_TEST_PROGRAMS_REQUIRED=1`` that every program must be there.
+``VFS_TEST_PROGRAMS_REQUIRED=1`` that every program must be there. Its file
+systems find those programs alone, and with no marker none.
 """
 
 from __future__ import annotations
@@ -318,6 +319,27 @@ PROGRAM_NAMES: Final = frozenset(PROGRAM_WORDS.values())
 """The programs a ``programs`` marker may name, each by its own name and never by an alias."""
 PROGRAMS_REQUIRED_VAR: Final = "VFS_TEST_PROGRAMS_REQUIRED"
 """Set to ``1`` where every program must be downloaded, so that a broken download deselects no test in silence."""
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_program_is_seen() -> Iterator[None]:
+    """No file system finds a program downloaded, whatever this machine holds, one of a wider scope among them."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(base_module, "downloaded_programs", frozenset)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _only_the_programs_a_test_names_are_seen(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test's file system finds the programs its marker names, so ``/bin`` is the same on every machine."""
+    if named := _programs_of(request.node):
+        monkeypatch.setattr(base_module, "downloaded_programs", lambda: named)
+
+
+@pytest.fixture
+def real_program_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file system asks the program store itself, as it does outside the suite."""
+    monkeypatch.setattr(base_module, "downloaded_programs", downloaded_programs)
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

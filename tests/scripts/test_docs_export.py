@@ -904,6 +904,7 @@ def test_the_real_glossary_exports(real_export: dict[str, Any]) -> None:
         "Turn",
         "Vid",
         "View",
+        "Wasiverse word",
     ]
     assert all(term["summary"] for term in real_export["glossary"].values())
     related = ["Answer", "Arm", "Deleted row", "Hit", "Mount", "Row", "Session folder", "Storage", "Vid"]

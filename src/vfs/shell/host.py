@@ -393,9 +393,6 @@ async def run_script_streams(
     place of ``lines`` inside a running line. End state is discarded. On a failed run, the
     exit status is read from the first fatal error by the ``exec`` status table.
     """
-    start_env: Sequence[tuple[str, str]] = (
-        ENVIRONMENT if env is None else tuple((key, value) for key, value in env.items() if key != "PWD")
-    )
     run, writes, _end = await _cli_run(
         fs,
         text,
@@ -404,7 +401,7 @@ async def run_script_streams(
         limits=None,
         cwd=cwd,
         stdin=b"" if stdin is None else stdin,
-        env=start_env,
+        env=_named_environment(env),
         name=name,
         args=args,
         inherit_active=True,
@@ -414,6 +411,16 @@ async def run_script_streams(
         update["exit_code"] = failed_status(run)
     blocks = tuple(entry for entry in run.saved if isinstance(entry, SavedBlock))
     return ExecStreams(writes, run.model_copy(update=update), saved=blocks)
+
+
+def start_environment(fs: Router, authority: Authority, env: Mapping[str, str] | None) -> list[tuple[str, str]]:
+    """The variables a command that ``exec`` starts for *authority* on *fs* begins with, given *env* or ``None``.
+
+    A script, a shell word and a program begin with the same: :data:`ENVIRONMENT` where *env* is ``None`` and
+    otherwise the variables of *env* alone, but that ``HOME`` is the caller's home, or ``/``, whatever *env* says, and
+    ``TMPDIR`` the session's folder where *env* names none. ``PWD`` is left out, since the directory is given apart.
+    """
+    return _callers_environment(_named_environment(env), fs, authority)
 
 
 async def run_stored_script_streams(
@@ -520,7 +527,7 @@ async def run_session_cli(
 _End = tuple[str, int, list[tuple[str, str]] | None]
 _Writes = tuple[tuple[int, bytes], ...]
 
-_NOT_UNICODE: Final = "the line, directory, arguments, and environment are Unicode text, and one holds a lone surrogate"
+NOT_UNICODE: Final = "the line, directory, arguments, and environment are Unicode text, and one holds a lone surrogate"
 _SYSTEM_ACTOR_DETAIL: Final = "a line never runs as the system actor; name the caller's authority"
 
 
@@ -606,7 +613,7 @@ async def _line_run(
         start = partial(
             extension().ShellMachine,
             line,
-            env=[*_with_tmpdir(_with_home(env, fs, authority), authority), ("PWD", cwd)],
+            env=[*_callers_environment(env, fs, authority), ("PWD", cwd)],
             cwd=cwd,
             name=name,
             args=list(args),
@@ -729,8 +736,8 @@ async def _driven(
         except _DeadlinePassedError:
             return _timed_out(), (), None
         except UnicodeError:
-            fact = classified(ErrorKind.invalid, detail=_NOT_UNICODE)
-            printed = f"{name}: {_NOT_UNICODE}\n"
+            fact = classified(ErrorKind.invalid, detail=NOT_UNICODE)
+            printed = f"{name}: {NOT_UNICODE}\n"
             return (
                 Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2),
                 ((2, printed.encode()),),
@@ -814,6 +821,16 @@ async def _driven(
         return run, tuple(writes), machine.end_state if state == "done" else None
     finally:
         restore_active_capture(reset_capture)
+
+
+def _named_environment(env: Mapping[str, str] | None) -> Sequence[tuple[str, str]]:
+    """The variables ``exec`` was given, less ``PWD``, or :data:`ENVIRONMENT` where it was given none."""
+    return ENVIRONMENT if env is None else tuple((name, value) for name, value in env.items() if name != "PWD")
+
+
+def _callers_environment(env: Sequence[tuple[str, str]], fs: Router, authority: Authority) -> list[tuple[str, str]]:
+    """``env`` with the two variables the host sets for each caller, ``HOME`` and ``TMPDIR``."""
+    return _with_tmpdir(_with_home(env, fs, authority), authority)
 
 
 def _with_tmpdir(env: Sequence[tuple[str, str]], authority: Authority) -> list[tuple[str, str]]:
