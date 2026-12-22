@@ -172,7 +172,7 @@ async def _dispose_test_local_storages(monkeypatch: pytest.MonkeyPatch) -> Async
 
 @pytest.fixture(scope="session", autouse=True)
 def _unbounded_budgets() -> Iterator[None]:
-    """Leave every budget a test does not name unbounded: each storage and router stage wall, a render, a close.
+    """Leave every budget a test does not name unbounded: each stage wall, a render, a close, a start's wait.
 
     A shipped budget of seconds fires on a machine slow enough, in a test
     that tests no budget, and fails it for the machine's speed. A test of a
@@ -187,6 +187,7 @@ def _unbounded_budgets() -> Iterator[None]:
                 patch.setitem(defaults, name, math.inf)
         for module in _STAGE_MODULES:
             patch.setattr(module, "WALL_TIME_BUDGET", math.inf)
+        patch.setattr(base_module, "TOOLS_START_WAIT_MS", math.inf)
         render = RenderLimits.__init__
         shipped = render.__defaults__
         assert shipped is not None
