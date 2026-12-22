@@ -301,6 +301,15 @@ def test_no_module_of_vfs_downloads_or_reads_wasiverses_private_names() -> None:
     """Guards a download that vfs's own code could reach, and so one a verb call could reach."""
     uses = _uses_in_the_package()
     assert [use for use in uses if use.name == "download" or use.name.startswith("_")] == []
+    # The reading above is made file by file, so no attribute of that name may stand anywhere.
+    attributes = [
+        (file.name, node.attr)
+        for file in sorted((ROOT / "src/vfs").rglob("*.py"))
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Attribute)
+    ]
+    assert ("store.py", "catalog") in attributes
+    assert [file for file, name in attributes if name == "download"] == []
 
 
 def test_every_call_of_wasiverse_goes_through_the_one_object() -> None:

@@ -99,6 +99,29 @@ Answered on 2026-12-22. Every finding is taken. Each new test was seen failing, 
 - L3: taken. A list, an empty marker and a marker with a keyword alone each fail in their setup with the nine names, held from a child run with two workers.
 - L4: taken, by behaviour and not by text. `test_each_wheel_gate_refuses_a_wheel_that_holds_a_programs_file` runs the shell of each gate over made wheels, one with a `.wasm`, one with a `.cwasm` and one with neither, with a stand-in for `uv`. A pattern that matches nothing fails it in either file.
 
+## Round 2
+
+2026-12-22, read at `23ca6acf`, the last round. The diff from `c4f27d87` was read without the files of part 3, which has its own review. The box was 20 minutes and was kept. EXECUTED: `tests/programs/test_store.py`, `tests/programs/test_two_engines.py`, `tests/test_package.py`, `tests/test_suite_guards.py` and `tests/lint`, 149 passed in 37 s, with `ruff check`, `ruff format --check` and `ty check` at zero.
+
+- **M1: closed.** The annotated name, the attribute read off another name, the typed parameter and the name bound inside an expression are each found (EXECUTED). `wasiverse.run` off the module, with an annotated object whose `download` is read, written into `files_gone` on a path no test takes, failed both guards (EXECUTED).
+- **L1: closed.** The docstring of `_tools_ready` and step 10 of the production page say it (READ).
+- **L2: closed.** `except Exception` narrowed to `except RuntimeError` fails the `ImportError` case (EXECUTED).
+- **L3: closed.** A list, an empty marker and a keyword alone each fail in setup with the nine names, from two workers (EXECUTED, through the guard's child run).
+- **L4: closed.** A pattern that matches nothing in `scripts/ci.sh` failed two cases, and one in `publish.yml` that lost `.cwasm` alone failed that case (EXECUTED).
+
+One new finding, which does not hold the landing.
+
+- **L5, Low (Tests: gap). A download is still missed where the object reaches it by a name its own file does not show.** `tests/test_package.py:300`. EXECUTED on the guard's reading alone, with no download made: `fs._wv.download('jq')` in a file other than the one that keeps the object, a function of another name that returns the object, `shared_wasiverse` imported under another name, a second name for a kept object, a tuple assignment, a conditional assignment, and `getattr(shared_wasiverse(), 'download')`. The first is the likely one, since the reading is made file by file. The tree holds none: no attribute named `download` stands anywhere in `src/vfs` (EXECUTED, by a search). Fix: `test_no_module_of_vfs_downloads_or_reads_wasiverses_private_names` also asserts `[file.name for file in (ROOT / "src/vfs").rglob("*.py") for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))) if isinstance(node, ast.Attribute) and node.attr == "download"] == []`, which needs no knowledge of the object and finds every shape above but `getattr`.
+
+The three commits from the first CI runs were checked.
+
+- `f15b7ede` and `e6ac14af`: the workflow is well formed, and decision 23 and "Not checked" say what changed. The `engines` job passed on `macos-latest` at `e6ac14af`, both of its test steps included (READ, the run's result on GitHub). So decision 4 holds on macOS. Windows stays unrun, as the spec says. The release workflow still builds a `windows-x64` wheel, which decision 23 says meets the same compiler refusal; that is older than this part and is not a finding against it.
+- `fcec3d10`: a failing line prints its error stream, and a worker's exception reaches the output of a failed test. A line that succeeds prints what it did, so no comparison was loosened. The second step's condition, `!cancelled()`, also runs it after a failed install, where it fails again and hides nothing.
+
+Not reached: the whole suite, the docs site build, and the result of CI at `23ca6acf` itself, which had not run when this was read.
+
+Disposition of round 2, on 2026-12-22: L5 was applied. The test also asserts that no attribute named `download` stands anywhere in `src/vfs`, and that the walk finds the store's `catalog`, so that an empty walk cannot pass.
+
 ## Verdict
 
-Does not land yet: M1, the guard that no code of vfs downloads passes over the object kept under an annotation, an attribute or a parameter; the changes given there close it.
+Lands: M1 and L1 to L4 are closed, and L5 is a Low whose fix text is given.
