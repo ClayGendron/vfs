@@ -39,12 +39,15 @@ async def _statements_of_a_first_verb(
     """The statements a SQLite database sees for one ``ls``, and those of the tools' start awaited before it.
 
     The start's wait is unbounded here, so a slow machine cannot run the start beside the verb and reorder them.
+    The kernel's own store is made first: it shares a new file with the mount, and where both switch it to WAL at
+    once SQLite refuses one, whose first touch is then sent again.
     """
     monkeypatch.setattr(base_module, "TOOLS_START_WAIT_MS", 600_000)
     fs = kernel_from_url(url)
     storage = fs.mounts()[0].storage
     assert isinstance(storage, SQLiteStorage)
     engine = storage.engine
+    await fs._kernel_store.ensure_ready()
     statements: list[str] = []
     held: list[int] = []
     event.listen(engine.sync_engine, "before_cursor_execute", lambda *a, **_kw: statements.append(a[2]))
