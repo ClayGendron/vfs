@@ -322,7 +322,7 @@ A manual is ranked as a file is: by its words from the moment its entry is writt
 
 ## How Many Tools Run at Once
 
-A **tool place** is room for one plain tool to run. A plain tool is one written with `def`. Each call of one runs on a thread of its own, and it holds a tool place from just before its function starts until the function returns. A file system has 32 of them. A call that finds none free waits for one, first come first served, and the wait counts against its deadline. Checking a very large argument, or writing out a very large return, holds a tool place for as long as it takes.
+A **tool place** is room for one plain tool to run. A plain tool is one written with `def`. Each call of one runs on a thread of its own, and it holds a tool place from just before its function starts until the function returns. A file system has 32 of them. A call that finds none free waits for one, first come first served, and the wait counts against its deadline. Checking a very large argument, or writing out a very large return, holds a tool place for as long as it takes. A plain tool that starts another plain tool lends it its own tool place, one at a time, so a tool that starts others never waits for a place it holds itself.
 
 Set the number with `tool_places` when you build the file system. It is a whole number from 1.
 

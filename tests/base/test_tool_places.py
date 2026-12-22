@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from vfs import AsyncVirtualFileSystem, Authority, VirtualFileSystem, tool
+from vfs import AsyncToolContext, AsyncVirtualFileSystem, Authority, ToolContext, VirtualFileSystem, tool
 from vfs.authority import Principal
 from vfs.offload import TOOL_WORKERS
 
@@ -84,3 +84,48 @@ def test_a_count_of_places_that_is_no_whole_number_from_1_is_refused(face: Any, 
     with pytest.raises(ValueError, match="tool_places is a whole number from 1") as refused:
         face(tool_places=given)
     assert repr(given) in str(refused.value)
+
+
+@pytest.mark.parametrize("through", ["exec", "cli", "async tools"])
+async def test_two_plain_tools_a_plain_tool_starts_at_once_both_run_on_its_place(through: str) -> None:
+    """Mutant: the second waits for a place of the file system's alone, which the tool that waits for it holds."""
+    entered, go = threading.Event(), threading.Event()
+
+    @tool
+    def leaf() -> str:
+        entered.set()
+        go.wait(timeout=60.0)
+        return "leaf\n"
+
+    @tool
+    async def carries(ctx: AsyncToolContext) -> str:
+        return (await ctx.exec("/bin/leaf")).stdout
+
+    @tool
+    def starts_two(ctx: ToolContext) -> str:
+        path = "/bin/carries" if through == "async tools" else "/bin/leaf"
+        printed: list[str] = []
+
+        def one() -> None:
+            printed.append((ctx.cli("leaf") if through == "cli" else ctx.exec(path)).stdout)
+
+        threads = [threading.Thread(target=one) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        return "".join(printed)
+
+    fs = AsyncVirtualFileSystem(tool_places=1)
+    for each in (leaf, carries, starts_two):
+        fs.add_tool(each)
+    both = asyncio.create_task(fs.exec("/bin/starts_two", authority=ANN))
+    assert await asyncio.to_thread(entered.wait, 30.0)
+    while not fs._tool_places.waiting_count:
+        assert not both.done()
+        await asyncio.sleep(0.001)
+    go.set()
+    ran = await both
+    assert (ran.exit_code, ran.stdout) == (0, "leaf\nleaf\n")
+    assert (fs._tool_places.held_count, fs._tool_places.waiting_count) == (0, 0)
+    await fs.close()
