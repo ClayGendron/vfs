@@ -228,7 +228,7 @@ The program is then not run, and the status is 126. That holds for a word typed 
 
 ### Before a Server Forks Its Workers
 
-**Make no call of VFS's verbs, and no call of wasiverse, before the process forks.** A server may make its file system and then fork its workers, and each worker can run programs. A server that makes a call first starts wasiverse's engine in the parent, and no worker it forks afterwards can run a program. **Make the first call in the worker, after the fork.** In a worker forked too late, a program answers 126, and your log has one `ERROR` on the logger `vfs.base` that says so.
+**Make no call of VFS's verbs, and no call of wasiverse, before the process forks.** A server may make its file system and then fork its workers, and each worker can run programs. A server that makes a call first starts wasiverse's engine in the parent, and no worker it forks afterwards can run a program. **Make the first call in the worker, after the fork.** In a worker forked too late, a program answers 126, and your log has one `ERROR` on the logger `vfs.base` that says so. **Over SQLite it is worse: the worker's first call can wait and never answer**, because the worker holds the parent's open connection to the database and not the thread that served it.
 
 ### When a Program's Files Have Gone
 

@@ -1,0 +1,36 @@
+file|none
+  child line 0 '141\n' []
+  child ls  '' []
+  child write  '' []
+  child echo 0 'hi\n' []
+  child closed
+  child ended with 0 
+  parent after 141
+
+file|line
+  parent 141
+<string>:47: DeprecationWarning: This process (pid=7295) is multi-threaded, use of fork() may lead to deadlocks in the child.
+  child line 2 '' [('vfs.unavailable.backend', False, 'Backend unavailable: the storage was opened by the process this one was forked from')]
+  child ls  '' [('vfs.unavailable.backend', False, 'Backend unavailable: the storage was opened by the process this one was forked from')]
+  child write  '' [('vfs.unavailable.backend', False, 'Backend unavailable: the storage was opened by the process this one was forked from')]
+  child echo 2 '' [('vfs.unavailable.backend', False, 'Backend unavailable: the storage was opened by the process this one was forked from')]
+the kernel store at /tmp/tmprbeco4s1/vfs.sqlite could not be written (Backend unavailable: the storage was opened by the process this one was forked from); records written behind are held in memory, and the oldest are dropped past 16384
+the kernel store at /tmp/tmprbeco4s1/vfs.sqlite was closed with 6 records written behind that it could not write
+  child closed
+  child ended with 0 
+  parent after 141
+
+memory|line
+  parent 141
+<string>:47: DeprecationWarning: This process (pid=7321) is multi-threaded, use of fork() may lead to deadlocks in the child.
+  child line 2 '' [('vfs.unavailable.backend', False, 'Backend unavailable: the storage was opened by the process this one was forked from')]
+  child ls  '' [('vfs.unavailable.backend', False, 'Backend unavailable: the storage was opened by the process this one was forked from')]
+  child write  '' [('vfs.unavailable.backend', False, 'Backend unavailable: the storage was opened by the process this one was forked from')]
+  child echo 2 '' [('vfs.unavailable.backend', False, 'Backend unavailable: the storage was opened by the process this one was forked from')]
+the kernel store at memory could not be written (Backend unavailable: the storage was opened by the process this one was forked from); records written behind are held in memory, and the oldest are dropped past 16384
+the kernel store at memory was closed with 6 records written behind that it could not write
+  child closed
+  child ended with 0 
+the kernel store at memory could not be written (Unavailable: kernel store failed: no such table: vfs_calls); records written behind are held in memory, and the oldest are dropped past 16384
+  parent after 141
+
