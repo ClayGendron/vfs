@@ -89,6 +89,7 @@ from vfs.authority import (
     lawful_name,
 )
 from vfs.deadline import Deadline
+from vfs.models.rows import TRASHED_PATH_INDEX
 from vfs.ops import VERB_RUNGS, Needs
 from vfs.paths import ROOT, TMP_ROOT, Path, home_path
 from vfs.results import ErrorKind, Grant, Grants, Membership, ResultError, Severity, classified, refused
@@ -113,7 +114,7 @@ from vfs.storage.backends.database.labels import (
     posture_rows_for_chunks,
 )
 from vfs.storage.backends.database.membership import membership
-from vfs.storage.backends.database.ranges import hole_free, visible_entries
+from vfs.storage.backends.database.ranges import hole_free, pinned, visible_entries
 from vfs.storage.backends.database.revision import (
     bump_revision,
     principal_revision,
@@ -896,12 +897,14 @@ async def trash_roads(
     Such a path is a directory of the trash, shown as a bare name, whether
     or not a directory was deleted there, and to every caller alike, the
     system and anonymous among them. One above deleted rows the caller may
-    not name is none, so it answers as an absent path does.
+    not name is none, so it answers as an absent path does. The read is
+    held to the deleted rows' path index: statistics taken while nothing
+    was deleted count none in either index of them, and SQLite then
+    walked every deleted row of the mount.
     """
-    row = entry.alias("r")
     per_chunk = max(1, membership_budget // 2 - DELETED_TEST_BINDS)
-    tests = deleted_shown(row, profile, view, include_meta=False)
-    return await _beneath(session, entry, profile, per_chunk, row, tests, candidates)
+    tests = deleted_shown(entry, profile, view, include_meta=False)
+    return await _beneath(session, entry, profile, per_chunk, entry, tests, candidates, index=TRASHED_PATH_INDEX)
 
 
 # ---------------------------------------------------------------------------
@@ -1712,6 +1715,8 @@ async def _beneath(
     row: FromClause,
     tests: Sequence[ColumnElement[bool]],
     candidates: set[str],
+    *,
+    index: str | None = None,
 ) -> set[str]:
     """The *candidates* (directory paths) with a *row* beneath them passing any one of *tests*.
 
@@ -1719,7 +1724,8 @@ async def _beneath(
     ``(d/, d0)`` is every path under ``d`` in bytewise order — sargable
     where a LIKE on a joined column is not. The candidates drive the
     statement as a list of values and no row at a candidate's own path
-    is read, so the deleted rows a path holds cost nothing.
+    is read, so the deleted rows a path holds cost nothing. *index*
+    holds the read to one index, where *row* is *entry* itself.
     """
     hits: set[str] = set()
     for chunk in chunked(sorted(candidates), per_chunk):
@@ -1727,7 +1733,9 @@ async def _beneath(
         doors = directory.cte("doors")
         for test in tests:
             beneath = and_(row.c.path > doors.c.p.concat("/"), row.c.path < doors.c.p.concat("0"), test)
-            stmt = select(doors.c.p).where(select(row.c.id).where(beneath).exists())
+            rows = select(row.c.id).where(beneath)
+            held = rows if index is None else pinned(rows, entry, profile, index)
+            stmt = select(doors.c.p).where(held.exists())
             hits.update((await session.execute(stmt)).scalars())
     return hits
 

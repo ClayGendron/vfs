@@ -34,6 +34,7 @@ from ulid import ULID
 from tests.storage.database.test_session_changes import plan_as_sent, planted_sets
 from tests.support.commit_worlds import ALICE, EVE, attempts, clearing, drop_world, land, paths_under, row_at
 from tests.support.database_helpers import _fresh_url, _ReturningSession, _url, begin_as_writer, writer_engine
+from tests.support.floor_dialect import FLOOR_NAME
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import is_statistics_statement, recorded
 from tests.support.tokens import lawful_claims, sign, verifier
@@ -1405,6 +1406,8 @@ class TestScale:
         files = [*crowd, Entry(path=Path("/d/e/f.txt"), content="x")]
         assert (await storage.write(entries=files, parents=True)).success is True
         assert (await storage.set_posture(path=Path("/"), posture="read", authority=Authority.system())).success is True
+        # Taken before the delete, as a host's are, the statistics count no deleted row and tie the two indexes of them.
+        await storage._host.settle_statistics()
         assert (await storage.delete(paths=[Path("/crowd"), Path("/d/e/f.txt")])).success is True
         await storage._host.settle_statistics()
         statements: list[tuple[str, Any]] = []
@@ -1423,8 +1426,29 @@ class TestScale:
         async with storage._host.engine.connect() as conn:
             for sql, params in beneath:
                 plan = [row[-1] for row in (await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + sql, params)).all()]
-                [seek] = [step for step in plan if step.startswith(("SEARCH r ", "SEARCH vfs_entries "))]
-                assert seek.endswith("(path>? AND path<?)") and "ix_vfs_entries_trashed_" in seek, plan
+                [seek] = [step for step in plan if step.startswith("SEARCH vfs_entries ")]
+                assert seek.endswith("(path>? AND path<?)") and "ix_vfs_entries_trashed_path" in seek, plan
+                # Which index wins a tie turns on the order they were made in, so each statement names its own.
+                assert "INDEXED BY ix_vfs_entries_trashed_path" in sql
+        await storage.close()
+
+    async def test_an_engine_that_takes_no_index_hint_lists_both_sides(self, tmp_path) -> None:
+        """Guards a hint only SQLite reads: the generic floor lists the live rows and the deleted ones without it."""
+        seed = DatabaseStorage(url=_url(tmp_path))
+        files = [Entry(path=Path(path), content="x") for path in ("/d/kept.txt", "/d/e/gone.txt")]
+        assert (await seed.write(entries=files, parents=True)).success is True
+        assert (await seed.delete(path=Path("/d/e/gone.txt"))).success is True
+        await seed.close()
+        storage = DatabaseStorage(url=_url(tmp_path).replace("sqlite+", f"{FLOOR_NAME}+", 1))
+        assert storage._host.profile.live_index_hint is None
+        children = {
+            "/d": ["/d/e", "/d/kept.txt"],
+            "/.vfs/trash/d": ["/.vfs/trash/d/e"],
+            "/.vfs/trash/d/e": ["/.vfs/trash/d/e/gone.txt"],
+        }
+        for directory, beneath in children.items():
+            listed = await storage.ls(path=Path(directory))
+            assert [str(row.path) for row in listed.rows] == beneath, listed.errors
         await storage.close()
 
     async def test_the_live_visible_read_seeks_an_index(self, tmp_path) -> None:

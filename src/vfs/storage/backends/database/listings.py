@@ -41,7 +41,7 @@ from vfs.storage.backends.database.descent import (
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.keyset import LISTING_FILL_CEILING, filled, keyed, seek, stored_order
 from vfs.storage.backends.database.membership import membership
-from vfs.storage.backends.database.ranges import pinned_join
+from vfs.storage.backends.database.ranges import pinned, pinned_join
 from vfs.storage.backends.database.reads import (
     effective_columns,
     entry_columns,
@@ -242,7 +242,7 @@ async def tree_rows(
         if position is None and batch is None:
             return stmt
         ranged = _ranged(stmt, tables.entry, address, position, batch)
-        return ranged if address.trashed else _pinned(ranged, tables.entry, profile, LIVE_PATH_INDEX)
+        return ranged if address.trashed else pinned(ranged, tables.entry, profile, LIVE_PATH_INDEX)
 
     if after is not None or limit is not None:
         page = _TreePage(session, tables.entry, profile, membership_budget, fetched, view, address, mint)
@@ -338,7 +338,7 @@ def _children_page(
         stmt = select(*entry_columns(entry, wanted)).where(entry.c.parent_id == parent, *sided)
         if position is not None:
             stmt = stmt.where(entry.c.name > position.rsplit("/", 1)[1])
-        stmt = _pinned(stmt.order_by(entry.c.name), entry, profile, LIVE_CHILDREN_INDEX)
+        stmt = pinned(stmt.order_by(entry.c.name), entry, profile, LIVE_CHILDREN_INDEX)
         return (await session.execute(stmt if batch is None else stmt.limit(batch))).mappings().all()
 
     return fetch
@@ -486,13 +486,6 @@ def _ranged(stmt: Select[Any], entry: Table, address: Address, position: str | N
     if address.stored != "/":
         stmt = stmt.where(entry.c.path < address.stored + "0")
     return stmt if batch is None else stmt.limit(batch)
-
-
-def _pinned(stmt: Select[Any], entry: Table, profile: DialectProfile, index: str) -> Select[Any]:
-    """``stmt`` held to ``index``, a partial index over its side of the tombstone, where the profile declares a hint."""
-    if profile.live_index_hint is None:
-        return stmt
-    return stmt.with_hint(entry, profile.live_index_hint.format(index=index), profile.name)
 
 
 def _after(stmt: Select[Any], entry: Table, position: str | None, batch: int | None) -> Select[Any]:
@@ -691,7 +684,7 @@ async def _trash_children(
                 return {}, True
             listed = child.label("child")
             stmt = select(listed).select_from(pinned_join(doors, entry, beneath, profile)).where(test)
-            stmt = _pinned(stmt.distinct().order_by(listed), entry, profile, TRASHED_PATH_INDEX)
+            stmt = pinned(stmt.distinct().order_by(listed), entry, profile, TRASHED_PATH_INDEX)
             if after is not None:
                 stmt = stmt.where(entry.c.path > after, child > after)
             children.update((await session.execute(stmt if limit is None else stmt.limit(limit))).scalars())
