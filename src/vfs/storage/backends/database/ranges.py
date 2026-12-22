@@ -243,6 +243,17 @@ def pinned_join(left: FromClause, right: FromClause, on: ColumnElement[bool], pr
     return _RangeJoin(left, right, on, profile.range_join)
 
 
+def pinned(stmt: Select[Any], entry: Table, profile: DialectProfile, index: str) -> Select[Any]:
+    """*stmt* held to *index*, a partial index over its side of the tombstone, where the profile declares a hint.
+
+    The statement reads *entry* itself: SQLite's compiler renders the
+    hint of a table and drops that of an alias.
+    """
+    if profile.live_index_hint is None:
+        return stmt
+    return stmt.with_hint(entry, profile.live_index_hint.format(index=index), profile.name)
+
+
 def _range_select(
     entry: Table, rows: FromClause, on: ColumnElement[bool], profile: DialectProfile, *columns: ColumnElement[Any]
 ) -> Select[Any]:

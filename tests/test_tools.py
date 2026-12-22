@@ -14,7 +14,7 @@ import threading
 import warnings
 from collections.abc import Callable  # noqa: TC003 - evaluated at runtime by get_type_hints
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal, NamedTuple, TypedDict
+from typing import Annotated, Any, Literal, NamedTuple
 
 import pytest
 from pydantic import (
@@ -30,6 +30,7 @@ from pydantic import (
     field_serializer,
 )
 from pydantic.dataclasses import dataclass as pydantic_dataclass
+from typing_extensions import TypedDict
 
 from vfs import (
     AsyncToolContext,
