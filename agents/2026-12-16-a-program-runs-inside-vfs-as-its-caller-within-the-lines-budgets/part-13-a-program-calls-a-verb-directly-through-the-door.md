@@ -1,6 +1,6 @@
 # A program calls a verb directly, such as `search`, through the door, as its caller
 
-A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0, on one event loop. The rewrite was reviewed once on 2026-12-22 ([the review](reviews/part-13-spec-review.md)) and amended to answer every finding. Nothing is built. It is part 13 of [the plan](plan.md). It was checked against `spec-5-side-specs` at `14eed554`, and against wasiverse 0.1.0, commit `08726512`. READ marks what was read, and EXECUTED what a probe ran.
+A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0, on one event loop. It was reviewed in two rounds on 2026-12-22 and amended for every finding, and [the review](reviews/part-13-spec-review.md) holds each finding and what was done about it. The review's standing verdict is "Fit to build". Nothing is built. It is part 13 of [the plan](plan.md). It was checked against `spec-5-side-specs` at `14eed554`, and against wasiverse 0.1.0, commit `08726512`. READ marks what was read, and EXECUTED what a probe ran.
 
 ## The outcome wanted
 
@@ -119,7 +119,7 @@ A program that wants a ranked search must read every file it may see. It must al
 
     `tools()` makes the eight tools from the eight `async` methods of this object. All eight go through one private method, `Door._call`. `router` and `windows` are the two that `CallerFiles` is handed; decision 16 says what `windows` is for. Reason: a bound method knows its run, so no global and no context variable says whose call it is; two runs at once each reached their own caller's files (EXECUTED).
 
-    `DoorRouter` is a protocol that extends part 4's `ProgramRouter`. It adds `search`, `glob`, `grep` and `edit`, and declares `stat`, `read`, `write` and `delete` again with the door's keywords, `range` among them. The file system and `SessionGuard` both satisfy it. **This part changes `run_program` as it lands**: in part 6 decision 8's signature, `router: ProgramRouter` becomes `router: DoorRouter`, and `windows: Router | None` becomes `windows: DoorRouter | None`. `CallerFiles` keeps its narrower types, and the closure hands the same two objects as before.
+    `DoorRouter` is a protocol that extends part 4's `ProgramRouter`. It adds `search`, `glob`, `grep` and `edit`, and declares `stat`, `read`, `write` and `delete` again with the door's keywords, `range` among them. The file system and `SessionGuard` both satisfy it. **This part changes `run_program` as it lands**: in part 6 decision 8's signature, `router: ProgramRouter` becomes `router: DoorRouter`, and `windows: Router | None` becomes `windows: DoorRouter | None`. `CallerFiles` keeps `router: ProgramRouter`, and its `windows` (part 4 decision 8) becomes `ProgramRouter | None`, since only `read` is called on it and a `DoorRouter` is no shell `Router`. The closure hands the same two objects as before.
 6. **A call takes these steps, in this order.**
     1. The paths of decision 7 and the bounds of decisions 9 and 10 are checked. `entries` becomes one `Entry(path=, content=)` for each key. A refusal here is a `vfs.invalid` answer in the verb's form, of the whole call. It costs no charge and calls no verb.
     2. `charge()` is called once.
@@ -182,7 +182,7 @@ A program that wants a ranked search must read every file it may see. It must al
 
 16. **Through a session the router is the guard, and the door adds no rule.** A door `read` leaves a stamp, a door change is held to the stamps, and `if_vid` is held as well (part 4 decision 26). EXECUTED: a program read a file, another caller changed it, and the next program of the session was refused `vfs.conflict.changed`. A door change is filed under the session and turn of its `exec`, and a rewind of that turn put back an edited file and removed a new one (EXECUTED). A stamp names a version and not the bytes shown, so a part that was handed over leaves one too, as part 3 decision 6 says of files.
 
-    **A body the door does not hand over leaves no stamp.** Where the router is a guard, `windows` is the file system itself, and a door `read` is made on it. So the call has its step and its row under the session, and leaves nothing. After decision 9 has cut the answer, the rows that still hold their `content`, and the verb's own errors, are given to the guard's new method, `SessionGuard.remember(result: Rows[EntryRow]) -> None`. It leaves the stamps that the guard's own `read` leaves (`self._leave(self._shown(result))`, `src/vfs/session_guard.py:666-719`). `Door` knows the guard by `isinstance(router, SessionGuard)`. So a file refused for its size, and a bytes file, leave none.
+    **A body the door does not hand over leaves no stamp.** Where the router is a guard, `windows` is the file system itself, and a door `read` is made on it. So the call has its step and its row under the session, and leaves nothing. The rows whose `content` decision 9 hands over, each as the verb answered it and so with its `vid`, and the verb's own errors, are given to the guard's new method, `SessionGuard.remember(result: Rows[EntryRow]) -> None`. A part of no bytes, of a file that is not empty, is not among them, since it shows nothing. `remember` leaves the stamps that the guard's own `read` leaves (`self._leave(self._shown(result))`, `src/vfs/session_guard.py:666-719`). `Door` knows the guard by `isinstance(router, SessionGuard)`. So a file refused for its size, and a bytes file, leave none.
 
     Reason: a stamp says that the session was shown a version. The guard stamps every file its `read` returns, before the door cuts the answer. EXECUTED (the session probe): a session had read a file, another caller changed it, and a door `read` then handed over nothing, once for its size and once for its bytes. With the read made on the guard the session's next write landed over the change, and with this rule it was refused `vfs.conflict.changed`. A whole body and a part that was asked for each moved the stamp, as they must.
 17. **The door and the program's open files share nothing.** The door reads and writes the store. It does not see text that the program has written to a file and not yet closed. If it changes a file the program holds open to write, the close answers `ESTALE` and the door's change stands (part 4). A file read through a handle answers `ESTALE` at its next fetch (part 3 decision 12). Reason: each overlap is told to the program, and none replaces a version unseen.
@@ -231,7 +231,7 @@ EXECUTED on SQLite: `read`, the first `edit` and `glob` by the ceilings probe; `
 
 ## Left as it is
 
-The verbs, the guard but for part 4's keywords and `remember` of decision 16, the provider and its record, and vfs's own tools (`add_tool`), whose bodies run on the host and call verbs by another way.
+The verbs, the guard but for part 4's keywords and `remember` of decision 16, the provider but for the type of its `windows`, its record, and vfs's own tools (`add_tool`), whose bodies run on the host and call verbs by another way.
 
 ## Tests
 
@@ -259,7 +259,7 @@ Each is written and seen failing before its code. Each counts or states, and non
 - `test_what_the_door_keeps_as_evidence`: a refused `write`, a conflict and a refused `read` are kept; a `stat` of an absent path, a `read` of an absent `/etc/x` and a refusal before the verb are not; after 150 refused reads a refused `write` is still the first fact.
 - `test_door_keywords_by_program_and_ask`: `python`, `js` and `perl` with `VFS_DOOR=1` give the three keywords and the request count is 4 times the verb calls, and 2**64 - 1 for `verb_calls` of 2**63; `RunBudget.keywords` names none of the three; with `0`, an empty value or no variable, none; `jq` with it, none.
 - `test_through_a_session_a_door_change_is_held_and_can_be_put_back`: a door `read`, another caller's write, a door `write` refused `vfs.conflict.changed`; in a later turn a new file and an edit, both put back by `rewind`.
-- `test_a_body_not_handed_over_leaves_no_stamp`: a stamp at one version, another caller's change, a door `read` past 4 MiB and one of a bytes file; each later `write` is refused `vfs.conflict.changed`. A whole read and a part that was asked for each move the stamp. Each door `read` has its row under the session.
+- `test_a_body_not_handed_over_leaves_no_stamp`: a stamp at one version, another caller's change, a door `read` past 4 MiB, one of a bytes file and one with a `start` past the end; each later `write` is refused `vfs.conflict.changed`. A whole read and a part that was asked for each move the stamp. Each door `read` has its row under the session.
 - `test_a_door_write_beneath_an_open_file_leaves_the_close_estale`: `CallerFiles` and `Door` over one file system; the door's text stays. A handle open to read answers `ESTALE` at its next fetch.
 
 `tests/programs/test_door_runs.py`, new, runs real programs:
@@ -280,7 +280,7 @@ In part 6's `tests/programs/test_words.py`, `test_the_call_is_handed_the_word_it
 
 ## Scope
 
-In: `src/vfs/programs/door.py`; `SessionGuard.remember` in `src/vfs/session_guard.py`; in `src/vfs/programs/words.py`, the types of `router` and `windows` in `run_program`'s signature, the making of `Door`, the keywords at the one call, the `finally` in `start`, and the evidence and faults; the tests named; the docs below.
+In: `src/vfs/programs/door.py`; the type of `windows` in `src/vfs/programs/caller_files.py`; `SessionGuard.remember` in `src/vfs/session_guard.py`; in `src/vfs/programs/words.py`, the types of `router` and `windows` in `run_program`'s signature, the making of `Door`, the keywords at the one call, the `finally` in `start`, and the evidence and faults; the tests named; the docs below.
 
 Out: a policy that asks, part 14; the door for a stored module, which part 12 leaves closed; a bound on `grep`'s lines, and an `edit` that does not hold its whole file, which are the kernel's; `if_vids` on the guard.
 
@@ -294,8 +294,9 @@ Out: a policy that asks, part 14; the door for a stored module, which part 12 le
 
 The text of 2026-12-17: `DOOR_TOOLS` made at import and the context variable `_DOOR` (its decisions 7 and 20); a second event loop and the hop between the two (8 and 16); `tool_calls` as `verb_calls + 2` (15); `if_vids`, `if_vid` on `edit`, and what each answered through a session (4 and 13); `columns` (4); 8 MiB as the body bound, which text in Cyrillic would pass as JSON (9).
 
-This part also changes what parts 5 and 6 built. Each change is made as this part lands, and their texts stand until then.
+This part also changes what parts 4, 5 and 6 built. Each change is made as this part lands, and their texts stand until then.
 
+- `src/vfs/programs/caller_files.py`, part 4 decisions 8 and 25: the type of `windows` (decision 5). No behaviour and no test moves; `ty` holds it.
 - `src/vfs/programs/words.py`, part 6 decision 8: the types of `router` and `windows` (decision 5), and `Door` made beside `CallerFiles`.
 - The same file, part 6 decision 9: the one call gains `**door_keywords(...)`, and `start` its `finally`. The sentence that no `tools` is handed holds for a run that did not ask. `test_the_call_is_handed_the_word_its_words_and_the_callers_files_alone` gains its second case.
 - The same file, part 6 decision 16: the warnings and the one `vfs.internal` warning count the door's too.

@@ -130,7 +130,7 @@ Answered on 2026-12-22 in the text of part 13. Every finding is taken. The claim
 - **H2**: taken, the fix and not the price. Decision 16 has the rule and `SessionGuard.remember`, and Scope, "Left as it is" and the tests follow. The probe ran both ways: a write landed over an unseen change with the read made on the guard, and was refused with the fix. Two additions: `Door` knows the guard by `isinstance`, since `DoorRouter` has no `remember`, so the module's rung moves above `vfs.session_guard`; and the door's own error of decision 9 is not handed to `remember`, only the verb's errors.
 - **M1**: taken as written, in decision 9 and the test.
 - **M2**: taken as written, in decision 6 and the test.
-- **M3**: taken in decision 5. One addition: `windows` becomes `DoorRouter | None` as well, since the shell's `Router.read` names no `range`. The change to part 6 is stated in part 13 as one it makes when it lands, and part 6 is not edited.
+- **M3**: taken in decision 5. One addition: `windows` becomes `DoorRouter | None` as well, since a `DoorRouter` is no shell `Router`, whose `read` requires `columns`; `CallerFiles`' own `windows` becomes `ProgramRouter | None` (L11). The change to part 6 is stated in part 13 as one it makes when it lands, and part 6 is not edited.
 - **L1**: taken as written, in decision 7 and its test.
 - **L2**: taken, in Security, with the test, which also covers an export in a line and a direct call. The ask is kept. Decision 18 says what it earns, and choice 1 states the side taken.
 - **L3**: taken, in Cost. The saved probe measured about 70 ms for a `glob`; the figure for 25,000 rows is this review's.
@@ -143,6 +143,32 @@ Answered on 2026-12-22 in the text of part 13. Every finding is taken. The claim
 - The note on part 5 decision 21, two verbs at a stop and not one, is stated in the same list.
 - Beyond the findings: `Door` keeps refused changes in a `RefusalLog` of their own and gives them first, as part 4 decision 23 now does.
 
+## Round 2
+
+Dated 2026-12-22, the last round, on the amended working-tree draft over `14eed554`, by the same reader. The whole text was read again, each disposition was checked against it, and the new saved probe was read beside its output, not run again. Two new throwaway probes were run: `ty` over sketches of `ProgramRouter`, `DoorRouter` and the two signatures, and what `_leave(_shown(...))` leaves for a part with its `vid` removed, a part with it, and an empty part.
+
+- **H1**: closed. Decision 7 refuses an empty path in all four places, with its test.
+- **H2**: closed in design. The probe shows the write refused with the rule and landed without it. The `isinstance` check is sound, because the guard is handed as it is, and `vfs.programs.door` above `vfs.session_guard` and below `vfs.programs.words` breaks no rung. Keeping the door's own error from `remember` is right: it says nothing about absence. One sentence needs its order put right (L10).
+- **M1**: closed. The three cases of the test are what the verb answers (EXECUTED in round 1 and in the saved probe).
+- **M2**: closed.
+- **M3**: closed for `router`: `ty` took the file system and the guard as a `DoorRouter` that extends `ProgramRouter` (EXECUTED on a sketch of four of the verbs). The addition for `windows` leaves a type error (L11).
+- **L1** to **L9**: closed. Each fix is in the text, and each of the six cases of L7 has its test.
+- **Refused changes in a log of their own**: sound, and the same as part 4 decision 23. The test of 150 refused reads pins it.
+- **The ask kept, and called no permission**: sound. The probe refused it by one policy in all four ways it can be set.
+- **The changes to parts 5 and 6, listed and not edited**: complete but for L11, which is a change to part 4.
+
+New findings. Each is Low, because the `ty` gate or a test the text already names stops the build that follows the wrong sentence, and the fix is exact and changes no design.
+
+**L10. A part that was asked for has lost its `vid` by the time `remember` is given it, so it would leave no stamp** (decision 16). The text hands over the rows "after decision 9 has cut the answer", and decision 9 takes the `vid` off such a part. `_shown` skips a row with no `vid` (`src/vfs/session_guard.py:669`). EXECUTED: with the `vid` removed the session's next write was refused, and with it kept the write landed, which is what the text and `test_a_body_not_handed_over_leaves_no_stamp` want. The saved probe passes because its sketch hands over the row with its `vid`. An empty part, from a `start` at or past the end, also moved the stamp and showed nothing (EXECUTED). Fix text, in place of "After decision 9 has cut the answer, the rows that still hold their `content`, and the verb's own errors, are given to": "The rows whose `content` decision 9 hands over, each as the verb answered it and so with its `vid`, and the verb's own errors, are given to". Add after that sentence: "A part of no bytes, of a file that is not empty, is not among them, since it shows nothing." The test gains a `start` past the end, after which the write is refused.
+
+**L11. `windows: DoorRouter | None` cannot be handed to `CallerFiles`, whose `windows` is the shell's `Router`** (decision 5). "`CallerFiles` keeps its narrower types" is true of `router` and false of `windows`: `Router` is the wider protocol, with `_shell_words_held`, `traverse` and others. EXECUTED: `ty` answered "protocol `DoorRouter` is not assignable to protocol `Router`", and took the same call with `windows: ProgramRouter | None`. The disposition's reason is also wrong, as was round 1's hint: `Router.read` does name `range` (`src/vfs/shell/invocation.py:115`), and what the door cannot meet is its required `columns`. Fix text for decision 5, in place of its last sentence: "`CallerFiles` keeps `router: ProgramRouter`, and its `windows` (part 4 decision 8) becomes `ProgramRouter | None`, since only `read` is called on it and a `DoorRouter` is no shell `Router`. The closure hands the same two objects as before." Under "Earlier decisions this reverses", one bullet: "`src/vfs/programs/caller_files.py`, part 4 decisions 8 and 25: the type of `windows` (decision 5). No behaviour and no test moves; `ty` holds it." That section's opening then says "parts 4, 5 and 6", and Scope's "In" names the file.
+
+**L12. The opening paragraph is out of date.** It says that the rewrite is not reviewed and that the review is of the earlier text. Fix text: "It was reviewed in two rounds on 2026-12-22, and [the review](reviews/part-13-spec-review.md) holds each finding and what was done about it."
+
+Not reached: Postgres, and a build over parts 3 to 6, as in round 1.
+
+Disposition of round 2, on 2026-12-22: L10, L11 and L12 were applied with their fix text.
+
 ## Verdict
 
-2026-12-22, round 1, on the uncommitted draft over `14eed554`: Not yet: H1 and H2, and M1, M2 and M3.
+2026-12-22, round 2, on the amended draft over `14eed554`: Fit to build. L10, L11 and L12 are write-ins, to be put in the text before the build, and need no round. Round 1's verdict was "Not yet: H1 and H2, and M1, M2 and M3", and all five are closed.

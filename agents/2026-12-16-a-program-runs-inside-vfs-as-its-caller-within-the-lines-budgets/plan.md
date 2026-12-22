@@ -132,12 +132,12 @@ What follows, decided in part 9 unless another part is named:
 | [5](part-5-a-run-is-bounded-by-the-lines-budgets.md) | A run is bounded: work, time, memory, output, file calls and input. | rewritten 2026-12-22, reviewed twice |
 | [6](part-6-exec-of-a-wasiverse-word-runs-it-as-the-caller-and-a-line-can-type-the-word.md) | Every downloaded program's words are entries of `/bin`, and `exec` of one runs it. | rewritten 2026-12-22, reviewed twice; it absorbs part 7 |
 | [7](part-7-every-wasiverse-word-is-listed-in-bin-with-its-manual.md) | Withdrawn on 2026-12-22. Its outcome is met by spec 5 as built and part 6. | kept as a record |
-| [8](part-8-each-name-has-one-home-and-sed-leaves-the-shell.md) | Each name has one home, and `sed` leaves the shell. | 2026-12-18 |
+| [8](part-8-each-name-has-one-home-and-sed-leaves-the-shell.md) | Each name has one home, and `sed` leaves the shell. | rewritten 2026-12-22 |
 | [9](part-9-python3-runs-a-script-with-numpy-and-pandas-and-one-stored-file-imports-another.md) | `python3` runs as a fork of the image, and one stored file imports another. | revised 2026-12-22, reviewed twice |
 | [10](part-10-a-script-whose-first-line-names-a-wasiverse-word-runs-by-that-word.md) | A script whose first line names `python3`, `node`, `perl` or `awk` runs by that word. | rewritten 2026-12-22, reviewed twice |
 | [11](part-11-node-runs-a-javascript-program-and-one-stored-file-imports-another.md) | `node` and `bun` run a JavaScript program, and one stored file imports another. | rewritten 2026-12-22, reviewed twice |
 | [12](part-12-exec-of-a-stored-webassembly-module-runs-it.md) | `exec` of a stored WebAssembly module runs it, where the application allows it. | rewritten 2026-12-22 |
-| [13](part-13-a-program-calls-a-verb-directly-through-the-door.md) | A program calls a verb directly, such as `search`. | rewritten 2026-12-22 |
+| [13](part-13-a-program-calls-a-verb-directly-through-the-door.md) | A program calls a verb directly, such as `search`. | rewritten 2026-12-22, reviewed twice |
 | [14](part-14-a-program-that-needs-an-approval-is-stopped-asked-about-and-continues.md) | A program that needs an approval is stopped, asked about, and continues. | 2026-12-18 |
 
 Parts 2 to 6, 9 and 11 are the core: the 0.1.0 promise is false without any of them. Parts 8, 10, 12, 13 and 14 are the full size.
