@@ -257,7 +257,11 @@ def differing(
 
 @dataclass(frozen=True, slots=True)
 class ToolExecRuntime:
-    """Kernel-owned execution runtime passed into :func:`answer_bin_exec`."""
+    """Kernel-owned execution runtime passed into :func:`answer_bin_exec`.
+
+    ``closed_run`` answers the refusal of a closed file system, or ``None`` while it is open. It is asked
+    just before a tool's body is entered, since a close may land while the call waits for a place.
+    """
 
     fs: VerbHost
     places: ToolPlaces
@@ -269,6 +273,7 @@ class ToolExecRuntime:
     stat_file: StatFile
     read_file: ReadFile
     run_word: WordRun
+    closed_run: Callable[[], Run | None]
 
 
 class LeftToolTasks:
@@ -519,10 +524,16 @@ async def answer_bin_exec(
             body_awaitable: Any = None
             if not entry.descriptor.is_async:
                 on_plain_done = lifecycle.end_soon if lifecycle is not None else None
+
+                def _enter_plain_body() -> _BodyOutcome:
+                    if (closed := runtime.closed_run()) is not None:
+                        return _BodyOutcome(converted=_ConvertedRun(closed))
+                    return _run_plain_body(entry, found.face, body_kwargs, on_plain_done)
+
                 try:
                     plain_out = await run_in_tool_thread(
                         runtime.places,
-                        partial(_run_plain_body, entry, found.face, body_kwargs, on_plain_done),
+                        _enter_plain_body,
                         deadline,
                         logger=_tools_log,
                         on_drop=_drop_plain_outcome,
@@ -544,6 +555,8 @@ async def answer_bin_exec(
                         )
                     return _converted_to_streams(plain_out.converted)
                 body_awaitable = plain_out.awaitable
+            elif (closed := runtime.closed_run()) is not None:
+                return _streams_of(closed)
 
             return await _run_async_and_convert(
                 entry,

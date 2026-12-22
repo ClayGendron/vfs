@@ -4073,7 +4073,7 @@ class AsyncVirtualFileSystem(Kernel):
 
             async def _admit_exec(policy_call: Mapping[str, object]) -> Run | None:
                 admitted = await self._admit("exec", Run, policy_call, plan=())
-                return admitted.answer
+                return self._closed_run() if admitted.answer is None else admitted.answer
 
             async def _stat_file(target: str) -> Rows[EntryRow]:
                 return await self.stat(target, authority=who)
@@ -4155,6 +4155,7 @@ class AsyncVirtualFileSystem(Kernel):
                 stat_file=_stat_file,
                 read_file=_read_file,
                 run_word=_run_word,
+                closed_run=self._closed_run,
             )
             return await answer_bin_exec(
                 selected,
@@ -4198,6 +4199,7 @@ class AsyncVirtualFileSystem(Kernel):
         The caller's ``stat`` of the path is the judgement, and a caller below ``read`` is refused; the
         mark is then read as the system. A marked entry whose function this process does not hold is 126.
         The ``stat`` is the storage's, asked under the exec's own call: no policy is asked and no call is logged.
+        A file system closed while either is awaited is refused as closed, so a closed storage is not opened again.
         """
         storage = root_mount.storage
         if not isinstance(storage, SupportsToolEntries):
@@ -4218,7 +4220,14 @@ class AsyncVirtualFileSystem(Kernel):
             who = caller_for(authority, self._default_authority, op="exec")
             kind = ErrorKind.unauthenticated if who.is_anonymous else ErrorKind.permission_denied
             return run_of(refused("exec", classified(kind, full, detail="requires read")))
-        stored = await storage.stored_tools([str(full)])
+        if (closed := self._closed_run()) is not None:
+            return closed
+        try:
+            stored = await storage.stored_tools([str(full)])
+        except TransportError as exc:
+            stored = classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")
+        if (closed := self._closed_run()) is not None:
+            return closed
         if isinstance(stored, ResultError):
             return run_of(refused("exec", stored))
         entry = stored.get(str(full))
@@ -4226,6 +4235,10 @@ class AsyncVirtualFileSystem(Kernel):
             return None
         found = self._catalogue.entries.get(full[len(BIN_HEAD) + 1 :])
         return _tool_not_here(full, _NOT_IN_THIS_PROCESS) if found is None else found
+
+    def _closed_run(self) -> Run | None:
+        """The refusal an ``exec`` answers once ``close()`` has emptied the mount table, or ``None`` before that."""
+        return None if self._mounts else run_of(refused("exec", closed_error()))
 
     async def _exec_script_streams(
         self,

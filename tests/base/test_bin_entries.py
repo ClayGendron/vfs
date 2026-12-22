@@ -9,6 +9,8 @@ import pytest
 from sqlalchemy import select
 
 import vfs.base as base_module
+import vfs.catalogue as catalogue_module
+import vfs.offload as offload_module
 from tests.support.base_doubles import RecorderStorage
 from vfs import (
     AsyncVirtualFileSystem,
@@ -25,9 +27,10 @@ from vfs import (
 from vfs.authority import Principal
 from vfs.base import TOOLS_RETRY_SECONDS
 from vfs.catalogue import differing, shipped_catalogue
+from vfs.deadline import Deadline
 from vfs.models.version import measure_text
 from vfs.paths import Path
-from vfs.results import ErrorKind, ResultError, classified, refused
+from vfs.results import ErrorKind, ResultError, Run, Severity, classified, refused
 from vfs.shell import run_line
 from vfs.storage import SupportsToolEntries, TransportError
 from vfs.storage.backends.sqlite import SQLiteStorage
@@ -927,4 +930,132 @@ async def test_a_move_or_copy_to_bin_on_a_root_that_keeps_no_tools_is_refused() 
     ):
         assert [error.kind for error in answer.errors] == [ErrorKind.invalid]
         assert "no tool is kept" in answer.errors[0].message
+    await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# A close that overtakes exec, and a transport that fails under it
+# ---------------------------------------------------------------------------
+
+
+class _ClosesUnder(InMemoryStorage):
+    """A root whose method named by ``closes_at`` closes its file system once it has its answer."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fs: AsyncVirtualFileSystem | None = None
+        self.closes_at: str | None = None
+        self.late_reads = 0
+
+    async def _close_after(self, method: str) -> None:
+        if self.fs is not None and self.closes_at == method:
+            await self.fs.close()
+
+    async def stat(self, **kwargs):
+        answer = await super().stat(**kwargs)
+        await self._close_after("stat")
+        return answer
+
+    async def stored_tools(self, paths):
+        if self.fs is not None and not self.fs.mounts():
+            self.late_reads += 1
+        answer = await super().stored_tools(paths)
+        await self._close_after("stored_tools")
+        return answer
+
+
+async def _closing_file_system() -> tuple[AsyncVirtualFileSystem, _ClosesUnder, list[str]]:
+    """A started file system that holds a plain tool, an async tool and a stored script, and the bodies entered."""
+    storage, entered = _ClosesUnder(), []
+
+    @tool
+    def plain() -> str:
+        """A plain tool."""
+        entered.append("plain")
+        return "ran"
+
+    @tool
+    async def awaited(text: str = "") -> str:
+        """An async tool."""
+        entered.append("awaited")
+        return "ran"
+
+    fs = AsyncVirtualFileSystem(storage=storage, permissions="read_write")
+    fs.add_tool(plain)
+    fs.add_tool(awaited)
+    assert (await fs.write(path="/bin/hi", content="echo hi", executable=True, authority=SYSTEM)).success
+    storage.fs = fs
+    return fs, storage, entered
+
+
+def _closed(ran: Run) -> bool:
+    """Whether *ran* is the refusal of a closed file system, and nothing of the call was printed."""
+    kinds = [error.kind for error in ran.errors]
+    return (ran.exit_code, ran.stdout, kinds) == (126, "", [ErrorKind.backend_unavailable]) and (
+        "the filesystem is closed" in ran.errors[0].message
+    )
+
+
+@pytest.mark.parametrize("name", ["plain", "awaited", "echo", "hi"])
+@pytest.mark.parametrize("closes_at", ["stat", "stored_tools"])
+async def test_a_close_while_exec_reads_the_entry_is_refused_as_closed(closes_at: str, name: str) -> None:
+    fs, storage, entered = await _closing_file_system()
+    storage.closes_at = closes_at
+    assert _closed(await fs.exec(f"/bin/{name}", []))
+    assert entered == []
+    assert storage.late_reads == 0
+
+
+@pytest.mark.parametrize("words", [["plain"], ["awaited"], ["echo", "x"], ["plain", "--help"], ["echo", "--help"]])
+async def test_a_close_while_a_policy_is_asked_is_refused_as_closed(words: list[str]) -> None:
+    fs, _storage, entered = await _closing_file_system()
+
+    @policy
+    async def closes(step: Step) -> Decision:
+        await fs.close()
+        return Decision.allow()
+
+    fs.add_policy(closes)
+    assert _closed(await fs.exec(f"/bin/{words[0]}", words[1:]))
+    assert entered == []
+
+
+@pytest.mark.parametrize("name", ["plain", "awaited"])
+async def test_a_close_while_a_call_waits_for_a_tool_place_enters_no_body(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setattr(offload_module, "TOOL_WORKERS", 1)
+    if name == "awaited":  # an async body takes no place, so its call waits for the place of its check
+        monkeypatch.setattr(catalogue_module, "TOOL_CHECK_OFFLOAD_VALUES", 1)
+    fs, _storage, entered = await _closing_file_system()
+    places = fs._tool_places
+    assert await places.acquire(Deadline.never())
+    running = asyncio.create_task(fs.exec(f"/bin/{name}", []))
+    while not places.waiting_count and not running.done():
+        await asyncio.sleep(0)
+    await fs.close()
+    places.release()
+    assert _closed(await running)
+    assert entered == []
+
+
+async def test_a_transport_that_fails_under_the_read_of_the_mark_is_backend_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.stat("/bin", authority=SYSTEM)).success
+
+    async def dead(paths):
+        raise TransportError("down")
+
+    monkeypatch.setattr(spied.storage, "stored_tools", dead)
+    ran = await fs.exec("/bin/shout", ["--text", "x"], authority=SYSTEM)
+    assert (ran.exit_code, [error.kind for error in ran.errors]) == (126, [ErrorKind.backend_unavailable])
+    assert "the transport failed: down" in ran.errors[0].message
+    line = await fs.cli("shout --text x; echo after")
+    assert line.stdout == "after\n"
+    assert line.stderr == "bash: line 1: shout: Input/output error\n"
+    assert [(error.kind, error.severity) for error in line.errors] == [
+        (ErrorKind.backend_unavailable, Severity.warning)
+    ]
     await fs.close()
