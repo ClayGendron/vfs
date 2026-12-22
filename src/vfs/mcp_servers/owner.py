@@ -663,23 +663,27 @@ class ServerOwner:
                     self._carrier.resume()
                 self._stream_refused = False
                 connect_deadline = Deadline.after(MCP_CONNECT_MS / 1000.0)
-                client = None
+                client, settled = None, False
                 try:
                     async with contextlib.AsyncExitStack() as stack:
                         client = await self._connect_and_walk_initial(stack, connect_deadline, initial=initial)
+                        settled = True
                         if client is not None:
                             initial = False
                             await self._serve_connected(client, gen)
-                except asyncio.CancelledError:
-                    if not self._stopped:
-                        raise
                 except BaseException as exc:
-                    if not self._stopped and _all_cancelled(exc):
-                        raise
                     if not self._stopped:
+                        if _all_cancelled(exc):
+                            if self._initial_ready is not None and not self._initial_ready.done():
+                                self._initial_ready.cancel()
+                            raise
                         # A connection that served is tried again at once; a failed one keeps the wait it set.
                         if client is not None:
                             self._next_reconnect_at = 0.0
+                        elif not settled:
+                            # The SDK cancelled the first walk for a fault of its transport, which is raised here.
+                            refused = self._carrier is not None and self._stream_refused
+                            self._fail_connect(exc, "connect", initial=initial, refused=refused)
                         _log.warning("mcp server %s: connection lost", self._name)
                 finally:
                     self._connected = False
@@ -722,29 +726,15 @@ class ServerOwner:
                 snap = self._shelve(walked)
         except BaseException as exc:
             self._active_connect_scope = None
-            if self._stopped or isinstance(exc, asyncio.CancelledError):
+            if self._stopped:
                 if self._initial_ready is not None and not self._initial_ready.done():
-                    if self._stopped:
-                        self._initial_ready.set_exception(RuntimeError("MCP server owner stopped"))
-                    else:
-                        self._initial_ready.cancel()
-                if isinstance(exc, asyncio.CancelledError) and not self._stopped:
-                    raise
+                    self._initial_ready.set_exception(RuntimeError("MCP server owner stopped"))
                 return None
-            if initial:
-                refused = self._carrier is not None and (obs.status_code == 401 or self._stream_refused)
-                self._credential_refused = refused
-                err = classify_connect_error(self._name, self._target, phase, exc, credential_refused=refused)
-                if self._initial_ready is not None and not self._initial_ready.done():
-                    self._initial_ready.set_exception(err)
-                return None
-            # Reconnect failure: advance exponential backoff.
-            now = _now()
-            self._next_reconnect_at = now + (self._backoff_ms / 1000.0)
-            self._backoff_ms = min(self._backoff_ms * 2, _BACKOFF_MAX_MS)
-            self._reconnecting = False
-            if self._reconnect_waiter is not None and not self._reconnect_waiter.done():
-                self._reconnect_waiter.set_result(False)
+            if isinstance(exc, asyncio.CancelledError):
+                # Whose cancellation it is shows once the client is left: the SDK's comes out as the fault it had.
+                raise
+            refused = self._carrier is not None and (obs.status_code == 401 or self._stream_refused)
+            self._fail_connect(exc, phase, initial=initial, refused=refused)
             return None
         finally:
             obs.clear_body()
@@ -762,6 +752,20 @@ class ServerOwner:
         if self._reconnect_waiter is not None and not self._reconnect_waiter.done():
             self._reconnect_waiter.set_result(True)
         return client
+
+    def _fail_connect(self, exc: BaseException, phase: str, *, initial: bool, refused: bool) -> None:
+        """Answer who waits for a connect that failed, and after a failed reconnect set the wait before the next."""
+        if initial:
+            self._credential_refused = refused
+            err = classify_connect_error(self._name, self._target, phase, exc, credential_refused=refused)
+            if self._initial_ready is not None and not self._initial_ready.done():
+                self._initial_ready.set_exception(err)
+            return
+        self._next_reconnect_at = _now() + (self._backoff_ms / 1000.0)
+        self._backoff_ms = min(self._backoff_ms * 2, _BACKOFF_MAX_MS)
+        self._reconnecting = False
+        if self._reconnect_waiter is not None and not self._reconnect_waiter.done():
+            self._reconnect_waiter.set_result(False)
 
     async def _serve_connected(self, client: Any, generation: int) -> None:
         subtasks: set[asyncio.Task[None]] = set()

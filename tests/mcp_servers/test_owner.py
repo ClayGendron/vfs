@@ -2052,6 +2052,27 @@ async def test_a_reconnect_whose_first_walk_fails_leaves_its_client_at_once(monk
         await fs.close()
 
 
+async def test_a_first_walk_that_dies_in_the_transport_is_a_failed_connect(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("vfs.deadline.monotonic", lambda: now[0])
+    server = RecordingServer()
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    path = f"/mcp/maps/resources/{resource_id_of(RESOURCE_URI)}"
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("maps", "https://maps.example/mcp")
+        server.override["resources/read"] = server.override["tools/list"] = _goes_away
+        # The clock stands still, so past the first reconnect every read is inside the wait it set.
+        for _ in range(4):
+            answer = await asyncio.wait_for(fs.read(path, authority=Authority.system()), timeout=5.0)
+            assert [found.kind for found in answer.errors] == [ErrorKind.backend_unavailable]
+        assert len(server.rpc_seen("initialize")) == 2, "one connect, and one reconnect that failed"
+        with pytest.raises(ConnectionError, match="other: could not be reached"):
+            await fs.add_mcp("other", "https://other.example/mcp")
+    finally:
+        await fs.close()
+
+
 async def test_a_failed_reconnect_keeps_its_wait_when_leaving_its_client_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
