@@ -1959,3 +1959,31 @@ fn a_script_reads_what_the_line_has_written_to_a_file_it_still_has_open() {
         );
     }
 }
+
+#[test]
+fn help_and_man_know_no_word_the_caller_does_not_hold() {
+    let mut host = world();
+    let mut cfg = config(&host, Limits::default());
+    cfg.refused_builtins = vec!["cd".to_owned(), "eval".to_owned()];
+    let script = concat!(
+        "help cd; echo h=$?; man cd; echo m=$?; help eval; echo e=$?; help -d cd pwd; echo d=$?\n",
+        "for word in $(help) $(help -d); do case $word in cd|eval|pwd) echo $word;; esac; done",
+    );
+    let out = host.run(script, cfg);
+    let (stdout, stderr) = (
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    );
+    assert_eq!(
+        stdout,
+        "h=1\nm=16\ne=1\npwd - Print the working directory.\nd=0\npwd\npwd\n"
+    );
+    assert_eq!(
+        stderr,
+        concat!(
+            "bash: line 1: help: no help topics match `cd'.  Try `help' to list the builtins.\n",
+            "No manual entry for cd\n",
+            "bash: line 1: help: no help topics match `eval'.  Try `help' to list the builtins.\n",
+        )
+    );
+}

@@ -18,7 +18,7 @@ mod shell;
 mod system;
 mod text;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::specs::{self, ArgKind, CommandSpec, LongAction, OptForm};
 use crate::syntax::{KEYWORDS, REFUSED};
@@ -32,6 +32,8 @@ pub const DEFAULT_BRAND: &str = "shell";
 pub struct ManualEnv<'a> {
     pub commands: Vec<&'a str>,
     pub builtins: &'a [&'a str],
+    /// The builtins the line's caller does not hold: they have no manual and no listing.
+    pub not_held: &'a BTreeSet<String>,
     pub host_manuals: &'a BTreeMap<String, String>,
     pub host_spellings: &'a BTreeMap<String, String>,
 }
@@ -92,15 +94,15 @@ pub fn entry(name: &str) -> Option<&'static Manual> {
 }
 
 /// The manual of `name` as the line prints it, for a name the line has: a name of its
-/// program table, a builtin of bash, a keyword, or a refused word. Host-provided manuals
-/// supply host-only commands and override crate-shipped manuals.
+/// program table, a keyword, or a builtin of bash or a refused word its caller holds.
+/// Host-provided manuals supply host-only commands and override crate-shipped manuals.
 pub fn manual_of(env: &ManualEnv<'_>, name: &str) -> Option<String> {
     let known = env.commands.contains(&name)
         || env.builtins.contains(&name)
         || KEYWORDS.contains(&name)
         || names_of(Kind::Keywords).any(|word| word == name)
         || names_of(Kind::Refused).any(|word| word == name);
-    if !known {
+    if !known || env.not_held.contains(name) {
         return None;
     }
     let spelled = env.host_spellings.get(name).map_or(name, String::as_str);
@@ -381,7 +383,8 @@ const fn group(file: &'static str, kind: Kind, manuals: &'static [Manual]) -> Gr
 fn headed<'a>(env: &ManualEnv<'a>) -> Vec<(&'static str, Vec<&'a str>)> {
     let commands: Vec<&'a str> = env.commands.clone();
     let mut bash: Vec<&'a str> = vec!["help"];
-    for name in names_of(Kind::Bash) {
+    let held = |name: &&str| !env.not_held.contains(*name);
+    for name in names_of(Kind::Bash).filter(held) {
         if env.builtins.contains(&name) {
             bash.push(name);
         }
@@ -391,7 +394,10 @@ fn headed<'a>(env: &ManualEnv<'a>) -> Vec<(&'static str, Vec<&'a str>)> {
         ("Commands:", commands),
         ("Builtins of bash:", bash),
         ("Keywords:", names_of(Kind::Keywords).collect()),
-        ("Refused by this shell:", names_of(Kind::Refused).collect()),
+        (
+            "Refused by this shell:",
+            names_of(Kind::Refused).filter(held).collect(),
+        ),
     ]
 }
 
