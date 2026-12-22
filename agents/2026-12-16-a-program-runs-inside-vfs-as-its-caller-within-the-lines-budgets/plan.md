@@ -118,6 +118,7 @@ What follows, decided in part 9 unless another part is named:
 - **A program's memory is a budget of its own, 512 MiB by default** (part 5). At the shell's 256 MiB a fork has 19 MiB to work in, and reading 100,000 rows of CSV failed with "out of memory"; at 512 MiB 300,000 rows ran, at a peak of 284 MiB (EXECUTED).
 - **A stored file can no longer stand in for a missing optional dependency of pandas at import.** A stored `pyarrow.py` ran inside `import pandas` with no image and did not run with one (EXECUTED).
 - **The gap of the loop is wasiverse's to close.** The image is copied for each run while Python's interpreter lock is held (READ, wasiverse `crates/wasiverse-py/src/front.rs:684-687`, `crates/wasiverse-core/src/snapshot.rs:125`), so a thread of vfs's own does not help (EXECUTED). It is the first ask below.
+- **Nearly all of a start is setup, not Python** (EXECUTED, `where_a_python_start_spends_its_time`). `print(1)` is 0.6 ms as a turn of an open session, 191 ms as a run with no image and 497 ms as a fork of the every-package image. Almost all of the 191 ms is the check of the program's files, 203 MB read and hashed on every run. The other 306 ms is the image copied whole three times: 182,214 page faults, where one copy makes 60,737. A `print(1)` changes 245 of the image's 60,736 pages, 1.0 MiB, and a small pandas job 4.7 MiB. Asks 1 and 2 below remove both costs, and with them most of a fork's 237 MiB.
 
 ## The parts
 
@@ -190,10 +191,10 @@ The multiplier is the verb call: about 150,000 a day, about 20 a second at peak.
 
 ## What vfs asks of wasiverse
 
-None of these blocks a part. wasiverse is changed by its own work.
+None of these blocks a part. wasiverse is changed by its own work, where 1 and 2 are being fixed as of 2026-12-22. The release that holds them moves part 2's pin, and part 5's and part 9's figures of memory and time are measured again on it.
 
-1. **Share a snapshot's memory between runs instead of copying it under the interpreter lock.** One fork of the every-package image held the event loop for 113 ms and eight for up to 503 ms (EXECUTED).
-2. **Keep a file's digest for each path and stat stamp**, so a Python run does not hash 203 MB each time.
+1. **Map a snapshot copy-on-write into each new instance, as a start with no snapshot already maps Python's own starting memory, so that no start copies it.** Today each start copies the image three times, the first under the interpreter lock: one fork of the every-package image held the event loop for 113 ms and eight for up to 503 ms (EXECUTED). Mapping the image and writing the pages a `print(1)` changes took 0.4 ms outside wasiverse (EXECUTED).
+2. **Check a program's files once for each path and stat stamp in a process**, so a Python run does not read and hash 203 MB each time. The price is that a file altered with its size and times kept is not noticed until the process restarts.
 3. **Let the downloader trust the machine's certificates.** `wasiverse download` failed with `UnknownIssuer` behind a proxy whose certificate the machine trusts; files fetched by other means and handed to `from_dir=` worked (EXECUTED).
 
 ## What is left out, and where it goes
@@ -215,7 +216,7 @@ Settled since 2026-12-18: how vfs depends on wasiverse (an exact pin of the rele
 ## Not checked
 
 - The prototype used a path provider, no session, no budget and one caller, on SQLite in memory. The handle provider of part 3 and the write guard of part 4 were not run on 0.1.0.
-- `perl`, `sqlite3` and `rg` were not downloaded or run.
+- `perl`, `sqlite3` and `rg` were run once each on one trivial program, outside vfs.
 - Everything ran on Linux x86_64 with Python 3.13. macOS and Windows were not run; the change to the shell's engine is the one most worth running there.
 - The parts not revised were read by their decisions' headings and choices, not line by line, so the table above may miss an amendment.
 - The share of verb calls that are runs of a program is not known.
