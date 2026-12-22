@@ -676,6 +676,8 @@ async def test_shadowed_probe_seeks_four_keys_whatever_the_corpus(env_var: str |
     async with _root_storage(env_var, tmp_path) as storage:
         costs = []
         for start, end in ((0, 1_000), (1_000, 8_000)):
+            # The file system of the step before closed the storage it was given.
+            assert (await storage.first_touch()).success
             entries = [Entry(path=Path(f"/docs/f{i:05}.md"), content="x") for i in range(start, end)]
             assert (await storage.write(entries=entries, parents=True)).success
             costs.append(await _shadowed_probe_cost(storage, tmp_path / "root.db"))

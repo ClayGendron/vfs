@@ -3785,22 +3785,22 @@ class TestStoredTrashRetention:
         s = DatabaseStorage(url=url, trash_days=_Days(90))
         assert type(s._host.trash_days) is int and s._host.trash_days == 90
 
-        # set_trash_days() + close() + revive must not emit a spurious mismatch warning.
+        # set_trash_days() + close() + start must not emit a spurious mismatch warning.
         with caplog.at_level(logging.WARNING, logger="vfs.storage.backends.database.engine"):
             assert (await s.first_touch()).success is True
             assert (await s.set_trash_days(_Days(30))).success is True
             assert type(s._host.trash_days) is int and s._host.trash_days == 30
             await s.close()
-            assert (await s.stat(path=Path("/"))).success is True
+            assert (await s.first_touch()).success is True
         assert [r for r in caplog.records if "trash_days" in r.getMessage()] == []
 
-        # A mismatching storage warns at most once across close() + revive cycles.
+        # A mismatching storage warns at most once across close() + start cycles.
         caplog.clear()
         mismatch = DatabaseStorage(url=url, trash_days=0)
         with caplog.at_level(logging.WARNING, logger="vfs.storage.backends.database.engine"):
             assert (await mismatch.first_touch()).success is True
             await mismatch.close()
-            assert (await mismatch.stat(path=Path("/"))).success is True
+            assert (await mismatch.first_touch()).success is True
         mismatch_warnings = [r for r in caplog.records if "trash_days" in r.getMessage()]
         assert len(mismatch_warnings) == 1
         await mismatch.close()

@@ -17,6 +17,16 @@ from vfs import InMemoryStorage, DatabaseStorage
 
 ::: vfs.DatabaseStorage
 
+## Closing a Storage and Starting It Again
+
+A file system closes its root storage when it is closed, and every storage mounted in it that was not added with `owned=False`. You can also close a storage yourself with `await storage.close()`.
+
+**A closed storage stays closed until you start it.** Every call on it is refused with `vfs.unavailable.backend` and opens nothing, so a SQLite database is left as one file, with no `-wal` or `-shm` file beside it. A call that is inside a transaction as the close begins finishes, and the close waits for it. A call that is between two transactions is refused.
+
+To use the same object again, call `await storage.first_touch()`, or make a new storage over the same database. A new `InMemoryStorage` is empty, and so is a closed one that is started again.
+
+A storage object that two file systems hold is closed for both as soon as one of them closes it. Mount it with `owned=False` in the one that must not close it, or give each file system a storage object of its own over the same database.
+
 ## Writing a Storage Backend
 
 `StorageBackend` is what every storage backend has. Optional capability protocols in `vfs.storage` (including `SupportsHistory` and `SupportsAcceptBody`) let backends opt into history listing and system-only body acceptance independently of `SupportsMutation`. A file system calls a backend with paths it has already checked, so a backend's methods take a `ResolvedPair` for a move or a copy and a `ScopeChannel` for the scope of a search.

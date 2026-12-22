@@ -1164,6 +1164,9 @@ class SupportsClose(Protocol):
     contract: ``close`` is idempotent — a second call is a no-op, not an
     error — and dead-peer-tolerant — a wire backend whose peer is already
     gone swallows the transport failure and completes its own teardown.
+    A closed backend stays closed: a verb called after ``close``, or
+    overtaken by it, is answered ``backend_unavailable`` or finishes, and
+    opens nothing again. How its host starts it again is its own to say.
     """
 
     async def close(self) -> None: ...

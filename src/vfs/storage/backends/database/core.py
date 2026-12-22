@@ -53,6 +53,7 @@ from vfs.storage.backends.database.attempts import (
     refuse_statements_of_marked_attempts,
     run_out_of_reach,
 )
+from vfs.storage.backends.database.closing import StorageClosed
 from vfs.storage.backends.database.commits import CommitInDoubt
 from vfs.storage.backends.database.dialects import (
     DialectProfile,
@@ -244,10 +245,13 @@ class EngineCore:
         forever would disguise the bug as an operating condition. A
         commit in doubt is ``unavailable.in_doubt`` and never retryable,
         and a stale snapshot that outlived the retry a retryable
-        ``conflict``. Every branch but the commit in doubt carries the
-        engine's own code in ``vfs.engine_error`` where the driver
-        reports one (``failures.py``).
+        ``conflict``. A session refused because the storage was closed is
+        ``unavailable.backend``, as a closed file system is. Every other
+        branch carries the engine's own code in ``vfs.engine_error``
+        where the driver reports one (``failures.py``).
         """
+        if isinstance(exc, StorageClosed):
+            return classified(ErrorKind.backend_unavailable, detail=str(exc))
         if isinstance(exc, CommitInDoubt):
             detail = f"{context} failed at its commit: {exc.context}"
             return classified(ErrorKind.in_doubt, retryable=False, detail=detail)

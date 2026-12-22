@@ -994,7 +994,10 @@ class AsyncVirtualFileSystem(Kernel):
         storage disposal begins, so no storage is closed under an in-flight start. Each storage that a
         :term:`mount` owns and that has a ``close`` is then closed once, however many mounts hold the
         same object, and so is one whose ``remove_mount`` is still deleting its directory. The storages
-        are closed at the same time, each within ``close_timeout`` seconds. A storage that speaks to a
+        are closed at the same time, each within ``close_timeout`` seconds. A storage lets the
+        transactions running in it end first, so a call in the middle of one finishes, and one that
+        outlasts ``close_timeout`` makes the close raise ``TimeoutError``. A call that asks a storage for
+        more after that is refused as closed, and opens no storage again. A storage that speaks to a
         remote kernel may end its own sessions there, which is a message over the wire. Closing never
         changes the mount table of a remote kernel.
 

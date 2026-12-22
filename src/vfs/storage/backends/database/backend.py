@@ -13,7 +13,8 @@ destroy in ``trash.py``, over the kit in ``serialized.py``; and
     storage = DatabaseStorage(url="sqlite+aiosqlite:///vfs.sqlite")
 
 A storage builds and owns its engine, and ``close()`` disposes it. First touch runs at the
-first routed op or at ``first_touch``, on the caller's loop. Each protocol method runs in one
+first routed op or at ``first_touch``, on the caller's loop. A closed storage refuses every
+verb until its host calls ``first_touch``. Each protocol method runs in one
 session under retry: a retryable outcome restarts it from its first read, and a driver failure
 that escapes retry returns a classified answer, never an exception. A commit whose outcome
 is unknown is never run again: it answers ``vfs.unavailable.in_doubt``, and the caller reads first.
@@ -1841,8 +1842,12 @@ class DatabaseStorage:
     # -------------------------------------------------------------------
 
     async def first_touch(self) -> Outcome:
-        """Provision-or-verify now instead of at the first routed op."""
-        if (refusal := await self._host.ensure_ready()) is not None:
+        """Provision-or-verify now instead of at the first routed op; on a closed storage, start it again.
+
+        A storage that ``close()`` has closed answers every verb
+        ``vfs.unavailable.backend`` until this is called.
+        """
+        if (refusal := await self._host.start()) is not None:
             return Outcome(ops=("first_touch",), errors=[refusal])
         return Outcome(ops=("first_touch",))
 
@@ -1988,6 +1993,10 @@ class DatabaseStorage:
         return report, list(reclaimed.errors)
 
     async def close(self) -> None:
+        """Refuse every later verb, wait for the transactions in hand, and dispose the engine.
+
+        ``first_touch()`` starts the storage again; a verb never does.
+        """
         await self._host.close()
 
     # -------------------------------------------------------------------
