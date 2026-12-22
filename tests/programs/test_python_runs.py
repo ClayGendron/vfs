@@ -14,11 +14,12 @@ from typing import TYPE_CHECKING, Any, Final
 import pytest
 
 from tests.support.caller_files import ANN, CAROL, SYSTEM, body_of, granted, put
+from tests.support.stored_databases import PRAGMAS, database_of, saved_first
 from vfs import AsyncVirtualFileSystem, Decision, Step, policy
 from vfs.result_errors import ErrorKind
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterable
 
     from vfs import Authority
     from vfs.results import Run
@@ -260,6 +261,104 @@ print(open("open.txt").read())
     assert [(error.kind, str(error.path)) for error in ran.errors] == [
         (ErrorKind.permission_denied, "/work/closed.txt")
     ]
+
+
+# ---------------------------------------------------------------------------
+# A stored SQLite database
+# ---------------------------------------------------------------------------
+
+DATABASE: Final = "/work/t.db"
+READS: Final = "import sqlite3; print([a for a, in sqlite3.connect('t.db', timeout=0).execute('select a from t')])"
+"""Each value of column ``a``, by a plain ``connect`` that asks for the lock once and does not wait five seconds."""
+READS_UNCHANGING: Final = READS.replace("'t.db', timeout=0", "'file:t.db?immutable=1', uri=True")
+READS_BY_PANDAS: Final = """
+import sqlite3, pandas
+print(pandas.read_sql("select a from t", sqlite3.connect("t.db"))["a"].tolist())
+"""
+
+
+def _opened(pragmas: Iterable[str] = PRAGMAS) -> str:
+    """The lines that open the stored database as ``db`` and run *pragmas* on it first, as the page has them."""
+    return "\n".join(["import sqlite3", "db = sqlite3.connect('t.db')", *(f"db.execute({p!r})" for p in pragmas), ""])
+
+
+async def _refused_to_sql(fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch, pragmas: Iterable[str]) -> bytes:
+    """ann's ``to_sql`` after *pragmas*, refused since carol saves the row 100 in front of it; the bytes she saved."""
+    await put(fs, DATABASE, database_of("create table t(a)", "insert into t values (1)"))
+    code = "import pandas; pandas.DataFrame({'a': [9]}).to_sql('t', db, if_exists='append', index=False)"
+    async with saved_first(fs, DATABASE, monkeypatch) as theirs:
+        lost = await _python(fs, "-c", _opened(pragmas) + code)
+    assert (lost.exit_code, "disk I/O error" in lost.stderr) == (1, True), lost
+    assert (ErrorKind.conflict, DATABASE) in [(error.kind, str(error.path)) for error in lost.errors]
+    assert await body_of(fs, DATABASE) == theirs
+    return theirs
+
+
+async def test_a_refused_to_sql_leaves_no_journal_to_undo_the_other_callers_save(
+    fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards the advice of the page: with the pragmas first, a later read finds the other caller's row."""
+    await _refused_to_sql(fs, monkeypatch, PRAGMAS)
+    assert await _names(fs, "/work") == {"t.db"}
+    assert await _printed(fs, "-c", READS_BY_PANDAS) == "[1, 100]\n"
+
+
+async def test_without_the_pragmas_read_sql_erases_another_callers_save(
+    fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Holds a harm that stands today, and no promise: when it goes red, the page's warning of it can go too."""
+    theirs = await _refused_to_sql(fs, monkeypatch, ())
+    assert await _names(fs, "/work") == {"t.db", "t.db-journal"}
+    assert await _printed(fs, "-c", READS_UNCHANGING) == "[1, 100]\n"
+    assert await body_of(fs, DATABASE) == theirs
+    assert await _printed(fs, "-c", READS_BY_PANDAS) == "[1]\n"
+    assert await body_of(fs, DATABASE) != theirs
+
+
+async def test_a_script_that_quits_in_a_large_transaction_leaves_the_database_whole(
+    fs: AsyncVirtualFileSystem,
+) -> None:
+    """Guards the second pragma of the page: ``os._exit`` closes no file, and half of the change was then saved."""
+    rows = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 60000) "
+    filled = database_of("create table t(a)", f"{rows} insert into t select i || hex(randomblob(60)) from n")
+    await put(fs, DATABASE, filled)
+    ran = await _python(fs, "-c", _opened() + "db.execute('update t set a = a || 1'); import os; os._exit(0)")
+    assert ran.exit_code == 0, ran
+    assert await body_of(fs, DATABASE) == filled
+
+
+@pytest.mark.programs("sqlite3")
+async def test_a_script_stopped_in_a_transaction_leaves_a_lock_that_rmdir_takes_away(python_image: str) -> None:
+    """Holds each sentence of the page on ``t.db.lock``; when wasiverse leaves none, this goes red and they can go."""
+    fs = AsyncVirtualFileSystem(python_image=python_image, shell_budgets={"fuel": 2_000_000_000})
+    await put(fs, DATABASE, database_of("create table t(a)", "insert into t values (1)"))
+    stopped = await _python(fs, "-c", _opened() + "db.execute('insert into t values (9)')\nwhile True: pass")
+    assert (stopped.exit_code, stopped.errors[0].data) == (137, {"budget": "fuel", "limit": 2_000_000_000}), stopped
+    assert await _names(fs, "/work") == {"t.db", "t.db.lock"}
+    locked = await _python(fs, "-c", READS)
+    assert (locked.exit_code, "database is locked" in locked.stderr) == (1, True), locked
+    assert await _printed(fs, "-c", READS_UNCHANGING) == "[1]\n"
+    heedless = await fs.cli("cd /work; sqlite3 t.db 'insert into t values (2)'; ls", authority=ANN)
+    assert (heedless.exit_code, heedless.stdout) == (0, "t.db\nt.db.lock\n"), heedless
+    assert (await fs.cli("rmdir /work/t.db.lock", authority=ANN)).exit_code == 0
+    assert await _printed(fs, "-c", READS) == "[1, 2]\n"
+    assert await _names(fs, "/work") == {"t.db"}
+    await fs.close()
+
+
+async def test_a_database_in_a_folder_the_caller_may_only_read_is_read_as_unchanging(
+    fs: AsyncVirtualFileSystem,
+) -> None:
+    before = database_of("create table t(a)", "insert into t values (1)")
+    await put(fs, DATABASE, before)
+    await granted(fs, work="read", bin="read")
+    plain = await _python(fs, "-c", READS)
+    assert (plain.exit_code, "database is locked" in plain.stderr) == (1, True), plain
+    assert {(error.kind, str(error.path)) for error in plain.errors} == {
+        (ErrorKind.permission_denied, f"{DATABASE}.lock")
+    }
+    assert await _printed(fs, "-c", READS_UNCHANGING) == "[1]\n"
+    assert (await body_of(fs, DATABASE), await _names(fs, "/work")) == (before, {"t.db"})
 
 
 # ---------------------------------------------------------------------------

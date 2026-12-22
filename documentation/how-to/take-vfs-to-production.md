@@ -183,7 +183,7 @@ vfs serve --transport stdio --as alice \
 
 **Run the command as the user the application runs as.** An image made by another user is refused, root's included. So is one that others may write, one behind a symbolic link, and one in a folder that others may write. Whoever writes the image writes code that runs with the rights of every caller of Python, so keep the file as the command made it.
 
-**Make it again when you upgrade VFS or download the programs again.** An image that another release made is refused.
+**Make it again when you upgrade VFS or download the programs again.** An image that another release made is refused. Each process reads the file once, so restart the application after you make the file again.
 
 **Without a file, or with one that is refused, the first run of Python makes an image in memory.** Each process then pays about ten seconds, against a second to load the file, and the runs that wait for it hold their places. Your log has one `WARNING` on the logger `vfs.programs.image` that says why. If no image can be made, a caller is answered `vfs.unavailable` and 126, the log gives the cause, and the next run tries again.
 

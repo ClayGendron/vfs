@@ -38,10 +38,12 @@ class Handed(NamedTuple):
 
 
 class ImageDouble:
-    """What stands for an image of Python: how much memory it holds, and what its check raises."""
+    """What stands for an image of Python: its memory, the program it was made from, and what its check raises."""
 
-    def __init__(self, memory_bytes: int = 1 << 20, *, refused: Exception | None = None) -> None:
-        self.origin = SimpleNamespace(memory_bytes=memory_bytes)
+    def __init__(
+        self, memory_bytes: int = 1 << 20, *, program: str = "python", refused: Exception | None = None
+    ) -> None:
+        self.origin = SimpleNamespace(memory_bytes=memory_bytes, program=program)
         self._refused = refused
 
     def check(self) -> None:
@@ -50,10 +52,17 @@ class ImageDouble:
 
 
 class ImageWork(NamedTuple):
-    """One load or one making of an image: the thread it ran on, and what it was asked."""
+    """One load or one making of an image: what it was asked, and the thread it ran on."""
 
-    thread: str
     asked: Any
+    thread: str
+    daemon: bool
+
+    @classmethod
+    def here(cls, asked: Any) -> ImageWork:
+        """The work *asked* of the thread that calls."""
+        thread = threading.current_thread()
+        return cls(asked, thread.name, thread.daemon)
 
 
 class ProgramDouble:
@@ -79,11 +88,11 @@ class ProgramDouble:
         return await self.act(run)
 
     def make_snapshot(self, program: str, **asked: Any) -> ImageDouble:
-        self.makings.append(ImageWork(threading.current_thread().name, (program, asked)))
+        self.makings.append(ImageWork.here((program, asked)))
         return self.make()
 
     def load(self, path: str) -> ImageDouble:
-        self.loads.append(ImageWork(threading.current_thread().name, path))
+        self.loads.append(ImageWork.here(path))
         return self.read()
 
 
@@ -93,7 +102,7 @@ def completed(**changes: Any) -> Completed:
     return Completed(**{**plain, **changes})
 
 
-def raising(error: Exception) -> Callable[[], ImageDouble]:
+def raising(error: BaseException) -> Callable[[], ImageDouble]:
     """A ``make`` or a ``read`` that raises *error* each time."""
 
     def refused() -> ImageDouble:

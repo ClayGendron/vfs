@@ -29,7 +29,7 @@ from concurrent.futures import Future
 from pathlib import Path as FsPath
 from typing import TYPE_CHECKING, Final
 
-from wasiverse import NotDownloaded, Snapshot
+from wasiverse import NotDownloaded, Snapshot, SnapshotMismatch
 
 from vfs.programs.store import shared_wasiverse
 
@@ -89,8 +89,8 @@ async def python_image(path: str | None) -> Snapshot:
     """The image in the file at *path*, or one made in memory where there is none or it is refused.
 
     The first call of a process starts the load, and every other call waits for the same one. A cancelled wait
-    leaves the load running. A load that fails raises in each call then waiting and is forgotten, so the next call
-    tries again.
+    leaves the load running. A load that fails, or that cannot start, raises in each call then waiting and is
+    forgotten, so the next call tries again.
     """
     image = None if path is None else await asyncio.wrap_future(_shared(path, lambda: _loaded(path)))
     if image is None:
@@ -105,14 +105,23 @@ async def python_image(path: str | None) -> Snapshot:
 
 
 def _shared(key: str | None, work: Callable[[], Snapshot | None]) -> Future[Snapshot | None]:
-    """The one future of *key*, whose *work* starts now on a thread of its own where none has."""
+    """The one future of *key*, whose *work* starts now on a thread of its own where none has.
+
+    Raises ``RuntimeError`` where the machine can start no thread; nothing is then kept, and the log says so.
+    """
     with _lock:
         future = _images.get(key)
         if future is None:
-            future = _images[key] = Future()
+            future = Future()
             # Running from the start, so a waiter's cancel never reaches the work or another waiter.
             future.set_running_or_notify_cancel()
-            threading.Thread(target=_settle, args=(key, future, work), name=IMAGE_THREAD, daemon=True).start()
+            try:
+                threading.Thread(target=_settle, args=(key, future, work), name=IMAGE_THREAD, daemon=True).start()
+            except RuntimeError as exc:
+                logger.warning("the image of Python could not be made: %s: %s", type(exc).__name__, exc)
+                raise
+            # Kept once its thread runs: a future that nothing settles would hold every later run.
+            _images[key] = future
         return future
 
 
@@ -131,10 +140,17 @@ def _settle(key: str | None, future: Future[Snapshot | None], work: Callable[[],
 
 
 def _loaded(path: str) -> Snapshot | None:
-    """The image saved at *path*, or ``None`` where wasiverse refuses it, at the load or as another release's."""
+    """The image of Python saved at *path*, or ``None`` where the file is refused.
+
+    Wasiverse refuses it at the load or as another release's, and vfs refuses one made from another program.
+    """
     try:
         image = Snapshot.load(path)
         image.check()
+        # The check compares an image with the program that made it, whichever that was.
+        if image.origin.program != "python":
+            msg = f"it was made from {image.origin.program!r} and not from 'python'"
+            raise SnapshotMismatch(msg)
     except (ValueError, OSError) as exc:
         logger.warning("the image of Python was not loaded, so one is made in memory: %s; %s", exc, _ADVICE)
         return None

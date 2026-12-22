@@ -113,6 +113,23 @@ An error prints Python's own traceback. The paths in it are yours and those of P
 
 A run has the memory the host gives a program, 512 MiB by default, and the image takes 237 MiB of it before the script begins. A script that needs more than what is left ends with a `MemoryError` or with status 137.
 
+### Python and a Stored Database
+
+**Warning: a script can erase another caller's save of a stored SQLite database, with status 0 and no warning, unless each script that writes it runs two pragmas first.** Run them on the connection before anything else, and hand that connection to pandas:
+
+```python
+db = sqlite3.connect("t.db")
+db.execute("pragma journal_mode=memory")
+db.execute("pragma cache_spill=off")
+frame.to_sql("t", db, if_exists="append", index=False)
+```
+
+[A Stored Database](#a-stored-database) says what goes wrong without them, and what to do about a refused save and a journal that was left.
+
+**To read a stored database, open it as one that does not change**: `sqlite3.connect("file:t.db?immutable=1", uri=True)`. That works in a folder you may only read, where a plain `connect` ends in "database is locked", and it writes nothing.
+
+**A script stopped in the middle of a transaction leaves a folder, `t.db.lock`, and every later script is told "database is locked".** When no script is using the database, remove it with `rmdir t.db.lock`. The `sqlite3` word does not look at that lock.
+
 ## How a Program Ends
 
 `exec` answers a `Run`. **`success` is true for a program that ended by itself, whatever its exit status.** A line goes on after a program in every case below but two. A program in a line shares the line's deadline, so when it passes the line ends too, and what the program had written is not shown. A line ends too where what its programs print fills the line's own output budget. Use `timeout` to stop a program sooner.
@@ -141,7 +158,7 @@ A program's path is the caller's path. A file is read as the program asks for it
 
 **A program never erases a change it did not see, but for a SQLite database.** If another caller changed the file after the program read it, the save is refused with `ESTALE`, "Stale file handle", and the other text stays. The program, or whoever wrote it, should read the file again and save again.
 
-**Start every `sqlite3` run that writes a stored database with `pragma journal_mode=memory; pragma cache_spill=off;`.** `sqlite3` prints `memory` as its first line of output for it. Without the two a refused save leaves a file such as `t.db-journal` beside the database, and the next program to open the database, even to read it, writes the old pages back over another caller's save, exits 0 and leaves no warning. [A Stored Database](#a-stored-database) says more, and the same holds for `bun:sqlite`.
+**A program that writes a stored SQLite database must run two pragmas first**, whether it is the word `sqlite3`, Python's `sqlite3` module, pandas or `bun:sqlite`. Without them the next program to open the database, even to read it, can erase another caller's save, exit 0 and leave no warning. [A Stored Database](#a-stored-database) has the two and the reason.
 
 **Read the warnings of a run that changed files.** `awk`, `perl` and `node` can exit 0 when a save was refused, and then the warning on the answer is the only sign of it. Each change that was refused is a warning, but for a file that could not be opened to write, which the program is told of. Each file that could not be read or listed is a warning too. In two places a file that is merely absent leaves none, because programs look there at every start: in `/dev`, `/etc`, `/proc` and `/sys`, and at a name that begins with a dot in the caller's home itself, such as `~/.sqliterc`.
 
@@ -150,6 +167,24 @@ A program's path is the caller's path. A file is read as the program asks for it
 **An edit in place leaves its old temporary file in the trash.** `perl -pi` writes a new file beside the old one and renames it, as any program does that saves by a rename. The new file has the access of the folder and not of the file, so a reader of the folder can find the text in the [trash](glossary.md#trash). Change a file that is closed to its folder's readers with `edit`, `write` or `>`, or keep it in a folder that is closed as it is.
 
 VFS keeps no links, so `ln` fails with "Not supported". `df` prints figures of the sandbox and not of the store.
+
+### A Stored Database
+
+**Warning: a program can erase or corrupt a stored SQLite database, with status 0 and no warning, unless it runs two pragmas first.** They are `pragma journal_mode=memory` and `pragma cache_spill=off`. Run both in every program that writes the database, before anything else:
+
+| Program | How it runs them |
+|---|---|
+| `sqlite3` | Begin its statements with `pragma journal_mode=memory; pragma cache_spill=off;`. It prints `memory` as its first line of output. |
+| `python3`, with pandas or without | Open the connection in the script and run them on it, as [Python and a Stored Database](#python-and-a-stored-database) shows. |
+| `bun:sqlite` | Call `db.run("pragma journal_mode=memory")`, and then `db.run("pragma cache_spill=off")`. Make it two calls, since `run` runs the first statement of its text alone. |
+
+The first keeps SQLite's journal off the disk. The second keeps a transaction that has not been committed out of the file. A transaction must then fit in the memory of the run.
+
+Without the first, SQLite keeps a journal file beside the database, such as `t.db-journal`. When a save is refused because another caller saved first, that journal stays. The next program to open the database, even to read it, writes the old pages back over the other caller's save, or leaves a file that is no database. With the first and without the second, a program that ends inside a large transaction can store a database with half of the change in it, and nothing is left to put it right.
+
+**A journal that already stands, such as `t.db-journal`, is one of two things.** After a run that ended with "disk I/O error" because another caller saved first, delete it before anyone opens the database: it would erase that caller's save. After a program that ended in the middle of a transaction, leave it: the next open uses it to repair the database, and without it the database is lost. If you do not know which, look at the versions of the database. Where the newest is another caller's save, delete the journal. Where it is the save of the program that left the journal, leave it. Either way the earlier text is still in the versions. The pragmas bind only the program that runs them, and do not disarm a journal that another program left.
+
+**A refused save is the error "disk I/O error".** Open the database again and repeat the change. Each transaction saves a new version of the whole database, so use `:memory:` for scratch work.
 
 ### What an Error Means to a Program
 
@@ -225,6 +260,8 @@ A module that exists can lack some of Node's functions. The third list has the o
 
 **A save can be refused without an error in the program.** The program saves a file when it closes it, and it drops a refusal that comes then: `writeFileSync` returns, the run can exit 0, and the file is not saved. The warning on the answer is the only sign, so read the warnings. A file that changed before the program opened it to write is refused at the open, with the code `EIO`.
 
+**A program that writes a stored database with `bun:sqlite` must run two pragmas first**, or it can erase another caller's save. [A Stored Database](#a-stored-database) has them.
+
 An error's `code` is Node's for the common refusals, such as `ENOENT` and `EACCES`, and `EIO` for any it has no name for, `ESTALE` among them. The error for a package, or for a module that does not exist, has no `code`, so test its message.
 
 ### Input, Words and Ends
@@ -250,13 +287,3 @@ An error's `code` is Node's for the common refusals, such as `ENOENT` and `EACCE
 Write the exact name of each file you import. A caller who holds `add` on the folder cannot change your `x.js`, but can store a file named `x`, and `require("./x")` then runs theirs. `require("./x.js")` runs yours.
 
 **`bun test` with no file named runs every test file below the working directory**, hidden folders and `node_modules` among them, whoever wrote it. A test file is one that ends `.test` or `.spec` before `.ts`, `.tsx`, `.js`, `.jsx` or `.mjs`. One that you can list and not read ends the run with 1 before any test runs. Name the files, or run it in a folder where no one else holds `add` or more.
-
-### A Stored Database
-
-**Warning: a program can erase or corrupt a stored database, with status 0 and no warning, unless it runs two pragmas first.** In every program that writes the database, before anything else: `db.run("pragma journal_mode=memory")`, and then `db.run("pragma cache_spill=off")`. Make it two calls, since `run` runs the first statement of its text alone. The first keeps SQLite's journal off the disk. The second keeps a transaction that has not been committed out of the file. A transaction must then fit in the memory of the run.
-
-Without the first, SQLite keeps a journal file beside the database. When a save is refused because another caller saved first, that journal stays. The next program to open the database, even to read it, writes the old pages back over the other caller's save, or leaves a file that is no database. With the first and without the second, a program that ends inside a large transaction stores a database with half of the change in it, and nothing is left to put it right.
-
-**A journal that already stands, such as `t.db-journal`, is one of two things.** After a run that ended with "disk I/O error" because another caller saved first, delete it before anyone opens the database: it would erase that caller's save. After a program that ended in the middle of a transaction, leave it: the next open uses it to repair the database, and without it the database is lost. If you do not know which, look at the versions of the database. Where the newest is another caller's save, delete the journal. Where it is the save of the program that left the journal, leave it. Either way the earlier text is still in the versions. The pragmas bind only the program that runs them, and do not disarm a journal that another program left.
-
-A refused save is the error "disk I/O error": open the database again and repeat the change. `bun:sqlite` opens a database by its path, and each transaction saves a new version of the whole database. Use `:memory:` for scratch work.

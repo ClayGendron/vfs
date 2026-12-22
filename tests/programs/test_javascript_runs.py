@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
-from contextlib import closing
 from typing import TYPE_CHECKING, Any, Final
 
 import pytest
@@ -17,6 +15,7 @@ from sqlalchemy import select
 
 from tests.lint.shapes import REPO
 from tests.support.caller_files import ANN, CAROL, SYSTEM, body_of, granted, put
+from tests.support.stored_databases import PRAGMAS, saved_first
 from vfs import AsyncVirtualFileSystem
 from vfs.result_errors import ErrorKind, Severity
 
@@ -464,8 +463,6 @@ async def test_a_stored_sqlite_database_is_written_and_read_back(fs: AsyncVirtua
     assert trashed == ["/trash/work/t.db-journal"]
 
 
-PRAGMAS: Final = ("pragma journal_mode=memory", "pragma cache_spill=off")
-"""What the page asks a program to run first, one statement to a call."""
 DATABASE_WORDS: Final = ["bun", pytest.param("sqlite3", marks=pytest.mark.programs("sqlite3"))]
 
 
@@ -488,22 +485,7 @@ async def _refused_insert(
     made = await _asked(fs, word, "create table t(a)", pragmas=pragmas)
     assert (made.exit_code, made.errors) == (0, []), made
     assert (await fs.grant(path, "carol", "read_write", authority=SYSTEM)).success
-    stored = await body_of(fs, path)
-    assert isinstance(stored, bytes)
-    with closing(sqlite3.connect(":memory:")) as theirs:
-        theirs.deserialize(stored)
-        theirs.execute("insert into t values (100)")
-        theirs.commit()
-        hundred = theirs.serialize()
-    write = fs.write
-
-    async def carol_first(**asked: Any) -> Any:
-        if str(asked["path"]) == path:
-            assert (await write(path=path, data=hundred, authority=CAROL)).success
-        return await write(**asked)
-
-    with monkeypatch.context() as raced:
-        raced.setattr(fs, "write", carol_first)
+    async with saved_first(fs, path, monkeypatch) as hundred:
         lost = await _asked(fs, word, "insert into t values (9)", pragmas=pragmas)
     assert lost.exit_code != 0 and "disk I/O error" in lost.stderr, lost
     assert (ErrorKind.conflict, path) in [(error.kind, str(error.path)) for error in lost.errors]

@@ -117,9 +117,9 @@ def test_two_loops_share_one_load(double: ProgramDouble, thread_gate: Callable[[
 
 @pytest.mark.parametrize("path", [FILE, None], ids=["loaded", "made"])
 async def test_the_image_is_loaded_on_a_thread_of_its_own(double: ProgramDouble, path: str | None) -> None:
-    """Guards a making of ten seconds that holds a worker of the pool grep and search share."""
+    """Guards a making of ten seconds that holds a worker of grep's pool, or a process that waits for it to end."""
     await python_image(path)
-    assert [work.thread for work in (*double.loads, *double.makings)] == [IMAGE_THREAD]
+    assert [(work.thread, work.daemon) for work in (*double.loads, *double.makings)] == [(IMAGE_THREAD, True)]
     assert IMAGE_THREAD == "vfs-python-image"
 
 
@@ -234,6 +234,14 @@ async def test_an_image_refused_at_the_check_is_made_again(
     await _made_again(double, caplog, "made with library 00")
 
 
+async def test_an_image_of_another_program_is_made_again(
+    double: ProgramDouble, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Guards an image of ``js``, which passes its own check and then fails every run of Python."""
+    double.read = lambda: ImageDouble(program="js")
+    await _made_again(double, caplog, "made from 'js'")
+
+
 @pytest.mark.skipif(os.name != "posix", reason="the mode is a POSIX one")
 async def test_a_file_others_may_write_is_not_loaded(
     double: ProgramDouble, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: FsPath
@@ -274,6 +282,7 @@ async def test_the_path_is_made_absolute_as_the_file_system_is_made(
         await _python(fs)
         await fs.close()
     assert [work.asked for work in double.loads] == [str(tmp_path / "a.image")]
+    assert double.makings == []
 
 
 @pytest.mark.parametrize(("given", "refused"), [("", ValueError), (b"a.image", TypeError), (3, TypeError)])
@@ -318,6 +327,39 @@ async def test_a_failed_making_answers_126_and_the_next_run_tries_again(
     double.make = double.read = ImageDouble
     assert (await _python(fs)).exit_code == 0
     assert len(double.makings) + len(double.loads) == 2
+
+
+class EnginePanic(BaseException):
+    """What stands for a panic of wasiverse's Rust, which reaches Python as no ``Exception``."""
+
+
+async def test_a_making_that_panics_is_not_kept(double: ProgramDouble) -> None:
+    """Guards a load that nothing settles, which every later run would wait for until its deadline."""
+    double.make = raising(EnginePanic("the engine broke"))
+    fs = AsyncVirtualFileSystem()
+    await _python(fs)
+    double.make = ImageDouble
+    assert (await _python(fs)).exit_code == 0
+
+
+async def test_a_thread_that_cannot_start_is_not_kept(
+    double: ProgramDouble, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Guards a machine at its limit of threads for a moment, which would end Python for the life of the process."""
+    start = threading.Thread.start
+
+    def refused(thread: threading.Thread) -> None:
+        if thread.name == IMAGE_THREAD:
+            raise RuntimeError("can't start new thread")
+        start(thread)
+
+    fs = AsyncVirtualFileSystem(shell_budgets={"deadline_ms": 2_000})
+    with monkeypatch.context() as full, caplog.at_level(logging.WARNING, image.logger.name):
+        full.setattr(threading.Thread, "start", refused)
+        assert (await _python(fs)).exit_code == 126
+    told = [record.getMessage() for record in caplog.records if record.name == image.logger.name]
+    assert told == ["the image of Python could not be made: RuntimeError: can't start new thread"]
+    assert (await _python(fs)).exit_code == 0
 
 
 async def test_a_making_with_no_program_answers_as_files_gone(
