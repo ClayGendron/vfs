@@ -1,6 +1,6 @@
 # `node` and `bun` run a stored JavaScript program as its caller, and one stored file imports another
 
-A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0, which holds the JavaScript program, and for the ruling that JavaScript installs no package. It is part 11 of [the plan](plan.md). It was reviewed once on 2026-12-22 ([the review](reviews/part-11-spec-review.md)) and amended to answer every finding. Nothing is built. It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe under [probes/release-0.1.0/](probes/release-0.1.0/), each beside its output: the import probe is `how_one_javascript_file_imports_another`, the run probe `what_a_javascript_run_is_handed_and_answers`, the names probe `which_node_and_bun_names_exist`, and the verbs probe `a_javascript_run_over_vfs_verbs`. The first three ran wasiverse alone over a provider that keeps each call. The fourth ran over vfs's own verbs, through the prototype of part 4's provider and write guard.
+A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0, which holds the JavaScript program, and for the ruling that JavaScript installs no package. It is part 11 of [the plan](plan.md). It was reviewed twice on 2026-12-22 ([the review](reviews/part-11-spec-review.md)) and amended to answer every finding of both rounds. Nothing is built. It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe under [probes/release-0.1.0/](probes/release-0.1.0/), each beside its output: the import probe is `how_one_javascript_file_imports_another`, the run probe `what_a_javascript_run_is_handed_and_answers`, the names probe `which_node_and_bun_names_exist`, and the verbs probe `a_javascript_run_over_vfs_verbs`. The first three ran wasiverse alone over a provider that keeps each call. The fourth ran over vfs's own verbs, through the prototype of part 4's provider and write guard.
 
 ## The outcome wanted
 
@@ -77,6 +77,7 @@ EXECUTED by the run probe and the names probe, but where a line says READ:
 - **Turning bytes into text is slow.** `readFileSync(p, "utf8")` costs about 4,800 million of fuel for each MiB. So 4 MiB of ASCII ran inside the default fuel, and 5 MiB ended "out of fuel". 4 MiB of two-byte characters cost 13,486 million. The decoder is a loop of JavaScript, one byte at a time (READ, wasiverse `guests/js/c/bootstrap.js:62-86`). Writing 10 MiB of text cost 693 million, and hashing 10 MiB of bytes 1,444 million.
 - **An allocation past the memory ends the run with 1**, `InternalError: out of memory`, and `catch` does not catch it.
 - **An error of a path import has a `code`, `ENOENT`. The error for a package, or for a module that does not exist, has none.**
+- **A refusal at the close of a file is not seen.** `writeFileSync` returns and the run can exit 0 with nothing saved (EXECUTED, part 4's prototype). Part 4 decision 23 keeps the refusal, and part 6 shows it as a warning.
 - **A start costs 47 million of fuel, 9 MiB and about 17 ms.**
 
 ## Decisions
@@ -93,7 +94,7 @@ EXECUTED by the run probe and the names probe, but where a line says READ:
 
 6. **An imported file runs with the rights of the caller who started the run, whoever wrote it.** This is part 9's decision 17, for the same reason. The reach is narrower than Python's: nothing is imported but a path written in the code, and no built-in's name can be taken.
 7. **Two ways to plant a file remain, and the page names both.** A file named exactly as the import is written comes before every name with an extension: a stored `x` ran in place of `x.js`. A file comes before a folder: `x.js` ran in place of `x/index.js` (EXECUTED). Reason for leaving them: both are Node's own order, and vfs adds no resolver (decision 4). The price is that a caller at `add`, who may not change `x.js`, can still take its place in another caller's run by storing `x`: a second caller was refused `/work/x.js`, stored `/work/x`, and the first caller's `require("./x")` ran it (EXECUTED, the verbs probe). An import by exact name closes both ways, since a name that is there is the only one asked for. The page says so, and says to run code only in a folder where no one else holds `add` or more.
-8. **`bun test` with no file named runs every `.ts`, `.tsx`, `.js`, `.jsx` and `.mjs` file whose name ends `.test` or `.spec` before that extension, in every folder under the run's directory, hidden ones and `node_modules` among them, whoever wrote it.** One such file, or one folder, that the caller can see and not read ends the run with 1 before any test runs, though the code outside a test in the files before it has run. No test found answers 0. vfs leaves that as it is. The walk makes one `stat` for each file, two for each folder and one listing for each folder, and the run's budget of verb calls ends a large one. Reason: it runs only what the caller could run by name. The page says to name the files, or to run it in a folder where no one else holds `add` or more.
+8. **`bun test` with no file named runs every `.ts`, `.tsx`, `.js`, `.jsx` and `.mjs` file whose name ends `.test` or `.spec` before that extension, in every folder under the run's directory, hidden ones and `node_modules` among them, whoever wrote it.** One such file that the caller can see and not read, or one folder whose listing is refused, as by a policy, ends the run with 1 before any test runs, though the code outside a test in the files before it has run. No test found answers 0. vfs leaves that as it is. The walk makes one `stat` for each file and folder. For each folder it makes one `read` more, and one `ls` for each page of its names, and the run's budget of verb calls ends a large one. Reason: it runs only what the caller could run by name. The page says to name the files, or to run it in a folder where no one else holds `add` or more.
 
 ### What is promised
 
@@ -118,12 +119,13 @@ A run is priced by part 5, and this part adds no statement, lock or stored row b
 
 ## Left as it is
 
-Four facts are wasiverse's to change, and none blocks this part. They belong among the plan's asks:
+Five facts are wasiverse's to change, and none blocks this part. They belong among the plan's asks:
 
 - the text decoder and encoder in compiled code, which would end the 4 MiB limit;
 - a `#!` line skipped in a CommonJS file, as Node skips it, since most scripts for `#!/usr/bin/env node` use `require`;
 - a top-level `await` that nothing settles answering 13 with a message, as a session of the same program already does (READ, wasiverse `crates/wasiverse-catalog/manuals/js.txt`);
-- the manual of `bun`, which says that every file is treated as TypeScript. `cat /bin/bun` shows that line, and the page corrects it.
+- the manual of `bun`, which says that every file is treated as TypeScript. `cat /bin/bun` shows that line, and the page corrects it;
+- an error for a refused `close`, which the program now drops.
 
 ## Tests
 
@@ -150,6 +152,7 @@ Each is written and seen failing before the line of decision 1, and counts or st
     - `test_a_mebibyte_of_text_is_read_within_the_default_fuel`.
     - `test_bun_test_runs_the_files_it_is_given_and_with_none_every_test_file_below`: the second caller's file under `/shared` among them; one failing test answers 1; and one test file the caller can list and not read answers 1 with no "pass" line.
     - `test_a_stored_sqlite_database_is_written_and_read_back`: one `bun` run makes a table and a second reads it. No journal stands beside it, one is in the trash, and neither run's `Run` holds a warning.
+    - `test_a_save_refused_at_its_close_exits_0_and_leaves_a_warning`: a second caller changes the file between the open and the close; the status is 0, the `Run` holds one `vfs.conflict` warning at the path, and the other caller's text stands.
     - `test_nothing_of_one_run_reaches_the_next`: a global set in one run is absent in the next.
     - `test_the_names_the_page_lists_are_the_programs`: the four lists of decision 10 are read from `documentation/reference/programs.md`. Each module is had or refused as listed, each lacking name is `undefined`, and each refused call throws or rejects with "not available in the sandbox". SHA-1 is "Unsupported hash algorithm", and `console.log("%s", 1)` prints `%s 1`.
 
@@ -173,7 +176,7 @@ Out: a package manager or a resolver, ruled out on 2026-12-22; the `#!` line, pa
 - **Names it lacks**, the first a Node user will miss: `setInterval`, `process.nextTick`, `process.stdin.on`, `fs.readFile`, `fs.createReadStream`, `fs.openSync`, `console.table`, `Intl`, `AbortController`, `import.meta.url`, `global`, `Buffer.prototype.readUInt32LE`.
 - **Calls it refuses**: `fetch`, `Bun.serve`, `Bun.spawn`, `Bun.spawnSync`, `Bun.$`.
 - **Two more differences**: `console.log` replaces no `%s`, and `crypto` has no SHA-1.
-- **Files and modules**: the rules of "What the program does", with one line each for the order of names, the two module forms, and writing the extension to save calls. An error's `code` is Node's for eight kinds and `EIO` for any other, a write refused because the file changed among them (EXECUTED). The error for a package, or for a module that does not exist, has no `code`; test its message.
+- **Files and modules**: the rules of "What the program does", with one line each for the order of names, the two module forms, and writing the extension to save calls. An error's `code` is Node's for eight kinds and `EIO` for any other. A file that changed before the program opened it to write is refused with `EIO`. **A save refused later, when the file is closed, shows the program no error: `writeFileSync` returns, the run can exit 0, and the file is not saved.** The warning in the `Run` is the only sign, so read the warnings. The error for a package, or for a module that does not exist, has no `code`; test its message.
 - **Input, arguments and ends**: `fs.readFileSync(0, "utf8")` for standard input; where the caller's words begin in `process.argv` after `-e` and after `bun run`; the statuses, and that an error thrown in an ES module file names no line; that an `await` nothing settles ends quietly with 0; where `await` may stand outside a function.
 - **Sizes**: decision 11.
 - **Whose code runs**: decisions 6 to 8, in plain words: write the exact name of a file to import, and run code only in a folder where no one else holds `add` or more.

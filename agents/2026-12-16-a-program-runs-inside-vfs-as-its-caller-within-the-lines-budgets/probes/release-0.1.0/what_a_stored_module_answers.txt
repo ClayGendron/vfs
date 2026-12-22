@@ -1,0 +1,54 @@
+== What a module is handed
+a relative name, with cwd /work (731 bytes): exit 7, stopped None, out b'/work/m.wasm\x00x y\x00--help\x00|K=v\x00PWD=/work\x00|alpha\ntyped\n', err b'', fuel 117; compiled 1, file calls ['open /work/a.txt', 'read_at', 'close']
+the same with no cwd (731 bytes): exit 7, stopped None, out b'/work/m.wasm\x00||alpha\n', err b'', fuel 117; compiled 0, file calls ['open /work/a.txt', 'read_at', 'close']
+a cwd that does not exist (731 bytes): exit 7, stopped None, out b'/work/m.wasm\x00|PWD=/gone\x00|alpha\n', err b'', fuel 117; compiled 0, file calls ['open /work/a.txt', 'read_at', 'close']
+a name that is absent (its errno is the status) (730 bytes): exit 44, stopped None, out b'/work/m.wasm\x00||', err b'', fuel 73; compiled 1, file calls ['open /work/none']
+an env key beginning _PYTHON_ (731 bytes): ValueError: env key '_PYTHON_X' is reserved: a name that begins with _PYTHON_ steers CPython's start; compiled 0, file calls []
+PWD in env (731 bytes): ValueError: env must not set PWD; name the working directory with cwd; compiled 0, file calls []
+== What is refused
+garbage after the magic (11 bytes): RuntimeError: Wasmtime error: failed to compile arbitrary wasm: failed to parse WebAssembly module: malformed section id (at offset 0x8); compiled 0, file calls []
+the magic alone (8 bytes): RuntimeError: the program lacks the export `_start`; compiled 1, file calls []
+a component (8 bytes): RuntimeError: Wasmtime error: failed to compile arbitrary wasm: failed to parse WebAssembly module: unknown binary version and encoding combination: 0xd and 0x1, note: encoded as a component but the WebAssembly component model feature is not enabled - enable the feature to allow component validation (at offset 0x0); compiled 0, file calls []
+text (8 bytes): RuntimeError: Wasmtime error: failed to compile arbitrary wasm: failed to parse WebAssembly module: magic header not detected: bad magic number - expected=[ /     0x0, /     0x61, /     0x73, /     0x6d, / ] actual=[ /     0x65, /     0x63, /     0x68, /     0x6f, / ] (at offset 0x0); compiled 0, file calls []
+a trailing byte (51 bytes): RuntimeError: Wasmtime error: failed to compile arbitrary wasm: failed to parse WebAssembly module: unexpected end-of-file (at offset 0x33); compiled 0, file calls []
+no _start (47 bytes): RuntimeError: the program lacks the export `_start`; compiled 1, file calls []
+a _start that takes a parameter (51 bytes): RuntimeError: the program lacks the export `_start`; compiled 1, file calls []
+an import of env.foo (66 bytes): RuntimeError: disallowed import `env::foo`: only wasi_snapshot_preview1 and the host call may be imported; compiled 1, file calls []
+a WASI name that is not one (86 bytes): RuntimeError: disallowed import `wasi_snapshot_preview1::nope`: not a recognized WASI preview1 function; compiled 1, file calls []
+a WASI name of the wrong type (92 bytes): RuntimeError: Wasmtime error: instantiate_pre failed: incompatible import type for `wasi_snapshot_preview1::fd_write`: types incompatible: expected type `(func (param i32) (result i32))`, found type `(func (param i32 i32 i32 i32) (result i32))`; compiled 1, file calls []
+the door (83 bytes): RuntimeError: disallowed import `wasiverse_host::call`: the host call import is not enabled for this run; compiled 1, file calls []
+an imported memory (53 bytes): RuntimeError: disallowed import `env::memory`: memory imports are forbidden; compiled 1, file calls []
+a shared memory (51 bytes): RuntimeError: Wasmtime error: failed to compile arbitrary wasm: failed to parse WebAssembly module: threads must be enabled for shared memories (at offset 0x15); compiled 0, file calls []
+two memories (52 bytes): exit 0, stopped None, out b'', err b'', fuel 1; compiled 1, file calls []
+a 64-bit memory (50 bytes): exit 0, stopped None, out b'', err b'', fuel 1; compiled 1, file calls []
+over max_wasm_bytes (1,488 bytes): ValueError: the WebAssembly file is 1488 bytes, over max_wasm_bytes (1000); compiled 0, file calls []
+over max_wasm_function_cost (12,052 bytes): ValueError: function 0 of the WebAssembly file has an estimated compile cost of at least 11, over max_wasm_function_cost (10), mostly from 2346 branches that follow one another; compiled 0, file calls []
+the same, compiled first under a higher limit (12,052 bytes): exit 0, stopped None, out b'', err b'', fuel 6001; compiled 1, file calls []
+the same again, under the lower limit (12,052 bytes): exit 0, stopped None, out b'', err b'', fuel 6001; compiled 0, file calls []
+over the longest name (3,065 bytes): RuntimeError: disallowed import `env::ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff`: only wasi_snapshot_preview1 and the host call may be imported; compiled 1, file calls []
+== How a run ends
+a memory of 1 GiB declared (52 bytes): exit None, stopped 'memory limit exceeded', out b'', err b'', fuel 0; compiled 1, file calls []
+a table of 200,000 (58 bytes): exit None, stopped 'table minimum size of 200000 elements exceeds table limits', out b'', err b'', fuel 0; compiled 1, file calls []
+a table of 9,000,000 (59 bytes): exit None, stopped 'table minimum size of 9000000 elements exceeds table limits', out b'', err b'', fuel 0; compiled 1, file calls []
+a loop in _start (55 bytes): exit None, stopped 'out of fuel', out b'', err b'', fuel 100000000; compiled 1, file calls []
+a loop in the start section (65 bytes): exit None, stopped 'out of fuel', out b'', err b'', fuel 100000000; compiled 1, file calls []
+a recursion without end (52 bytes): exit None, stopped 'stack overflow', out b'', err b'', fuel 349516; compiled 1, file calls []
+unreachable (51 bytes): exit None, stopped 'wasm `unreachable` instruction executed', out b'', err b'', fuel 1; compiled 1, file calls []
+memory grown until refused (1 is 512 MiB reached) (426 bytes): exit 0, stopped None, out b'', err b'', fuel 10758; compiled 1, file calls []
+a data segment past its memory (61 bytes): exit None, stopped 'out of bounds memory access', out b'', err b'', fuel 0; compiled 1, file calls []
+a memory call out of range (56 bytes): exit None, stopped 'out of bounds memory access', out b'', err b'', fuel 0; compiled 1, file calls []
+== What the cache keeps
+first (7,879 bytes): exit 0, stopped None, out b'', err b'', fuel 1; compiled 1, file calls []
+again (7,879 bytes): exit 0, stopped None, out b'', err b'', fuel 1; compiled 0, file calls []
+with a custom section added (7,893 bytes): exit 0, stopped None, out b'', err b'', fuel 1; compiled 1, file calls []
+another Wasiverse() of the same settings: compiled 0
+four first runs of one module at once: compiled 4
+a refused import (68 bytes): RuntimeError: disallowed import `env::again`: only wasi_snapshot_preview1 and the host call may be imported; compiled 1, file calls []
+a refused import again (68 bytes): RuntimeError: disallowed import `env::again`: only wasi_snapshot_preview1 and the host call may be imported; compiled 0, file calls []
+== A deadline and a cancel during a compile
+timeout_s 0.2 over a long compile (2,135,310 bytes): exit None, stopped 'timeout', out b'', err b'', fuel None; compiled 1, file calls []
+  answered after 9.33 s
+the same again (2,135,310 bytes): exit 0, stopped None, out b'', err b'', fuel 1; compiled 0, file calls []
+  answered after 0.02 s
+a cancel at 0.2 s: the task ended at 11.78 s, cancelled True, file calls []
+  the next run of it: compiled 0, 0.029 s

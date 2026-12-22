@@ -62,9 +62,9 @@ class Files:
             return Stat("dir")
         raise FileNotFoundError(errno.ENOENT, "No such file", path)
 
-    def list(self, path: str) -> list[str]:
+    def list(self, path: str) -> list[tuple[str, str]]:
         self.calls.append(("list", path))
-        return sorted(p.rsplit("/", 1)[1] for p in FILES) if path == "/work" else ["work"]
+        return [(p.rsplit("/", 1)[1], "file") for p in sorted(FILES)] if path == "/work" else [("work", "dir")]
 
     def read(self, path: str) -> bytes:
         self.calls.append(("read", path))

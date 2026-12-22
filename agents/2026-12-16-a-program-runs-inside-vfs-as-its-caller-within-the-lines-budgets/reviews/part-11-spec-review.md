@@ -205,6 +205,8 @@ Decision 8 says that one folder the caller can see and not read ends the run wit
 
 That count is of a provider that answers by path. Over verbs the walk made one `stat` for each entry, and for each folder one `read` and one `ls` more (EXECUTED). Fix text for decision 8: "The walk makes one `stat` for each file and folder. For each folder it makes one `read` more, and one `ls` for each page of its names". The Cost bullet that says each call the import probe counted is one verb still holds, since it speaks of imports.
 
+Disposition of round 2, on 2026-12-22: M8, L7 and L8 were applied with their fix text, in "What the program does", decision 8, "Left as it is", Tests and "What the docs must say". No third round is held; the amended text is built.
+
 ## Verdict
 
 Not yet: M8 stands. It is a line of the page, a line of the facts and one test, with fix text above, and it changes no decision. M1 to M7 and L1 to L6 are closed; L7 and L8 are write-ins.

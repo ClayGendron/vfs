@@ -124,7 +124,7 @@ Read on 2026-12-22, the last round: the whole amended spec as an uncommitted dra
 
 1. H1: closed. Decisions 5 and 9 go through `shared_wasiverse()`, and so do the tests.
 2. H2: closed, on the ruling's side. `WITHHELD_WORDS` takes `utils` out in `served_words`; the counts 23, 30, 112, 135 and 141 agree in every place of the text and with the plan and parts 9 and 11; the 23 manuals are 44,031 bytes (EXECUTED); `add_tool` still refuses 31. The saved probe shows `utils rev` at 127 and both names of `jq` and `rg` closed one by one (READ).
-3. M1: closed in decision 17, the tests and both pages. A note for the plan: its asks of wasiverse do not yet hold this one. Its text there: "**Let `rg` see that its standard input is connected**, so that `cat log | rg x` searches the input, as ripgrep does on a host. Today it searches the working directory and exits 0 (EXECUTED, `what_closes_a_program_and_what_a_run_meets`)."
+3. M1: closed in decision 17, the tests and both pages. The plan's fifth ask of wasiverse now holds it.
 4. M2: closed. With the rungs the four parts name, `ladder_faults` admits each of the nine imports they need (EXECUTED).
 5. M3: closed. `router`, `windows` and `env` agree with part 3 decision 2 and part 4 decisions 8 and 25 (READ).
 6. L1 to L5: closed (READ).
@@ -144,6 +144,8 @@ One new finding.
 - Decision 16, first bullet, its first two sentences become: "**Each fact `CallerFiles.evidence` holds is a warning of the `Run`.** `CallerFiles` does not keep one kind of fact: a refused `read` or `ls`, of kind `vfs.not_found` or `vfs.unauthenticated`, at or beneath `/dev`, `/etc`, `/proc` or `/sys`, held in the constant `HOST_FOLDERS` of `caller_files.py`. It is left out where the fact would be kept, since a fact does not name its verb and a refused write can have the same kind and path (EXECUTED in the review, M4)." The rest of the bullet stands.
 - The test becomes: "`test_an_absent_host_folder_is_no_warning`: a refused `read` of `/dev/urandom`, `/etc/gitconfig` and `/sys/fs/cgroup/cpu.max`, `vfs.not_found` and `vfs.unauthenticated`, is not shown; the same at `/etcetera`, a denied read of `/etc/secret`, and a commit at `/etc/x` refused with each of the two kinds, after a read of `/etc/x` refused with the same, are."
 - Scope, In: add "`src/vfs/programs/caller_files.py` (`HOST_FOLDERS` and the refusals not kept)". Part 3 decision 21 and part 4 decision 23 need no change, since this part amends what is kept as it lands.
+
+Disposition of round 2, on 2026-12-22: M4 was applied with its text, in decision 16, the test and Scope. No third round is held; the amended text is built.
 
 ## Verdict
 

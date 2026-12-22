@@ -145,7 +145,7 @@ Answered on 2026-12-22 by amending the spec. The probes named are under `probes/
 2. H2: Fixed: decision 9, the Cost table and the paragraph under it give about 475 MiB idle and about 750 at the ceiling, from the saved probe `what_a_live_run_holds_of_the_hosts_memory`, which reads 475 to 483 where the review read 489. Part 5 carries the same product. The plan's rows are not this part's to change.
 3. H3: Fixed: decision 2 names the user, decision 5 the load and then the check, and decision 6 leaves the file's checks to wasiverse. Each refused file is in a saved probe, `which_image_files_are_refused_and_how_a_making_fails`; a missing file is `SnapshotMismatch` too. Tests: one for a refusal at the load, one at the check, and the mode against wasiverse's own load.
 4. M1: Fixed: decision 10 lists the flags taken and says that `-I` keeps the folder on the path and `-X dev` changes nothing; one test holds `-O` and `-I` (EXECUTED, `what_python_takes_of_its_own_words_and_directory`).
-5. M2: Fixed: decision 9 refuses at the run and never when the file system is made, and the test is renamed. Two departures: the answer is `vfs.budget_exhausted`, 137, and not `vfs.invalid`, 2, since part 5 lets only a host set the budget, so no caller can mend the call; and it is asked after the place is taken, since the image's size is known only once it is loaded. Part 5's table of ends gains the row `refused` to carry it.
+5. M2: Fixed: decision 9 refuses at the run and never when the file system is made, and the test is renamed. Two departures: the answer is `vfs.budget_exhausted`, 137, and not `vfs.invalid`, 2, since part 5 lets only a host set the budget, so no caller can mend the call; and it is asked after the place is taken, since the image's size is known only once it is loaded. The row `refused` that carries it is part 5's own, in its decision 25.
 6. M3: Fixed: every behaviour has a node name; decision 20 holds a table of verb calls taken through a sketch of part 3's provider (EXECUTED, `how_many_verb_calls_a_python_start_makes`), and one test pins it; the image is made once for a test run, behind a lock file in the shared temporary folder.
 7. M4: Fixed: decision 2 gives what is printed, the exit codes, the replaced file and the folder made, each of the save's three acts run in the probe of H3; three tests in `tests/test_cli.py`.
 8. L1: Fixed: the probe `what_a_script_can_import_in_a_fork` compiles its bytecode in the guest and was run and saved again, for a script's folder, a folder as the script, a lone file and a zip; decision 16 and the test say the same.
@@ -155,6 +155,45 @@ Answered on 2026-12-22 by amending the spec. The probes named are under `probes/
 
 Written in beside the findings: `-Xhost` is refused for `python` alone, in any place wasiverse reads flags; a working directory at or beneath `/usr/local/lib` answers `vfs.invalid`, 2, with its test.
 
+## Round 2
+
+2026-12-22, the last round, on the text of [part 9](../part-9-python3-runs-a-script-with-numpy-and-pandas-and-one-stored-file-imports-another.md) in the working tree, not yet committed, over `9b34c84e`. Read with it: parts [2](../part-2-vfs-depends-on-wasiverse-and-a-programs-files-are-found-in-a-local-store.md), [5](../part-5-a-run-is-bounded-by-the-lines-budgets.md) and [6](../part-6-exec-of-a-wasiverse-word-runs-it-as-the-caller-and-a-line-can-type-the-word.md) as they now stand, the plan's changed rows, and the outputs of the five new probes. Box: 20 minutes, kept.
+
+Each earlier finding:
+
+- **H1: closed.** Decision 4 names the thread, the shared future, the wait, the place, the failure and the fork, and decision 1 the making's own limits.
+- **H2: closed.** Decision 9 and the Cost table give 475 to 483 MiB idle and about 750 at the ceiling. The saved probe measured 725 with 250 MiB more held. Part 5's four places and the plan's rows now use the same product.
+- **H3: closed.** Decision 2 names the user, decision 5 the load and then the check, decision 6 leaves the file's checks to wasiverse. One refusal still falls outside the two exceptions named, and is L5 below.
+- **M1, M2, M3 and M4: closed.** The flags match the saved probe. The budget is judged at the run. Every behaviour has a node name, the counts of verb calls match their probe, and the image is made once for a test run. The command's three exits are decided.
+- **L1, L2, L3 and L4: closed.** The bytecode is compiled in the guest, both generators are printed, `/` is in decision 10, and the Cost table holds the missing figures.
+
+The four departures from the fix texts, each judged alone:
+
+- **A run waiting for the image holds a place: accepted.** Part 5's decision 17 awaits the image inside `start`, so one function bounds the run and its wait. The price is written: about 1.5 s once a process with a file, 8 to 13 s without. A caller's deadline still ends the wait and gives the place back.
+- **No `asyncio.shield`: accepted.** A future marked running refuses a cancel. The probe shows a wait timed out on a loop then closed, with the load neither cancelled nor lost to two later loops.
+- **A failed making answers `vfs.unavailable`, 126: accepted.** The next run does try again, and part 2's kind says that a retry will fail. The error should carry that fact (L6).
+- **An image over the budget answers `vfs.budget_exhausted`, 137, at the run: accepted.** Only the host sets that budget, and the size is known only from the loaded image. Part 5's decision 25 says the same.
+
+The seams: `RunRefused` and the end `refused` are part 5's decision 25, with the two kinds and statuses part 9 raises, so the sentence of the Disposition that has part 9 adding that row is out of date and the spec is right. Part 6's decision 9 leaves room for the wider `program_keywords`, and awaits it inside `start`. 112 shell words and 23 of wasiverse's are 135; Python's two make 137 and JavaScript's four 141, in both parts. The messages built by `classified` read as decisions 4 and 9 quote them (EXECUTED). `src/vfs/offload.py` empties its pools in a forked child as cited (READ). A process that ended while the image's daemon thread was loading or making exited 0 in thirteen tries at different moments (EXECUTED). `TMPDIR` and `HOME` of the run reach a fork's `tempfile` and `expanduser` (EXECUTED).
+
+New findings, none High or Medium:
+
+### L5. Two damaged files raise a plain `ValueError`, which decision 5 does not name
+
+A file whose header declares 5 GiB of memory, and one whose header line never ends, each made `Snapshot.load` raise `ValueError` and not `SnapshotMismatch` (EXECUTED; READ, wasiverse `crates/wasiverse/src/error.rs:408`). As written that is decision 4's "any other failure", so every Python run answers 126 for as long as the file is there, where every other bad file is replaced by an image made in memory. Fix text, decision 5: "With no file named, or where either raises `ValueError`, of which `SnapshotMismatch` is one, or `OSError`, the image is made in memory." The case joins `test_an_image_refused_at_the_load_is_made_again`.
+
+### L6. The error of a failed making does not say that a retry may work
+
+`classified(ErrorKind.unavailable, ...)` answers `retryable=False` unless it is told otherwise (EXECUTED; READ, `src/vfs/result_errors.py:643`), and the tree passes `retryable=True` where a retry is the advice (READ, `src/vfs/base.py:1261`, `:6786`). Decision 4 chooses the kind for that very advice. Fix text, decision 4, "The failure": "raises part 5's `RunRefused` with a `vfs.unavailable` error at the word's path, made with `retryable=True`, 126". `test_a_failed_making_answers_126_and_the_next_run_tries_again` holds the field.
+
+### L7. A caller's `matplotlibrc` is not read, and nothing says so
+
+With `HOME=/home/ann` and a `matplotlibrc` in `/home/ann/.matplotlib`, a run with no image took its `lines.linewidth` and a fork did not: the fork's settings folder is the one of the making, `/tmp/.home-wasiverse/.matplotlib` (EXECUTED). It follows from the ruling that every package is already loaded. Fix text, a last sentence for decision 18: "What a package reads from its settings as it is imported was read when the image was made, so a caller's `matplotlibrc` has no effect; a script sets `matplotlib.rcParams` itself. The reference page says so."
+
+Disposition of round 2, on 2026-12-22: L5, L6 and L7 were applied with their fix text.
+
 ## Verdict
 
-Not yet: H1, H2 and H3 stand, with M1 to M4. The design is sound and each has fix text; none asks for a different one.
+Fit to build. No High or Medium stands. L5, L6 and L7 are write-ins with their fix text, and need no further round.
+
+2026-12-22, round 1, on `9b34c84e`, now superseded: Not yet, for H1, H2 and H3, with M1 to M4.
