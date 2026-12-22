@@ -23,6 +23,8 @@ uv pip install --group dev
 
 This installs vfs with all optional extras plus the development tools (pytest, ruff, ty, etc.).
 
+On Windows, clone with `git clone -c core.longpaths=true -c core.autocrlf=false https://github.com/ClayGendron/vfs.git`: some paths are longer than Windows allows by default.
+
 ### Verify your setup
 
 ```bash

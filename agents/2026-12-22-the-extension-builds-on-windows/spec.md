@@ -1,6 +1,6 @@
 # The extension builds on Windows
 
-Written on 2026-12-22 and built the same day, on the branch `claude/relaxed-volta-6rlm4w` (pull request 145), which is cut from `claude/bold-franklin-fj76za` at `8dca26db`. Its text is not reviewed. What the build found is under [What the build found](#what-the-build-found). It was checked against `fd0e5b39`. It rests on spec 6, the work directory [a program runs inside vfs as its caller](../2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/plan.md), which is on the branch `claude/bold-franklin-fj76za` and not on `dev`: that work added the job that showed the fault. The fault is older than spec 6 and stands with or without it. EXECUTED marks a fact that was run, by the source named beside it; READ marks one read in the cited file. No Windows machine was at hand, so every fact of Windows here is from a log of GitHub's runners.
+Written on 2026-12-22 and built the same day, on the branch `the-extension-builds-on-windows` (pull request 147), which is cut from `claude/bold-franklin-fj76za` at `8dca26db`. The branch was first named `claude/relaxed-volta-6rlm4w`, with pull request 145, and the runs cited below are that branch's, over the same commits. Its text is not reviewed; its code is, in [the code review](code-review.md). What the build found is under [What the build found](#what-the-build-found). It was checked against `fd0e5b39`. It rests on spec 6, the work directory [a program runs inside vfs as its caller](../2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/plan.md), which is on the branch `claude/bold-franklin-fj76za` and not on `dev`: that work added the job that showed the fault. The fault is older than spec 6 and stands with or without it. EXECUTED marks a fact that was run, by the source named beside it; READ marks one read in the cited file. No Windows machine was at hand, so every fact of Windows here is from a log of GitHub's runners.
 
 ## The outcome wanted
 
@@ -17,7 +17,7 @@ Written on 2026-12-22 and built the same day, on the branch `claude/relaxed-volt
 - **The cause is one line of that crate's build script**, `c_config.flag("-Wno-unused-parameter")` (READ, `bindings/rust/build.rs:5` of the released crate). It hands the flag to every compiler.
 - **No other grammar vfs depends on does this.** Every other `-W` flag in their build scripts is passed by `flag_if_supported`, which asks the compiler first, or, in `tree-sitter-less`, only where the compiler is not Microsoft's (READ, the scripts in cargo's registry folder).
 - **vfs asks for the crate at `crates/vfs-core/Cargo.toml:80`**, locked at `Cargo.lock:1447`, and uses it in one place, `tree_sitter_scss::language()` (`crates/vfs-core/src/chunk.rs:99`).
-- **The author fixed it and has not released the fix.** The registry holds one release, 1.0.0, of 2024-04-09. Commit `9ab738d2` of the crate's repository, of 2024-04-26, passes `/wd4100` to Microsoft's compiler and the old flag to the others. It changes that one file, and its parser, its scanner and its node types are byte for byte those of 1.0.0 (EXECUTED, [the probe](probes/whether_the_fixed_commit_is_the_same_grammar_and_builds.txt)). It builds on Linux beside the locked `tree-sitter` 0.26.13 and parses a stylesheet (EXECUTED, the same probe).
+- **The project fixed it and has not released the fix.** The registry holds one release, 1.0.0, of 2024-04-09. Commit `9ab738d2` of the crate's repository, of 2024-04-26, passes `/wd4100` to Microsoft's compiler and the old flag to the others. It changes that one file, and its parser, its scanner and its node types are byte for byte those of 1.0.0 (EXECUTED, [the probe](probes/whether_the_fixed_commit_is_the_same_grammar_and_builds.txt)). It builds on Linux beside the locked `tree-sitter` 0.26.13 and parses a stylesheet (EXECUTED, the same probe).
 - **The newest commit is another matter.** `5da5ba7`, of 2026-10-05, holds the fix and a parser generated again for version 15 of the grammar format, where 1.0.0 is version 14 (READ).
 - **The release workflow fails on Windows today.** It builds `windows-x64` on `windows-latest` (`.github/workflows/publish.yml:31`) from the same dependency. Its last run, by hand on `main` at `4ec36116` on 2026-11-07, failed there at another grammar, `tree-sitter-v` 0.0.4 (EXECUTED in CI, run 42326517501). vfs no longer depends on that one, so the next run would stop at `tree-sitter-scss` (INFERRED).
 
@@ -28,7 +28,8 @@ Written on 2026-12-22 and built the same day, on the branch `claude/relaxed-volt
 - **With that step the release workflow builds every wheel.** `wheel windows-x64` made `vfs_py-0.0.22-cp311-abi3-win_amd64.whl`, about 15 MB, in 13 minutes; the two Linux wheels, the two macOS wheels and the source archive were made in the same run, and `publish` was skipped (EXECUTED in CI at `88494065`, run 51099388293). Both Linux wheels are built in a container, and cargo fetched the grammar from GitHub there.
 - **The workflow could not be started by hand where this was built**: GitHub answered 403 to the request. It was run by a `pull_request` trigger added to the branch for the proof and taken out again; the trigger is in no commit that lands.
 - **`maturin sdist` keeps the dependency as it is written.** The archive's `crates/vfs-core/Cargo.toml` names the grammar by `git` and `rev`, and its `Cargo.lock` holds the commit. A wheel built from the unpacked archive on Linux fetches the commit and builds (EXECUTED, `uv build --wheel` of the archive made at `929fc060`).
-- **The registry holds the fix under another name.** `cortexkit-tree-sitter-scss` 1.0.1, published by another party, is 1.0.0 with the author's build script: every file of the crate but its manifest, its readme and that script is byte for byte the file of 1.0.0, and the script is the one of commit `9ab738d2` (EXECUTED, `diff -r` of the two unpacked crates and `diff` against the commit). Its library is named `tree_sitter_scss`. It is one more side of the first choice below.
+- **A build from source fails where GitHub cannot be reached**, as behind a mirror of the registry alone. With every registry crate at hand and the commit not, cargo ends at once with "failed to load source for dependency `tree-sitter-scss`" (EXECUTED by the code review, `--offline` over a cargo home that held the registry alone). The install page now says that both must be reachable.
+- **The registry holds the fix under another name.** `cortexkit-tree-sitter-scss` 1.0.1, published by another party, is 1.0.0 with the project's fixed build script: every file of the crate but its manifest, its readme and that script is byte for byte the file of 1.0.0, and the script is the one of commit `9ab738d2` (EXECUTED, `diff -r` of the two unpacked crates and `diff` against the commit). Its library is named `tree_sitter_scss`. It is one more side of the first choice below.
 
 ## The problem
 
@@ -36,7 +37,7 @@ A person on Windows cannot install vfs from source, and a release would have no 
 
 ## Decisions
 
-1. **`tree-sitter-scss` is taken from its repository at commit `9ab738d22bb248771d42e8678d1a307d14990df1`**, by `git` and `rev` in `crates/vfs-core/Cargo.toml`. Reason: it is the author's own fix, and it changes no byte of the grammar, so no chunk of a stored `.scss` file changes. The commit's hash fixes what is built, as a version and a checksum do.
+1. **`tree-sitter-scss` is taken from its repository at commit `9ab738d22bb248771d42e8678d1a307d14990df1`**, by `git` and `rev` in `crates/vfs-core/Cargo.toml`. Reason: it is the project's own fix, taken into its repository's default branch, and it changes no byte of the grammar, so no chunk of a stored `.scss` file changes. The commit's hash fixes what is built, as a version and a checksum do.
 2. **The pin holds on every platform.** Reason: a dependency that differs by platform is two builds to test, and the sources are the same.
 3. **A comment of at most two lines beside the pin says why it is there and when it goes**: at the first release that holds the fix, once its chunks have been compared.
 4. **`windows-latest` joins the matrix of the `engines` job**, and the comment that explains its absence goes (`.github/workflows/test.yml:138-140`). Reason: without a job that builds there, the next grammar with such a flag is found at a release.
@@ -68,20 +69,20 @@ Out: the whole suite on Windows; `aarch64` on Windows; a move to the newest gram
 
 - Anything of vfs on Windows but the two files of tests the `engines` job runs. The whole suite was not run there.
 - What the Windows wheel holds. It was made, and its size read; it could not be downloaded where this was built, so it was not installed or opened, and whether its text files have the stored line endings was not read.
-- A build from source where GitHub cannot be reached, as behind a mirror of the registry alone. It would fail at the fetch (INFERRED).
+- A clone with git's defaults on Windows. It fails at the same path as the release workflow did (INFERRED from that job, whose checkout was a plain one); the two contributor's guides now give the clone that works.
 - Whether a release of the crate is planned. The registry and the repository were read on 2026-12-22; its issues were not.
 
 ## Choices to confirm
 
-1. **Where the fixed build comes from.** The side taken: the author's commit, pinned. It is one line to undo. Its price is that a build from source needs GitHub as well as the registry. The other sides:
+1. **Where the fixed build comes from.** The side taken: the commit of the project's own repository, pinned. It is one line to undo. Its price is that a build from source needs GitHub as well as the registry. The other sides:
    - Wait for a release that holds the fix. There is none, and the last commit that touched the script before this year is over two years old.
    - Drop the grammar on Windows. A `.scss` file would then be cut into other chunks there than elsewhere, and one database served from two platforms would hold both.
    - Replace it by the grammar of plain CSS, which vfs already holds. The chunks of nested rules would change everywhere.
    - Keep a patched copy of the crate in this repository. It needs no fetch, and puts about 28,000 lines of generated C here to change one.
    - Build with `clang-cl` in the two workflows, by the variable `CC`. No dependency changes, but a person who builds from source on Windows meets the fault still. It was not run.
-   - Depend on `cortexkit-tree-sitter-scss` 1.0.1 from the registry, pinned to that version. The same bytes are built, a build from source needs the registry alone, and it is one line. Its price is that the name and its later releases belong to a party that is not the author; the pin and the lock's checksum hold what was compared.
+   - Depend on `cortexkit-tree-sitter-scss` 1.0.1 from the registry, pinned to that version. The same bytes are built, a build from source needs the registry alone, and it is one line. Its price is that the name and its later releases belong to a party that is not the grammar's project; the pin and the lock's checksum hold what was compared.
 2. **Whether a release waits for Windows.** The side taken: it does, as the workflow is written. The other side lets the other wheels go out without it, and changes the `publish` job.
 
 ## One line
 
-`tree-sitter-scss` is pinned to its author's own fix, which passes Microsoft's compiler a flag it takes, and the `engines` job builds and runs on Windows from then on.
+`tree-sitter-scss` is pinned to its project's own fix, which passes Microsoft's compiler a flag it takes, and the `engines` job builds and runs on Windows from then on.

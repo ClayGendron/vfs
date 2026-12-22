@@ -77,7 +77,7 @@ tree-sitter-rst = "0.2.0"
 tree-sitter-ruby = "0.23.1"
 tree-sitter-rust = "0.24.2"
 tree-sitter-scala = "0.26.2"
-# The author's fix to 1.0.0's build script, which Microsoft's compiler refuses; the grammar is the same bytes.
+# The project's own fix to 1.0.0's build script, which Microsoft's compiler refuses; the grammar is the same bytes.
 # It goes at the first release that holds the fix, once that release's chunks have been compared.
 tree-sitter-scss = { git = "https://github.com/tree-sitter-grammars/tree-sitter-scss", rev = "9ab738d22bb248771d42e8678d1a307d14990df1" }
 tree-sitter-sequel = "0.3.11"

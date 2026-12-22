@@ -26,7 +26,7 @@ Wheels ship for Linux (glibc, `manylinux_2_28`) on x86_64 and aarch64, macOS on 
 
 Alpine and other musl-based images cannot install vfs: `sqlite-vec`, a core dependency, ships no musl wheel and no sdist, so resolution fails before vfs is reached. Use a glibc image such as `python:3.13-slim`.
 
-A platform without a wheel falls back to the sdist, which builds the Rust extension locally. That needs a C compiler on the machine; `maturin` bootstraps the Rust toolchain itself.
+A platform without a wheel falls back to the sdist, which builds the Rust extension locally. That needs a C compiler on the machine; `maturin` bootstraps the Rust toolchain itself. The build fetches its Rust crates from crates.io and one grammar from GitHub, so both must be reachable.
 
 ## Check what you have
 
