@@ -32,6 +32,7 @@ from vfs.deadline import Deadline
 from vfs.models import MEASURE_OFFLOAD_BYTES, Entry
 from vfs.offload import (
     OFFLOAD_WORKERS,
+    ToolPlaces,
     VerifyOffload,
     at_the_wall,
     judge_rows,
@@ -971,6 +972,105 @@ def test_a_forked_child_mints_its_own_pool() -> None:
     run = subprocess.run([sys.executable, "-c", _FORK_SCRIPT], capture_output=True, text=True, check=False, timeout=120)
     assert run.returncode == 0, run.stderr[-800:]
     assert json.loads(run.stdout) == {"child_exit": 0, "parent_kept_its_pool": True}
+
+
+# ---------------------------------------------------------------------------
+# A place held by a task
+# ---------------------------------------------------------------------------
+
+
+async def _holding(places: ToolPlaces) -> asyncio.Task[Any]:
+    """A place of *places* held by a task that never ends by itself."""
+    assert await places.acquire(Deadline.never()) is places
+    task = asyncio.create_task(asyncio.Event().wait())
+    places.release_when_done(task)
+    await asyncio.sleep(0)
+    return task
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_a_place_held_on_a_closed_loop_is_given_back_at_the_next_acquire() -> None:
+    """Guards a place lost for ever to a task whose loop was closed by hand, whose callback never runs."""
+    places = ToolPlaces(1)
+    loop = asyncio.new_event_loop()
+    task = loop.run_until_complete(_holding(places))
+    loop.close()
+    assert (places.held_count, task.done()) == (1, False)
+
+    async def again() -> int:
+        assert await places.acquire(Deadline(at=-1.0)) is places
+        return places.held_count
+
+    assert asyncio.run(again()) == 1
+    places.release()
+    assert places.held_count == 0
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_a_place_given_back_as_its_task_ends_is_given_back_once() -> None:
+    """Guards a second place given back where both the sweep and the task's own callback meet one task."""
+    places = ToolPlaces(3)
+
+    async def two_held() -> asyncio.Task[Any]:
+        assert await places.acquire(Deadline.never()) is places
+        return await _holding(places)
+
+    async def ended(task: asyncio.Task[Any]) -> None:
+        task.cancel()
+        await asyncio.wait({task})
+        await asyncio.sleep(0)
+
+    loop = asyncio.new_event_loop()
+    called_back = loop.run_until_complete(two_held())
+    loop.run_until_complete(ended(called_back))
+    loop.close()
+    places._reclaim_stranded()
+    assert places.held_count == 1
+
+    loop = asyncio.new_event_loop()
+    swept = loop.run_until_complete(_holding(places))
+    loop.close()
+    places._reclaim_stranded()
+    places._task_ended(swept)
+    assert places.held_count == 1
+
+
+# A child forks while a task of its parent holds a place, and exits 1 if it inherited either.
+_FORK_PLACES_SCRIPT = """
+import asyncio, os
+from vfs.deadline import Deadline
+from vfs.offload import ToolPlaces
+
+places = ToolPlaces(2)
+
+async def main():
+    assert await places.acquire(Deadline.never()) is places
+    task = asyncio.create_task(asyncio.Event().wait())
+    places.release_when_done(task)
+    await asyncio.sleep(0)
+    pid = os.fork()
+    if pid == 0:
+        clean = places.held_count == 0 and not places._tasks
+        os._exit(0 if clean else 1)
+    _, status = os.waitpid(pid, 0)
+    assert places.held_count == 1
+    task.cancel()
+    await asyncio.wait({task})
+    await asyncio.sleep(0)
+    assert places.held_count == 0
+    raise SystemExit(os.waitstatus_to_exitcode(status))
+
+asyncio.run(main())
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the platform has no fork to guard")
+def test_a_forked_child_holds_no_task_of_its_parents() -> None:
+    """Guards a child that gives back, for a task of its parent's, a place it never held."""
+    run = subprocess.run(
+        [sys.executable, "-c", _FORK_PLACES_SCRIPT], capture_output=True, text=True, check=False, timeout=120
+    )
+    assert run.returncode == 0, run.stderr[-800:]
 
 
 class TestOffloadedPerCall:

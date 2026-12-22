@@ -2,8 +2,8 @@
 
 All machine and runtime budget defaults come from the compiled extension
 (:data:`vfs._native.SHELL_BUDGETS`); this module adds the router's ``lines``
-concurrency budget and exposes a typed :class:`ShellBudgets` record alongside
-the mapping-based edge helpers.
+concurrency budget and the two budgets of the programs it runs, and exposes a typed
+:class:`ShellBudgets` record alongside the mapping-based edge helpers.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from typing import Any, Final, NamedTuple
 
 from vfs.native import extension
-from vfs.offload import SHELL_WORKERS
+from vfs.offload import SHELL_WORKERS, ToolPlaces
 from vfs.results import ErrorKind, ResultError, classified
 
 BUDGETS: Final[frozenset[str]] = frozenset(name for name, _ in extension().SHELL_BUDGETS)
@@ -33,16 +33,34 @@ starting point, which a counted measurement at the reference deployment replaces
 DEFAULT_DEADLINE_MS: Final[int] = 30_000
 """The default wall-time ceiling for one shell line in milliseconds, its verbs and queue wait included."""
 
-HOST_BUDGETS: Final[frozenset[str]] = BUDGETS | {"lines", "deadline_ms"}
-"""The budgets a host sets on its router by name: :data:`BUDGETS`, ``lines`` (how many lines the router
-runs at once, :data:`RUNNING_LINES` by default and a count from 1), and ``deadline_ms`` (the wall-time
-ceiling in milliseconds, :data:`DEFAULT_DEADLINE_MS` by default and a count from 1). A line past ``lines``
-waits for its turn, in arrival order, under its own deadline. A plain tool and a line each have one turn more for
-the lines of the tools beneath them (:mod:`vfs.shell.line_turns`). No ``cli`` call names ``lines``: one caller's
-line does not choose how many others run."""
+PROGRAM_MEMORY_BYTES: Final = 512 << 20
+"""The memory one run of a program may hold unless its host says otherwise. A Python run starts from an image of
+237 MiB, so the figure is apart from the shell's own ``module_memory_bytes``."""
+
+LARGEST_PROGRAM_MEMORY: Final = 4 << 30
+"""The most memory a program can address, which its host may not set ``program_memory_bytes`` above."""
+
+PROGRAM_RUNS: Final = 4
+"""How many programs one file system runs at once unless its host says otherwise. A run holds memory of the host's
+for as long as it lasts, and a Python run at its limit about 750 MiB, so the count follows memory and not cores."""
+
+HOST_BUDGETS: Final[frozenset[str]] = BUDGETS | {"lines", "deadline_ms", "program_memory_bytes", "program_runs"}
+"""The budgets a host sets on its router by name. They are :data:`BUDGETS` and four more:
+
+- ``lines``, how many lines the router runs at once: :data:`RUNNING_LINES` by default, a count from 1.
+- ``deadline_ms``, the wall-time ceiling in milliseconds: :data:`DEFAULT_DEADLINE_MS` by default, a count from 1.
+- ``program_memory_bytes``, the memory of one run of a program: :data:`PROGRAM_MEMORY_BYTES` by default, from 1 to
+  4 GiB.
+- ``program_runs``, how many programs the router runs at once: :data:`PROGRAM_RUNS` by default, a count from 1.
+
+A line past ``lines`` waits for its turn, in arrival order, under its own deadline, and a program past
+``program_runs`` for its place. A plain tool and a line each have one turn more for the lines of the tools beneath
+them (:mod:`vfs.shell.line_turns`). No ``cli`` call names ``lines`` or either budget of programs: one caller's line
+does not choose how many others run, nor how much memory the host gives a program."""
 
 LOWERABLE: Final[frozenset[str]] = (BUDGETS - {"module_memory_bytes"}) | {"deadline_ms"}
-"""The budgets a ``cli`` call may lower: every host budget except ``lines`` and ``module_memory_bytes``."""
+"""The budgets a ``cli`` call may lower: every host budget except ``lines``, ``module_memory_bytes``,
+``program_memory_bytes`` and ``program_runs``."""
 
 BUDGET_STATUS: Final[int] = extension().SHELL_BUDGET_STATUS
 """The status of a line a budget ended, as the machine's own budgets end one."""
@@ -79,6 +97,8 @@ class ShellBudgets(NamedTuple):
     fuel: int
     lines: int
     deadline_ms: int
+    program_memory_bytes: int
+    program_runs: int
 
     @classmethod
     def from_mapping(cls, given: Mapping[str, int] | None = None) -> ShellBudgets:
@@ -91,16 +111,24 @@ class ShellBudgets(NamedTuple):
             raise ValueError("lines is a count from 1: a router that runs no line would answer every cli call 124")
         if given.get("deadline_ms") == 0:
             raise ValueError("deadline_ms is a count from 1: a zero deadline ends every cli call 124")
+        if given.get("program_runs") == 0:
+            raise ValueError("program_runs is a count from 1: with no place no program would ever run")
+        if not 1 <= given.get("program_memory_bytes", PROGRAM_MEMORY_BYTES) <= LARGEST_PROGRAM_MEMORY:
+            raise ValueError(
+                f"program_memory_bytes is from 1 to {LARGEST_PROGRAM_MEMORY}, the most a program addresses"
+            )
         merged = {
             **dict(extension().SHELL_BUDGETS),
             "lines": RUNNING_LINES,
             "deadline_ms": DEFAULT_DEADLINE_MS,
+            "program_memory_bytes": PROGRAM_MEMORY_BYTES,
+            "program_runs": PROGRAM_RUNS,
             **given,
         }
         return cls(**merged)
 
     def to_limits(self) -> dict[str, int]:
-        """Machine and module limits passed to ``ShellMachine`` (excluding ``fuel``, ``lines``, and ``deadline_ms``)."""
+        """Machine and module limits passed to ``ShellMachine``: the budgets of :data:`LIMITS` and no other."""
         return {name: value for name, value in self._asdict().items() if name in LIMITS}
 
     def lower(self, asked: Mapping[str, int] | None) -> tuple[ShellBudgets | None, str | None]:
@@ -121,15 +149,18 @@ class ShellBudgets(NamedTuple):
 
 
 class RouterLines:
-    """A router's shell side: typed budgets and a lazily created concurrency semaphore.
+    """A router's typed budgets, and what counts its running lines and its running programs, each made at first use.
 
-    ``bounded=False`` gives budgets that share no bound: their lines take no place of ``lines``.
+    ``bounded=False`` gives budgets that share no bound: their lines take no place of ``lines``. ``run_places``
+    counts ``program_runs``: a run holds one beside the turn of the line that started it, since a turn bounds
+    waiting and a place bounds memory.
     """
 
     def __init__(self, budgets: ShellBudgets, *, bounded: bool = True) -> None:
         self.budgets = budgets
         self.bounded = bounded
         self._turns: asyncio.Semaphore | None = None
+        self._run_places: ToolPlaces | None = None
 
     @property
     def turns(self) -> asyncio.Semaphore:
@@ -137,6 +168,13 @@ class RouterLines:
         if self._turns is None:
             self._turns = asyncio.Semaphore(self.budgets.lines)
         return self._turns
+
+    @property
+    def run_places(self) -> ToolPlaces:
+        """The places of the programs this router runs at once, created on first use."""
+        if self._run_places is None:
+            self._run_places = ToolPlaces(self.budgets.program_runs)
+        return self._run_places
 
 
 def is_budget_count(value: object) -> bool:
@@ -161,7 +199,8 @@ def host_budgets(given: Mapping[str, int] | None = None) -> dict[str, int]:
     """Every budget of :data:`HOST_BUDGETS` for one router: ``given`` where it names one, else its default.
 
     A host may set a budget above or below its default. A name outside :data:`HOST_BUDGETS`, a value that
-    is no integer from 0 to 2**64 (a bool is none), or ``lines`` of 0 raises ``ValueError`` naming it.
+    is no integer from 0 to 2**64 (a bool is none), or one outside what its own budget allows raises
+    ``ValueError`` naming it.
     """
     return ShellBudgets.from_mapping(given)._asdict()
 

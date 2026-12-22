@@ -88,6 +88,12 @@ from vfs.shell.budgets import (
     LOWERABLE as LOWERABLE,
 )
 from vfs.shell.budgets import (
+    PROGRAM_MEMORY_BYTES as PROGRAM_MEMORY_BYTES,
+)
+from vfs.shell.budgets import (
+    PROGRAM_RUNS as PROGRAM_RUNS,
+)
+from vfs.shell.budgets import (
     RAISED as RAISED,
 )
 from vfs.shell.budgets import (

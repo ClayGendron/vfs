@@ -394,6 +394,10 @@ class ToolPlaces:
     before it ran. A place handed to a waiter whose loop closed before it ran is
     taken back by the next acquire or release.
 
+    A second count of the same kind bounds the programs one file system runs at
+    once, which hold no thread of vfs's: such a place is held by the run's task
+    and given back as that task ends (:meth:`release_when_done`).
+
     Guarded by its own lock so a file system may be used from one event loop
     after another, and tracked weakly so a forked child resets every live
     instance to zero held places when parent threads vanish.
@@ -408,6 +412,8 @@ class ToolPlaces:
         self._held = 0
         self._waiters: deque[_ToolWaiter] = deque()
         self._handed: list[_ToolWaiter] = []
+        # The tasks that each hold one place; whoever takes one out gives its place back.
+        self._tasks: set[asyncio.Task[Any]] = set()
         with _places_lock:
             _tool_places.add(self)
 
@@ -463,6 +469,16 @@ class ToolPlaces:
         """Hand one held place to the longest live waiter, or return it to the count when none waits."""
         self._reclaim_stranded()
         self._hand_on()
+
+    def release_when_done(self, task: asyncio.Task[Any]) -> None:
+        """Give back the place held for *task* once, as it ends, however it ends and whether or not it ever ran.
+
+        A task left unfinished on a loop that was closed never ends. Its place is
+        taken back by the next acquire or release.
+        """
+        with self.lock:
+            self._tasks.add(task)
+        task.add_done_callback(self._task_ended)
 
     def take_back(self, lease: PlaceBorrow) -> None:
         """Hand the place *lease* lent to the longest live waiter beneath it, or end the loan when none waits."""
@@ -523,22 +539,35 @@ class ToolPlaces:
             with suppress(ValueError):
                 queue.remove(waiter)
 
+    def _task_ended(self, task: asyncio.Task[Any]) -> None:
+        """Give back the place *task* held, unless it was already taken back."""
+        with self.lock:
+            if task not in self._tasks:
+                return
+            self._tasks.remove(task)
+        self.release()
+
     def _reclaim_stranded(self) -> None:
-        """Pass on every place handed to a waiter whose loop closed before the waiter could run."""
+        """Pass on every place whose holder's loop closed: a waiter handed one it never took, or a task cut short."""
         with self.lock:
             stranded = [w for w in self._handed if w.loop.is_closed()]
             for waiter in stranded:
                 self._handed.remove(waiter)
+            cut_short = [task for task in self._tasks if task.get_loop().is_closed()]
+            self._tasks.difference_update(cut_short)
         for waiter in stranded:
             assert waiter.source is not None
             waiter.source.release()
+        for _ in cut_short:
+            self._hand_on()
 
     def _reset_after_fork(self) -> None:  # pragma: no cover - runs only in a forked child
-        """Reset lock, held count, and waiters in a forked child where no parent thread runs."""
+        """Reset lock, held count, waiters and tasks in a forked child where no parent thread or loop runs."""
         self.lock = threading.Lock()
         self._held = 0
         self._waiters = deque()
         self._handed = []
+        self._tasks = set()
 
 
 class PlaceBorrow:

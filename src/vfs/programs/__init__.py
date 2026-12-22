@@ -2,7 +2,8 @@
 
 ``store`` holds the process's one :class:`wasiverse.Wasiverse`, the words the pinned release answers to,
 which programs are downloaded, and the refusal of a program whose files have gone. ``caller_files`` serves a
-program the files of its caller, each by a verb called as that caller. This package is not public.
+program the files of its caller, each by a verb called as that caller. ``limits`` bounds one run by the budgets of
+a shell line, and says what each way it ends is answered. This package is not public.
 """
 
 from __future__ import annotations

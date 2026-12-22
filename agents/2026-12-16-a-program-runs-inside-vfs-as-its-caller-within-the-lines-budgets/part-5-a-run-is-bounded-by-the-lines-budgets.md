@@ -1,6 +1,6 @@
 # A run is bounded by the line's budgets: work done, time, memory, output, file calls and input
 
-A draft, written on 2026-12-16 and rewritten on 2026-12-22 for the release of wasiverse 0.1.0. It is part 5 of [the plan](plan.md). It was [reviewed twice](reviews/part-5-spec-review.md) on 2026-12-22 and amended for every finding, and the review's standing verdict is "Fit to build". Nothing is built. It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, tag `wasiverse-v0.1.0`, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe under [probes/release-0.1.0/](probes/release-0.1.0/), each beside its output, unless another folder is named.
+A draft, written on 2026-12-16 and rewritten on 2026-12-22 for the release of wasiverse 0.1.0. It is part 5 of [the plan](plan.md). It was [reviewed twice](reviews/part-5-spec-review.md) on 2026-12-22 and amended for every finding, and the review's standing verdict is "Fit to build". It was built on 2026-12-22. It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, tag `wasiverse-v0.1.0`, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe under [probes/release-0.1.0/](probes/release-0.1.0/), each beside its output, unless another folder is named.
 
 ## The outcome wanted
 
@@ -82,7 +82,7 @@ A program is code a caller wrote, and nothing in it stops itself. wasiverse's ti
 
 ### The module and the figures
 
-1. **`src/vfs/programs/limits.py` holds every figure and every end of a run**: `RunBudget`, `budget_for`, `RunMeter`, `End`, `EndAnswer`, `ENDS`, `RunEnd`, `RunRefused`, `Ended`, `answer_of`, `within`, `stdin_refusal`, `FILE_CALLS_PER_VERB_CALL` and `OPEN_FILES`. Reason: a reader finds them in one place, and part 6 makes its one call through them. In `LAYERS` of `tests/lint/test_code_shape.py`, `vfs.programs.limits` has a rung of its own, above `vfs.catalogue` and below `vfs.base`, while the package's other modules keep part 2's. The module reads `RouterLines`, `ToolPlaces` and `LeftToolTasks`, which stand on higher rungs than the package's, and an import for typing alone counts too.
+1. **`src/vfs/programs/limits.py` holds every figure and every end of a run**: `RunBudget`, `budget_for`, `RunMeter`, `End`, `EndAnswer`, `ENDS`, `RunEnd`, `RunRefused`, `Ended`, `answer_of`, `within`, `stdin_refusal`, `FILE_CALLS_PER_VERB_CALL`, `OPEN_FILES` and `TRAP_STATUS`. Reason: a reader finds them in one place, and part 6 makes its one call through them. In `LAYERS` of `tests/lint/test_code_shape.py`, `vfs.programs.limits` has a rung of its own, above `vfs.catalogue` and below `vfs.base`, while the package's other modules keep part 2's. The module reads `RouterLines`, `ToolPlaces` and `LeftToolTasks`, which stand on higher rungs than the package's, and an import for typing alone counts too.
 2. **`shell_budgets` gains two names that only a host sets: `program_memory_bytes` and `program_runs`.** They are fields of `ShellBudgets` and members of `HOST_BUDGETS`, beside `lines`. They are not in `LIMITS`, so the shell's machine is never handed them, and not in `LOWERABLE`, so a `cli` call that names one is refused `vfs.invalid`, as one that names `lines` is. Reason: the budgets are the host's one statement of what a caller may spend, and a second keyword would split it.
 
     | Name | Default | Allowed |
@@ -104,7 +104,7 @@ A program is code a caller wrote, and nothing in it stops itself. wasiverse's ti
     | `open_files` | `OPEN_FILES` | 1,024 | `max_open_files` |
     | `hold_bytes` | `memory_bytes` | 64 MiB | nothing: `CallerFiles` takes it |
 
-    `RunBudget.keywords(meter: RunMeter, timeout_s: float) -> dict[str, object]` answers the six keywords of the table and `on_output=meter.on_output`. Every limit is named, so that no default of wasiverse's decides one: its 60 s would cut a host's longer deadline.
+    `RunBudget.keywords(meter: RunMeter, timeout_s: float) -> dict[str, Any]` answers the six keywords of the table and `on_output=meter.on_output`. Every limit is named, so that no default of wasiverse's decides one: its 60 s would cut a host's longer deadline.
 4. **A run inside a line is handed the line's ceilings afresh; only time is handed as what is left.** Every count is the line's ceiling and not its remainder, and the `exec` that starts the run draws its few verb calls from the line's own count. The deadline is an instant, so a run ends no later than its line. Reason: a stored script a line starts is treated so today (`host.py:542-547`), and a program and a script in one line must meet one rule. The price is stated under Security, and choice 1 gives the other side.
 
 ### Each figure
@@ -131,7 +131,7 @@ A program is code a caller wrote, and nothing in it stops itself. wasiverse's ti
 
     ```python
     async def within(
-        start: Callable[[dict[str, object]], Coroutine[Any, Any, Completed]],
+        start: Callable[[dict[str, Any]], Coroutine[Any, Any, Completed]],
         budget: RunBudget,
         meter: RunMeter,
         *,
@@ -142,14 +142,14 @@ A program is code a caller wrote, and nothing in it stops itself. wasiverse's ti
     ```
 
     It takes the place, calls `start(budget.keywords(meter, seconds_left))` and answers how the run ended. `start` is the caller's one call of wasiverse, through `shared_wasiverse()`, with those keywords and its own. Whatever else a run must wait for, such as Python's image, is awaited inside `start`, so the deadline bounds it, and the run holds its place meanwhile. `start` charges the meter for nothing of its own: only the run's file calls do, since decision 20 reads the count. Everything runs on the file system's own loop, with no thread of vfs's.
-18. **The run is one task, and its place is given back once, as that task ends.** `ToolPlaces` gains `release_when_done(task: asyncio.Task[Any]) -> None`, which `within` calls as the task is made. It keeps the task in a set and adds a done callback that takes the task out of the set and gives the place back. That callback runs for an end, an error, a cancel, and a cancel before the first step, where a `finally` inside the coroutine would never run (EXECUTED: 20 tasks, no body entered, 20 callbacks). So a place is held until the run has let go of its memory, not only until its caller is answered. If `start` itself raises, the place is given back there.
+18. **The run is one task, and its place is given back once, as that task ends.** `ToolPlaces` gains `release_when_done(task: asyncio.Task[Any]) -> None`, which `within` calls as the task is made. It keeps the task in a set and adds a done callback that takes the task out of the set and gives the place back. That callback runs for an end, an error, a cancel, and a cancel before the first step, where a `finally` inside the coroutine would never run (EXECUTED: 20 tasks, no body entered, 20 callbacks). So a place is held until the run has let go of its memory, not only until its caller is answered. `start` is called inside the task, so one that raises as it is called ends as any other run does, and the same callback gives the place back.
 
     A loop closed with the task unfinished runs no callback, and the place would be held for ever (EXECUTED, `a_place_held_on_a_closed_loop_is_given_back`: the next run answered that it had not started). So `_reclaim_stranded`, which each acquire and each release already calls to take back a place handed to a waiter of a closed loop (`src/vfs/offload.py:526`), also takes out of the set each task whose loop is closed and gives its place back. A place is given back only by whoever took its task out of the set, so once. With it the next run on a new loop ran (EXECUTED). A forked child starts with the set empty. Reason: `ToolPlaces` promises use from one event loop after another, `asyncio.run` and `vfs.sync` end their tasks before they close a loop, and a loop closed by hand does not.
 19. **`within` waits for the first of three: the task, the meter's stop and the deadline.** The meter's `stopped` is an `asyncio.Future[End]` of the running loop, and the first stop wins.
 
     - A stop is settled: the task is cancelled if it is not done, and the stop is the end, whether or not the run also ended.
     - The task ended: the end is read from `Completed.stopped`, or from the exception.
-    - The deadline passed: the task is cancelled, and the end is `deadline`, whether or not the run also ended while it was waited for.
+    - The deadline passed: it is settled on the meter as a stop is, the task is cancelled, and the end is `deadline`, whether or not the run also ended while it was waited for. So a charge after the deadline is refused too, and no output is kept.
     - The caller of `within` was cancelled: the task is cancelled, and the cancel is raised again.
 
     Reason: a run the meter stopped must never answer its program's own 0.
@@ -181,7 +181,7 @@ A program is code a caller wrote, and nothing in it stops itself. wasiverse's ti
     A cancel of the task that `within` did not ask for is `failed` too. Reason: 137, 124 and 126 are read from the kind, as every refusal's status is, and a line names its spent budget and its size in the same form.
 24. **The streams are `Completed`'s where the run ended with no stop, and the meter's otherwise.** `Completed` is never built for a cancelled run, and what it printed is still the caller's. A run stopped by fuel gave both the same bytes (EXECUTED). The meter's are read after the wait of decision 20.
 25. **A run that `start` refuses answers in the refusal's own words.** `RunRefused(error: ResultError)` is an exception of `limits.py`, raised inside `start` when something known only there forbids the run. Its end is `refused`: `answer_of` takes the kind, the status that kind has, and the data from the error, hands the error itself on as `Ended.error`, and logs nothing, since whoever raises it has logged what the host needs. The place is given back as for any end. Part 9 raises it twice: for an image larger than `program_memory_bytes`, `vfs.budget_exhausted`, 137, asked at the run because the size is known only once the image is loaded; and for an image that could not be made, `vfs.unavailable`, 126. Reason: any other exception raised in `start` is `failed`, which says that vfs broke.
-26. **No other exception's text reaches the caller.** The host's log keeps it, one `ERROR` on the module's own logger, `vfs.programs.limits`, with the word and the type. Reason: wasiverse's messages can name the host's folders.
+26. **No other exception's text reaches the caller.** For the end `failed` the host's log keeps it, one `ERROR` on the module's own logger, `vfs.programs.limits`, with the word and the type. `NotDownloaded` is not logged here, since part 2's `files_gone`, which part 6 calls for that end, writes its one line. Until it is called, `answer_of` answers the kind, 126 and words that name no folder. Reason: wasiverse's messages can name the host's folders.
 27. **A trap is the program's own failure: 134, with `success` true.** An example is "out of bounds memory access", which a recursion without end gave in `awk`, `jq` and `perl` (EXECUTED, `what_a_recursion_without_end_answers`). 134 is new to vfs. It is a shell's 128 plus the number of `SIGABRT`, which is what a crashed process answers. Choice 3 gives the other side.
 28. **A cancel of the `exec` itself is raised, not tabled**, after the wait of decision 20. The caller's machinery answers it 130, as it does for any verb.
 
@@ -214,7 +214,7 @@ The multiplier is the verb call. The plan's *assumptions* hold: 1,500 runs a day
 
 ## Tests
 
-Each is written and seen failing before its code. Each asserts counts and states, never times. A test of the deadline uses a run that ends only when it is cancelled, so no timing decides it.
+Each is written and seen failing before its code. Each asserts counts and states, never times. A test of the deadline uses a run that ends only when it is cancelled, so no timing decides it. The doubles' deadline always answers that a moment is left, so a slow machine never leaves a run unstarted.
 
 `tests/programs/test_limits.py`, with no program's files, over doubles of `start`:
 
@@ -278,3 +278,15 @@ All are of this part's text of 2026-12-16: a program's memory taken from the she
 ## One line
 
 A run is one task on the file system's loop, handed the line's ceilings afresh and what is left of its time, with 512 MiB of memory and one of 4 places; it is cancelled at its deadline, its last verb call or its last byte of output, answered once the verb in flight has settled, and one table gives each end its status and words.
+
+## Built
+
+Built on 2026-12-22. Departures: the deadline is settled on the meter as a stop is, so no verb is charged and no output is kept once it has passed (decision 19). `test_no_verb_is_charged_after_any_stop` holds the rule for every stop.
+
+`start` is called inside the run's task, so one that raises needs no path of its own (decision 18).
+
+`NotDownloaded` is logged by `files_gone` alone, and `test_a_run_that_raises_shows_no_text_and_logs_its_type` holds that this module adds no second line for it (decision 26).
+
+`RunEnd.failure` of a run cancelled by nothing here is the `CancelledError` (decision 23).
+
+wasiverse keeps the low 8 bits of a program's status (READ, `crates/wasiverse-core/src/session.rs:858`), so it is always one a `Run` takes: `awk` told to exit 300 answered 44.

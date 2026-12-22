@@ -567,7 +567,10 @@ class AsyncVirtualFileSystem(Kernel):
     on ``vfs.authority``. ``policies`` are the ordered host policies (each marked with :func:`~vfs.policy`) asked
     before each matching verb runs. ``shell_budgets`` sets by name, above or below its default, each budget of every
     line ``cli`` runs here, and ``lines``, how many run at once (``vfs.shell.host.HOST_BUDGETS``); a ``cli`` call may
-    only lower a budget. ``log`` turns the call log on or off. With ``log=False`` no call row is written and no kernel
+    only lower a budget. They bound each program run here too, and a run inside a line is handed the line's ceilings
+    afresh. ``program_memory_bytes`` is the memory one run may hold, and ``program_runs`` how many run at once. The
+    memory to plan for is ``program_runs`` times the sum of ``program_memory_bytes`` and, for Python, the size of its
+    image, 237 MiB. ``log`` turns the call log on or off. With ``log=False`` no call row is written and no kernel
     store is opened on the log's account, while every call still receives a ``call_id`` stamped on versions, trash
     history, and rights history. ``log_text`` keeps bounded arguments, shell lines, stream outputs, and error messages
     in the call log when true, and leaves all five text columns null when false. When ``log=False``, ``log_text`` is
