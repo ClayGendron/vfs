@@ -306,12 +306,15 @@ class CallerPool(Generic[_O]):
         self._clock = _now if clock is None else clock
         self._entries: dict[CallerKey, _Entry[_O]] = {}
         self._closing: dict[CallerKey, list[asyncio.Task[None]]] = {}
+        # Each dropped connection until it has ended, which may be after its close gave its place back.
+        self._leaving: set[asyncio.Task[None]] = set()
         self._room = asyncio.Event()
         self._server_at = 0.0
         self._server_backoff_ms = _BACKOFF_INITIAL_MS
         self._server_failed = False
         self._stopped = False
         self._stop_task: asyncio.Task[None] | None = None
+        self._left_task: asyncio.Task[None] | None = None
         self.shelf = SnapshotShelf(MCP_POOL_SNAPSHOTS * catalogue_bytes)
         self.shelf.make_room = self._close_for_bytes
 
@@ -446,25 +449,36 @@ class CallerPool(Generic[_O]):
     async def stop(self, *, timeout: float) -> None:
         """End every connection of the server together and join them all within *timeout* seconds.
 
-        A stop that raised ``TimeoutError`` goes on, and a later one waits for what still runs.
+        A stop that raised ``TimeoutError`` goes on, and a later one waits for what still runs. A
+        connection dropped before the stop is waited for no longer than the bound of its own close.
         """
-        if self._stop_task is None:
-            self.signal_stop()
-            owners = [entry.owner for entry in self._entries.values() if entry.owner is not None]
-            openings = [entry.opening for entry in self._entries.values() if entry.opening is not None]
-            self._entries.clear()
-            self._stop_task = asyncio.create_task(self._stop_all(owners, openings))
-        await asyncio.wait_for(asyncio.shield(self._stop_task), timeout=timeout)
+        stopping, _ = self._begin_stop()
+        await asyncio.wait_for(asyncio.shield(stopping), timeout=timeout)
+
+    async def close(self, *, timeout: float) -> None:
+        """End every connection as :meth:`stop` does, and join within *timeout* seconds each dropped before it too."""
+        _, leaving = self._begin_stop()
+        await asyncio.wait_for(asyncio.shield(leaving), timeout=timeout)
 
     @property
     def is_done(self) -> bool:
-        """Whether every connection of a stopped server has ended."""
+        """Whether :meth:`stop` has ended."""
         return self._stop_task is not None and self._stop_task.done()
+
+    @property
+    def has_left(self) -> bool:
+        """Whether every connection of a stopped server has ended, each dropped before the stop included."""
+        return self._left_task is not None and self._left_task.done()
 
     def add_done_callback(self, callback: Callable[[asyncio.Task[None]], None]) -> None:
         """Attach *callback* to the end of :meth:`stop`."""
         if self._stop_task is not None:
             self._stop_task.add_done_callback(callback)
+
+    def add_left_callback(self, callback: Callable[[asyncio.Task[None]], None]) -> None:
+        """Attach *callback* to the end of the server's last connection."""
+        if self._left_task is not None:
+            self._left_task.add_done_callback(callback)
 
     # -------------------------------------------------------------------
     # Internal: the store, room, the open and the close
@@ -698,7 +712,7 @@ class CallerPool(Generic[_O]):
     def _end_owner(
         self, key: CallerKey, owner: _O, opening: asyncio.Task[str] | None, *, closing_request: bool
     ) -> None:
-        """End *owner*'s connection in a close task that holds the caller's place until it has left.
+        """End *owner*'s connection in a close task that holds the caller's place until it has left or is overdue.
 
         The owner is told to stop at once, so a walk of it that ends later publishes nothing on the shelf.
         """
@@ -709,7 +723,11 @@ class CallerPool(Generic[_O]):
         # An open in progress is cancelled; its waiters are then answered a lost connection.
         if opening is not None:
             opening.cancel()
-        task = asyncio.get_running_loop().create_task(self._close(owner, opening), context=contextvars.Context())
+        loop = asyncio.get_running_loop()
+        leaving = loop.create_task(self._leave(owner, opening), context=contextvars.Context())
+        self._leaving.add(leaving)
+        leaving.add_done_callback(self._leaving.discard)
+        task = loop.create_task(self._close(leaving), context=contextvars.Context())
         self._closing.setdefault(key, []).append(task)
         task.add_done_callback(partial(self._closed, key))
 
@@ -720,15 +738,29 @@ class CallerPool(Generic[_O]):
             del self._closing[key]
         self._room.set()
 
-    async def _close(self, owner: _O, opening: asyncio.Task[str] | None) -> None:
+    async def _leave(self, owner: _O, opening: asyncio.Task[str] | None) -> None:
+        """End *owner*'s connection, however long it takes."""
+        if opening is not None:
+            await asyncio.gather(opening, return_exceptions=True)
+        await owner.stop(timeout=None)
+
+    async def _close(self, leaving: asyncio.Task[None]) -> None:
+        """Wait for a dropped connection to end under one bound, and leave one that runs past it to :meth:`close`."""
         try:
-            # One bound over the whole close, so an open that ignored its stop holds the place no longer.
-            async with asyncio.timeout(self._close_timeout):
-                if opening is not None:
-                    await asyncio.gather(opening, return_exceptions=True)
-                await owner.stop(timeout=self._close_timeout)
+            await asyncio.wait_for(asyncio.shield(leaving), timeout=self._close_timeout)
         except (TimeoutError, Exception):
             _log.warning("mcp server %s: a connection did not close in time", self._name)
+
+    def _begin_stop(self) -> tuple[asyncio.Task[None], asyncio.Task[None]]:
+        """Start the end of every connection once; the task :meth:`stop` waits for, and the one :meth:`close` does."""
+        if self._stop_task is None or self._left_task is None:
+            self.signal_stop()
+            owners = [entry.owner for entry in self._entries.values() if entry.owner is not None]
+            openings = [entry.opening for entry in self._entries.values() if entry.opening is not None]
+            self._entries.clear()
+            self._stop_task = asyncio.create_task(self._stop_all(owners, openings))
+            self._left_task = asyncio.create_task(self._leave_all(self._stop_task))
+        return self._stop_task, self._left_task
 
     async def _stop_all(self, owners: list[_O], openings: list[asyncio.Task[str]]) -> None:
         """Join every owner however long it takes; each caller of :meth:`stop` waits under its own bound."""
@@ -736,6 +768,10 @@ class CallerPool(Generic[_O]):
         await asyncio.gather(
             *(owner.stop(timeout=None) for owner in owners), *openings, *closing, return_exceptions=True
         )
+
+    async def _leave_all(self, stopping: asyncio.Task[None]) -> None:
+        """Join what *stopping* joins, and each connection dropped before it however long it takes."""
+        await asyncio.gather(stopping, *self._leaving, return_exceptions=True)
 
 
 # ---------------------------------------------------------------------------

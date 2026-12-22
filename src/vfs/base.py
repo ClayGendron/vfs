@@ -556,7 +556,7 @@ class AsyncVirtualFileSystem(Kernel):
     ``name``, ``title`` and ``description`` say what this kernel is, and the kernel only keeps them.
     ``hop_budget`` is how many kernels one call may pass through, and how deeply nested ``exec`` calls
     may run, before the call is refused with ``budget_exhausted``. ``close_timeout`` is how many seconds
-    ``close()`` waits for each storage.
+    ``close()`` waits for each storage, and for the connections of each :term:`connected server`.
     ``rerankers`` are the stages that ``search`` runs, in order, over the results of several mounts.
     ``default_authority`` is the caller for a call that names none. Without it, the caller is anonymous. If it is
     the system actor, such a call passes every rights check and is shown to no policy, so the kernel logs one warning
@@ -1001,6 +1001,11 @@ class AsyncVirtualFileSystem(Kernel):
         not closed because the call was cancelled is kept, and ``SupportsClose`` promises that closing
         twice is safe. So a second ``close()`` after a cancelled one finishes the job.
 
+        The connections of each :term:`connected server` are ended beside the storages, within the same
+        ``close_timeout``, a caller's connection that was closed earlier and is still ending included.
+        One that has not ended by then raises ``TimeoutError``, and a second ``close()`` waits for it
+        again.
+
         The kernel's own store of records is closed beside the storages, within the same
         ``close_timeout``. It first writes what the file system had not yet written about its sessions
         and jobs, and then releases its connections. When another process holds a SQLite file's
@@ -1044,7 +1049,7 @@ class AsyncVirtualFileSystem(Kernel):
             await asyncio.wait_for(target.close(), timeout=self._close_timeout)
 
         async def _close_mcp(owner: ServerOwner | CallerPool[ServerOwner]) -> None:
-            await owner.stop(timeout=self._close_timeout)
+            await self._mcp.close(owner, timeout=self._close_timeout)
 
         storage_list = list(targets.values())
         mcp_items = list(mcp_targets.items())
@@ -1840,6 +1845,8 @@ class AsyncVirtualFileSystem(Kernel):
         Raises ``TypeError`` when *name* is not a ``str``; ``ValueError`` when the kernel is closed or
         *name* is not currently connected (including a server still connecting); and ``TimeoutError``
         when the owner does not finish within ``close_timeout`` (leaving it reachable to :meth:`close`).
+        A caller's connection that was closed before the removal and is still ending raises nothing
+        here and does not keep *name* taken; :meth:`close` waits for it.
         """
         try:
             await self._mcp.remove(

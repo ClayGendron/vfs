@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.support.clocks import MovedClock
 from tests.support.mcp_http import RESOURCE_URI, RecordingServer, SeenRequest, status
 from tests.support.per_caller import CountingStore, HeldServer, list_by_caller, token_for
 from vfs import AsyncVirtualFileSystem, Authority, Credential, CredentialRequest, Principal
@@ -248,22 +249,24 @@ async def test_remove_and_close_join_every_owner_within_one_timeout(monkeypatch:
 
 
 class _HoldsDeletes(RecordingServer):
-    """A server that answers a session's DELETE only once :attr:`release` is set."""
+    """A server that answers the DELETE of each caller in *names* only once that caller's event is set."""
 
-    def __init__(self) -> None:
+    def __init__(self, *names: str) -> None:
         super().__init__()
-        self.release = asyncio.Event()
+        self.release = {name: asyncio.Event() for name in names}
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         if request.method == "DELETE":
-            await self.release.wait()
+            for name, release in self.release.items():
+                if f"user-{name}" in request.headers["authorization"]:
+                    await release.wait()
         return await super().handle_async_request(request)
 
 
 async def test_a_close_that_timed_out_waits_again_and_each_wait_ends_at_the_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    server = _HoldsDeletes()
+    server = _HoldsDeletes("ann")
     monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
     # The connection itself would take a minute to give up, so only the close's own bound can end a close.
     monkeypatch.setattr(owner_module, "_LEAVE_MS", 60_000)
@@ -281,10 +284,131 @@ async def test_a_close_that_timed_out_waits_again_and_each_wait_ends_at_the_boun
                 await fs.close()
             assert not owner.is_done and not pool.is_done, "a connection that still runs is not called closed"
     finally:
-        server.release.set()
+        server.release["ann"].set()
     await _settled(lambda: pool.is_done)
     assert owner.is_done
     await fs.close()
+
+
+# Seconds no slow runner uses up: a wait past it was ended by a test that moved the clock.
+_LONG_CLOSE = 300.0
+
+
+def _owner_tasks() -> list[str]:
+    return [task.get_name() for task in asyncio.all_tasks() if task.get_name().startswith("vfs-mcp-owner")]
+
+
+async def _waits_for_a_server(closing: asyncio.Task[None]) -> None:
+    """Wait until *closing* has closed every storage and waits for a connected server alone."""
+
+    def _parts() -> set[str]:
+        names = {getattr(task.get_coro(), "__name__", "") for task in asyncio.all_tasks()}
+        return names & {"_close_one", "_close_mcp"}
+
+    await _settled(lambda: closing.done() or _parts() == {"_close_mcp"})
+    assert not closing.done(), "the close returned while a connection was still ending"
+
+
+async def _outlives_its_close(
+    fs: AsyncVirtualFileSystem, clock: MovedClock, dropped_for: str
+) -> tuple[CallerPool[Any], Any]:
+    """Have ann's connection dropped for ben's, its closing request held past the bound; the pool and ann's owner."""
+    pool = fs._mcp.pools["mail"]
+    assert (await fs.exec(TOOL, authority=_who("ann"))).success
+    owner = pool.live_owner(_who("ann"))
+    if dropped_for == "idleness":
+        clock.advance(MCP_CALLER_IDLE_MS / 1000.0 + 1)
+    bens = asyncio.create_task(fs.exec(TOOL, authority=_who("ben")))
+    while not pool._closing:
+        assert not bens.done(), "ben was answered before ann's connection was dropped"
+        await asyncio.sleep(0)
+    # One turn more, in which the close reads the clock and sets its bound.
+    await asyncio.sleep(0)
+    # For room, ben's open waits for the place; else it is under way, and must be done before the clock moves.
+    if dropped_for == "idleness":
+        assert (await bens).success
+    clock.advance(_LONG_CLOSE + 1)
+    await _settled(lambda: not pool._closing)
+    assert (await bens).success, "the place is free at the bound"
+    assert owner is not None and not owner.is_done
+    return pool, owner
+
+
+@pytest.mark.parametrize("dropped_for", ["room", "idleness"])
+async def test_a_close_waits_for_a_connection_dropped_earlier_and_raises_until_it_has_ended(
+    monkeypatch: pytest.MonkeyPatch, dropped_for: str
+) -> None:
+    server = _HoldsDeletes("ann")
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    monkeypatch.setattr(owner_module, "_LEAVE_MS", 10**9)
+    clock = MovedClock(monkeypatch)
+    fs = AsyncVirtualFileSystem(close_timeout=_LONG_CLOSE)
+    # A long deadline, since ben's call waits for the place until the bound of ann's close has passed.
+    monkeypatch.setattr(fs, "shell_deadline_ms", lambda: 10**9)
+    try:
+        await fs.add_mcp("mail", URL, credentials=CountingStore(), caller_connections=1 if dropped_for == "room" else 2)
+        _, owner = await _outlives_its_close(fs, clock, dropped_for)
+        for _ in range(2):
+            closing = asyncio.create_task(fs.close())
+            await _waits_for_a_server(closing)
+            clock.advance(_LONG_CLOSE + 1)
+            with pytest.raises(TimeoutError):
+                await closing
+            assert not owner.is_done
+        closing = asyncio.create_task(fs.close())
+        await _waits_for_a_server(closing)
+        server.release["ann"].set()
+        await closing
+        assert owner.is_done and _owner_tasks() == [] and fs._mcp.drain_for_close() == {}
+    finally:
+        server.release["ann"].set()
+        await fs.close()
+
+
+@pytest.mark.parametrize("held", [("ann",), ("ann", "ben")])
+async def test_a_removal_waits_for_no_dropped_connection_and_leaves_it_to_the_close(
+    monkeypatch: pytest.MonkeyPatch, held: tuple[str, ...]
+) -> None:
+    server = _HoldsDeletes(*held)
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    monkeypatch.setattr(owner_module, "_LEAVE_MS", 10**9)
+    clock = MovedClock(monkeypatch)
+    fs = AsyncVirtualFileSystem(close_timeout=_LONG_CLOSE)
+    monkeypatch.setattr(fs, "shell_deadline_ms", lambda: 10**9)
+    try:
+        await fs.add_mcp("mail", URL, credentials=CountingStore(), caller_connections=1)
+        pool, owner = await _outlives_its_close(fs, clock, "room")
+        if held == ("ann",):
+            await fs.remove_mcp("mail")
+        else:
+            # Ben's connection was open, so the removal waits for it, and the name is taken until it has ended.
+            removing = asyncio.create_task(fs.remove_mcp("mail"))
+            await _settled(lambda: "mail" in fs._mcp.ending)
+            clock.advance(_LONG_CLOSE + 1)
+            with pytest.raises(TimeoutError):
+                await removing
+            with pytest.raises(ValueError, match="in transition"):
+                await fs.add_mcp("mail", URL, credentials=CountingStore())
+            server.release["ben"].set()
+            await _settled(lambda: pool.is_done)
+        assert not owner.is_done
+        await _settled(lambda: "mail" not in fs._mcp.ending)
+        await fs.add_mcp("mail", URL, credentials=CountingStore())
+
+        closing = asyncio.create_task(fs.close())
+        await _waits_for_a_server(closing)
+        clock.advance(_LONG_CLOSE + 1)
+        with pytest.raises(TimeoutError):
+            await closing
+        server.release["ann"].set()
+        await _settled(lambda: owner.is_done)
+        await _settled(lambda: fs._mcp.drain_for_close() == {})
+        await fs.close()
+        assert _owner_tasks() == []
+    finally:
+        for release in server.release.values():
+            release.set()
+        await fs.close()
 
 
 async def test_how_a_connection_ends_says_what_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
