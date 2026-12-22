@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
+from tests.mcp_servers.test_directory import FakeOwner, _install_fake, _maps_snapshot
 from tests.support.mcp_http import RecordingServer, status
 from tests.support.per_caller import CountingStore, HeldServer, list_by_caller, token_for
 from vfs import AsyncVirtualFileSystem, Authority, InMemoryStorage, Principal
@@ -466,6 +467,30 @@ async def test_one_deadline_bounds_the_opens_of_a_glob_or_grep(monkeypatch: pyte
             assert len(mail.asked) + len(cal.asked) == asked + 1, "the first open spends the bound of both"
     finally:
         server.release.set()
+        await fs.close()
+
+
+async def test_a_batched_listing_of_the_head_shows_what_a_listing_of_it_alone_shows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fs, mail, cal = await _two_servers(monkeypatch, RecordingServer())
+    _install_fake(fs, FakeOwner(_maps_snapshot("maps")))
+    anonymous = Authority.anonymous()
+    try:
+        await fs.set_posture("/mcp", "none", authority=SYSTEM)
+        await fs.grant("/mcp/mail/tools", "ann", "list", authority=SYSTEM)
+        await fs.grant("/mcp/maps", "ann", "list", authority=SYSTEM)
+        for posture, shown in (("none", set[str]()), ("list", {"/mcp/cal", "/mcp/mail", "/mcp/maps"})):
+            await fs.set_posture("/mcp", cast("Any", posture), authority=SYSTEM)
+            for who in (ANN, BEN, anonymous, SYSTEM):
+                alone, batched = await fs.ls("/mcp", authority=who), await fs.ls(paths=["/mcp"], authority=who)
+                assert (batched.rows, batched.errors) == (alone.rows, alone.errors), (posture, who)
+                assert shown <= {str(row.path) for row in batched.rows}
+        assert mail.asked == [] and cal.asked == []
+        assert (await fs.ls("/mcp/mail/tools", authority=ANN)).success
+        opened = await fs.ls(paths=["/mcp"], authority=ANN)
+        assert [str(row.path) for row in opened.rows] == ["/mcp/cal", "/mcp/mail", "/mcp/maps"]
+    finally:
         await fs.close()
 
 
