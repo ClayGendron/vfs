@@ -1883,6 +1883,35 @@ async def test_exec_admission_help_policy_and_hop_budget_edges(monkeypatch: pyte
         await fs.close()
 
 
+async def test_a_number_json_cannot_hold_is_refused_unsent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """JSON text may write a number past a float's range; it reads as infinity, and would be sent as ``null``."""
+    received: list[Any] = []
+
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=[_tool("act", schema={"type": "object"})])
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        received.append(params.arguments)
+        return types.CallToolResult(content=[])
+
+    srv = Server("json-range", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+    _patch_inproc(monkeypatch, lambda _t: srv)
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("srv", "https://srv.example/mcp")
+        await fs.grant("/mcp/srv/tools", "ann", "read", authority=SYSTEM)
+        for text in ('{"x": 1e400}', '{"x": {"deep": [1, -1e999]}}'):
+            for args, stdin in ((["--json", text], None), (["--json", "-"], text.encode())):
+                run = await fs.exec("/mcp/srv/tools/act", args, stdin=stdin, authority=ANN)
+                assert (run.exit_code, [error.kind for error in run.errors]) == (2, [ErrorKind.invalid]), text
+                assert "'x" in run.errors[0].message and "inf" not in run.errors[0].message
+        assert received == []
+        largest = await fs.exec("/mcp/srv/tools/act", ["--json", '{"x": 1.7976931348623157e308}'], authority=ANN)
+        assert largest.success and received == [{"x": 1.7976931348623157e308}]
+    finally:
+        await fs.close()
+
+
 async def test_json_text_and_three_checks_edges_and_offload(monkeypatch: pytest.MonkeyPatch) -> None:
     """Cover --json UTF-8/budget/syntax/NaN/non-object/offload and dict cycle/key/list/surrogate/budget checks."""
 

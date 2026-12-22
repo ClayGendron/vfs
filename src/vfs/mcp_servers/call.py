@@ -563,6 +563,10 @@ def _parse_json_text_object(raw_text: str, *, entry: ToolEntry, face: Path) -> d
 
     if not isinstance(parsed_obj, dict):
         return _fixed_refusal(ErrorKind.invalid, face, exit_code=2, detail="arguments must be a JSON object")
+    # A number written past a float's range, ``1e400``, is parsed as infinity, which JSON cannot hold.
+    issue = walk_arguments(parsed_obj, value_cap=None, char_cap=None)
+    if isinstance(issue, ArgumentIssue):
+        return _issue_run(issue, entry=entry, face=face)
     return _check_object_keys(parsed_obj, entry=entry, face=face)
 
 
