@@ -1,6 +1,6 @@
 # `node` and `bun` run a stored JavaScript program as its caller, and one stored file imports another
 
-A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0, which holds the JavaScript program, and for the ruling that JavaScript installs no package. It is part 11 of [the plan](plan.md). It was reviewed twice on 2026-12-22 ([the review](reviews/part-11-spec-review.md)) and amended to answer every finding of both rounds. Nothing is built. It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe under [probes/release-0.1.0/](probes/release-0.1.0/), each beside its output: the import probe is `how_one_javascript_file_imports_another`, the run probe `what_a_javascript_run_is_handed_and_answers`, the names probe `which_node_and_bun_names_exist`, and the verbs probe `a_javascript_run_over_vfs_verbs`. The first three ran wasiverse alone over a provider that keeps each call. The fourth ran over vfs's own verbs, through the prototype of part 4's provider and write guard.
+A draft, written on 2026-12-16 and rewritten on 2026-12-22 for wasiverse 0.1.0, which holds the JavaScript program, and for the ruling that JavaScript installs no package. It is part 11 of [the plan](plan.md). It was reviewed twice on 2026-12-22 ([the review](reviews/part-11-spec-review.md)) and amended to answer every finding of both rounds. It was built on 2026-12-22. It was checked against spec 5's follow-up branch, `spec-5-side-specs`, at `14eed554`, and against wasiverse 0.1.0, commit `08726512`. READ marks a fact read in the named file. EXECUTED marks a fact run by a probe under [probes/release-0.1.0/](probes/release-0.1.0/), each beside its output: the import probe is `how_one_javascript_file_imports_another`, the run probe `what_a_javascript_run_is_handed_and_answers`, the names probe `which_node_and_bun_names_exist`, and the verbs probe `a_javascript_run_over_vfs_verbs`. The first three ran wasiverse alone over a provider that keeps each call. The fourth ran over vfs's own verbs, through the prototype of part 4's provider and write guard, and [its figures over the built code](#built) are at the end.
 
 ## The outcome wanted
 
@@ -84,7 +84,7 @@ EXECUTED by the run probe and the names probe, but where a line says READ:
 
 ### What vfs adds
 
-1. **The one line of code: `js` leaves `UNSERVED_PROGRAMS` in `src/vfs/programs/words.py`.** Where `js` is the last name in the constant, this change deletes the constant and its use in `served_words`, in the same file, as part 6 decision 3 says. `/bin` then holds 4 entries more, 139 where part 9 has not landed and 141 where it has. They are `node`, `bun`, `js` and `qjs`, there where the program is downloaded, each a shipped word of the catalogue with wasiverse's own manual. Reason: the plan gives the four words to this part, and every other step is part 6's.
+1. **The one line of code: `js` leaves `UNSERVED_PROGRAMS` in `src/vfs/programs/words.py`.** Where `js` is the last name in the constant, this change deletes the constant and its use in `served_words`, in the same file, as part 6 decision 3 says. `/bin` then holds 4 entries more, 139 where part 9 has not landed. They are `node`, `bun`, `js` and `qjs`, there where the program is downloaded, each a shipped word of the catalogue with wasiverse's own manual. Reason: the plan gives the four words to this part, and every other step is part 6's.
 2. **The program has no row in part 6's table of keywords.** Reason: `local_imports=True` and `results=True` are each refused with `ValueError` for it (EXECUTED by a command, not kept as a probe), it finds the files beside it by its own rule, and a start of 17 ms needs no snapshot.
 3. **vfs reads no word of a JavaScript run.** `run`, `test`, `-e`, `-p` and `-v` are the program's. An option it does not know, `--inspect` or `-`, is read as a file name and ends 1. `-Xhost-results` is a file name to it too (EXECUTED, the run probe). wasiverse refuses that flag for `python` alone (READ, `crates/wasiverse/src/lower.rs:270-280`), so vfs has nothing to refuse here.
 4. **vfs adds no resolver, search path, install step, hint or warning.** A failed import is the program's own error, on standard error, with status 1, and it is no error of vfs's in the `Run`. An import by a path that is absent or refused does leave one warning in the `Run` of a named caller, the refused `read` that ends the search, as any refused read does (part 3 decision 21, part 6 decision 16). A bare name leaves none, since no file is asked for. Reason: a second rule would make one program behave differently in vfs and in wasiverse. The shell's hints for `npm` and `npx` stay as they are (`src/vfs/shell/unavailable.py:69`).
@@ -100,7 +100,9 @@ EXECUTED by the run probe and the names probe, but where a line says READ:
 
 9. **vfs promises the modules, and points to the manual for the rest.** The page lists the modules that exist, those that are refused, and the missing names a Node user meets first. `node --help` and `cat /bin/node` give wasiverse's text. Reason: a full list copied into vfs would drift at each release, and a short one can be held by a test.
 10. **The page's section holds four lists, each a bullet that begins with a fixed label in bold: Modules it has, Modules it refuses, Names it lacks, Calls it refuses.** The bullet holds nothing else in backticks, and a test takes the names from it. Every name of the third list is an expression whose `typeof` is `"undefined"` in an ES module that imports `fs`. `%s` in `console.log` and SHA-1 are told in a bullet after the lists and held by a case of their own.
-11. **The page gives the size of text a run can read.** About 4 MiB at the default fuel, all files and standard input together. Past that it names two ways: read bytes and decode them in pieces with `String.fromCharCode.apply`, which took 2,150 million for 10 MiB and is right for ASCII alone (EXECUTED), or use `python3` or `jq`. Reason: "out of fuel" on a 5 MiB file does not tell a caller why.
+11. **The page gives the size of text a run can read.** About 4 MiB at the default fuel, all files and standard input together. Past that it names two ways: read bytes and decode them in pieces with `String.fromCharCode.apply`, which took 2,150 million for 10 MiB and is right for ASCII alone (EXECUTED), or use another program, `jq` or `awk`, and `python3` once part 9 serves it. Reason: "out of fuel" on a 5 MiB file does not tell a caller why.
+12. **The page warns that a refused save of a stored database can erase another caller's save later, and gives the pragma that prevents it.** Without `pragma journal_mode=memory` a refused save leaves SQLite's journal beside the database. The next run that opens the database, even to read it, writes the old pages back, with status 0 and no warning. Each `write` of it is lawful, since that run did read the version it replaces, so the write guard cannot see it. The pragma keeps the journal off the store. It costs nothing here, since a file is saved whole at the commit. vfs sets no default: the cure for every program is wasiverse's build of SQLite. The word `sqlite3` does the same, and the page says so beside the rule it breaks. The pragma does not disarm a journal that already stands, and deleting that journal does (EXECUTED over the build by a command, for `bun` and for `sqlite3`, not kept as a probe).
+13. **The page names the options a write drops, and that descriptor 1 is a file name.** `writeFileSync` and `writeFile` read no third argument, nor does `copyFileSync`, so `{ flag: "a" }`, `{ flag: "wx" }` and `COPYFILE_EXCL` replace a file with status 0. Reason: every other difference the page lists fails loudly, and this one loses text and shows nothing.
 
 ## Cost
 
@@ -119,13 +121,15 @@ A run is priced by part 5, and this part adds no statement, lock or stored row b
 
 ## Left as it is
 
-Five facts are wasiverse's to change, and none blocks this part. They belong among the plan's asks:
+Seven facts are wasiverse's to change, and none blocks this part. They belong among the plan's asks:
 
 - the text decoder and encoder in compiled code, which would end the 4 MiB limit;
 - a `#!` line skipped in a CommonJS file, as Node skips it, since most scripts for `#!/usr/bin/env node` use `require`;
 - a top-level `await` that nothing settles answering 13 with a message, as a session of the same program already does (READ, wasiverse `crates/wasiverse-catalog/manuals/js.txt`);
 - the manual of `bun`, which says that every file is treated as TypeScript. `cat /bin/bun` shows that line, and the page corrects it;
-- an error for a refused `close`, which the program now drops.
+- an error for a refused `close`, which the program now drops;
+- a journal kept in memory by default in its build of SQLite, which would end the harm of decision 12 for `bun:sqlite` and `sqlite3` both;
+- the third argument of `writeFileSync`, `writeFile` and `copyFileSync`, read as Node reads it.
 
 ## Tests
 
@@ -142,7 +146,7 @@ Each is written and seen failing before the line of decision 1, and counts or st
     - `test_a_name_that_matches_two_files_is_refused`, and `test_a_stored_file_never_takes_the_name_of_a_built_in`.
     - `test_an_imported_file_has_the_rights_of_who_started_the_run`, the leak test: the second caller's `/shared/helper.mjs` reads a file only the first may read. It gives its text in the first caller's run and none in the second's, which exits 1.
     - `test_a_caller_at_add_can_plant_a_file_and_an_exact_import_is_safe`, a leak test: the second caller, at `add` on `/shared`, is refused a write to the first caller's `/shared/x.js` and stores `/shared/x`; the first caller's `require("./x")` runs the planted file, and `require("./x.js")` runs its own.
-    - `test_a_file_the_caller_may_not_read_cannot_be_imported`: status 1, no byte of it on either stream, and one warning in the `Run`, the refused `read`.
+    - `test_a_file_the_caller_may_not_read_cannot_be_imported`, for a file the caller may list and for one it holds nothing at: status 1, no byte of it on either stream, and one warning in the `Run`, the refused `read`.
     - `test_a_run_costs_a_counted_number_of_verb_calls`: the start, an exact import, one with no extension, a folder and a missing name. The counts are 3 for a script in its folder, 2 more for an exact import, 8 more with no extension, 10 more for a folder, and 10 more for a missing name.
     - `test_the_words_and_the_input_reach_the_program`: `process.argv` of a script, of `bun run` and of `-e`, whose caller's words begin at index 2, 3 and 3; and piped bytes by each of the three ways to read them.
     - `test_how_a_run_ends`, a parameter for each: `exit(3)` 3, `exit(300)` 44, `exitCode = 4` 4, a throw and a rejection 1 with the text on standard error alone, a syntax error 1, and an `await` that nothing settles 0 with nothing printed after it.
@@ -152,6 +156,9 @@ Each is written and seen failing before the line of decision 1, and counts or st
     - `test_a_mebibyte_of_text_is_read_within_the_default_fuel`.
     - `test_bun_test_runs_the_files_it_is_given_and_with_none_every_test_file_below`: the second caller's file under `/shared` among them; one failing test answers 1; and one test file the caller can list and not read answers 1 with no "pass" line.
     - `test_a_stored_sqlite_database_is_written_and_read_back`: one `bun` run makes a table and a second reads it. No journal stands beside it, one is in the trash, and neither run's `Run` holds a warning.
+    - `test_a_refused_save_of_a_database_leaves_no_journal_to_undo_the_other_callers`, for `bun` and for `sqlite3`: another caller's save lands in front of the run's own, whose run began with the pragma; a later read finds the other caller's row.
+    - `test_without_the_pragma_a_read_erases_another_callers_save_of_a_database`, for both words: the harm as it stands. It goes red when wasiverse or vfs cures it, and the page's warning then goes.
+    - `test_a_write_takes_no_flag`, a parameter for each option of decision 13, `test_a_write_to_descriptor_1_stores_a_file_of_that_name`, and `test_a_save_refused_at_its_open_is_told_to_the_program_and_is_no_warning`.
     - `test_a_save_refused_at_its_close_exits_0_and_leaves_a_warning`: a second caller changes the file between the open and the close; the status is 0, the `Run` holds one `vfs.conflict` warning at the path, and the other caller's text stands.
     - `test_nothing_of_one_run_reaches_the_next`: a global set in one run is absent in the next.
     - `test_the_names_the_page_lists_are_the_programs`: the four lists of decision 10 are read from `documentation/reference/programs.md`. Each module is had or refused as listed, each lacking name is `undefined`, and each refused call throws or rejects with "not available in the sandbox". SHA-1 is "Unsupported hash algorithm", and `console.log("%s", 1)` prints `%s 1`.
@@ -180,7 +187,8 @@ Out: a package manager or a resolver, ruled out on 2026-12-22; the `#!` line, pa
 - **Input, arguments and ends**: `fs.readFileSync(0, "utf8")` for standard input; where the caller's words begin in `process.argv` after `-e` and after `bun run`; the statuses, and that an error thrown in an ES module file names no line; that an `await` nothing settles ends quietly with 0; where `await` may stand outside a function.
 - **Sizes**: decision 11.
 - **Whose code runs**: decisions 6 to 8, in plain words: write the exact name of a file to import, and run code only in a folder where no one else holds `add` or more.
-- **A stored database**: `bun:sqlite` opens one by its path. Each transaction makes eight or more verb calls, a new version of the whole database, and a journal that is deleted and so goes to the trash. `:memory:` is for scratch work.
+- **A stored database**: the warning of decision 12 first, then that `bun:sqlite` opens one by its path, that each transaction is a new version of the whole database, and that `:memory:` is for scratch work. The same advice for `sqlite3` stands in the section "Files".
+- **Writes**: decision 13.
 
 `documentation/reference/shell.md` names the four words where part 6 lists the programs a line can run, and its row for `npm` and `npx` links to the section.
 
@@ -192,11 +200,9 @@ The text of 2026-12-16 as amended on 2026-12-18: decision 22, that a package is 
 
 ## Not checked
 
-- Nothing ran through part 3's and part 4's code, which is not built, nor through a session or a budget of vfs's.
-- `bun:sqlite` on a stored database was run over the prototype of part 4's guard, and not over part 4 as built: 23 verb calls for a table and a row, 6 of them writes and 2 deletes. A second run read the row and added one, and a database never closed was read by a later run (EXECUTED, the verbs probe). If the guard as built refuses it, that is a fault of part 4 and is mended there.
-- Each run that opens a database asks for `/dev/urandom` and is refused (EXECUTED, the verbs probe). Part 6 decision 16 shows no warning for it, which was read and not seen in a `Run`.
-- Whether the program says "Permission denied" or "No such file or directory" of a path was not run by a test. Part 3 decision 20 says the first where the caller may list the file and the second where it holds nothing.
-- A walk by `bun test` from `/`, where `/bin` and the trash are entries.
+- No JavaScript run was made through a session.
+- Whether a program that keeps SQLite's journal in memory can lose more than its own transaction when it is stopped in the middle of a large one.
+- The harm of decision 12 through Python's `sqlite3` module and through `perl`.
 - The names probe asked for a chosen list of names. It is not a list of everything Node has.
 - JSX beyond one element, and TypeScript beyond type annotations.
 - macOS and Windows.
@@ -209,3 +215,25 @@ The text of 2026-12-16 as amended on 2026-12-18: decision 22, that a package is 
 ## One line
 
 `node`, `bun`, `js` and `qjs` become entries of `/bin` by one line of code; a stored program imports the file beside it by path and as its caller, no package can be installed, and tests hold what the reference page says the program has.
+
+## Built
+
+Built on 2026-12-22. Departures: none in what a caller sees. The one line of decision 1 is the whole change of `src/`, and `UNSERVED_PROGRAMS` is `{"python", "sed"}` after it.
+
+Runs over the parts as built made the calls the verbs probe counted, but for a stored database that is read again. A table and a row take 23 verb calls, 6 of them writes and 2 deletes, as the prototype did. A run that reads the row, adds one and counts them takes 18 where the prototype took 19, and 17 without the count, and one that only reads takes 8 where it took 9: each is one `read` of the database fewer (EXECUTED on the build by [a_javascript_run_over_the_built_provider](probes/a_javascript_run_over_the_built_provider.py), [its output](probes/a_javascript_run_over_the_built_provider.txt) beside it; the 17 by [the code review](code-reviews/part-11-code-review.md)). The probe counts the verb calls a program makes of the caller's files, and not the `exec` that started it. The guard as built refuses none of it.
+
+A run that opens a database leaves no warning for `/dev/urandom`, which `test_a_stored_sqlite_database_is_written_and_read_back` holds.
+
+An import of a file in a folder the caller holds nothing at leaves its warning at the folder, the first name that is not there for that caller, and not at the file. The program says "No such file or directory" there, and "Permission denied" of a file the caller may list.
+
+The page says that an import with no extension takes 8 verb calls, and it gives no figure of fuel. `test_a_mebibyte_of_text_is_read_within_the_default_fuel` holds the fuel of a MiB between a fifth and a quarter of the default, so the 4 MiB the page gives stays true.
+
+The three ways to read input, a program read from standard input, `bun test` over a file it cannot read, and `%s` and SHA-1 are each a test of their own.
+
+`test_a_save_refused_at_its_close_exits_0_and_leaves_a_warning` puts the other caller's save in front of the run's own `write`, since a policy may call no verb.
+
+Closed after the same review: a refused save of a stored database left a journal, and the next run that read the database erased another caller's save. The page had recommended `bun:sqlite` with no word of it. Decision 12 is the warning, and two tests hold it, one that the pragma prevents the harm and one that the harm stands without it. The cause is in SQLite's journal over a store that saves a file whole, and it is not cured here. Three `bun` runs at once, each adding a row without the pragma, can also exit with an error after their row was saved, so a retry can add it twice (EXECUTED by the review).
+
+Decision 13 and its bullets are of the same review. Two sentences of the section "Files", which part 6 wrote, are corrected: "A program never erases a change it did not see" has its exception, and a file that could not be opened to write leaves no warning, since the program is told.
+
+`bun test` from `/` exits 1 at `/bin/:`, "Invalid argument", and runs no test (EXECUTED by the review).
