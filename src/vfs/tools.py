@@ -293,7 +293,7 @@ def compile_tool(descriptor: Tool) -> CompiledTool:
             raise TypeError(msg)
     _check_defaults(descriptor.name, input_schema, has_default)
     binding = BindingTable.from_schema(descriptor.name, input_schema, stdin_property=descriptor.stdin)
-    _refuse_text_bytes(descriptor.name, model.__pydantic_core_schema__, "val_json_bytes")
+    _refuse_wrong_bytes(descriptor.name, model.__pydantic_core_schema__, "val_json_bytes", arguments=model)
     output_schema = _build_output_schema(descriptor.name, hints)
     manual = _render_manual(doc, param_names, input_schema, output_schema, has_default, binding)
     return CompiledTool(
@@ -628,7 +628,7 @@ def _check_defaults(tool_name: str, input_schema: dict[str, Any], has_default: M
 def _build_output_schema(tool_name: str, hints: Mapping[str, Any]) -> dict[str, Any] | None:
     """Return the JSON schema for the return annotation, or ``None`` if absent or inexpressible.
 
-    An expressible one is refused where a model in it writes bytes in another form than the schema's.
+    An expressible one is refused where a model in it writes bytes as text, or as base64 twice.
     """
     if "return" not in hints:
         return None
@@ -640,37 +640,51 @@ def _build_output_schema(tool_name: str, hints: Mapping[str, Any]) -> dict[str, 
         _compact_json(schema)
     except _SCHEMA_ERRORS:
         return None
-    _refuse_text_bytes(tool_name, adapter.core_schema, "ser_json_bytes")
+    _refuse_wrong_bytes(tool_name, adapter.core_schema, "ser_json_bytes")
     return schema
 
 
 class _BytesPlace(NamedTuple):
     """The model and the field a walk of a core schema stands in, and whether bytes there are base64."""
 
-    model: str
+    model: type
     field: str
     is_base64: bool
 
 
-def _refuse_text_bytes(tool_name: str, schema: Any, setting: _BytesSetting) -> None:
-    """Refuse a tool with a model that reads or writes bytes as text where its schema names base64.
+def _refuse_wrong_bytes(
+    tool_name: str, schema: Any, setting: _BytesSetting, *, arguments: type[BaseModel] | None = None
+) -> None:
+    """Refuse a tool that would read or write bytes as text, or as base64 twice, where its schema names base64.
 
-    The tool's own config has bytes as base64, but a Pydantic model runs under its own config alone, whose
-    default is text: base64 sent to it would arrive undecoded, and bytes that are no UTF-8 could not be written.
+    The tool's own config, which *arguments* runs under, has bytes as base64. A Pydantic model runs under its
+    own config alone, whose default is text: base64 sent to it would arrive undecoded, and bytes that are no
+    UTF-8 could not be written. A type that decodes base64 itself is right there and wrong under the other.
     """
-    place = _text_bytes_place(schema, setting, None)
+    place = _wrong_bytes_place(schema, setting, None)
     if place is None:
         return
-    verb = "reads" if setting == "val_json_bytes" else "writes"
-    msg = (
-        f"tool {tool_name!r}: model {place.model!r} {verb} its bytes field {place.field!r} as text, "
-        f"not as the base64 its schema names; set {setting}='base64' in the model's config"
-    )
+    model, reads = place.model.__name__, setting == "val_json_bytes"
+    if place.is_base64:
+        where = (
+            f"parameter {place.field!r}" if place.model is arguments else f"field {place.field!r} of model {model!r}"
+        )
+        done, again = ("decoded from", "decodes") if reads else ("encoded to", "encodes")
+        there = "read from base64 there" if reads else "written as base64 there"
+        msg = (
+            f"tool {tool_name!r}: {where} would be {done} base64 twice: bytes are {there} already, "
+            f"and a type such as Base64Bytes {again} them again; use bytes"
+        )
+    else:
+        msg = (
+            f"tool {tool_name!r}: model {model!r} {'reads' if reads else 'writes'} its bytes field {place.field!r} "
+            f"as text, not as the base64 its schema names; set {setting}='base64' in the model's config"
+        )
     raise TypeError(msg)
 
 
-def _text_bytes_place(node: Any, setting: _BytesSetting, place: _BytesPlace | None) -> _BytesPlace | None:
-    """Return the first place under core schema *node* where bytes are text, or ``None``.
+def _wrong_bytes_place(node: Any, setting: _BytesSetting, place: _BytesPlace | None) -> _BytesPlace | None:
+    """Return the first place under core schema *node* where bytes are text, or base64 twice, or ``None``.
 
     *place* is where *node* stands, ``None`` outside every class. A core schema is a finite tree in which a
     model that holds itself is a reference, so the walk ends.
@@ -679,7 +693,9 @@ def _text_bytes_place(node: Any, setting: _BytesSetting, place: _BytesPlace | No
     if isinstance(node, (list, tuple)):
         children = [(None, child) for child in node]
     elif isinstance(node, dict) and isinstance(node.get("type"), str):
-        if _has_own_bytes_form(node, setting):
+        if _is_bytes_coder(node.get("function" if setting == "val_json_bytes" else "serialization")):
+            return place if place is not None and place.is_base64 else None
+        if setting == "ser_json_bytes" and _is_written_by_its_own_code(node):
             return None
         place = _bytes_place_of(node, setting, place)
         if node["type"] == "bytes":
@@ -693,7 +709,7 @@ def _text_bytes_place(node: Any, setting: _BytesSetting, place: _BytesPlace | No
     for name, child in children:
         is_field = isinstance(child, dict) and child.get("type") in ("model-field", "typed-dict-field")
         at = place._replace(field=name) if is_field and name is not None and place is not None else place
-        if (found := _text_bytes_place(child, setting, at)) is not None:
+        if (found := _wrong_bytes_place(child, setting, at)) is not None:
             return found
     return None
 
@@ -711,23 +727,22 @@ def _bytes_place_of(node: dict[str, Any], setting: _BytesSetting, place: _BytesP
         or (kind == "typed-dict" and setting == "val_json_bytes")
     ):
         field = "root" if node.get("root_model") else "__pydantic_extra__"
-        return _BytesPlace(node["cls"].__name__, field, node.get("config", {}).get(setting) == "base64")
+        return _BytesPlace(node["cls"], field, node.get("config", {}).get(setting) == "base64")
     if place is not None and kind in ("dataclass-field", "computed-field"):
         return place._replace(field=node["name"] if kind == "dataclass-field" else node["property_name"])
     return place
 
 
-def _has_own_bytes_form(node: Mapping[str, Any], setting: _BytesSetting) -> bool:
-    """Whether *node* reads or writes its bytes by code of its own, or never writes them, whatever the config.
+def _is_bytes_coder(step: Any) -> bool:
+    """Whether *step*, a core schema's function or serializer, is Pydantic's ``Base64Bytes`` coder or one like it."""
+    return isinstance(step, dict) and isinstance(getattr(step.get("function"), "__self__", None), EncodedBytes)
 
-    Pydantic's ``Base64Bytes`` is read by its own decoder; a return is also written by a plain serializer.
-    """
-    if setting == "ser_json_bytes":
-        written = node.get("serialization")
-        plain = isinstance(written, dict) and written.get("type") == "function-plain"
-        return plain or bool(node.get("serialization_exclude"))
-    function = node.get("function")
-    return isinstance(function, dict) and isinstance(getattr(function.get("function"), "__self__", None), EncodedBytes)
+
+def _is_written_by_its_own_code(node: Mapping[str, Any]) -> bool:
+    """Whether core schema *node* is written by a serializer of its author's, or is left out of what is written."""
+    serializer = node.get("serialization")
+    has_own = isinstance(serializer, dict) and serializer.get("type") == "function-plain"
+    return has_own or bool(node.get("serialization_exclude"))
 
 
 @functools.cache

@@ -1701,6 +1701,8 @@ class AsyncVirtualFileSystem(Kernel):
         or in the return's, sets ``val_json_bytes="base64"`` to be read and ``ser_json_bytes="base64"``
         to be written; one that does not is refused with ``TypeError``, naming the model, the field
         and the setting. A plain dataclass and a ``TypedDict`` with no config of their own need neither.
+        Pydantic's ``Base64Bytes`` and ``Base64UrlBytes`` decode base64 themselves, so a parameter, or a
+        field under those settings, is refused with either type and declares ``bytes`` instead.
 
         Raises ``TypeError`` as well for a non-``Tool``, an unresolvable annotation, an unsupported
         parameter type, or a default that cannot be written as JSON or is a ``default_factory``;

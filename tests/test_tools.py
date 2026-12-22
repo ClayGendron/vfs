@@ -17,7 +17,18 @@ from dataclasses import dataclass
 from typing import Annotated, Any, Literal, NamedTuple, TypedDict
 
 import pytest
-from pydantic import Base64Bytes, BaseModel, ConfigDict, Field, RootModel, computed_field, field_serializer
+from pydantic import (
+    Base64Bytes,
+    Base64Str,
+    Base64UrlBytes,
+    Base64UrlStr,
+    BaseModel,
+    ConfigDict,
+    Field,
+    RootModel,
+    computed_field,
+    field_serializer,
+)
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 
 from vfs import (
@@ -825,6 +836,77 @@ async def test_a_model_whose_bytes_are_base64_goes_in_and_out_whole() -> None:
     fs.add_tool(_typed_tool("sized", _Computed, int))
     with pytest.raises(TypeError, match="model '_Computed' writes its bytes field 'body' as text"):
         fs.add_tool(_typed_tool("bodied", int, _Computed))
+    await fs.close()
+
+
+class _EncodedTwice(_Encoded):
+    """Base64Bytes under a config that has bytes as base64 already."""
+
+    model_config = _BASE64
+
+
+@dataclass
+class _EncodedRecord:
+    """Base64Bytes in a plain dataclass, which has the tool's own config."""
+
+    encoded: Base64Bytes
+
+
+@pytest.mark.parametrize(
+    ("hint", "place"),
+    [
+        pytest.param(Base64Bytes, "parameter 'x'", id="itself"),
+        pytest.param(Base64UrlBytes, "parameter 'x'", id="url-safe"),
+        pytest.param(dict[str, list[Base64Bytes]] | None, "parameter 'x'", id="in-containers"),
+        pytest.param(_EncodedRecord, "field 'encoded' of model '_EncodedRecord'", id="in-a-dataclass"),
+        pytest.param(list[_EncodedTwice], "field 'encoded' of model '_EncodedTwice'", id="in-a-base64-model"),
+    ],
+)
+def test_bytes_that_would_be_decoded_twice_are_refused(hint: Any, place: str) -> None:
+    """Mutant: install a type that decodes base64 where the config decodes it too, so the function gets no bytes."""
+    fs = AsyncVirtualFileSystem()
+    with pytest.raises(TypeError) as refused:
+        fs.add_tool(_typed_tool("carry", hint, int))
+    assert str(refused.value) == (
+        f"tool 'carry': {place} would be decoded from base64 twice: bytes are read from base64 there already, "
+        "and a type such as Base64Bytes decodes them again; use bytes"
+    )
+    assert fs.tools() == ()
+
+
+async def test_base64_types_that_are_decoded_once_are_taken() -> None:
+    """Mutant: refuse every type of Pydantic's that names base64, or let a return encode its bytes twice."""
+    raw = b"\xff\x00\xfe\xfb"
+    text = "hi\xe9?>~"
+    seen: list[Any] = []
+
+    def carry(x: Any) -> Any:
+        seen.append(x)
+        return x
+
+    fs = AsyncVirtualFileSystem()
+    encoded_text = base64.b64encode(text.encode()).decode("ascii")
+    encoded_url_text = base64.urlsafe_b64encode(text.encode()).decode("ascii")
+    encoded = {"encoded": base64.b64encode(raw).decode("ascii")}
+    for name, hint, sent, value in (
+        ("model", _Encoded, encoded, _Encoded.model_construct(encoded=raw)),
+        ("text", Base64Str, encoded_text, text),
+        ("url_text", Base64UrlStr, encoded_url_text, text),
+    ):
+        carry.__annotations__ = {"x": hint, "return": hint}
+        fs.add_tool(tool(name=name)(carry))
+        r = await fs.exec(f"/bin/{name}", arguments={"x": sent}, authority=ANN)
+        assert (r.exit_code, seen.pop()) == (0, value), name
+        assert r.stdout == text or json.loads(r.stdout) == sent, name
+
+    # A plain dataclass is written by the call's own conversion, which writes bytes once whatever their type.
+    fs.add_tool(_typed_tool("record", int, _EncodedRecord))
+    with pytest.raises(TypeError) as refused:
+        fs.add_tool(_typed_tool("twice", int, _EncodedTwice))
+    assert str(refused.value) == (
+        "tool 'twice': field 'encoded' of model '_EncodedTwice' would be encoded to base64 twice: bytes are written "
+        "as base64 there already, and a type such as Base64Bytes encodes them again; use bytes"
+    )
     await fs.close()
 
 
