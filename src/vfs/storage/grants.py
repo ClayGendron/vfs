@@ -452,6 +452,12 @@ class Rights:
     call made through a session holds its own folder
     (:meth:`with_folder`). It is empty unless the storage keeps session
     folders.
+
+    ``widened`` and ``joined`` say how ``spans`` differs from the plain
+    union of the rows' covers, so a statement that reads the rows itself
+    can restate it: ``spans`` is that union and ``widened`` (the regions
+    a relabel in flight opens at this level), less ``sealed``, and then
+    ``joined`` (a session's folder, added after the seal).
     """
 
     level: GrantLevel
@@ -460,6 +466,8 @@ class Rights:
     roots: tuple[str, ...] = ()
     holes: RangeSet = NO_SPANS
     sealed: RangeSet = NO_SPANS
+    widened: RangeSet = NO_SPANS
+    joined: RangeSet = NO_SPANS
     _owned: dict[str, RangeSet] = field(init=False, repr=False, compare=False, hash=False)
     _ranges_box: list[Ranges | None] = field(init=False, repr=False, compare=False, hash=False)
     _sorted_roots: tuple[str, ...] | None = field(init=False, default=None, repr=False, compare=False, hash=False)
@@ -503,6 +511,8 @@ class Rights:
         object.__setattr__(twin, "roots", self.roots)
         object.__setattr__(twin, "holes", self.holes)
         object.__setattr__(twin, "sealed", self.sealed)
+        object.__setattr__(twin, "widened", self.widened)
+        object.__setattr__(twin, "joined", self.joined)
         object.__setattr__(twin, "_owned", self._owned)
         object.__setattr__(twin, "_ranges_box", self._ranges_box)
         object.__setattr__(twin, "_sorted_roots", self._sorted_roots)
@@ -530,7 +540,14 @@ class Rights:
         region = cover(prefix)
         roots = tuple(root for root in self.roots if not covers(prefix, root))
         return Rights(
-            self.level, subtract(self.spans, region), self.owner_arms, roots, self.holes, union(self.sealed, region)
+            self.level,
+            subtract(self.spans, region),
+            self.owner_arms,
+            roots,
+            self.holes,
+            union(self.sealed, region),
+            self.widened,
+            subtract(self.joined, region),
         )
 
     def with_folder(self, folder: str, *, itself: bool) -> Rights:
@@ -558,6 +575,8 @@ class Rights:
         object.__setattr__(joined, "roots", roots)
         object.__setattr__(joined, "holes", self.holes)
         object.__setattr__(joined, "sealed", self.sealed)
+        object.__setattr__(joined, "widened", self.widened)
+        object.__setattr__(joined, "joined", union(self.joined, RangeSet(own)))
         object.__setattr__(joined, "_owned", self._owned)
         object.__setattr__(joined, "_ranges_box", [None])
         object.__setattr__(joined, "_sorted_roots", None)
@@ -625,6 +644,23 @@ class Rights:
         The level does not count for a path in the sealed region.
         """
         return (everyone_level >= self.need and not contains(self.sealed, path)) or self.covers(path)
+
+    def judged_by_rows(self, paths: Iterable[str]) -> set[str]:
+        """The *paths* whose road the stored rows alone decide: the grants, the owners and the labels as they stand.
+
+        A path is left out when the spans cover it, or when it or
+        anything beneath it lies where the final rights differ from the
+        rows: a region a relabel in flight widens or leaves unlabelled,
+        the sealed region, or a folder joined after the seal. A
+        statement that settles roads from the rows is right for the
+        paths returned and is not asked about the others.
+        """
+        restated = union(union(self.unlabelled, self.widened), self.joined)
+        return {
+            path
+            for path in paths
+            if not contains(self.spans, path) and not (restated and intersect(cover(path), restated))
+        }
 
     def covers_subtree(self, path: str) -> bool:
         """Whether the spans cover *path* and everything beneath it, no gap inside."""
@@ -809,7 +845,7 @@ def resolve(
         roots = _roots(spans, (*shared, *widening))
     else:
         roots = tuple(shared)
-    return Rights(level, spans, tuple(owner_arms), roots, inflight.narrowed)
+    return Rights(level, spans, tuple(owner_arms), roots, inflight.narrowed, widened=inflight.widened)
 
 
 def resolve_rungs(

@@ -50,7 +50,6 @@ from vfs.results import ErrorKind
 from vfs.storage import CHANGING_CALL_TYPES, ResolvedPair, WriteCall
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import authorized as authorized_module
-from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database import writes as writes_module
 from vfs.storage.backends.database.authorized import left_nothing_live
 from vfs.storage.backends.database.dialects import StaleSnapshot
@@ -216,15 +215,9 @@ class TestRightsFence:
         storage = InMemoryStorage()
         await grant_world(storage)
         sessions = attempts(monkeypatch, storage)
-        grant_rows = rights_module._grant_rows
-
-        async def stamped_once(session: Any, *args: Any) -> Any:
-            if len(sessions) == 1:
-                await stamp(session, storage._host.tables, "carol")
-            return await grant_rows(session, *args)
-
-        monkeypatch.setattr(rights_module, "_grant_rows", stamped_once)
-        result = await storage.write(entries=[Entry(path=Path("/g/new.txt"), content="n")], authority=BOB)
+        rival = clearing("rights:after-open", lambda: stamp(sessions[-1], storage._host.tables, "carol"))
+        with installed("rights:after-open", rival):
+            result = await storage.write(entries=[Entry(path=Path("/g/new.txt"), content="n")], authority=BOB)
         assert result.success is True, result.errors
         assert len(sessions) == 2
 
