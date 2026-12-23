@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, cast
 import pytest
 from sqlalchemy import event, func, insert, select, update
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.ext.asyncio import AsyncResult
 
 from tests.support.database_helpers import _url, begin_as_writer, writer_engine
 from tests.support.documents import pdf_bytes
@@ -2010,6 +2011,35 @@ class TestRebuildLoopResponsiveness:
         assert ticker.hops >= 3
         assert await _flags(storage, "/f0.py") == (True, True)
         await storage.close()
+
+
+class TestBuildScanPage:
+    async def test_every_page_of_bodies_is_bounded_at_the_largest_indexable_body(self, tmp_path, monkeypatch) -> None:
+        """Guards: the gram build's scan page raised, so a page of the largest bodies is held several times over."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        pages: list[int] = []
+        real_partitions = AsyncResult.partitions
+
+        async def counted(self: AsyncResult[Any], size: int | None = None) -> Any:
+            bodies = "content" in self.keys()
+            async for page in real_partitions(self, size):
+                if bodies:
+                    pages.append(len(page))
+                yield page
+
+        monkeypatch.setattr(AsyncResult, "partitions", counted)
+        first = [Entry(path=Path(f"/a/{i}.txt"), content=f"alpha {i}") for i in range(600)]
+        assert (await storage.write(entries=first, parents=True)).success is True
+        assert (await storage.rebuild()).success is True
+        rebuilt = len(pages)
+        assert sum(pages) == 600
+        second = [Entry(path=Path(f"/b/{i}.txt"), content=f"beta {i}") for i in range(600)]
+        assert (await storage.write(entries=second, parents=True)).success is True
+        assert (await storage.refresh()).success is True
+        await storage.close()
+        assert sum(pages[rebuilt:]) == 600
+        # Pages as the rebuild's scan and the partial pass's scan handed them over, each at most 512 MiB of bodies.
+        assert max(pages) * indexing.MAX_INDEXABLE_BYTES <= 512 * 1024 * 1024
 
 
 class TestSplitBatchBudget:

@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-import hashlib
 import math
-import struct
 
 import pytest
 
 from tests.ranking.embedders import HASH_DIMENSION, PIN_SENTENCE, vector_digest
 from tests.ranking.test_embedders import HASH_PIN
+from tests.support.oracles.hashing import pure_hash_embedding
 from vfs.embedding import HashEmbeddingProvider, hash_embedding
 from vfs.embedding.hashing import HASH_DIMENSION as CORE_DIMENSION
-from vfs.models.lexical import tokenize
 
 
 def _cosine(left: list[float], right: list[float]) -> float:
@@ -58,17 +56,6 @@ class TestHashProvider:
         assert HashEmbeddingProvider(256).model_id == "hash/blake2b-tokens-bigrams@256"
 
     async def test_batch_and_single_match_pure_blake2b_reference(self) -> None:
-        def reference(text: str, dimension: int) -> list[float]:
-            tokens = tokenize(text)
-            buckets = [0] * dimension
-            for index, token in enumerate(tokens):
-                for feature in (token, f"{tokens[index - 1]} {token}") if index else (token,):
-                    digest = struct.unpack("<Q", hashlib.blake2b(feature.encode("utf-8"), digest_size=8).digest())[0]
-                    buckets[digest % dimension] += 1 if (digest >> 63) else -1
-            norm = math.sqrt(sum(w * w for w in buckets))
-            scale = 1.0 if norm == 0.0 else norm
-            return [w / scale for w in buckets]
-
         # 20 diverse texts exceed the Rust batch parallel threshold (16) and exercise edge cases.
         samples = [
             "",
@@ -82,7 +69,7 @@ class TestHashProvider:
         ]
         provider = HashEmbeddingProvider(64)
         for sample in samples:
-            assert hash_embedding(sample, 64) == pytest.approx(reference(sample, 64), abs=1e-12)
+            assert hash_embedding(sample, 64) == pure_hash_embedding(sample, 64)
         small = await provider.embed_documents(samples[:4])
         large = await provider.embed_documents(samples)
         assert small.vectors == [hash_embedding(s, 64) for s in samples[:4]]

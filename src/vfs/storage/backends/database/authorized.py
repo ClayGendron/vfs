@@ -58,7 +58,7 @@ from vfs.storage.backends.database.descent import tombstone_side
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
 from vfs.storage.backends.database.labels import hold_postures, label_of, posture_beneath
 from vfs.storage.backends.database.revision import principal_revision, read_revision
-from vfs.storage.backends.database.rights import denied, unauthenticated_at
+from vfs.storage.backends.database.rights import _FENCED_KEY, denied, unauthenticated_at
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.grants import LEVEL_RANK, RangeSet, normalise, pieces, posture_regions, subtract, union
 
@@ -87,9 +87,6 @@ RIGHTS_MOVED: Final = "the caller's rights changed while it ran"
 
 BEYOND_RIGHTS: Final = "a row it acts on is beyond the caller's rights as it now stands"
 """Why an attempt redrove when a row it acts on failed the caller's rights."""
-
-# The ``session.info`` key that marks an attempt the fence runs over; an unmarked gate reads no opening revision.
-_FENCED_KEY: Final = "vfs_fenced"
 
 # Binds one probe arm spends at most: a range piece's two bounds, its limit,
 # and the offset SQLite's compiler renders beside a limit (measured on each profile).

@@ -845,7 +845,7 @@ class TestClosedWindows:
         await storage.close()
 
 
-async def test_admits_for_a_write_issues_four_reads(tmp_path) -> None:
+async def test_admits_for_a_covered_write_issues_two_reads(tmp_path) -> None:
     """A cached named caller's one-file write proof issues 2 SELECTs when covered and zero writes on SQLite."""
     storage = DatabaseStorage(url=_url(tmp_path))
     await grant_world(storage)
