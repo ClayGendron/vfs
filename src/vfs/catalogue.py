@@ -104,7 +104,6 @@ if TYPE_CHECKING:
     from vfs.tool_context import ToolContextLifecycle, VerbHost
     from vfs.tool_input import ReadFile, StatFile
 
-    AnonCheck: TypeAlias = Callable[[Sequence[Path]], Coroutine[Any, Any, list[ResultError] | None]]
     ExecAdmit: TypeAlias = Callable[[Mapping[str, object]], Coroutine[Any, Any, Run | None]]
     WordRun: TypeAlias = Callable[
         ["ShippedWord", tuple[str, ...], bytes | None, Path, Mapping[str, str] | None],
