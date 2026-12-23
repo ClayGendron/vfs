@@ -654,6 +654,8 @@ class TestDriftTracking:
     async def test_the_engine_side_recorders_send_nothing_for_no_file_nor_on_the_generic_floor(self, tmp_path) -> None:
         storage = await _seeded(tmp_path)
         tables, host = storage._host.tables, storage._host
+        # The seeding rebuild's statistics pass runs in a task of its own; its statements are not the recorders'.
+        await host.settle_statistics()
         statements: list[str] = []
         held = "01ARZ3NDEKTSV4RRFFQ69G5FA1"
 
