@@ -70,9 +70,11 @@ with their line bounds and text.
 
 from __future__ import annotations
 
+import math
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
+from pydantic_core import PydanticUndefined
 from sqlalchemy import LargeBinary, cast, select, text
 
 from vfs.batching import byte_chunked
@@ -110,6 +112,7 @@ from vfs.storage.backends.database.lexical import (
 )
 from vfs.storage.backends.database.membership import live_chunks, membership
 from vfs.storage.backends.database.pathterms import allow_list_ids
+from vfs.storage.backends.database.ranges import pinned_join
 from vfs.storage.backends.database.reads import (
     CHANNEL_ARM_BINDS,
     DERIVED_FIELDS,
@@ -170,6 +173,13 @@ SCOPE_ID_BUDGET: Final = 5_000
 
 PROBE_DEEPEN: Final = 4
 """The wide rung's second probe scores this many times the fusion depth."""
+
+_SEARCH_HIT_DEFAULTS: Final[dict[str, Any]] = {
+    name: field.default for name, field in SearchHit.model_fields.items() if field.default is not PydanticUndefined
+}
+_SEARCH_REGION_FIELDS: Final[frozenset[str]] = frozenset(
+    {"start", "end", "score", "content", "preview", "preview_start", "preview_end"}
+)
 
 
 class _Gates(NamedTuple):
@@ -606,9 +616,11 @@ async def _vector_leg(
     version. A narrow allow-list runs it once per id chunk and merges the lists client-side (a per-chunk top-k is not
     the union's, so every chunk's list is kept whole); a wide scope runs it once, gates the rows it fetched, and deepens
     once when the gate leaves fewer entries than asked. Scores are similarities (``1 - distance``), best first. Under a
-    partial *view* each statement runs once per visibility clause — the distance is computed only on rows a clause
-    admits — and the lists merge by distance. Each ranked set is judged against the gates in one hop, and the flag says
-    whether every hop judged all its entries before the wall.
+    partial *view* a wide read on an engine that fences the visible set (the profile's ``range_fence``) joins it once,
+    the set computed before any chunk is ranked; otherwise each statement runs once per visibility clause — the
+    distance is computed only on rows a clause admits — and the lists merge by distance. On Postgres the joined set
+    is misestimated and the planner sorts every chunk before the join, so it keeps the clauses. Each ranked set is
+    judged against the gates in one hop, and the flag says whether every hop judged all its entries before the wall.
     """
     chunks, entry = tables.chunks, tables.entry
     if vector.prelude is not None:
@@ -620,9 +632,17 @@ async def _vector_leg(
         *(entry.c[field] for field in sorted((fetched | FETCH_RIDE | {"entry_id"}) - {"content", "vid"})),
     ]
     kinds = kind_membership(entry)
+    narrow = allow is not None and len(allow) <= SCOPE_ID_BUDGET
+    # Where the engine fences the visible set, a wide partial read joins it once; elsewhere a
+    # planner may sort every chunk before the join, so each clause keeps its own bounded sort.
+    visible = None if view is None or narrow or profile.range_fence is None else view.entries()
+    source = chunks.join(entry, entry.c.entry_id == chunks.c.entry_id)
+    if visible is not None:
+        on_visible = pinned_join(visible, entry, entry.c.entry_id == visible.c.entry_id, profile)
+        source = on_visible.join(chunks, chunks.c.entry_id == entry.c.entry_id)
     base = (
         select(*columns)
-        .select_from(chunks.join(entry, entry.c.entry_id == chunks.c.entry_id))
+        .select_from(source)
         .where(
             chunks.c.embedding.isnot(None),
             entry.c.chunked,
@@ -631,10 +651,10 @@ async def _vector_leg(
         )
     )
     window_of = partial(nearest, distance=distance, chunk_id=chunks.c.id, approximate=False)
-    clauses: list[Clause] | None = None if view is None else view.clauses()
+    clauses: list[Clause] | None = None if view is None or visible is not None else view.clauses()
     statements = [base] if clauses is None else [base.where(clause.predicate) for clause in clauses]
     # The index's shape only where the index serves the read; a clause or an allow-list keeps a bounded sort.
-    walked = vector.tier == "native_ann" and clauses is None
+    walked = vector.tier == "native_ann" and visible is None and clauses is None
     spend = max((clause.binds for clause in clauses or ()), default=0)
 
     verdicts: dict[EntryId, int | None] = {}
@@ -644,7 +664,8 @@ async def _vector_leg(
 
     ranked: list[RowMapping] = []
     finished = True
-    if allow is not None and len(allow) <= SCOPE_ID_BUDGET:
+    if narrow:
+        assert allow is not None
         per_chunk = max(1, membership_budget - scope.pushdown.binds - kinds.binds - spend)
         for ids in chunked(list(allow), per_chunk):
             for statement in statements:
@@ -683,8 +704,12 @@ async def _vector_leg(
 
 
 def _nearest(rows: Sequence[RowMapping], depth: int) -> list[RowMapping]:
-    """The *depth* nearest rows, each chunk once, by distance then chunk id."""
-    unique = {mapping["chunk_id"]: mapping for mapping in rows}
+    """The *depth* nearest rows with finite distance, each chunk once, by distance then chunk id."""
+    unique = {
+        mapping["chunk_id"]: mapping
+        for mapping in rows
+        if (dist := mapping["distance"]) is not None and not math.isnan(float(dist))
+    }
     return sorted(unique.values(), key=lambda mapping: (mapping["distance"], mapping["chunk_id"]))[:depth]
 
 
@@ -941,7 +966,7 @@ def _observe(
     document — bounds over the whole body, no ``content`` (a file is
     not a chunk), the preview alone.
     """
-    values: dict[str, object] = {field: mapping[field] for field in projected}
+    values: dict[str, Any] = {field: mapping[field] for field in projected}
     values["path"] = Path._brand(mapping["path"])
     # Chunks ride on the entry's scale: the best chunk carries the entry's score.
     ratio = score / hit.score if hit.score else 0.0
@@ -957,7 +982,8 @@ def _observe(
             start, end, content = chunk["line_start"], chunk["line_end"], chunk["content"]
             excerpt = select_preview(content, start, sources.terms)
         regions.append(
-            SearchRegion(
+            SearchRegion.model_construct(
+                _fields_set=set(_SEARCH_REGION_FIELDS),
                 start=start,
                 end=end,
                 score=chunk_scaled,
@@ -972,7 +998,7 @@ def _observe(
     if "vid" in mask:
         values["vid"] = vid_of(mint, mapping)
     values["populated"] = mask
-    return SearchHit.model_validate(values)
+    return SearchHit.model_construct(_fields_set=set(values), **{**_SEARCH_HIT_DEFAULTS, **values})
 
 
 # ---------------------------------------------------------------------------

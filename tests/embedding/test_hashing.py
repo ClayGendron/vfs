@@ -8,6 +8,7 @@ import pytest
 
 from tests.ranking.embedders import HASH_DIMENSION, PIN_SENTENCE, vector_digest
 from tests.ranking.test_embedders import HASH_PIN
+from tests.support.oracles.hashing import pure_hash_embedding
 from vfs.embedding import HashEmbeddingProvider, hash_embedding
 from vfs.embedding.hashing import HASH_DIMENSION as CORE_DIMENSION
 
@@ -53,3 +54,23 @@ class TestHashProvider:
 
     def test_a_wider_space_has_its_own_identity(self) -> None:
         assert HashEmbeddingProvider(256).model_id == "hash/blake2b-tokens-bigrams@256"
+
+    async def test_batch_and_single_match_pure_blake2b_reference(self) -> None:
+        # 20 diverse texts exceed the Rust batch parallel threshold (16) and exercise edge cases.
+        samples = [
+            "",
+            "   \n\t ",
+            "solo",
+            PIN_SENTENCE,
+            "PostingsBuilder pthread_create HTTPServer 0x1f",
+            "café naïve résumé 日本語トークン",
+            "a" * 64 + " " + "b" * 64,
+            *(f"doc_{i} kernel_mutex_lock spinlock_{i} page_fault_handler" for i in range(13)),
+        ]
+        provider = HashEmbeddingProvider(64)
+        for sample in samples:
+            assert hash_embedding(sample, 64) == pure_hash_embedding(sample, 64)
+        small = await provider.embed_documents(samples[:4])
+        large = await provider.embed_documents(samples)
+        assert small.vectors == [hash_embedding(s, 64) for s in samples[:4]]
+        assert large.vectors == [hash_embedding(s, 64) for s in samples]

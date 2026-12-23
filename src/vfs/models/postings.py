@@ -67,17 +67,29 @@ def encode_postings(doc_ids: Iterable[int]) -> bytes:
 
 
 class PostingsBuilder(Protocol):
-    """The builder contract the engine implements (and the oracle mirrors).
+    """The builder contract the engine implements.
 
     Docs are fed in strictly increasing doc-id order as pre-folded bytes;
     draining yields gram-ordered batches of ``(gram_key, blob, doc_count)``
     rows sliced by accumulated blob bytes (each batch carries at least one
     row). Feeding after the first drain raises ``ValueError``.
+
+    The oracle mirrors ``add_docs`` and ``next_batch``. The build calls the
+    other two, held equal to those by a parity test. ``add_raw_docs`` folds
+    each text itself, and feeds nothing when one holds a lone surrogate:
+    that raises ``UnicodeEncodeError``. ``next_posting_rows`` drains the same
+    batches as ``(epoch, gram_key, blob, encoding, doc_count, blob_size)``.
     """
 
     def add_docs(self, docs: list[tuple[int, bytes]]) -> None: ...
 
+    def add_raw_docs(self, docs: list[tuple[int, str]]) -> None: ...
+
     def next_batch(self, byte_cap: int) -> list[tuple[int, bytes, int]] | None: ...
+
+    def next_posting_rows(
+        self, epoch: int, encoding: int, byte_cap: int
+    ) -> list[tuple[int, int, bytes, int, int, int]] | None: ...
 
 
 def postings_builder() -> PostingsBuilder:

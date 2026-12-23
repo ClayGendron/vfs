@@ -1,0 +1,3 @@
+engine=pg seed=21 {'calls': 700, 'meet': 271, 'neighborhood': 209, 'outbound': 103, 'inbound': 117, 'unsuccessful': 60}
+engine=pg seed=22 {'calls': 700, 'meet': 253, 'inbound': 107, 'neighborhood': 227, 'outbound': 113, 'unsuccessful': 69}
+engine=pg seed=23 {'calls': 700, 'neighborhood': 232, 'meet': 213, 'inbound': 133, 'outbound': 122, 'unsuccessful': 69}

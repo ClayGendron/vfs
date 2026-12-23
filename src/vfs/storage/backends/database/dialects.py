@@ -238,11 +238,14 @@ class DialectProfile:
     on the composite index and scans the ranges per row (90 ms against
     1 ms at 1,000 users), so it takes ``CROSS JOIN`` with the ranges
     driving; Postgres plans the plain ``JOIN`` correctly.
-    ``range_settings`` are statements issued in the
-    transaction before a partial caller's read: Postgres turns JIT off
-    for it, because the range branch is misestimated by orders of
+    ``range_settings`` are statements issued in the transaction before a
+    partial caller's read, scoped to that transaction so that nothing
+    outlives it on a connection a pooler hands to another client: Postgres
+    turns JIT off, because the range branch is misestimated by orders of
     magnitude and JIT compilation then costs a hundred milliseconds a
-    statement. ``range_fence`` names the common-table-expression prefix
+    statement, and forces a custom plan, so a range join bound to the
+    caller's grants is never served a generic plan after five executions.
+    Both ride in one statement, one round trip. ``range_fence`` names the common-table-expression prefix
     that keeps the visible set from being pushed down into the statement
     that joins it: SQLite otherwise pushes the outer table into every
     branch of the union and drives each from it, scanning the unpacked
@@ -374,7 +377,10 @@ class DialectProfile:
     the page's range. Postgres takes no hint and keeps its own statistics,
     through autovacuum, which counts a tombstone as a change. SQLAlchemy's
     SQLite compiler drops every table hint, so :func:`_indexed_by` renders
-    this one, and only an ``INDEXED BY`` hint.
+    this one, and only an ``INDEXED BY`` hint. A ranked search's
+    visible-corpus aggregate carries the same hint for the docs' entry
+    index: on a connection that has not loaded the statistics, SQLite
+    otherwise reads a whole epoch of docs for each visible entry.
 
     ``attempts_out_of_reach`` declares that a try of a call's transaction
     runs out of its caller's reach, because SQLAlchemy throws away a
@@ -566,7 +572,7 @@ POSTGRESQL: Final = DialectProfile(
     ),
     range_source="unnest",
     body_slice="convert_to",
-    range_settings=("SET LOCAL jit = off",),
+    range_settings=("SELECT set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)",),
     ann_honours_scope=True,
     # Plan-pinned: a BitmapOr of path-index scans with the facts beside the OR, as without them.
     scope_facts_beside_fan=True,

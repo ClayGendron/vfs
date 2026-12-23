@@ -3814,17 +3814,15 @@ async def _drain_relabels(host: Any) -> None:
 def _recompiles(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     """The subject sets the resolver compiles from here on, in order — one entry per rights-cache miss."""
     compiled: list[tuple[str, ...]] = []
-    real = rights.resolve
+    real = rights.resolve_rungs
 
     def counting(
-        closures: Mapping[str, frozenset[str]], rows: Sequence[GrantRow], level: GrantLevel, **kw: Any
-    ) -> Rights:
-        # The read_write compile is never aliased, so it is the one call per miss.
-        if level == "read_write":
-            compiled.append(tuple(sorted(closures)))
-        return real(closures, rows, level, **kw)
+        closures: Mapping[str, frozenset[str]], rows: Sequence[GrantRow], **kw: Any
+    ) -> dict[GrantLevel, Rights]:
+        compiled.append(tuple(sorted(closures)))
+        return real(closures, rows, **kw)
 
-    monkeypatch.setattr(rights, "resolve", counting)
+    monkeypatch.setattr(rights, "resolve_rungs", counting)
     return compiled
 
 

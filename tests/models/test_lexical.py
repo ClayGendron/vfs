@@ -65,7 +65,7 @@ def _block(term: int, bound: float, ids: list[int], tfs: list[int], dls: list[in
     return ScoreBlock(term, bound, encode_postings(ids), _varints(tfs), _varints(dls))
 
 
-def _drained(builder: lexical.LexicalBuilder, cap: int = 100) -> tuple[list, list]:
+def _drained(builder: lexical.LexicalBuilder | PureLexicalBuilder, cap: int = 100) -> tuple[list, list]:
     summaries: list = []
     while (batch := builder.next_df_batch(cap)) is not None:
         summaries.extend(batch)
