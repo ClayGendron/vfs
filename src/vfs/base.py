@@ -5142,7 +5142,7 @@ class AsyncVirtualFileSystem(Kernel):
         views = tuple(dict.fromkeys(view_roots))
         above = (
             tuple(head for head in _SEARCH_HEADS if not any(view_name(root) == view_name(head) for root in views))
-            if op == "search" and reaches_heads and "search" in listing.mounts[ROOT].caps
+            if op == "search" and reaches_heads and self._mcp.names() and "search" in listing.mounts[ROOT].caps
             else ()
         )
         return _FanoutPlan(

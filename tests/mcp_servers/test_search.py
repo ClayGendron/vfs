@@ -26,6 +26,7 @@ from vfs.manual_search import (
 )
 from vfs.mcp_servers import fanout as fanout_module
 from vfs.mcp_servers import transport as transport_module
+from vfs.rerank import fanout_depth
 from vfs.results import ErrorKind, Ranking, Severity
 
 if TYPE_CHECKING:
@@ -345,6 +346,31 @@ async def test_a_failed_rights_question_is_the_heads_failure_at_mcp(monkeypatch:
         assert [(error.kind, error.severity) for error in unscoped.errors] == [
             (ErrorKind.unavailable, Severity.warning)
         ]
+    finally:
+        await fs.close()
+
+
+async def test_the_storage_is_asked_deeper_only_where_a_server_may_answer_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage, tool_vectors=False)
+    assert (await fs.write(path="/docs/a.md", content="coordinates", parents=True, authority=SYSTEM)).success
+    asked: list[int] = []
+    real = storage.search
+
+    async def search(**kwargs: Any) -> Any:
+        asked.append(kwargs["limit"])
+        return await real(**kwargs)
+
+    monkeypatch.setattr(storage, "search", search)
+    try:
+        for roots in (None, ["/"], ["/docs"]):
+            assert _paths(await fs.search("coordinates", paths=roots, limit=10, authority=SYSTEM)) == ["/docs/a.md"]
+        assert asked == [10, 10, 10]
+        asked.clear()
+        _install_fake(fs, FakeOwner(_maps_snapshot()))
+        for roots in (None, ["/"], ["/docs"]):
+            assert "/docs/a.md" in _paths(await fs.search("coordinates", paths=roots, limit=10, authority=SYSTEM))
+        assert asked == [fanout_depth(10), fanout_depth(10), 10]
     finally:
         await fs.close()
 
