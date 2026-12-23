@@ -1,0 +1,106 @@
+== 1 and 8. who may change rights on an untouched open root
+  /          eve      grant: ok
+  /          eve      set_posture: ok
+  /          no name  grant: ok
+  /          no name  set_posture: ok
+  /reports   eve      grant: ok
+  /reports   eve      set_posture: ok
+  /reports   no name  grant: ok
+  /reports   no name  set_posture: ok
+  /mcp       eve      grant: ok
+  /mcp       eve      set_posture: ok
+  /mcp       no name  grant: ok
+  /mcp       no name  set_posture: ok
+  /mcp/maps  eve      grant: ok
+  /mcp/maps  eve      set_posture: ok
+  /mcp/maps  no name  grant: ok
+  /mcp/maps  no name  set_posture: ok
+  /home      eve      grant: ok
+  /home      eve      set_posture: vfs.permission_denied (Permission denied: a posture at or beneath /home is set by the system alone: a caller shares by a grant)
+  /home      no name  grant: ok
+  /home      no name  set_posture: vfs.permission_denied (Permission denied: a posture at or beneath /home is set by the system alone: a caller shares by a grant)
+  /home/ann  eve      grant: ok
+  /home/ann  eve      set_posture: vfs.permission_denied (Permission denied: a posture at or beneath /home is set by the system alone: a caller shares by a grant)
+  /home/ann  no name  grant: ok
+  /home/ann  no name  set_posture: vfs.permission_denied (Permission denied: a posture at or beneath /home is set by the system alone: a caller shares by a grant)
+  /bin       eve      grant: vfs.permission_denied (Permission denied)
+  /bin       eve      set_posture: vfs.permission_denied (Permission denied)
+  /bin       no name  grant: vfs.permission_denied (Permission denied)
+  /bin       no name  set_posture: vfs.permission_denied (Permission denied)
+  /bin/x     eve      grant: vfs.permission_denied (Permission denied)
+  /bin/x     eve      set_posture: vfs.permission_denied (Permission denied)
+  /bin/x     no name  grant: vfs.permission_denied (Permission denied)
+  /bin/x     no name  set_posture: vfs.permission_denied (Permission denied)
+  /trash     eve      grant: vfs.invalid (Invalid: no right is stored beneath '/trash': rights on deleted files follow the live path '/')
+  /trash     eve      set_posture: vfs.invalid (Invalid: no right is stored beneath '/trash': rights on deleted files follow the live path '/')
+  /trash     no name  grant: vfs.invalid (Invalid: no right is stored beneath '/trash': rights on deleted files follow the live path '/')
+  /trash     no name  set_posture: vfs.invalid (Invalid: no right is stored beneath '/trash': rights on deleted files follow the live path '/')
+  /tmp       eve      grant: vfs.invalid (Invalid: no right is stored at or beneath /tmp: a session's folder is reached through its session)
+  /tmp       eve      set_posture: vfs.invalid (Invalid: no right is stored at or beneath /tmp: a session's folder is reached through its session)
+  /tmp       no name  grant: vfs.invalid (Invalid: no right is stored at or beneath /tmp: a session's folder is reached through its session)
+  /tmp       no name  set_posture: vfs.invalid (Invalid: no right is stored at or beneath /tmp: a session's folder is reached through its session)
+  /dev       eve      grant: vfs.invalid (Invalid: no right is stored beneath '/dev': the file system answers it and asks none there)
+  /dev       eve      set_posture: vfs.invalid (Invalid: no right is stored beneath '/dev': the file system answers it and asks none there)
+  /dev       no name  grant: vfs.invalid (Invalid: no right is stored beneath '/dev': the file system answers it and asks none there)
+  /dev       no name  set_posture: vfs.invalid (Invalid: no right is stored beneath '/dev': the file system answers it and asks none there)
+  /proc      eve      grant: vfs.invalid (Invalid: no right is stored beneath '/proc': the file system answers it and asks none there)
+  /proc      eve      set_posture: vfs.invalid (Invalid: no right is stored beneath '/proc': the file system answers it and asks none there)
+  /proc      no name  grant: vfs.invalid (Invalid: no right is stored beneath '/proc': the file system answers it and asks none there)
+  /proc      no name  set_posture: vfs.invalid (Invalid: no right is stored beneath '/proc': the file system answers it and asks none there)
+  grant to *: vfs.invalid (Invalid: grant: '*' is not a grantable principal id)
+  grant to anon: vfs.invalid (Invalid: grant: 'anon' is not a grantable principal id)
+  grant to system: vfs.invalid (Invalid: grant: 'system' is not a grantable principal id)
+  add_member: vfs.permission_denied (Permission denied: add_member is reserved to the system actor)
+  write /bin/x: vfs.permission_denied (Permission denied)
+== 1 and 2. standing beneath /mcp outlives the close
+  planted grant: eve exec exit 0 PARIS
+  planted grant: ada exec exit 127 
+  planted grant: no name exec exit 126 
+  grants('/mcp') shows: [('/', '*', 'system'), ('/mcp', '*', 'system')]
+  the table holds: [('/.vfs/mcp/maps', 'eve', 'read', 'eve')]
+  planted posture: eve exec exit 0 PARIS
+  planted posture: ada exec exit 0 PARIS
+  planted posture: no name exec exit 0 PARIS
+  grants('/mcp') shows: [('/', '*', 'system'), ('/mcp', '*', 'system')]
+  the table holds: [('/.vfs/mcp/maps/tools/geocode', '*', 'read', 'anon')]
+== 4. a posture can be reset and never removed
+  revoke '*': vfs.invalid (Invalid: revoke: '*' is not a grantable principal id)
+  after a reset: [('/', '*', 'read_write', 'system'), ('/reports', '*', 'none', 'system')]
+== 5. a file made on the open root stays its maker's
+  /config/a.md: eve reads 'HOST WRITE', ada 'vfs.not_found'
+  /config/b.md: eve reads 'HOST EDIT', ada 'vfs.not_found'
+  /config/c.md: eve reads 'HOST COPY', ada 'vfs.not_found'
+  /config/moved.md: eve reads 'p', ada 'vfs.not_found'
+  the host deletes a.md, eve restores it: ok
+  a write that names another owner over a file that stands: [('eve',)]
+== 6. rows at a mount's path in the root's storage
+  grants('/data'): [('/data', '*')]
+  revoke at /data: ok
+  the root's table still holds: [('/data', 'eve', 'read_write', 'eve')]
+  eve update_mount: ok
+  ada remove_mount: MountError: Cannot unmount /data: Not found
+  eve remove_mount: ok
+  on an open root, a caller with no name remove_mount: ok
+== 7. another caller's home on an open root
+  eve grants herself /home/ann: ok
+    eve makes a file in ann's home, not yet made: vfs.permission_denied (Permission denied)
+    eve makes a file in ann's home, made: ok
+    the grant is revoked, ann writes, eve reads: Private
+  eve grants herself /home: ok
+    eve makes a file in ann's home, not yet made: ok
+    eve makes a file in ann's home, made: ok
+    the grant is revoked, ann writes, eve reads: Private
+  eve grants herself /: ok
+    eve makes a file in ann's home, not yet made: ok
+    eve makes a file in ann's home, made: ok
+    the grant is revoked, ann writes, eve reads: Private
+  once /home is sealed, eve grants herself /home/ann: vfs.not_found (Not found)
+  eve sets a posture there: vfs.permission_denied (Permission denied: a posture at or beneath /home is set by the system alone: a caller shares by a grant)
+== a storage made with posture='none' is closed before its first call
+  eve grant: vfs.not_found (Not found)
+  no name grant: vfs.unauthenticated (Unauthenticated)
+  eve write: vfs.permission_denied (Permission denied)
+  eve echo exit: 127
+== a caller the host granted read_write at / hands it on, and the grant reaches /mcp
+  ada grants eve read at /: ok
+  eve exec exit 0 PARIS

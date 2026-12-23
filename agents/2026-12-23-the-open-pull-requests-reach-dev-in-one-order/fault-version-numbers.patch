@@ -1,0 +1,95 @@
+diff --git a/crates/vfs-core/src/python.rs b/crates/vfs-core/src/python.rs
+index fbe472b0..22354198 100644
+--- a/crates/vfs-core/src/python.rs
++++ b/crates/vfs-core/src/python.rs
+@@ -37,7 +37,7 @@ use crate::verify::{Matcher, count_batch, hits_batch};
+ 
+ /// Bumped on any change to the seam's shapes or semantics; the Python side
+ /// refuses to import on a mismatch rather than guessing.
+-const PROTOCOL_VERSION: u32 = 25;
++const PROTOCOL_VERSION: u32 = 26;
+ 
+ static GATE: OnceLock<Mutex<GramExtractor>> = OnceLock::new();
+ 
+diff --git a/src/vfs/models/rows.py b/src/vfs/models/rows.py
+index cb3e7a6a..fcf58d45 100644
+--- a/src/vfs/models/rows.py
++++ b/src/vfs/models/rows.py
+@@ -163,7 +163,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
+ 
+ # First-touch writes this into the meta row; every later first touch compares
+ # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
+-SCHEMA_FORMAT_VERSION: Final = 44
++SCHEMA_FORMAT_VERSION: Final = 45
+ 
+ # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
+ LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
+diff --git a/src/vfs/native.py b/src/vfs/native.py
+index 8a1d90f0..27459f06 100644
+--- a/src/vfs/native.py
++++ b/src/vfs/native.py
+@@ -33,7 +33,7 @@ except ImportError as error:  # pragma: no cover - pinned by a subprocess test
+     )
+     raise ImportError(message) from error
+ 
+-EXPECTED_PROTOCOL: Final = 25
++EXPECTED_PROTOCOL: Final = 26
+ 
+ if _ext.PROTOCOL_VERSION != EXPECTED_PROTOCOL:  # pragma: no cover - pinned by a subprocess test
+     message = (
+diff --git a/tests/models/test_rows.py b/tests/models/test_rows.py
+index 652e4436..5fa9c675 100644
+--- a/tests/models/test_rows.py
++++ b/tests/models/test_rows.py
+@@ -275,9 +275,9 @@ class TestBuildVFSTables:
+         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
+         assert keys["ix_vfs_entries_owner_id"] == ["owner_id", "path"]
+ 
+-    def test_the_schema_format_is_44(self) -> None:
+-        # Gives the live-name index Postgres's pattern operators, so ls never ties onto it.
+-        assert SCHEMA_FORMAT_VERSION == 44
++    def test_the_schema_format_is_45(self) -> None:
++        # Holds both the live-name index and tool mark, and the path-ordered lexical numbering with its drift table.
++        assert SCHEMA_FORMAT_VERSION == 45
+ 
+     def test_the_grants_key_carries_the_level_on_postgres_alone(self, tables: VFSTables) -> None:
+         """Guards: a statement reading a caller's grants at a level visiting the table for each row's level."""
+diff --git a/tests/storage/database/test_versions.py b/tests/storage/database/test_versions.py
+index de90a3db..d5d92358 100644
+--- a/tests/storage/database/test_versions.py
++++ b/tests/storage/database/test_versions.py
+@@ -300,7 +300,7 @@ async def test_edit_pages_in_hand_pre_images_and_text_completions(
+ 
+ async def test_schema_refuses_v35_mount(tmp_path: FsPath) -> None:
+     """Opening a format-35 database fails on first touch with vfs.unavailable.schema."""
+-    assert SCHEMA_FORMAT_VERSION == 44
++    assert SCHEMA_FORMAT_VERSION == 45
+     storage = DatabaseStorage(url=_url(tmp_path))
+     await storage.first_touch()
+     meta = storage._host.tables.meta
+diff --git a/tests/support/cursor_contract.py b/tests/support/cursor_contract.py
+index 4e52e76b..7365e52f 100644
+--- a/tests/support/cursor_contract.py
++++ b/tests/support/cursor_contract.py
+@@ -151,7 +151,7 @@ class CursorContract:
+         assert touched.success is True, touched.error_message
+         names = {index.name for index in storage._host.tables.entry.indexes}
+         assert {LIVE_CHILDREN, LIVE_PATHS} <= names
+-        assert SCHEMA_FORMAT_VERSION == 44
++        assert SCHEMA_FORMAT_VERSION == 45
+ 
+     # ------------------------------------------------------------------
+     # ls
+diff --git a/tests/test_native.py b/tests/test_native.py
+index d6fc4e47..1af2c39b 100644
+--- a/tests/test_native.py
++++ b/tests/test_native.py
+@@ -277,7 +277,7 @@ class TestSeamGate:
+         """Guards: a binding surface added without bumping the seam. The version and the surface it names are
+         pinned side by side, so a new surface is added to this list in the same change that bumps the version.
+         """
+-        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 25
++        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 26
+         assert callable(_native.hash_embedding) and callable(_native.hash_embedding_batch)
+         assert callable(_native.line_diff_stats) and callable(_native.line_diff_stats_batch)
+         assert _native.DIFF_MAX_EDIT_DISTANCE == 4_096 and _native.DIFF_MAX_CHANGED_BYTES == 2 * 1024 * 1024

@@ -1,0 +1,28 @@
+diff --git a/src/vfs/storage/backends/database/rights.py b/src/vfs/storage/backends/database/rights.py
+index 125c8e85..afc1a9d6 100644
+--- a/src/vfs/storage/backends/database/rights.py
++++ b/src/vfs/storage/backends/database/rights.py
+@@ -2436,7 +2436,9 @@ async def _beneath(
+             hi = collate(raw.concat("0"), "C") if profile.range_source == "unnest" else door.concat("0")
+             for test in tests:
+                 beneath = and_(row.c.path > lo, row.c.path < hi, test)
+-                stmt = select(raw).select_from(rows).where(select(row.c.id).where(beneath).exists())
++                seek = select(row.c.id).where(beneath)
++                held = seek if index is None else pinned(seek, entry, profile, index)
++                stmt = select(raw).select_from(rows).where(held.exists())
+                 hits.update((await session.execute(stmt)).scalars())
+         return hits
+     for chunk in chunked(sorted(candidates), per_chunk):
+diff --git a/tests/storage/database/test_trash.py b/tests/storage/database/test_trash.py
+index 79d608d7..407865d0 100644
+--- a/tests/storage/database/test_trash.py
++++ b/tests/storage/database/test_trash.py
+@@ -1421,7 +1421,7 @@ class TestScale:
+         finally:
+             event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
+         assert [(str(row.path), row.kind) for row in listed.rows] == [("/.vfs/trash/d/e", "directory")]
+-        beneath = [(sql, params) for sql, params in statements if sql.startswith("WITH doors")]
++        beneath = [(sql, params) for sql, params in statements if "vfs_entries" in sql and "path >" in sql]
+         assert len(beneath) == 2
+         async with storage._host.engine.connect() as conn:
+             for sql, params in beneath:

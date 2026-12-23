@@ -1,0 +1,62 @@
+At 83ef6963, SQLite only, -m 'not slow', by the plugin beside this file. Python 3.13.
+
+The 114 test files that call grant, revoke or set_posture or pass posture=
+  no rule patched: 7259 passed
+  RULE=mcp:        7259 passed
+  RULE=named:      48 failed, 7211 passed
+Every other test file
+  RULE=named:      7311 passed, 3 skipped
+
+tests/base, tests/documentation, tests/shell and tests/test_sync.py
+  RULE=closed:     stopped at its limit of 25 minutes, past 74%: 887 of the first 2,963 tests failed and 24 more could not be set up.
+                   The run was cut off, so no test is named and the whole count is higher.
+
+The 48 that fail under RULE=named:
+  tests/base/test_authority.py::test_a_key_discloses_no_other_callers_receipt
+  tests/base/test_mount_posture.py::test_a_named_caller_who_adds_a_closed_mount_holds_nothing_in_it
+  tests/base/test_mount_posture.py::test_each_level_can_be_the_posture_of_a_new_mount[add]
+  tests/base/test_mount_posture.py::test_each_level_can_be_the_posture_of_a_new_mount[contribute]
+  tests/base/test_mount_posture.py::test_each_level_can_be_the_posture_of_a_new_mount[list]
+  tests/base/test_mount_posture.py::test_each_level_can_be_the_posture_of_a_new_mount[none]
+  tests/base/test_mount_posture.py::test_each_level_can_be_the_posture_of_a_new_mount[read]
+  tests/base/test_mount_posture.py::test_the_mask_does_not_stop_the_posture_of_a_new_mount
+  tests/base/test_mount_posture.py::test_the_mount_s_own_permissions_do_not_stop_its_posture
+  tests/base/test_mount_posture.py::test_the_plain_face_passes_the_posture_on
+  tests/base/test_mounts.py::test_a_mount_whose_posture_write_outlasts_a_removal_at_its_path_is_refused
+  tests/base/test_policies.py::test_policy_denial_applies_across_route[grant]
+  tests/base/test_policies.py::test_routed_keyed_grant_resend_replays_before_policy
+  tests/base/test_policies.py::test_routed_keyed_grant_resend_with_changed_args_refuses_before_policy
+  tests/kernel_store/test_destroy.py::test_the_public_destroy_runs_one_pass
+  tests/storage/database/test_commits.py::test_a_rights_change_and_its_history_row_commit_together[sqlite]
+  tests/storage/database/test_judgement_answers.py::test_each_verbs_answers_are_unchanged
+  tests/storage/database/test_judgement_answers.py::test_each_verbs_statements_are_unchanged
+  tests/storage/database/test_ranged_reads.py::test_a_range_exposes_only_what_a_whole_read_exposes[sqlite]
+  tests/storage/database/test_replays.py::test_a_stored_answer_reads_back_as_its_verbs_type
+  tests/storage/database/test_replays.py::test_every_keyed_method_fingerprints_every_argument
+  tests/storage/database/test_replays.py::test_the_codec_keeps_every_answer_equal
+  tests/storage/database/test_rights.py::test_a_lookup_by_subject_reads_the_index
+  tests/storage/database/test_rights.py::test_a_rights_change_adds_a_counted_number_of_statements
+  tests/storage/database/test_rights.py::test_each_change_records_its_row_inside_its_own_transaction[sqlite]
+  tests/storage/database/test_rights.py::test_each_rights_verb_records_its_change_through_one_record_change
+  tests/storage/database/test_rights.py::test_no_statement_of_vfs_removes_a_history_row
+  tests/storage/test_conformance.py::TestSqliteConformance::test_a_caller_covering_the_hole_may_grant_above_it
+  tests/storage/test_conformance.py::TestSqliteConformance::test_a_grant_made_again_records_what_it_replaced
+  tests/storage/test_conformance.py::TestSqliteConformance::test_a_posture_at_the_rung_beneath_does_not_refuse
+  tests/storage/test_conformance.py::TestSqliteConformance::test_a_resend_gets_the_first_answer_once_marked[grant-by-subclass-sub]
+  tests/storage/test_conformance.py::TestSqliteConformance::test_a_resend_gets_the_first_answer_once_marked[grant-level-enum]
+  tests/storage/test_conformance.py::TestSqliteConformance::test_a_resend_gets_the_first_answer_once_marked[grant]
+  tests/storage/test_conformance.py::TestSqliteConformance::test_a_resend_gets_the_first_answer_once_marked[revoke-missing-principal-subclass]
+  tests/storage/test_conformance.py::TestSqliteConformance::test_a_resend_gets_the_first_answer_once_marked[revoke-missing]
+  tests/storage/test_conformance.py::TestSqliteConformance::test_a_resend_gets_the_first_answer_once_marked[revoke-principal-subclass]
+  tests/storage/test_conformance.py::TestSqliteConformance::test_a_resend_gets_the_first_answer_once_marked[revoke]
+  tests/storage/test_conformance.py::TestSqliteConformance::test_a_sibling_hole_does_not_refuse_a_grant
+  tests/storage/test_conformance.py::TestSqliteConformance::test_admits_agrees_with_each_verb_for_an_anonymous_caller_on_an_open_folder
+  tests/storage/test_conformance.py::TestSqliteConformance::test_each_form_sent_twice_answers_as_its_row_says[grant-plain]
+  tests/storage/test_conformance.py::TestSqliteConformance::test_each_form_sent_twice_answers_as_its_row_says[revoke-plain]
+  tests/storage/test_conformance.py::TestSqliteConformance::test_each_rights_change_writes_one_history_row
+  tests/storage/test_conformance.py::TestSqliteConformance::test_every_change_made_for_one_principal_is_found_by_its_name
+  tests/storage/test_conformance.py::TestSqliteConformance::test_posture_keeps_its_point_gate
+  tests/storage/test_conformance.py::TestSqliteConformance::test_repeated_subject_name_writes_one_rights_history_subject_row
+  tests/storage/test_conformance.py::TestSqliteConformance::test_the_hole_read_costs_one_statement_and_none_for_covered_callers
+  tests/storage/test_conformance.py::TestSqliteConformance::test_the_hole_read_pages_past_its_first_page
+  tests/storage/test_conformance.py::TestSqliteConformance::test_the_rights_history_names_who_made_the_change
