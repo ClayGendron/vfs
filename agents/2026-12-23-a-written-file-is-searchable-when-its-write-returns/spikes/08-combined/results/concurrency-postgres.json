@@ -1,0 +1,760 @@
+{
+ "body": {
+  "1": {
+   "writes": 5155,
+   "per_second": 1031.0,
+   "p50_ms": 0.89,
+   "p99_ms": 2.16,
+   "wal_per_write": 9003,
+   "waits": {
+    "samples": 462,
+    "running": 84,
+    "IO:DataFileExtend": 2,
+    "IO:WalWrite": 2,
+    "ungranted locks": 0
+   },
+   "rounds": [
+    1069.2,
+    1031.0,
+    955.6
+   ]
+  },
+  "8": {
+   "writes": 15431,
+   "per_second": 3086.2,
+   "p50_ms": 2.38,
+   "p99_ms": 6.61,
+   "wal_per_write": 9130,
+   "waits": {
+    "samples": 418,
+    "running": 413,
+    "Client:ClientRead": 72,
+    "Buffer:BufferExclusive": 20,
+    "LWLock:WALInsert": 18,
+    "Timeout:VacuumDelay": 16,
+    "IO:DataFileExtend": 11,
+    "Lock:extend": 11,
+    "IO:WalWrite": 8
+   },
+   "rounds": [
+    2887.8,
+    3086.2,
+    3479.4
+   ]
+  },
+  "16": {
+   "writes": 17833,
+   "per_second": 3566.6,
+   "p50_ms": 4.16,
+   "p99_ms": 10.02,
+   "wal_per_write": 9069,
+   "waits": {
+    "running": 511,
+    "samples": 365,
+    "Client:ClientRead": 220,
+    "Buffer:BufferExclusive": 130,
+    "LWLock:WALInsert": 103,
+    "Lock:extend": 45,
+    "ungranted locks": 43,
+    "LWLock:WALWrite": 23,
+    "LWLock:WALBufMapping": 19
+   },
+   "rounds": [
+    3862.8,
+    3517.6,
+    3566.6
+   ]
+  }
+ },
+ "none": {
+  "1": {
+   "writes": 3355,
+   "per_second": 671.0,
+   "p50_ms": 1.34,
+   "p99_ms": 3.83,
+   "wal_per_write": 23660,
+   "waits": {
+    "samples": 460,
+    "running": 111,
+    "Timeout:VacuumDelay": 49,
+    "Client:ClientRead": 6,
+    "IO:WalWrite": 3,
+    "IO:DataFileExtend": 3,
+    "ungranted locks": 0
+   },
+   "rounds": [
+    674.2,
+    671.0,
+    657.2
+   ]
+  },
+  "8": {
+   "writes": 11011,
+   "per_second": 2202.2,
+   "p50_ms": 3.36,
+   "p99_ms": 8.61,
+   "wal_per_write": 22653,
+   "waits": {
+    "running": 437,
+    "samples": 417,
+    "Client:ClientRead": 153,
+    "LWLock:WALInsert": 17,
+    "LWLock:WALBufMapping": 16,
+    "Buffer:BufferExclusive": 15,
+    "Timeout:SpinDelay": 13,
+    "IO:DataFileExtend": 13,
+    "IO:WalWrite": 8
+   },
+   "rounds": [
+    2308.8,
+    2202.2,
+    2125.6
+   ]
+  },
+  "16": {
+   "writes": 11577,
+   "per_second": 2315.4,
+   "p50_ms": 6.35,
+   "p99_ms": 16.88,
+   "wal_per_write": 22699,
+   "waits": {
+    "running": 718,
+    "samples": 379,
+    "Buffer:BufferExclusive": 219,
+    "Client:ClientRead": 210,
+    "LWLock:WALInsert": 180,
+    "Timeout:VacuumDelay": 93,
+    "LWLock:WALBufMapping": 49,
+    "IO:DataFileWrite": 42,
+    "Lock:extend": 38
+   },
+   "rounds": [
+    2607.8,
+    2315.4,
+    2306.0
+   ]
+  }
+ },
+ "B": {
+  "1": {
+   "writes": 1209,
+   "per_second": 241.8,
+   "p50_ms": 3.37,
+   "p99_ms": 14.62,
+   "wal_per_write": 184203,
+   "waits": {
+    "samples": 453,
+    "running": 245,
+    "Timeout:VacuumDelay": 123,
+    "Client:ClientRead": 13,
+    "IO:DataFileExtend": 7,
+    "IO:WalWrite": 4,
+    "IO:DataFileWrite": 3,
+    "ungranted locks": 0
+   },
+   "rounds": [
+    262.6,
+    202.2,
+    241.8
+   ]
+  },
+  "8": {
+   "writes": 3640,
+   "per_second": 728.0,
+   "p50_ms": 9.1,
+   "p99_ms": 38.79,
+   "wal_per_write": 115704,
+   "waits": {
+    "running": 1086,
+    "samples": 394,
+    "LWLock:WALBufMapping": 192,
+    "Client:ClientRead": 116,
+    "LWLock:WALInsert": 93,
+    "Timeout:SpinDelay": 70,
+    "Buffer:BufferExclusive": 69,
+    "Timeout:VacuumDelay": 39,
+    "Lock:extend": 21
+   },
+   "rounds": [
+    842.4,
+    721.2,
+    728.0
+   ]
+  },
+  "16": {
+   "writes": 4136,
+   "per_second": 827.2,
+   "p50_ms": 15.86,
+   "p99_ms": 69.66,
+   "wal_per_write": 87409,
+   "waits": {
+    "running": 1700,
+    "LWLock:WALInsert": 922,
+    "Buffer:BufferExclusive": 446,
+    "Lock:extend": 386,
+    "samples": 385,
+    "ungranted locks": 317,
+    "LWLock:WALBufMapping": 310,
+    "Client:ClientRead": 169,
+    "Timeout:SpinDelay": 106
+   },
+   "rounds": [
+    842.2,
+    803.8,
+    827.2
+   ]
+  }
+ },
+ "B+ix": {
+  "1": {
+   "writes": 1293,
+   "per_second": 258.6,
+   "p50_ms": 3.05,
+   "p99_ms": 14.62,
+   "wal_per_write": 200722,
+   "waits": {
+    "samples": 455,
+    "running": 249,
+    "Timeout:VacuumDelay": 104,
+    "Client:ClientRead": 10,
+    "IO:WalWrite": 9,
+    "IO:DataFileWrite": 2,
+    "IO:DataFileExtend": 2,
+    "LWLock:WALBufMapping": 1,
+    "IO:AioIoCompletion": 1
+   },
+   "rounds": [
+    261.0,
+    231.2,
+    258.6
+   ]
+  },
+  "8": {
+   "writes": 3454,
+   "per_second": 690.8,
+   "p50_ms": 9.52,
+   "p99_ms": 40.47,
+   "wal_per_write": 113465,
+   "waits": {
+    "running": 1128,
+    "samples": 397,
+    "LWLock:WALBufMapping": 311,
+    "Buffer:BufferExclusive": 130,
+    "Client:ClientRead": 98,
+    "Timeout:SpinDelay": 71,
+    "LWLock:WALInsert": 69,
+    "IO:DataFileExtend": 28,
+    "IO:DataFileWrite": 15
+   },
+   "rounds": [
+    690.8,
+    680.6,
+    736.4
+   ]
+  },
+  "16": {
+   "writes": 3390,
+   "per_second": 678.0,
+   "p50_ms": 19.36,
+   "p99_ms": 83.51,
+   "wal_per_write": 113587,
+   "waits": {
+    "running": 1413,
+    "LWLock:WALInsert": 1232,
+    "Buffer:BufferExclusive": 872,
+    "LWLock:WALBufMapping": 486,
+    "samples": 382,
+    "Lock:extend": 201,
+    "ungranted locks": 168,
+    "Client:ClientRead": 119,
+    "Timeout:SpinDelay": 107
+   },
+   "rounds": [
+    678.0,
+    673.4,
+    753.6
+   ]
+  }
+ },
+ "Bk16": {
+  "1": {
+   "writes": 3026,
+   "per_second": 605.2,
+   "p50_ms": 1.52,
+   "p99_ms": 4.12,
+   "wal_per_write": 48616,
+   "waits": {
+    "samples": 465,
+    "Timeout:VacuumDelay": 154,
+    "running": 133,
+    "IO:WalWrite": 3,
+    "IO:DataFileExtend": 3,
+    "Client:ClientRead": 1,
+    "ungranted locks": 0
+   },
+   "rounds": [
+    633.8,
+    559.8,
+    605.2
+   ]
+  },
+  "8": {
+   "writes": 8973,
+   "per_second": 1794.6,
+   "p50_ms": 4.12,
+   "p99_ms": 10.3,
+   "wal_per_write": 31433,
+   "waits": {
+    "running": 454,
+    "samples": 416,
+    "Client:ClientRead": 174,
+    "Buffer:BufferExclusive": 25,
+    "IO:DataFileExtend": 19,
+    "Timeout:SpinDelay": 15,
+    "LWLock:WALInsert": 14,
+    "IO:DataFileWrite": 13,
+    "LWLock:WALBufMapping": 10
+   },
+   "rounds": [
+    1794.6,
+    1576.2,
+    1910.0
+   ]
+  },
+  "16": {
+   "writes": 9508,
+   "per_second": 1901.6,
+   "p50_ms": 7.83,
+   "p99_ms": 20.15,
+   "wal_per_write": 31059,
+   "waits": {
+    "running": 722,
+    "samples": 377,
+    "Client:ClientRead": 242,
+    "Buffer:BufferExclusive": 222,
+    "LWLock:WALInsert": 179,
+    "LWLock:WALBufMapping": 55,
+    "IO:DataFileWrite": 37,
+    "IO:DataFileExtend": 31,
+    "LWLock:WALWrite": 25
+   },
+   "rounds": [
+    1901.6,
+    1677.8,
+    2005.2
+   ]
+  }
+ },
+ "C-col": {
+  "1": {
+   "writes": 3162,
+   "per_second": 632.4,
+   "p50_ms": 1.4,
+   "p99_ms": 4.3,
+   "wal_per_write": 28384,
+   "waits": {
+    "samples": 463,
+    "running": 108,
+    "IO:DataFileExtend": 7,
+    "Client:ClientRead": 4,
+    "IO:WalWrite": 3,
+    "LWLock:ProcArray": 1,
+    "ungranted locks": 0
+   },
+   "rounds": [
+    632.4,
+    603.2,
+    662.0
+   ]
+  },
+  "8": {
+   "writes": 9518,
+   "per_second": 1903.6,
+   "p50_ms": 3.87,
+   "p99_ms": 10.08,
+   "wal_per_write": 27398,
+   "waits": {
+    "running": 558,
+    "samples": 412,
+    "Client:ClientRead": 133,
+    "Buffer:BufferExclusive": 24,
+    "IO:DataFileExtend": 17,
+    "IO:DataFileWrite": 17,
+    "LWLock:WALInsert": 11,
+    "LWLock:WALWrite": 11,
+    "IO:WalWrite": 10
+   },
+   "rounds": [
+    1798.2,
+    1903.6,
+    2180.8
+   ]
+  },
+  "16": {
+   "writes": 10818,
+   "per_second": 2163.6,
+   "p50_ms": 6.74,
+   "p99_ms": 19.12,
+   "wal_per_write": 27291,
+   "waits": {
+    "running": 913,
+    "samples": 377,
+    "Client:ClientRead": 249,
+    "Buffer:BufferExclusive": 211,
+    "LWLock:WALInsert": 201,
+    "LWLock:WALBufMapping": 61,
+    "Lock:extend": 53,
+    "ungranted locks": 39,
+    "Timeout:SpinDelay": 30
+   },
+   "rounds": [
+    2289.8,
+    2163.6,
+    2092.2
+   ]
+  }
+ },
+ "C-tab": {
+  "1": {
+   "writes": 2973,
+   "per_second": 594.6,
+   "p50_ms": 1.51,
+   "p99_ms": 4.57,
+   "wal_per_write": 32692,
+   "waits": {
+    "samples": 463,
+    "running": 99,
+    "IO:WalWrite": 6,
+    "Client:ClientRead": 6,
+    "IO:DataFileExtend": 3,
+    "ungranted locks": 0
+   },
+   "rounds": [
+    634.6,
+    569.4,
+    594.6
+   ]
+  },
+  "8": {
+   "writes": 9213,
+   "per_second": 1842.6,
+   "p50_ms": 3.98,
+   "p99_ms": 10.08,
+   "wal_per_write": 30825,
+   "waits": {
+    "running": 500,
+    "samples": 412,
+    "Client:ClientRead": 162,
+    "Buffer:BufferExclusive": 15,
+    "IO:DataFileExtend": 14,
+    "IO:WalWrite": 13,
+    "LWLock:WALInsert": 11,
+    "LWLock:WALBufMapping": 9,
+    "LWLock:WALWrite": 8
+   },
+   "rounds": [
+    1957.2,
+    1748.2,
+    1842.6
+   ]
+  },
+  "16": {
+   "writes": 10225,
+   "per_second": 2045.0,
+   "p50_ms": 7.17,
+   "p99_ms": 19.22,
+   "wal_per_write": 30550,
+   "waits": {
+    "running": 770,
+    "samples": 370,
+    "Client:ClientRead": 222,
+    "LWLock:WALInsert": 200,
+    "Buffer:BufferExclusive": 183,
+    "LWLock:WALBufMapping": 62,
+    "IO:DataFileWrite": 35,
+    "Timeout:SpinDelay": 24,
+    "ungranted locks": 23
+   },
+   "rounds": [
+    1968.2,
+    2045.0,
+    2128.8
+   ]
+  }
+ },
+ "C+": {
+  "1": {
+   "writes": 2757,
+   "per_second": 551.4,
+   "p50_ms": 1.63,
+   "p99_ms": 5.11,
+   "wal_per_write": 48439,
+   "waits": {
+    "samples": 461,
+    "running": 130,
+    "Timeout:VacuumDelay": 91,
+    "Client:ClientRead": 14,
+    "IO:WalWrite": 3,
+    "IO:DataFileExtend": 2,
+    "ungranted locks": 0
+   },
+   "rounds": [
+    519.2,
+    551.4,
+    646.4
+   ]
+  },
+  "8": {
+   "writes": 8178,
+   "per_second": 1635.6,
+   "p50_ms": 4.49,
+   "p99_ms": 12.01,
+   "wal_per_write": 31401,
+   "waits": {
+    "running": 430,
+    "samples": 403,
+    "Client:ClientRead": 157,
+    "Timeout:VacuumDelay": 150,
+    "IO:DataFileWrite": 17,
+    "IO:DataFileExtend": 15,
+    "Buffer:BufferExclusive": 11,
+    "LWLock:WALInsert": 8,
+    "LWLock:WALBufMapping": 8
+   },
+   "rounds": [
+    1696.4,
+    1572.6,
+    1635.6
+   ]
+  },
+  "16": {
+   "writes": 9529,
+   "per_second": 1905.8,
+   "p50_ms": 7.66,
+   "p99_ms": 20.47,
+   "wal_per_write": 31118,
+   "waits": {
+    "running": 574,
+    "samples": 366,
+    "Client:ClientRead": 219,
+    "LWLock:WALInsert": 163,
+    "Buffer:BufferExclusive": 132,
+    "LWLock:WALBufMapping": 56,
+    "IO:DataFileExtend": 27,
+    "Lock:extend": 27,
+    "IO:DataFileWrite": 23
+   },
+   "rounds": [
+    1905.8,
+    1835.4,
+    2045.2
+   ]
+  }
+ },
+ "C-file": {
+  "1": {
+   "writes": 2845,
+   "per_second": 569.0,
+   "p50_ms": 1.57,
+   "p99_ms": 4.37,
+   "wal_per_write": 28446,
+   "waits": {
+    "samples": 459,
+    "running": 83,
+    "Client:ClientRead": 9,
+    "IO:DataFileExtend": 4,
+    "IO:WalWrite": 2,
+    "ungranted locks": 0
+   },
+   "rounds": [
+    569.0,
+    539.6,
+    608.4
+   ]
+  },
+  "8": {
+   "writes": 9687,
+   "per_second": 1937.4,
+   "p50_ms": 3.83,
+   "p99_ms": 9.45,
+   "wal_per_write": 27308,
+   "waits": {
+    "running": 452,
+    "samples": 419,
+    "Client:ClientRead": 133,
+    "Buffer:BufferExclusive": 20,
+    "IO:DataFileExtend": 18,
+    "LWLock:WALInsert": 17,
+    "LWLock:WALBufMapping": 12,
+    "IO:DataFileWrite": 9,
+    "Timeout:SpinDelay": 8
+   },
+   "rounds": [
+    2027.6,
+    1777.8,
+    1937.4
+   ]
+  },
+  "16": {
+   "writes": 9617,
+   "per_second": 1923.4,
+   "p50_ms": 7.69,
+   "p99_ms": 20.61,
+   "wal_per_write": 27406,
+   "waits": {
+    "running": 825,
+    "samples": 361,
+    "Client:ClientRead": 266,
+    "Buffer:BufferExclusive": 170,
+    "LWLock:WALInsert": 123,
+    "LWLock:WALBufMapping": 45,
+    "Lock:extend": 40,
+    "IO:DataFileWrite": 35,
+    "IO:DataFileExtend": 31
+   },
+   "rounds": [
+    2166.2,
+    1820.0,
+    1923.4
+   ]
+  }
+ },
+ "C-file+": {
+  "1": {
+   "writes": 2981,
+   "per_second": 596.2,
+   "p50_ms": 1.52,
+   "p99_ms": 4.31,
+   "wal_per_write": 28676,
+   "waits": {
+    "samples": 463,
+    "running": 95,
+    "IO:DataFileExtend": 4,
+    "Client:ClientRead": 3,
+    "IO:WalWrite": 1,
+    "ungranted locks": 0
+   },
+   "rounds": [
+    614.8,
+    596.2,
+    510.0
+   ]
+  },
+  "8": {
+   "writes": 9169,
+   "per_second": 1833.8,
+   "p50_ms": 4.05,
+   "p99_ms": 10.45,
+   "wal_per_write": 27558,
+   "waits": {
+    "running": 481,
+    "samples": 417,
+    "Client:ClientRead": 130,
+    "IO:DataFileExtend": 17,
+    "LWLock:WALInsert": 15,
+    "Timeout:SpinDelay": 14,
+    "Buffer:BufferExclusive": 13,
+    "IO:DataFileWrite": 12,
+    "IO:WalWrite": 10
+   },
+   "rounds": [
+    1833.8,
+    1860.8,
+    1817.0
+   ]
+  },
+  "16": {
+   "writes": 10320,
+   "per_second": 2064.0,
+   "p50_ms": 7.17,
+   "p99_ms": 18.66,
+   "wal_per_write": 27379,
+   "waits": {
+    "running": 744,
+    "samples": 358,
+    "Client:ClientRead": 221,
+    "LWLock:WALInsert": 182,
+    "Buffer:BufferExclusive": 142,
+    "LWLock:WALBufMapping": 57,
+    "Lock:extend": 38,
+    "IO:DataFileWrite": 36,
+    "Timeout:SpinDelay": 32
+   },
+   "rounds": [
+    2206.8,
+    1844.4,
+    2064.0
+   ]
+  }
+ },
+ "merged": {
+  "1": {
+   "writes": 3041,
+   "per_second": 608.2,
+   "p50_ms": 1.47,
+   "p99_ms": 4.29,
+   "wal_per_write": 42991,
+   "waits": {
+    "samples": 461,
+    "running": 131,
+    "Timeout:VacuumDelay": 129,
+    "IO:DataFileExtend": 7,
+    "Client:ClientRead": 7,
+    "IO:WalWrite": 2,
+    "Timeout:SpinDelay": 1,
+    "ungranted locks": 0
+   },
+   "rounds": [
+    547.8,
+    608.2,
+    665.2
+   ]
+  },
+  "8": {
+   "writes": 9626,
+   "per_second": 1925.2,
+   "p50_ms": 3.85,
+   "p99_ms": 9.51,
+   "wal_per_write": 27133,
+   "waits": {
+    "running": 502,
+    "samples": 410,
+    "Client:ClientRead": 135,
+    "Timeout:VacuumDelay": 112,
+    "Buffer:BufferExclusive": 33,
+    "LWLock:WALBufMapping": 30,
+    "LWLock:WALInsert": 24,
+    "Timeout:SpinDelay": 19,
+    "IO:DataFileWrite": 16
+   },
+   "rounds": [
+    2238.6,
+    1886.6,
+    1925.2
+   ]
+  },
+  "16": {
+   "writes": 11465,
+   "per_second": 2293.0,
+   "p50_ms": 6.31,
+   "p99_ms": 18.51,
+   "wal_per_write": 26993,
+   "waits": {
+    "running": 830,
+    "samples": 389,
+    "Timeout:VacuumDelay": 288,
+    "LWLock:WALInsert": 233,
+    "Client:ClientRead": 156,
+    "Buffer:BufferExclusive": 156,
+    "LWLock:WALBufMapping": 60,
+    "IO:DataFileWrite": 51,
+    "Lock:extend": 46
+   },
+   "rounds": [
+    2335.4,
+    2293.0,
+    2115.2
+   ]
+  }
+ }
+}

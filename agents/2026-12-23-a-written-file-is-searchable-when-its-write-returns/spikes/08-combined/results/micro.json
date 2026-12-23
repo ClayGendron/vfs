@@ -1,0 +1,72 @@
+{
+ "chunks": 14678,
+ "blob_bytes": 14509694,
+ "sqlite b common": {
+  "whole": 14.19,
+  "engine": 104.02,
+  "rows": 12676
+ },
+ "sqlite t common": {
+  "whole": 15.69,
+  "engine": 97.08,
+  "rows": 12676
+ },
+ "sqlite b rare": {
+  "whole": 14.75,
+  "engine": 86.18,
+  "rows": 2
+ },
+ "sqlite t rare": {
+  "whole": 18.38,
+  "engine": 79.85,
+  "rows": 2
+ },
+ "postgres b common": {
+  "whole": 23.97,
+  "engine": 58.89,
+  "rows": 12676,
+  "size": 16637952
+ },
+ "postgres b rare": {
+  "whole": 25.53,
+  "engine": 51.86,
+  "rows": 2,
+  "size": 16637952
+ },
+ "postgres t common": {
+  "whole": 21.95,
+  "engine": 94.96,
+  "rows": 12676,
+  "size": 16637952
+ },
+ "postgres t rare": {
+  "whole": 20.8,
+  "engine": 35.15,
+  "rows": 2,
+  "size": 16637952
+ },
+ "postgres c common": {
+  "whole": 23.83,
+  "engine": 97.98,
+  "rows": 12676,
+  "size": 16637952
+ },
+ "postgres c rare": {
+  "whole": 22.65,
+  "engine": 35.13,
+  "rows": 2,
+  "size": 16637952
+ },
+ "postgres j common": {
+  "whole": 190.24,
+  "engine": 42.21,
+  "rows": 12676,
+  "size": 20357120
+ },
+ "postgres j rare": {
+  "whole": 188.56,
+  "engine": 31.33,
+  "rows": 2,
+  "size": 20357120
+ }
+}

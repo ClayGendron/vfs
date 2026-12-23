@@ -1,0 +1,122 @@
+{
+ "100": {
+  "chunks": 509,
+  "bytes": 426531,
+  "rare-1": {
+   "compiled_ms": 0.28,
+   "python_ms": 0.31
+  },
+  "common-1": {
+   "compiled_ms": 0.29,
+   "python_ms": 0.39
+  },
+  "one-rare-3": {
+   "compiled_ms": 0.47,
+   "python_ms": 1.12
+  },
+  "common-3": {
+   "compiled_ms": 0.44,
+   "python_ms": 1.06
+  },
+  "mixed-8": {
+   "compiled_ms": 0.8,
+   "python_ms": 2.66
+  }
+ },
+ "500": {
+  "chunks": 2754,
+  "bytes": 2472313,
+  "rare-1": {
+   "compiled_ms": 1.94,
+   "python_ms": 2.04
+  },
+  "common-1": {
+   "compiled_ms": 1.71,
+   "python_ms": 2.11
+  },
+  "one-rare-3": {
+   "compiled_ms": 2.69,
+   "python_ms": 6.49
+  },
+  "common-3": {
+   "compiled_ms": 2.81,
+   "python_ms": 6.45
+  },
+  "mixed-8": {
+   "compiled_ms": 4.99,
+   "python_ms": 16.08
+  }
+ },
+ "1000": {
+  "chunks": 5813,
+  "bytes": 5161213,
+  "rare-1": {
+   "compiled_ms": 4.27,
+   "python_ms": 4.36
+  },
+  "common-1": {
+   "compiled_ms": 4.18,
+   "python_ms": 4.89
+  },
+  "one-rare-3": {
+   "compiled_ms": 5.98,
+   "python_ms": 13.62
+  },
+  "common-3": {
+   "compiled_ms": 6.17,
+   "python_ms": 13.56
+  },
+  "mixed-8": {
+   "compiled_ms": 10.52,
+   "python_ms": 32.97
+  }
+ },
+ "2500": {
+  "chunks": 14678,
+  "bytes": 12793306,
+  "rare-1": {
+   "compiled_ms": 12.52,
+   "python_ms": 11.45
+  },
+  "common-1": {
+   "compiled_ms": 11.76,
+   "python_ms": 12.97
+  },
+  "one-rare-3": {
+   "compiled_ms": 15.46,
+   "python_ms": 34.91
+  },
+  "common-3": {
+   "compiled_ms": 15.09,
+   "python_ms": 33.88
+  },
+  "mixed-8": {
+   "compiled_ms": 26.95,
+   "python_ms": 85.44
+  }
+ },
+ "10000": {
+  "chunks": 61422,
+  "bytes": 54242927,
+  "rare-1": {
+   "compiled_ms": 83.3,
+   "python_ms": 54.25
+  },
+  "common-1": {
+   "compiled_ms": 87.2,
+   "python_ms": 71.99
+  },
+  "one-rare-3": {
+   "compiled_ms": 95.43,
+   "python_ms": 168.21
+  },
+  "common-3": {
+   "compiled_ms": 81.57,
+   "python_ms": 161.84
+  },
+  "mixed-8": {
+   "compiled_ms": 138.61,
+   "python_ms": 409.66
+  }
+ }
+}
