@@ -22,6 +22,16 @@ $tones: (calm: #2a6f97, alert: #b3261e);
   }
 }
 
+%quiet {
+  color: map-get($tones, calm);
+  opacity: 0.8;
+}
+
+.aside {
+  @extend %quiet;
+  @include raised { color: red; }
+}
+
 /* An include, a parent selector and a media query inside a rule. */
 
 .notice {

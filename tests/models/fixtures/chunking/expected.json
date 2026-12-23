@@ -102,14 +102,19 @@
    24
   ],
   [
-   "/* An include, a parent selector and a media query inside a rule. */\n\n.notice {\n  @include raised(3px);\n  padding: $gutter;\n\n  .heading {\n    margin-bottom: math.div($gutter, 2);\n\n    @media (min-width: 40em) {\n      font-size: 1.5rem;\n    }\n  }\n\n  ",
+   "%quiet {\n  color: map-get($tones, calm);\n  opacity: 0.8;\n}\n\n.aside {\n  @extend %quiet;\n  @include raised { color: red; }\n}\n\n/* An include, a parent selector and a media query inside a rule. */\n\n.notice {\n  @include raised(3px);\n  padding: $gutter;\n\n  ",
    25,
-   39
+   41
   ],
   [
-   "&--wide {\n    padding: $gutter ($gutter * 3);\n  }\n\n  > .action {\n    @include raised($depth: 6px);\n    margin-left: auto;\n  }\n}\n\n@each $name, $tone in $tones {\n  .notice--#{$name} {\n    border-left: 4px solid $tone;\n  }\n}\n",
-   39,
-   53
+   ".heading {\n    margin-bottom: math.div($gutter, 2);\n\n    @media (min-width: 40em) {\n      font-size: 1.5rem;\n    }\n  }\n\n  &--wide {\n    padding: $gutter ($gutter * 3);\n  }\n\n  > .action {\n    @include raised($depth: 6px);\n    margin-left: auto;\n  }\n}\n\n",
+   41,
+   58
+  ],
+  [
+   "@each $name, $tone in $tones {\n  .notice--#{$name} {\n    border-left: 4px solid $tone;\n  }\n}\n",
+   59,
+   63
   ]
  ]
 }
