@@ -1,0 +1,38 @@
+version 16.16
+near far | base blocks index | head blocks index | ratio
+index "vfs_edges" is a bitmap scan over one or both adjacency indexes; "uq_vfs_edges_src_tgt_type" is one descent per pair of ids
+1 2 | 3 ix_vfs_edges_fwd | 9 uq_vfs_edges_src_tgt_type | 3.0
+1 13 | 3 ix_vfs_edges_fwd | 39 uq_vfs_edges_src_tgt_type | 13.0
+1 32 | 3 ix_vfs_edges_fwd | 3 ix_vfs_edges_fwd | 1.0
+1 64 | 3 ix_vfs_edges_fwd | 3 ix_vfs_edges_fwd | 1.0
+1 128 | 3 ix_vfs_edges_fwd | 3 ix_vfs_edges_fwd | 1.0
+1 256 | 3 ix_vfs_edges_fwd | 3 ix_vfs_edges_fwd | 1.0
+1 512 | 3 ix_vfs_edges_fwd | 3 ix_vfs_edges_fwd | 1.0
+4 2 | 12 ix_vfs_edges_fwd | 18 vfs_edges | 1.5
+4 13 | 12 ix_vfs_edges_fwd | 12 vfs_edges | 1.0
+4 32 | 12 ix_vfs_edges_fwd | 12 vfs_edges | 1.0
+4 64 | 12 ix_vfs_edges_fwd | 12 ix_vfs_edges_fwd | 1.0
+4 128 | 12 ix_vfs_edges_fwd | 12 ix_vfs_edges_fwd | 1.0
+4 256 | 12 ix_vfs_edges_fwd | 12 ix_vfs_edges_fwd | 1.0
+4 512 | 12 ix_vfs_edges_fwd | 12 ix_vfs_edges_fwd | 1.0
+16 2 | 48 ix_vfs_edges_fwd | 8 ix_vfs_edges_rev | 0.2
+16 13 | 48 ix_vfs_edges_fwd | 87 vfs_edges | 1.8
+16 32 | 48 ix_vfs_edges_fwd | 48 vfs_edges | 1.0
+16 64 | 48 ix_vfs_edges_fwd | 48 vfs_edges | 1.0
+16 128 | 48 ix_vfs_edges_fwd | 48 vfs_edges | 1.0
+16 256 | 48 ix_vfs_edges_fwd | 48 ix_vfs_edges_fwd | 1.0
+16 512 | 48 ix_vfs_edges_fwd | 48 ix_vfs_edges_fwd | 1.0
+64 2 | 192 vfs_edges | 8 ix_vfs_edges_rev | 0.0
+64 13 | 192 vfs_edges | 231 vfs_edges | 1.2
+64 32 | 192 vfs_edges | 288 vfs_edges | 1.5
+64 64 | 192 vfs_edges | 384 vfs_edges | 2.0
+64 128 | 192 vfs_edges | 192 vfs_edges | 1.0
+64 256 | 192 vfs_edges | 192 vfs_edges | 1.0
+64 512 | 192 vfs_edges | 192 vfs_edges | 1.0
+127 2 | 381 vfs_edges | 8 ix_vfs_edges_rev | 0.0
+127 13 | 381 vfs_edges | 41 vfs_edges | 0.1
+127 32 | 381 vfs_edges | 477 vfs_edges | 1.3
+127 64 | 381 vfs_edges | 573 vfs_edges | 1.5
+127 128 | 381 vfs_edges | 381 vfs_edges | 1.0
+127 256 | 381 vfs_edges | 381 vfs_edges | 1.0
+127 512 | 381 vfs_edges | 381 vfs_edges | 1.0

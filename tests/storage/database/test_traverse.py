@@ -12,7 +12,7 @@ import random
 import threading
 from contextlib import contextmanager
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from sqlalchemy import event
@@ -39,6 +39,8 @@ from vfs.storage.grants import OwnerArm, Rights, cover
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Generator
+
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.results import Graph
 
@@ -273,6 +275,36 @@ class TestStatements:
         fine = await storage.traverse(method="outbound", path=Path(CHAIN[0]), edge_types=too_many[:-1])
         assert fine.success is True
 
+    async def test_the_generic_floor_sends_one_hop_statement_per_direction_per_clause(
+        self, storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Mutant: let the generic floor carry both arms in one statement,
+        # which would union every clause of both directions into one.
+        await _chain(storage)
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        for path in (*CHAIN, "/w/other.md"):
+            assert (await storage.write(entries=[Entry(path=Path(path), content="x")], authority=SYSTEM)).success
+            assert (await storage.grant(path=Path(path), principal="bob", level="read", authority=SYSTEM)).success
+
+        async def walk(who: Authority) -> Graph:
+            return await storage.traverse(method="neighborhood", path=Path(CHAIN[1]), depth=1, authority=who)
+
+        joined = {who: await walk(who) for who in (SYSTEM, BOB)}
+        unjoined = replace(storage._host.profile, range_source=None)
+        monkeypatch.setattr(EngineHost, "profile", property(lambda _self: unjoined))
+        monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: 56))
+        for who, per_direction in ((SYSTEM, 1), (BOB, 5)):
+            with recording(storage) as fanned:
+                result = await walk(who)
+            assert result.success is True
+            assert _nodes(result) == _nodes(joined[who]) == {CHAIN[1]: 0, CHAIN[0]: 1, CHAIN[2]: 1}
+            assert _edges(result) == _edges(joined[who])
+            hops = fanned.hops()
+            assert not any("UNION" in text for text in hops)
+            outbound = [text for text in hops if "vfs_entries.entry_id = vfs_edges.target_id" in text]
+            inbound = [text for text in hops if "vfs_entries.entry_id = vfs_edges.source_id" in text]
+            assert len(outbound) == len(inbound) == per_direction and len(hops) == 2 * per_direction
+
     async def test_the_walk_stops_at_limit_before_the_next_hop(self, storage: InMemoryStorage) -> None:
         # Mutant: drop the early stop — a second hop statement would run.
         await _chain(storage)
@@ -347,8 +379,8 @@ class TestStatements:
             result = await storage.traverse(method="meet", paths=batch, depth=None, limit=None)
         assert result.success is True and result.errors == []
         assert len(_nodes(result)) == 2 * count + 1 and len(_edges(result)) == 2 * count
-        # two hops by two directions by one chunk, plus the induced fetch of the one unexpanded node (two directions)
-        assert len(recorded.hops()) == 4 and len(recorded.edges()) == 6
+        # two hops and the induced fetch of the one unexpanded node, each one statement for both directions
+        assert len(recorded.hops()) == 2 and len(recorded.edges()) == 3
 
 
 # ---------------------------------------------------------------------------
@@ -760,3 +792,81 @@ def test_traverse_hop_deducts_visibility_binds_under_multi_subject_and_generic_f
         len(s.compile(dialect=sqlite.dialect(), compile_kwargs={"render_postcompile": True}).params) <= g_cap
         for s in g_stmts
     )
+
+
+@pytest.mark.parametrize(
+    ("profile", "dialect", "cap"), [(SQLITE, sqlite.dialect(), 32_766), (POSTGRESQL, postgresql.dialect(), 32_767)]
+)
+def test_both_arms_of_a_full_chunk_fit_the_engines_binds(profile, dialect, cap: int) -> None:
+    """Guards: a two-arm hop chunked as if it carried one arm, which binds the frontier twice past the engine's cap."""
+    tables = build_vfs_tables()
+    request = GraphRequest("neighborhood", 1, (), (), False, None, frozenset({"path", "kind"}))
+    arms = tuple(OwnerArm(f"g{s:02d}", tuple(f"/s{s:02d}/p{k}" for k in range(8))) for s in range(64))
+    resolution = Resolution({"list": Rights("list", cover("/grant"), arms)})
+    budget = membership_budget(profile, cap)
+    view = Visibility(resolution, "list", tables, profile, budget, cap)
+    site = Site(tables, profile, budget, mint=TEST_MINT)
+    extra = view.filter_binds(include_directories=True)
+    assert traverse_module.arms_together(site, request, extra_binds=extra) == 2
+    chunk = [f"id{i}" for i in range(frontier_budget(site, request, extra_binds=extra, arms=2))]
+    columns = [tables.entry.c.entry_id, tables.entry.c.path, tables.entry.c.kind]
+    statements, folded = traverse_module._hop_statements(site, request, ("outbound", "inbound"), chunk, columns, view)
+    assert folded is True and len(statements) == 1
+    assert len(statements[0].compile(dialect=dialect, compile_kwargs={"render_postcompile": True}).params) <= cap
+    # A type list too long to bind in both arms keeps one statement a direction.
+    crowded = request._replace(edge_types=tuple(f"t{n}" for n in range(budget // 2)))
+    assert traverse_module.arms_together(site, crowded, extra_binds=extra) == 1
+
+
+class _Kept:
+    """A session that keeps every statement it is sent and answers each with no rows."""
+
+    def __init__(self) -> None:
+        self.sent: list[Any] = []
+
+    async def execute(self, statement: Any) -> Any:
+        self.sent.append(statement)
+        return _NoRows()
+
+
+class _NoRows:
+    def mappings(self) -> list[Any]:
+        return []
+
+
+@pytest.mark.parametrize(
+    ("profile", "dialect", "cap"), [(SQLITE, sqlite.dialect(), 32_766), (POSTGRESQL, postgresql.dialect(), 32_767)]
+)
+@pytest.mark.parametrize("method", ["outbound", "neighborhood"])
+async def test_the_induced_fetch_counts_its_type_list_against_the_binds(profile, dialect, cap: int, method) -> None:
+    """Guards: an induced fetch that sends one statement while its type list and both id lists overrun the budget."""
+    tables = build_vfs_tables()
+    budget = membership_budget(profile, cap)
+    site = Site(tables, profile, budget, mint=TEST_MINT)
+    edge_types, edge_types_not = tuple(f"t{n}" for n in range(100)), tuple(f"x{n}" for n in range(100))
+    request = GraphRequest(method, 1, edge_types, edge_types_not, False, None, frozenset({"path", "kind"}))
+    types = len(edge_types) + len(edge_types_not)
+    room = budget - types
+    edge = room // 2
+    for extra in (0, 1):
+        # Both directions list the unexpanded twice; one lists it beside every kept node.
+        both = len(request.directions) > 1
+        unexpanded = [f"u{n}" for n in range(edge + (extra if both else 0))]
+        others = 0 if both else room - 2 * edge + extra
+        kept = {*unexpanded, *(f"k{n}" for n in range(others))}
+        far = len(unexpanded) if both else len(kept)
+        assert (types + len(unexpanded) + far <= budget) is (extra == 0)
+        session = _Kept()
+        found, walled = await traverse_module.induced_edges(
+            cast("AsyncSession", session), site, request, unexpanded, kept
+        )
+        assert found == [] and walled is False
+        params = [
+            len(sent.compile(dialect=dialect, compile_kwargs={"render_postcompile": True}).params)
+            for sent in session.sent
+        ]
+        if extra == 0:
+            assert params == [types + len(unexpanded) + far]
+        else:
+            assert params == [types + len(unexpanded)] * len(request.directions)
+        assert all(count <= cap for count in params)

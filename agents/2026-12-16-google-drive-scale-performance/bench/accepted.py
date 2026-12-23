@@ -43,12 +43,25 @@ _SNAPSHOT = (
     "measured again on a snapshot built the same way"
 )
 
-# Each bound sits about a tenth above the value measured at fb642216; the comment gives base, then head.
+_ONE_FLIGHT = (
+    "PostgreSQL: both directions of a hop go as one statement, so two statements' rows travel in one flight; the "
+    "row's round trips, bytes received and modelled network time fall on every profile; accepted on review, "
+    "2026-12-18"
+)
+
+_BOTH_ENDS = (
+    "PostgreSQL: the grants are read in the statement where the base was sent them (356 to 575 blocks, 147,951 to "
+    "2,874 bytes sent), and the fetch after a one-direction walk names both ends, which over a few near ids descends "
+    "the pair index once a pair (575 to 693); accepted on review, 2026-12-17 and 2026-12-18"
+)
+
+# Each bound sits about a tenth above the value measured at fb642216, or at the head its comment names; the
+# comment gives base, then head.
 ACCEPTED: tuple[Accepted, ...] = (
     Accepted("ladder_traverse_g10000_warm", "blocks", 415, _BLOCKS_FOR_BYTES),  # 25, 375
     Accepted("ladder_traverse_g10000_cold", "blocks", 615, _BLOCKS_FOR_BYTES),  # 313, 559
     Accepted("traverse_neighborhood_d2_gdrive_1000", "blocks", 785, _BLOCKS_FOR_BYTES),  # 492, 711
-    Accepted("traverse_outbound_d3_gdrive_1000", "blocks", 635, _BLOCKS_FOR_BYTES),  # 356, 575
+    Accepted("traverse_outbound_d3_gdrive_1000", "blocks", 765, _BOTH_ENDS),  # 356, 693 at 08047ac4
     Accepted("ladder_traverse_10000_vs_1000", "engine_work", 5.8, _RATIO),  # 1.00, 5.28
     Accepted("ladder_grep_10000_vs_1000", "engine_work", 2.5, _RATIO),  # 1.00, 2.28
     Accepted("ladder_search_lexical_10000_vs_1000", "engine_work", 9.1, _RATIO),  # 4.13, 8.27; SQLite 2.94, 6.51
@@ -60,4 +73,16 @@ ACCEPTED: tuple[Accepted, ...] = (
     Accepted("fresh_glob", "bytes_sent", 6_900, _FIRST_CALL),  # 5,106, 6,269
     Accepted("glob_all_headers_paged_gdrive_1000", "blocks", 5_600, _SNAPSHOT),  # 1,777, 5,085
     Accepted("glob_team_scoped_gdrive_1000", "blocks", 4_550, _SNAPSHOT),  # 883, 4,129
+    # The largest-flight bounds sit about a tenth above the value measured at 08047ac4.
+    Accepted("graph_meet_4_seeds_cluster", "largest_flight_received", 51_800, _ONE_FLIGHT),  # 25,051, 47,052
+    Accepted("graph_meet_4_seeds_cluster_large", "largest_flight_received", 124_600, _ONE_FLIGHT),  # 57,070, 113,270
+    Accepted("graph_neighborhood_d2_l10_cluster", "largest_flight_received", 15_200, _ONE_FLIGHT),  # 11,907, 13,776
+    Accepted("graph_neighborhood_d6_l10_cluster", "largest_flight_received", 15_200, _ONE_FLIGHT),  # 11,907, 13,776
+    Accepted("graph_neighborhood_d2_l128_cluster", "largest_flight_received", 574_500, _ONE_FLIGHT),  # 263,752, 522,253
+    Accepted("graph_neighborhood_d6_l128_cluster", "largest_flight_received", 574_500, _ONE_FLIGHT),  # 263,752, 522,253
+    Accepted("graph_neighborhood_d2_l128_cluster", "largest_flight_sent", 3_950, _ONE_FLIGHT),  # 1,818, 3,578
+    Accepted("graph_neighborhood_d6_l128_cluster", "largest_flight_sent", 3_950, _ONE_FLIGHT),  # 1,818, 3,578
+    Accepted("graph_neighborhood_d2_l128_hub", "largest_flight_sent", 6_250, _ONE_FLIGHT),  # 2,852, 5,646
+    Accepted("graph_neighborhood_d6_l128_hub", "largest_flight_sent", 6_250, _ONE_FLIGHT),  # 2,852, 5,646
+    Accepted("traverse_neighborhood_d2_gdrive_1000", "largest_flight_received", 14_600, _ONE_FLIGHT),  # 6,671, 13,230
 )

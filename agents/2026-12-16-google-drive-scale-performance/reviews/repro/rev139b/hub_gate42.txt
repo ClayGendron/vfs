@@ -1,0 +1,20 @@
+A 10 3 4244 ['Bitmap Index Scan on ix_vfs_edges_fwd', 'Seq Scan on vfs_entries']
+A 10 4 4 ['Index Scan using ix_vfs_edges_rev on vfs_edges', 'Index Scan using ix_vfs_entries_entry_id on vfs_entries']
+A 10 5 30 ['Index Scan using ix_vfs_edges_fwd on vfs_edges']
+A 10 6 29 ['Bitmap Index Scan on ix_vfs_edges_rev']
+A limit 10 nodes 10 statements 7 explained blocks 4314
+A 128 3 4244 ['Bitmap Index Scan on ix_vfs_edges_fwd', 'Seq Scan on vfs_entries']
+A 128 4 4 ['Index Scan using ix_vfs_edges_rev on vfs_edges', 'Index Scan using ix_vfs_entries_entry_id on vfs_entries']
+A 128 5 381 ['Bitmap Index Scan on ix_vfs_edges_fwd']
+A 128 6 387 ['Bitmap Index Scan on ix_vfs_edges_rev']
+A limit 128 nodes 128 statements 7 explained blocks 5023
+C 10 3 4322 ['Index Only Scan using ix_vfs_edges_fwd on vfs_edges', 'Seq Scan on vfs_entries']
+C 10 4 4 ['Index Only Scan using ix_vfs_edges_rev on vfs_edges', 'Index Scan using ix_vfs_entries_entry_id on vfs_entries']
+C 10 5 30 ['Index Only Scan using ix_vfs_edges_fwd on vfs_edges']
+C 10 6 28 ['Index Only Scan using ix_vfs_edges_rev on vfs_edges']
+C limit 10 nodes 10 statements 7 explained blocks 4391
+C 128 3 4322 ['Index Only Scan using ix_vfs_edges_fwd on vfs_edges', 'Seq Scan on vfs_entries']
+C 128 4 4 ['Index Only Scan using ix_vfs_edges_rev on vfs_edges', 'Index Scan using ix_vfs_entries_entry_id on vfs_entries']
+C 128 5 381 ['Index Only Scan using ix_vfs_edges_fwd on vfs_edges']
+C 128 6 384 ['Index Only Scan using ix_vfs_edges_rev on vfs_edges']
+C limit 128 nodes 128 statements 7 explained blocks 5098
