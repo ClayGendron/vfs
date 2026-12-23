@@ -784,9 +784,11 @@ async def test_postgres_settles_a_listings_roads_in_work_that_follows_the_hidden
     shape fits, the same seeks as often whatever the statistics say. A page from the first child and a
     page from the middle are held to the same, by the rows the page read. The index of names is made
     last, because the engine breaks a tie of cost by the order the indexes were made in, and SQLAlchemy
-    makes a table's indexes in no fixed order.
+    makes a table's indexes in no fixed order. It is made before the first row, since an index made
+    over rows leaves the planner a count of them on PostgreSQL 15 to 17, and the first plans want none.
     """
     async with server_storage(env_var) as storage:
+        await _make_last(storage, LIVE_NAME_INDEX)
         assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
         host = storage._host
         async with host.engine.connect() as conn:
@@ -796,7 +798,6 @@ async def test_postgres_settles_a_listings_roads_in_work_that_follows_the_hidden
         await _seed_roads(storage)
         await _write(storage, [f"/bulk/b{n:04d}/f.txt" for n in range(1_000)])
         await _hold(storage, [(f"u{n:04d}", f"/bulk/b{n:04d}", "read") for n in range(1_000)])
-        await _make_last(storage, LIVE_NAME_INDEX)
         assert await _statistics(storage) == (0, True)
         unseen = await _check_listing_plans(storage)
         await _analyze(storage)
@@ -1372,10 +1373,11 @@ async def _analyze(storage: DatabaseStorage) -> None:
 
 
 async def _make_last(storage: DatabaseStorage, name: str) -> None:
-    """Drop the entries' index *name* and make it again as the engine spells it, so it is the newest of them."""
+    """Make an untouched storage's tables, then its index *name* again, so it is the newest and counts no row."""
     schema = storage._host.tables.entry.schema
     spelled = text("SELECT indexdef FROM pg_indexes WHERE schemaname = :schema AND indexname = :name")
     async with storage._host.engine.begin() as conn:
+        await conn.run_sync(storage._host.tables.metadata.create_all, checkfirst=True)
         made = (await conn.execute(spelled.bindparams(schema=schema, name=name))).scalar_one()
         await conn.exec_driver_sql(f'DROP INDEX "{schema}"."{name}"')
         await conn.exec_driver_sql(made)
