@@ -50,6 +50,7 @@ import contextlib
 import logging
 import os
 import threading
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from contextvars import Context, ContextVar, Token
 from dataclasses import dataclass, replace
@@ -726,8 +727,10 @@ class AsyncVirtualFileSystem(Kernel):
         self._tools_start: tuple[Catalogue, asyncio.Task[None]] | None = None
         # Every start not yet done, and the names a removal in progress is taking out of /bin.
         self._tools_running: set[asyncio.Task[None]] = set()
-        self._tools_removing: set[str] = set()
+        self._tools_removing: Counter[str] = Counter()
         self._tools_failed: tuple[Catalogue, int] | None = None
+        # The start a call has waited on for the whole bound: no later call waits on that one again.
+        self._tools_overrun: asyncio.Task[None] | None = None
         self._tools_clock: Callable[[], int] = clock_millis
         # The programs on this machine, read once at the first start: never here, before a server forks its workers.
         self._downloaded_programs: frozenset[str] | None = None
@@ -1791,7 +1794,7 @@ class AsyncVirtualFileSystem(Kernel):
         assert isinstance(root.storage, SupportsToolEntries)
         # A start that planned before the name was held as leaving must write before the delete;
         # every start that plans after it leaves the name out, until the catalogue no longer holds it.
-        self._tools_removing.add(name)
+        self._tools_removing[name] += 1
         try:
             if running := set(self._tools_running):
                 await asyncio.wait(running)
@@ -1801,7 +1804,12 @@ class AsyncVirtualFileSystem(Kernel):
             with self._tool_lock:
                 self._catalogue = self._catalogue.with_removed(name)
         finally:
-            self._tools_removing.discard(name)
+            self._tools_removing[name] -= 1
+            if not self._tools_removing[name]:
+                del self._tools_removing[name]
+            # A removal cut short may have deleted the entry of a tool still held, so the next call compares again.
+            if name in self._catalogue.entries:
+                self._tools_stored = None
 
     def _root_refuses_tools(self, root: Mount) -> bool:
         """Whether *root*'s permission map or its masked operations refuse a write at ``/bin``, for every caller."""
@@ -3876,7 +3884,9 @@ class AsyncVirtualFileSystem(Kernel):
         ``arguments=``, ``["--json", text]``, or ``["--json", "-"]`` reading UTF-8 JSON from
         ``stdin``. Arguments whose errors could take more than 256 MiB of memory to list are refused
         ``budget_exhausted`` (137) before they are checked: that is about 200,000 values in one list, fewer
-        under long keys or many levels, and any one text the input budget holds passes. Connected
+        under long keys or many levels, and any one text the input budget holds passes. A word for an
+        argument that takes a text or a JSON value is counted as JSON where it begins with ``[`` or ``{``,
+        so a long text that begins so is sent by ``--json`` or ``arguments=``. Connected
         ``stdin`` on a word call is bound to the host-named ``stdin=`` argument or the sole unset
         required argument whose type accepts input (text, base64, array, or object), or refused with
         status ``2`` when no argument is waiting. ``--help`` as the
@@ -4499,11 +4509,12 @@ class AsyncVirtualFileSystem(Kernel):
 
         The call returns a :class:`Grants` whose ``grants`` holds the grant written. The caller must hold
         ``read_write`` at ``path`` and everywhere beneath it, for every subject it acts for, so nobody
-        grants more than it holds. Beneath ``/bin`` and ``/mcp``, where nobody but the system holds more
-        than ``read``, a posture of ``read`` or above refuses no grant made above it, and one below
-        ``read`` refuses it, because the grant would open what the posture closed. A grant at the path of
-        a word the shell runs itself, such as ``/bin/grep``, is taken as one at a host's tool is: ``read``
-        there lets the grantee run the word.
+        grants more than it holds. Beneath ``/bin``, where nobody but the system holds more than ``read``,
+        a posture of ``read`` or above refuses no grant made above it, and one below ``read`` refuses it,
+        because the grant would open what the posture closed. ``/mcp`` has no such limit: a caller that
+        holds ``read_write`` there grants beneath it, and a posture there counts, as at any other path. A
+        grant at the path of a word the shell runs itself, such as ``/bin/grep``, is taken as one at a
+        host's tool is: ``read`` there lets the grantee run the word.
         No right is stored at or beneath ``/dev``, ``/proc``, ``/tmp`` or ``/trash``, where none would ever be
         asked: a grant, a revoke, a posture and the list of grants are each refused there with ``invalid``.
 
@@ -4532,9 +4543,10 @@ class AsyncVirtualFileSystem(Kernel):
 
         The call returns a :class:`Grants` whose ``grants`` names the grant removed, with no level. The
         caller must hold ``read_write`` at ``path`` and everywhere beneath it, as for :meth:`grant`,
-        because the grant reaches that far. No posture beneath ``/bin`` or ``/mcp`` refuses a revoke made
-        above it. A grant that is not there is a warning and not a failure. A revoke at the path of a word
-        the shell runs itself, such as ``/bin/grep``, is taken as one at a host's tool is.
+        because the grant reaches that far. No posture beneath ``/bin`` refuses a revoke made above it; one
+        beneath ``/mcp`` counts as it does at any other path. A grant that is not there is a warning and not
+        a failure. A revoke at the path of a word the shell runs itself, such as ``/bin/grep``, is taken as
+        one at a host's tool is.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
@@ -5291,7 +5303,7 @@ class AsyncVirtualFileSystem(Kernel):
         views = tuple(dict.fromkeys(view_roots))
         above = (
             tuple(head for head in _SEARCH_HEADS if not any(view_name(root) == view_name(head) for root in views))
-            if op == "search" and reaches_heads and "search" in listing.mounts[ROOT].caps
+            if op == "search" and reaches_heads and self._mcp.names() and "search" in listing.mounts[ROOT].caps
             else ()
         )
         return _FanoutPlan(
@@ -6707,6 +6719,8 @@ class AsyncVirtualFileSystem(Kernel):
         and shared by every caller after it; a caller that leaves, by its deadline or a cancel, leaves the
         start running. The start is the file system's own work and no caller's: it runs in a context of its own,
         so the versions it writes carry no call's id and no caller's budget or ceiling binds it.
+        The bound is paid once a start: after one call has waited it out, a call that finds the same start
+        still running returns at once, and the next start is waited on afresh.
         A start that failed is tried again for a new catalogue or after ``TOOLS_RETRY_SECONDS``.
         A root that keeps no tool entries, and a closed file system, start nothing.
 
@@ -6736,7 +6750,12 @@ class AsyncVirtualFileSystem(Kernel):
             self._tools_start = start
             self._tools_running.add(start[1])
             start[1].add_done_callback(self._tools_running.discard)
-        await asyncio.wait({start[1]}, timeout=TOOLS_START_WAIT_MS / 1000)
+        if start[1] is self._tools_overrun:
+            return
+        _done, running = await asyncio.wait({start[1]}, timeout=TOOLS_START_WAIT_MS / 1000)
+        # A call cancelled in its wait never gets here, so only a wait that ran its length is recorded.
+        if running:
+            self._tools_overrun = start[1]
 
     def _programs_ready(self) -> None:
         """Read which programs are downloaded, once, and add the words they serve to the catalogue.
@@ -6757,13 +6776,16 @@ class AsyncVirtualFileSystem(Kernel):
         Nothing is written where the root's permission map or its masked operations refuse a write at
         ``/bin``. Any failure is logged once on the tools logger and recorded with its instant; no caller sees it.
         """
+        # A removal that ends while the read is out may have deleted an entry the read saw.
+        removing = frozenset(self._tools_removing)
         try:
             stored = await storage.stored_tools([str(path) for path in catalogue.paths])
             if isinstance(stored, ResultError):
                 self._tools_not_stored(catalogue, stored.message, f"{len(catalogue.names)} entries of the catalogue")
                 return
             held = self._catalogue.entries
-            leaving = frozenset(name for name in catalogue.names if name in self._tools_removing or name not in held)
+            removing |= frozenset(self._tools_removing)
+            leaving = frozenset(name for name in catalogue.names if name in removing or name not in held)
             plan = differing(catalogue, stored, leaving)
             if plan.texts and self._root_refuses_tools(root):
                 TOOLS_LOGGER.warning(

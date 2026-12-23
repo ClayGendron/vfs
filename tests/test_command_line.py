@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import sqlite3
 from collections import Counter
+from contextlib import closing, nullcontext
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -20,6 +22,13 @@ from vfs.url import kernel_from_url
 if TYPE_CHECKING:
     from pathlib import Path as FsPath
 
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    from vfs.base import AsyncVirtualFileSystem
+
+WAL_SWITCH = SQLITE.file_settings[-1]
+"""The file setting that takes a new file's write lock: the switch of its journal to a write-ahead log."""
+
 
 @pytest.mark.parametrize("padded", [" anon ", "anon\n", "\tanon"])
 def test_a_name_is_stripped_before_it_is_compared_with_the_anonymous_name(padded: str) -> None:
@@ -35,22 +44,35 @@ def test_a_name_is_stripped_before_it_is_compared_with_the_anonymous_name(padded
 
 
 async def _statements_of_a_first_verb(
-    url: str, *, opened: bool, started: bool = False, monkeypatch: pytest.MonkeyPatch
+    url: str, *, opened: bool, started: bool = False, beside_a_writer: bool = False, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[list[str], list[str]]:
     """The statements a SQLite database sees for one ``ls``, and those of the tools' start awaited before it.
 
     The start's wait is unbounded here, so a slow machine cannot run the start beside the verb and reorder them.
+    The kernel's own store is made first. It writes the mount's file through an engine of its own, and on a new
+    file each switches the journal to WAL: where the two meet SQLite refuses one at once, and a mount refused
+    sends its first touch again, two statements more. A switch already made takes no write lock, so once the
+    store is made no writer can refuse the mount's. *beside_a_writer* holds the write lock through that switch.
     """
     monkeypatch.setattr(base_module, "TOOLS_START_WAIT_MS", 600_000)
     fs = kernel_from_url(url)
     storage = fs.mounts()[0].storage
     assert isinstance(storage, SQLiteStorage)
     engine = storage.engine
+    await fs._kernel_store.ensure_ready()
     statements: list[str] = []
     held: list[int] = []
     event.listen(engine.sync_engine, "before_cursor_execute", lambda *a, **_kw: statements.append(a[2]))
     event.listen(engine.sync_engine, "checkout", lambda *_a: held.append(1))
     event.listen(engine.sync_engine, "checkin", lambda *_a: held.append(-1))
+    with closing(_writer_through_the_switch(engine)) if beside_a_writer else nullcontext():
+        return await _first_verb(fs, statements, held, opened=opened, started=started)
+
+
+async def _first_verb(
+    fs: AsyncVirtualFileSystem, statements: list[str], held: list[int], *, opened: bool, started: bool
+) -> tuple[list[str], list[str]]:
+    """Run the start-up check when *opened*, the tools' start when *started*, then one ``ls``; close *fs*."""
     try:
         if opened:
             assert await open_database(fs) is None
@@ -66,29 +88,33 @@ async def _statements_of_a_first_verb(
 
 
 def _own(statements: list[str]) -> list[str]:
-    """*statements* without the planner-statistics pass's, from where the first touch last began.
+    """*statements* without the planner-statistics pass's."""
+    return [statement for statement in statements if not is_statistics_statement(statement)]
 
-    The kernel's own records are kept through a second engine on the same file. On a new file both
-    send the journal mode, one may be told the file is locked, and the storage then starts its
-    first touch again: the try that finished is the one a command is compared by.
+
+def _writer_through_the_switch(engine: AsyncEngine) -> sqlite3.Connection:
+    """A second connection that holds the file's write lock until the mount's switch to WAL has been answered.
+
+    It stands for the kernel's own store, the other writer of a command's file. The statement the mount sends
+    after its switch lets the lock go, so the order is forced by the statements and no clock is read.
     """
-    own = [statement for statement in statements if not is_statistics_statement(statement)]
-    began = [at for at, statement in enumerate(own) if statement == SQLITE.file_settings[0]]
-    return own[began[-1] :] if began else own
+    writer = sqlite3.connect(str(engine.url.database), isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")
+    sent: list[str] = []
+
+    def let_go(_connection: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        if WAL_SWITCH in sent and writer.in_transaction:
+            writer.execute("ROLLBACK")
+        sent.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", let_go)
+    return writer
 
 
 async def _warmed(url: str, monkeypatch: pytest.MonkeyPatch) -> str:
     """*url* after one command has made its schema and stored the tools' entries."""
     await _statements_of_a_first_verb(url, opened=True, monkeypatch=monkeypatch)
     return url
-
-
-def test_a_first_touch_that_began_again_is_compared_by_its_last_try() -> None:
-    """Guards a command's count from a first touch the kernel's own records made start again on a new file."""
-    first, second = SQLITE.file_settings
-    assert _own([first, second, first, second, "PRAGMA encoding"]) == [first, second, "PRAGMA encoding"]
-    assert _own([first, second, "PRAGMA encoding"]) == [first, second, "PRAGMA encoding"]
-    assert _own(["BEGIN", "SELECT 1"]) == ["BEGIN", "SELECT 1"]
 
 
 async def test_opening_the_database_adds_no_statement_to_a_command(
@@ -103,6 +129,25 @@ async def test_opening_the_database_adds_no_statement_to_a_command(
         unchecked, _ = await _statements_of_a_first_verb(urls[1], opened=False, monkeypatch=monkeypatch)
         # The fresh start's write sets off the asynchronous planner-statistics pass, whose timing varies.
         assert _own(checked) == _own(unchecked), state
+
+
+async def test_a_writer_beside_the_first_touch_adds_no_statement_to_a_command(
+    tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer that holds the file while the mount sends its switch to WAL makes no first touch be sent again.
+
+    In a command that writer is the kernel's own store, and whether it holds the file at that instant is the
+    machine's scheduling, so the count of a command's statements may not depend on it, opened first or not.
+    Where the store is not made first, the switch is refused here and each count holds the file settings twice.
+    """
+    urls = [f"sqlite+aiosqlite:///{tmp_path / f'{name}.db'}" for name in ("alone", "checked", "unchecked")]
+    alone, _ = await _statements_of_a_first_verb(urls[0], opened=False, monkeypatch=monkeypatch)
+    beside = [
+        (await _statements_of_a_first_verb(url, opened=opened, beside_a_writer=True, monkeypatch=monkeypatch))[0]
+        for url, opened in zip(urls[1:], (True, False), strict=True)
+    ]
+    assert [Counter(statements)[WAL_SWITCH] for statements in (alone, *beside)] == [1, 1, 1]
+    assert [_own(statements) for statements in beside] == [_own(alone), _own(alone)]
 
 
 async def test_a_command_on_a_warm_database_pays_one_read_of_the_tools_entries(

@@ -300,12 +300,91 @@ async def test_a_call_waits_on_a_slow_start_at_most_its_bound(monkeypatch: pytes
     stored = await spied.read_tools(["/bin/shout"])
     assert stored == {}
     spied.hold.set()
-    monkeypatch.setattr(base_module, "TOOLS_START_WAIT_MS", 60_000)
+    await asyncio.gather(*fs._tools_running)
     await fs._tools_ready()
     stored = await spied.read_tools(["/bin/shout"])
     assert isinstance(stored, dict)
     assert "/bin/shout" in stored
     assert (spied.reads, spied.writes) == (1, 1)
+    await fs.close()
+
+
+def _starts_waited_on(fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch) -> list[asyncio.Task[None]]:
+    """The start each wait of a call was on, one item a wait, from now on."""
+    waited: list[asyncio.Task[None]] = []
+    real = asyncio.wait
+
+    async def wait(tasks, **kwargs):
+        waited.extend(task for task in tasks if fs._tools_start is not None and task is fs._tools_start[1])
+        return await real(tasks, **kwargs)
+
+    monkeypatch.setattr(asyncio, "wait", wait)
+    return waited
+
+
+@pytest.mark.parametrize("ending", ["stored", "failed"])
+async def test_a_start_that_outlasts_a_calls_wait_is_waited_on_by_no_later_call(
+    monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    fs, spied = _file_system(monkeypatch)
+    now = [100_000]
+    fs._tools_clock = lambda: now[0]
+    waited = _starts_waited_on(fs, monkeypatch)
+    spied.hold = asyncio.Event()
+    monkeypatch.setattr(base_module, "TOOLS_START_WAIT_MS", 10)
+    for _ in range(3):
+        assert (await fs.ls("/", authority=SYSTEM)).success
+    assert len(waited) == 1
+    if ending == "failed":
+        spied.fail = classified(ErrorKind.backend_unavailable, BIN, detail="the disk is gone")
+    spied.hold.set()
+    await asyncio.gather(*fs._tools_running)
+    spied.fail = None
+    # The next start is a new one, so a call waits on it: after a new tool, or a minute after a failure.
+    monkeypatch.setattr(base_module, "TOOLS_START_WAIT_MS", 600_000)
+    if ending == "failed":
+        now[0] += TOOLS_RETRY_SECONDS * 1000
+    else:
+        fs.add_tool(other)
+    assert (await fs.stat(f"/bin/{'shout' if ending == 'failed' else 'other'}", authority=SYSTEM)).success
+    assert len(waited) == 2
+    assert waited[0] is not waited[1]
+    await fs.close()
+
+
+async def test_each_call_that_waits_beside_another_waits_the_bound_and_the_next_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fs, spied = _file_system(monkeypatch)
+    waited = _starts_waited_on(fs, monkeypatch)
+    spied.hold = asyncio.Event()
+    monkeypatch.setattr(base_module, "TOOLS_START_WAIT_MS", 10)
+    await asyncio.gather(fs._tools_ready(), fs._tools_ready())
+    assert len(waited) == 2
+    await fs._tools_ready()
+    assert len(waited) == 2
+    spied.hold.set()
+    await fs.close()
+
+
+async def test_a_call_cancelled_in_its_wait_leaves_the_next_call_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, spied = _file_system(monkeypatch)
+    waited = _starts_waited_on(fs, monkeypatch)
+    spied.hold = asyncio.Event()
+    monkeypatch.setattr(base_module, "TOOLS_START_WAIT_MS", 600_000)
+    leaving = asyncio.create_task(fs._tools_ready())
+    while spied.writes == 0:
+        await asyncio.sleep(0)
+    leaving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await leaving
+    staying = asyncio.create_task(fs._tools_ready())
+    while len(waited) == 1 and not staying.done():
+        await asyncio.sleep(0)
+    assert len(waited) == 2
+    spied.hold.set()
+    await staying
+    assert (await fs.stat("/bin/shout", authority=SYSTEM)).success
     await fs.close()
 
 
@@ -557,6 +636,102 @@ async def test_a_start_begun_during_a_removals_delete_writes_no_removed_entry_ba
     await asyncio.gather(*fs._tools_running)
     assert (await fs.stat("/bin/shout", authority=SYSTEM)).errors[0].kind is ErrorKind.not_found
     assert (await fs.stat("/bin/other", authority=SYSTEM)).success
+    await fs.close()
+
+
+async def test_a_removal_cancelled_after_its_delete_leaves_the_tool_listed_and_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.stat("/bin/shout", authority=SYSTEM)).success
+    deleted = asyncio.Event()
+    real = spied.storage.delete
+
+    async def delete(**kwargs):
+        await real(**kwargs)
+        deleted.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(spied.storage, "delete", delete)
+    removing = asyncio.create_task(fs.remove_tool("shout"))
+    await deleted.wait()
+    assert await spied.read_tools(["/bin/shout"]) == {}
+    removing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await removing
+    assert [descriptor.name for descriptor in fs.tools()] == ["shout"]
+    ran = await fs.exec("/bin/shout", ["--text", "x"], authority=SYSTEM)
+    assert ran.success, ran.errors
+    assert ran.stdout.strip() == "X"
+    await fs.close()
+
+
+async def test_a_start_that_read_an_entry_before_a_cancelled_removals_delete_is_compared_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.stat("/bin/shout", authority=SYSTEM)).success
+    fs.add_tool(other)
+    delete_held, deleted, read, read_held = (asyncio.Event() for _ in range(4))
+    real_delete, real_read = spied.storage.delete, spied.storage.stored_tools
+
+    async def delete(**kwargs):
+        await delete_held.wait()
+        await real_delete(**kwargs)
+        deleted.set()
+        await asyncio.Event().wait()
+
+    async def stored_tools(paths):
+        found = await real_read(paths)
+        read.set()
+        await read_held.wait()
+        return found
+
+    monkeypatch.setattr(spied.storage, "delete", delete)
+    monkeypatch.setattr(spied.storage, "stored_tools", stored_tools)
+    removing = asyncio.create_task(fs.remove_tool("shout"))
+    await asyncio.sleep(0)
+    looking = asyncio.create_task(fs.stat("/bin/other", authority=SYSTEM))
+    await read.wait()
+    delete_held.set()
+    await deleted.wait()
+    removing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await removing
+    read_held.set()
+    await looking
+    assert (await fs.exec("/bin/shout", ["--text", "x"], authority=SYSTEM)).success
+    await fs.close()
+
+
+async def test_a_removal_cancelled_beside_another_of_its_name_leaves_no_entry_live(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.stat("/bin/shout", authority=SYSTEM)).success
+    deleted: asyncio.Queue[None] = asyncio.Queue()
+    answered = asyncio.Event()
+    real = spied.storage.delete
+
+    async def delete(**kwargs):
+        found = await real(**kwargs)
+        deleted.put_nowait(None)
+        await answered.wait()
+        return found
+
+    monkeypatch.setattr(spied.storage, "delete", delete)
+    leaving = asyncio.create_task(fs.remove_tool("shout"))
+    await deleted.get()
+    staying = asyncio.create_task(fs.remove_tool("shout"))
+    await deleted.get()
+    leaving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await leaving
+    assert (await fs.stat("/bin/grep", authority=SYSTEM)).success
+    answered.set()
+    await staying
+    assert fs.tools() == ()
+    assert (await fs.stat("/bin/shout", authority=SYSTEM)).errors[0].kind is ErrorKind.not_found
     await fs.close()
 
 

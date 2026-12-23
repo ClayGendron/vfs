@@ -19,6 +19,15 @@ parsed a second time only when the call failed; and of a call's streamed reply, 
 event being read and the last one completed, each within the event bound. Nothing
 else of a body is kept.
 
+The client asks for replies with no content-encoding. A gzip or deflate reply a server
+sends all the same is decoded beneath the observation, so the observation and the SDK
+read the same bytes. A reply under any other encoding is not observed, whether or not
+the HTTP library decodes it for the SDK. The SDK reads a JSON body at any status but
+202, and an event stream below 400. One of these that cannot be decoded was still answered:
+it breaks no connection, and a 404 among them is not taken for an expired session. A
+compressed body cut short raises nothing in the library, and is judged as the plain body it
+decodes to.
+
 This module is not public.
 """
 
@@ -33,6 +42,7 @@ import json
 import os
 import shutil
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path as FsPath
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit
@@ -63,6 +73,7 @@ from vfs.rendering.seam import load_library
 from vfs.results import ErrorKind
 
 if TYPE_CHECKING:
+    import ssl
     from collections.abc import AsyncGenerator, AsyncIterator, Callable
 
 # JSON-RPC error codes checked structurally (never by reading SDK error messages).
@@ -80,6 +91,9 @@ CREDENTIAL_REFUSED_PHRASE: Final = "refused the credential it was connected with
 REDIRECT_DETAIL: Final = "the server redirected the request, and the redirect was not followed"
 # Bytes of a 4xx JSON body kept to find a JSON-RPC error in it (64 KiB); a longer body is dropped.
 MCP_REFUSAL_BODY_BYTES: Final = 65_536
+# The content-encodings every build of the HTTP library decodes. A build may decode others, as those on
+# Python 3.14 and later decode zstd, and hands on undecoded a body under one it does not know.
+_DECODED_ENCODINGS: Final = frozenset({"gzip", "deflate"})
 
 # Active per-task HTTP transport observation set around one MCP request.
 ACTIVE_HTTP_OBS: Final[contextvars.ContextVar[HttpObservation | None]] = contextvars.ContextVar(
@@ -176,6 +190,8 @@ class HttpObservation:
     so the event that answers a successful call is never parsed beside the SDK.
     ``body_chunks`` holds a JSON body only where the transport keeps one, and
     ``body_dropped`` says a 4xx body passed ``MCP_REFUSAL_BODY_BYTES`` and was let go.
+    ``reply_undecoded`` says the reply was not observed for its content-encoding: it is none
+    of ``_DECODED_ENCODINGS``, or the body did not decode.
     """
 
     is_http: bool = False
@@ -188,6 +204,7 @@ class HttpObservation:
     transport_failed: bool = False
     resumption_failed: bool = False
     carrier_stopped: bool = False
+    reply_undecoded: bool = False
     _sse_invalid_json: bool = False
     _sse_unreadable_json: bool = False
     _sse_has_result: bool = False
@@ -210,6 +227,7 @@ class HttpObservation:
         self.transport_failed = False
         self.resumption_failed = False
         self.carrier_stopped = False
+        self.reply_undecoded = False
         self._sse_invalid_json = False
         self._sse_unreadable_json = False
         self._sse_has_result = False
@@ -288,8 +306,10 @@ class HttpObservation:
         return ok and _is_jsonrpc_error_obj(parsed)
 
     def is_session_expired(self) -> bool:
-        """Whether a stateful HTTP 404 carried no JSON-RPC error body (expired MCP session)."""
-        return self.status_code == 404 and self.had_session_id and not self.body_has_jsonrpc_error()
+        """Whether a stateful HTTP 404 was read to carry no JSON-RPC error body (expired MCP session)."""
+        if self.status_code != 404 or not self.had_session_id or self.reply_undecoded:
+            return False
+        return not self.body_has_jsonrpc_error()
 
 
 # ---------------------------------------------------------------------------
@@ -464,7 +484,7 @@ def build_http_transport() -> Any:
     be shown its headers.
     """
     sdk = require_mcp_sdk()
-    direct = sdk.httpx2.AsyncHTTPTransport()
+    direct = sdk.httpx2.AsyncHTTPTransport(verify=_tls_context(sdk.httpx2))
     routes = _https_proxy_routes()
     if not any(proxy_url is not None for _pattern, proxy_url in routes):
         return direct
@@ -474,7 +494,7 @@ def build_http_transport() -> Any:
 def build_proxy_transport(proxy_url: str) -> Any:
     """Build the ``httpx2.AsyncHTTPTransport`` that tunnels ``https`` requests through the proxy at *proxy_url*."""
     sdk = require_mcp_sdk()
-    return sdk.httpx2.AsyncHTTPTransport(proxy=sdk.httpx2.Proxy(url=proxy_url))
+    return sdk.httpx2.AsyncHTTPTransport(verify=_tls_context(sdk.httpx2), proxy=sdk.httpx2.Proxy(url=proxy_url))
 
 
 @contextlib.asynccontextmanager
@@ -493,7 +513,8 @@ async def open_mcp_client(
         inner = build_http_transport()
         observed = make_observed_transport(sdk.httpx2, inner, frame_bytes, on_stream_refused=on_stream_refused)
         timeout = sdk.httpx2.Timeout(30.0, read=300.0)
-        http_client = sdk.httpx2.AsyncClient(transport=observed, timeout=timeout, auth=target.carrier)
+        headers = {"accept-encoding": "identity"}
+        http_client = sdk.httpx2.AsyncClient(transport=observed, timeout=timeout, auth=target.carrier, headers=headers)
         async with http_client:
             transport = sdk.streamable_http_client(
                 target.url,
@@ -521,6 +542,25 @@ def make_observed_transport(
     A GET of the standing stream answered 401 is told to *on_stream_refused*, the one place that status is kept,
     since the SDK swallows a failed GET and tries again.
     """
+
+    class _DecodedStream(httpx_mod.AsyncByteStream):
+        """The body of *response* with its content-encoding undone."""
+
+        def __init__(self, response: Any, obs: HttpObservation) -> None:
+            self._response = response
+            self._obs = obs
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            try:
+                async for chunk in self._response.aiter_bytes():
+                    yield chunk
+            except httpx_mod.DecodingError:
+                self._obs.reply_undecoded = True
+                # The SDK answers a request whose body raises this, and ends the connection for a DecodingError.
+                raise httpx_mod.StreamError("the reply could not be decoded") from None
+
+        async def aclose(self) -> None:
+            await self._response.aclose()
 
     class _ObservedBodyStream(httpx_mod.AsyncByteStream):
         def __init__(self, stream: Any, obs: HttpObservation, limit: int | None) -> None:
@@ -630,6 +670,27 @@ def make_observed_transport(
         async def aclose(self) -> None:
             await self._stream.aclose()
 
+    def _observed(request: Any, response: Any, obs: HttpObservation, observe: Callable[[Any], Any] | None) -> Any:
+        """*response* with its body decoded, and read through *observe* where one is given."""
+        encodings = _content_encodings(response.headers)
+        if not encodings <= _DECODED_ENCODINGS:
+            # The library may decode it all the same, and may fail to, so its body is still read through _DecodedStream.
+            obs.reply_undecoded, observe = True, None
+        if not encodings and observe is None:
+            return response
+        stream, headers = response.stream, response.headers
+        if encodings:
+            stream, headers = _DecodedStream(response, obs), headers.copy()
+            for name in ("content-encoding", "content-length"):
+                headers.pop(name, None)
+        return httpx_mod.Response(
+            status_code=response.status_code,
+            headers=headers,
+            stream=stream if observe is None else observe(stream),
+            extensions=response.extensions,
+            request=request,
+        )
+
     class _ObservedTransport(httpx_mod.AsyncBaseTransport):
         async def handle_async_request(self, request: Any) -> Any:
             obs = ACTIVE_HTTP_OBS.get()
@@ -657,38 +718,26 @@ def make_observed_transport(
                 obs.content_type = media_type
                 obs.had_session_id = had_session
                 if response.status_code == 200 and media_type == "text/event-stream":
-                    return httpx_mod.Response(
-                        status_code=response.status_code,
-                        headers=response.headers,
-                        stream=_ObservedSseStream(response.stream, obs),
-                        extensions=response.extensions,
-                        request=request,
-                    )
-                if media_type == "application/json" and (
-                    (response.status_code == 200 and obs.track_call_reply) or 400 <= response.status_code < 500
+                    return _observed(request, response, obs, partial(_ObservedSseStream, obs=obs))
+                if response.status_code == 200 and media_type == "application/json":
+                    kept = partial(_ObservedBodyStream, obs=obs, limit=None) if obs.track_call_reply else None
+                    return _observed(request, response, obs, kept)
+                if 400 <= response.status_code < 500 and media_type == "application/json":
+                    refusal = partial(_ObservedBodyStream, obs=obs, limit=MCP_REFUSAL_BODY_BYTES)
+                    return _observed(request, response, obs, refusal)
+                # The SDK goes by these prefixes: JSON at any status but 202, an event stream below 400.
+                if ct.startswith("application/json") or (
+                    response.status_code < 400 and ct.startswith("text/event-stream")
                 ):
-                    return httpx_mod.Response(
-                        status_code=response.status_code,
-                        headers=response.headers,
-                        stream=_ObservedBodyStream(
-                            response.stream, obs, None if response.status_code == 200 else MCP_REFUSAL_BODY_BYTES
-                        ),
-                        extensions=response.extensions,
-                        request=request,
-                    )
+                    return _observed(request, response, obs, None)
             elif request.method == "GET":
                 is_resumption = request.headers.get("last-event-id") is not None
                 if response.status_code == 200 and media_type == "text/event-stream":
                     if is_resumption:
                         obs.stream_failed = False
                         obs.resumption_failed = False
-                    return httpx_mod.Response(
-                        status_code=response.status_code,
-                        headers=response.headers,
-                        stream=_ObservedSseStream(response.stream, obs),
-                        extensions=response.extensions,
-                        request=request,
-                    )
+                        obs.reply_undecoded = False
+                    return _observed(request, response, obs, partial(_ObservedSseStream, obs=obs))
                 if is_resumption:
                     obs.resumption_failed = True
             return response
@@ -722,7 +771,8 @@ def breaks_connection(exc: BaseException, obs: HttpObservation) -> bool:
     """Whether *exc* and *obs* indicate a broken connection by the structural rules."""
     if obs.is_session_expired() or obs.frame_exceeded or obs.transport_failed:
         return True
-    return breaks_connection_exc(exc)
+    # The SDK also gives the connection-closed code to a stream that ended with no message it could read.
+    return not obs.reply_undecoded and breaks_connection_exc(exc)
 
 
 def classify_connect_error(
@@ -802,6 +852,14 @@ def classify_call_error(
                 breaks_connection=obs.is_session_expired(),
             )
         if status != 200 or obs.content_type not in ("application/json", "text/event-stream"):
+            return CallErrorClassification(
+                error_kind=ErrorKind.in_doubt,
+                exit_code=1,
+                detail=IN_DOUBT_DETAIL,
+                settled=False,
+                breaks_connection=False,
+            )
+        if obs.reply_undecoded:
             return CallErrorClassification(
                 error_kind=ErrorKind.in_doubt,
                 exit_code=1,
@@ -980,6 +1038,36 @@ def decode_resource_reply(sdk: SdkModules, reply: Any, resource_bytes: int) -> R
 # ---------------------------------------------------------------------------
 
 
+# The one TLS context, beside the CA roots it was made under; the next one takes its place.
+_CACHED_TLS: tuple[tuple[str | int | None, ...], ssl.SSLContext] | None = None
+# The variables the HTTP library takes its CA roots from, the first that is set.
+_TLS_VARIABLES: Final = ("SSL_CERT_FILE", "SSL_CERT_DIR")
+
+
+def _tls_context(httpx_mod: Any) -> ssl.SSLContext:
+    """The HTTP library's own default TLS context, which verifies the peer, made once and shared by every connection.
+
+    It holds a copy of the CA roots and nothing of a caller. No connection has TLS settings of its
+    own, so what it depends on is the CA roots alone, looked at with one ``stat`` a connection. It is
+    made again when the environment names other roots, when the file ``SSL_CERT_FILE`` names is
+    replaced or rewritten, and when an entry of the directory ``SSL_CERT_DIR`` names is added, removed
+    or renamed. Two changes are not followed: a file of that directory rewritten in place, and the
+    system's default roots, which are used where neither is set.
+    """
+    global _CACHED_TLS
+    paths = tuple(os.environ.get(name) for name in _TLS_VARIABLES)
+    named: tuple[str | int | None, ...] = paths
+    roots = next((path for path in paths if path), None)
+    if roots is not None:
+        # Roots that cannot be looked at are the HTTP library's to refuse.
+        with contextlib.suppress(OSError):
+            seen = FsPath(roots).stat()
+            named = (*named, seen.st_mtime_ns, seen.st_ino, seen.st_size)
+    if _CACHED_TLS is None or _CACHED_TLS[0] != named:
+        _CACHED_TLS = (named, httpx_mod.create_ssl_context())
+    return _CACHED_TLS[1]
+
+
 def _https_proxy_routes() -> list[tuple[Any, str | None]]:
     """The environment's proxy routes that can apply to an ``https`` request, most specific first.
 
@@ -1025,6 +1113,12 @@ def _make_proxy_router(httpx_mod: Any, direct: Any, routes: list[tuple[Any, str 
 def _proxy_for(routes: list[tuple[Any, str | None]], url: Any) -> str | None:
     """The proxy address of the first route whose pattern matches *url*, or ``None`` for none or an exempt host."""
     return next((proxy_url for pattern, proxy_url in routes if pattern.matches(url)), None)
+
+
+def _content_encodings(headers: Any) -> frozenset[str]:
+    """The content-encodings a reply names, in lower case and without ``identity``."""
+    named = headers.get_list("content-encoding", split_commas=True)
+    return frozenset(value.strip().lower() for value in named) - {"identity", ""}
 
 
 def _is_jsonrpc_error_obj(parsed: Any) -> bool:

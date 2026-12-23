@@ -197,7 +197,8 @@ async def test_a_static_servers_credential_that_is_the_callers_own_token_is_not_
     fs = AsyncVirtualFileSystem()
     try:
         await fs.add_mcp("maps", "https://maps.example/mcp", credentials=Credential.bearer(SECRET), list_floor_ms=0)
-        sent_before = len(server.seen)
+        # The client opens its listening GET again on its own clock; only a request with a method is a call sent.
+        sent_before = [seen for seen in server.seen if seen.rpc]
         body_path = f"/mcp/maps/resources/{resource_id_of(RESOURCE_URI)}"
         with caplog.at_level(logging.WARNING, logger="vfs.mcp_servers.pool"), inbound_token(SECRET):
             called = await fs.exec("/mcp/maps/tools/act", authority=SYSTEM)
@@ -208,7 +209,7 @@ async def test_a_static_servers_credential_that_is_the_callers_own_token_is_not_
         assert read.errors[0].kind == ErrorKind.unavailable
         assert listed.success
         await asyncio.sleep(0.05)
-        assert len(server.seen) == sent_before
+        assert [seen for seen in server.seen if seen.rpc] == sent_before
         records = [r for r in caplog.records if r.name == "vfs.mcp_servers.pool"]
         assert all("maps" in r.getMessage() and SECRET not in r.getMessage() for r in records)
         assert len(records) == 2, "one warning for the refused call and one for the refused read, none for the ls"

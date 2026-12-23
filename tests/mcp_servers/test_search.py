@@ -26,6 +26,7 @@ from vfs.manual_search import (
 )
 from vfs.mcp_servers import fanout as fanout_module
 from vfs.mcp_servers import transport as transport_module
+from vfs.rerank import fanout_depth
 from vfs.results import ErrorKind, Ranking, Severity
 
 if TYPE_CHECKING:
@@ -260,7 +261,8 @@ async def test_a_per_caller_server_is_ranked_from_the_callers_own_snapshot(monke
         assert "/mcp/mail/tools/act" not in _paths(before)
         assert (store.asked, server.seen) == ([], [])
         assert (await fs.exec("/mcp/mail/tools/act", authority=ANN)).success
-        sent = len(server.seen)
+        # The client opens its listening GET again on its own clock; only a request with a method is a call sent.
+        sent = [seen for seen in server.seen if seen.rpc]
         asked = len(store.asked)
         own = await fs.search("act", globs_not=NO_FILES, authority=ANN)
         assert "/mcp/mail/tools/act" in _paths(own)
@@ -268,7 +270,7 @@ async def test_a_per_caller_server_is_ranked_from_the_callers_own_snapshot(monke
         assert "/mcp/mail/tools/act" not in _paths(other)
         at_server = await fs.search("act", paths=["/mcp/mail"], authority=BEN)
         assert [error.kind for error in at_server.errors] == [ErrorKind.truncated]
-        assert (len(server.seen), len(store.asked)) == (sent, asked)
+        assert ([seen for seen in server.seen if seen.rpc], len(store.asked)) == (sent, asked)
     finally:
         await fs.close()
 
@@ -345,6 +347,31 @@ async def test_a_failed_rights_question_is_the_heads_failure_at_mcp(monkeypatch:
         assert [(error.kind, error.severity) for error in unscoped.errors] == [
             (ErrorKind.unavailable, Severity.warning)
         ]
+    finally:
+        await fs.close()
+
+
+async def test_the_storage_is_asked_deeper_only_where_a_server_may_answer_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage, tool_vectors=False)
+    assert (await fs.write(path="/docs/a.md", content="coordinates", parents=True, authority=SYSTEM)).success
+    asked: list[int] = []
+    real = storage.search
+
+    async def search(**kwargs: Any) -> Any:
+        asked.append(kwargs["limit"])
+        return await real(**kwargs)
+
+    monkeypatch.setattr(storage, "search", search)
+    try:
+        for roots in (None, ["/"], ["/docs"]):
+            assert _paths(await fs.search("coordinates", paths=roots, limit=10, authority=SYSTEM)) == ["/docs/a.md"]
+        assert asked == [10, 10, 10]
+        asked.clear()
+        _install_fake(fs, FakeOwner(_maps_snapshot()))
+        for roots in (None, ["/"], ["/docs"]):
+            assert "/docs/a.md" in _paths(await fs.search("coordinates", paths=roots, limit=10, authority=SYSTEM))
+        assert asked == [fanout_depth(10), fanout_depth(10), 10]
     finally:
         await fs.close()
 
