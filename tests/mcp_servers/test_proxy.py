@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import ssl
 import traceback
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import httpcore2
 import httpx2
 import pytest
 
@@ -20,6 +22,7 @@ from vfs.results import ErrorKind
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator
+    from pathlib import Path
 
 SECRET = "call-secret-5d1f0a"
 PROXY_PASSWORD = "proxy-pass-7c3e19"
@@ -253,3 +256,70 @@ async def test_the_environment_is_read_as_the_http_library_reads_it(monkeypatch:
     assert isinstance(transport_module.build_http_transport(), httpx2.AsyncHTTPTransport)
     _environment(monkeypatch, HTTPS_PROXY="http://tls.test:1", HTTP_PROXY="http://plain.test:1")
     assert await _routed("http://127.0.0.1:9/mcp") == []
+
+
+# ---------------------------------------------------------------------------
+# The TLS settings every connection shares
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def tls_contexts(monkeypatch: pytest.MonkeyPatch) -> list[ssl.SSLContext]:
+    """Every TLS context the HTTP library makes from here on, in order, with none made before."""
+    made: list[ssl.SSLContext] = []
+    make = httpcore2.default_ssl_context
+
+    def _made(**settings: Any) -> ssl.SSLContext:
+        made.append(make(**settings))
+        return made[-1]
+
+    monkeypatch.setattr(httpcore2, "default_ssl_context", _made)
+    monkeypatch.setattr(transport_module, "_CACHED_TLS", None, raising=False)
+    for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    return made
+
+
+async def test_connections_share_one_tls_context(
+    monkeypatch: pytest.MonkeyPatch, tls_contexts: list[ssl.SSLContext]
+) -> None:
+    """Guards a context, with its own copy of the CA roots, made again for each connection of each caller."""
+    _environment(monkeypatch)
+    fs = AsyncVirtualFileSystem()
+    async with serve_on_loopback(RecordingServer()) as url:
+        try:
+            for name in ("maps", "mail", "docs"):
+                await fs.add_mcp(name, url)
+        finally:
+            await fs.close()
+    assert len(tls_contexts) == 1
+
+
+async def test_the_direct_and_the_proxy_transport_verify_with_the_one_context(
+    monkeypatch: pytest.MonkeyPatch, tls_contexts: list[ssl.SSLContext]
+) -> None:
+    _environment(monkeypatch)
+    direct = transport_module.build_http_transport()
+    tunnel = transport_module.build_proxy_transport("http://proxy.example.test:3128")
+    try:
+        (shared,) = tls_contexts
+        assert direct._pool._ssl_context is shared
+        assert tunnel._pool._ssl_context is shared
+        assert (shared.verify_mode, shared.check_hostname) == (ssl.CERT_REQUIRED, True)
+    finally:
+        await direct.aclose()
+        await tunnel.aclose()
+
+
+async def test_a_ca_bundle_the_environment_names_later_is_followed(
+    monkeypatch: pytest.MonkeyPatch, tls_contexts: list[ssl.SSLContext], tmp_path: Path
+) -> None:
+    """The variables the HTTP library takes its CA roots from are read at each connection, as it reads them."""
+    _environment(monkeypatch)
+    await transport_module.build_http_transport().aclose()
+    monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path))
+    named = transport_module.build_http_transport()
+    await named.aclose()
+    await transport_module.build_http_transport().aclose()
+    assert len(tls_contexts) == 2
+    assert named._pool._ssl_context is tls_contexts[1]

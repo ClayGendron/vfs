@@ -69,6 +69,7 @@ from vfs.rendering.seam import load_library
 from vfs.results import ErrorKind
 
 if TYPE_CHECKING:
+    import ssl
     from collections.abc import AsyncGenerator, AsyncIterator, Callable
 
 # JSON-RPC error codes checked structurally (never by reading SDK error messages).
@@ -477,7 +478,7 @@ def build_http_transport() -> Any:
     be shown its headers.
     """
     sdk = require_mcp_sdk()
-    direct = sdk.httpx2.AsyncHTTPTransport()
+    direct = sdk.httpx2.AsyncHTTPTransport(verify=_tls_context(sdk.httpx2))
     routes = _https_proxy_routes()
     if not any(proxy_url is not None for _pattern, proxy_url in routes):
         return direct
@@ -487,7 +488,7 @@ def build_http_transport() -> Any:
 def build_proxy_transport(proxy_url: str) -> Any:
     """Build the ``httpx2.AsyncHTTPTransport`` that tunnels ``https`` requests through the proxy at *proxy_url*."""
     sdk = require_mcp_sdk()
-    return sdk.httpx2.AsyncHTTPTransport(proxy=sdk.httpx2.Proxy(url=proxy_url))
+    return sdk.httpx2.AsyncHTTPTransport(verify=_tls_context(sdk.httpx2), proxy=sdk.httpx2.Proxy(url=proxy_url))
 
 
 @contextlib.asynccontextmanager
@@ -1024,6 +1025,26 @@ def decode_resource_reply(sdk: SdkModules, reply: Any, resource_bytes: int) -> R
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+# The one TLS context, beside the values of _TLS_VARIABLES it was made under.
+_CACHED_TLS: tuple[tuple[str | None, ...], ssl.SSLContext] | None = None
+# The variables the HTTP library takes its CA roots from.
+_TLS_VARIABLES: Final = ("SSL_CERT_FILE", "SSL_CERT_DIR")
+
+
+def _tls_context(httpx_mod: Any) -> ssl.SSLContext:
+    """The HTTP library's own default TLS context, which verifies the peer, made once and shared by every connection.
+
+    It holds a copy of the CA roots and nothing of a caller. No connection has TLS settings of its
+    own, so what it depends on is the environment alone: it is made again when the environment names
+    other CA roots. A bundle rewritten in place is read by the next process.
+    """
+    global _CACHED_TLS
+    named = tuple(os.environ.get(name) for name in _TLS_VARIABLES)
+    if _CACHED_TLS is None or _CACHED_TLS[0] != named:
+        _CACHED_TLS = (named, httpx_mod.create_ssl_context())
+    return _CACHED_TLS[1]
 
 
 def _https_proxy_routes() -> list[tuple[Any, str | None]]:
