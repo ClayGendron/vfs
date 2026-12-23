@@ -27,18 +27,36 @@ await fs.set_posture("/mcp", "none", authority=system)
 
 **Close `/mcp` before any other caller uses the file system.** On an open root, any named caller may grant itself `read_write` at `/` or at `/mcp`. A grant only adds, so closing `/mcp` later does not take that grant away. The caller who holds it keeps running the tools of every connected server, with any credential the host connected that server with. It may also set the posture at `/mcp` back to `read`, and then a caller with no name can run the tools too. `serve()` looks for such open tools only when it starts, so it does not report that change.
 
-If the root or `/mcp` was ever open to other callers, list the grants that reach `/mcp` first, and revoke each one the host did not make. `grants` answers the grants at a path and at the paths above it, so this call shows the ones at `/` too. This host has granted nothing yet, so it revokes every grant but the postures, which are the rows of `*`, everyone:
+**A caller may also set a posture beneath `/mcp`.** On an open root it may set `read` at `/mcp/maps`, before that server is connected. That opens the server to everyone, callers with no name included. The deepest posture decides, so closing `/mcp` does not close `/mcp/maps`.
+
+If the root or `/mcp` was ever open to other callers, look for what they left before you connect a server. **On a database, run the query [Who granted a grant that stands today](../reference/rights-history.md#who-granted-a-grant-that-stands-today).** It lists every grant and every posture of a storage at once, at any path, and who made each. A row of `*`, everyone, is a posture. A row made by `system` is the host's, made with `Authority.system()`, or VFS's own: no caller can take that name. The query shows the paths beneath `/mcp` as `/.vfs/mcp`, so the row `/.vfs/mcp/maps` is `/mcp/maps` in every call. Then clear what the host did not make, in this order:
+
+1. Set each such posture to `none`, with `set_posture`. `revoke` does not take a posture. Do this first, since a posture of `read_write` lets any caller grant again.
+2. Revoke each such grant.
+3. Run the query again, and repeat until it lists only what the host made.
+
+A root in memory has no such query. Make a new file system, and close it before anyone calls.
+
+`grants` shows the grants and postures at one path and at the paths above it, and none beneath it. So this cell clears `/mcp` and `/`, and is no check of what lies deeper. This host has granted nothing yet, so it revokes every grant:
 
 ```python
 held = await fs.grants("/mcp", authority=system)
+for row in held.grants:
+    if row.principal_id == "*" and row.granted_by != "system":
+        await fs.set_posture(
+            row.path_prefix, "none", authority=system
+        )
 for row in held.grants:
     if row.principal_id != "*":
         await fs.revoke(
             row.path_prefix, row.principal_id, authority=system
         )
+
+left = await fs.grants("/mcp", authority=system)
+assert all(row.granted_by == "system" for row in left.grants)
 ```
 
-`grants` shows nothing beneath the path it is given. A grant may have been made at `/mcp/maps`, or at one tool's path, before that server was connected. List the grants at each server's path and at each tool's path as well. On a database, the query [Who granted a grant that stands today](../reference/rights-history.md#who-granted-a-grant-that-stands-today) lists every grant of a storage at once, and who made it. It shows the paths beneath `/mcp` as `/.vfs/mcp`.
+Where a caller had set the posture at `/`, this closes the whole root, the shell's words in `/bin` included. Open again what should be open, such as `read` at `/bin`.
 
 `add_mcp(name, server, ...)` takes a server name (one path word matching `[A-Za-z0-9_][A-Za-z0-9._-]{0,63}`) and either of two shapes for `server`:
 

@@ -69,7 +69,7 @@ for caller in (ann, ben, cat):
 /home/cat []
 ```
 
-Nobody holds a grant here. Where a row names a caller you did not grant, revoke it at the path the row gives: `fs.revoke(row.path_prefix, row.principal_id, authority=system)`. A grant deeper in a home, such as at `/home/ann/q3`, is listed only at its own path or beneath it. On a database, the query [Who granted a grant that stands today](../reference/rights-history.md#who-granted-a-grant-that-stands-today) lists every grant of a storage at once, at any depth.
+Nobody holds a grant here. Where a row names a caller you did not grant, revoke it at the path the row gives: `fs.revoke(row.path_prefix, row.principal_id, authority=system)`. A grant deeper in a home, such as at `/home/ann/q3`, is listed only at its own path or beneath it. On a database, the query [Who granted a grant that stands today](../reference/rights-history.md#who-granted-a-grant-that-stands-today) lists every grant and posture of a storage at once, at any path.
 
 Ann has not written anything yet, and her home is not stored yet. A line of the shell still names it in `HOME`, so `~` and a bare `cd` reach it. `ls /` shows Ann `/home` beside the four directories VFS keeps at the root.
 

@@ -101,7 +101,7 @@ On SQLite the pass shares the file's one writer with your writes, so run a long 
 
 ## Step 7: Close the Root, and Close a Tool Before Giving It to Some Agents Alone
 
-**Close the root before any caller but the host uses the file system.** A new file system gives everyone `read_write` at `/`. On such an open root, any named caller may grant itself `read` or `read_write` at `/` or at `/mcp`. A grant only adds, so a posture set later does not take that grant away. Close the root first, then open what should be open:
+**Close the root before any caller but the host uses the file system.** A new file system gives everyone `read_write` at `/`. On such an open root, any named caller may grant itself `read` or `read_write` at `/` or at `/mcp`. It may also set a posture of its own at any path but `/bin`, `/home` and the paths beneath them. A grant only adds, and the deepest posture decides, so closing the root later takes neither away. Close the root first, then open what should be open:
 
 ```python
 from vfs import Authority, SQLiteStorage, VirtualFileSystem
@@ -114,7 +114,15 @@ fs.set_posture("/", "none", authority=system)
 fs.set_posture("/bin", "read", authority=system)
 ```
 
-If the root was ever open to other callers, list the grants that stand, and revoke each one the host did not make. `granted_by` names the caller who made a grant, and the rows of `*` are the postures:
+If the root was ever open to other callers, look for what they left. **On a database, run the query [Who granted a grant that stands today](../reference/rights-history.md#who-granted-a-grant-that-stands-today).** It lists every grant and every posture of a storage at once, at any path, and who made each. A row of `*`, everyone, is a posture, and a caller may have set it. A row made by `system` is the host's, made with `Authority.system()`, or VFS's own: no caller can take that name. The query shows the paths beneath `/mcp` as `/.vfs/mcp`, so the row `/.vfs/mcp/maps` is `/mcp/maps` in every call. Then clear what the host did not make, in this order:
+
+1. Set each such posture to `none`, with `fs.set_posture(path, "none", authority=system)`. `revoke` does not take a posture. Do this first, since a posture of `read_write` lets any caller grant again.
+2. Revoke each such grant, with `fs.revoke(path, principal, authority=system)`.
+3. Run the query again, and repeat until it lists only what the host made.
+
+A root in memory has no such query. Make a new file system, and close it before anyone calls.
+
+`grants` shows the same rows from Python, for one path and the paths above it, and none beneath it. So this cell is a quick look at the root, `/bin` and `/mcp`, and no check of what lies deeper. `granted_by` names the caller who made the row:
 
 ```python
 for path in ("/", "/bin", "/mcp"):
@@ -128,13 +136,13 @@ for path in ("/", "/bin", "/mcp"):
         )
 ```
 
-Revoke one with `fs.revoke(row.path_prefix, row.principal_id, authority=system)`. `grants` answers the grants at a path and at the paths above it, and none beneath it. So list each connected server's path, the path of each of its tools and each caller's home as well; [Give Each Caller a Home](give-each-caller-a-home.md) shows the call for homes. On a database, the query [Who granted a grant that stands today](../reference/rights-history.md#who-granted-a-grant-that-stands-today) lists every grant of a storage at once.
+[Give Each Caller a Home](give-each-caller-a-home.md) shows the same call for homes.
 
 Because a new file system gives everyone `read_write` at `/`, and `read` at a [tool](../reference/glossary.md#tool)'s path both shows its manual and runs it, any caller holding `read` or above at `/` can call every tool that has no posture of its own. Before registering a tool for some callers alone, close it with `set_posture("/bin/<name>", "none", authority=Authority.system())`, which is taken before the tool is added, and grant `read` (to inspect the manual and run) or `list` (to see the tool's name alone) per principal. The posture closes the tool to callers who hold `/` by its posture; a caller or a group granted `read` at `/` still runs it, because a grant only adds access. On an open root a caller can make that grant for itself, which is why the root is closed first. A posture at `/bin` itself also decides the shell's own words, which are files there: `"none"` takes `ls`, `cat` and `cd` from every caller, and `"list"` lets a caller list the tools and the words and run none of them.
 
 ## Step 8: Treat Connected MCP Servers as Untrusted Peer Text
 
-Connecting an external MCP server with `add_mcp` places text written by that server's operator into your agent's context whenever manuals or indexes are read. VFS strips control characters, lone surrogates, and Unicode default-ignorable code points, caps cell, description, descriptor, snapshot, and streamed SSE event sizes, and indents every server-authored line beneath host headings. **VFS cannot clean the words themselves** — prompt instructions written in plain text still reach the model, so connect only servers whose operators you trust with your agents' context, and close `/mcp` with `set_posture("/mcp", "none", authority=Authority.system())` before you connect the first server. A grant made at `/` or `/mcp` before you closed them outlives the posture, and its holder runs the servers' tools with any credential the host connected them with, so list and revoke such grants as Step 7 shows.
+Connecting an external MCP server with `add_mcp` places text written by that server's operator into your agent's context whenever manuals or indexes are read. VFS strips control characters, lone surrogates, and Unicode default-ignorable code points, caps cell, description, descriptor, snapshot, and streamed SSE event sizes, and indents every server-authored line beneath host headings. **VFS cannot clean the words themselves** — prompt instructions written in plain text still reach the model, so connect only servers whose operators you trust with your agents' context, and close `/mcp` with `set_posture("/mcp", "none", authority=Authority.system())` before you connect the first server. A grant made at `/` or `/mcp`, and a grant or a posture made beneath `/mcp`, outlives that close. It lets its holder, or everyone, run a server's tools with any credential the host connected that server with. So find and clear such grants and postures as Step 7 shows, before you connect the first server.
 
 A connected server's tool acts outside VFS — it may send messages, mutate external systems, or start deployments that VFS cannot roll back. Because `read` both shows the manual and runs the tool, grant `read` at `/mcp/<server>/tools/<tool>` with the same care as granting a deployment key, and grant `list` alone where a caller should only see that the tool exists.
 
@@ -170,7 +178,7 @@ Upgrade every process on a store before you run `rebuild`. A process older than 
 - **You kept the records with the files.** A database mounted beneath a memory root keeps only its files, and VFS warns once when that is the shape.
 - **You chose the engine for the load.** SQLite for a local application, Postgres for long batches and many writers.
 - **You scheduled the retention pass.** `destroy`, run once a day as the system actor beside `rebuild`, removes what has expired from the trash and the kernel's records including the call log, and nothing is removed until it runs.
-- **You closed the root before anyone else used it.** You listed the grants at `/`, `/bin` and `/mcp`, and revoked each one the host did not make, because a grant outlives a posture set later.
+- **You closed the root before anyone else used it.** Where it was ever open, you ran the query that lists every grant and posture, set each posture the host did not make to `none`, and revoked each grant it did not make, because both outlive a posture set later at `/`.
 - **You closed a tool before granting it.** A `"none"` posture at `/bin/<name>` keeps the tool from callers who were granted nothing, and leaves them the shell.
 - **You bounded and isolated connected MCP servers.** You closed `/mcp`, treated server descriptions as peer text, trusted connected servers with reply sizing, and kept the SDK's transport logger above `INFO`.
 - **You rebuild after an upgrade.** Until the rebuild publishes, a `grep` that reads the index may answer `unavailable`.
