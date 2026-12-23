@@ -34,8 +34,8 @@ classifiers = [
 ]
 dependencies = [
     "pydantic>=2.0",
-    # SQLAlchemy 2.1 breaks SQLite: a refused statement closes the cursor it reuses for every execute, and commit() on
-    # a closed connection does nothing, hiding a lost write. Admit 2.1 once that commit raises and the suite passes.
+    # SQLAlchemy 2.1 breaks vfs on SQLite: it reuses one cursor, which vfs closes on a refused statement, and commit()
+    # on a closed connection does nothing, hiding a lost write. Admit 2.1 once that commit raises and the suite passes.
     "sqlalchemy[asyncio]>=2.0,<2.1",
     "aiosqlite>=0.20",
     "unidiff>=0.7",
