@@ -5,10 +5,11 @@ directories runs against the live package through Sybil, one namespace
 per page, in document order. A page gets a fresh SQLite-backed
 ``storage`` and ``fs`` before its first example. After its last, every
 kernel and sync face the page bound to a name is closed, even one whose
-name a later example bound again, and no thread the page started may
-still be running. The page runs inside a scratch directory so a relative
-database path in an example lands there, not in the repo. Top-level
-``await`` is allowed in a fence.
+name a later example bound again or whose example failed, and no thread
+the page started may still be running. A close that fails stops no other
+step, and what failed is raised once every step has run. The page runs
+inside a scratch directory so a relative database path in an example
+lands there, not in the repo. Top-level ``await`` is allowed in a fence.
 
     uv run pytest docs README.md
 
@@ -25,6 +26,7 @@ import shutil
 import tempfile
 import threading
 import time
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -33,9 +35,12 @@ from sybil.evaluators.python import pad
 from sybil.parsers.markdown import CodeBlockParser, SkipParser
 
 from vfs import AsyncVirtualFileSystem, VirtualFileSystem
+from vfs.exceptions import raise_lone_or_group
 from vfs.storage.backends.database import DatabaseStorage
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from sybil import Example
 
 DOC_PATTERNS = (
@@ -64,11 +69,13 @@ class AsyncPythonEvaluator:
         __tracebackhide__ = True
         source = pad(example.parsed, example.line + example.parsed.line_offset)
         code = compile(source, example.path, "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT, dont_inherit=True)
-        outcome = eval(code, example.namespace)
-        if asyncio.iscoroutine(outcome):
-            example.namespace[_LOOP].run_until_complete(outcome)
-        example.namespace.pop("__builtins__", None)
-        _remember_opened(example.namespace)
+        try:
+            outcome = eval(code, example.namespace)
+            if asyncio.iscoroutine(outcome):
+                example.namespace[_LOOP].run_until_complete(outcome)
+        finally:
+            example.namespace.pop("__builtins__", None)
+            _remember_opened(example.namespace)
 
 
 # ---------------------------------------------------------------------------
@@ -81,10 +88,10 @@ def page_threads() -> set[threading.Thread]:
     return set(threading.enumerate())
 
 
-def assert_page_threads_ended(started: set[threading.Thread], deadline: float = THREAD_DEADLINE_SECONDS) -> None:
-    """Refuse a thread the page started that is still running once ``deadline`` seconds have passed."""
+def assert_page_threads_ended(started: set[threading.Thread]) -> None:
+    """Refuse a thread the page started that is still running after ``THREAD_DEADLINE_SECONDS``."""
     left = [t for t in threading.enumerate() if t not in started and not t.name.startswith(PROCESS_POOL_PREFIXES)]
-    end = time.monotonic() + deadline
+    end = time.monotonic() + THREAD_DEADLINE_SECONDS
     for thread in left:
         thread.join(timeout=max(0.0, end - time.monotonic()))
     running = [t.name for t in left if t.is_alive()]
@@ -114,16 +121,27 @@ def _teardown(namespace: dict[str, Any]) -> None:
     loop: asyncio.AbstractEventLoop = namespace[_LOOP]
     _remember_opened(namespace)
     opened = namespace[_OPENED].values()
+    steps: list[Callable[[], None]] = [
+        *(partial(_close_kernel, loop, v) for v in opened if isinstance(v, AsyncVirtualFileSystem)),
+        *(v.close for v in opened if isinstance(v, VirtualFileSystem)),
+        loop.close,
+        partial(assert_page_threads_ended, namespace[_THREADS]),
+    ]
+    failures: list[Exception] = []
     try:
-        for kernel in [v for v in opened if isinstance(v, AsyncVirtualFileSystem)]:
-            loop.run_until_complete(kernel.close())
-        for face in [v for v in opened if isinstance(v, VirtualFileSystem)]:
-            face.close()
-        loop.close()
+        for step in steps:
+            try:
+                step()
+            except Exception as failure:
+                failures.append(failure)
     finally:
         os.chdir(namespace[_CWD])
         shutil.rmtree(namespace[_TMP], ignore_errors=True)
-    assert_page_threads_ended(namespace[_THREADS])
+    raise_lone_or_group(failures, "errors while closing the page")
+
+
+def _close_kernel(loop: asyncio.AbstractEventLoop, kernel: AsyncVirtualFileSystem) -> None:
+    loop.run_until_complete(kernel.close())
 
 
 def _remember_opened(namespace: dict[str, Any]) -> None:
