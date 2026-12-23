@@ -21,8 +21,11 @@ else of a body is kept.
 
 The client asks for replies with no content-encoding. A gzip or deflate reply a server
 sends all the same is decoded beneath the observation, so the observation and the SDK
-read the same bytes. One that cannot be decoded was still answered: it breaks no
-connection, and a 404 among them is not taken for an expired session.
+read the same bytes. A reply under any other encoding is not observed, whether or not
+the HTTP library decodes it for the SDK. A JSON or event-stream reply that is not observed,
+or does not decode, was still answered: it breaks no connection, whatever its status, and a
+404 among them is not taken for an expired session. A compressed body cut short raises
+nothing in the library, and is judged as the plain body it decodes to.
 
 This module is not public.
 """
@@ -87,7 +90,8 @@ CREDENTIAL_REFUSED_PHRASE: Final = "refused the credential it was connected with
 REDIRECT_DETAIL: Final = "the server redirected the request, and the redirect was not followed"
 # Bytes of a 4xx JSON body kept to find a JSON-RPC error in it (64 KiB); a longer body is dropped.
 MCP_REFUSAL_BODY_BYTES: Final = 65_536
-# The content-encodings every build of the HTTP library decodes; it hands on a body under any other undecoded.
+# The content-encodings every build of the HTTP library decodes. A build may decode others, as those on
+# Python 3.14 and later decode zstd, and hands on undecoded a body under one it does not know.
 _DECODED_ENCODINGS: Final = frozenset({"gzip", "deflate"})
 
 # Active per-task HTTP transport observation set around one MCP request.
@@ -185,7 +189,8 @@ class HttpObservation:
     so the event that answers a successful call is never parsed beside the SDK.
     ``body_chunks`` holds a JSON body only where the transport keeps one, and
     ``body_dropped`` says a 4xx body passed ``MCP_REFUSAL_BODY_BYTES`` and was let go.
-    ``reply_undecoded`` says the reply came under a content-encoding that could not be decoded.
+    ``reply_undecoded`` says the reply was not observed for its content-encoding: it is none
+    of ``_DECODED_ENCODINGS``, or the body did not decode.
     """
 
     is_http: bool = False
@@ -668,8 +673,8 @@ def make_observed_transport(
         """*response* with its body decoded, and read through *observe* where one is given."""
         encodings = _content_encodings(response.headers)
         if not encodings <= _DECODED_ENCODINGS:
-            obs.reply_undecoded = True
-            return response
+            # The library may decode it all the same, and may fail to, so its body is still read through _DecodedStream.
+            obs.reply_undecoded, observe = True, None
         if not encodings and observe is None:
             return response
         stream, headers = response.stream, response.headers
@@ -719,6 +724,8 @@ def make_observed_transport(
                 if 400 <= response.status_code < 500 and media_type == "application/json":
                     refusal = partial(_ObservedBodyStream, obs=obs, limit=MCP_REFUSAL_BODY_BYTES)
                     return _observed(request, response, obs, refusal)
+                if response.status_code >= 500 and media_type == "application/json":
+                    return _observed(request, response, obs, None)
             elif request.method == "GET":
                 is_resumption = request.headers.get("last-event-id") is not None
                 if response.status_code == 200 and media_type == "text/event-stream":

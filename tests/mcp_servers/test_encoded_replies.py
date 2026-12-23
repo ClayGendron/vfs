@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 import zlib
@@ -9,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx2
 import pytest
+from httpx2._decoders import SUPPORTED_DECODERS, ContentDecoder
 
 from tests.mcp_servers.test_call import _claims
 from tests.support.mcp_http import RESOURCE_URI, RecordingServer, error
@@ -18,7 +20,7 @@ from vfs.mcp_servers.snapshot import resource_id_of
 from vfs.results import ErrorKind
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Callable, Iterator
 
 SYSTEM = Authority.system()
 CALL = "/mcp/maps/tools/act"
@@ -32,10 +34,12 @@ _ENCODERS: dict[str, Callable[[bytes], bytes]] = {
     "deflate": zlib.compress,
     "deflate, gzip": lambda body: gzip.compress(zlib.compress(body)),
 }
-# A header and a body the client cannot decode: a coding it does not know, one of two it does not, and a broken gzip.
+# A header and a body the client cannot decode: a coding nobody knows, one of two nobody knows,
+# a coding the HTTP library alone knows, and a broken gzip.
 UNDECODABLE = {
     "unknown": ("x-unknown", b"\x1b\x02\x80opaque"),
     "half-known": ("x-unknown, gzip", gzip.compress(b"opaque")),
+    "listed": ("x-listed-by-the-library", b"opaque"),
     "broken": ("gzip", gzip.compress(b"a reply")[:10] + b"\xff\xff\xff\xff"),
 }
 
@@ -154,40 +158,66 @@ async def test_a_resumed_stream_is_decoded_too(monkeypatch: pytest.MonkeyPatch) 
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("sent", list(UNDECODABLE))
-@pytest.mark.parametrize(("status", "media_type"), SHAPES)
-async def test_a_reply_that_cannot_be_decoded_leaves_the_connection_whole(
-    status: int, media_type: str, sent: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A 4xx still says the server refused the request; a 200 leaves in doubt whether the tool ran."""
-    server = RecordingServer()
-    server.override["tools/call"] = lambda request, _body: _reply(request, status, media_type, *UNDECODABLE[sent])
-    fs = await _connected(monkeypatch, server)
-    try:
-        called = await fs.exec(CALL, authority=SYSTEM)
-        refused = status >= 400
-        assert called.errors[0].kind == (ErrorKind.backend_unavailable if refused else ErrorKind.in_doubt)
-        assert await _settled(fs) == [refused]
-        assert fs._mcp.servers["maps"].is_connected
-    finally:
-        await fs.close()
+class _FailingDecoder(ContentDecoder):
+    """A decoder of the HTTP library for a coding this client does not list, met by a body it cannot decode."""
+
+    def decode(self, data: bytes) -> Iterator[bytes]:
+        raise httpx2.DecodingError("bad body")
+
+    def flush(self) -> Iterator[bytes]:
+        yield from ()
+
+
+class _HoldsFirstCall(RecordingServer):
+    """Answers the first ``tools/call`` it is sent only once :attr:`release` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.arrived = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        response = await super().handle_async_request(request)
+        if self.seen[-1].rpc == "tools/call" and not self.arrived.is_set():
+            self.arrived.set()
+            await self.release.wait()
+        return response
 
 
 @pytest.mark.parametrize("sent", list(UNDECODABLE))
-@pytest.mark.parametrize(("status", "media_type"), SHAPES)
-async def test_a_read_or_a_walk_that_cannot_be_decoded_leaves_the_connection_whole(
-    status: int, media_type: str, sent: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("status", "media_type"), [*SHAPES, (500, JSON)])
+@pytest.mark.parametrize("asked", ["call", "read", "walk"])
+async def test_a_reply_that_cannot_be_decoded_leaves_another_callers_call_in_flight(
+    asked: str, status: int, media_type: str, sent: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    server = RecordingServer()
+    """A 4xx still says the server refused the request; any other reply leaves in doubt whether the tool ran."""
+    monkeypatch.setitem(SUPPORTED_DECODERS, "x-listed-by-the-library", _FailingDecoder)
+    server = _HoldsFirstCall()
     fs = await _connected(monkeypatch, server)
+    owner = fs._mcp.servers["maps"]
     try:
-        owner = fs._mcp.servers["maps"]
-        for method in ("resources/read", "tools/list"):
+        in_flight = asyncio.create_task(fs.exec(CALL, authority=SYSTEM))
+        await server.arrived.wait()
+        for method in ("tools/call", "resources/read", "tools/list"):
             server.override[method] = lambda request, _body: _reply(request, status, media_type, *UNDECODABLE[sent])
-        read = await fs.read(READ, authority=SYSTEM)
-        assert read.errors[0].kind == ErrorKind.backend_unavailable
+
+        settled = [True]
+        if asked == "call":
+            refused = 400 <= status < 500
+            called = await fs.exec(CALL, authority=SYSTEM)
+            assert called.errors[0].kind == (ErrorKind.backend_unavailable if refused else ErrorKind.in_doubt)
+            settled.append(refused)
+        elif asked == "read":
+            read = await fs.read(READ, authority=SYSTEM)
+            assert read.errors[0].kind == ErrorKind.backend_unavailable
+        else:
+            assert await owner.walk_now() is False
         assert owner.is_connected
-        assert await owner.walk_now() is False
-        assert owner.is_connected
+
+        server.release.set()
+        held = await in_flight
+        assert (held.success, held.stdout) == (True, "ok\n"), held.errors
+        assert sorted(await _settled(fs)) == sorted(settled)
     finally:
+        server.release.set()
         await fs.close()
