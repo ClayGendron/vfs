@@ -8,7 +8,7 @@ A call of a connected server's tool, given an `arguments=` object in which one p
 
 ## Builds on
 
-- [The tool design](../2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/spec.md), parts 5, 9 and 12, built on `a-tool-is-a-file-a-grant-names-and-exec-runs` and not on `dev`: it owns `src/vfs/tool_input.py` and `src/vfs/mcp_servers/call.py`.
+- [The tool plan](../2026-12-15-a-tool-is-a-file-a-grant-names-and-exec-runs/plan.md), parts 5, 9 and 12, built on `a-tool-is-a-file-a-grant-names-and-exec-runs` and not on `dev`: it owns `src/vfs/tool_input.py` and `src/vfs/mcp_servers/call.py`.
 
 ## Terms
 
@@ -33,7 +33,7 @@ With 14, 15, 16 and 17 levels the connected-server walk accepts the object, in 0
 
 ## The problem
 
-Thirty nested dicts, each holding the one below it twice, are 31 small objects in memory and about a billion values when written out. The walk goes on until it has counted 64 MiB. The answer is right, `vfs.budget_exhausted` with status 137, and it is late: seconds of pure Python spent on an object of a few kilobytes.
+Thirty nested dicts, each holding the one below it twice, are 31 small objects in memory and about three billion values when written out. The walk goes on until it has counted 64 MiB. The answer is right, `vfs.budget_exhausted` with status 137, and it is late: seconds of pure Python spent on an object of a few kilobytes.
 
 The work holds one of the file system's 32 tool places, and it takes the interpreter's lock from the event loop. Its thread is not stopped when the call's deadline passes, 30 s by default, so on a slow machine the caller is told `vfs.timeout` in place of the budget, and the place is held until the walk ends.
 
