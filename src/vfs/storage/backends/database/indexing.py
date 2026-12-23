@@ -101,6 +101,7 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import CursorResult
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from vfs.models.postings import PostingsBuilder
     from vfs.models.rows import VFSTables
     from vfs.storage.backends.database.dialects import DialectProfile
 
@@ -831,7 +832,7 @@ def _doc_size(doc: tuple[int, str]) -> int:
     return len(content)
 
 
-def _feed_docs(builder: Any, batch: list[tuple[int, str]]) -> None:
+def _feed_docs(builder: PostingsBuilder, batch: list[tuple[int, str]]) -> None:
     """Fold and feed one extract batch — the build's CPU, off the loop."""
     try:
         builder.add_raw_docs(batch)
@@ -889,8 +890,7 @@ async def _post_epoch(
     final = batcher.flush()
     if final is not None:
         await call_offloaded(executor, partial(_feed_docs, builder, final))
-    native: Any = builder
-    drain = partial(native.next_posting_rows, epoch, ENCODING_DELTA_VARINT, _POSTING_BATCH_BYTES)
+    drain = partial(builder.next_posting_rows, epoch, ENCODING_DELTA_VARINT, _POSTING_BATCH_BYTES)
     while (drained := await call_offloaded(executor, drain)) is not None:
         await bulk_insert_tuples(session, tables.posting_list, _POSTING_COLUMNS, drained)
     return covered
