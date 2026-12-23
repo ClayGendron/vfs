@@ -48,13 +48,12 @@ print([(row.principal_id, row.level) for row in held])
 
 The one row here is the posture of the closed root. `*` stands for everyone.
 
-**Then list the grants at each caller's home, also a home that is not made yet.** On an open root, a caller could have granted itself `read_write` at `/home/ann` before Ann wrote anything. That grant is not in the listing of `/home`, and it would let that caller read and overwrite Ann's files. `home_of` gives the path of a caller's home:
+**Then list the grants at each caller's home, also a home that is not made yet.** On an open root, a caller could have granted itself `read_write` at `/home/ann` before Ann wrote anything. That grant is not in the listing of `/home`, and it would let that caller read and overwrite Ann's files. A line's `HOME` is its caller's home, also before that home is made:
 
 ```python
-from vfs.authority import home_of
-
 for caller in (ann, ben, cat):
-    home = home_of(caller)
+    line = fs.cli('echo "$HOME"', authority=caller)
+    home = line.stdout.strip()
     held = fs.grants(home, authority=system).grants
     print(home, [
         (row.path_prefix, row.principal_id, row.level)
