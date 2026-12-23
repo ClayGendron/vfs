@@ -1,6 +1,6 @@
 # A caller with whole read rights on Postgres is never served a generic plan
 
-A draft, written on 2026-12-18 against `dev` at `29591618`. It is not reviewed, and nothing is built. It is a finding of the code review of the rebuilt traversal change (the review record under `reviews/` in the work directory `agents/2026-12-16-google-drive-scale-performance/` on the open branch `perf/arch-2-recursive-cte-traverse`), which recorded it and did not act on it. The fault is on `dev`; the change under review did not cause it and did not move it.
+A draft, written on 2026-12-18 against the rebuilt traversal change at `fced7269`. It is not reviewed, and nothing is built. It is finding 1 of [the code review of that change](../2026-12-16-google-drive-scale-performance/reviews/2026-12-18-code-review-rebuilt-traversal.md), which recorded it and did not act on it. The change under review did not cause the fault and did not move it: its base gives the same figures. `dev` at `29591618` forces a custom plan for no caller, so by reading it is open to the same fault for every caller; it was not measured there.
 
 ## The outcome wanted
 
@@ -16,14 +16,15 @@ How it is seen: the same one-hop traversal from a much-linked node, run eight ti
 
 ## What the code does today
 
-READ on `dev` at `29591618` and on the branch above.
+READ at `fced7269`; the last bullet says what `dev` held at `29591618`.
 
 - `dialects.py:575`: the Postgres profile declares `range_settings`, one statement that sets `jit` off and `plan_cache_mode` to `force_custom_plan` for the transaction.
-- `rights.py:860-863`: `View.prepare` issues the profile's `range_settings` in the session's transaction.
+- `rights.py`: `Visibility.prepare` issues the profile's `range_settings` in the session's transaction.
 - `backend.py`, in the read path's `run`: `if resolution.at("read").whole and not stamps: return await build(session, None)`. A caller with whole read rights returns before a view is made, so `prepare` is never called and neither setting is issued.
-- The docstring of `range_settings` (`dialects.py:241-248`) gives the reason for the settings as the range join of a partial caller. It names no other statement.
+- The docstring of `range_settings` (`dialects.py:241-249`) gives the reason for the settings as the range join of a partial caller. It names no other statement.
+- On `dev` at `29591618` the profile's `range_settings` is `SET LOCAL jit = off` alone. `plan_cache_mode` is set nowhere under `src/`; the change that forces the custom plan is the first of the stack the reviewed change stands on.
 
-EXECUTED on Postgres 16, the review's store (`reviews/repro/rev139c/generic.py` and `generic.txt`), blocks read per call on one connection, in call order:
+EXECUTED on Postgres 16, the review's store ([generic.py](../2026-12-16-google-drive-scale-performance/reviews/repro/rev139c/generic.py), [generic.txt](../2026-12-16-google-drive-scale-performance/reviews/repro/rev139c/generic.txt)), blocks read per call on one connection, in call order:
 
 | Sequence | Caller | Calls 1 to 5 | Call 6 | Calls 7 and 8 |
 |---|---|---|---|---|
@@ -60,11 +61,11 @@ In: where the Postgres planner settings are issued, the profile field and its do
 - Why the generic plan of the hub hop is worse: the plan was not read. The custom plans were read in the review and use the edge index.
 - Postgres 15, 17, 18 and 19. The measurement is on 16 only.
 - Whether JIT costs a whole-rights caller anything. The setting turns it off for partial callers because of a misestimate in the range join, which a whole-rights caller's statements do not contain.
-- A transaction pooler in front of Postgres. A per-connection setting does not survive one; the spec `agents/2026-12-17-a-transaction-pooler-in-front-of-postgres-is-served-or-refused-in-words/` holds that question.
+- A transaction pooler in front of Postgres. A per-connection setting is not safe behind one: finding 3 of [the first review of the stack](../2026-12-16-google-drive-scale-performance/reviews/2026-12-16-code-review.md) measured such settings reaching other clients through a pooler. Whether vfs serves a pooler or refuses one is not decided.
 
 ## Choices to confirm
 
-- **Per transaction or per connection.** Per transaction is the mechanism that exists: one more round trip on each whole-rights read, about 150,000 a day at the reference deployment, and it is safe behind a transaction pooler. Per connection costs nothing per call and is wrong behind a transaction pooler unless the pooler spec rules that case out. Recommended: per transaction, sent in the same round trip as the first statement where the driver allows it, and measured before it is taken.
+- **Per transaction or per connection.** Per transaction is the mechanism that exists: one more round trip on each whole-rights read, about 150,000 a day at the reference deployment, and it is safe behind a transaction pooler. Per connection costs nothing per call and is wrong behind a transaction pooler unless vfs refuses to run behind one. Recommended: per transaction, sent in the same round trip as the first statement where the driver allows it, and measured before it is taken.
 - **Whether `jit` is turned off for a whole-rights caller too.** Recommended: leave it as the server has it until a measurement shows a cost.
 
 ## One line

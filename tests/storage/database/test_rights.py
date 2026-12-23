@@ -2142,6 +2142,71 @@ async def test_a_removal_clears_a_group_above_that_only_one_of_the_two_tables_st
         assert {pair for pair in closed if pair[0] == "ann"} == set()
 
 
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+async def test_a_removal_clears_a_pair_of_a_person_nested_past_the_depth_bound_beneath_the_member(
+    env_var: str | None,
+) -> None:
+    """Guards a removal that looks beneath the member no further than an add may nest.
+
+    Ten nested groups and ann beneath the lowest are written by SQL, as is ann's pair with group:new, so
+    only the memberships say that ann stands beneath the edge removed. Its removal must reach that pair.
+    """
+    nest = [f"group:n{level}" for level in range(11)]
+    async with _memory_or_server(env_var) as storage:
+        assert (await storage.add_member(group="group:new", member=nest[10], authority=SYSTEM)).success is True
+        tables = storage._host.tables
+        by = {"granted_by": "system", "granted_at": datetime.now(UTC)}
+        nesting = [("ann", nest[0]), *((nest[level], nest[level + 1]) for level in range(10))]
+        async with storage._host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            rows = [{"principal_id": member, "group_id": group, **by} for member, group in nesting]
+            await session.execute(insert(tables.memberships), rows)
+            await session.execute(insert(tables.principal_closure).values(member_id="ann", ancestor_id="group:new"))
+        removed = await storage.remove_member(group="group:new", member=nest[10], authority=SYSTEM)
+        assert removed.success is True and removed.errors == []
+        assert await _membership_rows(storage) == (set(nesting), set())
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+@pytest.mark.parametrize("side", ["beneath the member", "above the group"])
+async def test_a_removal_follows_a_road_that_only_the_two_tables_together_still_know(
+    env_var: str | None, side: str
+) -> None:
+    """Guards a removal that follows each table alone, and stops where a road changes from one to the other.
+
+    One nesting is inserted by SQL, so the closure lacks it, and the membership beside it is deleted by SQL,
+    so the closure alone still names that one. ann's pair with group:top was written while both stood.
+    """
+    over, under, cut, edge = {
+        "beneath the member": ("group:g", "group:h", ("ann", "group:h"), ("group:g", "group:top")),
+        "above the group": ("group:top", "group:h", ("group:g", "group:h"), ("ann", "group:g")),
+    }[side]
+    async with _memory_or_server(env_var) as storage:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        entry = Entry(path=Path("/s/x.txt"), content="x")
+        assert (await storage.write(entries=[entry], parents=True, authority=SYSTEM)).success is True
+        granted = await storage.grant(path=Path("/s/x.txt"), principal="group:top", level="read", authority=SYSTEM)
+        assert granted.success is True
+        memberships = storage._host.tables.memberships
+        assert (await storage.add_member(group=cut[1], member=cut[0], authority=SYSTEM)).success is True
+        async with storage._host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            by = {"granted_by": "system", "granted_at": datetime.now(UTC)}
+            await session.execute(insert(memberships).values(principal_id=under, group_id=over, **by))
+        assert (await storage.add_member(group=edge[1], member=edge[0], authority=SYSTEM)).success is True
+        ann = Authority.of(Principal("ann"))
+        assert (await storage.read(path=Path("/s/x.txt"), authority=ann)).success is True
+        async with storage._host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            gone = (memberships.c.principal_id == cut[0], memberships.c.group_id == cut[1])
+            await session.execute(delete(memberships).where(*gone))
+
+        for member, group in (edge, (under, over), cut):
+            assert (await storage.remove_member(group=group, member=member, authority=SYSTEM)).success is True
+        assert await _membership_rows(storage) == (set(), set())
+        assert _kind(await storage.read(path=Path("/s/x.txt"), authority=ann)) == ErrorKind.not_found
+
+
 async def test_removing_a_nested_group_rewrites_only_the_pairs_its_edge_can_support(storage: InMemoryStorage) -> None:
     """Guards a removal that deletes and reinserts every group of everyone beneath the removed edge.
 
@@ -2348,8 +2413,8 @@ async def test_a_rights_change_adds_a_counted_number_of_statements(
         assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 0
         # The closure is read for who stands beneath the member and what stands above the group, then cleared once.
         assert _count_matching(sent, "SELECT", "vfs_principal_closure") == 2
-        # One read of the memberships for who stands beneath a person, and one for the groups left above.
-        assert _count_matching(sent, "SELECT", "vfs_memberships") == 2
+        # The memberships are read for the same two, and once more for the groups the person is still in.
+        assert _count_matching(sent, "SELECT", "vfs_memberships") == 3
         assert _count_matching(sent, "DELETE FROM", "vfs_principal_closure") == 1
         assert _count_matching(sent, "INSERT INTO", "vfs_principal_closure") == 0
     finally:

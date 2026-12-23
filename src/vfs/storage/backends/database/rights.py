@@ -185,7 +185,7 @@ from vfs.storage.grants import (
 from vfs.storage.request_keys import plain
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from sqlalchemy import CTE, Column, ColumnElement, FromClause, Select, Subquery, Table
     from sqlalchemy.engine import CursorResult, RowMapping
@@ -1699,8 +1699,8 @@ async def add_member_rows(
     if (refusal := membership_refusal("add_member", group, member, authority)) is not None:
         return refused("add_member", refusal)
     revision = await bump_revision(session, tables)
-    above = await _walk(session, tables, profile, membership_budget, [group], upward=True, bound=MAX_GROUP_DEPTH)
-    below = await _walk(session, tables, profile, membership_budget, [member], upward=False, bound=MAX_GROUP_DEPTH)
+    above = await _walk(session, tables, profile, membership_budget, group, upward=True)
+    below = await _walk(session, tables, profile, membership_budget, member, upward=False)
     if member == group or member in above.reached:
         detail = f"adding {member} to {group} would make the group nesting cyclic"
         return refused("add_member", classified(ErrorKind.authority_budget, detail=detail))
@@ -1866,20 +1866,16 @@ async def _recompute_closure_pairs(
     Those are *member* and all beneath it, each paired with *group* and all
     above it. They are cleared, and a pair another road still supports is
     written back. Who stands beneath *member* and what stands above *group*
-    are each taken from the closure and from the memberships both: a pair is
-    written for whoever the memberships reached at the time, so one that
-    only one of the two still knows is cleared too. Neither side depends on
-    the membership itself, so the call may follow its delete. The answer is
-    whether any pair stood to be cleared.
+    are each found by any road over the closure and the memberships together:
+    a pair is written for whoever the memberships reached at the time, and
+    since then each step of that road may stand in only one of the two.
+    Neither side depends on the membership itself, so the call may follow
+    its delete. The answer is whether any pair stood to be cleared.
     """
+    members = sorted(await _connected(session, tables, profile, budget, member, upward=False))
+    ancestors = await _connected(session, tables, profile, budget, group, upward=True)
+    member_of, _ = await _climb(session, tables, profile, budget, members, bound=None)
     closure = tables.principal_closure
-    beneath = await session.execute(select(closure.c.member_id).where(closure.c.ancestor_id == member))
-    above = await session.execute(select(closure.c.ancestor_id).where(closure.c.member_id == group))
-    stored = {member, *map(str, beneath.scalars())}
-    below = await _walk(session, tables, profile, budget, stored, upward=False, bound=None)
-    members = sorted(stored | below.reached)
-    member_of, _ = await _climb(session, tables, profile, budget, [*members, group], bound=None)
-    ancestors = {group, *map(str, above.scalars()), *_reach(member_of, group)}
     cleared = False
     # Both lists share one statement's budget; the ancestors take at most half of it.
     for upper in chunked(sorted(ancestors), max(1, budget // 2)):
@@ -1892,6 +1888,30 @@ async def _recompute_closure_pairs(
     kept = [{"member_id": mid, "ancestor_id": anc} for mid in members for anc in _reach(member_of, mid) & ancestors]
     await _insert_closure_rows(session, tables, profile, budget, kept)
     return cleared
+
+
+async def _connected(
+    session: AsyncSession, tables: VFSTables, profile: DialectProfile, budget: int, start: str, *, upward: bool
+) -> set[str]:
+    """*start* and everyone above it, or beneath it, by any road over the memberships and the closure together.
+
+    One road may take some steps from one table and some from the other.
+    Each level is read from both, in chunked statements. No principal is
+    read twice, so a cycle ends the walk.
+    """
+    memberships, closure = tables.memberships, tables.principal_closure
+    member_group = [(memberships.c.principal_id, memberships.c.group_id), (closure.c.member_id, closure.c.ancestor_id)]
+    known, frontier = {start}, {start}
+    while frontier:
+        nxt: set[str] = set()
+        for lower, upper in member_group:
+            source, target = (lower, upper) if upward else (upper, lower)
+            for chunk in chunked(sorted(frontier), budget):
+                found = await session.execute(select(target).where(membership(source, chunk, profile)))
+                nxt.update(map(str, found.scalars()))
+        frontier = nxt - known
+        known |= frontier
+    return known
 
 
 async def _opened_and_closures(
@@ -2406,7 +2426,7 @@ async def _own_ids(
 
 
 class _Walk(NamedTuple):
-    """A membership walk: the principals it reached beyond its starts, and how deep it went."""
+    """A bounded membership walk from one principal: what it reached and how deep it went."""
 
     reached: set[str]
     depth: int
@@ -2417,17 +2437,11 @@ async def _walk(
     tables: VFSTables,
     profile: DialectProfile,
     membership_budget: int,
-    starts: Collection[str],
+    start: str,
     *,
     upward: bool,
-    bound: int | None,
 ) -> _Walk:
-    """Walk memberships up (the groups *starts* are in) or down (the members they have), one level per statement.
-
-    With a *bound* the walk stops one level past it, which is enough to
-    see it broken. With none it ends where the nesting does: no principal
-    is read twice, so a cycle stops it too.
-    """
+    """Walk memberships up (the groups *start* is in) or down (the members *start* has), one level per statement."""
     memberships = tables.memberships
     source, target = (
         (memberships.c.principal_id, memberships.c.group_id)
@@ -2435,17 +2449,15 @@ async def _walk(
         else (memberships.c.group_id, memberships.c.principal_id)
     )
     reached: set[str] = set()
-    known = set(starts)
-    frontier, depth = set(starts), 0
-    while frontier and (bound is None or depth <= bound):
+    frontier, depth = {start}, 0
+    while frontier and depth <= MAX_GROUP_DEPTH:
         nxt: set[str] = set()
         for chunk in chunked(sorted(frontier), membership_budget):
             nxt.update((await session.execute(select(target).where(membership(source, chunk, profile)))).scalars())
-        nxt -= known
+        nxt -= reached | {start}
         if not nxt:
             break
         depth += 1
         reached |= nxt
-        known |= nxt
         frontier = nxt
     return _Walk(reached, depth)

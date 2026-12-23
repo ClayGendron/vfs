@@ -12,7 +12,7 @@ The failure is an import: numpy raises `ImportError: cannot load module more tha
 
 ## Why it matters
 
-The project's gate and CI use the configured `--cov` and are green, so no gate is wrong today. The cost falls on the narrower command a contributor or an agent runs to check the coverage of one touched module, which AGENTS.md's checks invite: it reports two failures that do not exist, and two fix passes on 2026-12-19 each reported them as unexplained.
+The project's gate and CI use the configured `--cov` and are green, so no gate is wrong today. The cost falls on the narrower command that checks the coverage of one touched module, which `AGENTS.md`'s checks invite: it reports two failures that do not exist, and two fix passes on 2026-12-19 each reported them as unexplained.
 
 ## The choices left
 
