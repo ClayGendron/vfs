@@ -1,0 +1,346 @@
+{
+ "files": 10000,
+ "overheads": {
+  "python_call_us": 0.021,
+  "rust_gram_fold_3_bytes_us": 0.105,
+  "rust_tokenize_3_chars_us": 0.119,
+  "gram_builder_new_us": 25218.3,
+  "lexical_builder_round_trip_us": 2.058,
+  "split_batch_one_tiny_file_us": 7.021,
+  "split_batch_one_tiny_markdown_us": 9.877,
+  "offload_hop_us": {
+   "p10": 28.88,
+   "p50": 32.19,
+   "p90": 72.35,
+   "p99": 246.08,
+   "max": 5829.8,
+   "mean": 61.04
+  }
+ },
+ "single": {
+  "chunk split": {
+   "us_per_file": {
+    "p10": 28.44,
+    "p50": 880.39,
+    "p90": 5465.19,
+    "p99": 22293.69,
+    "max": 76695.81,
+    "mean": 2232.14
+   },
+   "us_total_per_kb": 252.83,
+   "fit_fixed_us": -122.1,
+   "fit_us_per_kb": 266.66,
+   "us_at_4kb": 854.8
+  },
+  "eligibility": {
+   "us_per_file": {
+    "p10": 2.72,
+    "p50": 10.0,
+    "p90": 64.23,
+    "p99": 212.34,
+    "max": 510.81,
+    "mean": 26.11
+   },
+   "us_total_per_kb": 2.96,
+   "fit_fixed_us": 0.6,
+   "fit_us_per_kb": 2.89,
+   "us_at_4kb": 9.3
+  },
+  "gram builder, fed and drained": {
+   "us_per_file": {
+    "p10": 13041.18,
+    "p50": 14241.89,
+    "p90": 22798.2,
+    "p99": 24871.64,
+    "max": 24920.16,
+    "mean": 16943.55
+   },
+   "us_total_per_kb": 2042.39,
+   "fit_fixed_us": 16605.1,
+   "fit_us_per_kb": 40.8,
+   "us_at_4kb": 13948.3
+  },
+  "tokenize": {
+   "us_per_file": {
+    "p10": 10.5,
+    "p50": 52.49,
+    "p90": 391.78,
+    "p99": 2090.88,
+    "max": 6386.76,
+    "mean": 173.4
+   },
+   "us_total_per_kb": 19.64,
+   "fit_fixed_us": -66.4,
+   "fit_us_per_kb": 27.17,
+   "us_at_4kb": 50.7
+  },
+  "tokenize and count": {
+   "us_per_file": {
+    "p10": 14.65,
+    "p50": 77.08,
+    "p90": 500.68,
+    "p99": 2598.68,
+    "max": 8314.34,
+    "mean": 233.99
+   },
+   "us_total_per_kb": 26.5,
+   "fit_fixed_us": -83.6,
+   "fit_us_per_kb": 35.97,
+   "us_at_4kb": 76.5
+  },
+  "links": {
+   "us_per_file": {
+    "p10": 388.64,
+    "p50": 2279.54,
+    "p90": 14007.0,
+    "p99": 42396.42,
+    "max": 94652.22,
+    "mean": 5572.21
+   },
+   "us_total_per_kb": 618.32,
+   "fit_fixed_us": 289.3,
+   "fit_us_per_kb": 586.22,
+   "us_at_4kb": 2135.8
+  },
+  "chunk pass stage": {
+   "us_per_file": {
+    "p10": 65.34,
+    "p50": 1715.57,
+    "p90": 11488.02,
+    "p99": 53969.77,
+    "max": 154505.21,
+    "mean": 5053.64
+   },
+   "us_total_per_kb": 572.43,
+   "fit_fixed_us": -517.2,
+   "fit_us_per_kb": 631.0,
+   "us_at_4kb": 2283.4
+  },
+  "chunk terms counted": {
+   "us_per_file": {
+    "p10": 13.65,
+    "p50": 78.57,
+    "p90": 459.55,
+    "p99": 1620.04,
+    "max": 5604.13,
+    "mean": 195.36
+   },
+   "us_total_per_kb": 22.13,
+   "fit_fixed_us": -23.9,
+   "fit_us_per_kb": 24.84,
+   "us_at_4kb": 74.5
+  },
+  "lexical build": {
+   "us_per_file": {
+    "p10": 46.01,
+    "p50": 162.91,
+    "p90": 719.29,
+    "p99": 2240.79,
+    "max": 4758.87,
+    "mean": 316.93
+   },
+   "us_total_per_kb": 35.9,
+   "fit_fixed_us": 65.0,
+   "fit_us_per_kb": 28.54,
+   "us_at_4kb": 160.5
+  }
+ },
+ "batches": {
+  "10": {
+   "kb": 75.8,
+   "chunks": 49,
+   "chunk split": {
+    "wall_us_per_file": 1777.4,
+    "cpu_us_per_file": 2848.5,
+    "cpu_us_per_kb": 375.65
+   },
+   "eligibility": {
+    "wall_us_per_file": 27.4,
+    "cpu_us_per_file": 27.4,
+    "cpu_us_per_kb": 3.62
+   },
+   "gram builder, fed and drained": {
+    "wall_us_per_file": 1883.6,
+    "cpu_us_per_file": 1709.1,
+    "cpu_us_per_kb": 225.39
+   },
+   "tokenize": {
+    "wall_us_per_file": 119.6,
+    "cpu_us_per_file": 119.7,
+    "cpu_us_per_kb": 15.79
+   },
+   "tokenize and count": {
+    "wall_us_per_file": 179.2,
+    "cpu_us_per_file": 179.3,
+    "cpu_us_per_kb": 23.65
+   },
+   "links": {
+    "wall_us_per_file": 559.9,
+    "cpu_us_per_file": 559.9,
+    "cpu_us_per_kb": 73.84
+   },
+   "chunk pass stage": {
+    "wall_us_per_file": 3581.1,
+    "cpu_us_per_file": 3533.8,
+    "cpu_us_per_kb": 466.02
+   },
+   "chunk terms counted": {
+    "wall_us_per_file": 166.5,
+    "cpu_us_per_file": 166.6,
+    "cpu_us_per_kb": 21.98
+   },
+   "lexical build": {
+    "wall_us_per_file": 227.2,
+    "cpu_us_per_file": 227.4,
+    "cpu_us_per_kb": 29.98
+   }
+  },
+  "100": {
+   "kb": 774.7,
+   "chunks": 509,
+   "chunk split": {
+    "wall_us_per_file": 1193.7,
+    "cpu_us_per_file": 1675.5,
+    "cpu_us_per_kb": 216.27
+   },
+   "eligibility": {
+    "wall_us_per_file": 28.5,
+    "cpu_us_per_file": 28.5,
+    "cpu_us_per_kb": 3.68
+   },
+   "gram builder, fed and drained": {
+    "wall_us_per_file": 272.5,
+    "cpu_us_per_file": 271.3,
+    "cpu_us_per_kb": 35.02
+   },
+   "tokenize": {
+    "wall_us_per_file": 137.4,
+    "cpu_us_per_file": 134.9,
+    "cpu_us_per_kb": 17.41
+   },
+   "tokenize and count": {
+    "wall_us_per_file": 207.8,
+    "cpu_us_per_file": 199.9,
+    "cpu_us_per_kb": 25.81
+   },
+   "links": {
+    "wall_us_per_file": 1452.2,
+    "cpu_us_per_file": 1985.7,
+    "cpu_us_per_kb": 256.31
+   },
+   "chunk pass stage": {
+    "wall_us_per_file": 3044.7,
+    "cpu_us_per_file": 3776.1,
+    "cpu_us_per_kb": 487.42
+   },
+   "chunk terms counted": {
+    "wall_us_per_file": 189.9,
+    "cpu_us_per_file": 189.9,
+    "cpu_us_per_kb": 24.51
+   },
+   "lexical build": {
+    "wall_us_per_file": 180.3,
+    "cpu_us_per_file": 180.2,
+    "cpu_us_per_kb": 23.26
+   }
+  },
+  "1000": {
+   "kb": 8775.7,
+   "chunks": 5813,
+   "chunk split": {
+    "wall_us_per_file": 1719.1,
+    "cpu_us_per_file": 1835.2,
+    "cpu_us_per_kb": 209.13
+   },
+   "eligibility": {
+    "wall_us_per_file": 34.6,
+    "cpu_us_per_file": 33.1,
+    "cpu_us_per_kb": 3.78
+   },
+   "gram builder, fed and drained": {
+    "wall_us_per_file": 92.5,
+    "cpu_us_per_file": 99.4,
+    "cpu_us_per_kb": 11.32
+   },
+   "tokenize": {
+    "wall_us_per_file": 202.4,
+    "cpu_us_per_file": 183.4,
+    "cpu_us_per_kb": 20.9
+   },
+   "tokenize and count": {
+    "wall_us_per_file": 252.5,
+    "cpu_us_per_file": 251.6,
+    "cpu_us_per_kb": 28.67
+   },
+   "links": {
+    "wall_us_per_file": 1815.2,
+    "cpu_us_per_file": 2534.9,
+    "cpu_us_per_kb": 288.85
+   },
+   "chunk pass stage": {
+    "wall_us_per_file": 3302.9,
+    "cpu_us_per_file": 4374.9,
+    "cpu_us_per_kb": 498.52
+   },
+   "chunk terms counted": {
+    "wall_us_per_file": 239.3,
+    "cpu_us_per_file": 230.9,
+    "cpu_us_per_kb": 26.31
+   },
+   "lexical build": {
+    "wall_us_per_file": 178.2,
+    "cpu_us_per_file": 181.8,
+    "cpu_us_per_kb": 20.72
+   }
+  },
+  "10000": {
+   "kb": 92808.6,
+   "chunks": 61422,
+   "chunk split": {
+    "wall_us_per_file": 1094.2,
+    "cpu_us_per_file": 2100.0,
+    "cpu_us_per_kb": 226.27
+   },
+   "eligibility": {
+    "wall_us_per_file": 35.7,
+    "cpu_us_per_file": 35.3,
+    "cpu_us_per_kb": 3.81
+   },
+   "gram builder, fed and drained": {
+    "wall_us_per_file": 55.5,
+    "cpu_us_per_file": 63.6,
+    "cpu_us_per_kb": 6.85
+   },
+   "tokenize": {
+    "wall_us_per_file": 238.0,
+    "cpu_us_per_file": 235.8,
+    "cpu_us_per_kb": 25.41
+   },
+   "tokenize and count": {
+    "wall_us_per_file": 303.9,
+    "cpu_us_per_file": 302.7,
+    "cpu_us_per_kb": 32.61
+   },
+   "links": {
+    "wall_us_per_file": 1610.8,
+    "cpu_us_per_file": 2894.1,
+    "cpu_us_per_kb": 311.83
+   },
+   "chunk pass stage": {
+    "wall_us_per_file": 3108.2,
+    "cpu_us_per_file": 5355.7,
+    "cpu_us_per_kb": 577.07
+   },
+   "chunk terms counted": {
+    "wall_us_per_file": 263.6,
+    "cpu_us_per_file": 261.2,
+    "cpu_us_per_kb": 28.14
+   },
+   "lexical build": {
+    "wall_us_per_file": 210.8,
+    "cpu_us_per_file": 204.5,
+    "cpu_us_per_kb": 22.04
+   }
+  }
+ }
+}
