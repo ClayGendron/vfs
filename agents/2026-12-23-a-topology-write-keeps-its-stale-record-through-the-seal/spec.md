@@ -1,6 +1,6 @@
 # A topology write keeps its stale record through the seal
 
-A draft, written on 2026-12-23 on the branch `perf/arch-3-path-ordered-search`. It is not reviewed, and nothing is built. Every `path:line` below was read at `a3123d26`, relative to `src/vfs/storage/backends/database/` unless it says otherwise. The race it describes was found by reading and was not run on any engine. The choice between the remedies waits for a ruling; the last section names the side this spec takes.
+A draft, written on 2026-12-23 on the branch `perf/arch-3-path-ordered-search`. It is not reviewed, and nothing is built. Every `path:line` below was read at `a3123d26`, relative to `src/vfs/storage/backends/database/` unless it says otherwise. The race it describes was found by reading and was not run on any engine. The choice between the remedies waits for a ruling; "Choices to confirm" names the side this spec takes.
 
 ## The outcome wanted
 
