@@ -14,6 +14,8 @@ Later on 2026-12-23, #136, #141 and #137 were squashed into `dev`, which then st
 - **#140 holds #148's branch**, at `21a798c6`, with no conflict. Its merge with the tool stack, the renumbering and its two patches are still to do, after #147 lands.
 - **Every open pull request now has `dev` as its base**, so none can be merged into a branch that is no longer current. Until the ones below it are squashed, each shows their changes as well as its own.
 - **The top of the stack, with #140 added by [resolved/140/](resolved/140/), equals the trial tree** file for file.
+- **The review of #142's merge added one commit, `f0db449a`**, merged up to #143 (`bcb2cd6c`), #144 (`d9228db7`) and #147 (`54a44064`). It gives the live-name index `varchar_pattern_ops` on #142 already, since without it the Postgres listing test under #142 below failed five runs of five alone; the index definition decides it, and the test passed five of five with it. It also makes a statement told of a caller's home read the grants once and not three times, with a counted test. That test is not in `resolved/140/tests/storage/database/test_grants_read.py`, so #140's merge keeps it by hand.
+- **#148's first CI run was red on one leg**, `conformance (postgres 18)`, on one test of eight concurrent first makes that came with #135. [A spec](../2026-12-23-eight-first-makes-at-once-all-answer-on-every-postgres/spec.md) records it. The leg is run again.
 
 The order is #148, #142, #143, #144, #147, #140. After each squash, the next branch runs `git merge -s ours origin/dev` once `git diff --quiet <the squashed branch's head> origin/dev` succeeds, and is pushed before it is merged. Without that join GitHub reports conflicts, since a squash hides the history the next branch holds.
 
