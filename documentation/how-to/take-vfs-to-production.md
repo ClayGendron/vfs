@@ -145,6 +145,8 @@ wasiverse download --all
 
 To fetch only some, name them, as in `wasiverse download jq python`. The command fills two folders: the [program store](../reference/glossary.md#program-store), and the [compiled cache](../reference/glossary.md#compiled-cache), which holds each program as machine code. A compiled cache that another user made is refused, root's included. `WASIVERSE_STORE` and `WASIVERSE_CACHE` name the two folders, and the application needs the same values as the build. Keep the program store on a local disk, since the first call of a file system waits while it is looked at.
 
+Behind a proxy that opens TLS the download fails with `invalid peer certificate`, because the command does not read the machine's own certificates. Fetch the files of the release by other means and name their folder, `wasiverse download --all --from <folder>`, or name in `WASIVERSE_BASE_URL` a mirror of the release that is reached without that proxy. Each file is checked against its pin in both cases.
+
 **Before you offer `sqlite3`, or a program that opens a stored SQLite database, know that it can erase another caller's save.** `python` and `js` can open one too. When two callers write one database and a save is refused, or a run is stopped before its save, SQLite's journal file can stay beside the database. The next program to open the database, even to read it, can then put the old bytes back over the other caller's save, exit 0 and leave no warning. The bytes that were lost stay in the file's versions. Two pragmas prevent it, and they bind only the program that runs them: [A Stored Database](../reference/programs.md#a-stored-database) has both.
 
 ### In a Container Image

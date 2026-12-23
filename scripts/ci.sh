@@ -15,7 +15,9 @@
 # Each leg syncs an isolated environment under .venv-ci/<version> (the main
 # .venv is never touched), so warm re-runs skip straight to the checks.
 # Each leg also runs `wasiverse download --all`: 443 MB the first time, and
-# nothing once the program store and the compiled cache are full.
+# nothing once the program store and the compiled cache are full. Behind a proxy
+# that opens TLS that step fails: fill the store first with `--from <folder>`, or
+# name a mirror in WASIVERSE_BASE_URL (CONTRIBUTING.md, "Quality checks").
 # Legs run to completion even after a failure (CI sets fail-fast: false);
 # within a leg, a failing step ends the leg, exactly as CI steps do.
 set -uo pipefail
