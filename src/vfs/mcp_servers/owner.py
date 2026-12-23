@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol, TypeVar, runtime_checkable
 
+from pydantic import ValidationError
+
 from vfs.deadline import Deadline
 from vfs.mcp_servers.carrier import (
     ACTIVE_CREDENTIAL,
@@ -58,6 +60,7 @@ from vfs.mcp_servers.transport import (
     ACTIVE_HTTP_OBS,
     CODE_METHOD_NOT_FOUND,
     IN_DOUBT_DETAIL,
+    UNREADABLE_REPLY_DETAIL,
     HttpObservation,
     HttpTarget,
     ServerTarget,
@@ -968,6 +971,9 @@ class ServerOwner:
                     error_kind=ErrorKind.budget_exhausted, detail="the server sent an event past the frame bound"
                 )
                 self._request_break(generation)
+            elif any(isinstance(leaf, ValidationError) for leaf in unwrap_exceptions(exc)):
+                # The server answered, so the connection is whole, as it is for a call answered this way.
+                result = ResourceReadResult(error_kind=ErrorKind.backend_unavailable, detail=UNREADABLE_REPLY_DETAIL)
             else:
                 result = ResourceReadResult(
                     error_kind=ErrorKind.backend_unavailable, detail="the server could not be reached"
