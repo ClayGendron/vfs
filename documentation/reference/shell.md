@@ -58,6 +58,8 @@ A refused verb reads as the error a Unix tool would see:
 
 A kind beneath one in the table reads as that one. The status stays the command's own, 1 for a failed redirection or `cat`. A write that answers `unavailable.in_doubt` may have landed: the line prints `Input/output error`, and the warning on the result says the write is in doubt, so read the file before you write it again. `rm -rf` of a mount point, or of a directory that holds one, prints `rm: cannot remove '/mnt': Device or resource busy`, exits 1 and removes nothing.
 
+A test of a path, such as `[ -e f ]`, `test -e f` or `[[ -e f ]]`, prints nothing and exits 1 when `f` is absent, and does the same when vfs refused the `stat` that asked. A `stat` refused for any reason but `not_found`, `wrong_kind` or `invalid` is kept as a warning in the answer's `errors`. That warning is the only sign that tells a refused `stat` from an absent path.
+
 The interpreter runs inside a WebAssembly module, in a runtime linked into vfs. The runtime is the wall around the line. It counts every instruction the line executes, holds the module's memory under a hard limit, and ends the line when its deadline passes or its call is cancelled. A fault inside the interpreter ends that line with an error; the process goes on. Each line runs in a fresh instance, one slice at a time on vfs's worker pool, so the event loop keeps serving other calls while a line computes.
 
 ## The Result
