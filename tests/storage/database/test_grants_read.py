@@ -887,6 +887,17 @@ async def test_a_statement_that_reads_the_grants_is_told_of_the_callers_home() -
         assert resolution.at(rung).judged_by_rows(["/docs", "/home", "/home/ann", "/other"]) == {"/docs", "/other"}
 
 
+def test_an_enumerating_statement_told_of_a_home_reads_the_grants_once() -> None:
+    """Guards a leg for the widened pieces that reads the caller's grants again to leave out what they cover."""
+    read = GrantsRead(TABLES.grants, TABLES.principal_closure, "ann", ("read",))
+    home = Pieces(("/home/ann",), (("/home/ann/", "/home/ann0"),))
+    for told in (read, read._replace(widened=home)):
+        for scope in (None, "/home"):
+            visible = visible_entries_through(TABLES.entry, told, NO_PIECES, LEVEL_RANK["read"], POSTGRESQL, scope)
+            sql = str(select(visible.c.entry_id).compile(dialect=postgresql.dialect()))
+            assert sql.count("range_agg(") == 2, (scope, sql)
+
+
 @pytest.mark.parametrize("env_var", EITHER_ENGINE)
 async def test_a_caller_of_many_grants_keeps_its_home_in_every_read_as_it_leaves_and_joins_a_group(
     env_var: str | None,
