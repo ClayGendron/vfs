@@ -7,6 +7,9 @@ storage and is ranked by its index. A manual's term counts are made once, when i
 is walked, with the index of terms to manuals. A manual's vector is made from its region text by a
 task of the file system, off every call, and held under the SHA-256 of that text.
 
+This ranking in the process stands in for the storage's index. It goes once the manuals of connected
+servers are stored as entries of the root storage, as those at ``/bin`` are, and ranked with them.
+
 ```python
 facts = manual_facts("count - count the words of a file\\n")
 index = build_term_index((Path("/bin/count"),), (facts,))
