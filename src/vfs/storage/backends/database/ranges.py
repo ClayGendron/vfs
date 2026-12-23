@@ -39,7 +39,7 @@ measured to plan badly, so it is not offered.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import (
     ARRAY,
@@ -146,7 +146,10 @@ def hole_free(path: ColumnElement[Any], holes: Pieces, profile: DialectProfile) 
 
 
 _FULL_PIECES_TUPLE: tuple[tuple[str, ...], tuple[tuple[str, str], ...]] = (("/",), (("/", "0"),))
-_INLINE_OPEN_LIMIT = 8
+
+# Open ranges spelled out as path comparisons, two binds each; past it they ride an unpacked list,
+# so neither the statement's text nor its binds grow with the grants.
+_INLINE_OPEN_LIMIT: Final = 8
 
 
 def in_pieces(path: ColumnElement[Any], found: Pieces, profile: DialectProfile) -> ColumnElement[bool]:
