@@ -166,7 +166,13 @@ def _recorded(storage: DatabaseStorage) -> list[tuple[str, Any]]:
 
     @event.listens_for(storage._host.engine.sync_engine, "before_cursor_execute")
     def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
-        sent.append((statement, parameters[0] if executemany else parameters))
+        nested = (
+            executemany
+            and isinstance(parameters, (list, tuple))
+            and bool(parameters)
+            and isinstance(parameters[0], (list, tuple, dict))
+        )
+        sent.append((statement, parameters[0] if nested else parameters))
 
     return sent
 

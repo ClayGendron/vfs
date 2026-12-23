@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import aiosqlite
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.pool import QueuePool
 
@@ -50,9 +50,10 @@ from vfs.results.kinds import ENGINE_ERROR_KEY
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import engine as engine_module
 from vfs.storage.backends.database import maintenance as maintenance_module
+from vfs.storage.backends.database.caller_rights import view_for
 from vfs.storage.backends.database.dialects import SQLITE
 from vfs.storage.backends.database.engine import STATISTICS_NAME
-from vfs.storage.backends.database.rights import Resolution, RightsCache, resolve_authority, visibility_clauses
+from vfs.storage.backends.database.rights import Resolution, RightsCache, resolve_authority
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.sync import VirtualFileSystem
 
@@ -63,6 +64,7 @@ if TYPE_CHECKING:
 LARGE_ROOTS = 400
 """The large store: 400 roots of 25 files, 11,201 entry rows, the size the research measured."""
 
+GLOB_INDEXES = (*PATH_INDEXES, "ix_vfs_entries_live_children")
 ENTRIES_ANALYZE = 'ANALYZE "main"."vfs_entries"'
 PASS_BEGIN = "BEGIN IMMEDIATE /* vfs_statistics */"
 LISTING = 'PRAGMA "main".optimize = 0x10003'
@@ -369,7 +371,7 @@ class TestPlannerStatistics:
             details = await _plan(storage, statement, parameters)
             searches += [detail for detail in details if detail.startswith("SEARCH vfs_entries")]
             assert not any("SCAN vfs_entries" in detail for detail in details), details
-        assert searches and all(any(f"INDEX {name} " in detail for name in PATH_INDEXES) for detail in searches), (
+        assert searches and all(any(f"INDEX {name} " in detail for name in GLOB_INDEXES) for detail in searches), (
             searches
         )
         assert not any("ix_vfs_entries_deleted_at" in detail or "ix_vfs_entries_kind" in detail for detail in searches)
@@ -474,7 +476,7 @@ class TestPlannerStatistics:
             for detail in await _plan(y, statement, parameters)
             if detail.startswith("SEARCH")
         ]
-        assert searches and all(any(f"INDEX {name} " in detail for name in PATH_INDEXES) for detail in searches), (
+        assert searches and all(any(f"INDEX {name} " in detail for name in GLOB_INDEXES) for detail in searches), (
             searches
         )
         for index in range(100):
@@ -1007,16 +1009,19 @@ class TestPlannerStatistics:
                 session, host.tables, host.profile, host.membership_budget, reader, RightsCache()
             )
         assert isinstance(resolved, Resolution), resolved
-        # Twenty roots compile to one clause, so the one packed group is that clause.
-        [clause] = visibility_clauses(host.tables.entry, resolved.at("read"), host.profile, host.parameter_budget) or []
-        group = str(clause.predicate.compile(dialect=host.engine.sync_engine.dialect))
+        # Twenty roots fit one row predicate, so the statement carries it once, whole.
+        row_filter = view_for(resolved, "read", host, reader, stamps=False).row_predicate()
+        assert row_filter is not None
+        # Compiled inside a read of the entries table, so its correlated subqueries render as the overlay's do.
+        within = select(host.tables.entry.c.entry_id).where(row_filter[0])
+        predicate = str(within.compile(dialect=host.engine.sync_engine.dialect)).split("\nWHERE ", 1)[1]
         selects = _recorded_selects(host.engine)
         found = await storage.grep(pattern="alpha", globs=tuple(f"{root}/**" for root in roots), authority=reader)
         assert found.success is True and len(found.rows) > 0
         overlay = [(statement, parameters) for statement, parameters in selects if "unlikely(" in statement]
         assert len(overlay) >= 1, [statement for statement, _ in selects]
         for statement, parameters in overlay:
-            assert statement.count(group) == 1, (group, statement)
+            assert statement.count(predicate) == 1, (predicate, statement)
             details = await _plan(storage, statement, parameters)
             entry_details = [detail for detail in details if "vfs_entries" in detail]
             assert entry_details, details

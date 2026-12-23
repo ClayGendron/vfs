@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pybacked::{PyBackedBytes, PyBackedStr};
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBytes, PyDict, PyString};
 
 use crate::chunk::{GRAMMAR_NAMES, split_batch};
 use crate::deadline::Deadline;
@@ -26,6 +26,7 @@ use crate::gram_fold::{
 };
 use crate::gram_plan::{MAX_CLASS_MEMBERS, MAX_VARIANT_WIDTH};
 use crate::grams::GramExtractor;
+use crate::hashing::{hash_embedding as hash_embed, hash_embedding_batch as hash_embed_batch};
 use crate::imports::python_imports_batch;
 use crate::lexical::{self, DrainedLexical, LexicalAccumulator, ScoreBlock};
 use crate::links::markdown_refs_batch;
@@ -79,6 +80,21 @@ fn gram_fold_entries() -> Vec<(u32, u32)> {
     fold_entries().to_vec()
 }
 
+/// Signed BLAKE2b feature-hash unit vector over `text`'s lexical tokens and bigrams.
+#[pyfunction]
+fn hash_embedding(py: Python<'_>, text: PyBackedStr, dimension: usize) -> PyResult<Vec<f64>> {
+    py.detach(|| hash_embed(&text, dimension)).map_err(PyValueError::new_err)
+}
+
+/// Batched `hash_embedding` over `texts`, parallelized across rayon workers off the GIL.
+#[pyfunction]
+fn hash_embedding_batch(py: Python<'_>, texts: Vec<PyBackedStr>, dimension: usize) -> PyResult<Vec<Vec<f64>>> {
+    let views: Vec<&str> = texts.iter().map(|s| &**s).collect();
+    py.detach(|| hash_embed_batch(&views, dimension)).map_err(PyValueError::new_err)
+}
+
+type PostingDbRow<'py> = (i64, u32, Bound<'py, PyBytes>, i64, u32, usize);
+
 /// Streaming posting-set builder: feed (doc_id, folded bytes) in strictly
 /// increasing doc-id order, then drain gram-ordered byte-capped batches of
 /// (gram_key, blob, doc_count) rows.
@@ -88,6 +104,18 @@ struct PostingsBuilder {
     drained: Option<DrainedPostings>,
 }
 
+impl PostingsBuilder {
+    fn ensure_drained(&mut self, py: Python<'_>) -> PyResult<&mut DrainedPostings> {
+        if self.drained.is_none() {
+            let Some(accumulator) = self.accumulator.take() else {
+                return Err(PyValueError::new_err("builder was never fed; create a fresh one"));
+            };
+            self.drained = Some(py.detach(|| accumulator.finish()));
+        }
+        Ok(self.drained.as_mut().expect("just installed"))
+    }
+}
+
 #[pymethods]
 impl PostingsBuilder {
     #[new]
@@ -95,18 +123,26 @@ impl PostingsBuilder {
         Self { accumulator: Some(PostingsAccumulator::new()), drained: None }
     }
 
-    fn add_docs(&mut self, py: Python<'_>, docs: Vec<(i64, Vec<u8>)>) -> PyResult<()> {
+    fn add_docs(&mut self, py: Python<'_>, docs: Vec<(i64, PyBackedBytes)>) -> PyResult<()> {
         let Some(accumulator) = self.accumulator.as_mut() else {
             return Err(PyValueError::new_err("builder is already draining; create a fresh one"));
         };
         py.detach(|| {
             for (doc_id, data) in &docs {
                 accumulator
-                    .add_doc(*doc_id, data)
+                    .add_doc(*doc_id, data.as_ref())
                     .map_err(|err| PyValueError::new_err(err.to_string()))?;
             }
             Ok(())
         })
+    }
+
+    fn add_raw_docs(&mut self, py: Python<'_>, docs: Vec<(i64, PyBackedStr)>) -> PyResult<()> {
+        let Some(accumulator) = self.accumulator.as_mut() else {
+            return Err(PyValueError::new_err("builder is already draining; create a fresh one"));
+        };
+        let views: Vec<(i64, &str)> = docs.iter().map(|(id, text)| (*id, &**text)).collect();
+        py.detach(|| accumulator.add_raw_docs(&views).map_err(|err| PyValueError::new_err(err.to_string())))
     }
 
     fn next_batch<'py>(
@@ -114,21 +150,40 @@ impl PostingsBuilder {
         py: Python<'py>,
         byte_cap: usize,
     ) -> PyResult<Option<Vec<(u32, Bound<'py, PyBytes>, u32)>>> {
-        if self.drained.is_none() {
-            let Some(accumulator) = self.accumulator.take() else {
-                return Err(PyValueError::new_err("builder was never fed; create a fresh one"));
-            };
-            self.drained = Some(py.detach(|| accumulator.finish()));
-        }
-        let drained = self.drained.as_mut().expect("just installed");
-        let Some(rows) = py.detach(|| drained.next_batch(byte_cap)) else {
-            return Ok(None);
-        };
-        Ok(Some(
-            rows.into_iter()
-                .map(|row| (row.gram, PyBytes::new(py, &row.blob), row.doc_count))
-                .collect(),
-        ))
+        let drained = self.ensure_drained(py)?;
+        let mut out = Vec::new();
+        let visited = drained.visit_next_batch(byte_cap, |gram, hdr, deltas, doc_count| {
+            let blob = PyBytes::new_with(py, hdr.len() + deltas.len(), |buf| {
+                buf[..hdr.len()].copy_from_slice(hdr);
+                buf[hdr.len()..].copy_from_slice(deltas);
+                Ok(())
+            })
+            .expect("bytes allocation");
+            out.push((gram, blob, doc_count));
+        });
+        Ok(visited.then_some(out))
+    }
+
+    fn next_posting_rows<'py>(
+        &mut self,
+        py: Python<'py>,
+        epoch: i64,
+        encoding: i64,
+        byte_cap: usize,
+    ) -> PyResult<Option<Vec<PostingDbRow<'py>>>> {
+        let drained = self.ensure_drained(py)?;
+        let mut out = Vec::new();
+        let visited = drained.visit_next_batch(byte_cap, |gram, hdr, deltas, doc_count| {
+            let blob_len = hdr.len() + deltas.len();
+            let blob = PyBytes::new_with(py, blob_len, |buf| {
+                buf[..hdr.len()].copy_from_slice(hdr);
+                buf[hdr.len()..].copy_from_slice(deltas);
+                Ok(())
+            })
+            .expect("bytes allocation");
+            out.push((epoch, gram, blob, encoding, doc_count, blob_len));
+        });
+        Ok(visited.then_some(out))
     }
 }
 
@@ -527,9 +582,12 @@ fn lexical_casefolds() -> Vec<(u32, &'static str)> {
     lexical::casefolds().to_vec()
 }
 
-/// The Python shapes of a summary row and a block row.
-type SummaryTuple<'py> = (String, u32, f64, f64, Bound<'py, PyBytes>);
-type BlockTuple<'py> = (String, u32, u32, Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>);
+/// The Python shapes of a summary row, a block row, and their epoch-prefixed DB tuples.
+type SummaryTuple<'py> = (Bound<'py, PyString>, u32, f64, f64, Bound<'py, PyBytes>);
+type BlockTuple<'py> = (Bound<'py, PyString>, u32, u32, Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>);
+type SummaryDbRow<'py> = (i64, Bound<'py, PyString>, u32, f64, f64, Bound<'py, PyBytes>);
+type BlockDbRow<'py> =
+    (i64, Bound<'py, PyString>, u32, u32, Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>);
 
 /// Streaming lexical builder: feed `(doc_id, text)` in strictly increasing
 /// doc-id order (each call returns the docs' token counts), `finish` for
@@ -599,31 +657,65 @@ impl LexicalBuilder {
 
     fn next_df_batch<'py>(&mut self, py: Python<'py>, row_cap: usize) -> Option<Vec<SummaryTuple<'py>>> {
         let drained = self.sealed(py);
-        let rows = py.detach(|| drained.next_df_batch(row_cap))?;
-        Some(
-            rows.into_iter()
-                .map(|row| (row.term, row.df, row.idf, row.max_weight, PyBytes::new(py, &row.blocks)))
-                .collect(),
-        )
+        let mut out = Vec::new();
+        let visited = drained.visit_next_df(row_cap, |term, df, idf, max_weight, blocks| {
+            out.push((PyString::new(py, term), df, idf, max_weight, PyBytes::new(py, blocks)));
+        });
+        visited.then_some(out)
+    }
+
+    fn next_df_rows<'py>(&mut self, py: Python<'py>, epoch: i64, row_cap: usize) -> Option<Vec<SummaryDbRow<'py>>> {
+        let drained = self.sealed(py);
+        let mut out = Vec::new();
+        let visited = drained.visit_next_df(row_cap, |term, df, idf, max_weight, blocks| {
+            out.push((epoch, PyString::new(py, term), df, idf, max_weight, PyBytes::new(py, blocks)));
+        });
+        visited.then_some(out)
     }
 
     fn next_batch<'py>(&mut self, py: Python<'py>, row_cap: usize) -> Option<Vec<BlockTuple<'py>>> {
         let drained = self.sealed(py);
-        let rows = py.detach(|| drained.next_batch(row_cap))?;
-        Some(
-            rows.into_iter()
-                .map(|row| {
-                    (
-                        row.term,
-                        row.block_no,
-                        row.doc_count,
-                        PyBytes::new(py, &row.doc_ids),
-                        PyBytes::new(py, &row.tfs),
-                        PyBytes::new(py, &row.dls),
-                    )
-                })
-                .collect(),
-        )
+        let mut out = Vec::new();
+        let visited = drained.visit_next_blocks(row_cap, |term, block_no, doc_count, hdr, ids, tfs, dls| {
+            let doc_ids = PyBytes::new_with(py, hdr.len() + ids.len(), |buf| {
+                buf[..hdr.len()].copy_from_slice(hdr);
+                buf[hdr.len()..].copy_from_slice(ids);
+                Ok(())
+            })
+            .expect("bytes allocation");
+            out.push((
+                PyString::new(py, term),
+                block_no,
+                doc_count,
+                doc_ids,
+                PyBytes::new(py, tfs),
+                PyBytes::new(py, dls),
+            ));
+        });
+        visited.then_some(out)
+    }
+
+    fn next_block_rows<'py>(&mut self, py: Python<'py>, epoch: i64, row_cap: usize) -> Option<Vec<BlockDbRow<'py>>> {
+        let drained = self.sealed(py);
+        let mut out = Vec::new();
+        let visited = drained.visit_next_blocks(row_cap, |term, block_no, doc_count, hdr, ids, tfs, dls| {
+            let doc_ids = PyBytes::new_with(py, hdr.len() + ids.len(), |buf| {
+                buf[..hdr.len()].copy_from_slice(hdr);
+                buf[hdr.len()..].copy_from_slice(ids);
+                Ok(())
+            })
+            .expect("bytes allocation");
+            out.push((
+                epoch,
+                PyString::new(py, term),
+                block_no,
+                doc_count,
+                doc_ids,
+                PyBytes::new(py, tfs),
+                PyBytes::new(py, dls),
+            ));
+        });
+        visited.then_some(out)
     }
 }
 
@@ -882,6 +974,8 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vector_topk, m)?)?;
     m.add_function(wrap_pyfunction!(centrality_prior, m)?)?;
     m.add_function(wrap_pyfunction!(glob_set, m)?)?;
+    m.add_function(wrap_pyfunction!(hash_embedding, m)?)?;
+    m.add_function(wrap_pyfunction!(hash_embedding_batch, m)?)?;
     m.add_function(wrap_pyfunction!(line_diff_stats, m)?)?;
     m.add_function(wrap_pyfunction!(line_diff_stats_batch, m)?)?;
     m.add_class::<PostingsBuilder>()?;

@@ -1248,7 +1248,7 @@ async def test_a_script_of_a_bare_line_takes_no_place_of_lines(monkeypatch: pyte
 
 
 async def test_a_script_run_counts_the_statements_of_one_read() -> None:
-    """For a named caller on a warm storage, exec issues one read's three statements and the line's three."""
+    """For a named caller on a warm storage, exec issues one read's two statements and the line's two."""
     storage = InMemoryStorage()
     fs = AsyncVirtualFileSystem(storage=storage, log=False)
     try:
@@ -1263,7 +1263,7 @@ async def test_a_script_run_counts_the_statements_of_one_read() -> None:
         ran = await fs.exec("/noop.sh", authority=ANN)
         assert (ran.success, ran.exit_code) == (True, 0)
         # The script's line asks the rights of every word once, as every named caller's line does.
-        assert len(stmts.verbs()) == 6, stmts.verbs()
+        assert len(stmts.verbs()) == 4, stmts.verbs()
     finally:
         await fs.close()
 

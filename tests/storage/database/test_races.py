@@ -2475,7 +2475,7 @@ class TestRightsAtCommit:
                     sqlalchemy_event.remove(listen, "before_cursor_execute", record)
                 refused = [(ErrorKind.permission_denied, "/dst/c/d0")]
                 assert [_kinds_and_paths(result) for result in results] == [refused, refused]
-                assert counts == [4, 4]
+                assert counts == [3, 3]
                 await _audit(storage)
                 return
             await dest_world(storage)

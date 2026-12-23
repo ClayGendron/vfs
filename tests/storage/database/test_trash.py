@@ -630,7 +630,7 @@ class TestWriteAtADeletedPath:
 
         def record(conn, cursor, statement, parameters, context, executemany) -> None:
             upper = statement.lstrip().upper()
-            if upper.startswith("SELECT") and "vfs_content" in statement and "vfs_blobs" in statement:
+            if upper.startswith("SELECT") and "FROM vfs_content" in statement:
                 reads.append(statement)
 
         event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
@@ -1281,7 +1281,7 @@ class TestScale:
         moved = await counted(lambda: fs.move("/m0", "/m0-moved", authority=system))
         # A directory's move ends with one seek for a live row beneath its old path; a file restore skips set updates.
         # Each named delete/restore adds 3 inserts (vfs_trash_history, subjects, entries); non-replacing move adds 0.
-        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (17, 13, 17, 13, 13, 14, 19)
+        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (15, 11, 15, 11, 12, 12, 19)
         await fs.close()
 
     async def test_a_batch_of_targets_deletes_and_restores_in_a_flat_number_of_statements(self, tmp_path) -> None:
@@ -1421,7 +1421,7 @@ class TestScale:
         finally:
             event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
         assert [(str(row.path), row.kind) for row in listed.rows] == [("/.vfs/trash/d/e", "directory")]
-        beneath = [(sql, params) for sql, params in statements if sql.startswith("WITH doors")]
+        beneath = [(sql, params) for sql, params in statements if "vfs_entries" in sql and "path >" in sql]
         assert len(beneath) == 2
         async with storage._host.engine.connect() as conn:
             for sql, params in beneath:
@@ -2132,8 +2132,8 @@ class TestDestroyAndRestoreJudgements:
         assert [e.kind for e in proof_ten.errors] == [ErrorKind.not_found] * 10
         proof_ten_count = len(statements.verbs())
 
-        assert proof_one_count == 9
-        assert proof_ten_count == 45
+        assert proof_one_count == 8
+        assert proof_ten_count == 44
         assert proof_ten_count - proof_one_count == 36
         assert proof_one_count == verb_one_count - 2
         await storage.close()

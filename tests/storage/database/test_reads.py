@@ -14,6 +14,7 @@ import random
 import re
 import sqlite3
 import threading
+from contextlib import asynccontextmanager, closing
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -27,6 +28,7 @@ from tests.support.database_helpers import _SqliteError, _url, begin_as_writer, 
 from tests.support.loop_ticks import LoopTicker
 from tests.support.oracles import glob as glob_oracle
 from tests.support.plan_store import PATH_INDEXES, reads_a_root
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import is_statistics_statement
 from vfs import AsyncVirtualFileSystem
 from vfs import deadline as deadline_module
@@ -67,9 +69,11 @@ from vfs.storage.grants import LEVEL_RANK
 from vfs.vid import VidMint
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import AsyncGenerator, Sequence
 
     from vfs.results import Rows
+
+SYSTEM = Authority.system()
 
 # ---------------------------------------------------------------------------
 # Read family + glob — seeded directly through Core (writes land later)
@@ -1792,6 +1796,10 @@ async def test_glob_wall_cut_never_leaks_hidden_live_or_trashed_path_in_next_aft
         doomed = [Path(f"/tenant_b/gone{i}.txt") for i in range(6)]
         assert (await storage.delete(paths=doomed, authority=system)).success is True
 
+        # Under range pushdown, hidden non-road directories still pass SQL for road checks and are rejected in Python.
+        extra_dirs = [Entry(path=Path(f"/tenant_b/dir{i}/hidden.txt"), content="d") for i in range(6)]
+        assert (await storage.write(entries=extra_dirs, parents=True, authority=system)).success is True
+
         real_judge = reads_module.judge_rows
         calls = [0]
 
@@ -1802,6 +1810,20 @@ async def test_glob_wall_cut_never_leaks_hidden_live_or_trashed_path_in_next_aft
             return await real_judge(executor, gates, rows, deadline=deadline)
 
         monkeypatch.setattr(reads_module, "judge_rows", cut_on_second_round)
+
+        # Case 0: SQLite range pushdown with hidden non-road directories — must not leak /tenant_b/dir*.
+        calls[0] = 0
+        dir_probe = await storage.glob(
+            patterns=("**",), kind="directory", after=Path("/tenant_b/"), limit=1, authority=bob
+        )
+        assert dir_probe.success is True
+        assert dir_probe.rows == ()
+        assert dir_probe.next_after is None
+        assert [e.kind for e in dir_probe.warnings] == [ErrorKind.truncated]
+
+        # Generic floor (no range source): hidden live and trashed files both reach Round 2 before the cut.
+        no_range = replace(SQLITE, range_source=None)
+        monkeypatch.setattr(EngineHost, "profile", property(lambda _self: no_range))
 
         # Case 1: zero visible rows past after=/tenant_b/ — must not leak /tenant_b/secret*.txt.
         calls[0] = 0
@@ -1978,5 +2000,179 @@ async def test_trashed_scan_arms_are_charged_the_newest_row_binds(tmp_path, monk
         arms = [sum(1 for p in params if isinstance(p, str) and p.endswith("/%.e0")) for params in scans]
         assert max(arms) == charged, (arms, charged)
         assert max(len(params) for params in scans) <= budget
+    finally:
+        await storage.close()
+
+
+async def test_glob_direct_child_parent_and_no_visibility_pushdown(tmp_path) -> None:
+    """Direct-child globs seek parent_id, and a partial view's candidates pass the view in app code."""
+    system = Authority.system()
+    bob = Authority.of(Principal("bob"))
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        entries = [
+            Entry(path=Path("/users/alice/a.txt"), content="a"),
+            Entry(path=Path("/users/bob/b.txt"), content="b"),
+            Entry(path=Path("/users/carol/c.txt"), content="c"),
+            Entry(path=Path("/users/root.txt"), content="r"),
+        ]
+        assert (await storage.write(entries=entries, parents=True, authority=system)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=system)).success is True
+        assert (await storage.grant(path=Path("/users/bob"), principal="bob", level="read", authority=system)).success
+
+        # Direct-child glob "/users/*" seeks parent_id via live parent lookup and never matches nested files.
+        recorded = _recorded(storage)
+        direct = await storage.glob(patterns=("/users/*",), authority=system)
+        assert direct.success is True
+        assert sorted(str(r.path) for r in direct.rows) == [
+            "/users/alice",
+            "/users/bob",
+            "/users/carol",
+            "/users/root.txt",
+        ]
+        selects = [sql for sql, _ in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
+        assert any("parent_id =" in sql for sql in selects)
+
+        # A partial view judges each candidate in app code: no visibility predicate rides the statements.
+        recorded = _recorded(storage)
+        partial = await storage.glob(patterns=("/users/**",), kind="file", authority=bob)
+        assert partial.success is True
+        assert [str(r.path) for r in partial.rows] == ["/users/bob/b.txt"]
+        selects = [sql for sql, _ in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
+        assert selects and all("json_each" not in sql for sql in selects)
+    finally:
+        await storage.close()
+
+
+async def test_glob_character_class_tail_matching_separator_skips_parent_id_shortcut(tmp_path) -> None:
+    """Guards: _direct_child_parent restricting class-bearing tails ([!x], [.-0], [z-a!]) that can match '/'."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        entries = [
+            Entry(path=Path("/users/a/b"), content="lantern dot"),
+            Entry(path=Path("/users/a/b.txt"), content="lantern txt"),
+        ]
+        assert (await storage.write(entries=entries, parents=True)).success is True
+        # The patterns that open with a wildcard are the ones only the class check keeps off the parent's children.
+        for pattern, expected in (
+            ("/users/a[!x]b", "/users/a/b"),
+            ("/users/a[.-0]b", "/users/a/b"),
+            ("/users/a[z-a!]b", "/users/a/b"),
+            ("/users/?[!x]b", "/users/a/b"),
+            ("/users/*[!x]b.txt", "/users/a/b.txt"),
+        ):
+            recorded = _recorded(storage)
+            found = await storage.glob(patterns=(pattern,))
+            assert found.success is True, pattern
+            assert [str(r.path) for r in found.rows] == [expected], pattern
+            selects = [sql for sql, _ in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
+            assert selects and all("parent_id =" not in sql for sql in selects), pattern
+
+        pattern = "/users/*[!x]b.txt"
+        grepped = await storage.grep(pattern="lantern", globs=(pattern,))
+        assert grepped.success is True
+        assert [str(r.path) for r in grepped.rows] == ["/users/a/b.txt"]
+        searched = await storage.search(query="lantern", globs=(pattern,))
+        assert searched.success is True
+        assert [str(r.path) for r in searched.rows] == ["/users/a/b.txt"]
+    finally:
+        await storage.close()
+
+
+async def test_a_glob_with_a_literal_prefix_reads_the_matches_not_the_directory(tmp_path: Any) -> None:
+    """Guards: a literal-prefix glob read through the parent's children, every child of a wide directory walked.
+
+    The same five matches sit in a directory of 200 children and one of 2,000: the virtual-machine steps of the
+    glob's statement must not grow with the directory.
+    """
+    url = _url(tmp_path)
+    storage = DatabaseStorage(url=url)
+    entries = [Entry(path=Path(f"/w{size}/f{n:05d}.txt"), content="x") for size in (200, 2_000) for n in range(size)]
+    entries += [Entry(path=Path(f"/w{size}/target_{k}.txt"), content="x") for size in (200, 2_000) for k in range(5)]
+    assert (await storage.write(entries=entries, parents=True)).success is True
+    captured: list[tuple[str, Any]] = []
+
+    def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+        if "LIKE" in statement:
+            captured.append((statement, parameters))
+
+    event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
+    steps = []
+    try:
+        for size in (200, 2_000):
+            captured.clear()
+            result = await storage.glob(patterns=(f"/w{size}/target_*",))
+            assert len(result.rows) == 5, result.errors
+            [(statement, parameters)] = captured
+            steps.append(_sqlite_steps(url, statement, parameters))
+    finally:
+        event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
+        await storage.close()
+    assert steps[1] <= 2 * steps[0], steps
+
+
+def _sqlite_steps(url: str, sql: str, parameters: Any) -> int:
+    """Virtual-machine steps *sql* takes on the file *url* names, under the session's own LIKE setting."""
+    ticks = [0]
+
+    def tick() -> int:
+        ticks[0] += 1
+        return 0
+
+    with closing(sqlite3.connect(url.split("///", 1)[1])) as connection:
+        connection.execute("PRAGMA case_sensitive_like = ON")
+        connection.set_progress_handler(tick, 1)
+        connection.execute(sql, parameters).fetchall()
+    return ticks[0]
+
+
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+async def test_a_partial_callers_glob_sends_the_same_statements_whatever_the_grants_held_elsewhere(
+    env_var: str | None,
+) -> None:
+    """Guards: the caller's grant list bound into every glob statement, bytes that grow with grants never read.
+
+    Two callers read the same directory through the same grant; one also holds 200 grants elsewhere. Each
+    candidate passes the view in app code, so the glob's statements bind the same values for both.
+    """
+    async with _engine_leg(env_var) as storage:
+        files = [Entry(path=Path(f"/d/f{n:02d}.txt"), content="x") for n in range(10)]
+        files += [Entry(path=Path(f"/o/g{n:03d}.txt"), content="x") for n in range(200)]
+        assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        for who, extra in (("few", 0), ("many", 200)):
+            for path in ["/d", *(f"/o/g{n:03d}.txt" for n in range(extra))]:
+                granted = await storage.grant(path=Path(path), principal=who, level="read", authority=SYSTEM)
+                assert granted.success is True, granted.errors
+        sent: dict[str, list[Any]] = {"few": [], "many": []}
+        bound: list[list[Any]] = []
+
+        def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+            if bound and ("LIKE" in statement or "parent_id" in statement):
+                bound[-1].append(parameters)
+
+        for who in ("few", "many"):
+            authority = Authority.of(Principal(who))
+            assert len((await storage.glob(patterns=("/d/*.txt",), authority=authority)).rows) == 10
+            bound.append(sent[who])
+            event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
+            try:
+                assert len((await storage.glob(patterns=("/d/*.txt",), authority=authority)).rows) == 10
+            finally:
+                event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
+                bound.clear()
+        assert sent["few"] and len(repr(sent["many"])) == len(repr(sent["few"]))
+
+
+@asynccontextmanager
+async def _engine_leg(env_var: str | None) -> AsyncGenerator[DatabaseStorage]:
+    """A fresh storage on SQLite in memory, or on the server *env_var* names."""
+    if env_var is not None:
+        async with server_storage(env_var) as storage:
+            yield storage
+        return
+    storage = InMemoryStorage()
+    try:
+        yield storage
     finally:
         await storage.close()

@@ -26,10 +26,22 @@ so the loop keeps serving while it runs.
 
 from __future__ import annotations
 
+import json
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
-from sqlalchemy import and_, func, insert, or_, select, tuple_
+from sqlalchemy import (
+    ARRAY,
+    Text,
+    and_,
+    any_,
+    bindparam,
+    func,
+    insert,
+    or_,
+    select,
+    tuple_,
+)
 
 from vfs.batching import ByteBatcher
 from vfs.models.lexical import (
@@ -43,11 +55,13 @@ from vfs.models.lexical import (
     score_blocks,
     select_blocks,
 )
+from vfs.models.rows import LEX_DOCS_ENTRY_INDEX
 from vfs.native import extension
 from vfs.offload import call_offloaded
-from vfs.storage.backends.database.bulk import bulk_insert
+from vfs.storage.backends.database.bulk import bulk_insert_tuples
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import live_chunks, membership
+from vfs.storage.backends.database.ranges import pinned_join
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS
 
 if TYPE_CHECKING:
@@ -71,7 +85,11 @@ _TOKENIZE_BATCH_BYTES: Final = 4 * 1024 * 1024
 _LEXICAL_INSERT_ROWS: Final = 20_000
 
 # Chunk rows per keyset page of the build's scan (a page is one round trip).
-_SCAN_PAGE_ROWS: Final = 256
+_SCAN_PAGE_ROWS: Final = 4_096
+
+_DOC_COLUMNS: Final = ("epoch", "chunk_id", "entry_id", "dl")
+_DF_COLUMNS: Final = ("epoch", "term", "df", "idf", "max_weight", "blocks")
+_BLOCK_COLUMNS: Final = ("epoch", "term", "block_no", "doc_count", "doc_ids", "tfs", "dls")
 
 HEAD_BLOCKS: Final = 8
 """Blocks per term fetched in round one — a term of ≤ 1,024 postings is complete there."""
@@ -175,13 +193,25 @@ async def build_lexical_delta(
     vocabulary = await call_offloaded(executor, builder.vocabulary)
     in_base: dict[str, float] = {}
     for probe in chunked([term for term, _count in vocabulary], membership_budget):
-        lookup = select(df.c.term, df.c.idf).where(df.c.epoch == base, membership(df.c.term, probe, profile))
-        in_base.update((row.term, row.idf) for row in await session.execute(lookup))
+        lookup = _base_term_idfs_stmt(df, base, probe, profile)
+        in_base.update((term, term_idf) for term, term_idf in await session.execute(lookup))
     idfs = [in_base[term] if term in in_base else idf(count, corpus.n_docs + fed) for term, count in vocabulary]
     n_docs, avg_dl = await call_offloaded(executor, partial(builder.finish_under, corpus.avg_dl, idfs))
     row = {"epoch": epoch, "n_docs": n_docs, "avg_dl": avg_dl, "k1": corpus.k1, "b": corpus.b}
     await session.execute(insert(stats), [row])
     await _drained(session, tables, epoch, executor, builder)
+
+
+def _base_term_idfs_stmt(df: Table, base: int, probe: Sequence[str], profile: DialectProfile) -> Select[Any]:
+    """Single-bind base-epoch IDF probe using the dialect's range source, or ``IN`` on the generic floor."""
+    if profile.range_source == "unnest":
+        terms_param = bindparam("probe_terms", list(probe), type_=ARRAY(Text))
+        return select(df.c.term, df.c.idf).where(df.c.epoch == base, df.c.term == any_(terms_param))
+    if profile.range_source == "json_each":
+        u_rows = func.json_each(json.dumps(list(probe))).table_valued("value", name="t_ids")
+        on = and_(df.c.epoch == base, df.c.term == u_rows.c.value)
+        return select(df.c.term, df.c.idf).select_from(pinned_join(u_rows, df, on, profile))
+    return select(df.c.term, df.c.idf).where(df.c.epoch == base, membership(df.c.term, probe, profile))
 
 
 def lexical_scan_page(tables: VFSTables, *, after: int) -> Select[Any]:
@@ -447,13 +477,13 @@ async def _chunk_batches(
     batcher: ByteBatcher[tuple[int, str, str]] = ByteBatcher(_doc_size, _TOKENIZE_BATCH_BYTES)
     last = 0
     while page := (await session.execute(lexical_scan_page(tables, after=last))).all():
-        for row in page:
-            if row.entry_id not in covered:
+        for chunk_id, entry_id, content in page:
+            if entry_id not in covered:
                 continue
-            full = batcher.add((row.id, row.entry_id, row.content))
+            full = batcher.add((chunk_id, entry_id, content))
             if full is not None:
                 yield full
-        last = page[-1].id
+        last = page[-1][0]
     final = batcher.flush()
     if final is not None:
         yield final
@@ -467,8 +497,8 @@ async def _posted_batches(
     batcher: ByteBatcher[tuple[int, str, str]] = ByteBatcher(_doc_size, _TOKENIZE_BATCH_BYTES)
     for page in chunked(ids, membership_budget):
         stmt = select(chunks.c.id, chunks.c.entry_id, chunks.c.content).where(membership(chunks.c.id, page, profile))
-        for row in (await session.execute(stmt.order_by(chunks.c.id))).all():
-            full = batcher.add((row.id, row.entry_id, row.content))
+        for chunk_id, entry_id, content in (await session.execute(stmt.order_by(chunks.c.id))).all():
+            full = batcher.add((chunk_id, entry_id, content))
             if full is not None:
                 yield full
     final = batcher.flush()
@@ -490,11 +520,10 @@ async def _fed(
         docs = [(chunk_id, content) for chunk_id, _entry_id, content in batch]
         lengths = await call_offloaded(executor, partial(builder.add_docs, docs))
         rows = [
-            {"epoch": epoch, "chunk_id": chunk_id, "entry_id": entry_id, "dl": dl}
-            for (chunk_id, entry_id, _content), dl in zip(batch, lengths, strict=True)
+            (epoch, chunk_id, entry_id, dl) for (chunk_id, entry_id, _content), dl in zip(batch, lengths, strict=True)
         ]
         for page in chunked(rows, _LEXICAL_INSERT_ROWS):
-            await bulk_insert(session, tables.lex_docs, list(page))
+            await bulk_insert_tuples(session, tables.lex_docs, _DOC_COLUMNS, list(page))
         fed += len(batch)
     return fed
 
@@ -503,46 +532,18 @@ async def _drained(
     session: AsyncSession, tables: VFSTables, epoch: int, executor: Executor, builder: LexicalBuilder
 ) -> None:
     """The finished builder's summary rows, then its block rows, written under *epoch* in row-bounded inserts."""
-    while (summaries := await call_offloaded(executor, partial(_df_rows, builder, epoch))) is not None:
-        await bulk_insert(session, tables.lex_df, summaries)
-    while (blocks := await call_offloaded(executor, partial(_block_rows, builder, epoch))) is not None:
-        await bulk_insert(session, tables.lex_postings, blocks)
+    drain_df = partial(builder.next_df_rows, epoch, _LEXICAL_INSERT_ROWS)
+    while (summaries := await call_offloaded(executor, drain_df)) is not None:
+        await bulk_insert_tuples(session, tables.lex_df, _DF_COLUMNS, summaries)
+    drain_blocks = partial(builder.next_block_rows, epoch, _LEXICAL_INSERT_ROWS)
+    while (blocks := await call_offloaded(executor, drain_blocks)) is not None:
+        await bulk_insert_tuples(session, tables.lex_postings, _BLOCK_COLUMNS, blocks)
 
 
 def _doc_size(doc: tuple[int, str, str]) -> int:
     """The tokenize batcher's metering: content length, chars as byte proxy."""
     _chunk_id, _entry_id, content = doc
     return len(content)
-
-
-def _df_rows(builder: LexicalBuilder, epoch: int) -> list[dict[str, object]] | None:
-    """The next batch of summary rows as insert rows — a drain's CPU, off the loop."""
-    batch = builder.next_df_batch(_LEXICAL_INSERT_ROWS)
-    if batch is None:
-        return None
-    return [
-        {"epoch": epoch, "term": term, "df": df, "idf": idf, "max_weight": max_weight, "blocks": blocks}
-        for term, df, idf, max_weight, blocks in batch
-    ]
-
-
-def _block_rows(builder: LexicalBuilder, epoch: int) -> list[dict[str, object]] | None:
-    """The next batch of block rows as insert rows — a drain's CPU, off the loop."""
-    batch = builder.next_batch(_LEXICAL_INSERT_ROWS)
-    if batch is None:
-        return None
-    return [
-        {
-            "epoch": epoch,
-            "term": term,
-            "block_no": block_no,
-            "doc_count": doc_count,
-            "doc_ids": doc_ids,
-            "tfs": tfs,
-            "dls": dls,
-        }
-        for term, block_no, doc_count, doc_ids, tfs, dls in batch
-    ]
 
 
 def _packed_arms(
@@ -571,7 +572,8 @@ async def _visible_corpus(
     """``(chunk count, total length)`` over the live set's chunks whose entry the view admits.
 
     One aggregate over the chunks joined to the visible entries where the
-    dialect joins a range list; otherwise one aggregate when the
+    dialect joins a range list, driven from the visible set so the docs are
+    sought in proportion to what the caller sees; otherwise one aggregate when the
     predicate fits one statement, or each clause's rows read and
     deduplicated here, since clauses overlap and a per-clause count
     would double one. Each runs once per slice of the live set, summed.
@@ -580,14 +582,17 @@ async def _visible_corpus(
     aggregate = (func.count(), func.coalesce(func.sum(docs.c.dl), 0))
     visible = view.entries()
     joined = docs.join(entry, entry.c.entry_id == docs.c.entry_id)
-    clauses = view.clauses() or []
+    clauses = [] if visible is not None else view.clauses() or []
     fields = (docs.c.chunk_id, docs.c.dl, entry.c.path, *(entry.c[field] for field in sorted(RIGHTS_FIELDS)))
     count, total, lengths = 0, 0, {}
     for epochs in chunked(list(live), membership_budget):
         in_live = membership(docs.c.epoch, epochs, profile)
         if visible is not None:
-            on_visible = docs.join(visible, visible.c.entry_id == docs.c.entry_id)
+            on_visible = pinned_join(visible, docs, docs.c.entry_id == visible.c.entry_id, profile)
             stmt = select(*aggregate).select_from(on_visible).where(in_live)
+            if profile.live_index_hint is not None:
+                # Before the statistics load, SQLite reads a whole epoch per visible row; the hint holds the seek.
+                stmt = stmt.with_hint(docs, profile.live_index_hint.format(index=LEX_DOCS_ENTRY_INDEX), profile.name)
         elif len(clauses) == 1:
             stmt = select(*aggregate).select_from(joined).where(in_live, clauses[0].predicate)
         else:

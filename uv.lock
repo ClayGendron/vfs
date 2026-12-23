@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
@@ -4595,7 +4595,7 @@ requires-dist = [
     { name = "python-pptx", marker = "extra == 'pptx'", specifier = ">=1.0" },
     { name = "python-ulid", specifier = ">=3.1.0" },
     { name = "pyyaml", specifier = ">=6.0.3" },
-    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.46" },
+    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.46,<2.1" },
     { name = "sqlite-vec", specifier = ">=0.1.6" },
     { name = "unidiff", specifier = ">=0.7" },
     { name = "vfs-py", extras = ["openai", "langchain", "embed-local", "postgres", "documents", "mcp"], marker = "extra == 'all'" },

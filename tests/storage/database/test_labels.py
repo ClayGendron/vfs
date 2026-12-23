@@ -48,6 +48,7 @@ from vfs.storage.backends.database.labels import (
     posture_beneath,
     rebuild_labels,
     relabel_spans,
+    remember_postures,
     watch_postures,
 )
 from vfs.storage.backends.database.revision import bump_revision, hold_revision, read_revision
@@ -686,3 +687,15 @@ async def test_destroy_trash_path_refuses_during_inflight_lowered_posture_for_na
         assert survived.success is True and survived.rows[0].content == "s"
     finally:
         await storage.close()
+
+
+async def test_remember_postures_fetches_only_uncached_prefixes(storage: InMemoryStorage) -> None:
+    """Partial prefix cache hits fetch missing deeper prefixes and merge them cleanly."""
+    assert (await storage.set_posture(path=Path("/"), posture="read", authority=SYSTEM)).success is True
+    assert (await storage.set_posture(path=Path("/a/b"), posture="none", authority=SYSTEM)).success is True
+    host = storage._host
+    async with host.session_factory() as session:
+        await watch_postures(session, host.tables)
+        remember_postures(session, {"/", "/a"}, {"/": "read"})
+        labels = await labels_for(session, host.tables, host.profile, host.membership_budget, ["/a/b/c.txt"])
+    assert labels == {"/a/b/c.txt": LEVEL_RANK["none"]}

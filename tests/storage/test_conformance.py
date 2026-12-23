@@ -22,15 +22,17 @@ residue on an ephemeral-data stack, cleared by ``compose down``.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import os
 import shutil
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
 import pytest
-from sqlalchemy import event, func, inspect, select, text
+from sqlalchemy import event, func, insert, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.schema import CreateIndex
@@ -51,13 +53,13 @@ from tests.support.partial_callers import BOB, SYSTEM
 from tests.support.plan_store import PlanBackend
 from tests.support.replay_contract import ReplayContract
 from tests.support.server_schemas import DRIVER_LEGS, server_storage
-from tests.support.statements import is_statistics_statement
+from tests.support.statements import is_statistics_statement, recorded
 from tests.support.storage_contract import StorageContract
 from tests.support.tool_entries_contract import ToolEntriesContract
 from tests.support.vid_contract import VidContract
 from vfs.authority import Authority, Principal
 from vfs.embedding import HashEmbeddingProvider
-from vfs.models import Entry
+from vfs.models import Edge, Entry
 from vfs.models.rows import LIVE_CHILDREN_INDEX, LIVE_NAME_INDEX
 from vfs.paths import Path
 from vfs.results import ErrorKind
@@ -66,6 +68,7 @@ from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database.bulk import bulk_insert, bulk_insert_mode
 from vfs.storage.backends.database.dialects import PGVECTOR_ITERATIVE_SCAN
 from vfs.storage.backends.database.embed import unit_vector
+from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.segments import path_segments
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
@@ -411,7 +414,13 @@ def _inserts(storage: DatabaseStorage, tables: tuple[Table, ...]) -> _Inserts:
         for table in tables:
             if statement.startswith(f"INSERT INTO {table.fullname} "):
                 inserts.pages[table.name] += 1
-                binds = max(len(row) for row in parameters) if executemany else len(parameters or ())
+                nested = (
+                    executemany
+                    and isinstance(parameters, (list, tuple))
+                    and bool(parameters)
+                    and isinstance(parameters[0], (list, tuple, dict))
+                )
+                binds = max(len(row) for row in parameters) if nested else len(parameters or ())
                 inserts.widest = max(inserts.widest, binds)
 
     return inserts
@@ -925,6 +934,8 @@ DUPLICATES: Final = 300
 
 DUPLICATED_BODY: Final = "w001 w002 w003 w004 w005"
 
+CAROL: Final = Authority.of(Principal("carol"))
+
 Captured = tuple[str, Any, tuple[str, ...]]
 """A vector statement as the driver received it, its parameters, and the ``SET LOCAL`` settings run before it."""
 
@@ -982,6 +993,27 @@ async def _explain(storage: DatabaseStorage, captured: Captured, *, extra: tuple
     return (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
 
 
+async def _bulk_grants(storage: DatabaseStorage, principal: str, paths: list[str]) -> None:
+    """``read`` on each of *paths* for *principal*: rows for all but the last, the verb for the last."""
+    now = datetime.now(UTC)
+    rows = [
+        {
+            "principal_id": principal,
+            "path_prefix": p,
+            "level": "read",
+            "granted_by": "system",
+            "granted_at": now,
+            "revision": 1,
+        }
+        for p in paths[:-1]
+    ]
+    if rows:
+        async with storage._host.session_factory() as session, session.begin():
+            await session.execute(storage._host.tables.grants.insert(), rows)
+    granted = await storage.grant(path=Path(paths[-1]), principal=principal, level="read", authority=SYSTEM)
+    assert granted.success is True, granted.errors
+
+
 def _nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
     return [node, *(found for child in node.get("Plans", ()) for found in _nodes(child))]
 
@@ -1033,6 +1065,27 @@ class TestPostgresVectorPlan:
             faults += [_unbounded_sorts(await _explain(wide, one, extra=INDEX_SCANS_OFF)) for one in found]
         assert len(faults) == 5
         assert faults == [[]] * 5, faults
+
+    @pytest.mark.parametrize("files", [10, 100, 1_000])
+    async def test_a_caller_of_many_single_file_grants_keeps_a_bounded_sort(self, files: int) -> None:
+        """Guards: a grant predicate the planner cannot estimate, which drove the read from every chunk in full.
+
+        Single-file grants never merge into fewer ranges, so each rung adds ranges as it adds grants. A recursive
+        walk of the row's ancestors is opaque to the planner's estimate; each clause's points and ranges are not.
+        """
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            entries = _planned_entries()
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            paths = [str(entry.path) for entry in entries[:: max(1, PLANNED_FILES // files)][:files]]
+            await _bulk_grants(storage, "carol", paths)
+            assert (await storage.rebuild()).success is True
+            async with storage._host.engine.begin() as conn:
+                await conn.exec_driver_sql("ANALYZE")
+            found = await _vector_statements(storage, [{"authority": CAROL}])
+            faults = [_unbounded_sorts(await _explain(storage, one)) for one in found]
+        assert found and faults == [[]] * len(found), faults
+        assert [statement for statement, _parameters, _settings in found if "WITH RECURSIVE" in statement] == []
 
 
 @pytest.mark.slow
@@ -1302,3 +1355,190 @@ class TestPostgresBlobColumn:
             "WHERE n.nspname = :schema AND c.relname = 'vfs_blobs' AND a.attname = 'data'",
         )
         assert (kind, storage) == ("bytea", "e")
+
+
+@pytest.mark.postgres
+class TestPostgresCallerOfManyGrants:
+    async def test_a_revoke_a_narrowed_posture_and_a_removal_show_at_once_and_no_read_waits(self) -> None:
+        """Guards a caller of many grants shown a share a committed change took away, or a read queued behind one."""
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            entries = [Entry(path=Path(f"/users/u{i:03d}/doc.txt"), content=f"needle {i}") for i in range(45)]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            host = storage._host
+            async with host.session_factory() as session, session.begin():
+                now = datetime.now(UTC)
+                rev = await bump_revision(session, host.tables)
+                await session.execute(
+                    insert(host.tables.grants),
+                    [
+                        {
+                            "principal_id": "alice",
+                            "path_prefix": f"/users/u{i:03d}/doc.txt" if i % 2 else f"/users/u{i:03d}",
+                            "level": "read",
+                            "granted_by": "system",
+                            "granted_at": now,
+                            "revision": rev,
+                        }
+                        for i in range(40)
+                    ],
+                )
+                await session.execute(
+                    insert(host.tables.principal_revisions).values(principal_id="alice", revision=rev)
+                )
+            assert (await storage.add_member(group="group:g1", member="alice", authority=SYSTEM)).success is True
+            assert (
+                await storage.grant(
+                    path=Path("/users/u042/doc.txt"), principal="group:g1", level="read", authority=SYSTEM
+                )
+            ).success is True
+            assert (
+                await storage.set_posture(path=Path("/users/u043"), posture="read", authority=SYSTEM)
+            ).success is True
+
+            alice = Authority.of(Principal("alice"))
+            listed = await storage.ls(path=Path("/users"), authority=alice)
+            assert listed.success is True and len(listed.rows) == 42
+            globbed = await storage.glob(patterns=("/users/*",), authority=alice)
+            assert [str(r.path) for r in globbed.rows] == [str(r.path) for r in listed.rows]
+            grepped = await storage.grep(pattern="needle", authority=alice)
+            assert grepped.success is True and len(grepped.rows) == 42
+
+            # A rights change left open in another transaction: every read returns while it is held.
+            async with host.session_factory() as writer_session, writer_session.begin():
+                await bump_revision(writer_session, host.tables)
+                ls_res, glob_res, read_res = await asyncio.gather(
+                    storage.ls(path=Path("/users"), authority=alice),
+                    storage.glob(patterns=("/users/*",), authority=alice),
+                    storage.read(path=Path("/users/u001/doc.txt"), authority=alice),
+                )
+                assert ls_res.success is True and glob_res.success is True and read_res.success is True
+
+            assert (await storage.revoke(path=Path("/users/u001/doc.txt"), principal="alice", authority=SYSTEM)).success
+            assert (await storage.remove_member(group="group:g1", member="alice", authority=SYSTEM)).success is True
+            assert (
+                await storage.set_posture(path=Path("/users/u043"), posture="none", authority=SYSTEM)
+            ).success is True
+            after_ls = await storage.ls(path=Path("/users"), authority=alice)
+            after_glob = await storage.glob(patterns=("/users/*",), authority=alice)
+            for shown in ({str(r.path) for r in after_ls.rows}, {str(r.path) for r in after_glob.rows}):
+                assert len(shown) == 39
+                assert shown.isdisjoint({"/users/u001", "/users/u042", "/users/u043"})
+            after_grep = await storage.grep(pattern="needle", authority=alice)
+            assert after_grep.success is True and len(after_grep.rows) == 39
+
+
+_TRAVERSE_LEGS = [
+    pytest.param("sqlite", id="sqlite"),
+    pytest.param("VFS_TEST_POSTGRES_URL", id="postgres", marks=pytest.mark.postgres),
+]
+
+# A chain a → b → c → d → e, with x → b beside it: every level of a walk from a has its own nodes.
+_CHAIN: Final = ("/t/a.md", "/t/b.md", "/t/c.md", "/t/d.md", "/t/e.md")
+
+
+def _traverse_storage(leg: str) -> AbstractAsyncContextManager[DatabaseStorage]:
+    return _closing(InMemoryStorage()) if leg == "sqlite" else _server_storage(leg)
+
+
+async def _traverse_chain(storage: DatabaseStorage) -> None:
+    paths = (*_CHAIN, "/t/x.md")
+    assert (await storage.write(entries=[Entry(path=Path(p), content="x") for p in paths], parents=True)).success
+    pairs = [*itertools.pairwise(_CHAIN), ("/t/x.md", "/t/b.md")]
+    edges = [Edge(source=Path(a), target=Path(b), edge_type="refs") for a, b in pairs]
+    assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+
+
+def _selects(statements: list[str]) -> list[str]:
+    return [sql for sql in statements if sql.lstrip().upper().startswith(("SELECT", "WITH"))]
+
+
+def _hops(statements: list[str]) -> list[str]:
+    return [sql for sql in statements if "vfs_edges" in sql and "vfs_entries" in sql]
+
+
+class TestTraverseStatements:
+    """What a walk sends, counted by the statement spy on each engine: statements and rows, never a clock."""
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_a_level_that_follows_both_directions_is_one_hop_statement(self, leg: str) -> None:
+        """Guards: the two directions of a level sent as two statements, one round trip each."""
+        async with _traverse_storage(leg) as storage:
+            await _traverse_chain(storage)
+            walked = recorded(storage)
+            answer = await storage.traverse(method="neighborhood", path=Path(_CHAIN[0]), depth=3, limit=None)
+            assert {str(node.path): node.depth for node in answer.nodes} == {
+                "/t/a.md": 0,
+                "/t/b.md": 1,
+                "/t/c.md": 2,
+                "/t/x.md": 2,
+                "/t/d.md": 3,
+            }
+            assert len(_hops(walked)) == 3
+            walked.clear()
+            met = await storage.traverse(method="meet", paths=[Path(_CHAIN[0]), Path(_CHAIN[3])], depth=None)
+            assert {str(node.path) for node in met.nodes} == set(_CHAIN[:4])
+            assert len(_hops(walked)) == 2
+            walked.clear()
+            single = await storage.traverse(method="outbound", path=Path(_CHAIN[0]), depth=3, limit=None)
+            assert len(single.nodes) == 4 and len(_hops(walked)) == 3
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_the_default_call_beside_a_much_linked_node_fetches_only_the_edges_it_has_not_seen(
+        self, leg: str
+    ) -> None:
+        """Guards: the induced fetch selecting every edge of an unexpanded node and judging the far end in Python.
+
+        The leaf's two neighbours are unexpanded; the one edge between them is the only edge the hop
+        did not see, whichever way the walk goes, and the much-linked neighbour's 200 others are not shown.
+        """
+        async with _traverse_storage(leg) as storage:
+            leaf, linked, other = "/m/leaf.md", "/m/linked.md", "/m/other.md"
+            fan = [f"/m/f{i:03d}.md" for i in range(200)]
+            entries = [Entry(path=Path(p), content="x") for p in (leaf, linked, other, *fan)]
+            assert (await storage.write(entries=entries, parents=True)).success is True
+            pairs = [(linked, leaf), (other, leaf), (linked, other), *((linked, p) for p in fan)]
+            edges = [Edge(source=Path(a), target=Path(b), edge_type="refs") for a, b in pairs]
+            assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+            for method in ("neighborhood", "inbound"):
+                shipped = _Fetched(storage)
+                try:
+                    answer = await storage.traverse(method=method, path=Path(leaf))
+                finally:
+                    shipped.close()
+                assert [str(node.path) for node in answer.nodes] == [leaf, linked, other]
+                shown = {(str(edge.source), str(edge.target)) for edge in answer.edges}
+                assert shown == {(linked, leaf), (other, leaf), (linked, other)}
+                induced = [rows for sql, rows in shipped.statements if "vfs_edges" in sql and "vfs_entries" not in sql]
+                # Either way the hop from the leaf saw its own edges; linked → other is the one left.
+                assert induced == [1], method
+                assert len(_selects([sql for sql, _rows in shipped.statements])) == 3
+
+    @pytest.mark.parametrize("leg", _TRAVERSE_LEGS)
+    async def test_a_neighborhood_walk_of_depth_three_is_five_statements(self, leg: str) -> None:
+        """Guards: a level or the induced fetch sent as one statement per direction."""
+        async with _traverse_storage(leg) as storage:
+            await _traverse_chain(storage)
+            walked = recorded(storage)
+            answer = await storage.traverse(method="neighborhood", path=Path(_CHAIN[0]), depth=3, limit=None)
+            assert len(answer.nodes) == 5 and len(answer.edges) == 4
+            assert len(_selects(walked)) == 5
+            walked.clear()
+            single = await storage.traverse(method="outbound", path=Path(_CHAIN[0]), depth=3, limit=None)
+            assert len(single.nodes) == 4 and len(_selects(walked)) == 5
+
+
+class _Fetched:
+    """The statements one storage issues and the rows each returned, recorded while open."""
+
+    def __init__(self, storage: DatabaseStorage) -> None:
+        self.statements: list[tuple[str, int]] = []
+        self._engine = storage._host.engine.sync_engine
+        event.listen(self._engine, "after_cursor_execute", self._after)
+
+    def _after(self, conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+        if not is_statistics_statement(statement):
+            self.statements.append((statement, len(getattr(cursor, "_rows", None) or ())))
+
+    def close(self) -> None:
+        event.remove(self._engine, "after_cursor_execute", self._after)

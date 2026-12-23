@@ -1,0 +1,70 @@
+### blocks=893061
+SELECT count(*) AS count_1, coalesce(sum(b9.vfs_lex_docs.dl), $1::INTEGER) AS coalesce_1 
+FROM (SELECT b9.vfs_entries.entry_id AS entry_id 
+FROM b9.vfs_entries 
+WHERE b9.vfs_entries.everyone_level >= $2::SMALLINT UNION ALL SELECT b9.vfs_entries.entry_id AS entry_id 
+FROM (SELECT b9.vfs_rights_spans.lo AS lo 
+FROM b9.vfs_rights_spans 
+WHERE b9.vfs_rights_spans.principal_id = $3::VARCHAR AND b9.vfs_rights_spans.stamp = $4::BIGINT AND b9.vfs_rights_spans.keeps_folders = $5::SMALLINT AND b9.vfs_rights_spans.level_rank = $6::SMALLINT AND b9.vfs_rights_spans.kind = $7::VARCHA
+FROM (SELECT b9.vfs_rights_spans.lo AS lo, b9.vfs_rights_spans.hi AS hi 
+FROM b9.vfs_rights_spans 
+WHERE b9.vfs_rights_spans.principal_id = $9::VARCHAR AND b9.vfs_rights_spans.stamp = $10::BIGINT AND b9.vfs_rights_spans.keeps_folders = $11::SMALLINT AND b9.vfs_rights_spans.level_rank = $12::SMALLINT AND b9.vfs_rights_spans.kind = $13::VA
+FROM unnest($14::TEXT[]) AS anon_1(value) JOIN b9.vfs_entries ON b9.vfs_entries.path = (anon_1.value COLLATE "C") AND b9.vfs_entries.owner_id = $15::VARCHAR AND b9.vfs_entries.everyone_level < $8::SMALLINT UNION ALL SELECT b9.vfs_entries.en
+FROM unnest($16::TEXT[], $17::TEXT[]) AS anon_2(lo, hi) JOIN b9.vfs_entries ON b9.vfs_entries.path > (anon_2.lo COLLATE "C") AND b9.vfs_entries.path < (anon_2.hi COLLATE "C") AND b9.vfs_entries.owner_id = $15::VARCHAR AND b9.vfs_entries.eve
+WHERE b9.vfs_lex_docs.epoch IN ($18::INTEGER)
+Finalize Aggregate  (cost=66097.44..66097.45 rows=1 width=16) (actual time=1949.610..1954.647 rows=1 loops=1)
+  Buffers: shared hit=890900 read=2161
+  ->  Gather  (cost=66097.22..66097.43 rows=2 width=16) (actual time=1949.101..1954.635 rows=3 loops=1)
+        Workers Planned: 2
+        Workers Launched: 2
+        Buffers: shared hit=890900 read=2161
+        ->  Partial Aggregate  (cost=65097.22..65097.23 rows=1 width=16) (actual time=1924.728..1924.738 rows=1 loops=3)
+              Buffers: shared hit=890900 read=2161
+              ->  Hash Join  (cost=390.99..63502.94 rows=318855 width=4) (actual time=1292.345..1924.696 rows=337 loops=3)
+                    Hash Cond: (vfs_entries.entry_id = vfs_lex_docs.entry_id)
+                    Buffers: shared hit=890900 read=2161
+                    ->  Parallel Append  (cost=0.42..51314.77 rows=255083 width=16) (actual time=1285.742..1917.926 rows=337 loops=3)
+                          Buffers: shared hit=890257 read=2161
+                          ->  Nested Loop  (cost=0.83..840.06 rows=99 width=16) (actual time=0.088..5.280 rows=1011 loops=1)
+                                Buffers: shared hit=4214
+                                ->  Index Only Scan using vfs_rights_spans_pkey on vfs_rights_spans  (cost=0.41..24.01 rows=99 width=33) (actual time=0.055..0.762 rows=1011 loops=1)
+                                      Index Cond: ((principal_id = 'g1k'::text) AND (stamp = '5'::bigint) AND (keeps_folders = '0'::smallint) AND (level_rank = '2'::smallint) AND (kind = 'pt'::text))
+                                      Heap Fetches: 1011
+                                      Buffers: shared hit=169
+                                ->  Index Scan using uq_vfs_entries_path_generation on vfs_entries  (cost=0.41..8.23 rows=1 width=39) (actual time=0.004..0.004 rows=1 loops=1011)
+                                      Index Cond: ((path)::text = (vfs_rights_spans.lo)::text)
+                                      Filter: (everyone_level < '2'::smallint)
+                                      Buffers: shared hit=4045
+                          ->  Nested Loop  (cost=0.42..59.02 rows=225 width=16) (actual time=0.017..0.018 rows=0 loops=1)
+                                Join Filter: (((vfs_entries_1.path)::text > (anon_2.lo)::text) AND ((vfs_entries_1.path)::text < (anon_2.hi)::text))
+                                Buffers: shared hit=4
+                                ->  Index Scan using ix_vfs_entries_owner_id on vfs_entries vfs_entries_1  (cost=0.41..8.43 rows=1 width=39) (actual time=0.016..0.017 rows=0 loops=1)
+                                      Index Cond: ((owner_id)::text = 'g1k'::text)
+                                      Filter: (everyone_level < '2'::smallint)
+                                      Buffers: shared hit=4
+                                ->  Function Scan on anon_2  (cost=0.01..20.23 rows=2023 width=64) (never executed)
+                          ->  Hash Join  (cost=8.45..22.38 rows=1 width=16) (actual time=0.155..0.157 rows=0 loops=1)
+                                Hash Cond: ((anon_1.value)::text = (vfs_entries_2.path)::text)
+                                Buffers: shared hit=38
+                                ->  Function Scan on unnest anon_1  (cost=0.00..10.12 rows=1012 width=32) (actual time=0.080..0.080 rows=1 loops=1)
+                                ->  Hash  (cost=8.43..8.43 rows=1 width=39) (actual time=0.004..0.005 rows=0 loops=1)
+                                      Buckets: 1024  Batches: 1  Memory Usage: 8kB
+                                      Buffers: shared hit=3
+                                      ->  Index Scan using ix_vfs_entries_owner_id on vfs_entries vfs_entries_2  (cost=0.41..8.43 rows=1 width=39) (actual time=0.004..0.004 rows=0 loops=1)
+                                            Index Cond: ((owner_id)::text = 'g1k'::text)
+                                            Filter: (everyone_level < '2'::smallint)
+                                            Buffers: shared hit=3
+                          ->  Index Scan using ix_vfs_entries_everyone_path on vfs_entries vfs_entries_3  (cost=0.41..6.18 rows=1 width=16) (actual time=0.021..0.021 rows=0 loops=1)
+                                Index Cond: (everyone_level >= '2'::smallint)
+                                Buffers: shared hit=4
+                          ->  Nested Loop  (cost=0.41..49199.30 rows=254948 width=16) (actual time=1916.047..1916.048 rows=0 loops=3)
+                                Buffers: shared hit=885997 read=2161
+                                ->  Parallel Seq Scan on vfs_entries vfs_entries_4  (cost=0.00..9830.71 rows=23177 width=39) (actual time=0.047..16.082 rows=26711 loops=3)
+                                      Filter: (everyone_level < '2'::smallint)
+                                      Buffers: shared hit=7380 read=2161
+                                ->  Index Scan using vfs_rights_spans_pkey on vfs_rights_spans vfs_rights_spans_1  (cost=0.41..1.59 rows=11 width=50) (actual time=0.071..0.071 rows=0 loops=80132)
+                                      Index Cond: (((principal_id)::text = 'g1k'::text) AND (stamp = '5'::bigint) AND (keeps_folders = '0'::smallint) AND (level_rank = '2'::smallint) AND ((kind)::text = 'rng'::text) AND ((lo)::text < (vfs_e
+                                      Filter: ((vfs_entries_4.path)::text < (hi)::text)
+                                      Rows Removed by Filter: 261
+                                      Buffers: shared hit=878617
+                    ->  Hash  (cost=387.45..387.45 rows=250 width=20) (actual time=19.696..19.698 rows=50010 loops=1)

@@ -2228,8 +2228,9 @@ class StorageContract:
         the path index.
         """
         assert plan_store.overlay_whole, "the whole caller's grep issued no scan-tier statement"
-        assert len(plan_store.overlay_partial) > 1, plan_store.overlay_partial
-        assert len(plan_store.overlay_half) > 1, plan_store.overlay_half
+        # Range-source engines fold partial-caller scan rights into one single-statement predicate.
+        assert len(plan_store.overlay_partial) == 1, plan_store.overlay_partial
+        assert len(plan_store.overlay_half) == 1, plan_store.overlay_half
         ridden = [statement for statement, _plan in plan_store.overlay_whole if carries_rights(statement)]
         assert ridden == [], ridden
         for statement, _plan in [*plan_store.overlay_partial, *plan_store.overlay_half]:

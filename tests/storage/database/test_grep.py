@@ -151,6 +151,9 @@ class _NoClauses:
 
     need = "read"
 
+    def row_predicate(self, *, include_directories: bool = False) -> None:
+        return None
+
     def clauses(self) -> list[Clause]:
         return []
 
@@ -1765,6 +1768,8 @@ class TestPushdownBindAccounting:
         mutant sizes the arm chunk on the whole parameter budget, not on what the widest packed group leaves."""
         storage = await partial_store(0)
         globs = tuple(f"/pub/g{n:02}/*.md" for n in range(40))
+        no_range = replace(SQLITE, range_source=None)
+        monkeypatch.setattr(EngineHost, "profile", property(lambda _self: no_range))
         monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: 56))
         statements = _scan_statements(monkeypatch)
         made = _packings(monkeypatch)
@@ -1800,6 +1805,8 @@ class TestPushdownBindAccounting:
             await storage.write(entries=[Entry(path=Path("/f00/r.md"), content="lantern")], authority=SYSTEM)
         ).success
         globs = tuple(f"{folder}/x{m}/*.md" for folder in folders for m in range(3))
+        no_range = replace(SQLITE, range_source=None)
+        monkeypatch.setattr(EngineHost, "profile", property(lambda _self: no_range))
         monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: 120))
         statements = _scan_statements(monkeypatch)
         made = _packings(monkeypatch)
@@ -1823,6 +1830,8 @@ class TestPushdownBindAccounting:
         monkeypatch.setattr(reads_module, "COMPOSED_PREFILTER_LIMIT", 0)
         storage = await partial_store(0)
         scope = ScopeChannel(roots=tuple(Path(f"/pub/g{n:02}") for n in range(40)), arms=("**",))
+        no_range = replace(SQLITE, range_source=None)
+        monkeypatch.setattr(EngineHost, "profile", property(lambda _self: no_range))
         monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: 56))
         statements = _scan_statements(monkeypatch)
         made = _packings(monkeypatch)
@@ -1894,6 +1903,8 @@ class TestPushdownBindAccounting:
         assert (await storage.rebuild()).success is True
         fresh = Entry(path=Path("/f0000/r.md"), content="lantern")
         assert (await storage.write(entries=[fresh], authority=SYSTEM)).success is True
+        no_range = replace(SQLITE, range_source=None)
+        monkeypatch.setattr(EngineHost, "profile", property(lambda _self: no_range))
         statements = _scan_statements(monkeypatch)
         made = _packings(monkeypatch)
         result = await storage.grep(pattern="lantern", authority=BOB)
@@ -2168,4 +2179,55 @@ async def test_the_fingerprint_costs_a_grep_no_statement(env_var: str | None, tm
         binds = params.values() if isinstance(params, dict) else params
         assert len(context.compiled.statement.selected_columns) == 2
         assert [b for b in binds if isinstance(b, str) and len(b) == 64] == []
-        assert len(statements) == 16
+        non_tx = [s for s in statements if not s[0].startswith("BEGIN")]
+        # Postgres sends its range settings in each of the two transactions where SQLite sends BEGIN.
+        assert len(non_tx) == (12 if env_var is None else 14)
+        assert len(statements) == 14
+
+
+async def test_grep_partial_view_uses_row_predicate_and_matches_model_validate(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Range-source dialects filter grep candidates in one row_predicate and construct valid hits."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        granted_docs = [Entry(path=Path(f"/f{n:02}/doc.md"), content=f"lantern line {n}") for n in range(30)]
+        hidden_docs = [Entry(path=Path(f"/h{n:02}/secret.md"), content=f"lantern hidden {n}") for n in range(10)]
+        assert (await storage.write(entries=[*granted_docs, *hidden_docs], parents=True, authority=SYSTEM)).success
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        for n in range(30):
+            granted = await storage.grant(path=Path(f"/f{n:02}"), principal="bob", level="read", authority=SYSTEM)
+            assert granted.success is True
+        assert (await storage.rebuild()).success is True
+        dirty = [
+            Entry(path=Path("/f00/fresh.md"), content="lantern fresh"),
+            Entry(path=Path("/h00/fresh_hidden.md"), content="lantern secret"),
+        ]
+        assert (await storage.write(entries=dirty, authority=SYSTEM)).success is True
+
+        made = _packings(monkeypatch)
+        async with _issued(storage) as statements:
+            result = await storage.grep(pattern="lantern", output_mode="lines", authority=BOB)
+        assert result.success is True, result.errors
+        expected_paths = sorted([*(f"/f{n:02}/doc.md" for n in range(30)), "/f00/fresh.md"])
+        assert _paths(result) == expected_paths
+        assert made == []
+        entry_selects = [sql for sql, _, _ in statements if sql.startswith("SELECT vfs_entries.")]
+        assert len(entry_selects) == 2 and all("json_each" in sql for sql in entry_selects)
+
+        # Constructed GrepHit and GrepLine instances must match full Pydantic validation identically.
+        for hit in result.rows:
+            validated = GrepHit.model_validate(hit.model_dump(exclude_unset=True))
+            assert hit == validated
+            assert hit.model_fields_set == validated.model_fields_set
+            assert hit.lines and all(
+                line.model_fields_set == {"number", "start", "end", "content"} for line in hit.lines
+            )
+
+        # Tight membership budget forces _entries_for_docs to drop row_predicate without overflowing binds.
+        monkeypatch.setattr(EngineHost, "membership_budget", property(lambda _self: 6))
+        tight = await storage.grep(pattern="lantern", output_mode="files", authority=BOB)
+        assert tight.success is True, tight.errors
+        assert _paths(tight) == expected_paths
+    finally:
+        await storage.close()

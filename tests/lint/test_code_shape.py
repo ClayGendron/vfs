@@ -725,6 +725,13 @@ def test_the_side_lint_sees_a_column_through_a_cast(tmp_path: Path) -> None:
     assert path_sites(tmp_path) == [PathSite("m.py", "f", 2, None)]
 
 
+def test_the_side_lint_reads_the_live_generation_as_the_live_side(tmp_path: Path) -> None:
+    """Guards a statement that names the live row by its generation, read as one that names no side."""
+    module = tmp_path / "m.py"
+    module.write_text("def f(t, p):\n    return (t.c.path == p) & live_generation(t)\n")
+    assert path_sites(tmp_path) == [PathSite("m.py", "f", 2, "live")]
+
+
 def test_the_clock_the_deadline_and_the_cadence_have_one_home() -> None:
     """One module reads the clock for a deadline, one makes the pools, and no cadence or float deadline is left."""
     sources = {str(path.relative_to(SRC)): path.read_text() for path in sorted(SRC.rglob("*.py"))}
@@ -1052,6 +1059,8 @@ def _side_of(node: ast.AST) -> str | None:
     none = bool(node.args) and isinstance(node.args[0], ast.Constant) and node.args[0].value is None
     if isinstance(func, ast.Attribute) and _column(func.value, "deleted_at") and none:
         return {"is_": "live", "is_not": "deleted", "isnot": "deleted"}.get(func.attr)
+    if isinstance(func, ast.Name) and func.id == "live_generation":
+        return "live"
     if isinstance(func, ast.Name) and func.id in ("tombstone_side", "liveness_filters"):
         trashed = next((k.value for k in node.keywords if k.arg == "trashed"), None)
         if trashed is None:

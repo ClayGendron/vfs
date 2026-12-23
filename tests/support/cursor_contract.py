@@ -173,7 +173,7 @@ class CursorContract:
         ok(await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM))
         ok(await storage.grant(path=Path("/d"), principal="ada", level="read", authority=SYSTEM))
         sqlite = storage._host.engine.dialect.name == "sqlite"
-        expected = {("system", "ls"): 3, ("system", "tree"): 3, ("system", "glob"): 2, ("ada", "ls"): 5}
+        expected = {("system", "ls"): 3, ("system", "tree"): 3, ("system", "glob"): 2, ("ada", "ls"): 4}
         for name, who in (("system", SYSTEM), ("ada", ADA)):
             for op, kwargs in (("ls", {"path": Path("/d")}), ("tree", {"path": Path("/d")})):
                 await self._counted(storage, op, who, kwargs)
