@@ -1,0 +1,3 @@
+engine=sqlite seed=11 {'calls': 700, 'neighborhood': 219, 'inbound': 125, 'outbound': 120, 'meet': 236, 'unsuccessful': 66}
+engine=sqlite seed=12 {'calls': 700, 'meet': 224, 'neighborhood': 221, 'outbound': 124, 'inbound': 131, 'unsuccessful': 68}
+engine=sqlite seed=13 {'calls': 700, 'inbound': 122, 'neighborhood': 235, 'meet': 248, 'outbound': 95, 'unsuccessful': 69}

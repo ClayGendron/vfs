@@ -1,0 +1,69 @@
+A sizes {'ix_vfs_edges_fwd': 2.25, 'ix_vfs_edges_rev': 9.01, 'uq_vfs_edges_src_tgt_type': 27.97, 'vfs_edges': 29.24}
+A read system cluster outbound d1 stmt blocks 3491 wal 0 statements 4
+A read system cluster outbound d1 walk blocks 434 wal 0 statements 5
+A read system cluster neighborhood d1 stmt blocks 6575 wal 0 statements 4
+A read system cluster neighborhood d1 walk blocks 3753 wal 0 statements 7
+A read system cluster outbound d2 walk blocks 10726 wal 0 statements 6
+A read system cluster neighborhood d2 walk blocks 17495 wal 0 statements 9
+A read system cluster outbound d3 walk blocks 10726 wal 0 statements 6
+A read system cluster neighborhood d3 walk blocks 17495 wal 0 statements 9
+A read g10k cluster outbound d1 stmt blocks 945 wal 0 statements 6
+A read g10k cluster outbound d1 walk blocks 331 wal 0 statements 7
+A read g10k cluster neighborhood d1 stmt blocks 3308 wal 0 statements 6
+A read g10k cluster neighborhood d1 walk blocks 2430 wal 0 statements 9
+A read g10k cluster outbound d2 walk blocks 905 wal 0 statements 8
+A read g10k cluster neighborhood d2 walk blocks 11334 wal 0 statements 11
+A read g10k cluster outbound d3 walk blocks 3488 wal 0 statements 9
+A read g10k cluster neighborhood d3 walk blocks 11334 wal 0 statements 11
+A write 2000 files (fs edges) blocks 117534 wal 6646710 statements 28
+A mkedge 10000 new blocks 126637 wal 12136931 statements 6
+A mkedge 10000 weight change blocks 193749 wal 5440934 statements 6
+A mkedge 10000 provenance change blocks 216212 wal 16002850 statements 6
+A weight updates 10000 hot 0 | provenance updates 10000 hot 38
+A rmedge 10000 blocks 89865 wal 566896 statements 5
+B sizes {'ix_vfs_edges_fwd': 17.97, 'ix_vfs_edges_rev': 17.92, 'uq_vfs_edges_src_tgt_type': 27.97, 'vfs_edges': 29.24}
+B read system cluster outbound d1 stmt blocks 3507 wal 0 statements 4
+B read system cluster outbound d1 walk blocks 458 wal 0 statements 5
+B read system cluster neighborhood d1 stmt blocks 6562 wal 0 statements 4
+B read system cluster neighborhood d1 walk blocks 5601 wal 0 statements 7
+B read system cluster outbound d2 walk blocks 10774 wal 0 statements 6
+B read system cluster neighborhood d2 walk blocks 31910 wal 0 statements 9
+B read system cluster outbound d3 walk blocks 10774 wal 0 statements 6
+B read system cluster neighborhood d3 walk blocks 31910 wal 0 statements 9
+B read g10k cluster outbound d1 stmt blocks 947 wal 0 statements 6
+B read g10k cluster outbound d1 walk blocks 333 wal 0 statements 7
+B read g10k cluster neighborhood d1 stmt blocks 3267 wal 0 statements 6
+B read g10k cluster neighborhood d1 walk blocks 3064 wal 0 statements 9
+B read g10k cluster outbound d2 walk blocks 909 wal 0 statements 8
+B read g10k cluster neighborhood d2 walk blocks 13402 wal 0 statements 11
+B read g10k cluster outbound d3 walk blocks 3501 wal 0 statements 9
+B read g10k cluster neighborhood d3 walk blocks 13402 wal 0 statements 11
+B write 2000 files (fs edges) blocks 117443 wal 6731266 statements 28
+B mkedge 10000 new blocks 127246 wal 22645781 statements 6
+B mkedge 10000 weight change blocks 197083 wal 7906540 statements 6
+B mkedge 10000 provenance change blocks 233266 wal 6045709 statements 6
+B weight updates 10000 hot 0 | provenance updates 10000 hot 38
+B rmedge 10000 blocks 106587 wal 566896 statements 5
+C sizes {'ix_vfs_edges_fwd': 22.52, 'ix_vfs_edges_rev': 22.49, 'uq_vfs_edges_src_tgt_type': 27.97, 'vfs_edges': 29.24}
+C read system cluster outbound d1 stmt blocks 802 wal 0 statements 4
+C read system cluster outbound d1 walk blocks 381 wal 0 statements 5
+C read system cluster neighborhood d1 stmt blocks 1511 wal 0 statements 4
+C read system cluster neighborhood d1 walk blocks 2001 wal 0 statements 7
+C read system cluster outbound d2 walk blocks 6355 wal 0 statements 6
+C read system cluster neighborhood d2 walk blocks 18100 wal 0 statements 9
+C read system cluster outbound d3 walk blocks 6355 wal 0 statements 6
+C read system cluster neighborhood d3 walk blocks 18100 wal 0 statements 9
+C read g10k cluster outbound d1 stmt blocks 694 wal 0 statements 6
+C read g10k cluster outbound d1 walk blocks 330 wal 0 statements 7
+C read g10k cluster neighborhood d1 stmt blocks 985 wal 0 statements 6
+C read g10k cluster neighborhood d1 walk blocks 1624 wal 0 statements 9
+C read g10k cluster outbound d2 walk blocks 884 wal 0 statements 8
+C read g10k cluster neighborhood d2 walk blocks 10501 wal 0 statements 11
+C read g10k cluster outbound d3 walk blocks 3734 wal 0 statements 9
+C read g10k cluster neighborhood d3 walk blocks 10509 wal 0 statements 11
+C write 2000 files (fs edges) blocks 117456 wal 6735824 statements 28
+C mkedge 10000 new blocks 127333 wal 12563472 statements 6
+C mkedge 10000 weight change blocks 196960 wal 10534106 statements 6
+C mkedge 10000 provenance change blocks 232209 wal 30727668 statements 6
+C weight updates 10000 hot 0 | provenance updates 10000 hot 38
+C rmedge 10000 blocks 105396 wal 566896 statements 5

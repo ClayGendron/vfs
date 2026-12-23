@@ -47,7 +47,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar, cast
 
-from sqlalchemy import and_, bindparam, column, not_, or_, select, true, values
+from sqlalchemy import BigInteger, Table, and_, bindparam, column, literal_column, not_, or_, select, true, values
 
 from vfs.paths import (
     HOME_ROOT,
@@ -71,7 +71,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
     from datetime import datetime
 
-    from sqlalchemy import ColumnElement, FromClause, Select, Table
+    from sqlalchemy import ColumnElement, FromClause, Select
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -242,11 +242,14 @@ async def miss_errors(
 def ancestor_chain(path: Path) -> list[Path]:
     """Proper ancestors of *path*, shallowest first, root excluded."""
     chain: list[Path] = []
-    node = path.parent_dir
-    while node != ROOT:
-        chain.append(node)
-        node = node.parent_dir
-    return list(reversed(chain))
+    cur = str(path)
+    sep = cur.rfind("/")
+    while sep > 0:
+        cur = cur[:sep]
+        chain.append(Path._brand(cur))
+        sep = cur.rfind("/")
+    chain.reverse()
+    return chain
 
 
 # ---------------------------------------------------------------------------
@@ -359,9 +362,30 @@ async def reached_deleted(
 
 def targets_with_ancestors(targets: Iterable[Path]) -> set[str]:
     """Every target plus its proper ancestors and the root, as stored path strings."""
-    batch = list(targets)
-    ancestors = {str(ancestor) for target in batch for ancestor in ancestor_chain(target)}
-    return {str(target) for target in batch} | ancestors | {"/"}
+    out: set[str] = {ROOT}
+    for target in targets:
+        cur = str(target)
+        while cur not in out:
+            out.add(cur)
+            sep = cur.rfind("/")
+            cur = cur[:sep] if sep > 0 else ROOT
+    return out
+
+
+def body_join_guard(
+    entry: Table,
+    need: int,
+    covered: Sequence[str],
+    owner_ids: Sequence[str],
+    profile: DialectProfile,
+) -> ColumnElement[bool]:
+    """Conservative row-level guard for body LEFT JOINs so unreadable rows never fetch body bytes."""
+    terms: list[ColumnElement[bool]] = [entry.c.everyone_level >= need]
+    if covered:
+        terms.append(membership(entry.c.path, covered, profile))
+    if owner_ids:
+        terms.append(membership(entry.c.owner_id, owner_ids, profile))
+    return or_(*terms)
 
 
 # ---------------------------------------------------------------------------
@@ -446,6 +470,18 @@ def descendant_pattern(root: str, profile: DialectProfile) -> str:
 def tombstone_side(entry: FromClause, *, trashed: bool) -> ColumnElement[bool]:
     """The side of the tombstone a predicate wants its rows on: live, or tombstoned under the trash view. No bind."""
     return entry.c.deleted_at.is_not(None) if trashed else entry.c.deleted_at.is_(None)
+
+
+def live_generation(entry: FromClause) -> ColumnElement[bool]:
+    """The live side named by the generation: a live row's name generation is zero, a deleted row's its own id.
+
+    The table's own check holds the two together, so beside a path
+    this term is one seek of the unique key of the path and the
+    generation. :func:`tombstone_side` names the same rows by their
+    deletion time, which every index over the live rows alone answers
+    too: a planner that believes those indexes empty may read one whole.
+    """
+    return entry.c.name_generation == literal_column("0", BigInteger)
 
 
 def tombstoned_roots(entry: FromClause) -> ColumnElement[bool]:
@@ -556,9 +592,19 @@ def _with_hint(error: ResultError, found: Mapping[str, datetime]) -> ResultError
     return error.model_copy(update={"data": {**(error.data or {}), **trashed_hint(deleted_at, path=path)}})
 
 
+_NEWEST_ALIAS_KEY: Final = "vfs_newest_alias"
+
+
 def _newest_id(entry: FromClause, path: ColumnElement[Any], owner: str | None = None) -> ColumnElement[Any]:
     """The id of the newest deleted row at *path*, or the newest *owner* owns there: one ordered, limited select."""
-    newest = entry.alias("newest")
+    if isinstance(entry, Table):
+        newest = entry.info.get(_NEWEST_ALIAS_KEY)
+        if newest is None:
+            newest = entry.alias("newest")
+            entry.info[_NEWEST_ALIAS_KEY] = newest
+    else:
+        # An alias of the entries holds no info to keep a second alias in.
+        newest = entry.alias("newest")
     terms = [newest.c.path == path, newest.c.deleted_at.is_not(None)]
     if owner is not None:
         terms.append(newest.c.owner_id == owner)

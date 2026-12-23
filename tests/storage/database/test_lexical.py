@@ -26,6 +26,7 @@ from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage.backends.database import DatabaseStorage, indexing
 from vfs.storage.backends.database import lexical as lexical_store
+from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE
 from vfs.storage.backends.database.lexical import TermStatistics, lexical_stats
 from vfs.storage.backends.database.seams import installed
 
@@ -262,7 +263,7 @@ class TestBuild:
         monkeypatch.setattr(lexical_store, "call_offloaded", counting)
         storage = await _seeded(tmp_path)
         # One feed on three small bodies, the seal, then each drain until it answers None.
-        assert hops == ["add_docs", "finish", "_df_rows", "_df_rows", "_block_rows", "_block_rows"]
+        assert hops == ["add_docs", "finish", "next_df_rows", "next_df_rows", "next_block_rows", "next_block_rows"]
         await storage.close()
 
     async def test_the_loop_keeps_ticking_through_a_slow_feed(self, tmp_path, monkeypatch) -> None:
@@ -468,7 +469,7 @@ class TestBatchBudgets:
     def test_the_declared_budgets(self) -> None:
         assert lexical_store._LEXICAL_INSERT_ROWS == 20_000
         assert lexical_store._TOKENIZE_BATCH_BYTES == 4 * 1024 * 1024
-        assert lexical_store._SCAN_PAGE_ROWS == 256
+        assert lexical_store._SCAN_PAGE_ROWS == 4_096
 
 
 async def _summaries(storage: DatabaseStorage, epoch: int) -> dict[str, tuple[int, float]]:
@@ -568,3 +569,21 @@ class TestDeltaStatistics:
         slots = lexical_model.select_blocks(per_slot, candidates, scores, theta)
         sliced = {*slots[0], *(len(base[0]) + number for number in slots[1])}
         assert set(flat[0]) <= sliced and set(flat[1]) <= set(slots[2])
+
+    def test_base_term_idfs_stmt_uses_engine_specific_binding(self) -> None:
+        tables = build_vfs_tables()
+        probe = ["alpha", "beta"]
+        sq_sql = str(
+            lexical_store._base_term_idfs_stmt(tables.lex_df, 1, probe, SQLITE).compile(dialect=sqlite.dialect())
+        )
+        pg_sql = str(
+            lexical_store._base_term_idfs_stmt(tables.lex_df, 1, probe, POSTGRESQL).compile(
+                dialect=postgresql.dialect()
+            )
+        )
+        gen_sql = str(
+            lexical_store._base_term_idfs_stmt(tables.lex_df, 1, probe, GENERIC).compile(dialect=postgresql.dialect())
+        )
+        assert "json_each" in sq_sql and "CROSS JOIN" in sq_sql
+        assert "ANY (" in pg_sql
+        assert " IN (" in gen_sql and "json_each" not in gen_sql and "ANY (" not in gen_sql

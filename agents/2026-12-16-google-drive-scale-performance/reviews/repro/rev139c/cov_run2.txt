@@ -1,0 +1,500 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/pytest_asyncio/plugin.py:247: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture caching scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to function scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session"
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+bringing up nodes...
+/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/pytest_asyncio/plugin.py:247: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture caching scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to function scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session"
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+/tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/pytest_asyncio/plugin.py:247: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture caching scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to function scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session"
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+bringing up nodes...
+
+........................................................................ [  1%]
+........................................................................ [  3%]
+........................................................................ [  4%]
+........................................................................ [  6%]
+........................................................................ [  7%]
+........................................................................ [  9%]
+........................................................................ [ 11%]
+........................................................................ [ 12%]
+........................................................................ [ 14%]
+........................................................................ [ 15%]
+.............F.F........................................................ [ 17%]
+........................................................................ [ 19%]
+........................................................................ [ 20%]
+........................................................................ [ 22%]
+........................................................................ [ 23%]
+........................................................................ [ 25%]
+....................s................................................... [ 26%]
+........................................................................ [ 28%]
+........................................................................ [ 30%]
+........................................................................ [ 31%]
+........................................................................ [ 33%]
+........................................................................ [ 34%]
+........................................................................ [ 36%]
+........................................................................ [ 38%]
+........................................................................ [ 39%]
+........................................................................ [ 41%]
+........................................................................ [ 42%]
+.....sssssssssss........................................................ [ 44%]
+........................................................................ [ 45%]
+........................................................................ [ 47%]
+........................................................................ [ 49%]
+........................................................................ [ 50%]
+........................................................................ [ 52%]
+........................................................................ [ 53%]
+........................................................................ [ 55%]
+........................................................................ [ 57%]
+........................................................................ [ 58%]
+........................................................................ [ 60%]
+........................................................................ [ 61%]
+........................................................................ [ 63%]
+........................................................................ [ 64%]
+........................................................................ [ 66%]
+........................................................................ [ 68%]
+........................................................................ [ 69%]
+........................................................................ [ 71%]
+........................................................................ [ 72%]
+........................................................................ [ 74%]
+........................................................................ [ 76%]
+........................................................................ [ 77%]
+........................................................................ [ 79%]
+........................................................................ [ 80%]
+........................................................................ [ 82%]
+........................................................................ [ 83%]
+........................................................................ [ 85%]
+........................................................................ [ 87%]
+........................................................................ [ 88%]
+........................................................................ [ 90%]
+........................................................................ [ 91%]
+........................................................................ [ 93%]
+........................................................................ [ 95%]
+........................................................................ [ 96%]
+........................................................................ [ 98%]
+........................................................................ [ 99%]
+...........                                                              [100%]
+=================================== FAILURES ===================================
+_ TestEmbedDialectPaths.test_a_page_of_vectors_binds_one_vector_to_a_row[postgres-pgvector] _
+[gw0] linux -- Python 3.13.18 /tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/bin/python
+
+    """Vector type — fixed-dimension vector with SQLAlchemy storage, and the engine's cosine kernel.
+    
+    ``Vector[1024]`` creates a dimension-specific subclass that validates length
+    on construction. ``VectorType`` is a SQLAlchemy ``TypeDecorator`` whose
+    portable path stores a vector as **packed little-endian float32** in a
+    binary column — four bytes a component on every engine, parsed by
+    ``struct`` in microseconds — and whose native path (``native=True``,
+    a fixed dimension) takes pgvector's ``vector(<N>)`` on PostgreSQL.
+    SQLite keeps the packed column — sqlite-vec scores it as it is. The module
+    also owns the cosine top-k kernel (:func:`cosine_topk`), the referee
+    every dialect's in-engine ranking is pinned against.
+    
+    Usage::
+    
+        from vfs.models.vector import Vector, VectorType
+    
+        # As a model field (any dimension):
+        vector: Vector | None = Field(default=None, sa_type=VectorType())
+    
+        # As a runtime validator:
+        v = Vector[3]([1.0, 2.0, 3.0])
+    
+        # With dimension enforcement in the DB layer:
+        vector: Vector | None = Field(default=None, sa_type=VectorType(dimension=1024))
+    
+        # With the engine's native vector column where it has one:
+        vector: Vector | None = Field(
+            default=None, sa_type=VectorType(dimension=1536, native=True)
+        )
+    
+        # With model name tracking:
+        v = Vector[1536, "text-embedding-3-large"]([0.1] * 1536)
+        v = Vector["text-embedding-3-large"]([0.1] * 1536)
+    """
+    
+    from __future__ import annotations
+    
+    from array import array
+    from dataclasses import dataclass
+    from typing import TYPE_CHECKING, Any, Final, cast
+    
+    from pydantic_core import core_schema
+    from sqlalchemy import LargeBinary
+    from sqlalchemy.types import TypeDecorator, TypeEngine
+    
+    from vfs.models.vector_codec import FLOAT32_BYTES, pack_vector, unpack_vector
+    from vfs.native import extension
+    
+    try:
+>       from pgvector.sqlalchemy import Vector as _PGVector
+
+src/vfs/models/vector.py:50: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+.venv/lib/python3.13/site-packages/pgvector/__init__.py:1: in <module>
+    from .bit import Bit
+.venv/lib/python3.13/site-packages/pgvector/bit.py:1: in <module>
+    import numpy as np
+.venv/lib/python3.13/site-packages/numpy/__init__.py:109: in <module>
+    from numpy.__config__ import show_config
+.venv/lib/python3.13/site-packages/numpy/__config__.py:4: in <module>
+    from numpy._core._multiarray_umath import (
+.venv/lib/python3.13/site-packages/numpy/_core/__init__.py:24: in <module>
+    from . import multiarray
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    """
+    Create the numpy._core.multiarray namespace for backward compatibility.
+    In v1.16 the multiarray and umath c-extension modules were merged into
+    a single _multiarray_umath extension module. So we replicate the old
+    namespace by importing from the extension module.
+    
+    """
+    
+    import functools
+    
+>   from . import _multiarray_umath, overrides
+E   ImportError: cannot load module more than once per process
+
+.venv/lib/python3.13/site-packages/numpy/_core/multiarray.py:11: ImportError
+
+The above exception was the direct cause of the following exception:
+
+self = <tests.storage.database.test_embed.TestEmbedDialectPaths object at 0x7f42892ad450>
+native_cfg = NativeEmbeddingConfig(dimension=4, operator_class='vector_cosine_ops', model_name=None)
+profile = DialectProfile(name='postgresql', key_byte_budget=2704, in_list_budget=65535, arbitration='upsert', guard_miss='redriv...ch=False, creates_schema=True, target_seek='lateral', bytewise_keys=True, oldest_server=(15,), claim_lock_wait_ms=1000)
+
+    @pytest.mark.parametrize("native_cfg", [NativeEmbeddingConfig(dimension=4), None], ids=["pgvector", "bytea"])
+    @pytest.mark.parametrize("profile", [POSTGRESQL, SQLITE], ids=["postgres", "sqlite"])
+    async def test_a_page_of_vectors_binds_one_vector_to_a_row(
+        self, native_cfg: NativeEmbeddingConfig | None, profile: DialectProfile
+    ) -> None:
+        """Guards: a page of vectors packed into one statement, a message and a memory peak that grow with the page.
+    
+        At 4,096 rows of 1,536 dimensions that was one 133.8 MB message, refused whole under a statement timeout.
+        """
+        pg_dialect = postgresql.dialect()
+        executed: list[tuple[Any, Any]] = []
+    
+        class _Bind:
+            dialect = pg_dialect
+    
+        class _Session:
+            def get_bind(self) -> _Bind:
+                return _Bind()
+    
+            async def execute(self, stmt: Any, params: Any = None, **_kwargs: Any) -> None:
+                executed.append((stmt, params))
+    
+        tables = build_vfs_tables(native_embedding=native_cfg)
+        pairs = [(n, [float(n), 0.0, 0.0, 0.0]) for n in range(1, 6)]
+        await embed_module.write_vectors(
+            cast("Any", _Session()),
+            tables,
+            pairs,
+            None,
+            refused=(),
+            key=("m", -1, -1),
+            profile=profile,
+            membership_budget=100,
+        )
+        [(stmt, params)] = executed
+>       packed = [value for value in stmt.compile(dialect=pg_dialect).params.values() if isinstance(value, list)]
+                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/storage/database/test_embed.py:921: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/elements.py:311: in compile
+    return self._compiler(dialect, **kw)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/elements.py:323: in _compiler
+    return dialect.statement_compiler(dialect, self, **kw)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py:1462: in __init__
+    Compiled.__init__(self, dialect, statement, **kwargs)
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py:902: in __init__
+    self.string = self.process(self.statement, **compile_kwargs)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py:948: in process
+    return obj._compiler_dispatch(self, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/visitors.py:138: in _compiler_dispatch
+    return meth(self, **kw)  # type: ignore  # noqa: E501
+           ^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py:6402: in visit_update
+    crud_params_struct = crud._get_crud_params(
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/crud.py:315: in _get_crud_params
+    use_insertmanyvalues, use_sentinel_columns = _scan_cols(
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/crud.py:711: in _scan_cols
+    _append_param_parameter(
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/crud.py:937: in _append_param_parameter
+    value = _handle_values_anonymous_param(
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/crud.py:517: in _handle_values_anonymous_param
+    return value._compiler_dispatch(compiler, **kw)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/visitors.py:138: in _compiler_dispatch
+    return meth(self, **kw)  # type: ignore  # noqa: E501
+           ^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py:3715: in visit_bindparam
+    impl = bindparam.type.dialect_impl(self.dialect)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/type_api.py:886: in dialect_impl
+    return self._dialect_info(dialect)["impl"]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/type_api.py:983: in _dialect_info
+    impl = self._gen_dialect_impl(dialect)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/type_api.py:1813: in _gen_dialect_impl
+    typedesc = self.load_dialect_impl(dialect).dialect_impl(dialect)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/vfs/models/vector.py:222: in load_dialect_impl
+    return dialect.type_descriptor(self.native_type_for(dialect.name))
+                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/vfs/models/vector.py:231: in native_type_for
+    return self.pgvector_sqlalchemy_type()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = VectorType()
+
+    def pgvector_sqlalchemy_type(self) -> TypeEngine[object]:
+        """Return the pgvector SQLAlchemy type instance, or refuse when the extra is absent."""
+        if self.dimension is None:
+            msg = "Native pgvector columns require a fixed dimension"
+            raise ValueError(msg)
+        if PGVector is None:
+            msg = "Native Postgres vectors require the 'pgvector' package. Install vfs-py[postgres]."
+>           raise RuntimeError(msg) from _PGVECTOR_ERROR
+E           RuntimeError: Native Postgres vectors require the 'pgvector' package. Install vfs-py[postgres].
+
+src/vfs/models/vector.py:242: RuntimeError
+_ TestEmbedDialectPaths.test_a_page_of_vectors_binds_one_vector_to_a_row[sqlite-pgvector] _
+[gw0] linux -- Python 3.13.18 /tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/bin/python
+
+    """Vector type — fixed-dimension vector with SQLAlchemy storage, and the engine's cosine kernel.
+    
+    ``Vector[1024]`` creates a dimension-specific subclass that validates length
+    on construction. ``VectorType`` is a SQLAlchemy ``TypeDecorator`` whose
+    portable path stores a vector as **packed little-endian float32** in a
+    binary column — four bytes a component on every engine, parsed by
+    ``struct`` in microseconds — and whose native path (``native=True``,
+    a fixed dimension) takes pgvector's ``vector(<N>)`` on PostgreSQL.
+    SQLite keeps the packed column — sqlite-vec scores it as it is. The module
+    also owns the cosine top-k kernel (:func:`cosine_topk`), the referee
+    every dialect's in-engine ranking is pinned against.
+    
+    Usage::
+    
+        from vfs.models.vector import Vector, VectorType
+    
+        # As a model field (any dimension):
+        vector: Vector | None = Field(default=None, sa_type=VectorType())
+    
+        # As a runtime validator:
+        v = Vector[3]([1.0, 2.0, 3.0])
+    
+        # With dimension enforcement in the DB layer:
+        vector: Vector | None = Field(default=None, sa_type=VectorType(dimension=1024))
+    
+        # With the engine's native vector column where it has one:
+        vector: Vector | None = Field(
+            default=None, sa_type=VectorType(dimension=1536, native=True)
+        )
+    
+        # With model name tracking:
+        v = Vector[1536, "text-embedding-3-large"]([0.1] * 1536)
+        v = Vector["text-embedding-3-large"]([0.1] * 1536)
+    """
+    
+    from __future__ import annotations
+    
+    from array import array
+    from dataclasses import dataclass
+    from typing import TYPE_CHECKING, Any, Final, cast
+    
+    from pydantic_core import core_schema
+    from sqlalchemy import LargeBinary
+    from sqlalchemy.types import TypeDecorator, TypeEngine
+    
+    from vfs.models.vector_codec import FLOAT32_BYTES, pack_vector, unpack_vector
+    from vfs.native import extension
+    
+    try:
+>       from pgvector.sqlalchemy import Vector as _PGVector
+
+src/vfs/models/vector.py:50: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+.venv/lib/python3.13/site-packages/pgvector/__init__.py:1: in <module>
+    from .bit import Bit
+.venv/lib/python3.13/site-packages/pgvector/bit.py:1: in <module>
+    import numpy as np
+.venv/lib/python3.13/site-packages/numpy/__init__.py:109: in <module>
+    from numpy.__config__ import show_config
+.venv/lib/python3.13/site-packages/numpy/__config__.py:4: in <module>
+    from numpy._core._multiarray_umath import (
+.venv/lib/python3.13/site-packages/numpy/_core/__init__.py:24: in <module>
+    from . import multiarray
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    """
+    Create the numpy._core.multiarray namespace for backward compatibility.
+    In v1.16 the multiarray and umath c-extension modules were merged into
+    a single _multiarray_umath extension module. So we replicate the old
+    namespace by importing from the extension module.
+    
+    """
+    
+    import functools
+    
+>   from . import _multiarray_umath, overrides
+E   ImportError: cannot load module more than once per process
+
+.venv/lib/python3.13/site-packages/numpy/_core/multiarray.py:11: ImportError
+
+The above exception was the direct cause of the following exception:
+
+self = <tests.storage.database.test_embed.TestEmbedDialectPaths object at 0x7f4289457bb0>
+native_cfg = NativeEmbeddingConfig(dimension=4, operator_class='vector_cosine_ops', model_name=None)
+profile = DialectProfile(name='sqlite', key_byte_budget=4096, in_list_budget=32766, arbitration='upsert', guard_miss='reprobe', ...True, creates_schema=False, target_seek='scalar_join', bytewise_keys=True, oldest_server=None, claim_lock_wait_ms=None)
+
+    @pytest.mark.parametrize("native_cfg", [NativeEmbeddingConfig(dimension=4), None], ids=["pgvector", "bytea"])
+    @pytest.mark.parametrize("profile", [POSTGRESQL, SQLITE], ids=["postgres", "sqlite"])
+    async def test_a_page_of_vectors_binds_one_vector_to_a_row(
+        self, native_cfg: NativeEmbeddingConfig | None, profile: DialectProfile
+    ) -> None:
+        """Guards: a page of vectors packed into one statement, a message and a memory peak that grow with the page.
+    
+        At 4,096 rows of 1,536 dimensions that was one 133.8 MB message, refused whole under a statement timeout.
+        """
+        pg_dialect = postgresql.dialect()
+        executed: list[tuple[Any, Any]] = []
+    
+        class _Bind:
+            dialect = pg_dialect
+    
+        class _Session:
+            def get_bind(self) -> _Bind:
+                return _Bind()
+    
+            async def execute(self, stmt: Any, params: Any = None, **_kwargs: Any) -> None:
+                executed.append((stmt, params))
+    
+        tables = build_vfs_tables(native_embedding=native_cfg)
+        pairs = [(n, [float(n), 0.0, 0.0, 0.0]) for n in range(1, 6)]
+        await embed_module.write_vectors(
+            cast("Any", _Session()),
+            tables,
+            pairs,
+            None,
+            refused=(),
+            key=("m", -1, -1),
+            profile=profile,
+            membership_budget=100,
+        )
+        [(stmt, params)] = executed
+>       packed = [value for value in stmt.compile(dialect=pg_dialect).params.values() if isinstance(value, list)]
+                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/storage/database/test_embed.py:921: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/elements.py:311: in compile
+    return self._compiler(dialect, **kw)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/elements.py:323: in _compiler
+    return dialect.statement_compiler(dialect, self, **kw)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py:1462: in __init__
+    Compiled.__init__(self, dialect, statement, **kwargs)
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py:902: in __init__
+    self.string = self.process(self.statement, **compile_kwargs)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py:948: in process
+    return obj._compiler_dispatch(self, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/visitors.py:138: in _compiler_dispatch
+    return meth(self, **kw)  # type: ignore  # noqa: E501
+           ^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py:6402: in visit_update
+    crud_params_struct = crud._get_crud_params(
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/crud.py:315: in _get_crud_params
+    use_insertmanyvalues, use_sentinel_columns = _scan_cols(
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/crud.py:711: in _scan_cols
+    _append_param_parameter(
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/crud.py:937: in _append_param_parameter
+    value = _handle_values_anonymous_param(
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/crud.py:517: in _handle_values_anonymous_param
+    return value._compiler_dispatch(compiler, **kw)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/visitors.py:138: in _compiler_dispatch
+    return meth(self, **kw)  # type: ignore  # noqa: E501
+           ^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/compiler.py:3715: in visit_bindparam
+    impl = bindparam.type.dialect_impl(self.dialect)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/type_api.py:886: in dialect_impl
+    return self._dialect_info(dialect)["impl"]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/type_api.py:983: in _dialect_info
+    impl = self._gen_dialect_impl(dialect)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.13/site-packages/sqlalchemy/sql/type_api.py:1813: in _gen_dialect_impl
+    typedesc = self.load_dialect_impl(dialect).dialect_impl(dialect)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/vfs/models/vector.py:222: in load_dialect_impl
+    return dialect.type_descriptor(self.native_type_for(dialect.name))
+                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/vfs/models/vector.py:231: in native_type_for
+    return self.pgvector_sqlalchemy_type()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = VectorType()
+
+    def pgvector_sqlalchemy_type(self) -> TypeEngine[object]:
+        """Return the pgvector SQLAlchemy type instance, or refuse when the extra is absent."""
+        if self.dimension is None:
+            msg = "Native pgvector columns require a fixed dimension"
+            raise ValueError(msg)
+        if PGVector is None:
+            msg = "Native Postgres vectors require the 'pgvector' package. Install vfs-py[postgres]."
+>           raise RuntimeError(msg) from _PGVECTOR_ERROR
+E           RuntimeError: Native Postgres vectors require the 'pgvector' package. Install vfs-py[postgres].
+
+src/vfs/models/vector.py:242: RuntimeError
+=============================== warnings summary ===============================
+tests/storage/database/test_grep.py::test_a_pattern_the_two_parsers_read_apart_is_found_through_the_index[sqlite]
+  /usr/local/lib/python3.13/asyncio/events.py:89: FutureWarning: Possible nested set at position 1
+    self._context.run(self._callback, *self._args)
+
+tests/storage/database/test_grep.py::test_a_pattern_the_two_parsers_read_apart_is_found_through_the_index[sqlite]
+  /tmp/claude-0/s/369549116152/scratchpad/wt/pr139/src/vfs/storage/backends/database/backend.py:1948: FutureWarning: Possible nested set at position 1
+    return await build(session, None)
+
+tests/storage/test_conformance.py::TestMemoryConformance::test_the_roots_alone_plan_is_index_served
+tests/storage/test_conformance.py::TestSqliteConformance::test_the_roots_alone_plan_is_index_served
+  /tmp/claude-0/s/369549116152/scratchpad/wt/pr139/.venv/lib/python3.13/site-packages/_pytest/fixtures.py:1392: PytestRemovedIn10Warning: Class-scoped fixtures defined as instance methods are deprecated.
+  Instance attributes set in the 'plan_store' fixture will NOT be visible to test methods,
+  as each test gets a new instance while the fixture runs only once per class.
+  Use a @classmethod decorator below @pytest.fixture and set attributes on cls instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#class-scoped-fixture-as-instance-method
+    fixturefunc = resolve_fixture_function(fixturedef, request)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+================================ tests coverage ================================
+_______________ coverage: platform linux, python 3.13.18-final-0 _______________
+
+Name                                            Stmts   Miss  Cover   Missing
+-----------------------------------------------------------------------------
+src/vfs/storage/backends/database/traverse.py     445      0   100%
+-----------------------------------------------------------------------------
+TOTAL                                             445      0   100%
+Required test coverage of 100.0% reached. Total coverage: 100.00%
+=========================== short test summary info ============================
+FAILED tests/storage/database/test_embed.py::TestEmbedDialectPaths::test_a_page_of_vectors_binds_one_vector_to_a_row[postgres-pgvector]
+FAILED tests/storage/database/test_embed.py::TestEmbedDialectPaths::test_a_page_of_vectors_binds_one_vector_to_a_row[sqlite-pgvector]
+2 failed, 4533 passed, 12 skipped, 4 warnings in 757.79s (0:12:37)
+exit=1
