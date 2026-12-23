@@ -706,6 +706,8 @@ class AsyncVirtualFileSystem(Kernel):
         self._tools_running: set[asyncio.Task[None]] = set()
         self._tools_removing: set[str] = set()
         self._tools_failed: tuple[Catalogue, int] | None = None
+        # The start a call has waited on for the whole bound: no later call waits on that one again.
+        self._tools_overrun: asyncio.Task[None] | None = None
         self._tools_clock: Callable[[], int] = clock_millis
         self._shadowed_attempts = 0
         self._posture_writes: set[int] = set()
@@ -6558,6 +6560,8 @@ class AsyncVirtualFileSystem(Kernel):
         and shared by every caller after it; a caller that leaves, by its deadline or a cancel, leaves the
         start running. The start is the file system's own work and no caller's: it runs in a context of its own,
         so the versions it writes carry no call's id and no caller's budget or ceiling binds it.
+        The bound is paid once a start: after one call has waited it out, a call that finds the same start
+        still running returns at once, and the next start is waited on afresh.
         A start that failed is tried again for a new catalogue or after ``TOOLS_RETRY_SECONDS``.
         A root that keeps no tool entries, and a closed file system, start nothing.
         """
@@ -6579,7 +6583,12 @@ class AsyncVirtualFileSystem(Kernel):
             self._tools_start = start
             self._tools_running.add(start[1])
             start[1].add_done_callback(self._tools_running.discard)
-        await asyncio.wait({start[1]}, timeout=TOOLS_START_WAIT_MS / 1000)
+        if start[1] is self._tools_overrun:
+            return
+        _done, running = await asyncio.wait({start[1]}, timeout=TOOLS_START_WAIT_MS / 1000)
+        # A call cancelled in its wait never gets here, so only a wait that ran its length is recorded.
+        if running:
+            self._tools_overrun = start[1]
 
     async def _store_tools(self, root: Mount, storage: SupportsToolEntries, catalogue: Catalogue) -> None:
         """Write, as the system, the entries of *catalogue* that differ from what the root storage holds.
