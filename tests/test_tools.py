@@ -1430,6 +1430,55 @@ async def test_tool_places_and_run_in_tool_thread_edges(
     assert dropped_closed == ["closed-drop"]
 
 
+async def _wait_for_as_3_11_has_it(future: Any, timeout: float | None) -> Any:
+    """``asyncio.wait_for`` of Python 3.11: a cancel that finds the wait already answered is dropped."""
+    try:
+        await asyncio.wait({future}, timeout=timeout)
+    except asyncio.CancelledError:
+        if not future.done():
+            raise
+    if not future.done():
+        future.cancel()
+        raise TimeoutError
+    return future.result()
+
+
+async def test_a_cancel_that_lands_with_a_place_or_an_answer_is_raised_on_every_python(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards a cancelled caller that goes on, as Python 3.11 let one whose place or answer had just come."""
+    monkeypatch.setattr(asyncio, "wait_for", _wait_for_as_3_11_has_it)
+    places = ToolPlaces(1)
+
+    # The place is handed over, and the cancel lands before the caller runs again.
+    assert await places.acquire(Deadline.never()) is places
+    waiting = asyncio.create_task(places.acquire(Deadline.after(3_600)))
+    await asyncio.sleep(0)
+    places.release()
+    (handed,) = places._handed
+    handed.future.add_done_callback(lambda _done: waiting.cancel())
+    await asyncio.wait({waiting})
+    assert waiting.cancelled()
+    assert (places.held_count, places.waiting_count) == (0, 0)
+
+    # The tool's answer arrives, and the cancel lands before the caller runs again: the answer is handed to on_drop.
+    deliver = offload_module._deliver_tool_result
+    dropped: list[str] = []
+
+    def _deliver_then_cancel(*delivery: Any) -> None:
+        deliver(*delivery)
+        calling.cancel()
+
+    monkeypatch.setattr(offload_module, "_deliver_tool_result", _deliver_then_cancel)
+    for deadline in (Deadline.after(3_600), Deadline.never()):
+        dropped.clear()
+        calling = asyncio.create_task(run_in_tool_thread(places, lambda: "late", deadline, on_drop=dropped.append))
+        await asyncio.wait({calling})
+        assert calling.cancelled()
+        assert dropped == ["late"]
+    assert places.held_count == 0
+
+
 async def test_a_given_back_place_goes_to_the_longest_waiter_and_a_leaver_passes_it_on() -> None:
     """Mutant: let a newcomer take a place a waiter is owed, requeue a woken waiter, or strand a handed place."""
     places = ToolPlaces(1)
