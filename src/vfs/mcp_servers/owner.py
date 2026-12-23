@@ -971,7 +971,7 @@ class ServerOwner:
                     error_kind=ErrorKind.budget_exhausted, detail="the server sent an event past the frame bound"
                 )
                 self._request_break(generation)
-            elif any(isinstance(leaf, ValidationError) for leaf in unwrap_exceptions(exc)):
+            elif obs.reply_undecoded or any(isinstance(leaf, ValidationError) for leaf in unwrap_exceptions(exc)):
                 # The server answered, so the connection is whole, as it is for a call answered this way.
                 result = ResourceReadResult(error_kind=ErrorKind.backend_unavailable, detail=UNREADABLE_REPLY_DETAIL)
             else:
