@@ -47,7 +47,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar, cast
 
-from sqlalchemy import BigInteger, Table, and_, bindparam, column, literal_column, not_, or_, select, true, values
+from sqlalchemy import BigInteger, and_, bindparam, column, literal_column, not_, or_, select, true, values
 
 from vfs.paths import (
     HOME_ROOT,
@@ -71,7 +71,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
     from datetime import datetime
 
-    from sqlalchemy import ColumnElement, FromClause, Select
+    from sqlalchemy import ColumnElement, FromClause, Select, Table
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -490,7 +490,7 @@ def tombstoned_roots(entry: FromClause) -> ColumnElement[bool]:
 
 
 def liveness_filters(
-    entry: FromClause, profile: DialectProfile, *, include_meta: bool, trashed: bool = False
+    entry: Table, profile: DialectProfile, *, include_meta: bool, trashed: bool = False
 ) -> list[ColumnElement[bool]]:
     """Enumeration-scope predicates: the tombstone term, then meta hidden unless anchored inside it.
 
@@ -595,16 +595,12 @@ def _with_hint(error: ResultError, found: Mapping[str, datetime]) -> ResultError
 _NEWEST_ALIAS_KEY: Final = "vfs_newest_alias"
 
 
-def _newest_id(entry: FromClause, path: ColumnElement[Any], owner: str | None = None) -> ColumnElement[Any]:
+def _newest_id(entry: Table, path: ColumnElement[Any], owner: str | None = None) -> ColumnElement[Any]:
     """The id of the newest deleted row at *path*, or the newest *owner* owns there: one ordered, limited select."""
-    if isinstance(entry, Table):
-        newest = entry.info.get(_NEWEST_ALIAS_KEY)
-        if newest is None:
-            newest = entry.alias("newest")
-            entry.info[_NEWEST_ALIAS_KEY] = newest
-    else:
-        # An alias of the entries holds no info to keep a second alias in.
+    newest = entry.info.get(_NEWEST_ALIAS_KEY)
+    if newest is None:
         newest = entry.alias("newest")
+        entry.info[_NEWEST_ALIAS_KEY] = newest
     terms = [newest.c.path == path, newest.c.deleted_at.is_not(None)]
     if owner is not None:
         terms.append(newest.c.owner_id == owner)

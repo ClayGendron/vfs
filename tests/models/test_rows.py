@@ -732,6 +732,15 @@ class TestBuildVFSTables:
             for dialect in ("sqlite", "postgresql"):
                 assert str(index.dialect_options[dialect]["where"]) == predicate, (name, dialect)
 
+    def test_the_live_name_index_holds_names_under_the_pattern_operators(self, tables: VFSTables) -> None:
+        """Guards: the default operators, under which the index serves ORDER BY name on Postgres and a page of a
+        listing ties onto it; and an operator class written for SQLite, which has none."""
+        [index] = [index for index in tables.entry.indexes if index.name == LIVE_NAME_INDEX]
+        keys = {postgresql: "(name varchar_pattern_ops, path)", sqlite: "(name, path)"}
+        for engine, key in keys.items():
+            made = str(CreateIndex(index).compile(dialect=engine.dialect()))
+            assert made == f"CREATE INDEX {LIVE_NAME_INDEX} ON vfs_entries {key} WHERE deleted_at IS NULL"
+
     def test_the_stamps_and_the_marks_carry_a_revision(self, tables: VFSTables) -> None:
         # One stamp per principal ever named by an admin write, keyed by
         # the id alone; a relabel mark carries the revision it was planted under.

@@ -159,7 +159,7 @@ SCHEMA_FORMAT_VERSION: Final = 43
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
 LIVE_PATH_INDEX: Final = "ix_vfs_entries_live_path"
-# The live rows by name, in path order: a glob for one whole name seeks it and reads no other row.
+# The live rows by name, then path: a glob for a name, or for the names a text begins, seeks it; no listing does.
 LIVE_NAME_INDEX: Final = "ix_vfs_entries_live_name"
 # The deleted rows alone, by path and then newest last: the children of a trash directory are read from it.
 TRASHED_PATH_INDEX: Final = "ix_vfs_entries_trashed_path"
