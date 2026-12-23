@@ -1,0 +1,22 @@
+--- a/tests/storage/database/test_search.py
++++ b/tests/storage/database/test_search.py
+@@ -3413,8 +3413,9 @@
+ @pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+ @pytest.mark.parametrize("indexed", ["rebuilt", "in_a_delta"])
+ @pytest.mark.parametrize("posture", ["default", "none"])
++@pytest.mark.parametrize("text", ["bravo {n}\n", ""])
+ async def test_a_callers_own_overwritten_files_never_crowd_its_answer(
+-    env_var: str | None, posture: str, indexed: str, monkeypatch: pytest.MonkeyPatch
++    env_var: str | None, posture: str, indexed: str, text: str, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+     """Guards: the reach adding every number an owned file ever had in the live set, the ones an overwrite replaced too.
+ 
+@@ -3438,7 +3439,7 @@
+         if posture == "none":
+             assert (await storage.revoke(path=Path("/drop"), principal="bob", authority=SYSTEM)).success is True
+         assert (await (storage.rebuild() if indexed == "rebuilt" else storage.refresh())).success is True
+-        replaced = [Entry(path=entry.path, content=f"bravo {n}\n") for n, entry in enumerate(crowd)]
++        replaced = [Entry(path=entry.path, content=text.format(n=n)) for n, entry in enumerate(crowd)]
+         overwritten = await storage.write(entries=replaced, authority=BOB)
+         assert overwritten.success is True, overwritten.errors
+         assert (await storage.refresh()).success is True
