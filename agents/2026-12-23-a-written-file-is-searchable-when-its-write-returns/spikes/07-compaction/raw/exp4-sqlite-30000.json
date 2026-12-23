@@ -1,0 +1,94 @@
+{
+ "engine": "sqlite",
+ "base_files": 30000,
+ "dead_postings_rows": {
+  "1": 1780,
+  "2": 2,
+  "3": 2,
+  "4": 2,
+  "5": 2,
+  "6": 2,
+  "7": 2,
+  "8": 2,
+  "9": 2
+ },
+ "reextract": {
+  "rows_out": 2443986,
+  "bytes_read": 604250417,
+  "seconds": 19.438,
+  "client_cpu": 18.2057,
+  "statements": 622,
+  "copies": 0,
+  "rows_written": 2443986,
+  "widest_bind": 5,
+  "peak_mb": 406.9,
+  "wal_bytes": 257753304
+ },
+ "merge": {
+  "rows_read": 2206617,
+  "bytes_read": 134137868,
+  "rows_out": 2443986,
+  "read_cpu": 4.028,
+  "kernel_cpu": 1.891,
+  "write_cpu": 4.956,
+  "seconds": 12.7764,
+  "client_cpu": 12.103,
+  "statements": 563,
+  "copies": 0,
+  "rows_written": 2443986,
+  "widest_bind": 5,
+  "peak_mb": 331.4,
+  "wal_bytes": 257868160
+ },
+ "identical": {
+  "vfs_grams_posting_list": [
+   230910,
+   230910,
+   230910
+  ],
+  "vfs_lex_postings": [
+   1064932,
+   1064932,
+   1064932
+  ],
+  "vfs_lex_df": [
+   960099,
+   960099,
+   960099
+  ],
+  "vfs_lex_docs": [
+   188045,
+   188045,
+   188045
+  ]
+ },
+ "merge_tail": {
+  "rows_read": 763519,
+  "bytes_read": 13700449,
+  "rows_out": 528728,
+  "read_cpu": 1.136,
+  "kernel_cpu": 0.439,
+  "write_cpu": 1.084,
+  "seconds": 2.9476,
+  "client_cpu": 2.7811,
+  "statements": 167,
+  "copies": 0,
+  "rows_written": 528728,
+  "widest_bind": 5,
+  "peak_mb": 2.4,
+  "wal_bytes": 37738432
+ },
+ "reextract_tail": {
+  "rows_out": 528728,
+  "bytes_read": 58546506,
+  "seconds": 2.5837,
+  "client_cpu": 2.4973,
+  "statements": 128,
+  "copies": 0,
+  "rows_written": 528728,
+  "widest_bind": 5,
+  "peak_mb": 0.1,
+  "wal_bytes": 37672800
+ },
+ "tail_files": 2976
+}
