@@ -113,9 +113,10 @@ Example:
         text: r"Usage: which [NAME]...
 Print the runnable file each NAME resolves to on PATH.
 
-A NAME with a slash is checked at that path. Keywords, functions and
-builtins of this shell have no file path here and print nothing.
-type NAME says what a NAME is.
+A NAME with a slash is checked at that path. A builtin prints the file
+of its name on PATH, such as /bin/cd, where there is one, though the
+shell runs the builtin. Keywords and functions print nothing. type NAME
+says what a NAME is.
 ",
         tail: r"Exit status: 0 every NAME resolved to a runnable file; 1 any did not
 or no NAME was given; 2 a misuse.
