@@ -143,7 +143,7 @@ def region_text(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class PackedVectors:
     """The vectors of one snapshot's manuals as one buffer, for the generation of the store they were read from."""
 
@@ -151,6 +151,13 @@ class PackedVectors:
     store: int = 0
     ids: tuple[int, ...] = ()
     buffer: bytes = b""
+
+
+@dataclass(slots=True)
+class PackedCell:
+    """Where an index keeps the packed vectors read last: replaced whole, so a reader holds one state or the next."""
+
+    held: PackedVectors = field(default_factory=PackedVectors)
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,7 +168,7 @@ class TermIndex:
     facts: tuple[ManualFacts, ...]
     postings: Mapping[str, tuple[int, ...]]
     positions: Mapping[Path, int]
-    packed: PackedVectors = field(default_factory=PackedVectors, compare=False)
+    packed: PackedCell = field(default_factory=PackedCell, compare=False)
 
 
 @dataclass(slots=True)
@@ -703,8 +710,9 @@ def _packed(index: TermIndex, vectors: ManualVectors) -> PackedVectors:
 
     It may run on a pool's thread beside the loop that lands a batch, so the store's generation is read
     first: a batch that lands during the read leaves the buffer behind the store, and it is read again.
+    Other threads may read the index meanwhile, so the new state is made whole and published by one assignment.
     """
-    packed = index.packed
+    packed = index.packed.held
     generation = vectors.generation
     if packed.generation == generation and packed.store == id(vectors):
         return packed
@@ -715,13 +723,8 @@ def _packed(index: TermIndex, vectors: ManualVectors) -> PackedVectors:
         if vector is not None:
             ids.append(position)
             parts.append(vector)
-    packed.generation, packed.store, packed.ids, packed.buffer = (
-        generation,
-        id(vectors),
-        tuple(ids),
-        b"".join(parts),
-    )
-    return packed
+    index.packed.held = made = PackedVectors(generation, id(vectors), tuple(ids), b"".join(parts))
+    return made
 
 
 def _dimensioned(provider: EmbeddingProvider, vector: Sequence[float]) -> list[float]:
