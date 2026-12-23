@@ -1,0 +1,33 @@
+{
+ "files": 10000,
+ "chunks": 59680,
+ "tokens_estimated": 23060640,
+ "tokens_per_file": 2306,
+ "tokens_per_chunk": 386,
+ "requests": {
+  "openai caps (2,048 inputs, 300,000 tokens)": 93,
+  "langchain caps (1,000 inputs)": 60
+ },
+ "local": {
+  "hash 256": {
+   "chunks": 8192,
+   "chunks_per_wall_s": 3058,
+   "chunks_per_cpu_s": 6824
+  },
+  "model2vec 256, made-up table": {
+   "chunks": 8192,
+   "chunks_per_wall_s": 485,
+   "chunks_per_cpu_s": 1206
+  }
+ },
+ "minutes for the batch at a rate limit": {
+  "1 M tokens a minute": 23.1,
+  "5 M": 4.6,
+  "10 M": 2.3
+ },
+ "seconds for the batch at four requests in flight": {
+  "0.2 s a request": 4.7,
+  "1.0 s a request": 23.2,
+  "3.0 s a request": 69.8
+ }
+}

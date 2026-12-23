@@ -1,0 +1,246 @@
+{
+ "corpus": {
+  "files": 2000,
+  "chars": 18430882,
+  "chunks": 11936,
+  "chunks_per_file_mean": 5.97,
+  "chunks_per_file_p50_p90_p99": [
+   3,
+   13,
+   46
+  ],
+  "chunk_chars_mean": 1544,
+  "chunk_text_over_body": 1.0,
+  "ineligible": 0
+ },
+ "batch_2000": {
+  "assess_and_split": {
+   "cpu_s": 11.041,
+   "wall_s": 16.74
+  },
+  "split_only": {
+   "cpu_s": 4.231,
+   "wall_s": 6.934
+  },
+  "eligibility_only": {
+   "cpu_s": 0.099,
+   "wall_s": 0.172
+  },
+  "links_only": {
+   "cpu_s": 6.532,
+   "wall_s": 10.909
+  }
+ },
+ "one_file_each_of_1000": {
+  "p50_ms": 2.248,
+  "p90_ms": 15.355,
+  "max_ms": 141.602,
+  "n": 1000
+ },
+ "one_file_split_only": {
+  "p50_ms": 0.977,
+  "p90_ms": 5.686,
+  "max_ms": 77.934,
+  "n": 1000
+ },
+ "fixed": {
+  ".md 4096": {
+   "chunks": 3,
+   "eligible": true,
+   "all": {
+    "p50_ms": 5.422,
+    "p90_ms": 6.813,
+    "max_ms": 6.918,
+    "n": 20
+   },
+   "links_only": {
+    "p50_ms": 3.341,
+    "p90_ms": 4.143,
+    "max_ms": 4.289,
+    "n": 20
+   },
+   "split_only": {
+    "p50_ms": 2.132,
+    "p90_ms": 2.483,
+    "max_ms": 2.57,
+    "n": 20
+   }
+  },
+  ".md 102400": {
+   "chunks": 62,
+   "eligible": true,
+   "all": {
+    "p50_ms": 85.013,
+    "p90_ms": 139.835,
+    "max_ms": 142.4,
+    "n": 20
+   },
+   "links_only": {
+    "p50_ms": 54.092,
+    "p90_ms": 57.154,
+    "max_ms": 59.601,
+    "n": 20
+   },
+   "split_only": {
+    "p50_ms": 27.062,
+    "p90_ms": 28.788,
+    "max_ms": 30.122,
+    "n": 20
+   }
+  },
+  ".md 2097152": {
+   "chunks": 0,
+   "eligible": false,
+   "all": {
+    "p50_ms": 1473.692,
+    "p90_ms": 1682.838,
+    "max_ms": 1682.838,
+    "n": 2
+   },
+   "links_only": {
+    "p50_ms": 1125.967,
+    "p90_ms": 1166.465,
+    "max_ms": 1166.465,
+    "n": 2
+   },
+   "split_only": {
+    "p50_ms": 536.635,
+    "p90_ms": 574.816,
+    "max_ms": 574.816,
+    "n": 2
+   }
+  },
+  ".py 4096": {
+   "chunks": 3,
+   "eligible": true,
+   "all": {
+    "p50_ms": 0.847,
+    "p90_ms": 1.203,
+    "max_ms": 1.564,
+    "n": 20
+   },
+   "links_only": {
+    "p50_ms": 0.001,
+    "p90_ms": 0.002,
+    "max_ms": 0.003,
+    "n": 20
+   },
+   "split_only": {
+    "p50_ms": 0.764,
+    "p90_ms": 0.979,
+    "max_ms": 1.008,
+    "n": 20
+   }
+  },
+  ".py 102400": {
+   "chunks": 61,
+   "eligible": true,
+   "all": {
+    "p50_ms": 18.279,
+    "p90_ms": 19.653,
+    "max_ms": 20.87,
+    "n": 20
+   },
+   "links_only": {
+    "p50_ms": 0.002,
+    "p90_ms": 0.002,
+    "max_ms": 0.004,
+    "n": 20
+   },
+   "split_only": {
+    "p50_ms": 18.061,
+    "p90_ms": 19.567,
+    "max_ms": 19.991,
+    "n": 20
+   }
+  },
+  ".py 2097152": {
+   "chunks": 0,
+   "eligible": false,
+   "all": {
+    "p50_ms": 1.836,
+    "p90_ms": 1.855,
+    "max_ms": 1.855,
+    "n": 2
+   },
+   "links_only": {
+    "p50_ms": 0.004,
+    "p90_ms": 0.005,
+    "max_ms": 0.005,
+    "n": 2
+   },
+   "split_only": {
+    "p50_ms": 437.999,
+    "p90_ms": 505.924,
+    "max_ms": 505.924,
+    "n": 2
+   }
+  },
+  ".txt 4096": {
+   "chunks": 3,
+   "eligible": true,
+   "all": {
+    "p50_ms": 0.149,
+    "p90_ms": 0.213,
+    "max_ms": 0.286,
+    "n": 20
+   },
+   "links_only": {
+    "p50_ms": 0.002,
+    "p90_ms": 0.003,
+    "max_ms": 0.004,
+    "n": 20
+   },
+   "split_only": {
+    "p50_ms": 0.126,
+    "p90_ms": 0.217,
+    "max_ms": 0.217,
+    "n": 20
+   }
+  },
+  ".txt 102400": {
+   "chunks": 66,
+   "eligible": true,
+   "all": {
+    "p50_ms": 3.419,
+    "p90_ms": 3.659,
+    "max_ms": 3.708,
+    "n": 20
+   },
+   "links_only": {
+    "p50_ms": 0.002,
+    "p90_ms": 0.003,
+    "max_ms": 0.005,
+    "n": 20
+   },
+   "split_only": {
+    "p50_ms": 3.136,
+    "p90_ms": 3.435,
+    "max_ms": 3.514,
+    "n": 20
+   }
+  },
+  ".txt 2097152": {
+   "chunks": 0,
+   "eligible": false,
+   "all": {
+    "p50_ms": 2.713,
+    "p90_ms": 2.719,
+    "max_ms": 2.719,
+    "n": 2
+   },
+   "links_only": {
+    "p50_ms": 0.004,
+    "p90_ms": 0.005,
+    "max_ms": 0.005,
+    "n": 2
+   },
+   "split_only": {
+    "p50_ms": 65.868,
+    "p90_ms": 65.878,
+    "max_ms": 65.878,
+    "n": 2
+   }
+  }
+ }
+}
