@@ -10,7 +10,7 @@ How it is seen: a test builds every subclass of the entry row through the one pa
 
 ## Builds on
 
-- `perf/google-drive-scale-performance`, an open branch: its commit `5f823605` replaced `model_validate` with `model_construct` in the storage's row builders. On `dev` at `29591618` the builders validate, and there is nothing to fix.
+- `perf/google-drive-scale-performance`, an open branch: its commits `5f823605` (`reads.py`, `serialized.py`), `2f5f42d9` (`grep.py`), `15d5adb9` (`search.py`) and `54040c25` (`traverse.py`) replaced `model_validate` with `model_construct` in the storage's row builders. On `dev` at `29591618` the builders validate, and there is nothing to fix.
 
 ## Terms
 
@@ -29,7 +29,7 @@ Read at `e6d4f56a`; paths are under `src/vfs/`.
 - **Five modules hold the same comprehension** over a model's defaults: `reads.py:144-146`, `grep.py:171-173`, `search.py:177-179`, `traverse.py:89-91` and `serialized.py:353-355`.
 - **The comprehension is not needed for a right answer.** `model_construct` fills the default of every absent field itself, a `default_factory` included (read in pydantic 2.14.0, the locked version, and run).
 - **The rows agree with the model today.** `EntryRow` and its five subclasses have one model validator, `_shape_row`, and one field validator, on `SearchHit.score`, which turns a null score into not-a-number (`models/entry.py:768-772`); the ranker's score is never null. No row field has a `default_factory`.
-- **To construct costs more than to validate.** Run on Python 3.13.18 with pydantic 2.14.0, the best of nine repeats of 20,000 rows, twice, on a shared machine: 4.5 to 5.3 microseconds to construct a row as the builders do, 1.8 to 4.0 to validate the same values, for each of eight shapes over `EntryRow`, `Change`, `GrepHit`, `SearchHit` and `Node`. `model_construct` is a Python loop over every field of the model; `model_validate` is compiled. No measurement on the branch was found that isolates the change.
+- **To construct costs more than to validate.** Run on Python 3.13.18 with pydantic 2.14.0, the best of nine repeats of 20,000 rows, in several runs of two scripts on a shared machine, over shapes of `EntryRow`, `GrepHit`, `SearchHit` and `Node`: 4.5 to 5.5 microseconds to construct a row as the builders do, 1.7 to 4.0 to validate the same values. A `Change`, whose default mask is worked out as it is built, took 5.7 to 8.3 to construct and 4.1 to 4.9 to validate. Every shape was cheaper to validate. `model_construct` is a Python loop over every field of the model; `model_validate` is compiled. No measurement on the branch was found that isolates the change.
 
 ## The problem
 
@@ -48,13 +48,13 @@ It is a risk of drift, and not a wrong answer today. The rule has one owner on p
 The multiplier is per verb call, 150,000 a day, times the rows the call returns; and per file write, about 1,050,000 a day, for the `Change` each reports.
 
 - No statement, bind, round trip or lock is added or removed.
-- The build must add no cost to a row over the constructed row of today, about 5 microseconds. Moving the rule into a shared call was run at 5.0 against 4.7 microseconds for one full file row, within the spread of the runs.
-- A page of 1,000 rows is about 5 milliseconds of row building; a batch of 10,000 files, 50 milliseconds. Validating the same rows is about half of each.
+- The build adds about 0.4 to 1.8 microseconds to a row over the constructed row of today, and about 0.7 to 2.9 to a `Change`: `stored` as decided, with no prepared defaults, was run at 5.4 to 6.9 microseconds against 4.5 to 5.5, and at 8.5 to 9.0 against 5.7 to 8.3 for a `Change`. With the defaults prepared once per class it was run at 4.6 to 5.8, and at 7.4 to 8.0 for a `Change`. The ranges cover two scripts whose rows fill different numbers of fields; the fewer fields a row fills, the more defaults `model_construct` looks up.
+- A page of 1,000 rows is about 5 to 7 milliseconds of row building, and the changes of a batch of 10,000 files about 85 to 90. Validating the same rows is about 2 to 4 milliseconds, and about 41 to 49.
 - Nothing is held beyond the row.
 
 ## Left as it is
 
-- The builders that validate today: the rows of `versions` (`storage/backends/database/history.py:247`), of a read of one version (`storage/backends/database/version_reads.py:708`), and the `Change` rows of `chmod`, the trash verbs and an accepted body. They run the rule already.
+- The builders that validate today: the rows of `versions` (`storage/backends/database/history.py:247`), of a read of one version (`storage/backends/database/version_reads.py:708`), the `Change` rows of `chmod`, the trash verbs and an accepted body, and the `Change` of a settled target reported without its hash (`storage/backends/database/serialized.py:337`). They run the rule already.
 - The read-time check of a row's rights, which happens before a row is built.
 
 ## Tests
@@ -80,9 +80,9 @@ Out: the rule itself, the fields of any row, and what any verb projects.
 
 ## Choices to confirm
 
-1. **Construct behind the classmethod, or validate again.** Decisions 1 to 4 build the classmethod. The other option deletes the copies and returns the six builders to `model_validate`, as on `dev`: no classmethod is needed, the rule runs because the model runs it, and a stored value of the wrong type is refused, not returned. The reason to construct was to save time per row, and the timings above say that it spends time. Suggested: validate again, if the timings hold when the build repeats them, with the locked pydantic and with the oldest version the build is willing to serve well. The parity test then compares nothing and is dropped; the lint test and the directory test stay.
-2. **The defaults: leave them to `model_construct`, or hold them once per class.** Passing a prepared dict of defaults saves about half a microsecond a row. Suggested: leave them to `model_construct`, which needs no code. The choice falls away if choice 1 returns to validation.
-3. **When it is built: on the branch before it merges, or after.** Suggested: after. No answer is wrong today, and three open branches stacked on this one carry the same modules.
+1. **Construct behind the classmethod, or validate again.** Decisions 1 to 4 build the classmethod. The other option deletes the copies and returns the six builders to `model_validate`, as on `dev`: no classmethod is needed, the rule runs because the model runs it, and a stored value of the wrong type is refused, not returned. The reason to construct was to save time per row, and the timings above say that it spends time. Side taken: the classmethod, because it keeps each row built as it is today, with no value checked or refused, and one method body turns it into validation later. The timings argue for the other side: validating is about 1.5 to 3.4 microseconds a row cheaper than today's rows, and needs no code of its own. The build waits for this choice. If it is to validate, decisions 1 to 4 fall away except the rule for a null hash in decision 4, the parity test is dropped, and the lint test and the directory test stay.
+2. **The defaults: leave them to `model_construct`, or hold them once per class.** Passing a prepared dict of defaults saves about 0.2 to 1.4 microseconds a row. Side taken: leave them to `model_construct`, as decision 3 does, which needs no code. The choice falls away if choice 1 returns to validation.
+3. **When it is built: on the branch before it merges, or after.** Side taken: after. No answer is wrong today, and three open branches stacked on this one carry the same modules.
 
 ## One line
 
