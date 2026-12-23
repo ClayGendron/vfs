@@ -587,7 +587,15 @@ def build_vfs_tables(
         # A listing page seeks the live rows alone, so a tombstone in its range costs no read.
         Index(LIVE_CHILDREN_INDEX, "parent_id", "name", **_on_side(trashed=False)),
         Index(LIVE_PATH_INDEX, "path", **_on_side(trashed=False)),
-        Index(LIVE_NAME_INDEX, "name", "path", **_on_side(trashed=False)),
+        # Postgres's pattern operators serve = and a prefix LIKE and no ORDER BY name, so a listing page, whose
+        # cost tied with this index's, never reads it.
+        Index(
+            LIVE_NAME_INDEX,
+            "name",
+            "path",
+            postgresql_ops={"name": "varchar_pattern_ops"},
+            **_on_side(trashed=False),
+        ),
         # The newest deleted row at a path is the last entry for it here, the generation breaking a tie,
         # and the second index leads to the newest one caller owns there.
         Index(TRASHED_PATH_INDEX, "path", "deleted_at", "name_generation", **_on_side(trashed=True)),

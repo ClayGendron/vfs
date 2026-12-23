@@ -205,11 +205,12 @@ def visible_entries_through(
     branches = [
         select(entry.c.entry_id).where(labelled, *within),
         select(entry.c.entry_id).where(entry.c.owner_id == read.subject, *rest),
-        _granted(entry, read, scope, others),
     ]
     if read.widened.points or read.widened.opens:
-        ungranted = not_(_in_grants(path, read, scope))
-        branches += _branches(entry, path, read.widened, profile, [ungranted, *others])
+        branches += _branches(entry, path, read.widened, profile, others)
+        # The grant leg leaves the few widened pieces out: the other way round reads the grants once more a leg.
+        others = [not_(in_pieces(path, read.widened, profile)), *others]
+    branches.append(_granted(entry, read, scope, others))
     branches += _branches(entry, path, read.joined, profile, within)
     return union_all(*branches).subquery(VISIBLE_ALIAS)
 
