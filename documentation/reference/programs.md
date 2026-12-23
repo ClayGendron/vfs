@@ -29,6 +29,8 @@ A word is there when the host downloaded its program before the file system star
 
 `utils` itself is no word. It would run any of its 16 words from inside one run, where VFS judges nothing.
 
+**A program that writes a stored SQLite database can erase another caller's save**, whether it is `sqlite3` or any other that opens one. After a save is refused, the next program to open the database, even to read it, can put the old bytes back, exit 0 and leave no warning. The bytes that were lost stay in the file's versions. [A Stored Database](#a-stored-database) has the two pragmas that prevent it.
+
 `ls /bin` lists the words you may see. `cat /bin/jq` prints the [manual](glossary.md#manual) of one, and so does `jq --help`: a `--help` that comes first is answered by VFS and starts no program. Every other option, `-h` among them, is the program's own.
 
 The manuals are the ones wasiverse ships. Their examples name files under `/examples`, and their text names a page, `docs/programs.md`. Both are wasiverse's own, and no file system of VFS holds them.
@@ -204,7 +206,7 @@ A program's path is the caller's path. A file is read as the program asks for it
 
 **A program that writes a stored SQLite database must run two pragmas first**, whether it is the word `sqlite3`, Python's `sqlite3` module, pandas or `bun:sqlite`. Without them the next program to open the database, even to read it, can erase another caller's save, exit 0 and leave no warning. [A Stored Database](#a-stored-database) has the two and the reason.
 
-**Read the warnings of a run that changed files.** `awk`, `perl` and `node` can exit 0 when a save was refused, and then the warning on the answer is the only sign of it. Each change that was refused is a warning, but for a file that could not be opened to write, which the program is told of. Each file that could not be read or listed is a warning too. In two places a file that is merely absent leaves none, because programs look there at every start: in `/dev`, `/etc`, `/proc` and `/sys`, and at a name that begins with a dot in the caller's home itself, such as `~/.sqliterc`.
+**Read the warnings of a run that changed files.** `awk`, `perl` and `node` can exit 0 when a save was refused, and then the warning on the answer is the only sign of it. `vfs sh` does not show that warning yet: it prints an error of the answer only where the line failed and wrote nothing to standard error. Call `cli` or `exec` from Python to read it. Each change that was refused is a warning, but for a file that could not be opened to write, which the program is told of. Each file that could not be read or listed is a warning too. In two places a file that is merely absent leaves none, because programs look there at every start: in `/dev`, `/etc`, `/proc` and `/sys`, and at a name that begins with a dot in the caller's home itself, such as `~/.sqliterc`.
 
 **A rewind puts a program's changes back.** In a [session](glossary.md#session), what a program wrote, made, renamed and removed belongs to the [turn](glossary.md#turn) that ran it, and goes with that turn.
 

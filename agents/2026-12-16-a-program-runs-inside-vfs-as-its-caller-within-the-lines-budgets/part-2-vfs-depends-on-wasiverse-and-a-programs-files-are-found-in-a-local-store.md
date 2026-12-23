@@ -90,7 +90,7 @@ It must know without breaking the process it runs in, or a verb call. A file sys
 
 ### Loading a program
 
-15. **No program is loaded before its first run, and no thread of vfs's own is used.** wasiverse checks, loads and compiles on its own workers while the caller awaits, and the longest gap of the event loop was 16 ms through a run of 7.5 s that compiled JavaScript with an empty cache, on a busy machine (EXECUTED, `what_one_wasiverse_object_reads_and_what_a_second_engine_costs`). Python's image is part 9's.
+15. **No program is loaded before its first run, and no thread of vfs's own is used.** wasiverse checks, loads and compiles on its own workers while the caller awaits, and the longest gap of the event loop was 16 ms through a run of 7.5 s that compiled JavaScript with an empty cache, on a busy machine (EXECUTED, `what_one_wasiverse_object_reads_and_what_a_second_engine_costs`). Python's image is part 9's. Amended on 2026-12-23: the work runs on threads of the file system's own, handed to wasiverse (part 5, decision 15).
 
 ### The test store
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import math
 from typing import TYPE_CHECKING, Any
@@ -140,6 +141,25 @@ async def test_a_batch_that_lands_while_the_buffer_is_read_is_in_the_next_one(
     assert after.ids == (0, 1)
     assert after.buffer == pack_vector([1.0, 0.0]) + pack_vector([0.0, 1.0])
     assert (during_generation, after.generation) == (vectors.generation - 1, vectors.generation)
+
+
+async def test_a_new_buffer_replaces_the_old_one_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant: write the new state into the object a search on another thread is reading, field by field."""
+    index = _index(MANUALS)
+    first, second, *_rest = index.facts
+    vectors = ManualVectors(_Capped())
+    vectors.want(lambda: {first.key: first.region})
+    await vectors.settled()
+    old = manual_search._packed(index, vectors)
+    whole = (old.generation, old.store, old.ids, old.buffer)
+    vectors.want(lambda: {first.key: first.region, second.key: second.region})
+    await vectors.settled()
+    new = manual_search._packed(index, vectors)
+    assert (old.generation, old.store, old.ids, old.buffer) == whole
+    assert (new.ids, index.packed.held is new) == ((0, 1), True)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        monkeypatch.setattr(new, "generation", -1)
+    assert manual_search._packed(index, vectors) is new
 
 
 def test_the_two_legs_are_fused_by_the_even_split() -> None:

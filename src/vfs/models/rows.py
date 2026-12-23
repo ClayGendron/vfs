@@ -435,7 +435,6 @@ def build_vfs_tables(
     # never bodies, so a metadata write never rewrites content. The
     # UNIQUE(parent_id, name_generation, name) key arbitrates concurrent creates;
     # ``path`` is the regenerable cache nothing references.
-    name_col = Column("name", BytewiseString(MAX_SEGMENT_LENGTH), nullable=False)
     entry = Table(
         "vfs_entries",
         metadata,
@@ -446,7 +445,7 @@ def build_vfs_tables(
         Column("parent_id", ULIDKey()),
         Column("external_id", String(1024)),
         Column("path", BytewiseString(MAX_PATH_LENGTH), nullable=False),
-        name_col,
+        Column("name", BytewiseString(MAX_SEGMENT_LENGTH), nullable=False),
         Column("kind", String(32), nullable=False, index=True),
         Column("version", BigInteger),
         # The version number at which this entry's current body started (NULL on directories).

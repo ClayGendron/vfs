@@ -13,6 +13,7 @@ from mcp.server.lowlevel.server import Server
 from mcp.shared.exceptions import MCPError
 
 from mcp import Client
+from tests.support.mcp_http import RESOURCE_URI, RecordingServer, json_reply, ok
 from vfs import AsyncVirtualFileSystem, Authority, Principal
 from vfs.mcp_servers import owner as owner_module
 from vfs.mcp_servers import transport as transport_module
@@ -22,6 +23,7 @@ from vfs.results import ErrorKind
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
 
+    import httpx2
     import pytest
 
 SYSTEM = Authority.system()
@@ -581,4 +583,41 @@ async def test_failed_forced_walk_obeys_list_floor_ms(monkeypatch: pytest.Monkey
             await asyncio.sleep(0)
         assert walk_calls == 3 and owner.last_walk_failed is False
     finally:
+        await fs.close()
+
+
+async def test_a_malformed_reply_to_a_read_leaves_another_callers_call_in_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards a connection every caller shares, broken by the one resource whose reply no client can read."""
+    call_arrived, answer_call = asyncio.Event(), asyncio.Event()
+
+    class _HoldsCalls(RecordingServer):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            response = await super().handle_async_request(request)
+            if self.seen[-1].rpc == "tools/call":
+                call_arrived.set()
+                await answer_call.wait()
+            return response
+
+    server = _HoldsCalls()
+    server.override["resources/read"] = lambda request, body: json_reply(
+        request, ok(body["id"], {"contents": [{"text": 5}]})
+    )
+    monkeypatch.setattr(transport_module, "build_http_transport", lambda: server)
+    fs = AsyncVirtualFileSystem()
+    try:
+        await fs.add_mcp("maps", "https://maps.example/mcp")
+        calling = asyncio.create_task(fs.exec("/mcp/maps/tools/act", authority=SYSTEM))
+        await call_arrived.wait()
+        read = await fs.read(f"/mcp/maps/resources/{resource_id_of(RESOURCE_URI)}", authority=SYSTEM)
+        answer_call.set()
+        called = await calling
+        assert called.success, called.errors
+        assert called.stdout == "ok\n"
+        assert read.errors[0].kind == ErrorKind.backend_unavailable
+        assert transport_module.UNREADABLE_REPLY_DETAIL in read.errors[0].message
+        assert fs._mcp.servers["maps"].is_connected
+    finally:
+        answer_call.set()
         await fs.close()

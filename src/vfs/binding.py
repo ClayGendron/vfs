@@ -4,7 +4,8 @@ Given a JSON Schema's top-level ``properties`` and ``required`` list, this
 module builds a :class:`BindingTable` once and binds command-line words and
 connected-input presence into one JSON object (plus any ``@path`` file-read
 requests) or one usage refusal. It imports no other ``vfs`` module, performs no
-I/O, and never prints a refused argument value.
+I/O, and never prints a refused argument value. A caller that bounds what JSON
+may be parsed hands its own check in as ``before_parse``.
 """
 
 from __future__ import annotations
@@ -22,7 +23,10 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, NoReturn
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
+    from typing import TypeAlias
+
+    BeforeParse: TypeAlias = Callable[[str], None]
 
 PropKind = Literal["enum", "base64", "string", "integer", "number", "boolean", "array", "json"]
 StdinKind = Literal["string", "base64", "array", "object"]
@@ -45,6 +49,12 @@ _NAMED_OPTION_CHARS: Final = 200
 # JSON number grammar patterns.
 _INTEGER_RE: Final = re.compile(r"\A-?(?:0|[1-9][0-9]*)\Z", re.ASCII)
 _NUMBER_RE: Final = re.compile(r"\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z", re.ASCII)
+
+# How a word that is a JSON object or array begins.
+_OPENS_CONTAINER_RE: Final = re.compile(r"[ \t\n\r]*+[\[{]")
+
+# The types of a union that admit an object or an array.
+_CONTAINER_TYPES: Final[frozenset[str]] = frozenset({"array", "object", "*"})
 
 # Fast URL-safe to standard base64 character translation table.
 _URL_B64_TO_STD: Final = str.maketrans("-_", "+/")
@@ -264,16 +274,21 @@ def bind_words(
     words: Sequence[str],
     *,
     stdin_connected: bool,
+    before_parse: BeforeParse | None = None,
 ) -> BoundWords | BindJson | BindRefusal:
-    """Bind command-line *words* and *stdin_connected* against *table* into values or one refusal."""
+    """Bind command-line *words* and *stdin_connected* against *table* into values or one refusal.
+
+    *before_parse* is called once with each word about to be parsed as a JSON object or array, the only words
+    that grow when parsed. What it raises leaves this call, with that word unparsed.
+    """
     if words and words[0] == "--json":
         return _bind_json_words(table, words, stdin_connected=stdin_connected)
 
-    parsed = _parse_options_and_operands(table, words)
+    parsed = _parse_options_and_operands(table, words, before_parse)
     if isinstance(parsed, BindRefusal):
         return parsed
 
-    bound_ops = _bind_operands(table, parsed)
+    bound_ops = _bind_operands(table, parsed, before_parse)
     if isinstance(bound_ops, BindRefusal):
         return bound_ops
 
@@ -286,11 +301,11 @@ def bind_words(
     return BoundWords(values=parsed.values, file_reads=tuple(parsed.file_reads), stdin_target=stdin_target)
 
 
-def words_take_stdin(table: BindingTable, words: Sequence[str]) -> bool:
+def words_take_stdin(table: BindingTable, words: Sequence[str], *, before_parse: BeforeParse | None = None) -> bool:
     """Return whether *words* accept connected stdin (either ``--json -`` or a waiting input property)."""
     if words and words[0] == "--help":
         return False
-    bound = bind_words(table, words, stdin_connected=True)
+    bound = bind_words(table, words, stdin_connected=True, before_parse=before_parse)
     if isinstance(bound, BindJson):
         return bound.from_stdin
     if isinstance(bound, BoundWords):
@@ -360,7 +375,9 @@ def _bind_json_words(
     return BindJson(from_stdin=False, text=words[1])
 
 
-def _parse_options_and_operands(table: BindingTable, words: Sequence[str]) -> _ParsedOptions | BindRefusal:
+def _parse_options_and_operands(
+    table: BindingTable, words: Sequence[str], before_parse: BeforeParse | None
+) -> _ParsedOptions | BindRefusal:
     """Single-pass scan binding options and recording positional operands in word order."""
     values: dict[str, Any] = {}
     set_props: set[str] = set()
@@ -429,7 +446,9 @@ def _parse_options_and_operands(table: BindingTable, words: Sequence[str]) -> _P
                     val_word = words[idx + 1]
                     idx += 2
 
-                err = _apply_value_option(prop, head, val_word, values, set_props, array_options, file_reads)
+                err = _apply_value_option(
+                    prop, head, val_word, values, set_props, array_options, file_reads, before_parse
+                )
                 if err is not None:
                     return table.format_refusal(err)
                 continue
@@ -452,12 +471,13 @@ def _apply_value_option(
     set_props: set[str],
     array_options: dict[str, list[Any]],
     file_reads: list[FileReadRequest],
+    before_parse: BeforeParse | None,
 ) -> str | None:
     """Bind one value-taking option, returning an error reason or ``None``."""
     if prop.spec.kind == "array":
         item_spec = prop.spec.item_spec
         assert item_spec is not None
-        converted = _convert_word(item_spec, val_word)
+        converted = _convert_word(item_spec, val_word, before_parse)
         if isinstance(converted, _ConvertError):
             return f"option {head} {converted.reason}"
         array_options.setdefault(prop.name, []).append(converted.value)
@@ -470,7 +490,7 @@ def _apply_value_option(
 
     if prop.spec.kind in ("string", "base64") and val_word.startswith("@"):
         if val_word.startswith("@@"):
-            converted = _convert_word(prop.spec, val_word[1:])
+            converted = _convert_word(prop.spec, val_word[1:], before_parse)
             if isinstance(converted, _ConvertError):
                 return f"option {head} {converted.reason}"
             values[prop.name] = converted.value
@@ -488,14 +508,14 @@ def _apply_value_option(
         )
         return None
 
-    converted = _convert_word(prop.spec, val_word)
+    converted = _convert_word(prop.spec, val_word, before_parse)
     if isinstance(converted, _ConvertError):
         return f"option {head} {converted.reason}"
     values[prop.name] = converted.value
     return None
 
 
-def _bind_operands(table: BindingTable, parsed: _ParsedOptions) -> BindRefusal | None:
+def _bind_operands(table: BindingTable, parsed: _ParsedOptions, before_parse: BeforeParse | None) -> BindRefusal | None:
     """Bind collected positional operands in ``required`` order to slots left unset by options."""
     unset_scalar_slots = [
         table.properties[name]
@@ -512,7 +532,7 @@ def _bind_operands(table: BindingTable, parsed: _ParsedOptions) -> BindRefusal |
     for op_idx, (word_pos, word) in enumerate(parsed.operands):
         if op_idx < len(unset_scalar_slots):
             slot = unset_scalar_slots[op_idx]
-            converted = _convert_word(slot.spec, word)
+            converted = _convert_word(slot.spec, word, before_parse)
             if isinstance(converted, _ConvertError):
                 label = slot.display_option or slot.name
                 return table.format_refusal(f"argument {word_pos} ({label}) {converted.reason}")
@@ -525,7 +545,7 @@ def _bind_operands(table: BindingTable, parsed: _ParsedOptions) -> BindRefusal |
                 return table.format_refusal(f"cannot mix {label} with positional arguments")
             item_spec = trailing_array.spec.item_spec
             assert item_spec is not None
-            converted = _convert_word(item_spec, word)
+            converted = _convert_word(item_spec, word, before_parse)
             if isinstance(converted, _ConvertError):
                 label = trailing_array.display_option or trailing_array.name
                 return table.format_refusal(f"argument {word_pos} ({label}) {converted.reason}")
@@ -843,8 +863,13 @@ def _parse_finite_float(token: str) -> float:
     return value
 
 
-def _parse_strict_json(word: str) -> _ParsedJson | None:
-    """Parse *word* as strict RFC 8259 JSON, rejecting non-finite numbers and deep recursion."""
+def _parse_strict_json(word: str, before_parse: BeforeParse | None) -> _ParsedJson | None:
+    """Parse *word* as strict RFC 8259 JSON, rejecting non-finite numbers and deep recursion.
+
+    A word that opens an object or an array is handed to *before_parse* first.
+    """
+    if before_parse is not None and _OPENS_CONTAINER_RE.match(word) is not None:
+        before_parse(word)
     try:
         return _ParsedJson(json.loads(word, parse_constant=_reject_json_constant, parse_float=_parse_finite_float))
     except (ValueError, RecursionError):
@@ -918,7 +943,7 @@ def _is_valid_base64(word: str) -> bool:
     return True
 
 
-def _convert_word(spec: ValueSpec, word: str) -> _Converted | _ConvertError:
+def _convert_word(spec: ValueSpec, word: str, before_parse: BeforeParse | None) -> _Converted | _ConvertError:
     """Convert one word by *spec*'s row into :class:`_Converted` or :class:`_ConvertError`."""
     kind = spec.kind
     if kind == "string":
@@ -951,9 +976,9 @@ def _convert_word(spec: ValueSpec, word: str) -> _Converted | _ConvertError:
             return _Converted(False)
         return _ConvertError("expects true or false")
     if kind == "enum":
-        return _convert_enum_word(spec.enum_values, word)
+        return _convert_enum_word(spec.enum_values, word, before_parse)
     if kind == "array":
-        parsed_arr = _parse_strict_json(word)
+        parsed_arr = _parse_strict_json(word, before_parse)
         if parsed_arr is not None and (
             isinstance(parsed_arr.value, list) or (parsed_arr.value is None and spec.nullable)
         ):
@@ -961,8 +986,10 @@ def _convert_word(spec: ValueSpec, word: str) -> _Converted | _ConvertError:
         return _ConvertError("expects a JSON array")
 
     # Last row: object, model, union of several types, or untyped JSON.
-    parsed = _parse_strict_json(word)
     if spec.union_types is not None:
+        # An object or an array that no arm admits is never parsed: the word is text or a refusal all the same.
+        admitted = _OPENS_CONTAINER_RE.match(word) is None or not _CONTAINER_TYPES.isdisjoint(spec.union_types)
+        parsed = _parse_strict_json(word, before_parse) if admitted else None
         if parsed is not None and not ("string" in spec.union_types and _loses_digits(word, parsed.value)):
             jtype = _json_type_of(parsed.value)
             if (
@@ -974,6 +1001,7 @@ def _convert_word(spec: ValueSpec, word: str) -> _Converted | _ConvertError:
         if "string" in spec.union_types:
             return _Converted(word)
         return _ConvertError("expects a valid JSON value")
+    parsed = _parse_strict_json(word, before_parse)
     if parsed is None:
         return _ConvertError("expects valid JSON")
     if spec.object_only:
@@ -987,11 +1015,15 @@ def _convert_word(spec: ValueSpec, word: str) -> _Converted | _ConvertError:
     return _Converted(parsed.value)
 
 
-def _convert_enum_word(members: tuple[Any, ...], word: str) -> _Converted | _ConvertError:
+def _convert_enum_word(
+    members: tuple[Any, ...], word: str, before_parse: BeforeParse | None
+) -> _Converted | _ConvertError:
     """Match *word* against enum/const *members*, letting a string member win any tie."""
     for member in members:
         if isinstance(member, str) and word == member:
             return _Converted(member)
+    has_container = any(isinstance(member, (list, dict)) for member in members)
+    parsed = _parse_strict_json(word, before_parse) if has_container else None
     for member in members:
         if isinstance(member, str):
             continue
@@ -1017,8 +1049,6 @@ def _convert_enum_word(members: tuple[Any, ...], word: str) -> _Converted | _Con
         elif member is None:
             if word == "null":
                 return _Converted(None)
-        else:
-            parsed = _parse_strict_json(word)
-            if parsed is not None and _json_equal(parsed.value, member):
-                return _Converted(member)
+        elif parsed is not None and _json_equal(parsed.value, member):
+            return _Converted(member)
     return _ConvertError("expects one of the allowed values")

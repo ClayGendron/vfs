@@ -10,6 +10,8 @@ import asyncio
 import contextlib
 import logging
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
@@ -19,7 +21,7 @@ from wasiverse import Errno, FileFault, FileRecord, NotDownloaded, OutputChunk
 
 from tests.lint.shapes import REPO
 from tests.support.caller_files import ANN, CAROL, NOBODY, SYSTEM, Provider, put
-from tests.support.programs import Handed, ProgramDouble, answering, completed
+from tests.support.programs import SHARED_WORKERS, Handed, ProgramDouble, answering, completed
 from vfs import AsyncVirtualFileSystem, Decision, ExecStep, Step, policy, tool
 from vfs.call_ids import current_call
 from vfs.catalogue import ShippedWord
@@ -49,6 +51,17 @@ EVERY: Final = frozenset(PROGRAM_WORDS.values())
 SERVED: Final = tuple(served_words(EVERY))
 SHELL_ENTRIES: Final = 112
 """What ``/bin`` holds with no program downloaded: the shell's own words."""
+EMPTY_MODULE: Final = b"".join(
+    (
+        b"\0asm\x01\0\0\0",
+        b"\x01\x04\x01\x60\x00\x00",
+        b"\x03\x02\x01\x00",
+        b"\x05\x03\x01\x00\x01",
+        b"\x07\x13\x02\x06memory\x02\x00\x06_start\x00\x00",
+        b"\x0a\x04\x01\x02\x00\x0b",
+    )
+)
+"""A WebAssembly program whose ``_start`` does nothing, so the engine runs with no program downloaded."""
 
 
 @pytest.fixture
@@ -184,7 +197,7 @@ async def test_the_call_is_handed_the_word_its_words_and_the_callers_files_alone
     await fs.exec("/bin/jaq", ["a b", "*", ";", "--help", ""], cwd="/gone", stdin=b"in", authority=ANN)
     (run,) = double.runs
     assert (run.word, run.args) == ("jaq", ["a b", "*", ";", "--help", ""])
-    of_part = {"root", "mounts", "env", "cwd", "stdin"}
+    of_part = {"root", "mounts", "env", "cwd", "stdin", "executor"}
     of_limits = {
         "max_fuel",
         "timeout_s",
@@ -522,6 +535,142 @@ async def test_no_place_before_the_deadline_answers_124(double: ProgramDouble) -
     ran = await fs.exec("/bin/jq", authority=ANN)
     assert (ran.exit_code, _kinds(ran), double.runs) == (124, [ErrorKind.timeout], [])
     assert ran.stderr == "jq: the run's deadline passed before it started\n"
+
+
+# ---------------------------------------------------------------------------
+# The threads a run is stepped on
+# ---------------------------------------------------------------------------
+
+
+class Stepping:
+    """Runs that each stay inside one step until ``gate`` opens, and the threads those steps were on."""
+
+    def __init__(self, double: ProgramDouble, gate: threading.Event) -> None:
+        self.double, self.gate = double, gate
+        self.threads: list[threading.Thread] = []
+
+    async def __call__(self, run: Handed) -> Completed:
+        await self.double.step(run, self._held)
+        return completed(exit_code=3)
+
+    def _held(self) -> None:
+        self.threads.append(threading.current_thread())
+        self.gate.wait()
+
+    async def inside(self, count: int) -> None:
+        """Wait until *count* runs are inside their step."""
+        while len(self.threads) < count:
+            await asyncio.sleep(0.001)
+
+
+def _ended(threads: list[threading.Thread]) -> bool:
+    """Whether every one of *threads* ends; the bound is for a failure alone."""
+    for thread in threads:
+        thread.join(30)
+    return not any(thread.is_alive() for thread in threads)
+
+
+async def test_a_run_is_stepped_while_another_file_systems_runs_hold_every_thread_of_theirs(
+    fs: AsyncVirtualFileSystem, double: ProgramDouble, thread_gate: Callable[[], threading.Event]
+) -> None:
+    """Guards one pool for the process: a run whose step is only queued there is answered long past its deadline."""
+    busy = AsyncVirtualFileSystem(shell_budgets={"program_runs": SHARED_WORKERS})
+    double.act = held = Stepping(double, gate := thread_gate())
+    running = [asyncio.create_task(busy.exec("/bin/jq", authority=ANN)) for _ in range(SHARED_WORKERS)]
+    await held.inside(SHARED_WORKERS)
+
+    async def one_step(run: Handed) -> Completed:
+        await double.step(run, lambda: None)
+        return completed(exit_code=5)
+
+    double.act = one_step
+    other = asyncio.create_task(fs.exec("/bin/jq", authority=ANN))
+    await asyncio.wait({other}, timeout=20)
+    assert (other.done(), gate.is_set()) == (True, False)
+    assert (await other).exit_code == 5
+    gate.set()
+    assert [(await run).exit_code for run in running] == [3] * SHARED_WORKERS
+    await busy.close()
+
+
+async def test_a_file_systems_program_threads_are_made_at_its_first_run_and_end_at_its_close(
+    double: ProgramDouble, thread_gate: Callable[[], threading.Event]
+) -> None:
+    """Guards threads made for a file system that runs no program, a width of their own, and threads left behind."""
+    fs = AsyncVirtualFileSystem(shell_budgets={"program_runs": 3})
+    threads = fs._lines.run_threads
+    assert (await fs.cli("echo hi", authority=ANN)).exit_code == 0
+    assert (threads.limit, threads._pool) == (3, None)
+    double.act = held = Stepping(double, gate := thread_gate())
+    running = [asyncio.create_task(fs.exec("/bin/jq", authority=ANN)) for _ in range(3)]
+    await held.inside(3)
+    assert threads._pool is not None and threads._pool._max_workers == 3
+    assert len(set(held.threads)) == 3
+    assert all(thread.name.startswith("vfs-program") for thread in held.threads)
+    gate.set()
+    await asyncio.gather(*running)
+    pool = threads._pool
+    await fs.exec("/bin/jq", authority=ANN)
+    assert threads._pool is pool
+    await fs.close()
+    assert threads._pool is None
+    assert _ended(held.threads)
+    await fs.close()
+    assert threads._pool is None
+
+
+async def test_a_run_that_outlives_the_close_takes_its_next_step_and_leaves_no_thread(
+    double: ProgramDouble, thread_gate: Callable[[], threading.Event]
+) -> None:
+    """Guards a pool shut under a run, whose next step would raise and be told to its caller as a fault of vfs's.
+
+    One run is inside a step at the close, and one more waits for its place and starts only after it.
+    """
+    fs = AsyncVirtualFileSystem(shell_budgets={"program_runs": 1})
+    held = Stepping(double, gate := thread_gate())
+
+    async def two_steps(run: Handed) -> Completed:
+        await held(run)
+        return await held(run)
+
+    double.act = two_steps
+    running = [asyncio.create_task(fs.exec("/bin/jq", authority=ANN)) for _ in range(2)]
+    await held.inside(1)
+    while not fs._lines.run_places.waiting_count:
+        await asyncio.sleep(0.001)
+    await fs.close()
+    gate.set()
+    assert [(await run).exit_code for run in running] == [3, 3]
+    assert len(held.threads) == 4
+    assert fs._lines.run_threads._pool is None
+    assert _ended(held.threads)
+
+
+class CountedThreads(ThreadPoolExecutor):
+    """One thread, and how many pieces of work it was handed."""
+
+    def __init__(self) -> None:
+        super().__init__(max_workers=1)
+        self.handed = 0
+
+    def submit(self, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+        self.handed += 1
+        return super().submit(fn, *args, **kwargs)
+
+
+async def test_wasiverse_steps_a_run_on_the_executor_it_is_handed() -> None:
+    """Guards a release that takes ``executor`` and steps on its own pool, which no double would show.
+
+    The two pieces of work are the start of the run and its one step.
+    """
+    with CountedThreads() as threads:
+        ran = await shared_wasiverse().run_wasm_async(EMPTY_MODULE, root=False, executor=threads)
+        assert (ran.exit_code, ran.stopped, threads.handed) == (0, None, 2)
+
+
+# ---------------------------------------------------------------------------
+# A run that never began, and one that broke
+# ---------------------------------------------------------------------------
 
 
 async def test_a_program_whose_files_have_gone_answers_126_and_names_no_folder(

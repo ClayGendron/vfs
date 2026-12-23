@@ -14,9 +14,10 @@ import json
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeVar
 
 from wasiverse import Completed
 
@@ -27,6 +28,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from vfs.programs.caller_files import CallerFiles
+
+T = TypeVar("T")
+
+SHARED_WORKERS: Final = 2
+"""How many workers wasiverse's own pool has here, as on a machine of two cores."""
 
 
 class Handed(NamedTuple):
@@ -81,7 +87,8 @@ class ProgramDouble:
 
     ``act`` answers each run, ``make`` each making of the image, and ``read`` each load of a saved one, or raises.
     ``downloaded`` is what a file system that starts now finds in the program store. It stands for wasiverse's
-    ``Snapshot`` too, whose one name used is ``load``.
+    ``Snapshot`` too, whose one name used is ``load``. ``workers`` is wasiverse's own pool, :data:`SHARED_WORKERS`
+    wide, which every run of the process that is handed no executor is stepped on.
     """
 
     def __init__(self) -> None:
@@ -92,11 +99,16 @@ class ProgramDouble:
         self.read: Callable[[], ImageDouble] = ImageDouble
         self.runs: list[Handed] = []
         self.act: Callable[[Handed], Awaitable[Completed]] = answering(completed())
+        self.workers = ThreadPoolExecutor(max_workers=SHARED_WORKERS, thread_name_prefix="wasiverse-worker")
 
     async def run_async(self, word: str, args: Any, **keywords: Any) -> Completed:
         run = Handed(word, args, keywords)
         self.runs.append(run)
         return await self.act(run)
+
+    async def step(self, run: Handed, work: Callable[[], T]) -> T:
+        """Do *work* as one step of *run*, on the thread wasiverse would step it on."""
+        return await asyncio.get_running_loop().run_in_executor(run.keywords.get("executor") or self.workers, work)
 
     def make_snapshot(self, program: str, **asked: Any) -> ImageDouble:
         self.makings.append(ImageWork.here((program, asked)))

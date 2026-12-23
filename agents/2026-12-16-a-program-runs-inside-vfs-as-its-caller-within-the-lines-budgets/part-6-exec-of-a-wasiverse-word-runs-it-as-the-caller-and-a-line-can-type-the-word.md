@@ -101,7 +101,7 @@ Parts 2 to 5 give a store, a provider and a budget that no caller can reach: `jq
 
     **Each refusal made before `within` is `ExecStreams((), run_of(refused("exec", error)))`**, with empty streams, as the closure's other refusals are, and a line prints its reason (`src/vfs/shell/host_components.py:575-585`).
 
-    Everything is awaited on the file system's own event loop, and vfs starts no thread and no loop. Reason: wasiverse 0.1.0 works on its own workers and calls the provider on the caller's loop and in its context (EXECUTED, `what_the_release_checks_and_where_a_run_waits`).
+    Everything is awaited on the file system's own event loop, and vfs starts no thread and no loop. Reason: wasiverse 0.1.0 works on its own workers and calls the provider on the caller's loop and in its context (EXECUTED, `what_the_release_checks_and_where_a_run_waits`). Amended on 2026-12-23: the work runs on threads of the file system's own, handed to wasiverse (part 5, decision 15).
 9. **`words.py` holds the one call of `run_async` in vfs, a method of part 2's `shared_wasiverse()`**, inside `start`, whose argument `limits` is the budget's keywords:
 
     ```python

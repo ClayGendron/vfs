@@ -319,7 +319,7 @@ A policy that breaks fails closed and refuses the step. That covers a policy tha
 
 The program store is the folder on a host that holds the files of the programs downloaded there, such as Python and `jq`. The command `wasiverse download` fills it when the application is built. No call of VFS downloads a program, so a program whose files are not in the store when a file system starts is not offered.
 
-Each file is checked against the pinned release of wasiverse every time a program runs. A program whose files have gone, or have changed, does not run: its caller is answered `vfs.unavailable.program`, and the host's log names the program and the command that restores it. The variable `WASIVERSE_STORE` names the folder, and where it is not set the platform's own data folder is used. The same programs compiled to machine code are kept apart, in the [compiled cache](#compiled-cache).
+Each file is checked against the pinned release of wasiverse when a process first runs its program, and again when the file's identity, size or times change. A program whose files have gone, or have changed, does not run: its caller is answered `vfs.unavailable.program`, and the host's log names the program and the command that restores it. The variable `WASIVERSE_STORE` names the folder, and where it is not set the platform's own data folder is used. The same programs compiled to machine code are kept apart, in the [compiled cache](#compiled-cache).
 
 ## Request key
 
@@ -457,7 +457,7 @@ A token audience is the service a token names as the one it is for: the server's
 
 A tool is a host-written Python function (plain `def`, `async def`, or a callable object with `name=`) marked with `@tool` and registered on a [kernel](#kernel) via `add_tool`. Decorating a function returns a frozen `Tool` descriptor and registers nothing; no [storage](#storage) stores a tool's function, only its manual.
 
-Once registered, the tool's [manual](#manual) is a file of the root storage at `/bin/<name>`, executable and marked as a tool's, written by the file system before the first call that can see `/bin` and shown as any file is by the caller's access level at that path (`list` for the bare name, `read` for the manual and to run it). A caller holding `none` gets the same answer as if the tool were never registered. See [Tools](python-api/tools.md). An edge may name a tool's path as either end, as at any file.
+Once registered, the tool's [manual](#manual) is a file of the root storage at `/bin/<name>`, executable and marked as a tool's, written by the file system before the first call that can see `/bin` and shown as any file is by the caller's access level at that path (`list` for the bare name, `read` for the manual and to run it). A named caller holding `none` who lists, reads or runs the tool gets the same answer as if it were never registered. See [Tools](python-api/tools.md). An edge may name a tool's path as either end, as at any file.
 
 ## Trash
 

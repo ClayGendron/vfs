@@ -51,7 +51,7 @@ Written first and verified with `uv run pytest tests/shell/test_lookup.py tests/
 
 In: `src/vfs/shell/host_components.py` (test-controllable timeout seam only), `tests/shell/test_lookup.py`, `tests/mcp_servers/test_call.py`, and `tests/lint/test_code_shape.py`.
 
-Out: production refusal semantics in `src/vfs/tool_input.py` and `src/vfs/mcp_servers/call.py` (unchanged), and production hardening of `walk_arguments` against malicious 1-byte-leaf DAG CPU burn (tracked separately if wanted).
+Out: production refusal semantics in `src/vfs/tool_input.py` and `src/vfs/mcp_servers/call.py` (unchanged), and production hardening of `walk_arguments` against malicious 1-byte-leaf DAG CPU burn ([a spec of its own](../2026-12-23-a-shared-argument-graph-is-walked-once/spec.md)).
 
 ## One line
 

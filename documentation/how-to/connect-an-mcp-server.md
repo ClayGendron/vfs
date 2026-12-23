@@ -12,7 +12,51 @@ pip install "vfs-py[mcp]"
 
 The core `vfs` package never imports the MCP SDK until you call `add_mcp`. Without the extra installed, `add_mcp` raises `ImportError` before anything is started, naming `pip install 'vfs-py[mcp]'`.
 
-## Step 1: Connect a Server with `add_mcp`
+## Step 1: Close `/mcp`, Then Connect a Server with `add_mcp`
+
+On a new file system everyone holds `read_write` at `/`, and so at `/mcp`. Anyone may then run a server's tools as soon as `add_mcp` returns. So close `/mcp` first. The posture is taken before any server is connected:
+
+```python
+from vfs import AsyncVirtualFileSystem, Authority
+
+fs = AsyncVirtualFileSystem()
+system = Authority.system()
+
+await fs.set_posture("/mcp", "none", authority=system)
+```
+
+**Close `/mcp` before any other caller uses the file system.** On an open root, any named caller may grant itself `read_write` at `/` or at `/mcp`. A grant only adds, so closing `/mcp` later does not take that grant away. The caller who holds it keeps running the tools of every connected server, with any credential the host connected that server with. It may also set the posture at `/mcp` back to `read`, and then a caller with no name can run the tools too. `serve()` looks for such open tools only when it starts, so it does not report that change.
+
+**A caller may also set a posture beneath `/mcp`.** On an open root it may set `read` at `/mcp/maps`, before that server is connected. That opens the server to everyone, callers with no name included. The deepest posture decides, so closing `/mcp` does not close `/mcp/maps`.
+
+If the root or `/mcp` was ever open to other callers, look for what they left before you connect a server. **On a database, run the query [Who granted a grant that stands today](../reference/rights-history.md#who-granted-a-grant-that-stands-today).** It lists every grant and every posture of a storage at once, at any path, and who made each. A row of `*`, everyone, is a posture. A row made by `system` is the host's, made with `Authority.system()`, or VFS's own: no caller can take that name. The query shows the paths beneath `/mcp` as `/.vfs/mcp`, so the row `/.vfs/mcp/maps` is `/mcp/maps` in every call. Then clear what the host did not make, in this order:
+
+1. Set each such posture to `none`, with `set_posture`. `revoke` does not take a posture. Do this first, since a posture of `read_write` lets any caller grant again. The posture stays there at `none`, so set it again if you open that path later.
+2. Revoke each such grant.
+3. Run the query again, and repeat until it lists only what the host made. While a mount stands, no call reaches a row of the root's storage at or beneath the mount's path. [Take VFS to Production](take-vfs-to-production.md#step-7-close-the-root-and-close-a-tool-before-giving-it-to-some-agents-alone) shows how to clear one.
+
+A root in memory has no such query. Make a new file system, and close it before anyone calls.
+
+`grants` shows the grants and postures at one path and at the paths above it, and none beneath it. So this cell clears `/mcp` and `/`, and is no check of what lies deeper. This host has granted nothing yet, and set its postures as the system, so it revokes every grant and resets every posture another caller set:
+
+```python
+held = await fs.grants("/mcp", authority=system)
+for row in held.grants:
+    if row.principal_id == "*" and row.granted_by != "system":
+        await fs.set_posture(
+            row.path_prefix, "none", authority=system
+        )
+for row in held.grants:
+    if row.principal_id != "*":
+        await fs.revoke(
+            row.path_prefix, row.principal_id, authority=system
+        )
+
+left = await fs.grants("/mcp", authority=system)
+assert all(row.granted_by == "system" for row in left.grants)
+```
+
+Where a caller had set the posture at `/`, this closes the whole root, the shell's words in `/bin` included. Open again what should be open, such as `read` at `/bin`.
 
 `add_mcp(name, server, ...)` takes a server name (one path word matching `[A-Za-z0-9_][A-Za-z0-9._-]{0,63}`) and either of two shapes for `server`:
 
@@ -20,10 +64,6 @@ The core `vfs` package never imports the MCP SDK until you call `add_mcp`. Witho
 - **Child process (`list[str]` or `tuple[str, ...]`):** a non-empty command and its arguments, started directly with no shell.
 
 ```python
-from vfs import AsyncVirtualFileSystem
-
-fs = AsyncVirtualFileSystem()
-
 # Connect over Streamable HTTP:
 await fs.add_mcp("maps", "https://maps.example/mcp")
 
@@ -34,6 +74,8 @@ assert fs.mcp_servers() == ("local", "maps")
 ```
 
 For a child process, the first word is resolved once when registered via `shutil.which` and made absolute via `os.path.abspath`, so later reconnects start the exact same executable. A command that is not found raises `ValueError`, and nothing is started. The child receives only the host's `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, and `USER` environment variables, runs in the host's working directory, and writes its standard error straight to the host's own terminal (not into any VFS log).
+
+**The child is not sandboxed.** It runs as the same operating-system user as the host process. The short list of variables keeps the host's other variables out of its environment, and it limits nothing else. The child can read and change every file that user can, a SQLite database of VFS included, and no grant or posture applies to it. Connect only a program you would run yourself on that machine, or start one through a sandbox of your own.
 
 `add_mcp` connects and completes the first snapshot walk before it returns. A connection or initial walk that fails raises `ConnectionError` with one of six fixed phrases (`could not be started`, `could not be reached`, `did not answer in time`, `sent a list that was rejected`, `speaks no protocol this client does`, or `refused the credential it was connected with`) and no underlying cause attached. The wait is bounded by `MCP_CONNECT_MS` (30 seconds), leaving the client of a failed attempt included. Disconnect with `await fs.remove_mcp(name)`; leaving a server's client takes at most five seconds, and a session `DELETE` the server holds open past that is abandoned. Inspect connected names in sorted order with `fs.mcp_servers()`.
 
@@ -67,17 +109,15 @@ No mount is created and `mounts()` stays unchanged; `/mcp` is a router view besi
 
 A resource's `<id>` is the first 16 hexadecimal characters of the SHA-256 digest of its URI's UTF-8 bytes, so grants follow the document across reordered listings. Those 64 bits hold against accidental collision and not against a deliberate collision search, which matters on a server where untrusted users may choose document URIs.
 
-## Step 3: Close `/mcp` and Grant Access
+## Step 3: Grant Access
 
-Close `/mcp` with one posture so connected servers are hidden by default, then grant access to a whole server, a subdirectory, or an individual tool, prompt, or resource. Reading a manual or resource, and calling a tool, each need `read`:
+The posture of Step 1 hides every connected server by default. Grant access to a whole server, a subdirectory, or an individual tool, prompt, or resource. Reading a manual or resource, and calling a tool, each need `read`:
 
 ```python
-from vfs import Authority, Principal
+from vfs import Principal
 
-system = Authority.system()
 ada = Authority.of(Principal("ada"))
 
-await fs.set_posture("/mcp", "none", authority=system)
 await fs.grant(
     "/mcp/maps/tools/geocode", "ada", "read",
     authority=system,

@@ -1166,7 +1166,7 @@ async def test_a_script_that_runs_itself_ends_at_the_depth_of_exec(monkeypatch: 
             return await orig_line_run(*args, **kwargs)
 
         monkeypatch.setattr(host_module, "_line_run", spy_line_run)
-        r_dl = await fs.cli("/work/child.sh", limits={"deadline_ms": 500}, authority=ANN)
+        r_dl = await fs.cli("/work/child.sh", limits={"deadline_ms": 5_000}, authority=ANN)
         assert (r_dl.success, r_dl.exit_code) == (True, 0)
         assert len(seen_deadlines) == 2
         outer_at, inner_at = seen_deadlines[0].at, seen_deadlines[1].at
