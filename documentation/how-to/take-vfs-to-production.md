@@ -145,6 +145,8 @@ wasiverse download --all
 
 To fetch only some, name them, as in `wasiverse download jq python`. The command fills two folders: the [program store](../reference/glossary.md#program-store), and the [compiled cache](../reference/glossary.md#compiled-cache), which holds each program as machine code. A compiled cache that another user made is refused, root's included. `WASIVERSE_STORE` and `WASIVERSE_CACHE` name the two folders, and the application needs the same values as the build. Keep the program store on a local disk, since the first call of a file system waits while it is looked at.
 
+**Before you offer `sqlite3`, or a program that opens a stored SQLite database, know that it can erase another caller's save.** `python` and `js` can open one too. When two callers write one database and a save is refused, or a run is stopped before its save, SQLite's journal file can stay beside the database. The next program to open the database, even to read it, can then put the old bytes back over the other caller's save, exit 0 and leave no warning. The bytes that were lost stay in the file's versions. Two pragmas prevent it, and they bind only the program that runs them: [A Stored Database](../reference/programs.md#a-stored-database) has both.
+
 ### In a Container Image
 
 **Set `VFS_TRUST_COPIED_PROGRAMS=1`.** Unpacking an image makes new files, so the compiled cache in it is a copy, and a copy is refused unless you say to trust it. The folder must keep mode `0700` and each file mode `0600`, and both must belong to the user the application runs as. Set it only for a cache made in the application's own build, because a compiled program is machine code the application runs. Only the value `1` turns it on.

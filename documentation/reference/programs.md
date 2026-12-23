@@ -29,6 +29,8 @@ A word is there when the host downloaded its program before the file system star
 
 `utils` itself is no word. It would run any of its 16 words from inside one run, where VFS judges nothing.
 
+**A program that writes a stored SQLite database can erase another caller's save**, whether it is `sqlite3` or any other that opens one. After a save is refused, the next program to open the database, even to read it, can put the old bytes back, exit 0 and leave no warning. The bytes that were lost stay in the file's versions. [A Stored Database](#a-stored-database) has the two pragmas that prevent it.
+
 `ls /bin` lists the words you may see. `cat /bin/jq` prints the [manual](glossary.md#manual) of one, and so does `jq --help`: a `--help` that comes first is answered by VFS and starts no program. Every other option, `-h` among them, is the program's own.
 
 The manuals are the ones wasiverse ships. Their examples name files under `/examples`, and their text names a page, `docs/programs.md`. Both are wasiverse's own, and no file system of VFS holds them.

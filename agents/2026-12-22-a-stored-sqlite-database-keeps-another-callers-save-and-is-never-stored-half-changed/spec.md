@@ -22,6 +22,7 @@ A program that changes a stored SQLite database needs no pragma to be safe. Wher
 
 - **A refused save leaves a hot journal.** `CallerFiles` stores the journal like any file. The commit saves `X`, and where another caller saved first the save is refused. The journal stays, and the next run that opens the database, even to read it, plays it back over the other caller's save, with status 0 and no warning (EXECUTED: H1 of [the code review of part 11](../2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/code-reviews/part-11-code-review.md) for `bun` and `sqlite3`, H1 of [the code review of part 9](../2026-12-16-a-program-runs-inside-vfs-as-its-caller-within-the-lines-budgets/code-reviews/part-9-code-review.md) for Python and pandas, and the probe for all three).
 - **The same can happen inside one run.** A script that caught the refusal and opened the database again, up to three times, stored its own row and erased the other caller's. It ended with status 0 and the warning of the first refusal alone (EXECUTED, the probe).
+- **A run that is stopped leaves the same journal, and no sign of it at all.** Where a run ends at its deadline or at a budget after the `sync` of its journal and before its save, and another caller saved in between, the journal stands with the magic beside the other caller's database. No save was refused, so the run carries no warning (EXECUTED, [the probe of a stopped run](probes/what_a_run_stopped_between_its_journal_and_its_save_leaves.txt), over `CallerFiles` with no program). It is the journal that the refused save leaves, and the next open plays that one back.
 - **A hot journal is also what repairs a database.** A `bun` program that ended inside a large transaction had its spilled pages saved at the close, and the next open put them right from the journal (EXECUTED, round 2 of the review of part 11, H2, and the probe). Deleting that journal lost the database (EXECUTED, the same review, H3).
 - **The guard is a page and two pragmas.** `documentation/reference/programs.md:215-231`, "A Stored Database", asks every program that writes a database to run `pragma journal_mode=memory` and `pragma cache_spill=off` first. The first alone stores a corrupt database in the case of H2. The pragmas bind only the program that runs them.
 - **Two tests hold the harm as it stands**: `test_without_the_pragma_a_read_erases_another_callers_save_of_a_database` (`tests/programs/test_javascript_runs.py:506`) and `test_without_the_pragmas_read_sql_erases_another_callers_save` (`tests/programs/test_python_runs.py:306`). Each says that the page's warning can go when it goes red.
@@ -53,6 +54,15 @@ The rule is two halves, and neither may land alone. The first without the second
 6. **Two constants name the format**, the suffix and the magic, in `src/vfs/programs/caller_files.py`, with a docstring that says SQLite's file format documents both. Reason: it is the one place where vfs knows a file format, and it should be found in one place.
 7. **The bytes of a held journal count in `hold_bytes`**, until the journal is removed or goes with `X`. Reason: they are held as any unsaved body is, and an open journal counts there today.
 8. **The same rule serves every program**, whether `sqlite3`, `bun:sqlite`, Python's `sqlite3` or pandas. Nothing reads which program runs.
+
+## Two smaller rules, and why neither is enough
+
+Each acts where a save of `X` is refused, so neither sees a run that was stopped before its save.
+
+1. **A warning alone**: where a save of `X` is refused and the run made `X-journal`, one more warning says that the journal stands and would undo the other save. It tells the caller whose save was refused, and not the next reader, who does the harm.
+2. **The journal deleted at the refusal**, at the version the run stored. It ends the harm of a refused save alone.
+
+The rule above covers both ways in, since its first half never stores the journal, however the run ends (READ, decision 1).
 
 ## What the rule does not cover
 
@@ -97,6 +107,7 @@ On the real programs:
 - A script that catches the refusal and opens the database until it can save stores its row beside the other caller's.
 - `test_a_stored_sqlite_database_is_written_and_read_back` finds nothing in the trash.
 - A run stopped at its fuel inside a large transaction leaves the stored bytes as they were.
+- A run stopped after the `sync` of its journal, with another caller's save in between, leaves that caller's bytes and no journal.
 
 ## Scope
 
