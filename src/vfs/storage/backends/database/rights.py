@@ -1736,10 +1736,13 @@ async def remove_member_rows(
     A removed row stamps *member*, as ``add_member`` does, and recomputes
     in the same transaction the ``vfs_principal_closure`` pairs the row can
     have supported: *member* and all beneath it, each with *group* and all
-    above it. Every other pair stands unwritten. A removal is never refused
-    for depth: taking an edge out can lengthen the shortest road between
-    the groups that stay past the bound ``add_member`` holds, and a member
-    must still be able to leave.
+    above it. Every other pair stands unwritten. A row already missing is
+    answered with the warning, and those pairs are recomputed all the same:
+    reads trust the closure, so a pair the memberships no longer support
+    would keep the member the group's rights with no verb to end them.
+    A removal is never refused for depth: taking an edge out can lengthen
+    the shortest road between the groups that stay past the bound
+    ``add_member`` holds, and a member must still be able to leave.
     """
     if (refusal := membership_refusal("remove_member", group, member, authority)) is not None:
         return refused("remove_member", refusal)
@@ -1751,7 +1754,11 @@ async def remove_member_rows(
             delete(memberships).where(memberships.c.principal_id == member, memberships.c.group_id == group)
         ),
     )
+    cleared = await _recompute_closure_pairs(session, tables, profile, membership_budget, member=member, group=group)
     if removed.rowcount == 0:
+        # A compile made from a pair just cleared is retired by the stamp, as a removal's is.
+        if cleared:
+            await stamp_principals(session, tables, [member], revision)
         fact = classified(
             ErrorKind.not_found,
             severity=Severity.warning,
@@ -1759,7 +1766,6 @@ async def remove_member_rows(
             data={"group_id": group, "principal_id": member},
         )
         return Grants(ops=("remove_member",), errors=[fact])
-    await _recompute_closure_pairs(session, tables, profile, membership_budget, member=member, group=group)
     await stamp_principals(session, tables, [member], revision)
     change = RightsChange(
         verb="remove_member",
@@ -1835,7 +1841,7 @@ async def _recompute_closure_pairs(
     *,
     member: str,
     group: str,
-) -> None:
+) -> bool:
     """Recompute the ``vfs_principal_closure`` pairs a membership of *member* in *group* can support.
 
     Those are *member* and all beneath it, each paired with *group* and all
@@ -1843,7 +1849,7 @@ async def _recompute_closure_pairs(
     written back. What stands above *group* is taken from the closure and
     from the memberships both, so a pair only one of them knows is cleared
     too. Neither side depends on the membership itself, so the call may
-    follow its delete.
+    follow its delete. The answer is whether any pair stood to be cleared.
     """
     closure = tables.principal_closure
     beneath = await session.execute(select(closure.c.member_id).where(closure.c.ancestor_id == member))
@@ -1851,15 +1857,18 @@ async def _recompute_closure_pairs(
     members = sorted({member, *map(str, beneath.scalars())})
     member_of, _ = await _climb(session, tables, profile, budget, [*members, group], bound=None)
     ancestors = {group, *map(str, above.scalars()), *_reach(member_of, group)}
+    cleared = False
     # Both lists share one statement's budget; the ancestors take at most half of it.
     for upper in chunked(sorted(ancestors), max(1, budget // 2)):
         for lower in chunked(members, budget - len(upper)):
             pairs = and_(
                 membership(closure.c.member_id, lower, profile), membership(closure.c.ancestor_id, upper, profile)
             )
-            await session.execute(delete(closure).where(pairs))
+            gone = cast("CursorResult[Any]", await session.execute(delete(closure).where(pairs)))
+            cleared = cleared or gone.rowcount > 0
     kept = [{"member_id": mid, "ancestor_id": anc} for mid in members for anc in _reach(member_of, mid) & ancestors]
     await _insert_closure_rows(session, tables, profile, budget, kept)
+    return cleared
 
 
 async def _opened_and_closures(

@@ -48,7 +48,7 @@ from vfs.models.rows import build_vfs_tables
 from vfs.ops import VERB_RUNGS
 from vfs.paths import Path, address_of
 from vfs.pattern_matching import ScopeChannel, composed_pattern
-from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows
+from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import addressing as addressing_module
@@ -2027,6 +2027,44 @@ async def test_a_member_nested_past_the_depth_bound_by_removals_still_leaves_any
     assert (await storage.remove_member(group=nest[0], member="ann", authority=SYSTEM)).success is True
     edges.remove(("ann", nest[0]))
     assert await _membership_rows(storage) == (set(edges), _pairs_reached(edges))
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+@pytest.mark.parametrize("warm", [True, False], ids=["compiled before", "cold"])
+async def test_removing_a_membership_whose_row_is_already_gone_clears_what_its_closure_still_grants(
+    env_var: str | None, warm: bool
+) -> None:
+    """Guards a removal that answers "not a member" and leaves the closure row that keeps the member's access.
+
+    The membership row is deleted by SQL, which leaves the closure as it was. The answer is the warning any
+    missing membership gets, the closure is exact again, and a compile made before the call serves no more.
+    """
+    async with _memory_or_server(env_var) as storage:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        entry = Entry(path=Path("/s/x.txt"), content="x")
+        assert (await storage.write(entries=[entry], parents=True, authority=SYSTEM)).success is True
+        for member, group in [("group:g", "group:top"), ("ann", "group:g"), ("ann", "group:other")]:
+            assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
+        granted = await storage.grant(path=Path("/s/x.txt"), principal="group:top", level="read", authority=SYSTEM)
+        assert granted.success is True
+        ann = Authority.of(Principal("ann"))
+        memberships = storage._host.tables.memberships
+        async with storage._host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            of_ann = and_(memberships.c.principal_id == "ann", memberships.c.group_id == "group:g")
+            await session.execute(delete(memberships).where(of_ann))
+        if warm:
+            assert (await storage.read(path=Path("/s/x.txt"), authority=ann)).success is True
+
+        never = await storage.remove_member(group="group:none", member="zed", authority=SYSTEM)
+        answered = await storage.remove_member(group="group:g", member="ann", authority=SYSTEM)
+        for answer, who, group in [(never, "zed", "group:none"), (answered, "ann", "group:g")]:
+            assert answer.success is True and answer.members is None
+            assert [(fact.kind, fact.severity) for fact in answer.errors] == [(ErrorKind.not_found, Severity.warning)]
+            assert f"{who} is not a direct member of {group}" in answer.errors[0].message
+        left = {("group:g", "group:top"), ("ann", "group:other")}
+        assert await _membership_rows(storage) == (left, left)
+        assert _kind(await storage.read(path=Path("/s/x.txt"), authority=ann)) == ErrorKind.not_found
 
 
 async def test_removing_a_nested_group_rewrites_only_the_pairs_its_edge_can_support(storage: InMemoryStorage) -> None:
