@@ -58,6 +58,8 @@ SQLite is a good fit for a demo or a local application. A SQLite file has one wr
 
 Choose Postgres for a system with long batches or many writers at once. On Postgres, VFS keeps its records on a second pool of connections of the same size as your storage's, so a batch of files does not make a record wait.
 
+**Leave memory for the shell.** Each line of the shell holds memory of its own, and so does each script nested beneath it. The lines a file system runs at once may together hold `lines` × (`hop_budget` + 1) × `memory_bytes`. At the defaults that is about 4.3 GiB for each core of the machine, 17 GiB on four cores, and any caller who may write a file and run it can use its line's share. [Budgets](../reference/shell.md#budgets) gives the hard ceiling, says how the lines a tool starts add to it, and names the settings that lower it, as in `AsyncVirtualFileSystem(hop_budget=4, shell_budgets={"lines": 8})`.
+
 ## Step 5: Grant a Serving Role on Postgres
 
 VFS makes its tables at first use, so the role it connects as needs `CREATE` on the schema once. If your serving role may not create tables, connect once as a role that may, so the tables are made, then grant the serving role these rights on each table whose name begins `vfs_kernel_`, `vfs_session`, `vfs_job`, or `vfs_call`:
