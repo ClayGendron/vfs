@@ -639,6 +639,33 @@ async def test_a_start_begun_during_a_removals_delete_writes_no_removed_entry_ba
     await fs.close()
 
 
+async def test_a_removal_cancelled_after_its_delete_leaves_the_tool_listed_and_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.stat("/bin/shout", authority=SYSTEM)).success
+    deleted = asyncio.Event()
+    real = spied.storage.delete
+
+    async def delete(**kwargs):
+        await real(**kwargs)
+        deleted.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(spied.storage, "delete", delete)
+    removing = asyncio.create_task(fs.remove_tool("shout"))
+    await deleted.wait()
+    assert await spied.read_tools(["/bin/shout"]) == {}
+    removing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await removing
+    assert [descriptor.name for descriptor in fs.tools()] == ["shout"]
+    ran = await fs.exec("/bin/shout", ["--text", "x"], authority=SYSTEM)
+    assert ran.success, ran.errors
+    assert ran.stdout.strip() == "X"
+    await fs.close()
+
+
 # ---------------------------------------------------------------------------
 # The routing: which calls await the start
 # ---------------------------------------------------------------------------

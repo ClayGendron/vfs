@@ -1772,6 +1772,9 @@ class AsyncVirtualFileSystem(Kernel):
                 self._catalogue = self._catalogue.with_removed(name)
         finally:
             self._tools_removing.discard(name)
+            # A removal cut short may have deleted the entry of a tool still held, so the next call compares again.
+            if name in self._catalogue.entries:
+                self._tools_stored = None
 
     def _root_refuses_tools(self, root: Mount) -> bool:
         """Whether *root*'s permission map or its masked operations refuse a write at ``/bin``, for every caller."""
