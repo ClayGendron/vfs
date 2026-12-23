@@ -3554,6 +3554,41 @@ async def test_a_search_during_a_rebuild_reaches_a_file_moved_in_before_it_began
         assert during == [(["/team/in.txt"], 1)] and (_paths(after)[:1], lexical) == (["/team/in.txt"], 1), during
 
 
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+@pytest.mark.parametrize("window", ["rebuild:before-publish", "rebuild:before-reclaim"])
+async def test_files_moved_in_while_a_rebuild_runs_are_reached_after_it(env_var: str | None, window: str) -> None:
+    """Guards: a rebuild dropping the stale rows written while it ran, whose files it numbered where they lay before.
+
+    A file and a folder move into bob's folder after the rebuild numbered them outside it, before it publishes
+    or before it reclaims. bob's lexical leg finds both files once it is done, and again after a partial pass:
+    the file under the moved folder is indexed at once, and the file moved by itself only when the pass marks it so.
+    """
+    async with _engine_leg(env_var) as storage:
+        files = ["/team/a.txt", "/secret/in.txt", "/secret/d/under.txt"]
+        entries = [Entry(path=Path(path), content="kestrel\n") for path in files]
+        assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/team"), principal="bob", level="read", authority=SYSTEM)).success
+        pairs = [
+            ResolvedPair(Path("/secret/in.txt"), Path("/team/in.txt")),
+            ResolvedPair(Path("/secret/d"), Path("/team/d")),
+        ]
+
+        async def move_in() -> None:
+            moved = await storage.move(operations=pairs, authority=SYSTEM)
+            assert moved.success is True, moved.errors
+
+        with installed(window, move_in):
+            assert (await storage.rebuild()).success is True
+        answers = [await storage.search(query="kestrel", limit=10, authority=BOB)]
+        assert (await storage.refresh()).success is True
+        answers.append(await storage.search(query="kestrel", limit=10, authority=BOB))
+    reached = ["/team/a.txt", "/team/d/under.txt", "/team/in.txt"]
+    # The vector leg finds a file without its numbers, so the lexical leg's own hits are counted.
+    found = [(sorted(_paths(answer)), (answer.legs or {})["lexical"]["hits"]) for answer in answers]
+    assert found == [(reached, 3), (reached, 3)], found
+
+
 def _scan_blocks(plan: Any, tables: tuple[str, ...]) -> int:
     """The shared blocks every scan of *tables* in a JSON plan touched, over all its loops."""
     nodes = plan if isinstance(plan, list) else [plan]
