@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import ssl
 import traceback
 from dataclasses import dataclass, field
@@ -323,3 +324,40 @@ async def test_a_ca_bundle_the_environment_names_later_is_followed(
     await transport_module.build_http_transport().aclose()
     assert len(tls_contexts) == 2
     assert named._pool._ssl_context is tls_contexts[1]
+
+
+@pytest.mark.parametrize("variable", ["SSL_CERT_FILE", "SSL_CERT_DIR"])
+async def test_ca_roots_replaced_under_their_name_are_followed(
+    variable: str, monkeypatch: pytest.MonkeyPatch, tls_contexts: list[ssl.SSLContext], tmp_path: Path
+) -> None:
+    """Guards a server refused until the process restarts, after its private CA was rotated under one path."""
+
+    def _made(**_settings: Any) -> ssl.SSLContext:
+        # No root is loaded, since what is counted is the contexts and the file holds no certificate.
+        tls_contexts.append(ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+        return tls_contexts[-1]
+
+    monkeypatch.setattr(httpcore2, "default_ssl_context", _made)
+    _environment(monkeypatch)
+    bundle = tmp_path / "ca.pem"
+    bundle.write_bytes(b"old root")
+    # An instant long past, so the replacement is told from it on a file system whose clock is coarse.
+    named = bundle if variable == "SSL_CERT_FILE" else tmp_path
+    os.utime(named, ns=(1, 1))
+    monkeypatch.setenv(variable, str(named))
+
+    async def _connection_uses() -> ssl.SSLContext:
+        transport = transport_module.build_http_transport()
+        await transport.aclose()
+        return transport._pool._ssl_context
+
+    old = await _connection_uses()
+    assert await _connection_uses() is old
+    assert tls_contexts == [old]
+    if variable == "SSL_CERT_FILE":
+        bundle.write_bytes(b"new root")
+    else:
+        (tmp_path / "added.pem").write_bytes(b"new root")
+    new = await _connection_uses()
+    assert await _connection_uses() is new
+    assert tls_contexts == [old, new]

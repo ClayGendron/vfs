@@ -1034,9 +1034,9 @@ def decode_resource_reply(sdk: SdkModules, reply: Any, resource_bytes: int) -> R
 # ---------------------------------------------------------------------------
 
 
-# The one TLS context, beside the values of _TLS_VARIABLES it was made under.
-_CACHED_TLS: tuple[tuple[str | None, ...], ssl.SSLContext] | None = None
-# The variables the HTTP library takes its CA roots from.
+# The one TLS context, beside the CA roots it was made under; the next one takes its place.
+_CACHED_TLS: tuple[tuple[str | int | None, ...], ssl.SSLContext] | None = None
+# The variables the HTTP library takes its CA roots from, the first that is set.
 _TLS_VARIABLES: Final = ("SSL_CERT_FILE", "SSL_CERT_DIR")
 
 
@@ -1044,11 +1044,21 @@ def _tls_context(httpx_mod: Any) -> ssl.SSLContext:
     """The HTTP library's own default TLS context, which verifies the peer, made once and shared by every connection.
 
     It holds a copy of the CA roots and nothing of a caller. No connection has TLS settings of its
-    own, so what it depends on is the environment alone: it is made again when the environment names
-    other CA roots. A bundle rewritten in place is read by the next process.
+    own, so what it depends on is the CA roots alone, looked at with one ``stat`` a connection. It is
+    made again when the environment names other roots, when the file ``SSL_CERT_FILE`` names is
+    replaced or rewritten, and when an entry of the directory ``SSL_CERT_DIR`` names is added, removed
+    or renamed. Two changes are not followed: a file of that directory rewritten in place, and the
+    system's default roots, which are used where neither is set.
     """
     global _CACHED_TLS
-    named = tuple(os.environ.get(name) for name in _TLS_VARIABLES)
+    paths = tuple(os.environ.get(name) for name in _TLS_VARIABLES)
+    named: tuple[str | int | None, ...] = paths
+    roots = next((path for path in paths if path), None)
+    if roots is not None:
+        # Roots that cannot be looked at are the HTTP library's to refuse.
+        with contextlib.suppress(OSError):
+            seen = FsPath(roots).stat()
+            named = (*named, seen.st_mtime_ns, seen.st_ino, seen.st_size)
     if _CACHED_TLS is None or _CACHED_TLS[0] != named:
         _CACHED_TLS = (named, httpx_mod.create_ssl_context())
     return _CACHED_TLS[1]
