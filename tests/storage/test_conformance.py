@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
 import pytest
-from sqlalchemy import event, func, inspect, select, text
+from sqlalchemy import event, func, insert, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -64,6 +64,7 @@ from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database.bulk import bulk_insert, bulk_insert_mode
 from vfs.storage.backends.database.dialects import PGVECTOR_ITERATIVE_SCAN
 from vfs.storage.backends.database.embed import unit_vector
+from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.segments import path_segments
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
@@ -1157,3 +1158,74 @@ class TestPostgresBlobColumn:
             "WHERE n.nspname = :schema AND c.relname = 'vfs_blobs' AND a.attname = 'data'",
         )
         assert (kind, storage) == ("bytea", "e")
+
+
+@pytest.mark.postgres
+class TestPostgresCallerOfManyGrants:
+    async def test_a_revoke_a_narrowed_posture_and_a_removal_show_at_once_and_no_read_waits(self) -> None:
+        """Guards a caller of many grants shown a share a committed change took away, or a read queued behind one."""
+        async with _server_storage("VFS_TEST_POSTGRES_URL") as storage:
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            entries = [Entry(path=Path(f"/users/u{i:03d}/doc.txt"), content=f"needle {i}") for i in range(45)]
+            assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+            host = storage._host
+            async with host.session_factory() as session, session.begin():
+                now = datetime.now(UTC)
+                rev = await bump_revision(session, host.tables)
+                await session.execute(
+                    insert(host.tables.grants),
+                    [
+                        {
+                            "principal_id": "alice",
+                            "path_prefix": f"/users/u{i:03d}/doc.txt" if i % 2 else f"/users/u{i:03d}",
+                            "level": "read",
+                            "granted_by": "system",
+                            "granted_at": now,
+                            "revision": rev,
+                        }
+                        for i in range(40)
+                    ],
+                )
+                await session.execute(
+                    insert(host.tables.principal_revisions).values(principal_id="alice", revision=rev)
+                )
+            assert (await storage.add_member(group="group:g1", member="alice", authority=SYSTEM)).success is True
+            assert (
+                await storage.grant(
+                    path=Path("/users/u042/doc.txt"), principal="group:g1", level="read", authority=SYSTEM
+                )
+            ).success is True
+            assert (
+                await storage.set_posture(path=Path("/users/u043"), posture="read", authority=SYSTEM)
+            ).success is True
+
+            alice = Authority.of(Principal("alice"))
+            listed = await storage.ls(path=Path("/users"), authority=alice)
+            assert listed.success is True and len(listed.rows) == 42
+            globbed = await storage.glob(patterns=("/users/*",), authority=alice)
+            assert [str(r.path) for r in globbed.rows] == [str(r.path) for r in listed.rows]
+            grepped = await storage.grep(pattern="needle", authority=alice)
+            assert grepped.success is True and len(grepped.rows) == 42
+
+            # A rights change left open in another transaction: every read returns while it is held.
+            async with host.session_factory() as writer_session, writer_session.begin():
+                await bump_revision(writer_session, host.tables)
+                ls_res, glob_res, read_res = await asyncio.gather(
+                    storage.ls(path=Path("/users"), authority=alice),
+                    storage.glob(patterns=("/users/*",), authority=alice),
+                    storage.read(path=Path("/users/u001/doc.txt"), authority=alice),
+                )
+                assert ls_res.success is True and glob_res.success is True and read_res.success is True
+
+            assert (await storage.revoke(path=Path("/users/u001/doc.txt"), principal="alice", authority=SYSTEM)).success
+            assert (await storage.remove_member(group="group:g1", member="alice", authority=SYSTEM)).success is True
+            assert (
+                await storage.set_posture(path=Path("/users/u043"), posture="none", authority=SYSTEM)
+            ).success is True
+            after_ls = await storage.ls(path=Path("/users"), authority=alice)
+            after_glob = await storage.glob(patterns=("/users/*",), authority=alice)
+            for shown in ({str(r.path) for r in after_ls.rows}, {str(r.path) for r in after_glob.rows}):
+                assert len(shown) == 39
+                assert shown.isdisjoint({"/users/u001", "/users/u042", "/users/u043"})
+            after_grep = await storage.grep(pattern="needle", authority=alice)
+            assert after_grep.success is True and len(after_grep.rows) == 39

@@ -21,9 +21,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -34,9 +31,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -77,8 +71,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -89,8 +81,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -129,9 +119,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -142,9 +129,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -181,8 +165,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -193,8 +175,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -232,9 +212,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -245,9 +222,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -279,8 +253,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -291,8 +263,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -324,9 +294,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -337,9 +304,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -376,8 +340,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -388,8 +350,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -427,9 +387,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "WITH",
       "WITH"
     ]
@@ -441,9 +398,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -480,8 +434,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -492,8 +444,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -531,9 +481,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "WITH",
       "SELECT"
     ]
@@ -555,9 +502,6 @@
       ]
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -587,8 +531,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -599,8 +541,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -651,9 +591,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -664,9 +601,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -704,8 +638,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -716,8 +648,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -754,9 +684,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -767,9 +694,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -813,8 +737,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -825,8 +747,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -860,9 +780,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -873,9 +790,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -908,8 +822,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -920,8 +832,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -967,9 +877,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -980,9 +887,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -1041,8 +945,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -1053,8 +955,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -1105,9 +1005,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -1118,9 +1015,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -1181,8 +1075,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -1193,8 +1085,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -1244,8 +1134,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -1257,8 +1145,6 @@
     },
     "statements": [
       "UPDATE",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -1292,7 +1178,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -1304,7 +1189,6 @@
     },
     "statements": [
       "UPDATE",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -1339,8 +1223,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -1352,8 +1234,6 @@
     },
     "statements": [
       "UPDATE",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -1386,7 +1266,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -1410,7 +1289,6 @@
     },
     "statements": [
       "UPDATE",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -1440,8 +1318,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -1453,8 +1329,6 @@
     },
     "statements": [
       "UPDATE",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -1503,7 +1377,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -1515,7 +1388,6 @@
     },
     "statements": [
       "UPDATE",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -1611,6 +1483,7 @@
       "SELECT",
       "UPDATE",
       "INSERT",
+      "INSERT",
       "INSERT"
     ]
   },
@@ -1689,6 +1562,12 @@
     },
     "statements": [
       "UPDATE",
+      "SELECT",
+      "DELETE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
       "SELECT",
       "DELETE"
     ]
@@ -1804,9 +1683,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "WITH"
     ]
   },
@@ -1827,9 +1703,6 @@
       ]
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -1856,9 +1729,6 @@
       ]
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -1891,9 +1761,6 @@
       ]
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -1937,9 +1804,6 @@
       ]
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -1989,9 +1853,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "WITH",
       "WITH",
       "SELECT",
@@ -2026,9 +1887,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -2050,8 +1908,6 @@
     },
     "statements": [
       "UPDATE",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT"
@@ -2079,9 +1935,6 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT"
     ]
   },
@@ -2092,9 +1945,6 @@
       "errors": []
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -2168,9 +2018,6 @@
       ]
     },
     "statements": [
-      "SELECT",
-      "SELECT",
-      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",

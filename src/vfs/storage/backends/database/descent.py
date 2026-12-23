@@ -47,7 +47,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
 
-from sqlalchemy import and_, bindparam, column, not_, or_, select, true, values
+from sqlalchemy import BigInteger, and_, bindparam, column, literal_column, not_, or_, select, true, values
 
 from vfs.paths import (
     MAX_PATH_LENGTH,
@@ -427,6 +427,18 @@ def descendant_pattern(root: str, profile: DialectProfile) -> str:
 def tombstone_side(entry: FromClause, *, trashed: bool) -> ColumnElement[bool]:
     """The side of the tombstone a predicate wants its rows on: live, or tombstoned under the trash view. No bind."""
     return entry.c.deleted_at.is_not(None) if trashed else entry.c.deleted_at.is_(None)
+
+
+def live_generation(entry: FromClause) -> ColumnElement[bool]:
+    """The live side named by the generation: a live row's name generation is zero, a deleted row's its own id.
+
+    The table's own check holds the two together, so beside a path
+    this term is one seek of the unique key of the path and the
+    generation. :func:`tombstone_side` names the same rows by their
+    deletion time, which every index over the live rows alone answers
+    too: a planner that believes those indexes empty may read one whole.
+    """
+    return entry.c.name_generation == literal_column("0", BigInteger)
 
 
 def tombstoned_roots(entry: FromClause) -> ColumnElement[bool]:

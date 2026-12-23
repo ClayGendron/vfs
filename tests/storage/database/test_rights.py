@@ -20,6 +20,7 @@ import weakref
 from contextlib import asynccontextmanager, closing
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
@@ -30,12 +31,12 @@ from sqlalchemy import and_, delete, event, insert, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.support.commit_worlds import land
+from tests.support.commit_worlds import clearing, land
 from tests.support.database_helpers import _fresh_url, _url, begin_as_writer
 from tests.support.grant_worlds import DIRECTORIES, LAYOUTS, PATHS, SUBJECT_SETS, Layout, random_world
 from tests.support.oracles import derived
 from tests.support.oracles.grants import GrantWorld, everyone_rank, set_rank
-from tests.support.server_schemas import DRIVER_LEGS, server_storage
+from tests.support.server_schemas import DRIVER_LEGS, ENGINE_LEGS, server_storage
 from tests.support.shared_builds import build_once, shared_directory
 from tests.support.statements import is_statistics_statement, recorded
 from tests.support.tokens import lawful_claims, sign, verifier
@@ -47,7 +48,7 @@ from vfs.models.rows import build_vfs_tables
 from vfs.ops import VERB_RUNGS
 from vfs.paths import Path, address_of
 from vfs.pattern_matching import ScopeChannel, composed_pattern
-from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows
+from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import addressing as addressing_module
@@ -59,7 +60,7 @@ from vfs.storage.backends.database import rights_history as rights_history_modul
 from vfs.storage.backends.database import scoped_gate as scoped_gate_module
 from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.cutoffs import as_utc
-from vfs.storage.backends.database.dialects import SQLITE
+from vfs.storage.backends.database.dialects import GENERIC, SQLITE
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.labels import Mark, Relabeller, mark_relabel
 from vfs.storage.backends.database.ranges import visible_entries
@@ -78,6 +79,7 @@ from vfs.storage.backends.database.rights import (
     visibility_clauses,
     weight,
 )
+from vfs.storage.backends.database.seams import installed
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.grants import (
     LEVEL_RANK,
@@ -94,7 +96,7 @@ from vfs.storage.grants import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 
     from sqlalchemy.engine import CursorResult, RowMapping
 
@@ -670,9 +672,7 @@ async def test_a_cached_caller_costs_its_stamps_and_the_marks_per_call(storage: 
     assert tables.memberships.name not in "".join(selects)
 
 
-async def test_a_compile_an_admin_write_landed_inside_is_answered_but_not_remembered(
-    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_compile_an_admin_write_landed_inside_is_answered_but_not_remembered(storage: InMemoryStorage) -> None:
     # The mount revision is read first and last around a miss; when the
     # two disagree an admin write committed between the compile's
     # statements, so the compile serves this call and the next one reads
@@ -680,18 +680,13 @@ async def test_a_compile_an_admin_write_landed_inside_is_answered_but_not_rememb
     ann = Authority.of(Principal("ann"))
     await storage.write(entries=[Entry(path=Path("/d/f.md"), content="x")], parents=True, authority=SYSTEM)
     host = storage._host
-    revisions = iter(range(100))
-    real = rights_module.read_revision
-
-    async def drifting(session: Any, tables: Any) -> int:
-        return await real(session, tables) + next(revisions)
-
-    monkeypatch.setattr(rights_module, "read_revision", drifting)
     cache = RightsCache()
     async with host.session_factory() as session:
-        first = await resolve_authority(session, host.tables, host.profile, host.membership_budget, ann, cache)
+        await begin_as_writer(session)
+        landed = clearing("rights:after-open", partial(bump_revision, session, host.tables))
+        with installed("rights:after-open", landed):
+            first = await resolve_authority(session, host.tables, host.profile, host.membership_budget, ann, cache)
         assert isinstance(first, Resolution) and cache.ids(ann.subject_names) is None
-    monkeypatch.setattr(rights_module, "read_revision", real)
     async with host.session_factory() as session:
         second = await resolve_authority(session, host.tables, host.profile, host.membership_budget, ann, cache)
         assert second is not first and cache.ids(ann.subject_names) == ("ann",)
@@ -986,6 +981,31 @@ async def _assert_labels(storage: InMemoryStorage, world: GrantWorld) -> None:
     assert stored
     wrong = {row.path: (row.everyone_level, everyone_rank(world, row.path)) for row in stored}
     assert {p: pair for p, pair in wrong.items() if pair[0] != pair[1]} == {}, world.grants
+
+
+async def _membership_rows(storage: DatabaseStorage) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """The stored direct memberships and closure pairs, each as (member, group)."""
+    memberships, closure = storage._host.tables.memberships, storage._host.tables.principal_closure
+    async with storage._host.session_factory() as session:
+        direct = await session.execute(select(memberships.c.principal_id, memberships.c.group_id))
+        pairs = await session.execute(select(closure.c.member_id, closure.c.ancestor_id))
+        held = {(row.principal_id, row.group_id) for row in direct}
+        return held, {(row.member_id, row.ancestor_id) for row in pairs}
+
+
+def _pairs_reached(edges: Iterable[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Every (member, group) pair the direct memberships *edges* reach, recomputed from nothing."""
+    groups_of: dict[str, set[str]] = {}
+    for member, group in edges:
+        groups_of.setdefault(member, set()).add(group)
+    reached: set[tuple[str, str]] = set()
+    for member in groups_of:
+        frontier, seen = {member}, set()
+        while frontier:
+            frontier = {group for one in frontier for group in groups_of.get(one, ())} - seen
+            seen |= frontier
+        reached |= {(member, group) for group in seen}
+    return reached
 
 
 def _expected_trash(world: GrantWorld, subjects: tuple[str, ...], subtree: list[str], layout: Layout) -> set[str]:
@@ -1602,6 +1622,20 @@ async def _engine_storage(engine: str, directory: pathlib.Path) -> AsyncGenerato
         await storage.close()
 
 
+@asynccontextmanager
+async def _memory_or_server(env_var: str | None) -> AsyncGenerator[DatabaseStorage]:
+    """A fresh storage on SQLite in memory, or on the server *env_var* names."""
+    if env_var is not None:
+        async with server_storage(env_var) as storage:
+            yield storage
+        return
+    storage = InMemoryStorage()
+    try:
+        yield storage
+    finally:
+        await storage.close()
+
+
 async def _hidden_world(storage: DatabaseStorage, deleted: int) -> None:
     """*deleted* deleted rows at ``/p``, then a file in ``/p``, ``/p/pub`` and ``/q``; ``/p`` alone is hidden."""
     tables = storage._host.tables
@@ -1932,6 +1966,353 @@ async def test_a_lookup_by_subject_reads_the_index(tmp_path: pathlib.Path) -> No
         await storage.close()
 
 
+async def test_the_closure_holds_exactly_what_the_memberships_reach_after_each_removal(
+    storage: InMemoryStorage,
+) -> None:
+    """Guards a removal that leaves a closure row naming a group the member no longer reaches.
+
+    Reads trust every closure row, so an extra one would keep a group's
+    grants on a member it lost; the table is compared whole after each edit.
+    """
+    edges = [
+        ("carol", "group:left"),
+        ("group:left", "group:top"),
+        ("group:right", "group:top"),
+        ("dave", "group:right"),
+        ("carol", "group:right"),
+        ("group:top", "group:all"),
+    ]
+    for member, group in edges:
+        assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
+    for member, group in [("group:top", "group:all"), ("group:left", "group:top"), ("carol", "group:right")]:
+        assert (await storage.remove_member(group=group, member=member, authority=SYSTEM)).success is True
+        edges.remove((member, group))
+        assert await _membership_rows(storage) == (set(edges), _pairs_reached(edges)), (member, group)
+
+
+async def test_a_member_nested_past_the_depth_bound_by_removals_still_leaves_any_group(
+    storage: InMemoryStorage,
+) -> None:
+    """Guards a removal refused for depth, which leaves the member every right the group gives.
+
+    Adding a member bounds its shortest road upward, so taking the shortcuts out afterwards lawfully leaves
+    ann eleven groups deep. A removal from any group, the deep ones or another, then still commits. The
+    group she leaves also stands under the top of the chain, a pair only the eleven-deep road then supports.
+    """
+    nest = [f"group:n{level}" for level in range(11)]
+    edges = [(nest[i], nest[i + 1]) for i in range(9, 3, -1)]
+    edges += [(nest[i], nest[4]) for i in range(3, -1, -1)]
+    edges += [(nest[i], nest[i + 1]) for i in (2, 1, 0)]
+    edges += [("ann", nest[0]), ("group:x", nest[10]), ("ann", "group:x")]
+    for member, group in edges:
+        assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
+    for shortcut in nest[:3]:
+        assert (await storage.remove_member(group=nest[4], member=shortcut, authority=SYSTEM)).success is True
+        edges.remove((shortcut, nest[4]))
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    entry = Entry(path=Path("/s/x.txt"), content="x")
+    assert (await storage.write(entries=[entry], parents=True, authority=SYSTEM)).success is True
+    granted = await storage.grant(path=Path("/s/x.txt"), principal="group:x", level="read", authority=SYSTEM)
+    assert granted.success is True
+    ann = Authority.of(Principal("ann"))
+    assert (await storage.read(path=Path("/s/x.txt"), authority=ann)).success is True
+
+    left = await storage.remove_member(group="group:x", member="ann", authority=SYSTEM)
+    assert left.success is True, left.errors
+    edges.remove(("ann", "group:x"))
+    hidden = await storage.read(path=Path("/s/x.txt"), authority=ann)
+    assert _kind(hidden) == ErrorKind.not_found
+    assert await _membership_rows(storage) == (set(edges), _pairs_reached(edges))
+
+    # Leaving the deep chain itself commits as well, and takes every group above it.
+    assert (await storage.remove_member(group=nest[0], member="ann", authority=SYSTEM)).success is True
+    edges.remove(("ann", nest[0]))
+    assert await _membership_rows(storage) == (set(edges), _pairs_reached(edges))
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+@pytest.mark.parametrize("warm", [True, False], ids=["compiled before", "cold"])
+async def test_removing_a_membership_whose_row_is_already_gone_clears_what_its_closure_still_grants(
+    env_var: str | None, warm: bool
+) -> None:
+    """Guards a removal that answers "not a member" and leaves the closure row that keeps the member's access.
+
+    The membership row is deleted by SQL, which leaves the closure as it was. The answer is the warning any
+    missing membership gets, the closure is exact again, and a compile made before the call serves no more.
+    """
+    async with _memory_or_server(env_var) as storage:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        entry = Entry(path=Path("/s/x.txt"), content="x")
+        assert (await storage.write(entries=[entry], parents=True, authority=SYSTEM)).success is True
+        for member, group in [("group:g", "group:top"), ("ann", "group:g"), ("ann", "group:other")]:
+            assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
+        granted = await storage.grant(path=Path("/s/x.txt"), principal="group:top", level="read", authority=SYSTEM)
+        assert granted.success is True
+        ann = Authority.of(Principal("ann"))
+        memberships = storage._host.tables.memberships
+        async with storage._host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            of_ann = and_(memberships.c.principal_id == "ann", memberships.c.group_id == "group:g")
+            await session.execute(delete(memberships).where(of_ann))
+        if warm:
+            assert (await storage.read(path=Path("/s/x.txt"), authority=ann)).success is True
+
+        never = await storage.remove_member(group="group:none", member="zed", authority=SYSTEM)
+        answered = await storage.remove_member(group="group:g", member="ann", authority=SYSTEM)
+        for answer, who, group in [(never, "zed", "group:none"), (answered, "ann", "group:g")]:
+            assert answer.success is True and answer.members is None
+            assert [(fact.kind, fact.severity) for fact in answer.errors] == [(ErrorKind.not_found, Severity.warning)]
+            assert f"{who} is not a direct member of {group}" in answer.errors[0].message
+        left = {("group:g", "group:top"), ("ann", "group:other")}
+        assert await _membership_rows(storage) == (left, left)
+        assert _kind(await storage.read(path=Path("/s/x.txt"), authority=ann)) == ErrorKind.not_found
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+@pytest.mark.parametrize("cut", [False, True], ids=["still nested", "nesting cut by SQL"])
+async def test_a_removal_clears_the_pairs_of_a_person_whose_own_membership_the_closure_lacks(
+    env_var: str | None, cut: bool
+) -> None:
+    """Guards a removal that looks for who stands beneath the member in the closure alone.
+
+    ann in group:g, and bob two levels beneath it, are written by SQL, so no closure row names them. An add
+    above group:g reaches both through the memberships and gives each a pair, and the removal of that same
+    edge must find them too, or ann keeps group:new's rights once every membership of hers is gone. In the
+    second case group:g stands under group:mid, and that nesting is deleted by SQL first: the closure knows
+    group:g, and only the memberships beneath group:g know ann and bob.
+    """
+    async with _memory_or_server(env_var) as storage:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        entry = Entry(path=Path("/s/x.txt"), content="x")
+        assert (await storage.write(entries=[entry], parents=True, authority=SYSTEM)).success is True
+        granted = await storage.grant(path=Path("/s/x.txt"), principal="group:new", level="read", authority=SYSTEM)
+        assert granted.success is True
+        nested = "group:mid" if cut else "group:g"
+        if cut:
+            assert (await storage.add_member(group=nested, member="group:g", authority=SYSTEM)).success is True
+        memberships = storage._host.tables.memberships
+        by = {"granted_by": "system", "granted_at": datetime.now(UTC)}
+        nesting = [("ann", "group:g"), ("bob", "group:inner"), ("group:inner", "group:g")]
+        async with storage._host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            await session.execute(insert(memberships), [{"principal_id": m, "group_id": g, **by} for m, g in nesting])
+        assert (await storage.add_member(group="group:new", member=nested, authority=SYSTEM)).success is True
+        ann = Authority.of(Principal("ann"))
+        assert (await storage.read(path=Path("/s/x.txt"), authority=ann)).success is True
+        if cut:
+            async with storage._host.session_factory() as session, session.begin():
+                await begin_as_writer(session)
+                await session.execute(delete(memberships).where(memberships.c.group_id == nested))
+
+        for member, group in [(nested, "group:new"), ("ann", "group:g")]:
+            assert (await storage.remove_member(group=group, member=member, authority=SYSTEM)).success is True
+        assert _kind(await storage.read(path=Path("/s/x.txt"), authority=ann)) == ErrorKind.not_found
+        storage._rights._cached.clear()
+        assert _kind(await storage.read(path=Path("/s/x.txt"), authority=ann)) == ErrorKind.not_found
+        direct, closed = await _membership_rows(storage)
+        assert direct == {("bob", "group:inner"), ("group:inner", "group:g")}
+        assert {pair for pair in closed if pair[0] == "ann" or pair[1] == "group:new"} == set()
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+@pytest.mark.parametrize("lost", ["memberships", "principal_closure"])
+async def test_a_removal_clears_a_group_above_that_only_one_of_the_two_tables_still_knows(
+    env_var: str | None, lost: str
+) -> None:
+    """Guards a removal that looks for what stands above the group in one table alone.
+
+    The nesting of group:g in group:top is deleted by SQL from the memberships or from the closure. Leaving
+    group:g takes ann's pair with group:top either way.
+    """
+    async with _memory_or_server(env_var) as storage:
+        for member, group in [("group:g", "group:top"), ("ann", "group:g")]:
+            assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
+        tables = storage._host.tables
+        if lost == "memberships":
+            member_of, group_of = tables.memberships.c.principal_id, tables.memberships.c.group_id
+        else:
+            member_of, group_of = tables.principal_closure.c.member_id, tables.principal_closure.c.ancestor_id
+        async with storage._host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            await session.execute(delete(member_of.table).where(member_of == "group:g", group_of == "group:top"))
+        assert (await storage.remove_member(group="group:g", member="ann", authority=SYSTEM)).success is True
+        _, closed = await _membership_rows(storage)
+        assert {pair for pair in closed if pair[0] == "ann"} == set()
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+async def test_a_removal_clears_a_pair_of_a_person_nested_past_the_depth_bound_beneath_the_member(
+    env_var: str | None,
+) -> None:
+    """Guards a removal that looks beneath the member no further than an add may nest.
+
+    Ten nested groups and ann beneath the lowest are written by SQL, as is ann's pair with group:new, so
+    only the memberships say that ann stands beneath the edge removed. Its removal must reach that pair.
+    """
+    nest = [f"group:n{level}" for level in range(11)]
+    async with _memory_or_server(env_var) as storage:
+        assert (await storage.add_member(group="group:new", member=nest[10], authority=SYSTEM)).success is True
+        tables = storage._host.tables
+        by = {"granted_by": "system", "granted_at": datetime.now(UTC)}
+        nesting = [("ann", nest[0]), *((nest[level], nest[level + 1]) for level in range(10))]
+        async with storage._host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            rows = [{"principal_id": member, "group_id": group, **by} for member, group in nesting]
+            await session.execute(insert(tables.memberships), rows)
+            await session.execute(insert(tables.principal_closure).values(member_id="ann", ancestor_id="group:new"))
+        removed = await storage.remove_member(group="group:new", member=nest[10], authority=SYSTEM)
+        assert removed.success is True and removed.errors == []
+        assert await _membership_rows(storage) == (set(nesting), set())
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+@pytest.mark.parametrize("side", ["beneath the member", "above the group"])
+async def test_a_removal_follows_a_road_that_only_the_two_tables_together_still_know(
+    env_var: str | None, side: str
+) -> None:
+    """Guards a removal that follows each table alone, and stops where a road changes from one to the other.
+
+    One nesting is inserted by SQL, so the closure lacks it, and the membership beside it is deleted by SQL,
+    so the closure alone still names that one. ann's pair with group:top was written while both stood.
+    """
+    over, under, cut, edge = {
+        "beneath the member": ("group:g", "group:h", ("ann", "group:h"), ("group:g", "group:top")),
+        "above the group": ("group:top", "group:h", ("group:g", "group:h"), ("ann", "group:g")),
+    }[side]
+    async with _memory_or_server(env_var) as storage:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        entry = Entry(path=Path("/s/x.txt"), content="x")
+        assert (await storage.write(entries=[entry], parents=True, authority=SYSTEM)).success is True
+        granted = await storage.grant(path=Path("/s/x.txt"), principal="group:top", level="read", authority=SYSTEM)
+        assert granted.success is True
+        memberships = storage._host.tables.memberships
+        assert (await storage.add_member(group=cut[1], member=cut[0], authority=SYSTEM)).success is True
+        async with storage._host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            by = {"granted_by": "system", "granted_at": datetime.now(UTC)}
+            await session.execute(insert(memberships).values(principal_id=under, group_id=over, **by))
+        assert (await storage.add_member(group=edge[1], member=edge[0], authority=SYSTEM)).success is True
+        ann = Authority.of(Principal("ann"))
+        assert (await storage.read(path=Path("/s/x.txt"), authority=ann)).success is True
+        async with storage._host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            gone = (memberships.c.principal_id == cut[0], memberships.c.group_id == cut[1])
+            await session.execute(delete(memberships).where(*gone))
+
+        for member, group in (edge, (under, over), cut):
+            assert (await storage.remove_member(group=group, member=member, authority=SYSTEM)).success is True
+        assert await _membership_rows(storage) == (set(), set())
+        assert _kind(await storage.read(path=Path("/s/x.txt"), authority=ann)) == ErrorKind.not_found
+
+
+async def test_removing_a_nested_group_rewrites_only_the_pairs_its_edge_can_support(storage: InMemoryStorage) -> None:
+    """Guards a removal that deletes and reinserts every group of everyone beneath the removed edge.
+
+    Twenty members each hold ten groups the edge has nothing to do with. The rows deleted and inserted are
+    counted by the engine itself, so a pair removed and put back is counted twice.
+    """
+    members = [f"user{number}" for number in range(20)]
+    edges = [(member, f"group:other{number}") for member in members for number in range(10)]
+    edges += [(member, "group:team") for member in members]
+    edges += [("group:team", "group:left"), ("group:team", "group:right")]
+    edges += [("group:left", "group:top"), ("group:right", "group:top")]
+    for member, group in edges:
+        assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
+    engine = storage._host.engine
+    async with engine.begin() as connection:
+        await connection.exec_driver_sql("CREATE TABLE closure_writes (what TEXT)")
+        for what in ("DELETE", "INSERT"):
+            await connection.exec_driver_sql(
+                f"CREATE TRIGGER closure_{what} AFTER {what} ON vfs_principal_closure "
+                f"BEGIN INSERT INTO closure_writes VALUES ('{what}'); END"
+            )
+
+    async def written(member: str, group: str) -> tuple[int, int]:
+        """The closure rows one removal deletes and inserts, once the table is seen to be exact."""
+        assert (await storage.remove_member(group=group, member=member, authority=SYSTEM)).success is True
+        edges.remove((member, group))
+        assert await _membership_rows(storage) == (set(edges), _pairs_reached(edges))
+        async with engine.begin() as connection:
+            rows = [row.what for row in await connection.exec_driver_sql("SELECT what FROM closure_writes")]
+        async with engine.begin() as connection:
+            await connection.exec_driver_sql("DELETE FROM closure_writes")
+        return rows.count("DELETE"), rows.count("INSERT")
+
+    # Twenty-one principals stand beneath the edge, and two groups above it: the top survives by the other side.
+    assert await written("group:team", "group:left") == (42, 21)
+    # With one side left nothing survives, and nothing is written back.
+    assert await written("group:team", "group:right") == (42, 0)
+    # One person leaves one flat group: one row.
+    assert await written("user0", "group:other0") == (1, 0)
+
+
+@pytest.mark.parametrize(
+    ("env_var", "worlds", "budget"),
+    [
+        pytest.param(None, 8, None, id="sqlite"),
+        pytest.param(None, 3, 3, id="sqlite-tight-budget"),
+        *(pytest.param(*leg.values, 5, None, marks=leg.marks, id=leg.id) for leg in ENGINE_LEGS),
+    ],
+)
+async def test_the_closure_equals_a_recomputation_after_every_step_of_random_nestings(
+    env_var: str | None, worlds: int, budget: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards an add or a removal that leaves the closure short of a pair, or with one too many, on any nesting.
+
+    Each world draws seventy steps over twelve groups and two people: enough for diamonds and
+    refused cycles. The tight budget sends every membership list in chunks of three at most.
+    """
+    rng = random.Random(5)
+    # The first world's storage is every world's, so a step is also seen to leave the others as they were.
+    async with _memory_or_server(env_var) as storage:
+        assert (await storage.first_touch()).success is True
+        if budget is not None:
+            monkeypatch.setattr(type(storage._host), "membership_budget", property(lambda _host: budget))
+        edges: set[tuple[str, str]] = set()
+        removals = refusals = 0
+        for world in range(worlds):
+            groups = [f"group:w{world}g{number}" for number in range(12)]
+            principals = [f"ann{world}", f"bob{world}", *groups]
+            drawn: list[tuple[str, str]] = []
+            for step in range(70):
+                if not drawn or rng.random() < 0.7:
+                    edge = (rng.choice(principals), rng.choice(groups))
+                    added = await storage.add_member(group=edge[1], member=edge[0], authority=SYSTEM)
+                    refusals += not added.success
+                    if added.success and edge not in edges:
+                        drawn.append(edge)
+                        edges.add(edge)
+                else:
+                    edge = drawn.pop(rng.randrange(len(drawn)))
+                    left = await storage.remove_member(group=edge[1], member=edge[0], authority=SYSTEM)
+                    assert left.success is True and not left.errors, (world, step, edge, left.errors)
+                    edges.remove(edge)
+                    removals += 1
+                assert await _membership_rows(storage) == (edges, _pairs_reached(edges)), (world, step, edge)
+        assert removals > 10 * worlds and refusals > 5 * worlds
+
+
+async def test_a_removal_spends_no_more_binds_than_the_budget_on_a_closure_statement(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a removal whose closure statements grow with the people beneath it or the groups above it."""
+    edges = [(f"user{number}", "group:team") for number in range(30)]
+    edges += [("group:team", "group:up0"), *((f"group:up{n}", f"group:up{n + 1}") for n in range(6))]
+    for member, group in edges:
+        assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
+    monkeypatch.setattr(type(storage._host), "membership_budget", property(lambda _host: 8))
+    records, detach = _capture_sql_and_binds(storage)
+    try:
+        assert (await storage.remove_member(group="group:up0", member="group:team", authority=SYSTEM)).success is True
+    finally:
+        detach()
+    # Seven groups stand above, a list of four and one of three, beside thirty-one members in fours and in fives.
+    assert _count_matching([sql for sql, _ in records], "DELETE FROM", "vfs_principal_closure") == 8 + 7
+    assert max(sql.count("?") for sql, _ in records if "vfs_principal_closure" in sql or "vfs_memberships" in sql) == 8
+    edges.remove(("group:team", "group:up0"))
+    assert await _membership_rows(storage) == (set(edges), _pairs_reached(edges))
+
+
 async def test_a_rights_change_adds_a_counted_number_of_statements(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2028,6 +2409,12 @@ async def test_a_rights_change_adds_a_counted_number_of_statements(
         assert _count_matching(sent, "DELETE FROM", "vfs_memberships") == 1
         assert _count_matching(sent, "INSERT INTO", "vfs_rights_history (") == 1
         assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 0
+        # The closure is read for who stands beneath the member and what stands above the group, then cleared once.
+        assert _count_matching(sent, "SELECT", "vfs_principal_closure") == 2
+        # The memberships are read for the same two, and once more for the groups the person is still in.
+        assert _count_matching(sent, "SELECT", "vfs_memberships") == 3
+        assert _count_matching(sent, "DELETE FROM", "vfs_principal_closure") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_principal_closure") == 0
     finally:
         await storage.close()
 
@@ -2309,3 +2696,362 @@ def test_visibility_row_predicate_branches() -> None:
 
     generic_partial = rights_module.Visibility(partial_res, "read", tables, no_range, 100, 200)
     assert generic_partial.row_predicate() is None
+
+
+def _bind_bytes(parameters: Any) -> int:
+    """Estimate bound parameter payload bytes across tuple, list, or dict DBAPI arguments."""
+    if parameters is None:
+        return 0
+    if isinstance(parameters, dict):
+        return sum(_bind_bytes(v) for v in parameters.values())
+    if isinstance(parameters, (list, tuple)):
+        return sum(_bind_bytes(item) for item in parameters)
+    if isinstance(parameters, str):
+        return len(parameters.encode("utf-8"))
+    if isinstance(parameters, (bytes, bytearray, memoryview)):
+        return len(parameters)
+    return 8
+
+
+def _capture_sql_and_binds(storage: DatabaseStorage) -> tuple[list[tuple[str, int]], Callable[[], None]]:
+    """Record non-control, non-statistics SQL statements and their bound payload bytes."""
+    records: list[tuple[str, int]] = []
+    controls = ("BEGIN", "COMMIT", "PRAGMA", "SAVEPOINT", "RELEASE", "ROLLBACK", "SET ")
+
+    def before(_conn: Any, _cursor: Any, statement: str, parameters: Any, _context: Any, _executemany: bool) -> None:
+        if is_statistics_statement(statement):
+            return
+        if statement.lstrip().upper().startswith(controls):
+            return
+        records.append((statement, _bind_bytes(parameters)))
+
+    engine = storage._host.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", before)
+    return records, lambda: event.remove(engine, "before_cursor_execute", before)
+
+
+async def _seed_shared_mount(storage: DatabaseStorage, *, user_dirs: int, shares: int) -> tuple[Authority, list[str]]:
+    """Create *user_dirs* private user directories and grant *caller* *shares* mixed file/dir shares."""
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    caller = Authority.of(Principal("alice"))
+    entries = [Entry(path=Path("/users/alice/home.txt"), content="own needle")]
+    entries.extend(Entry(path=Path(f"/users/u{i:04d}/doc.txt"), content=f"needle {i}") for i in range(user_dirs))
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    # Assign ownership on alice's directory and file so owner skip-scan is exercised alongside grants.
+    host = storage._host
+    async with host.session_factory() as session, session.begin():
+        await session.execute(
+            update(host.tables.entry)
+            .where(host.tables.entry.c.path.in_(["/users/alice", "/users/alice/home.txt"]))
+            .values(owner_id="alice")
+        )
+    shared_paths: list[str] = []
+    # Mix single-file shares and directory shares (using list on half and read on half to span rungs).
+    async with host.session_factory() as session, session.begin():
+        now = datetime.now(UTC)
+        rev = await bump_revision(session, host.tables)
+        grant_rows_data: list[dict[str, object]] = []
+        for i in range(shares):
+            target = f"/users/u{i:04d}/doc.txt" if i % 4 else f"/users/u{i:04d}"
+            shared_paths.append(target)
+            grant_rows_data.append(
+                {
+                    "principal_id": "alice",
+                    "path_prefix": target,
+                    "level": "list" if i % 5 == 0 else "read",
+                    "granted_by": "system",
+                    "granted_at": now,
+                    "revision": rev,
+                }
+            )
+        await session.execute(insert(host.tables.grants), grant_rows_data)
+        await session.execute(insert(host.tables.principal_revisions).values(principal_id="alice", revision=rev))
+    return caller, shared_paths
+
+
+# ---------------------------------------------------------------------------
+# A caller of many grants, and the closure its groups are read from
+# ---------------------------------------------------------------------------
+
+
+async def test_the_cold_read_of_a_callers_grants_spends_no_step_a_row_beyond_reading_them(
+    tmp_path: pathlib.Path,
+) -> None:
+    """On SQLite the one cold statement costs a grant row what a plain read of the grants table costs it.
+
+    Guards the folded statement's columns: a value computed in the grants leg
+    for a column another leg owns is two steps a grant on a caller of thousands.
+    """
+    assert await _cold_steps_beyond_the_read(tmp_path / "few", 200) == await _cold_steps_beyond_the_read(
+        tmp_path / "many", 600
+    )
+
+
+async def _cold_steps_beyond_the_read(directory: pathlib.Path, shares: int) -> int:
+    """The SQLite steps a cold resolution's one statement takes over a plain read of the caller's *shares* grants."""
+    directory.mkdir()
+    storage = DatabaseStorage(url=_url(directory))
+    try:
+        caller, shared = await _seed_shared_mount(storage, user_dirs=1, shares=shares)
+        storage._rights._cached.clear()
+        sent: list[tuple[str, tuple[Any, ...]]] = []
+        engine = storage._host.engine.sync_engine
+
+        def record(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
+            sent.append((statement, tuple(parameters)))
+
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            assert (await storage.stat(path=Path(shared[1]), authority=caller)).success is False
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        cold = [(sql, values) for sql, values in sent if "vfs_grants" in sql and "vfs_relabels" in sql]
+        assert len(cold) == 1
+        plain = "SELECT principal_id, path_prefix, level FROM vfs_grants WHERE principal_id IN (?)"
+        folded, read = _steps(storage, [cold[0], (plain, ("alice",))])
+        assert read > 5 * shares
+        return folded - read
+    finally:
+        await storage.close()
+
+
+async def test_cold_nested_group_resolution_and_diamond_closure_maintenance() -> None:
+    """3-level nested groups resolve in 2 rights SQL and a read in 3; diamond removals keep alternate paths."""
+    storage = InMemoryStorage()
+    try:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (
+            await storage.write(
+                entries=[Entry(path=Path("/shared/secret.txt"), content="top")], parents=True, authority=SYSTEM
+            )
+        ).success is True
+        assert (await storage.add_member(group="group:top", member="group:left", authority=SYSTEM)).success is True
+        assert (await storage.add_member(group="group:top", member="group:right", authority=SYSTEM)).success is True
+        assert (await storage.add_member(group="group:left", member="group:leaf", authority=SYSTEM)).success is True
+        assert (await storage.add_member(group="group:right", member="group:leaf", authority=SYSTEM)).success is True
+        assert (await storage.add_member(group="group:leaf", member="carol", authority=SYSTEM)).success is True
+        assert (
+            await storage.grant(path=Path("/shared/secret.txt"), principal="group:top", level="read", authority=SYSTEM)
+        ).success is True
+
+        carol = Authority.of(Principal("carol"))
+        storage._rights._cached.clear()
+        records, detach = _capture_sql_and_binds(storage)
+        try:
+            res = await storage.read(path=Path("/shared/secret.txt"), authority=carol)
+        finally:
+            detach()
+        assert res.success is True and res.rows[0].content == "top"
+        assert len(records) == 3, records
+
+        # Remove one side of the diamond: carol still reaches group:top via group:right.
+        assert (await storage.remove_member(group="group:top", member="group:left", authority=SYSTEM)).success is True
+        still_ok = await storage.read(path=Path("/shared/secret.txt"), authority=carol)
+        assert still_ok.success is True and still_ok.rows[0].content == "top"
+
+        # Remove the remaining side: carol loses access immediately.
+        assert (await storage.remove_member(group="group:top", member="group:right", authority=SYSTEM)).success is True
+        gone = await storage.read(path=Path("/shared/secret.txt"), authority=carol)
+        assert gone.success is False
+        assert gone.errors[0].kind is ErrorKind.not_found
+
+        # Exercise the non-upsert GENERIC fallback in _insert_closure_rows (existing + missing rows).
+        host = storage._host
+        async with host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            await rights_module._insert_closure_rows(
+                session,
+                host.tables,
+                GENERIC,
+                host.membership_budget,
+                [
+                    {"member_id": "carol", "ancestor_id": "group:leaf"},
+                    {"member_id": "carol", "ancestor_id": "group:extra"},
+                ],
+            )
+        async with host.session_factory() as session:
+            ancs = set(
+                (
+                    await session.execute(
+                        select(host.tables.principal_closure.c.ancestor_id).where(
+                            host.tables.principal_closure.c.member_id == "carol"
+                        )
+                    )
+                ).scalars()
+            )
+        assert "group:extra" in ancs
+    finally:
+        await storage.close()
+
+
+async def test_a_revoke_a_removal_and_a_narrowed_posture_hide_a_share_from_the_next_listing() -> None:
+    """Guards a listing by a caller of many grants that still shows a share after the change that took it away."""
+    storage = InMemoryStorage()
+    try:
+        caller, _ = await _seed_shared_mount(storage, user_dirs=45, shares=40)
+        assert (await storage.add_member(group="group:g1", member="alice", authority=SYSTEM)).success is True
+        assert (
+            await storage.grant(path=Path("/users/u0042/doc.txt"), principal="group:g1", level="read", authority=SYSTEM)
+        ).success is True
+        assert (await storage.set_posture(path=Path("/users/u0043"), posture="read", authority=SYSTEM)).success is True
+
+        before = await storage.ls(path=Path("/users"), authority=caller)
+        before_names = {str(r.path) for r in before.rows}
+        assert {"/users/u0001", "/users/u0042", "/users/u0043"}.issubset(before_names)
+
+        # 1. Direct grant revocation hides row and road immediately.
+        assert (await storage.revoke(path=Path("/users/u0001/doc.txt"), principal="alice", authority=SYSTEM)).success
+        after_revoke = await storage.ls(path=Path("/users"), authority=caller)
+        assert "/users/u0001" not in {str(r.path) for r in after_revoke.rows}
+
+        # 2. Group membership removal hides inherited share and road immediately.
+        assert (await storage.remove_member(group="group:g1", member="alice", authority=SYSTEM)).success is True
+        after_member = await storage.ls(path=Path("/users"), authority=caller)
+        assert "/users/u0042" not in {str(r.path) for r in after_member.rows}
+
+        # 3. Posture narrowing hides row both while relabel is in flight and after settle.
+        await _hold_posture(storage, "/users/u0043", "none")  # type: ignore[arg-type]
+        during_relabel = await storage.ls(path=Path("/users"), authority=caller)
+        assert "/users/u0043" not in {str(r.path) for r in during_relabel.rows}
+        await _finish_relabels(storage)
+        after_relabel = await storage.ls(path=Path("/users"), authority=caller)
+        assert "/users/u0043" not in {str(r.path) for r in after_relabel.rows}
+
+    finally:
+        await storage.close()
+
+
+async def test_a_deleted_share_stops_being_a_road_and_a_sealed_tmp_stays_out_of_every_listing() -> None:
+    """Guards a road kept for a caller of many grants once every row beneath it is deleted, and ``/tmp`` shown."""
+    storage = InMemoryStorage()
+    storage._host.keeps_folders = True
+    try:
+        caller, _ = await _seed_shared_mount(storage, user_dirs=45, shares=40)
+        # Add a second share under u0001 and an entry under /tmp to exercise keeps_folders sealing.
+        assert (
+            await storage.write(
+                entries=[
+                    Entry(path=Path("/users/u0001/second.txt"), content="still alive"),
+                    Entry(path=Path("/tmp/alice/sess1/f.txt"), content="sealed"),
+                ],
+                parents=True,
+                authority=SYSTEM,
+            )
+        ).success is True
+        assert (
+            await storage.grant(path=Path("/users/u0001/second.txt"), principal="alice", level="read", authority=SYSTEM)
+        ).success is True
+        assert (await storage.ls(path=Path("/users"), authority=caller)).success is True
+
+        # ls /users/u0001 directly, then again once a sample_root is deleted.
+        assert (await storage.ls(path=Path("/users/u0001"), authority=caller)).success is True
+        assert (await storage.delete(path=Path("/users/u0001/doc.txt"), authority=SYSTEM)).success is True
+        # /users/u0001 still has second.txt alive, so ls /users, ls /users/u0001, and glob /users/* still show it.
+        ls_u = await storage.ls(path=Path("/users"), authority=caller)
+        assert "/users/u0001" in {str(r.path) for r in ls_u.rows}
+        ls_sub = await storage.ls(path=Path("/users/u0001"), authority=caller)
+        assert [str(r.path) for r in ls_sub.rows] == ["/users/u0001/second.txt"]
+        glob_u = await storage.glob(patterns=("/users/*",), authority=caller)
+        assert "/users/u0001" in {str(r.path) for r in glob_u.rows}
+
+        # Deleting the second share too removes /users/u0001 as a road.
+        assert (await storage.delete(path=Path("/users/u0001/second.txt"), authority=SYSTEM)).success is True
+        ls_gone = await storage.ls(path=Path("/users"), authority=caller)
+        assert "/users/u0001" not in {str(r.path) for r in ls_gone.rows}
+        glob_gone = await storage.glob(patterns=("/users/*",), authority=caller)
+        assert "/users/u0001" not in {str(r.path) for r in glob_gone.rows}
+
+        # The sealed /tmp is in no listing, and every glob shape over the shares still answers.
+        assert (await storage.ls(path=Path("/"), authority=caller)).success is True
+        assert "/tmp" not in {str(r.path) for r in (await storage.ls(path=Path("/"), authority=caller)).rows}
+        assert (await storage.glob(patterns=("/tmp/*",), authority=caller)).rows == ()
+        assert (await storage.glob(patterns=("/users/*",), kind="file", authority=caller)).success is True
+        assert (await storage.glob(patterns=("/users/*",), case_mode="insensitive", authority=caller)).success is True
+        assert (await storage.glob(patterns=("/users/**/*.txt",), authority=caller)).success is True
+        assert (await storage.glob(patterns=("/users/u0000/*",), authority=caller)).success is True
+        assert (await storage.glob(patterns=("/users/u0000/doc.txt",), authority=caller)).success is True
+        assert (await storage.glob(patterns=("/users/*", "/users/u0000/*"), authority=caller)).success is True
+        assert (await storage.glob(patterns=("/.vfs/trash/*",), authority=caller)).success is True
+        # A call through a session lists its own folder and the shares alike.
+        with_folder = caller.in_session("/tmp/alice/sess1")
+        assert (await storage.ls(path=Path("/tmp/alice/sess1"), authority=with_folder)).success is True
+        assert (await storage.ls(path=Path("/users"), authority=with_folder)).success is True
+    finally:
+        await storage.close()
+
+
+async def test_a_budget_too_tight_for_the_folded_statements_resolves_by_the_separate_ones() -> None:
+    """Guards a cold or warm resolution that overflows its budget instead of falling back to chunked reads."""
+    storage = InMemoryStorage()
+    try:
+        assert (await storage.first_touch()).success is True
+        host = storage._host
+        for number in range(3):
+            assert (await storage.add_member(group=f"group:b{number}", member="bob", authority=SYSTEM)).success is True
+        bob = Authority.of(Principal("bob"))
+        # The cold resolution, then the warm one, each under a budget its folded statement does not fit.
+        for budget in (5, 3):
+            async with host.session_factory() as session:
+                found = await resolve_authority(session, host.tables, host.profile, budget, bob, storage._rights)
+            assert isinstance(found, Resolution)
+    finally:
+        await storage.close()
+
+
+async def test_a_chain_stored_past_the_depth_bound_refuses_the_read_and_never_a_removal() -> None:
+    """A chain written by SQL, twelve deep and in no closure row, sends a read to the walk, which refuses it.
+
+    Guards a removal refused for the depth of a chain it does not touch, which would keep the member in the
+    group it was asked to leave.
+    """
+    storage = InMemoryStorage()
+    try:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (
+            await storage.write(
+                entries=[Entry(path=Path("/shared/secret.txt"), content="top")], parents=True, authority=SYSTEM
+            )
+        ).success is True
+        assert (await storage.add_member(group="group:leaf", member="carol", authority=SYSTEM)).success is True
+        assert (await storage.add_member(group="group:other", member="carol", authority=SYSTEM)).success is True
+        assert (
+            await storage.grant(path=Path("/shared/secret.txt"), principal="group:top", level="read", authority=SYSTEM)
+        ).success is True
+
+        # Insert a 12-hop chain above group:leaf directly into vfs_memberships without updating closure.
+        host = storage._host
+        now = datetime.now(UTC)
+        chain_rows = [{"group_id": "group:g0", "principal_id": "group:leaf", "granted_by": "system", "granted_at": now}]
+        chain_rows.extend(
+            {
+                "group_id": f"group:g{i + 1}",
+                "principal_id": f"group:g{i}",
+                "granted_by": "system",
+                "granted_at": now,
+            }
+            for i in range(11)
+        )
+        chain_rows.append(
+            {"group_id": "group:top", "principal_id": "group:g11", "granted_by": "system", "granted_at": now}
+        )
+        async with host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            await session.execute(insert(host.tables.memberships), chain_rows)
+
+        storage._rights._cached.clear()
+        carol = Authority.of(Principal("carol"))
+        refused_read = await storage.read(path=Path("/shared/secret.txt"), authority=carol)
+        assert refused_read.success is False
+        assert refused_read.errors[0].kind is ErrorKind.authority_budget
+
+        # A removal has no depth to refuse: the member leaves the other group whatever stands above its own.
+        removed = await storage.remove_member(group="group:other", member="carol", authority=SYSTEM)
+        assert removed.success is True, removed.errors
+        direct, closed = await _membership_rows(storage)
+        assert ("carol", "group:other") not in direct and ("carol", "group:other") not in closed
+        assert ("carol", "group:leaf") in direct and ("carol", "group:leaf") in closed
+        # The chain is no pair the removal can touch, so the read is refused as before.
+        still_refused = await storage.read(path=Path("/shared/secret.txt"), authority=carol)
+        assert _kind(still_refused) == ErrorKind.authority_budget
+    finally:
+        await storage.close()
