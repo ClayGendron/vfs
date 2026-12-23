@@ -2067,6 +2067,52 @@ async def test_removing_a_membership_whose_row_is_already_gone_clears_what_its_c
         assert _kind(await storage.read(path=Path("/s/x.txt"), authority=ann)) == ErrorKind.not_found
 
 
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+@pytest.mark.parametrize("cut", [False, True], ids=["still nested", "nesting cut by SQL"])
+async def test_a_removal_clears_the_pairs_of_a_person_whose_own_membership_the_closure_lacks(
+    env_var: str | None, cut: bool
+) -> None:
+    """Guards a removal that looks for who stands beneath the member in the closure alone.
+
+    ann in group:g, and bob two levels beneath it, are written by SQL, so no closure row names them. An add
+    above group:g reaches both through the memberships and gives each a pair, and the removal of that same
+    edge must find them too, or ann keeps group:new's rights once every membership of hers is gone. In the
+    second case group:g stands under group:mid, and that nesting is deleted by SQL first: the closure knows
+    group:g, and only the memberships beneath group:g know ann and bob.
+    """
+    async with _memory_or_server(env_var) as storage:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        entry = Entry(path=Path("/s/x.txt"), content="x")
+        assert (await storage.write(entries=[entry], parents=True, authority=SYSTEM)).success is True
+        granted = await storage.grant(path=Path("/s/x.txt"), principal="group:new", level="read", authority=SYSTEM)
+        assert granted.success is True
+        nested = "group:mid" if cut else "group:g"
+        if cut:
+            assert (await storage.add_member(group=nested, member="group:g", authority=SYSTEM)).success is True
+        memberships = storage._host.tables.memberships
+        by = {"granted_by": "system", "granted_at": datetime.now(UTC)}
+        nesting = [("ann", "group:g"), ("bob", "group:inner"), ("group:inner", "group:g")]
+        async with storage._host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            await session.execute(insert(memberships), [{"principal_id": m, "group_id": g, **by} for m, g in nesting])
+        assert (await storage.add_member(group="group:new", member=nested, authority=SYSTEM)).success is True
+        ann = Authority.of(Principal("ann"))
+        assert (await storage.read(path=Path("/s/x.txt"), authority=ann)).success is True
+        if cut:
+            async with storage._host.session_factory() as session, session.begin():
+                await begin_as_writer(session)
+                await session.execute(delete(memberships).where(memberships.c.group_id == nested))
+
+        for member, group in [(nested, "group:new"), ("ann", "group:g")]:
+            assert (await storage.remove_member(group=group, member=member, authority=SYSTEM)).success is True
+        assert _kind(await storage.read(path=Path("/s/x.txt"), authority=ann)) == ErrorKind.not_found
+        storage._rights._cached.clear()
+        assert _kind(await storage.read(path=Path("/s/x.txt"), authority=ann)) == ErrorKind.not_found
+        direct, closed = await _membership_rows(storage)
+        assert direct == {("bob", "group:inner"), ("group:inner", "group:g")}
+        assert {pair for pair in closed if pair[0] == "ann" or pair[1] == "group:new"} == set()
+
+
 async def test_removing_a_nested_group_rewrites_only_the_pairs_its_edge_can_support(storage: InMemoryStorage) -> None:
     """Guards a removal that deletes and reinserts every group of everyone beneath the removed edge.
 
@@ -2273,6 +2319,8 @@ async def test_a_rights_change_adds_a_counted_number_of_statements(
         assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 0
         # The closure is read for who stands beneath the member and what stands above the group, then cleared once.
         assert _count_matching(sent, "SELECT", "vfs_principal_closure") == 2
+        # One read of the memberships for who stands beneath a person, and one for the groups left above.
+        assert _count_matching(sent, "SELECT", "vfs_memberships") == 2
         assert _count_matching(sent, "DELETE FROM", "vfs_principal_closure") == 1
         assert _count_matching(sent, "INSERT INTO", "vfs_principal_closure") == 0
     finally:
