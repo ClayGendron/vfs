@@ -319,7 +319,7 @@ A policy that breaks fails closed and refuses the step. That covers a policy tha
 
 The program store is the folder on a host that holds the files of the programs downloaded there, such as Python and `jq`. The command `wasiverse download` fills it when the application is built. No call of VFS downloads a program, so a program whose files are not in the store when a file system starts is not offered.
 
-Each file is checked against the pinned release of wasiverse every time a program runs. A program whose files have gone, or have changed, does not run: its caller is answered `vfs.unavailable.program`, and the host's log names the program and the command that restores it. The variable `WASIVERSE_STORE` names the folder, and where it is not set the platform's own data folder is used. The same programs compiled to machine code are kept apart, in the [compiled cache](#compiled-cache).
+Each file is checked against the pinned release of wasiverse when a process first runs its program, and again when the file's identity, size or times change. A program whose files have gone, or have changed, does not run: its caller is answered `vfs.unavailable.program`, and the host's log names the program and the command that restores it. The variable `WASIVERSE_STORE` names the folder, and where it is not set the platform's own data folder is used. The same programs compiled to machine code are kept apart, in the [compiled cache](#compiled-cache).
 
 ## Request key
 
