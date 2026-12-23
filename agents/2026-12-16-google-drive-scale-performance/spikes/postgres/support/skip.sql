@@ -1,0 +1,16 @@
+BEGIN;
+DELETE FROM pg_statistic WHERE starelid IN (SELECT oid FROM pg_class WHERE relname LIKE 'vfs\_%');
+UPDATE pg_class SET reltuples = -1, relpages = 0, relallvisible = 0 WHERE relname LIKE 'vfs\_%' AND relkind = 'r';
+PREPARE a(text, text, text) AS SELECT o.path FROM vfs_entries o WHERE o.owner_id = $1 AND o.path > $2 AND o.path < $3 AND o.deleted_at IS NULL ORDER BY o.path LIMIT 1;
+PREPARE b(text, text, text) AS SELECT o.path FROM vfs_entries o WHERE (o.owner_id, o.path) > ($1, $2) AND (o.owner_id, o.path) < ($1, $3) AND o.deleted_at IS NULL ORDER BY o.owner_id, o.path LIMIT 1;
+PREPARE c(text, text, text) AS SELECT o.path FROM vfs_entries o WHERE o.owner_id = $1 AND o.path > $2 AND o.path < $3 ORDER BY o.path LIMIT 1;
+PREPARE d(int, text, text) AS SELECT o.path FROM vfs_entries o WHERE o.everyone_level = $1 AND o.path > $2 AND o.path < $3 AND o.deleted_at IS NULL ORDER BY o.path LIMIT 1;
+PREPARE e(int, text, text) AS SELECT o.path FROM vfs_entries o WHERE (o.everyone_level, o.path) > ($1, $2) AND (o.everyone_level, o.path) < ($1, $3) AND o.deleted_at IS NULL ORDER BY o.everyone_level, o.path LIMIT 1;
+PREPARE f(int, text, text) AS SELECT o.path FROM vfs_entries o WHERE (o.everyone_level, o.path) > ($1, $2) AND (o.everyone_level, o.path) < ($1, $3) ORDER BY o.everyone_level, o.path LIMIT 1;
+EXPLAIN EXECUTE a('u0012', '/users/', '/users0');
+EXPLAIN EXECUTE b('u0012', '/users/', '/users0');
+EXPLAIN EXECUTE c('u0012', '/users/', '/users0');
+EXPLAIN EXECUTE d(1, '/users/', '/users0');
+EXPLAIN EXECUTE e(1, '/users/', '/users0');
+EXPLAIN EXECUTE f(1, '/users/', '/users0');
+ROLLBACK;

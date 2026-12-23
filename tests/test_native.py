@@ -278,6 +278,7 @@ class TestSeamGate:
         pinned side by side, so a new surface is added to this list in the same change that bumps the version.
         """
         assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 25
+        assert callable(_native.hash_embedding) and callable(_native.hash_embedding_batch)
         assert callable(_native.line_diff_stats) and callable(_native.line_diff_stats_batch)
         assert _native.DIFF_MAX_EDIT_DISTANCE == 4_096 and _native.DIFF_MAX_CHANGED_BYTES == 2 * 1024 * 1024
         assert callable(_native.gram_fold) and callable(_native.gram_fold_digest)
@@ -290,8 +291,11 @@ class TestSeamGate:
         assert callable(_native.overlay_postings) and callable(_native.python_imports)
         assert callable(_native.ContentMatcher("abc", False).gram_plan)
         assert _native.GRAM_MAX_CLASS_MEMBERS == 8 and _native.GRAM_MAX_VARIANT_WIDTH == 64
+        postings = _native.PostingsBuilder()
+        assert callable(postings.add_raw_docs) and callable(postings.next_posting_rows)
         builder = _native.LexicalBuilder()
         assert callable(builder.finish_under) and callable(builder.vocabulary)
+        assert callable(builder.next_df_rows) and callable(builder.next_block_rows)
 
     def test_builders_come_from_the_engine(self) -> None:
         assert isinstance(postings_builder(), _native.PostingsBuilder)
@@ -722,6 +726,44 @@ class TestFoldedBytes:
         for text in ("Hello\r\nWorld", "İstanbul ısı", "plain"):  # noqa: RUF001
             grams = set(iter_byte_trigrams(folded_bytes(text)))
             assert grams == unique_code_grams(text, folded=True)
+
+
+class TestProtocol23RowBuilders:
+    """Row-tuple drainers and raw-doc gram feeding match the canonical builder surfaces bit-for-bit."""
+
+    def test_postings_raw_docs_and_rows_match_folded_batches(self) -> None:
+        docs = [(i + 1, f"Alpha\r\nBeta_{i} İstanbul café {i}") for i in range(12)]
+        raw = _native.PostingsBuilder()
+        raw.add_raw_docs(docs)
+        folded = _native.PostingsBuilder()
+        folded.add_docs([(doc_id, folded_bytes(text)) for doc_id, text in docs])
+        raw_rows: list[tuple[int, int, bytes, int, int, int]] = []
+        while (batch := raw.next_posting_rows(7, 1, 64)) is not None:
+            raw_rows.extend(batch)
+        expected: list[tuple[int, int, bytes, int, int, int]] = []
+        while (batch := folded.next_batch(64)) is not None:
+            expected.extend((7, gram, blob, 1, count, len(blob)) for gram, blob, count in batch)
+        assert raw_rows == expected
+
+    def test_lexical_row_drainers_match_batch_drainers(self) -> None:
+        docs = LEXICAL_CORPORA["fixture"]
+        row_b, std_b = _native.LexicalBuilder(), _native.LexicalBuilder()
+        assert row_b.add_docs(docs) == std_b.add_docs(docs)
+        assert row_b.finish() == std_b.finish()
+        df_rows: list[Any] = []
+        while (batch := row_b.next_df_rows(5, 3)) is not None:
+            df_rows.extend(batch)
+        block_rows: list[Any] = []
+        while (batch := row_b.next_block_rows(5, 3)) is not None:
+            block_rows.extend(batch)
+        expected_df: list[Any] = []
+        while (batch := std_b.next_df_batch(3)) is not None:
+            expected_df.extend((5, *row) for row in batch)
+        expected_blocks: list[Any] = []
+        while (batch := std_b.next_batch(3)) is not None:
+            expected_blocks.extend((5, *row) for row in batch)
+        assert df_rows == expected_df
+        assert block_rows == expected_blocks
 
 
 def _line(source: str, *, env: list[tuple[str, str]], **options: object) -> Any:

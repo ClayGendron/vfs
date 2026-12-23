@@ -34,8 +34,9 @@ classifiers = [
 ]
 dependencies = [
     "pydantic>=2.0",
-    # 2.0.46 is the first release whose aiosqlite connection can be closed with no event loop to await on.
-    "sqlalchemy[asyncio]>=2.0.46",
+    # 2.0.46 is the first whose aiosqlite connection closes with no event loop. 2.1 breaks SQLite: vfs closes the one
+    # cursor it reuses, and commit() on a closed connection hides a lost write. Admit 2.1 once that commit raises.
+    "sqlalchemy[asyncio]>=2.0.46,<2.1",
     "aiosqlite>=0.20",
     "unidiff>=0.7",
     "pyyaml>=6.0.3",

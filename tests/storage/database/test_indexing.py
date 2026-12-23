@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, cast
 import pytest
 from sqlalchemy import event, func, insert, select, update
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.ext.asyncio import AsyncResult
 
 from tests.support.database_helpers import _url, begin_as_writer, writer_engine
 from tests.support.documents import pdf_bytes
@@ -28,7 +29,7 @@ from vfs.models import Entry
 from vfs.models.chunk import Chunk
 from vfs.models.chunking import chunk_generation
 from vfs.models.code_grams import pack_gram
-from vfs.models.postings import encode_postings
+from vfs.models.postings import encode_postings, postings_builder
 from vfs.models.rows import ENCODING_DELTA_VARINT, build_vfs_tables
 from vfs.paths import Path
 from vfs.results import ErrorKind, Maintenance, ResultError, Severity, classified, refused
@@ -1972,9 +1973,17 @@ class _HoppingBuilder:
         self._ticker.hop()
         self._inner.add_docs(batch)
 
+    def add_raw_docs(self, batch: Any) -> None:
+        self._ticker.hop()
+        self._inner.add_raw_docs(batch)
+
     def next_batch(self, cap: int) -> Any:
         self._ticker.hop()
         return self._inner.next_batch(cap)
+
+    def next_posting_rows(self, epoch: int, encoding: int, cap: int) -> Any:
+        self._ticker.hop()
+        return self._inner.next_posting_rows(epoch, encoding, cap)
 
 
 class TestRebuildLoopResponsiveness:
@@ -2002,6 +2011,35 @@ class TestRebuildLoopResponsiveness:
         assert ticker.hops >= 3
         assert await _flags(storage, "/f0.py") == (True, True)
         await storage.close()
+
+
+class TestBuildScanPage:
+    async def test_every_page_of_bodies_is_bounded_at_the_largest_indexable_body(self, tmp_path, monkeypatch) -> None:
+        """Guards: the gram build's scan page raised, so a page of the largest bodies is held several times over."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        pages: list[int] = []
+        real_partitions = AsyncResult.partitions
+
+        async def counted(self: AsyncResult[Any], size: int | None = None) -> Any:
+            bodies = "content" in self.keys()
+            async for page in real_partitions(self, size):
+                if bodies:
+                    pages.append(len(page))
+                yield page
+
+        monkeypatch.setattr(AsyncResult, "partitions", counted)
+        first = [Entry(path=Path(f"/a/{i}.txt"), content=f"alpha {i}") for i in range(600)]
+        assert (await storage.write(entries=first, parents=True)).success is True
+        assert (await storage.rebuild()).success is True
+        rebuilt = len(pages)
+        assert sum(pages) == 600
+        second = [Entry(path=Path(f"/b/{i}.txt"), content=f"beta {i}") for i in range(600)]
+        assert (await storage.write(entries=second, parents=True)).success is True
+        assert (await storage.refresh()).success is True
+        await storage.close()
+        assert sum(pages[rebuilt:]) == 600
+        # Pages as the rebuild's scan and the partial pass's scan handed them over, each at most 512 MiB of bodies.
+        assert max(pages) * indexing.MAX_INDEXABLE_BYTES <= 512 * 1024 * 1024
 
 
 class TestSplitBatchBudget:
@@ -2251,6 +2289,14 @@ def test_a_chunk_generation_change_moves_the_search_half_alone(monkeypatch: pyte
     monkeypatch.setattr(indexing, "chunk_generation", lambda: chunk_generation() + "-bumped")
     moved = indexing.index_options_hash()
     assert (moved[:half], moved[half:] != settled[half:]) == (settled[:half], True)
+
+
+def test_feed_docs_falls_back_on_lone_surrogate() -> None:
+    """A lone surrogate fails PyO3 UTF-8 str conversion and falls back to pre-folded bytes."""
+    builder = postings_builder()
+    indexing._feed_docs(builder, [(1, "alpha \ud800 beta")])
+    batch = builder.next_batch(1024)
+    assert batch is not None and len(batch) > 0
 
 
 async def _scalar_max_epoch(storage: DatabaseStorage) -> int:

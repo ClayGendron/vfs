@@ -179,17 +179,48 @@ async def labels_for(
 
     One read for the whole batch: the distinct ancestors of every path
     (a batch of 10,000 files under one folder shares most of them),
-    chunked under the membership budget.
+    chunked under the membership budget. Reuses posture rows already
+    watched and cached in this attempt by :func:`remember_postures`.
     """
     wanted = list(dict.fromkeys(paths))
     if wanted:
         await watch_postures(session, tables)
     prefixes = {ancestor for path in wanted for ancestor in ancestors_and_self(path)}
-    postures = await posture_rows(session, tables, profile, membership_budget, prefixes)
+    postures = await _cached_posture_rows(session, tables, profile, membership_budget, prefixes)
     labels = {path: label_of(postures, path) for path in wanted}
     # Where a test stages a rival posture change: the labels are read and no row is stamped yet.
     await seam("write:after-labels")
     return labels
+
+
+def remember_postures(session: AsyncSession, prefixes: Iterable[str], postures: Mapping[str, GrantLevel]) -> None:
+    """Remember *postures* read under an active posture watch for *prefixes* in this attempt."""
+    covered, stored = session.info.get(_POSTURES_KEY, (set(), {}))
+    covered.update(prefixes)
+    stored.update(postures)
+    session.info[_POSTURES_KEY] = (covered, stored)
+
+
+async def _cached_posture_rows(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    prefixes: set[str],
+) -> dict[str, GrantLevel]:
+    """Fetch any *prefixes* not yet cached in this watched attempt, returning the merged map."""
+    if not prefixes:
+        return {}
+    entry: tuple[set[str], dict[str, GrantLevel]] | None = session.info.get(_POSTURES_KEY)
+    if entry is None:
+        return await posture_rows(session, tables, profile, membership_budget, prefixes)
+    covered, stored = entry
+    missing = prefixes - covered
+    if missing:
+        fetched = await posture_rows(session, tables, profile, membership_budget, missing)
+        covered.update(missing)
+        stored.update(fetched)
+    return stored
 
 
 async def posture_beneath(
@@ -223,6 +254,9 @@ POSTURE_MOVED: Final = "a posture changed while it ran"
 
 # Where an attempt keeps the everyone stamp its labels were read under.
 _WATCHED_KEY: Final = "vfs_posture_stamp"
+
+# Where a watched attempt caches (covered_prefixes, posture_map) across gate and label reads.
+_POSTURES_KEY: Final = "vfs_watched_postures"
 
 
 async def watch_postures(session: AsyncSession, tables: VFSTables) -> None:

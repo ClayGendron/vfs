@@ -21,6 +21,7 @@ mod gram_fold;
 mod gram_fold_table;
 mod gram_plan;
 mod grams;
+mod hashing;
 mod imports;
 mod lexical;
 mod lexical_tables;
@@ -44,6 +45,7 @@ pub use glob::{Atom, GlobProgram, GlobSet, MAX_GROUPS, ProgramError, judge_batch
 pub use gram_fold::{GRAM_FOLD_LARGEST_ORBIT, gram_fold, gram_fold_digest, gram_fold_entries, gram_fold_into};
 pub use gram_plan::{MAX_CLASS_MEMBERS, MAX_VARIANT_WIDTH, gram_plan};
 pub use grams::{GRAM_SIZE, GramExtractor};
+pub use hashing::{hash_embedding, hash_embedding_batch};
 pub use imports::{PythonImport, PythonImportParser, python_imports, python_imports_batch};
 pub use links::{MAX_CONTEXT_CHARS, MarkdownRef, RefParser, fold_line, markdown_refs, markdown_refs_batch};
 pub use lexical::{
