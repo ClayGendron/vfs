@@ -1939,15 +1939,22 @@ async def test_glob_character_class_tail_matching_separator_skips_parent_id_shor
             Entry(path=Path("/users/a/b.txt"), content="lantern txt"),
         ]
         assert (await storage.write(entries=entries, parents=True)).success is True
-        for pattern in ("/users/a[!x]b", "/users/a[.-0]b", "/users/a[z-a!]b"):
+        # The patterns that open with a wildcard are the ones only the class check keeps off the parent's children.
+        for pattern, expected in (
+            ("/users/a[!x]b", "/users/a/b"),
+            ("/users/a[.-0]b", "/users/a/b"),
+            ("/users/a[z-a!]b", "/users/a/b"),
+            ("/users/?[!x]b", "/users/a/b"),
+            ("/users/*[!x]b.txt", "/users/a/b.txt"),
+        ):
             recorded = _recorded(storage)
             found = await storage.glob(patterns=(pattern,))
             assert found.success is True, pattern
-            assert [str(r.path) for r in found.rows] == ["/users/a/b"], pattern
+            assert [str(r.path) for r in found.rows] == [expected], pattern
             selects = [sql for sql, _ in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
             assert selects and all("parent_id =" not in sql for sql in selects), pattern
 
-        pattern = "/users/a[!x]*.txt"
+        pattern = "/users/*[!x]b.txt"
         grepped = await storage.grep(pattern="lantern", globs=(pattern,))
         assert grepped.success is True
         assert [str(r.path) for r in grepped.rows] == ["/users/a/b.txt"]

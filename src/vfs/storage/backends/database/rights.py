@@ -229,6 +229,13 @@ the system actor needs no grant, and anonymous holds only the posture."""
 # Pieces per owner-arm unit: each is at most two binds and one OR level deep.
 _OWNER_PIECES_PER_UNIT: Final = 50
 
+# Pieces an owner's road check spells out as terms; past it they ride the range source, where the engine has one.
+_OWNER_PIECES_SPELLED: Final = 10
+
+# Unprobed grant roots a road check reads all at once; past it one root per candidate is read first,
+# and the rest only for a candidate whose root is a dangling grant.
+_ROOTS_PROBED_WHOLE: Final = 32
+
 # Subtree rows read per page when a subtree mutation must check each row.
 _SUBTREE_PAGE: Final = 1_000
 
@@ -246,7 +253,8 @@ _SPAN_ESTIMATE: Final = _SPAN_OVERHEAD + 64
 _FULL_PIECES: Final = Pieces((ROOT,), ((ROOT, "0"),))
 _MAX_RANK: Final = max(LEVEL_RANK.values())
 
-# Session flag set by authorized.fenced so gate posture reads can be watched and shared with labels_for.
+# The session.info key authorized.fenced marks an attempt with: a marked gate's posture reads are watched and
+# shared with labels_for, and an unmarked gate reads no opening revision.
 _FENCED_KEY: Final = "vfs_fenced"
 
 # Table.info keys for cached statement/alias objects released automatically with their VFSTables family.
@@ -1073,7 +1081,7 @@ class Visibility:
         entry, budget = self._tables.entry, self._membership_budget
         side: Literal["live", "newest_deleted"] = "newest_deleted" if trashed else "live"
         all_unprobed = {root for roots in pending.values() for root in roots}
-        if len(all_unprobed) <= 32:
+        if len(all_unprobed) <= _ROOTS_PROBED_WHOLE:
             probe: set[str] = all_unprobed
         else:
             probe = set()
@@ -1089,7 +1097,7 @@ class Visibility:
         for root in present:
             found.update(ancestor for ancestor in ancestors_and_self(root)[1:] if ancestor in candidates)
 
-        if len(all_unprobed) > 32:
+        if len(all_unprobed) > _ROOTS_PROBED_WHOLE:
             fallback = {
                 root
                 for candidate, roots in pending.items()
@@ -2211,7 +2219,7 @@ async def _owned_beneath(
     base = and_(row.c.owner_id == owner, tombstone_side(row, trashed=trashed))
     if found == _FULL_PIECES:
         return await _beneath(session, entry, profile, max(1, membership_budget - 3), row, [base], candidates)
-    if profile.range_source is not None and len(found.points) + len(found.opens) > 10:
+    if profile.range_source is not None and len(found.points) + len(found.opens) > _OWNER_PIECES_SPELLED:
         pred, pred_binds = in_pieces_counted(row.c.path, found, profile)
         test = and_(base, pred)
         return await _beneath(
