@@ -936,10 +936,14 @@ parent_pool = offload.offload_pool()
 assert parent_pool.submit(thread_name).result(timeout=30).startswith("vfs-offload")
 parent_shell = offload.shell_pool()
 assert parent_shell.submit(thread_name).result(timeout=30).startswith("vfs-shell")
+programs = offload.ProgramThreads(1)
+lent = programs.lent()
+parent_programs = lent.__enter__()
+assert parent_programs.submit(thread_name).result(timeout=30).startswith("vfs-program")
 held, release = threading.Event(), threading.Event()
 
 def hold():
-    with offload._lock:
+    with offload._lock, programs.lock:
         held.set()
         release.wait(30)
 
@@ -950,27 +954,37 @@ pid = os.fork()
 if pid == 0:
     code = 3
     try:
-        if offload._pool is not None or offload._shell_pool is not None or offload._lock.locked():
+        kept = (offload._pool, offload._shell_pool, programs._pool)
+        if any(pool is not None for pool in kept) or offload._lock.locked() or not programs.lock.acquire(False):
             code = 1
         else:
             child_pool, child_shell = offload.offload_pool(), offload.shell_pool()
             name = child_pool.submit(thread_name).result(timeout=30)
             shell_name = child_shell.submit(thread_name).result(timeout=30)
+            programs.lock.release()
+            lent.__exit__(None, None, None)
+            with programs.lent() as child_programs:
+                program_name = child_programs.submit(thread_name).result(timeout=30)
+            programs.close()
             fresh = child_pool is not parent_pool and child_shell is not parent_shell
-            code = 0 if fresh and name.startswith("vfs-offload") and shell_name.startswith("vfs-shell") else 2
+            fresh = fresh and child_programs is not parent_programs and programs._pool is None
+            names = zip((name, shell_name, program_name), ("vfs-offload", "vfs-shell", "vfs-program"))
+            code = 0 if fresh and all(made.startswith(prefix) for made, prefix in names) else 2
     finally:
         os._exit(code)
 release.set()
 holder.join()
 _, status = os.waitpid(pid, 0)
 kept = offload.offload_pool() is parent_pool and offload.shell_pool() is parent_shell
+kept = kept and programs._pool is parent_programs
 print(json.dumps({"child_exit": os.waitstatus_to_exitcode(status), "parent_kept_its_pool": kept}))
 """
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="the platform has no fork to guard")
 def test_a_forked_child_mints_its_own_pool() -> None:
-    """Guards: the fork hook removed, or one that keeps an inherited executor (the shell's too) or the lock."""
+    """Guards: the fork hook removed, or one that keeps an inherited executor (the shell's and the programs' too),
+    a lock, or a run of the parent's that would hold the child's program threads open past its close."""
     run = subprocess.run([sys.executable, "-c", _FORK_SCRIPT], capture_output=True, text=True, check=False, timeout=120)
     assert run.returncode == 0, run.stderr[-800:]
     assert json.loads(run.stdout) == {"child_exit": 0, "parent_kept_its_pool": True}

@@ -1044,6 +1044,9 @@ class AsyncVirtualFileSystem(Kernel):
         not closed because the call was cancelled is kept, and ``SupportsClose`` promises that closing
         twice is safe. So a second ``close()`` after a cancelled one finishes the job.
 
+        The threads the programs ran on are ended without a wait. A program still running keeps them until
+        it ends.
+
         The connections of each :term:`connected server` are ended beside the storages, within the same
         ``close_timeout``, a caller's connection that was closed earlier and is still ending included.
         One that has not ended by then raises ``TimeoutError``, and a second ``close()`` waits for it
@@ -1072,6 +1075,7 @@ class AsyncVirtualFileSystem(Kernel):
             # owned storage reachable for a retry close() instead of leaking engines.
             self._stranded_disposals = targets
         self._left_tool_tasks.cancel_all()
+        self._lines.run_threads.close()
         for running in tuple(self._tools_running):
             running.cancel()
         if self._tool_vectors is not None:

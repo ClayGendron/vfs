@@ -58,7 +58,10 @@ from a shell pool worker with a stack of the module's own size; and the
 daemon thread each admitted plain host tool call (or offloaded large tool
 check or return conversion) runs on, bounded per file system by
 :class:`ToolPlaces` (:data:`TOOL_WORKERS`, 32, unless its host sets
-``tool_places``) and started by :func:`run_in_tool_thread`.
+``tool_places``) and started by :func:`run_in_tool_thread`; and the
+threads each file system's programs are stepped on
+(:class:`ProgramThreads`), as many as it runs programs at once, made at
+its first run and ended at its close.
 
 Across a fork, a child forgets the inherited pools and makes each anew
 on its first hop to it, and resets every live :class:`ToolPlaces` count to
@@ -397,8 +400,8 @@ class ToolPlaces:
     taken back by the next acquire or release.
 
     A second count of the same kind bounds the programs one file system runs at
-    once, which hold no thread of vfs's: such a place is held by the run's task
-    and given back as that task ends (:meth:`release_when_done`).
+    once. Such a place is held by the run's task and given back as that task ends
+    (:meth:`release_when_done`), and :class:`ProgramThreads` has a thread for each.
 
     Guarded by its own lock so a file system may be used from one event loop
     after another, and tracked weakly so a forked child resets every live
@@ -758,6 +761,69 @@ async def run_in_tool_thread(
 
 
 # ---------------------------------------------------------------------------
+# The threads of the programs a file system runs
+# ---------------------------------------------------------------------------
+
+_program_threads: weakref.WeakSet[ProgramThreads] = weakref.WeakSet()
+
+
+class ProgramThreads:
+    """The threads one file system's programs are stepped on, ``limit`` of them, named ``vfs-program``.
+
+    A program takes one step at a time and holds its thread until the step ends. With as many threads as the file
+    system runs programs, a step never waits behind another run's, on this file system or on another, so a run
+    that is stopped ends as soon as its own step does.
+
+    The threads are made at the first run. :meth:`close` ends them without waiting, once no run is under way, so a
+    run that outlives its file system's close takes its last steps on them.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        # Reentrant: a run left on a closed loop leaves when it is collected, which may be while the lock is held.
+        self.lock = threading.RLock()
+        self._pool: ThreadPoolExecutor | None = None
+        self._runs = 0
+        self._closed = False
+        with _places_lock:
+            _program_threads.add(self)
+
+    @contextmanager
+    def lent(self) -> Generator[ThreadPoolExecutor]:
+        """The threads for one run, which are not shut before it leaves."""
+        with self.lock:
+            self._runs += 1
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(max_workers=self.limit, thread_name_prefix="vfs-program")
+            pool = self._pool
+        try:
+            yield pool
+        finally:
+            with self.lock:
+                if self._pool is pool:  # it is not in a forked child, which counts no run of its parent's
+                    self._runs -= 1
+                    self._shut_if_done()
+
+    def close(self) -> None:
+        """End the threads now, or as the last run under way leaves; a second call does no harm."""
+        with self.lock:
+            self._closed = True
+            self._shut_if_done()
+
+    def _shut_if_done(self) -> None:
+        """Shut the pool of a closed file system that no run is on; the lock is held."""
+        if self._closed and not self._runs and self._pool is not None:
+            pool, self._pool = self._pool, None
+            pool.shutdown(wait=False)
+
+    def _reset_after_fork(self) -> None:  # pragma: no cover - runs only in a forked child
+        """Drop the lock, the pool and the runs a forked child inherited, whose threads it does not have."""
+        self.lock = threading.RLock()
+        self._pool = None
+        self._runs = 0
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
@@ -832,7 +898,7 @@ def _deliver_tool_result(
 
 
 def _before_fork() -> None:  # pragma: no cover - fork hook
-    """Quiesce ``_places_lock`` before ``os.fork()`` so the child never sees ``_tool_places`` mid-mutation."""
+    """Quiesce ``_places_lock`` before ``os.fork()`` so the child never sees a set it guards mid-mutation."""
     _places_lock.acquire()
 
 
@@ -846,7 +912,8 @@ def _forget_pool() -> None:  # pragma: no cover - runs only in a forked child; p
 
     The inherited executors' threads do not exist in the child, so they are
     dropped without a shutdown; a lock another thread held at the fork is
-    replaced; and every live :class:`ToolPlaces` is reset to zero held places.
+    replaced; every live :class:`ToolPlaces` is reset to zero held places, and
+    every live :class:`ProgramThreads` to no pool and no run.
     """
     global _pool, _shell_pool, _lock, _places_lock
     _pool = None
@@ -855,6 +922,8 @@ def _forget_pool() -> None:  # pragma: no cover - runs only in a forked child; p
     _places_lock = threading.Lock()
     for places in list(_tool_places):
         places._reset_after_fork()
+    for threads in list(_program_threads):
+        threads._reset_after_fork()
 
 
 if hasattr(os, "register_at_fork"):

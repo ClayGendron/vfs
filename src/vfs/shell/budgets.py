@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from typing import Any, Final, NamedTuple
 
 from vfs.native import extension
-from vfs.offload import SHELL_WORKERS, ToolPlaces
+from vfs.offload import SHELL_WORKERS, ProgramThreads, ToolPlaces
 from vfs.results import ErrorKind, ResultError, classified
 
 BUDGETS: Final[frozenset[str]] = frozenset(name for name, _ in extension().SHELL_BUDGETS)
@@ -42,7 +42,8 @@ LARGEST_PROGRAM_MEMORY: Final = 4 << 30
 
 PROGRAM_RUNS: Final = 4
 """How many programs one file system runs at once unless its host says otherwise. A run holds memory of the host's
-for as long as it lasts, and a Python run at its limit 512 MiB, so the count follows memory and not cores."""
+for as long as it lasts, and a Python run at its limit 512 MiB, so the count follows memory and not cores. Each has
+a thread of its own too, so that no run's step waits behind another's."""
 
 HOST_BUDGETS: Final[frozenset[str]] = BUDGETS | {"lines", "deadline_ms", "program_memory_bytes", "program_runs"}
 """The budgets a host sets on its router by name. They are :data:`BUDGETS` and four more:
@@ -153,7 +154,7 @@ class RouterLines:
 
     ``bounded=False`` gives budgets that share no bound: their lines take no place of ``lines``. ``run_places``
     counts ``program_runs``: a run holds one beside the turn of the line that started it, since a turn bounds
-    waiting and a place bounds memory.
+    waiting and a place bounds memory. ``run_threads`` are the threads of the runs that hold one.
     """
 
     def __init__(self, budgets: ShellBudgets, *, bounded: bool = True) -> None:
@@ -161,6 +162,7 @@ class RouterLines:
         self.bounded = bounded
         self._turns: asyncio.Semaphore | None = None
         self._run_places: ToolPlaces | None = None
+        self.run_threads = ProgramThreads(budgets.program_runs)
 
     @property
     def turns(self) -> asyncio.Semaphore:

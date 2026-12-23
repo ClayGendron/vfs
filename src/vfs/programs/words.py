@@ -11,6 +11,9 @@ directory, the variables a shell word would begin with, and one mount at ``/`` w
 the caller (:mod:`vfs.programs.caller_files`). It has no folder, network, process or variable of the host.
 A run whose caller asks may also call eight verbs by name, as the caller again (:mod:`vfs.programs.door`).
 
+**It is stepped on a thread of its file system's own** (:class:`~vfs.offload.ProgramThreads`). Wasiverse's own pool is
+one for the process and as wide as the cores, so a run there could wait behind another's step long past its deadline.
+
 **What it answers is a ``Run``** of the bytes it wrote and its status, whatever that is, or the budget that ended it
 (:mod:`vfs.programs.limits`). Each save, rename and delete refused to it is a warning, since a program can
 lose a save and exit 0; a file it could not open to write is told to the program alone.
@@ -127,18 +130,20 @@ async def run_program(
             program, path=word.face, python_image=python_image, memory_bytes=budget.program_memory_bytes
         )
         try:
-            return await shared_wasiverse().run_async(
-                word.name,
-                list(words),
-                root=False,
-                mounts=[caller_mount(files)],
-                env=variables,
-                cwd=str(cwd),
-                stdin=stdin,
-                **limits,
-                **own,
-                **door_keywords(program, variables, door, budget.verb_calls),
-            )
+            with lines.run_threads.lent() as threads:
+                return await shared_wasiverse().run_async(
+                    word.name,
+                    list(words),
+                    root=False,
+                    mounts=[caller_mount(files)],
+                    env=variables,
+                    cwd=str(cwd),
+                    stdin=stdin,
+                    executor=threads,
+                    **limits,
+                    **own,
+                    **door_keywords(program, variables, door, budget.verb_calls),
+                )
         finally:
             await door.settled()
 
