@@ -1212,7 +1212,7 @@ class Visibility:
 
 
 def deleted_shown(
-    row: FromClause, profile: DialectProfile, view: Visibility | None, *, include_meta: bool
+    row: Table, profile: DialectProfile, view: Visibility | None, *, include_meta: bool
 ) -> list[ColumnElement[bool]]:
     """The tests, one a statement, of a deleted *row* the trash names to this caller: the newest at its path.
 

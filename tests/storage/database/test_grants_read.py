@@ -35,7 +35,7 @@ from vfs.authority import EVERYONE_NAME, Authority, Principal
 from vfs.deadline import row_ceiling
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Edge, Entry
-from vfs.models.rows import LIVE_CHILDREN_INDEX, build_vfs_tables
+from vfs.models.rows import LIVE_CHILDREN_INDEX, LIVE_NAME_INDEX, build_vfs_tables
 from vfs.paths import Path
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
@@ -782,9 +782,13 @@ async def test_postgres_settles_a_listings_roads_in_work_that_follows_the_hidden
     walks of the owner and the level indexes stop at the number of hidden directories, however many
     children hold a row they would find; and every read of the entries is a seek of the one index its
     shape fits, the same seeks as often whatever the statistics say. A page from the first child and a
-    page from the middle are held to the same, by the rows the page read.
+    page from the middle are held to the same, by the rows the page read. The index of names is made
+    last, because the engine breaks a tie of cost by the order the indexes were made in, and SQLAlchemy
+    makes a table's indexes in no fixed order. It is made before the first row, since an index made
+    over rows leaves the planner a count of them on PostgreSQL 15 to 17, and the first plans want none.
     """
     async with server_storage(env_var) as storage:
+        await _make_last(storage, LIVE_NAME_INDEX)
         assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
         host = storage._host
         async with host.engine.connect() as conn:
@@ -1366,6 +1370,17 @@ async def _analyze(storage: DatabaseStorage) -> None:
         await conn.execution_options(isolation_level="AUTOCOMMIT")
         for table in (host.tables.entry, host.tables.grants, host.tables.principal_closure):
             await conn.exec_driver_sql(f"ANALYZE {table.fullname}")
+
+
+async def _make_last(storage: DatabaseStorage, name: str) -> None:
+    """Make an untouched storage's tables, then its index *name* again, so it is the newest and counts no row."""
+    schema = storage._host.tables.entry.schema
+    spelled = text("SELECT indexdef FROM pg_indexes WHERE schemaname = :schema AND indexname = :name")
+    async with storage._host.engine.begin() as conn:
+        await conn.run_sync(storage._host.tables.metadata.create_all, checkfirst=True)
+        made = (await conn.execute(spelled.bindparams(schema=schema, name=name))).scalar_one()
+        await conn.exec_driver_sql(f'DROP INDEX "{schema}"."{name}"')
+        await conn.exec_driver_sql(made)
 
 
 def _believed_rows(storage: DatabaseStorage, table: str) -> Any:
