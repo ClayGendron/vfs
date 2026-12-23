@@ -646,12 +646,26 @@ async def test_a_run_that_outlives_the_close_takes_its_next_step_and_leaves_no_t
     assert _ended(held.threads)
 
 
+class CountedThreads(ThreadPoolExecutor):
+    """One thread, and how many pieces of work it was handed."""
+
+    def __init__(self) -> None:
+        super().__init__(max_workers=1)
+        self.handed = 0
+
+    def submit(self, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+        self.handed += 1
+        return super().submit(fn, *args, **kwargs)
+
+
 async def test_wasiverse_steps_a_run_on_the_executor_it_is_handed() -> None:
-    """Guards a release that takes ``executor`` and steps on its own pool, which no double would show."""
-    with ThreadPoolExecutor(max_workers=1) as handed:
-        assert not handed._threads
-        ran = await shared_wasiverse().run_wasm_async(EMPTY_MODULE, root=False, executor=handed)
-        assert (ran.exit_code, ran.stopped, len(handed._threads)) == (0, None, 1)
+    """Guards a release that takes ``executor`` and steps on its own pool, which no double would show.
+
+    The two pieces of work are the start of the run and its one step.
+    """
+    with CountedThreads() as threads:
+        ran = await shared_wasiverse().run_wasm_async(EMPTY_MODULE, root=False, executor=threads)
+        assert (ran.exit_code, ran.stopped, threads.handed) == (0, None, 2)
 
 
 # ---------------------------------------------------------------------------
