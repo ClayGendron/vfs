@@ -44,6 +44,7 @@ PAGES: Final = (
     "how-to/give-an-agent-skills.md",
     "how-to/expose-over-mcp.md",
     "how-to/connect-an-mcp-server.md",
+    "how-to/take-vfs-to-production.md",
     "reference/shell.md",
 )
 

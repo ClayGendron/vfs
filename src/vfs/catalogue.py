@@ -104,7 +104,6 @@ if TYPE_CHECKING:
     from vfs.tool_context import ToolContextLifecycle, VerbHost
     from vfs.tool_input import ReadFile, StatFile
 
-    AnonCheck: TypeAlias = Callable[[Sequence[Path]], Coroutine[Any, Any, list[ResultError] | None]]
     ExecAdmit: TypeAlias = Callable[[Mapping[str, object]], Coroutine[Any, Any, Run | None]]
     WordRun: TypeAlias = Callable[
         ["ShippedWord", tuple[str, ...], bytes | None, Path, Mapping[str, str] | None],
@@ -357,6 +356,7 @@ async def answer_bin_takes_stdin(
         places=places,
         default_deadline_ms=default_deadline_ms,
         logger=_tools_log,
+        check_budget=TOOL_CHECK_BYTES,
     )
 
 

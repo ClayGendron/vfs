@@ -445,16 +445,14 @@ class ToolPlaces:
             if lease is not None:
                 lease.root.waiters.append(waiter)
         try:
-            if remaining is None:
-                await waiter.future
-            else:
-                await asyncio.wait_for(asyncio.shield(waiter.future), timeout=remaining)
-        except TimeoutError:
-            self._leave(waiter)
-            return None
+            # Not ``wait_for``: on Python 3.11 it drops a cancel that lands as the place is handed over.
+            await asyncio.wait({waiter.future}, timeout=remaining)
         except BaseException:
             self._leave(waiter)
             raise
+        if not waiter.future.done():
+            self._leave(waiter)
+            return None
         with self.lock:
             self._handed.remove(waiter)
         return waiter.source
@@ -715,14 +713,17 @@ async def run_in_tool_thread(
         raise
 
     try:
-        if remaining is None:
-            outcome = await done
-        else:
-            outcome = await asyncio.wait_for(done, timeout=remaining)
+        # Not ``wait_for``: on Python 3.11 it drops a cancel that lands as the outcome is delivered.
+        await asyncio.wait({done}, timeout=remaining)
+        if not done.done():
+            raise TimeoutError
     except (TimeoutError, asyncio.CancelledError):
+        if not done.cancel():
+            _deliver_tool_result(done, done.result(), logger, on_drop)
         if not work_ended.is_set():
             _warn_place_outlives_call(logger, name)
         raise
+    outcome = done.result()
     if outcome.ok:
         return outcome.payload
     raise outcome.payload

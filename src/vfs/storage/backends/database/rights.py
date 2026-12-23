@@ -463,8 +463,11 @@ async def resolve_authority(
     then holds beneath a home only what every member holds there.
 
     With *keeps_tools*, the storage keeps tools: every authority but the
-    system's holds nothing above ``read`` at or beneath ``/bin`` and
-    ``/mcp``, sealed before its compile is cached, whatever its rows give.
+    system's holds nothing above ``read`` at or beneath ``/bin`` and the
+    storage's own ``/mcp``, sealed before its compile is cached, whatever
+    its rows give. No connected server is held by that: the kernel keeps
+    and asks the rights of its ``/mcp`` at ``/.vfs/mcp``, where the
+    ordinary rules decide.
 
     A held entry is revalidated by its own ids' stamps, read before the
     relabel marks so a write that lands between the two is one the next

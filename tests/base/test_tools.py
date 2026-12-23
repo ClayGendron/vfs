@@ -21,6 +21,7 @@ import uuid
 import warnings
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 import mcp.types as types
@@ -59,6 +60,7 @@ from vfs import (
     tool,
 )
 from vfs import base as base_module
+from vfs import binding as binding_module
 from vfs import catalogue as catalogue_module
 from vfs import offload as offload_module
 from vfs import tool_context as tool_context_module
@@ -3825,6 +3827,70 @@ async def test_input_with_too_many_values_is_refused_before_it_is_parsed(
     monkeypatch.setattr(pydantic_core, "from_json", lambda text, **_kw: parses.append(text))
     r = await fs.exec("/bin/take", words, stdin=b'{"x":' + body + b"}" if words else body, authority=ANN)
     assert (r.exit_code, [error.kind for error in r.errors], parses) == (137, [ErrorKind.budget_exhausted], [])
+    await fs.close()
+
+
+_MANY = "[" + ",".join(["[]"] * 250_000) + "]"
+_HALF = "[" + ",".join(["[]"] * 125_000) + "]"
+
+
+@pytest.mark.parametrize(
+    ("words", "parsed"),
+    [
+        pytest.param(["--opts", f'{{"k":{_MANY}}}'], 0, id="object-option"),
+        pytest.param([f"--grid={_MANY}"], 0, id="array-item"),
+        pytest.param(["--either", f"\n {_MANY}"], 0, id="text-or-array"),
+        pytest.param(["--grid", _HALF, "--grid", _HALF], 1, id="two-words-that-share-the-budget"),
+    ],
+)
+async def test_a_word_with_too_many_values_is_refused_before_it_is_parsed(
+    words: list[str], parsed: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutant: parse a word of 64 MiB of ``[],[]`` before it is counted, or give each word a budget of its own."""
+
+    def take(
+        opts: dict[str, list[list[int]]] | None = None,
+        grid: list[list[list[int]]] | None = None,
+        either: str | list[list[int]] = "",
+    ) -> int:
+        return 0
+
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(tool(take))
+    parses: list[str] = []
+
+    def _loads(word: str, **options: Any) -> Any:
+        parses.append(word)
+        return json.loads(word, **options)
+
+    monkeypatch.setattr(binding_module, "json", SimpleNamespace(loads=_loads))
+    r = await fs.exec("/bin/take", words, authority=ANN)
+    assert (r.success, r.exit_code, len(parses)) == (False, 137, parsed)
+    assert [(error.kind, error.message) for error in r.errors] == [
+        (
+            ErrorKind.budget_exhausted,
+            "Budget exhausted: take: arguments would take more than 268435456 bytes to check: "
+            "send fewer values, under shorter keys or fewer levels",
+        )
+    ]
+    # The question asked before input is gathered binds the same words, and parses no more of them.
+    parses.clear()
+    assert not await fs.exec_takes_input("/bin/take", words, authority=ANN)
+    assert len(parses) == parsed
+    await fs.close()
+
+
+async def test_a_text_full_of_marks_is_a_text_however_long() -> None:
+    """Mutant: count the marks of a word bound to a text, or of one whose type admits no object and no array."""
+
+    def measure(text: str = "", either: str | int = "") -> str:
+        return f"{len(text)} {len(str(either))}"
+
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(tool(measure))
+    for words, told in ((["--text", _MANY], f"{len(_MANY)} 0"), (["--either", _MANY], f"0 {len(_MANY)}")):
+        r = await fs.exec("/bin/measure", words, authority=ANN)
+        assert (r.exit_code, r.stdout) == (0, told), r.errors
     await fs.close()
 
 

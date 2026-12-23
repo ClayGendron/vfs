@@ -35,7 +35,7 @@ print(line.stdout, end="")
 /home/ann
 ```
 
-**Close the root before anyone else uses the file system.** On an open root, any caller may grant itself `read_write` at `/`. A grant only adds, so closing the root later does not take that grant away, and it reads and writes every home made after it. If the root was ever open to other callers, list the grants that reach `/home` first, and revoke each one you did not make:
+**Close the root before anyone else uses the file system.** On an open root, any caller may grant itself `read_write` at `/`. A grant only adds, so closing the root later does not take that grant away, and it reads and writes every home made after it. If the root was ever open to other callers, list the grants first, and revoke each one you did not make. `grants` answers the grants at a path and at the paths above it, and none beneath it. So start with `/home`, which shows the grants at `/home` and at `/`:
 
 ```python
 held = fs.grants("/home", authority=system).grants
@@ -47,6 +47,30 @@ print([(row.principal_id, row.level) for row in held])
 ```
 
 The one row here is the posture of the closed root. `*` stands for everyone.
+
+**Then list the grants at each caller's home, also a home that is not made yet.** On an open root, a caller could have granted itself `read_write` at `/home/ann` before Ann wrote anything. That grant is not in the listing of `/home`, and it would let that caller read and overwrite Ann's files. A line's `HOME` is its caller's home, also before that home is made:
+
+```python
+for caller in (ann, ben, cat):
+    line = fs.cli('echo "$HOME"', authority=caller)
+    home = line.stdout.strip()
+    held = fs.grants(home, authority=system).grants
+    print(home, [
+        (row.path_prefix, row.principal_id, row.level)
+        for row in held
+        if row.principal_id != "*"
+    ])
+```
+
+```text
+/home/ann []
+/home/ben []
+/home/cat []
+```
+
+Nobody holds a grant here. Where a row names a caller you did not grant, revoke it at the path the row gives: `fs.revoke(row.path_prefix, row.principal_id, authority=system)`. A grant deeper in a home, such as at `/home/ann/q3`, is listed only at its own path or beneath it. On a database, the query [Who granted a grant that stands today](../reference/rights-history.md#who-granted-a-grant-that-stands-today) lists every grant and posture of a storage at once, at any path.
+
+**A caller may also have left a file in another's home.** On an open root, a caller who granted itself `read_write` at `/home/ann` could create `/home/ann/diary.md`. That caller owns the file, so it reads what Ann writes there later, also after the grant is revoked. On a new file system there is no such file. If the root was ever open, look for files in a home that another caller owns, and remove each one, as Step 7 of [Take VFS to Production](take-vfs-to-production.md#step-7-close-the-root-and-close-a-tool-before-giving-it-to-some-agents-alone) shows.
 
 Ann has not written anything yet, and her home is not stored yet. A line of the shell still names it in `HOME`, so `~` and a bare `cd` reach it. `ls /` shows Ann `/home` beside the four directories VFS keeps at the root.
 

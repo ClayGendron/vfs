@@ -406,6 +406,83 @@ async def test_an_add_mcp_cancelled_while_close_drains_it_stays_cancelled(monkey
     assert not fs._mcp._reserving
 
 
+async def test_an_add_mcp_cancelled_twice_leaves_its_child_for_close_to_wait_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards a child that is slow to end, and its owner's task, still alive once ``close`` has returned."""
+    entered, leaving, let_go, left = (asyncio.Event() for _ in range(4))
+
+    @asynccontextmanager
+    async def _slow_to_leave(_target: Any, *, frame_bytes: int) -> AsyncGenerator[Any, None]:
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+            yield  # pragma: no cover
+        finally:
+            leaving.set()
+            await let_go.wait()
+            left.set()
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _slow_to_leave)
+    fs = AsyncVirtualFileSystem()
+    adding = asyncio.create_task(fs.add_mcp("maps", "https://maps.example/mcp"))
+    await entered.wait()
+    (owner,) = fs._mcp._reserving.values()
+    adding.cancel()
+    await leaving.wait()
+    assert not adding.done(), "the first cancellation waits for the child"
+    adding.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await adding
+    assert not owner.is_done
+
+    # The child ends only once the close asks its owner to stop.
+    stop = owner_module.ServerOwner.stop
+
+    async def _let_go_then_stop(asked: Any, *, timeout: float | None) -> None:
+        let_go.set()
+        await stop(asked, timeout=timeout)
+
+    monkeypatch.setattr(owner_module.ServerOwner, "stop", _let_go_then_stop)
+    await fs.close()
+    assert left.is_set()
+    assert owner.is_done
+    assert not fs._mcp._stranded
+
+
+async def test_an_owner_an_add_mcp_left_behind_is_forgotten_as_it_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    entered, leaving, let_go = (asyncio.Event() for _ in range(3))
+
+    @asynccontextmanager
+    async def _slow_to_leave(_target: Any, *, frame_bytes: int) -> AsyncGenerator[Any, None]:
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+            yield  # pragma: no cover
+        finally:
+            leaving.set()
+            await let_go.wait()
+
+    monkeypatch.setattr(owner_module, "open_mcp_client", _slow_to_leave)
+    fs = AsyncVirtualFileSystem()
+    try:
+        adding = asyncio.create_task(fs.add_mcp("maps", "https://maps.example/mcp"))
+        await entered.wait()
+        (owner,) = fs._mcp._reserving.values()
+        adding.cancel()
+        await leaving.wait()
+        adding.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await adding
+        assert list(fs._mcp._stranded.values()) == [owner]
+        let_go.set()
+        await owner.stop(timeout=None)
+        await asyncio.sleep(0)
+        assert not fs._mcp._stranded
+    finally:
+        await fs.close()
+
+
 async def test_close_during_remove_mcp(monkeypatch: pytest.MonkeyPatch) -> None:
     exit_entered = asyncio.Event()
     allow_exit = asyncio.Event()
