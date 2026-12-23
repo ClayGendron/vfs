@@ -137,3 +137,5 @@ When that caller is the system actor, every call that passes no authority passes
 | Not found | The path does not exist, or the caller cannot see it. The error is the same in both cases. |
 | Permission denied | The caller's level at the path does not allow the call. |
 | Unauthenticated | The caller has no name, and what everyone holds does not allow the call. |
+
+A path the caller cannot see and a path that does not exist give the same answer: the same result, error, exit status and output. The number of statements a call sends to the database is not promised to be the same, so neither is the time the call takes. Today `search`, `edit`, `delete` and other verbs send a different number.
