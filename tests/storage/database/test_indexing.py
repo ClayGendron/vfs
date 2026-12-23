@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, cast
 import pytest
 from sqlalchemy import event, func, insert, select, update
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.ext.asyncio import AsyncResult
 
 from tests.support.database_helpers import _url, begin_as_writer, writer_engine
 from tests.support.documents import pdf_bytes
@@ -2013,24 +2014,31 @@ class TestRebuildLoopResponsiveness:
 
 
 class TestBuildScanPage:
-    async def test_every_page_of_bodies_is_bounded_at_the_largest_indexable_body(self, tmp_path) -> None:
+    async def test_every_page_of_bodies_is_bounded_at_the_largest_indexable_body(self, tmp_path, monkeypatch) -> None:
         """Guards: the gram build's scan page raised, so a page of the largest bodies is held several times over."""
         storage = DatabaseStorage(url=_url(tmp_path))
         pages: list[int] = []
+        real_partitions = AsyncResult.partitions
 
-        @event.listens_for(storage._host.engine.sync_engine, "before_cursor_execute")
-        def record(conn, cursor, statement, parameters, context, executemany) -> None:
-            page = context.execution_options.get("yield_per")
-            if page is not None and "vfs_content" in statement:
-                pages.append(page)
+        async def counted(self: AsyncResult[Any], size: int | None = None) -> Any:
+            bodies = "content" in self.keys()
+            async for page in real_partitions(self, size):
+                if bodies:
+                    pages.append(len(page))
+                yield page
 
-        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="alpha")])).success is True
+        monkeypatch.setattr(AsyncResult, "partitions", counted)
+        first = [Entry(path=Path(f"/a/{i}.txt"), content=f"alpha {i}") for i in range(600)]
+        assert (await storage.write(entries=first, parents=True)).success is True
         assert (await storage.rebuild()).success is True
-        assert (await storage.write(entries=[Entry(path=Path("/b.txt"), content="beta")])).success is True
+        rebuilt = len(pages)
+        assert sum(pages) == 600
+        second = [Entry(path=Path(f"/b/{i}.txt"), content=f"beta {i}") for i in range(600)]
+        assert (await storage.write(entries=second, parents=True)).success is True
         assert (await storage.refresh()).success is True
         await storage.close()
-        # One scan for the rebuild and one for the partial pass, each page at most 512 MiB of bodies.
-        assert len(pages) == 2
+        assert sum(pages[rebuilt:]) == 600
+        # Pages as the rebuild's scan and the partial pass's scan handed them over, each at most 512 MiB of bodies.
         assert max(pages) * indexing.MAX_INDEXABLE_BYTES <= 512 * 1024 * 1024
 
 
