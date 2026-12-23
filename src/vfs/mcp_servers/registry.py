@@ -137,11 +137,15 @@ class McpRegistry:
         try:
             await owner.start()
         except BaseException as exc:
+            # A second cancellation ends the wait for the owner, so a close is left it to wait for.
+            if not owner.is_done:
+                self._stranded[id(owner)] = owner
+                owner.add_done_callback(lambda _done: self.mark_closed(id(owner)))
             async with lock:
                 closed_meanwhile = not is_open() or self._reserving.get(name) is not owner
                 if self._reserving.get(name) is owner:
                     del self._reserving[name]
-            # A cancelled start has already joined its owner; the cancellation outranks the close.
+            # A cancelled start has joined its owner or left it to a close; the cancellation outranks the close.
             if closed_meanwhile and not isinstance(exc, asyncio.CancelledError):
                 await owner.stop(timeout=close_timeout)
                 msg = "Cannot add MCP server: filesystem is closed"
