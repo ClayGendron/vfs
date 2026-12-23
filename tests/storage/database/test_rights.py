@@ -1996,13 +1996,14 @@ async def test_a_member_nested_past_the_depth_bound_by_removals_still_leaves_any
     """Guards a removal refused for depth, which leaves the member every right the group gives.
 
     Adding a member bounds its shortest road upward, so taking the shortcuts out afterwards lawfully leaves
-    ann eleven groups deep. A removal from any group, the deep ones or another, then still commits.
+    ann eleven groups deep. A removal from any group, the deep ones or another, then still commits. The
+    group she leaves also stands under the top of the chain, a pair only the eleven-deep road then supports.
     """
     nest = [f"group:n{level}" for level in range(11)]
     edges = [(nest[i], nest[i + 1]) for i in range(9, 3, -1)]
     edges += [(nest[i], nest[4]) for i in range(3, -1, -1)]
     edges += [(nest[i], nest[i + 1]) for i in (2, 1, 0)]
-    edges += [("ann", nest[0]), ("ann", "group:x")]
+    edges += [("ann", nest[0]), ("group:x", nest[10]), ("ann", "group:x")]
     for member, group in edges:
         assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
     for shortcut in nest[:3]:
@@ -2111,6 +2112,32 @@ async def test_a_removal_clears_the_pairs_of_a_person_whose_own_membership_the_c
         direct, closed = await _membership_rows(storage)
         assert direct == {("bob", "group:inner"), ("group:inner", "group:g")}
         assert {pair for pair in closed if pair[0] == "ann" or pair[1] == "group:new"} == set()
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+@pytest.mark.parametrize("lost", ["memberships", "principal_closure"])
+async def test_a_removal_clears_a_group_above_that_only_one_of_the_two_tables_still_knows(
+    env_var: str | None, lost: str
+) -> None:
+    """Guards a removal that looks for what stands above the group in one table alone.
+
+    The nesting of group:g in group:top is deleted by SQL from the memberships or from the closure. Leaving
+    group:g takes ann's pair with group:top either way.
+    """
+    async with _memory_or_server(env_var) as storage:
+        for member, group in [("group:g", "group:top"), ("ann", "group:g")]:
+            assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
+        tables = storage._host.tables
+        if lost == "memberships":
+            member_of, group_of = tables.memberships.c.principal_id, tables.memberships.c.group_id
+        else:
+            member_of, group_of = tables.principal_closure.c.member_id, tables.principal_closure.c.ancestor_id
+        async with storage._host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            await session.execute(delete(member_of.table).where(member_of == "group:g", group_of == "group:top"))
+        assert (await storage.remove_member(group="group:g", member="ann", authority=SYSTEM)).success is True
+        _, closed = await _membership_rows(storage)
+        assert {pair for pair in closed if pair[0] == "ann"} == set()
 
 
 async def test_removing_a_nested_group_rewrites_only_the_pairs_its_edge_can_support(storage: InMemoryStorage) -> None:
