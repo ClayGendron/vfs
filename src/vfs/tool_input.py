@@ -79,7 +79,8 @@ _VALUE_COPY_BYTES: Final[int] = 128
 # The parser refuses text nested deeper than this, so a value below it is never copied by an error.
 _PARSED_LEVELS: Final[int] = 200
 
-_JSON_STRING: Final = re.compile(r'"(?:[^"\\]++|\\.)*+"', re.DOTALL)
+# The closing quote is optional: an open string is one match to the end, where a failed one is scanned per quote.
+_JSON_STRING: Final = re.compile(r'"(?:[^"\\]++|\\.)*+"?', re.DOTALL)
 
 
 class ArgumentIssue(NamedTuple):
@@ -212,6 +213,7 @@ def json_text_is_over_check_budget(text: str, check_budget: int) -> bool:
 
     Asked before the text is parsed, since the parsed values alone could take a gigabyte. It counts too few and
     never too many, so text that passes is still weighed value by value once it is parsed.
+    A string left open holds the rest of the text, which the parser refuses, so the time is linear in any text.
     """
     fits = check_budget // (_VALUE_ERRORS_BYTES + _VALUE_COPY_BYTES)
     if len(text) <= fits:
