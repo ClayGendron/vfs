@@ -185,7 +185,7 @@ class _HoldsFirstCall(RecordingServer):
 
 
 @pytest.mark.parametrize("sent", list(UNDECODABLE))
-@pytest.mark.parametrize(("status", "media_type"), [*SHAPES, (500, JSON)])
+@pytest.mark.parametrize(("status", "media_type"), [*SHAPES, (203, JSON), (203, SSE), (500, JSON)])
 @pytest.mark.parametrize("asked", ["call", "read", "walk"])
 async def test_a_reply_that_cannot_be_decoded_leaves_another_callers_call_in_flight(
     asked: str, status: int, media_type: str, sent: str, monkeypatch: pytest.MonkeyPatch

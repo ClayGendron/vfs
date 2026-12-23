@@ -22,10 +22,11 @@ else of a body is kept.
 The client asks for replies with no content-encoding. A gzip or deflate reply a server
 sends all the same is decoded beneath the observation, so the observation and the SDK
 read the same bytes. A reply under any other encoding is not observed, whether or not
-the HTTP library decodes it for the SDK. A JSON or event-stream reply that is not observed,
-or does not decode, was still answered: it breaks no connection, whatever its status, and a
-404 among them is not taken for an expired session. A compressed body cut short raises
-nothing in the library, and is judged as the plain body it decodes to.
+the HTTP library decodes it for the SDK. The SDK reads a JSON body at any status but
+202, and an event stream below 400. One of these that cannot be decoded was still answered:
+it breaks no connection, and a 404 among them is not taken for an expired session. A
+compressed body cut short raises nothing in the library, and is judged as the plain body it
+decodes to.
 
 This module is not public.
 """
@@ -724,7 +725,10 @@ def make_observed_transport(
                 if 400 <= response.status_code < 500 and media_type == "application/json":
                     refusal = partial(_ObservedBodyStream, obs=obs, limit=MCP_REFUSAL_BODY_BYTES)
                     return _observed(request, response, obs, refusal)
-                if response.status_code >= 500 and media_type == "application/json":
+                # The SDK goes by these prefixes: JSON at any status but 202, an event stream below 400.
+                if ct.startswith("application/json") or (
+                    response.status_code < 400 and ct.startswith("text/event-stream")
+                ):
                     return _observed(request, response, obs, None)
             elif request.method == "GET":
                 is_resumption = request.headers.get("last-event-id") is not None
