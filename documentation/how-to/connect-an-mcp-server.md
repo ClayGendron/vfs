@@ -12,7 +12,33 @@ pip install "vfs-py[mcp]"
 
 The core `vfs` package never imports the MCP SDK until you call `add_mcp`. Without the extra installed, `add_mcp` raises `ImportError` before anything is started, naming `pip install 'vfs-py[mcp]'`.
 
-## Step 1: Connect a Server with `add_mcp`
+## Step 1: Close `/mcp`, Then Connect a Server with `add_mcp`
+
+On a new file system everyone holds `read_write` at `/`, and so at `/mcp`. Anyone may then run a server's tools as soon as `add_mcp` returns. So close `/mcp` first. The posture is taken before any server is connected:
+
+```python
+from vfs import AsyncVirtualFileSystem, Authority
+
+fs = AsyncVirtualFileSystem()
+system = Authority.system()
+
+await fs.set_posture("/mcp", "none", authority=system)
+```
+
+**Close `/mcp` before any other caller uses the file system.** On an open root, any named caller may grant itself `read_write` at `/` or at `/mcp`. A grant only adds, so closing `/mcp` later does not take that grant away. The caller who holds it keeps running the tools of every connected server, with any credential the host connected that server with. It may also set the posture at `/mcp` back to `read`, and then a caller with no name can run the tools too. `serve()` looks for such open tools only when it starts, so it does not report that change.
+
+If the root or `/mcp` was ever open to other callers, list the grants that reach `/mcp` first, and revoke each one the host did not make. `grants` answers the grants at a path and at the paths above it, so this call shows the ones at `/` too. This host has granted nothing yet, so it revokes every grant but the postures, which are the rows of `*`, everyone:
+
+```python
+held = await fs.grants("/mcp", authority=system)
+for row in held.grants:
+    if row.principal_id != "*":
+        await fs.revoke(
+            row.path_prefix, row.principal_id, authority=system
+        )
+```
+
+`grants` shows nothing beneath the path it is given. A grant may have been made at `/mcp/maps`, or at one tool's path, before that server was connected. List the grants at each server's path and at each tool's path as well. On a database, the query [Who granted a grant that stands today](../reference/rights-history.md#who-granted-a-grant-that-stands-today) lists every grant of a storage at once, and who made it. It shows the paths beneath `/mcp` as `/.vfs/mcp`.
 
 `add_mcp(name, server, ...)` takes a server name (one path word matching `[A-Za-z0-9_][A-Za-z0-9._-]{0,63}`) and either of two shapes for `server`:
 
@@ -20,10 +46,6 @@ The core `vfs` package never imports the MCP SDK until you call `add_mcp`. Witho
 - **Child process (`list[str]` or `tuple[str, ...]`):** a non-empty command and its arguments, started directly with no shell.
 
 ```python
-from vfs import AsyncVirtualFileSystem
-
-fs = AsyncVirtualFileSystem()
-
 # Connect over Streamable HTTP:
 await fs.add_mcp("maps", "https://maps.example/mcp")
 
@@ -67,17 +89,15 @@ No mount is created and `mounts()` stays unchanged; `/mcp` is a router view besi
 
 A resource's `<id>` is the first 16 hexadecimal characters of the SHA-256 digest of its URI's UTF-8 bytes, so grants follow the document across reordered listings. Those 64 bits hold against accidental collision and not against a deliberate collision search, which matters on a server where untrusted users may choose document URIs.
 
-## Step 3: Close `/mcp` and Grant Access
+## Step 3: Grant Access
 
-Close `/mcp` with one posture so connected servers are hidden by default, then grant access to a whole server, a subdirectory, or an individual tool, prompt, or resource. Reading a manual or resource, and calling a tool, each need `read`:
+The posture of Step 1 hides every connected server by default. Grant access to a whole server, a subdirectory, or an individual tool, prompt, or resource. Reading a manual or resource, and calling a tool, each need `read`:
 
 ```python
-from vfs import Authority, Principal
+from vfs import Principal
 
-system = Authority.system()
 ada = Authority.of(Principal("ada"))
 
-await fs.set_posture("/mcp", "none", authority=system)
 await fs.grant(
     "/mcp/maps/tools/geocode", "ada", "read",
     authority=system,
