@@ -117,7 +117,7 @@ Out: Python's lock folder and the defaults of SQLite, both asked of wasiverse in
 
 ## What the docs must say
 
-`documentation/reference/programs.md`: "A Stored Database" and "Python and a Stored Database" lose the warning and the two pragmas, and say what a refused save and an unfinished transaction leave. So do the lines at `:205` and `:407`, and the exception at `:203`. The paragraph on a journal that already stands stays, for one stored before the rule.
+`documentation/reference/programs.md`: "A Stored Database" and "Python and a Stored Database" lose the warning and the two pragmas, and say what a refused save and an unfinished transaction leave. So do the lines at `:205` and `:407`, and the exception at `:203`. The warning under the table of "The Words", and the one in Step 10 of `documentation/how-to/take-vfs-to-production.md`, go with them. The paragraph on a journal that already stands stays, for one stored before the rule.
 
 One sentence there needs a word more, with or without this work. "Open the database again and repeat the change" is right for a new run. Inside one run the first open after a refusal answered "attempt to write a readonly database", and the one after it saved (EXECUTED, the probe). The open to write is refused while the run last saw an older version (READ, `src/vfs/programs/caller_files.py:1041-1050`), and SQLite then opens the file to read alone.
 
