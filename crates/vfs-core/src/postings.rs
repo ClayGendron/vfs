@@ -17,9 +17,13 @@
 //! non-positive delta, int64 wrap) is a [`PostingError`], never a wrong
 //! candidate set.
 
+use rayon::prelude::*;
+
+use crate::gram_fold::gram_fold_into;
 use crate::grams::GramExtractor;
 
 const GRAM_SPACE: usize = 1 << 24;
+const RAW_PARALLEL_THRESHOLD: usize = 8;
 
 // ceil(63 / 7): the widest canonical varint a legal value can need.
 const MAX_VARINT_BYTES: usize = 9;
@@ -85,6 +89,33 @@ pub struct PostingsAccumulator {
     last_doc_id: i64,
 }
 
+fn normalize_and_fold(raw: &str, norm_buf: &mut Vec<u8>, fold_buf: &mut Vec<u8>) -> usize {
+    let bytes = raw.as_bytes();
+    let normalized: &[u8] = if memchr::memchr(b'\r', bytes).is_some() {
+        norm_buf.clear();
+        norm_buf.reserve(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'\r' {
+                norm_buf.push(b'\n');
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            } else {
+                norm_buf.push(bytes[i]);
+                i += 1;
+            }
+        }
+        norm_buf.as_slice()
+    } else {
+        bytes
+    };
+    fold_buf.resize(normalized.len(), 0);
+    gram_fold_into(normalized, fold_buf)
+}
+
 impl PostingsAccumulator {
     pub fn new() -> Self {
         Self {
@@ -96,14 +127,8 @@ impl PostingsAccumulator {
         }
     }
 
-    /// Extract `data`'s distinct grams and post `doc_id` on each of them.
-    pub fn add_doc(&mut self, doc_id: i64, data: &[u8]) -> Result<(), AddDocError> {
-        if doc_id <= self.last_doc_id {
-            return Err(AddDocError::NonIncreasingDocId { doc_id, last: self.last_doc_id });
-        }
-        let mut scratch = std::mem::take(&mut self.scratch);
-        self.extractor.unique_grams(data, &mut scratch);
-        for &gram in scratch.iter() {
+    fn post_grams(&mut self, doc_id: i64, grams: &[u32]) {
+        for &gram in grams {
             let slot = &mut self.slots[gram as usize];
             if *slot < 0 {
                 *slot = self.lists.len() as i32;
@@ -114,8 +139,58 @@ impl PostingsAccumulator {
             list.last_id = doc_id;
             list.count += 1;
         }
-        self.scratch = scratch;
         self.last_doc_id = doc_id;
+    }
+
+    /// Extract `data`'s distinct grams and post `doc_id` on each of them.
+    pub fn add_doc(&mut self, doc_id: i64, data: &[u8]) -> Result<(), AddDocError> {
+        if doc_id <= self.last_doc_id {
+            return Err(AddDocError::NonIncreasingDocId { doc_id, last: self.last_doc_id });
+        }
+        let mut scratch = std::mem::take(&mut self.scratch);
+        self.extractor.unique_grams(data, &mut scratch);
+        self.post_grams(doc_id, &scratch);
+        self.scratch = scratch;
+        Ok(())
+    }
+
+    /// Normalize newlines, case-fold, extract distinct grams (in parallel for larger batches),
+    /// and post each raw UTF-8 document in strictly increasing `doc_id` order.
+    pub fn add_raw_docs(&mut self, docs: &[(i64, &str)]) -> Result<(), AddDocError> {
+        let mut prev = self.last_doc_id;
+        for &(doc_id, _) in docs {
+            if doc_id <= prev {
+                return Err(AddDocError::NonIncreasingDocId { doc_id, last: prev });
+            }
+            prev = doc_id;
+        }
+        if docs.len() < RAW_PARALLEL_THRESHOLD {
+            let mut norm_buf = Vec::new();
+            let mut fold_buf = Vec::new();
+            let mut scratch = std::mem::take(&mut self.scratch);
+            for &(doc_id, raw) in docs {
+                let len = normalize_and_fold(raw, &mut norm_buf, &mut fold_buf);
+                self.extractor.unique_grams(&fold_buf[..len], &mut scratch);
+                self.post_grams(doc_id, &scratch);
+            }
+            self.scratch = scratch;
+            return Ok(());
+        }
+        let extracted: Vec<(i64, Vec<u32>)> = docs
+            .par_iter()
+            .map_init(
+                || (Vec::new(), Vec::new(), GramExtractor::new()),
+                |(norm_buf, fold_buf, extractor), &(doc_id, raw)| {
+                    let len = normalize_and_fold(raw, norm_buf, fold_buf);
+                    let mut grams = Vec::new();
+                    extractor.unique_grams(&fold_buf[..len], &mut grams);
+                    (doc_id, grams)
+                },
+            )
+            .collect();
+        for (doc_id, grams) in extracted {
+            self.post_grams(doc_id, &grams);
+        }
         Ok(())
     }
 
@@ -148,26 +223,54 @@ impl DrainedPostings {
     /// blob bytes only (a batch always carries at least one row); `None`
     /// when exhausted. Drained rows release their delta buffers.
     pub fn next_batch(&mut self, byte_cap: usize) -> Option<Vec<PostingRow>> {
-        if self.cursor >= self.lists.len() {
-            return None;
-        }
         let mut batch = Vec::new();
+        let visited = self.visit_next_batch(byte_cap, |gram, count_hdr, deltas, doc_count| {
+            let mut blob = Vec::with_capacity(count_hdr.len() + deltas.len());
+            blob.extend_from_slice(count_hdr);
+            blob.extend_from_slice(deltas);
+            batch.push(PostingRow { gram, blob, doc_count });
+        });
+        visited.then_some(batch)
+    }
+
+    /// Visit the next gram-ordered byte-capped batch without allocating per-row blobs.
+    pub(crate) fn visit_next_batch(
+        &mut self,
+        byte_cap: usize,
+        mut sink: impl FnMut(u32, &[u8], &[u8], u32),
+    ) -> bool {
+        if self.cursor >= self.lists.len() {
+            return false;
+        }
         let mut batch_bytes = 0usize;
+        let mut emitted = false;
+        let mut hdr = [0u8; 10];
         while self.cursor < self.lists.len() {
             let list = &mut self.lists[self.cursor];
-            let mut blob = Vec::with_capacity(list.deltas.len() + 5);
-            append_varint(&mut blob, u64::from(list.count));
-            blob.extend_from_slice(&list.deltas);
-            if !batch.is_empty() && batch_bytes + blob.len() > byte_cap {
+            let hdr_len = encode_varint_buf(u64::from(list.count), &mut hdr);
+            let blob_len = hdr_len + list.deltas.len();
+            if emitted && batch_bytes + blob_len > byte_cap {
                 break;
             }
+            sink(list.gram, &hdr[..hdr_len], &list.deltas, list.count);
             list.deltas = Vec::new();
-            batch_bytes += blob.len();
-            batch.push(PostingRow { gram: list.gram, blob, doc_count: list.count });
+            batch_bytes += blob_len;
+            emitted = true;
             self.cursor += 1;
         }
-        Some(batch)
+        emitted
     }
+}
+
+fn encode_varint_buf(mut value: u64, buf: &mut [u8; 10]) -> usize {
+    let mut i = 0;
+    while value >= 0x80 {
+        buf[i] = (value & 0x7F) as u8 | 0x80;
+        value >>= 7;
+        i += 1;
+    }
+    buf[i] = value as u8;
+    i + 1
 }
 
 fn append_varint(out: &mut Vec<u8>, mut value: u64) {
@@ -487,5 +590,36 @@ mod tests {
         let none = encode_reference(&[]);
         let groups: Vec<Vec<&[u8]>> = vec![vec![&none, &[0x02, 0x01][..]]];
         assert_eq!(candidate_ids(&groups, None, 10).unwrap_err(), PostingError::CountMismatch { count: 2, held: 1 });
+    }
+
+    #[test]
+    fn add_raw_docs_matches_add_doc_across_parallel_threshold() {
+        let docs: Vec<(i64, String)> = (1..=20)
+            .map(|i| (i, format!("LineOne_{i}\r\nKmalloc_COUNT\r\u{212A}elvin_body_{i}\n")))
+            .collect();
+        let mut raw_acc = PostingsAccumulator::new();
+        let views: Vec<(i64, &str)> = docs.iter().map(|(id, s)| (*id, s.as_str())).collect();
+        raw_acc.add_raw_docs(&views).unwrap();
+        let mut ref_acc = PostingsAccumulator::new();
+        for (id, text) in &docs {
+            let norm = text.replace("\r\n", "\n").replace('\r', "\n");
+            let folded = crate::gram_fold::gram_fold(norm.as_bytes());
+            ref_acc.add_doc(*id, &folded).unwrap();
+        }
+        let raw_rows: Vec<(u32, Vec<u8>, u32)> = raw_acc
+            .finish()
+            .next_batch(usize::MAX)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.gram, r.blob, r.doc_count))
+            .collect();
+        let ref_rows: Vec<(u32, Vec<u8>, u32)> = ref_acc
+            .finish()
+            .next_batch(usize::MAX)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.gram, r.blob, r.doc_count))
+            .collect();
+        assert_eq!(raw_rows, ref_rows);
     }
 }

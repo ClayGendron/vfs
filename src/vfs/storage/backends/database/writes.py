@@ -191,10 +191,13 @@ async def measured_entries(entries: list[Entry], executor: Executor) -> tuple[li
         return [], refusals
     bodies = [(index, body) for index, entry in enumerate(snapshots) if (body := _body(entry)) is not None]
     metrics = await offloaded_per_call(executor, [body for _, body in bodies], measure_body, size=len)
-    measured = list(snapshots)
     for (index, _), found in zip(bodies, metrics, strict=True):
-        measured[index] = snapshots[index].model_copy(update=found._asdict())
-    return measured, []
+        snap = snapshots[index]
+        snap.__dict__["content_hash"] = found.content_hash
+        snap.__dict__["size_bytes"] = found.size_bytes
+        snap.__dict__["lines"] = found.lines
+        snap.__pydantic_fields_set__.update(("content_hash", "size_bytes", "lines"))
+    return snapshots, []
 
 
 async def write_rows(
@@ -716,17 +719,18 @@ async def _upsert_layer(
     rights, version, and recorded hash before replacing it.
     """
     constructor = upsert_constructor(profile)
+    stmt = (
+        constructor(entry)
+        .on_conflict_do_nothing(index_elements=["parent_id", "name_generation", "name"])
+        .returning(entry.c.entry_id, entry.c.path, entry.c.version)
+        .execution_options(insertmanyvalues_page_size=per_statement)
+    )
     pairs = list(zip(layer, rows, strict=True))
     errors: list[ResultError] = []
     for chunk in chunked(pairs, per_statement):
-        stmt = (
-            constructor(entry)
-            .values([r for _, r in chunk])
-            .on_conflict_do_nothing(index_elements=["parent_id", "name_generation", "name"])
-        )
         try:
             async with session.begin_nested():
-                result = await session.execute(stmt.returning(entry.c.entry_id, entry.c.path, entry.c.version))
+                result = await session.execute(stmt, [r for _, r in chunk])
                 returned = {mapping["path"]: mapping for mapping in result.mappings()}
         except IntegrityError:
             errors.extend(
@@ -955,13 +959,17 @@ async def _values_update(
             str(entry_row.path),
         )
         rows.append((*address, entry_row.executable, *ordered))
-    per_statement = statement_budget(
-        lambda probe: _values_update_stmt(entry, probe),
-        rows[0],
-        session.get_bind().dialect,
-        parameter_budget=parameter_budget,
-        row_width=len(rows[0]),
-        row_cap=membership_budget,
+    per_statement = (
+        1
+        if len(rows) == 1
+        else statement_budget(
+            lambda probe: _values_update_stmt(entry, probe),
+            rows[0],
+            session.get_bind().dialect,
+            parameter_budget=parameter_budget,
+            row_width=len(rows[0]),
+            row_cap=membership_budget,
+        )
     )
     matched: dict[str, int] = {}
     for chunk in chunked(rows, per_statement):
@@ -1160,11 +1168,12 @@ async def _replace_bodies(
 ) -> None:
     """Delete-then-insert the batch's body rows — portable, idempotent.
 
-    Both body tables are cleared for every bearing row that existed
-    before this batch: a write that switches a row's source leaves no
-    body in the other table, and a bytes write drops the rendering its
-    stamp no longer vouches for. A row minted by this batch (*fresh_ids*)
-    has no body to clear, so it skips both deletes. Text inserts page under the dialect's parameter budget inside
+    Preexisting rows clear ``vfs_content`` unconditionally and clear
+    ``vfs_blobs`` only when their prior source was not ``text`` (a text
+    row holds no blob row; a bytes row clears both its blob and any
+    rendering its stamp no longer vouches for). A row minted by this
+    batch (*fresh_ids*) has no body to clear, so it skips both deletes.
+    Text inserts page under the dialect's parameter budget inside
     ``bulk_insert``; blob inserts page by bytes in flight first, under
     *page* — the declared page metered raw, or the engine's packet
     metered as the driver sends it when that is tighter.
@@ -1172,9 +1181,11 @@ async def _replace_bodies(
     bearing = [s for s in staged if s.kind in CONTENT_KINDS and (s.content is not None or s.data is not None)]
     if not bearing:
         return
-    preexisting = [s.entry_id for s in bearing if s.entry_id not in fresh_ids]
-    for body in (tables.content, tables.blobs):
-        for chunk in chunked(preexisting, membership_budget):
+    preexisting = [s for s in bearing if s.entry_id not in fresh_ids]
+    content_clear = [s.entry_id for s in preexisting]
+    blob_clear = [s.entry_id for s in preexisting if s.base is None or s.base.source != "text"]
+    for body, ids in ((tables.content, content_clear), (tables.blobs, blob_clear)):
+        for chunk in chunked(ids, membership_budget):
             await session.execute(delete(body).where(membership(body.c.entry_id, chunk, profile)))
     texts = [{"entry_id": s.entry_id, "created_at": now, "content": s.content} for s in bearing if s.data is None]
     await bulk_insert(session, tables.content, texts)
@@ -1268,13 +1279,17 @@ async def _bump_by_values(
     pairs: list[tuple[str, str]],
 ) -> None:
     """Set-based guarded bump over a VALUES join; RETURNING is the proof."""
-    per_statement = statement_budget(
-        lambda probe: _bump_values_stmt(entry, probe),
-        pairs[0],
-        session.get_bind().dialect,
-        parameter_budget=parameter_budget,
-        row_width=len(pairs[0]),
-        row_cap=membership_budget,
+    per_statement = (
+        1
+        if len(pairs) == 1
+        else statement_budget(
+            lambda probe: _bump_values_stmt(entry, probe),
+            pairs[0],
+            session.get_bind().dialect,
+            parameter_budget=parameter_budget,
+            row_width=len(pairs[0]),
+            row_cap=membership_budget,
+        )
     )
     for chunk in chunked(pairs, per_statement):
         stmt = _bump_values_stmt(entry, chunk)

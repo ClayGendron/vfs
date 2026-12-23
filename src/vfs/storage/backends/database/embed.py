@@ -41,25 +41,38 @@ model change clears them, and a changed cap is a new key.
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 from asyncio import sleep
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
-from sqlalchemy import bindparam, cast, delete, exists, func, insert, literal, select, update
+from sqlalchemy import (
+    and_,
+    bindparam,
+    cast,
+    delete,
+    exists,
+    func,
+    insert,
+    literal,
+    select,
+    update,
+)
 
 from vfs.models.rows import PGVECTOR_INDEX_MAX_DIMENSION
 from vfs.results import EmbeddingReport, ErrorKind, Maintenance, ResultError, Severity, classified
 from vfs.storage.backends.database.dialects import PGVECTOR_ANN_VERSION, PGVECTOR_ITERATIVE_SCAN, chunked
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.pages import covered_chunk_page
+from vfs.storage.backends.database.ranges import pinned_join
 from vfs.storage.backends.database.search import VectorLeg
 
 if TYPE_CHECKING:
     from collections import OrderedDict
     from collections.abc import Awaitable, Callable, Iterator, Sequence
 
-    from sqlalchemy import Select
+    from sqlalchemy import Select, Table
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.embedding import EmbeddingProvider
@@ -259,9 +272,9 @@ async def pass_unembedded(
     rows' hashes. Neither orders nor limits, so no planner walks a key in
     order whatever its statistics say, and no read reaches past the pass.
 
-    The refusal probe's keys are a list of casts to the column's type, a
-    key-list spelling outside :mod:`membership` that binds each key as
-    the column does; each list is chunked by *membership_budget*.
+    The refusal probe joins ``json_each`` on SQLite, uses :func:`membership`
+    on Postgres, and falls back to typed-cast ``IN`` on the generic floor;
+    each batch is chunked by *membership_budget*.
 
     It holds an id and a 64-character hash for every chunk row the pass
     left without a vector, about 0.3 KB a row, so about 120 MB for a
@@ -269,21 +282,41 @@ async def pass_unembedded(
     rows as it commits.
     """
     rows = await _pass_rows(session, tables, profile, membership_budget, entry_ids)
-    refusals, (model_id, input_cap, batch_cap) = tables.embed_refusals, key
+    refusals = tables.embed_refusals
     refused: set[ContentHash] = set()
     texts = sorted({row.content_hash for row in rows if row.content_hash is not None})
     for hashes in chunked(texts, membership_budget):
-        # Each key cast to the column's type, so it binds as the key does and the column is never converted.
-        keyed = refusals.c.content_hash.in_([cast(literal(text), refusals.c.content_hash.type) for text in hashes])
-        stmt = select(refusals.c.content_hash).where(
-            keyed,
+        stmt = _refusals_probe_stmt(refusals, hashes, key, profile)
+        refused.update((await session.execute(stmt)).scalars())
+    kept = sorted(row.id for row in rows if row.content_hash not in refused)
+    return PassRows(kept, len(rows) - len(kept))
+
+
+def _refusals_probe_stmt(
+    refusals: Table, hashes: Sequence[ContentHash], key: RefusalKey, profile: DialectProfile
+) -> Select[Any]:
+    """Primary-key lookup of refused *hashes* under *key*, avoiding per-hash CAST ASTs on known dialects."""
+    model_id, input_cap, batch_cap = key
+    if profile.range_source == "json_each":
+        u_rows = func.json_each(json.dumps(list(hashes))).table_valued("value", name="h_ids")
+        on = and_(
+            refusals.c.content_hash == u_rows.c.value,
             refusals.c.model_id == model_id,
             refusals.c.max_input_tokens == input_cap,
             refusals.c.max_batch_tokens == batch_cap,
         )
-        refused.update((await session.execute(stmt)).scalars())
-    kept = sorted(row.id for row in rows if row.content_hash not in refused)
-    return PassRows(kept, len(rows) - len(kept))
+        return select(refusals.c.content_hash).select_from(pinned_join(u_rows, refusals, on, profile))
+    if profile.range_source == "unnest":
+        keyed = membership(refusals.c.content_hash, hashes, profile)
+    else:
+        # Each key cast to the column's type, so it binds as the key does and the column is never converted.
+        keyed = refusals.c.content_hash.in_([cast(literal(text), refusals.c.content_hash.type) for text in hashes])
+    return select(refusals.c.content_hash).where(
+        keyed,
+        refusals.c.model_id == model_id,
+        refusals.c.max_input_tokens == input_cap,
+        refusals.c.max_batch_tokens == batch_cap,
+    )
 
 
 async def select_pass_page(
@@ -344,10 +377,10 @@ async def write_vectors(
     each, so a text refused again under a new key takes the new key and
     the insert never meets the primary key.
 
-    One executemany: the driver sends a row at a time on an engine
-    without a multi-row UPDATE, which at 10⁵ chunks
-    is seconds against the minutes the provider took — a recorded
-    suboptimality, never a cap.
+    One executemany, a vector to a row, so no message grows with the
+    page: the driver sends a row at a time on an engine without a
+    multi-row UPDATE, which at 10⁵ chunks is seconds against the minutes
+    the provider took — a recorded suboptimality, never a cap.
     """
     chunks = tables.chunks
     if pairs:

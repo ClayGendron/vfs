@@ -17,13 +17,10 @@ every platform (``hash()`` is salted per process; this is not).
 
 from __future__ import annotations
 
-import hashlib
-import math
-from itertools import pairwise
 from typing import TYPE_CHECKING, Final
 
 from vfs.embedding.provider import LocalEmbeddingProvider, qualified_model_id
-from vfs.models.lexical import tokenize
+from vfs.native import extension
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -32,23 +29,13 @@ if TYPE_CHECKING:
 HASH_DIMENSION: Final = 64
 """The default width — small enough that a conformance leg's vectors cost nothing."""
 
-_DIGEST_BYTES: Final = 8
-_SIGN_BIT: Final = 63
-
 
 def hash_embedding(text: str, dimension: int) -> list[float]:
     """The unit vector of *text*'s hashed tokens and bigrams in *dimension* buckets."""
     if dimension < 1:
         msg = f"dimension must be positive, got {dimension}"
         raise ValueError(msg)
-    buckets = [0.0] * dimension
-    tokens = tokenize(text)
-    for feature in tokens + [f"{left} {right}" for left, right in pairwise(tokens)]:
-        digest = hashlib.blake2b(feature.encode("utf-8"), digest_size=_DIGEST_BYTES).digest()
-        value = int.from_bytes(digest, "little")
-        buckets[value % dimension] += 1.0 if value >> _SIGN_BIT else -1.0
-    norm = math.sqrt(sum(weight * weight for weight in buckets)) or 1.0
-    return [weight / norm for weight in buckets]
+    return extension().hash_embedding(text, dimension)
 
 
 class HashEmbeddingProvider(LocalEmbeddingProvider):
@@ -63,4 +50,4 @@ class HashEmbeddingProvider(LocalEmbeddingProvider):
         self.model_id = qualified_model_id("hash", "blake2b-tokens-bigrams", dimension)
 
     def embed_batch(self, texts: Sequence[str]) -> list[list[float]]:
-        return [hash_embedding(text, self.dimension) for text in texts]
+        return extension().hash_embedding_batch(list(texts), self.dimension)

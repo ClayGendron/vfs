@@ -215,11 +215,14 @@ async def miss_errors(
 def ancestor_chain(path: Path) -> list[Path]:
     """Proper ancestors of *path*, shallowest first, root excluded."""
     chain: list[Path] = []
-    node = path.parent_dir
-    while node != ROOT:
-        chain.append(node)
-        node = node.parent_dir
-    return list(reversed(chain))
+    cur = str(path)
+    sep = cur.rfind("/")
+    while sep > 0:
+        cur = cur[:sep]
+        chain.append(Path._brand(cur))
+        sep = cur.rfind("/")
+    chain.reverse()
+    return chain
 
 
 # ---------------------------------------------------------------------------
@@ -327,9 +330,30 @@ async def reached_deleted(
 
 def targets_with_ancestors(targets: Iterable[Path]) -> set[str]:
     """Every target plus its proper ancestors and the root, as stored path strings."""
-    batch = list(targets)
-    ancestors = {str(ancestor) for target in batch for ancestor in ancestor_chain(target)}
-    return {str(target) for target in batch} | ancestors | {"/"}
+    out: set[str] = {ROOT}
+    for target in targets:
+        cur = str(target)
+        while cur not in out:
+            out.add(cur)
+            sep = cur.rfind("/")
+            cur = cur[:sep] if sep > 0 else ROOT
+    return out
+
+
+def body_join_guard(
+    entry: Table,
+    need: int,
+    covered: Sequence[str],
+    owner_ids: Sequence[str],
+    profile: DialectProfile,
+) -> ColumnElement[bool]:
+    """Conservative row-level guard for body LEFT JOINs so unreadable rows never fetch body bytes."""
+    terms: list[ColumnElement[bool]] = [entry.c.everyone_level >= need]
+    if covered:
+        terms.append(membership(entry.c.path, covered, profile))
+    if owner_ids:
+        terms.append(membership(entry.c.owner_id, owner_ids, profile))
+    return or_(*terms)
 
 
 # ---------------------------------------------------------------------------
@@ -520,9 +544,15 @@ def _with_hint(error: ResultError, found: Mapping[str, datetime]) -> ResultError
     return error.model_copy(update={"data": {**(error.data or {}), **trashed_hint(deleted_at, path=path)}})
 
 
+_NEWEST_ALIAS_KEY: Final = "vfs_newest_alias"
+
+
 def _newest_id(entry: Table, path: ColumnElement[Any], owner: str | None = None) -> ColumnElement[Any]:
     """The id of the newest deleted row at *path*, or the newest *owner* owns there: one ordered, limited select."""
-    newest = entry.alias("newest")
+    newest = entry.info.get(_NEWEST_ALIAS_KEY)
+    if newest is None:
+        newest = entry.alias("newest")
+        entry.info[_NEWEST_ALIAS_KEY] = newest
     terms = [newest.c.path == path, newest.c.deleted_at.is_not(None)]
     if owner is not None:
         terms.append(newest.c.owner_id == owner)

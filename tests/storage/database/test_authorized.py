@@ -761,7 +761,7 @@ async def _probes(storage: DatabaseStorage) -> dict[str, tuple[str, tuple[Any, .
     pair = [ResolvedPair(src=Path("/src"), dest=Path("/dst/c"))]
 
     def record(conn, cursor, statement, parameters, context, executemany) -> None:
-        if "UNION ALL" in statement:
+        if "UNION ALL" in statement and "vfs_entries" in statement:
             seen.append((statement, tuple(parameters)))
 
     event.listen(storage._host.engine.sync_engine, "before_cursor_execute", record)
@@ -852,8 +852,8 @@ class TestClosedWindows:
         await storage.close()
 
 
-async def test_admits_for_a_write_issues_four_reads(tmp_path) -> None:
-    """A cached named caller's one-file write proof issues 4 SELECTs and zero writes on SQLite."""
+async def test_admits_for_a_covered_write_issues_two_reads(tmp_path) -> None:
+    """A cached named caller's one-file write proof issues 2 SELECTs when covered and zero writes on SQLite."""
     storage = DatabaseStorage(url=_url(tmp_path))
     await grant_world(storage)
     # Warm bob's rights cache before measuring the steady-state proof.
@@ -862,7 +862,7 @@ async def test_admits_for_a_write_issues_four_reads(tmp_path) -> None:
     statements = recorded(storage)
     answer = await storage.admits(WriteCall(entries=[Entry(path=Path("/g/new.txt"), content="n")]), authority=BOB)
     assert answer.success is True, answer.errors
-    assert statements.verbs() == ["SELECT"] * 4
+    assert statements.verbs() == ["SELECT"] * 2
     await storage.close()
 
 
