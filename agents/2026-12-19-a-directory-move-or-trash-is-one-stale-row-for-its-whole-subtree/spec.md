@@ -57,3 +57,31 @@ In: the stale record of a directory move and a directory trash, and the search's
 
 - A prefix row in `vfs_lex_drift` beside the per-file rows, told apart by a column, or a table of its own.
 - Whether the added side of a moved-in directory reads the entry table's live rows (decision 2) or keeps one row a file on that side alone, halving the rows a move writes today.
+
+## Remainder: a stale row a file that this spec leaves in place
+
+Added on 2026-12-23 from measurements of the branch at `a3123d26`. Decision 3 keeps one stale row for each file a partial pass posts, and the search's cost for those rows has no planned remedy. Nothing here is built; it waits for a ruling.
+
+- **The cost follows the files changed, not the answer.** EXECUTED on SQLite by [probes/overwritecost.py](probes/overwritecost.py): 10,001 readable files, some overwritten and posted by one partial pass, then a lexical search whose term one file holds. The figures are the engine's steps for that search, on the head and on `dev` at `29591618`.
+
+| Files overwritten | Head, by a grant | `dev`, by a grant | Head, everyone reads | `dev`, everyone reads |
+|---|---|---|---|---|
+| 0 | 31,500 | 311,300 | 31,200 | 261,400 |
+| 1,000 | 233,700 | 362,000 | 233,400 | 382,000 |
+| 10,000 | 2,051,600 | 311,300 | 2,051,400 | 382,000 |
+
+- An earlier run of the same measurement read 241,300, 361,900 and 361,900 steps on `dev` by a grant, and the head's figures within 100 steps. The head costs about 200 steps a stale file and grows with them; `dev` does not. The head is about ten times cheaper at rest and dearer from about 1,700 stale files on. `dev` grows with the files that hold the query's term, which this measurement keeps at one.
+- **It reaches every caller of an ordinary store.** READ: a search seeks the stale rows inside the regions everyone reads as well as inside the caller's grants. In a store with no posture set, every search but the system caller's reads every stale row.
+- **At the reference deployment**, by linear extrapolation of the roughly 15 PostgreSQL blocks a row measured above, for a caller who reads the whole store: 50,000 single-file writes by evening are about 750,000 blocks a search. The nightly batch posts up to 1,000,000 files, one row each, which are about 15,000,000 blocks a search until a rebuild that starts after the batch folds them.
+- **A rebuild after moves alone folds nothing.** EXECUTED on SQLite by [probes/movesrebuild.py](probes/movesrebuild.py): moving a folder of 3,000 files wrote 6,002 stale rows, and 6,002 stood after a rebuild and after a second one. A moved file stays indexed, so a rebuild with nothing else to do builds no epoch and only seals the rows onto the live base. Answers stay right. At the reference deployment a rebuild always has other work.
+- The benchmark does not show any of this, since its writes lie outside every ladder caller's spans; the two fronts under Tests above would.
+
+### The choice to rule
+
+A reach only narrows what is scored, and every hit is judged against its live row. So leaving out a cut never leaks and can only crowd an answer, while leaving out an added file loses its rows.
+
+1. **Send no reach where the caller's pieces cover the store except for regions the index does not hold**, which is a store with no posture set, and judge each hit instead, as for the system caller. Gain: the common case reads no stale row. Cost: such a caller takes on the system caller's crowding, where the old postings of overwritten files fill the window until a rebuild; 4,000 strong ones, about 400 files of ten chunks, are enough to return nothing. A caller who reads through a grant gains nothing.
+2. **Above a declared budget of stale rows, admit the deltas' numbers whole and skip the lookups a file for overwrites**, keeping the exact work for moves. Gain: the cost of a search is bounded for every caller. Cost: past the budget, hidden files in the deltas and the old numbers of overwritten files can crowd an answer; a stale row has to say whether a move or a pass wrote it, which is a column and so a new schema number; and the budget is one more number to choose and to test.
+3. **Accept the cost**, say in the docstring of `visible_reach` that the rows read follow the stale files inside the caller's regions, and require the daily rebuild to start after the nightly batch. Gain: no code changes, and every answer stays as exact as it is. Cost: the evening's searches pay the 750,000 blocks above, and searches made between the batch and the end of the rebuild pay up to 15,000,000.
+
+Whichever is ruled, the benchmark's front with overwrites inside a caller's spans is added with it.
