@@ -8,6 +8,7 @@ too. Row-exact parity on a live engine is ``test_rights.py``'s.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 import pytest
@@ -19,22 +20,26 @@ from vfs.models.rows import build_vfs_tables
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE
 from vfs.storage.backends.database.ranges import (
     VISIBLE_ALIAS,
+    GrantsRead,
     hole_free,
     in_pieces,
     in_pieces_counted,
     range_counts,
     row_visible,
     visible_entries,
+    visible_entries_through,
 )
 from vfs.storage.grants import LEVEL_RANK, Pieces, Ranges
 
 if TYPE_CHECKING:
+    from sqlalchemy import Table
     from sqlalchemy.engine import Dialect
 
     from vfs.storage.backends.database.dialects import DialectProfile
 
 TABLES = build_vfs_tables()
 ENTRY = TABLES.entry
+ANN = GrantsRead(TABLES.grants, TABLES.principal_closure, "ann", ("read", "add", "contribute", "read_write"))
 BOTH = Pieces(("/a",), (("/a/", "/a0"),))
 NONE = Pieces((), ())
 
@@ -217,3 +222,115 @@ def test_row_visible_counts_generic_floor_holes() -> None:
     pred, binds = row_visible(ENTRY, NONE, (), HOLE, LEVEL_RANK["list"], GENERIC, include_directories=False)
     compiled = select(ENTRY.c.entry_id).where(pred).compile(dialect=sqlite.dialect())
     assert binds == len(compiled.params)
+
+
+# ---------------------------------------------------------------------------
+# A caller's grants read by the statement, as a range engine is sent it
+# ---------------------------------------------------------------------------
+
+
+def _through(
+    read: GrantsRead, holes: Pieces = NONE, scope: str | None = None, entry: Table = ENTRY
+) -> tuple[int, str, list[object]]:
+    """The legs of the visible set *read* builds on PostgreSQL, its text, and the values sent with it."""
+    visible = visible_entries_through(entry, read, holes, LEVEL_RANK["read"], POSTGRESQL, scope)
+    compiled = select(visible.c.entry_id).compile(dialect=postgresql.dialect())
+    return len(visible.element.selects), str(compiled), list(compiled.params.values())  # ty: ignore[missing-attribute]
+
+
+def test_a_reading_statement_names_the_caller_and_is_sent_none_of_its_grants() -> None:
+    """Guards the visible set of a caller of many grants: what it reads them through, and that nothing rides in.
+
+    Three legs: the rows everyone holds, the caller's own, and the rows its grants cover. The grants are
+    read once, through the closure, each principal's rows fenced; the entries they cover are read between
+    each range's bounds inside a fence of their own; and the label of a row no index may lead is spelled
+    so that none does. The values sent are the level asked and the caller, whatever it holds.
+    """
+    legs, text, values = _through(ANN)
+    assert legs == 3 and set(values) == {2, "ann"}
+    assert text.count("FROM vfs_grants") == 1 and text.count("FROM vfs_principal_closure") == 1
+    assert (
+        "vfs_grants.principal_id = who.id AND vfs_grants.level IN ('read', 'add', 'contribute', 'read_write')" in text
+    )
+    assert text.count("OFFSET 0") == 2 and text.count("JOIN LATERAL") == 2
+    assert "range_agg(vfs_path_range(mine.prefix, mine.prefix, '[]'))" in text
+    assert "vfs_path_range(rtrim(mine.prefix, '/') || '/', rtrim(mine.prefix, '/') || '0', '[)')" in text
+    assert text.count("vfs_entries.everyone_level + 0 < ") == 2 and "vfs_entries.owner_id IS DISTINCT FROM" in text
+    assert "WHERE upper_inc(granted.r) OR covered.path < " in text
+
+
+def test_a_reading_statement_names_the_range_type_in_the_schema_of_its_mount() -> None:
+    """Guards two mounts on one database: each reads its grants as ranges of the type its own schema holds."""
+    mount = build_vfs_tables(schema="mount")
+    _, text, _ = _through(ANN._replace(grants=mount.grants, closure=mount.principal_closure), entry=mount.entry)
+    assert text.count("mount.vfs_path_range(") == 2 and " vfs_path_range(" not in text
+
+
+def test_a_scoped_read_asks_the_grants_key_for_each_ancestor_and_never_for_a_list_of_them() -> None:
+    """Guards a read of the whole grants table where the planner believes it small.
+
+    Under a scope the prefixes beneath it are one range of the key, and the scope and each ancestor one
+    point of it, asked a principal and a prefix at a time. A list of prefixes in one term is what a
+    planner with no statistics answers by reading every row. A point nobody holds yields no value, and
+    is dropped before a range is built from it.
+    """
+    _, text, values = _through(ANN, scope="/a/b")
+    assert re.search(r"FROM unnest\(%\(\w+\)s::TEXT\[\]\) AS points\(at\)", text) and ["/a/b", "/a", "/"] in values
+    assert "vfs_grants.path_prefix = points.at) AS prefix" in text and "WHERE held.prefix IS NOT NULL" in text
+    assert "vfs_grants.path_prefix > " in text and "vfs_grants.path_prefix < " in text
+    assert {"/a/b/", "/a/b0"} <= {value for value in values if isinstance(value, str)}
+    assert "path_prefix = ANY" not in text and "path_prefix IN" not in text
+    assert text.count("FROM vfs_principal_closure") == 1 and text.count("OFFSET 0") == 2
+    _, unscoped, _ = _through(ANN)
+    assert "points" not in unscoped and "IS NOT NULL" not in unscoped and "vfs_grants.path_prefix" in unscoped
+
+
+def test_a_reading_statement_restates_the_pieces_the_final_rights_differ_by() -> None:
+    """Guards the three differences between the final rights and the rows, each a leg or a term of its own.
+
+    What a relabel in flight widens is two more legs, a point leg and a range leg, each less what the
+    grants already return; a session's folder is two more, with no term but its pieces, because it is
+    returned whoever owns its rows; the sealed region and the holes are a term on every leg they narrow.
+    """
+    plain, _, _ = _through(ANN)
+    widened, text, _ = _through(ANN._replace(widened=BOTH))
+    assert widened == plain + 2 and text.count("AND NOT coalesce((SELECT range_agg(") == 2
+    joined, text, values = _through(ANN._replace(joined=BOTH))
+    assert joined == plain + 2 and text.count("FROM vfs_grants") == 1
+    assert re.search(r'vfs_entries\.path < \(anon_\d+\.hi COLLATE "C"\)\) AS visible$', text) and ["/a/"] in values
+    sealed, text, values = _through(ANN._replace(sealed=HOLE))
+    assert sealed == plain and text.count("NOT (EXISTS") == 4 and values.count(["/h"]) == 1
+    holed, text, _ = _through(ANN, holes=HOLE)
+    assert holed == plain and re.search(r"vfs_entries\.everyone_level \+ 0 < %\(\w+\)s OR NOT \(NOT \(EXISTS", text)
+
+
+RESTATED = [
+    pytest.param(ANN, id="rows"),
+    pytest.param(ANN._replace(widened=BOTH), id="widened"),
+    pytest.param(ANN._replace(sealed=HOLE), id="sealed"),
+    pytest.param(ANN._replace(joined=BOTH), id="joined"),
+    pytest.param(ANN._replace(widened=BOTH, sealed=HOLE, joined=MANY_CARVED_OPENS), id="all"),
+]
+
+
+@pytest.mark.parametrize("read", RESTATED)
+def test_a_row_filter_that_reads_the_grants_counts_its_values_and_sends_no_span(read: GrantsRead) -> None:
+    """Guards the row filter of a reading caller: its declared values are the ones bound, its spans are not.
+
+    The spans handed over beside the read are the caller's resolved pieces, which a reading statement
+    never binds. The restated pieces join in the resolver's order: the rows and the widened pieces, less
+    the sealed ones, and then the joined ones.
+    """
+    spans = Pieces(("/never-sent",), (("/never-sent/", "/never-sent0"),))
+    predicate, binds = row_visible(ENTRY, spans, [("ann", FULL)], NONE, LEVEL_RANK["read"], POSTGRESQL, read=read)
+    compiled = select(ENTRY.c.entry_id).where(predicate).compile(dialect=postgresql.dialect())
+    text, values = str(compiled), list(compiled.params.values())
+    assert binds == len(values) and not any("never-sent" in str(value) for value in values)
+    assert text.count("FROM vfs_grants") == 1 and text.count("FROM vfs_principal_closure") == 1
+    assert "@> CAST(vfs_entries.path AS TEXT), false)" in text
+    if read.sealed.points:
+        assert re.search(r"\) AND NOT \(EXISTS .* AND NOT \(EXISTS", text, re.DOTALL) and "OR NOT (EXISTS" not in text
+    if read.widened.points and read.sealed.points and read.joined.points:
+        grants, widened = text.index("FROM vfs_grants"), text.index("vfs_entries.path = ANY")
+        sealed, joined = text.index("AND NOT (EXISTS"), text.rindex(" OR ")
+        assert grants < widened < sealed < joined

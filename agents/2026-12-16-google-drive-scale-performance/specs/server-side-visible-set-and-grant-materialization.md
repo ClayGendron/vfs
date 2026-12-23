@@ -2,6 +2,8 @@
 
 A draft, written on 2026-12-16 against `dev` at `2959161` and branch `perf/google-drive-scale-performance` at `b2eb80e`. It is not reviewed, and nothing is built. It addresses the remaining 1,000-share rights, `ls`, `glob`, `read`, `write`, and cache-thrash ceilings measured in [`../results.md`](../results.md).
 
+Superseded on 2026-12-17 by [`grants-read-through-the-closure.md`](grants-read-through-the-closure.md) for everything this spec stores per caller: the span, road and state tables, the background writer and its queue, the sweep, the stamp bit and the threshold. The principal closure table and the folded cold resolution described here stay. The text below is kept as the record of what was built on this branch up to `31f974fd`.
+
 ## The outcome wanted
 
 A caller holding 1,000 single-file and directory shares lists `/users`, globs `/users/*`, resolves cold rights, and executes high-churn multi-tenant bursts across 2,500+ principals in single-digit milliseconds without re-sending 1,000 path ranges over the wire on every verb call or scanning every grant table on a cache miss.

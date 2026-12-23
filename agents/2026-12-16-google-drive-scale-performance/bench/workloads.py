@@ -328,6 +328,41 @@ def graph(m: CorpusManifest) -> list[Workload]:
     return out
 
 
+def default(m: CorpusManifest) -> list[Workload]:
+    """``traverse`` as an agent calls it when it names nothing: one hop, at most 128 nodes, in each direction.
+
+    The system actor walks from a leaf of the star, the star of 10 edges and the hub of 5,000; the
+    reader of the region walks from the hub; the caller of 250 grants from its own file of about 15.
+    Both walk the neighbourhood of one of the hub's 5,000 neighbours, whose one hop reaches the hub.
+    """
+    reader = Authority.of(Principal(m.shapes["reader"]))
+    leaf, star, hub = Path(shapes.narrow_file(0)), Path(f"{shapes.GRAPH}/star.md"), Path(f"{shapes.GRAPH}/hub.md")
+    seeds = [
+        ("leaf_system", leaf, "system", authority("system")),
+        ("star_system", star, "system", authority("system")),
+        ("hub_system", hub, "system", authority("system")),
+        ("hub_reader", hub, "reader", reader),
+        ("own_gdrive_250", Path(m.traverse_seeds["gdrive_250"][0]), "gdrive_250", authority("gdrive_250")),
+    ]
+    neighbour = Path(shapes.wide_file(0))
+    beside = [("system", authority("system")), ("reader", reader)]
+    return [
+        Workload(f"default_{method}_{label}", "default", caller, VERB_CALLS, _default(method, seed, who), ordered=False)
+        for method in ("outbound", "inbound", "neighborhood")
+        for label, seed, caller, who in seeds
+    ] + [
+        Workload(
+            f"default_neighborhood_hub_neighbour_{caller}",
+            "default",
+            caller,
+            VERB_CALLS,
+            _default("neighborhood", neighbour, who),
+            ordered=False,
+        )
+        for caller, who in beside
+    ]
+
+
 def ladder(m: CorpusManifest) -> list[Workload]:
     """Every read verb, cold and warm, by callers of 1 to 10,000 direct grants and by a member of a group.
 
@@ -469,6 +504,7 @@ FRONTS: dict[str, FrontPlan] = {
         FrontPlan("traverse", traverse),
         FrontPlan("wide", wide),
         FrontPlan("graph", graph),
+        FrontPlan("default", default),
         FrontPlan("ladder", ladder),
         FrontPlan("fresh", fresh),
         FrontPlan("hostile", hostile, setup=lambda s: s.refresh()),
@@ -533,6 +569,13 @@ def _search(
 def _walk(method: str, seed: Path, depth: int, limit: int, who: Authority) -> Callable[[DatabaseStorage], Any]:
     async def call(s: DatabaseStorage) -> Any:
         return await s.traverse(method=method, path=seed, depth=depth, limit=limit, authority=who)
+
+    return call
+
+
+def _default(method: str, seed: Path, who: Authority) -> Callable[[DatabaseStorage], Any]:
+    async def call(s: DatabaseStorage) -> Any:
+        return await s.traverse(method=method, path=seed, authority=who)
 
     return call
 
