@@ -49,6 +49,7 @@ import asyncio
 import contextlib
 import logging
 import threading
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from contextvars import Context, ContextVar, Token
 from dataclasses import dataclass, replace
@@ -704,7 +705,7 @@ class AsyncVirtualFileSystem(Kernel):
         self._tools_start: tuple[Catalogue, asyncio.Task[None]] | None = None
         # Every start not yet done, and the names a removal in progress is taking out of /bin.
         self._tools_running: set[asyncio.Task[None]] = set()
-        self._tools_removing: set[str] = set()
+        self._tools_removing: Counter[str] = Counter()
         self._tools_failed: tuple[Catalogue, int] | None = None
         # The start a call has waited on for the whole bound: no later call waits on that one again.
         self._tools_overrun: asyncio.Task[None] | None = None
@@ -1761,7 +1762,7 @@ class AsyncVirtualFileSystem(Kernel):
         assert isinstance(root.storage, SupportsToolEntries)
         # A start that planned before the name was held as leaving must write before the delete;
         # every start that plans after it leaves the name out, until the catalogue no longer holds it.
-        self._tools_removing.add(name)
+        self._tools_removing[name] += 1
         try:
             if running := set(self._tools_running):
                 await asyncio.wait(running)
@@ -1771,7 +1772,9 @@ class AsyncVirtualFileSystem(Kernel):
             with self._tool_lock:
                 self._catalogue = self._catalogue.with_removed(name)
         finally:
-            self._tools_removing.discard(name)
+            self._tools_removing[name] -= 1
+            if not self._tools_removing[name]:
+                del self._tools_removing[name]
             # A removal cut short may have deleted the entry of a tool still held, so the next call compares again.
             if name in self._catalogue.entries:
                 self._tools_stored = None
@@ -6599,13 +6602,16 @@ class AsyncVirtualFileSystem(Kernel):
         Nothing is written where the root's permission map or its masked operations refuse a write at
         ``/bin``. Any failure is logged once on the tools logger and recorded with its instant; no caller sees it.
         """
+        # A removal that ends while the read is out may have deleted an entry the read saw.
+        removing = frozenset(self._tools_removing)
         try:
             stored = await storage.stored_tools([str(path) for path in catalogue.paths])
             if isinstance(stored, ResultError):
                 self._tools_not_stored(catalogue, stored.message, f"{len(catalogue.names)} entries of the catalogue")
                 return
             held = self._catalogue.entries
-            leaving = frozenset(name for name in catalogue.names if name in self._tools_removing or name not in held)
+            removing |= frozenset(self._tools_removing)
+            leaving = frozenset(name for name in catalogue.names if name in removing or name not in held)
             plan = differing(catalogue, stored, leaving)
             if plan.texts and self._root_refuses_tools(root):
                 TOOLS_LOGGER.warning(

@@ -666,6 +666,75 @@ async def test_a_removal_cancelled_after_its_delete_leaves_the_tool_listed_and_r
     await fs.close()
 
 
+async def test_a_start_that_read_an_entry_before_a_cancelled_removals_delete_is_compared_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.stat("/bin/shout", authority=SYSTEM)).success
+    fs.add_tool(other)
+    delete_held, deleted, read, read_held = (asyncio.Event() for _ in range(4))
+    real_delete, real_read = spied.storage.delete, spied.storage.stored_tools
+
+    async def delete(**kwargs):
+        await delete_held.wait()
+        await real_delete(**kwargs)
+        deleted.set()
+        await asyncio.Event().wait()
+
+    async def stored_tools(paths):
+        found = await real_read(paths)
+        read.set()
+        await read_held.wait()
+        return found
+
+    monkeypatch.setattr(spied.storage, "delete", delete)
+    monkeypatch.setattr(spied.storage, "stored_tools", stored_tools)
+    removing = asyncio.create_task(fs.remove_tool("shout"))
+    await asyncio.sleep(0)
+    looking = asyncio.create_task(fs.stat("/bin/other", authority=SYSTEM))
+    await read.wait()
+    delete_held.set()
+    await deleted.wait()
+    removing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await removing
+    read_held.set()
+    await looking
+    assert (await fs.exec("/bin/shout", ["--text", "x"], authority=SYSTEM)).success
+    await fs.close()
+
+
+async def test_a_removal_cancelled_beside_another_of_its_name_leaves_no_entry_live(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fs, spied = _file_system(monkeypatch)
+    assert (await fs.stat("/bin/shout", authority=SYSTEM)).success
+    deleted: asyncio.Queue[None] = asyncio.Queue()
+    answered = asyncio.Event()
+    real = spied.storage.delete
+
+    async def delete(**kwargs):
+        found = await real(**kwargs)
+        deleted.put_nowait(None)
+        await answered.wait()
+        return found
+
+    monkeypatch.setattr(spied.storage, "delete", delete)
+    leaving = asyncio.create_task(fs.remove_tool("shout"))
+    await deleted.get()
+    staying = asyncio.create_task(fs.remove_tool("shout"))
+    await deleted.get()
+    leaving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await leaving
+    assert (await fs.stat("/bin/grep", authority=SYSTEM)).success
+    answered.set()
+    await staying
+    assert fs.tools() == ()
+    assert (await fs.stat("/bin/shout", authority=SYSTEM)).errors[0].kind is ErrorKind.not_found
+    await fs.close()
+
+
 # ---------------------------------------------------------------------------
 # The routing: which calls await the start
 # ---------------------------------------------------------------------------
