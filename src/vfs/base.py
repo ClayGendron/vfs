@@ -4346,11 +4346,12 @@ class AsyncVirtualFileSystem(Kernel):
 
         The call returns a :class:`Grants` whose ``grants`` holds the grant written. The caller must hold
         ``read_write`` at ``path`` and everywhere beneath it, for every subject it acts for, so nobody
-        grants more than it holds. Beneath ``/bin`` and ``/mcp``, where nobody but the system holds more
-        than ``read``, a posture of ``read`` or above refuses no grant made above it, and one below
-        ``read`` refuses it, because the grant would open what the posture closed. A grant at the path of
-        a word the shell runs itself, such as ``/bin/grep``, is taken as one at a host's tool is: ``read``
-        there lets the grantee run the word.
+        grants more than it holds. Beneath ``/bin``, where nobody but the system holds more than ``read``,
+        a posture of ``read`` or above refuses no grant made above it, and one below ``read`` refuses it,
+        because the grant would open what the posture closed. ``/mcp`` has no such limit: a caller that
+        holds ``read_write`` there grants beneath it, and a posture there counts, as at any other path. A
+        grant at the path of a word the shell runs itself, such as ``/bin/grep``, is taken as one at a
+        host's tool is: ``read`` there lets the grantee run the word.
         No right is stored at or beneath ``/dev``, ``/proc``, ``/tmp`` or ``/trash``, where none would ever be
         asked: a grant, a revoke, a posture and the list of grants are each refused there with ``invalid``.
 
@@ -4379,9 +4380,10 @@ class AsyncVirtualFileSystem(Kernel):
 
         The call returns a :class:`Grants` whose ``grants`` names the grant removed, with no level. The
         caller must hold ``read_write`` at ``path`` and everywhere beneath it, as for :meth:`grant`,
-        because the grant reaches that far. No posture beneath ``/bin`` or ``/mcp`` refuses a revoke made
-        above it. A grant that is not there is a warning and not a failure. A revoke at the path of a word
-        the shell runs itself, such as ``/bin/grep``, is taken as one at a host's tool is.
+        because the grant reaches that far. No posture beneath ``/bin`` refuses a revoke made above it; one
+        beneath ``/mcp`` counts as it does at any other path. A grant that is not there is a warning and not
+        a failure. A revoke at the path of a word the shell runs itself, such as ``/bin/grep``, is taken as
+        one at a host's tool is.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
