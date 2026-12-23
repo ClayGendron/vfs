@@ -96,7 +96,7 @@ from vfs.storage.grants import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 
     from sqlalchemy.engine import CursorResult, RowMapping
 
@@ -983,7 +983,7 @@ async def _assert_labels(storage: InMemoryStorage, world: GrantWorld) -> None:
     assert {p: pair for p, pair in wrong.items() if pair[0] != pair[1]} == {}, world.grants
 
 
-async def _membership_rows(storage: InMemoryStorage) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+async def _membership_rows(storage: DatabaseStorage) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
     """The stored direct memberships and closure pairs, each as (member, group)."""
     memberships, closure = storage._host.tables.memberships, storage._host.tables.principal_closure
     async with storage._host.session_factory() as session:
@@ -991,6 +991,21 @@ async def _membership_rows(storage: InMemoryStorage) -> tuple[set[tuple[str, str
         pairs = await session.execute(select(closure.c.member_id, closure.c.ancestor_id))
         held = {(row.principal_id, row.group_id) for row in direct}
         return held, {(row.member_id, row.ancestor_id) for row in pairs}
+
+
+def _pairs_reached(edges: Iterable[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Every (member, group) pair the direct memberships *edges* reach, recomputed from nothing."""
+    groups_of: dict[str, set[str]] = {}
+    for member, group in edges:
+        groups_of.setdefault(member, set()).add(group)
+    reached: set[tuple[str, str]] = set()
+    for member in groups_of:
+        frontier, seen = {member}, set()
+        while frontier:
+            frontier = {group for one in frontier for group in groups_of.get(one, ())} - seen
+            seen |= frontier
+        reached |= {(member, group) for group in seen}
+    return reached
 
 
 def _expected_trash(world: GrantWorld, subjects: tuple[str, ...], subtree: list[str], layout: Layout) -> set[str]:
@@ -1958,17 +1973,46 @@ async def test_the_closure_holds_exactly_what_the_memberships_reach_after_each_r
     for member, group in [("group:top", "group:all"), ("group:left", "group:top"), ("carol", "group:right")]:
         assert (await storage.remove_member(group=group, member=member, authority=SYSTEM)).success is True
         edges.remove((member, group))
-        reach: dict[str, set[str]] = {}
-        for principal in {m for m, _ in edges}:
-            frontier = {g for m, g in edges if m == principal}
-            while frontier - reach.setdefault(principal, set()):
-                reach[principal] |= frontier
-                frontier = {g for m, g in edges if m in frontier}
-        host = storage._host
-        async with host.session_factory() as session:
-            closure = host.tables.principal_closure
-            stored = {tuple(row) for row in await session.execute(select(closure.c.member_id, closure.c.ancestor_id))}
-        assert stored == {(m, g) for m, groups in reach.items() for g in groups}, (member, group)
+        assert await _membership_rows(storage) == (set(edges), _pairs_reached(edges)), (member, group)
+
+
+async def test_a_member_nested_past_the_depth_bound_by_removals_still_leaves_any_group(
+    storage: InMemoryStorage,
+) -> None:
+    """Guards a removal refused for depth, which leaves the member every right the group gives.
+
+    Adding a member bounds its shortest road upward, so taking the shortcuts out afterwards lawfully leaves
+    ann eleven groups deep. A removal from any group, the deep ones or another, then still commits.
+    """
+    nest = [f"group:n{level}" for level in range(11)]
+    edges = [(nest[i], nest[i + 1]) for i in range(9, 3, -1)]
+    edges += [(nest[i], nest[4]) for i in range(3, -1, -1)]
+    edges += [(nest[i], nest[i + 1]) for i in (2, 1, 0)]
+    edges += [("ann", nest[0]), ("ann", "group:x")]
+    for member, group in edges:
+        assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
+    for shortcut in nest[:3]:
+        assert (await storage.remove_member(group=nest[4], member=shortcut, authority=SYSTEM)).success is True
+        edges.remove((shortcut, nest[4]))
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    entry = Entry(path=Path("/s/x.txt"), content="x")
+    assert (await storage.write(entries=[entry], parents=True, authority=SYSTEM)).success is True
+    granted = await storage.grant(path=Path("/s/x.txt"), principal="group:x", level="read", authority=SYSTEM)
+    assert granted.success is True
+    ann = Authority.of(Principal("ann"))
+    assert (await storage.read(path=Path("/s/x.txt"), authority=ann)).success is True
+
+    left = await storage.remove_member(group="group:x", member="ann", authority=SYSTEM)
+    assert left.success is True, left.errors
+    edges.remove(("ann", "group:x"))
+    hidden = await storage.read(path=Path("/s/x.txt"), authority=ann)
+    assert _kind(hidden) == ErrorKind.not_found
+    assert await _membership_rows(storage) == (set(edges), _pairs_reached(edges))
+
+    # Leaving the deep chain itself commits as well, and takes every group above it.
+    assert (await storage.remove_member(group=nest[0], member="ann", authority=SYSTEM)).success is True
+    edges.remove(("ann", nest[0]))
+    assert await _membership_rows(storage) == (set(edges), _pairs_reached(edges))
 
 
 async def test_a_rights_change_adds_a_counted_number_of_statements(
@@ -2653,11 +2697,11 @@ async def test_a_budget_too_tight_for_the_folded_statements_resolves_by_the_sepa
         await storage.close()
 
 
-async def test_raw_sql_transitive_membership_drift_and_rebuild_depth_guard() -> None:
-    """Raw-SQL transitive group chains trigger closure drift fallback and authority_budget enforcement.
+async def test_a_chain_stored_past_the_depth_bound_refuses_the_read_and_never_a_removal() -> None:
+    """A chain written by SQL, twelve deep and in no closure row, sends a read to the walk, which refuses it.
 
-    Guards a removal that deletes a member's closure rows, cannot recompute them past the chain, and commits
-    the closure short: the refusal is the verb's answer and the transaction rolls back.
+    Guards a removal refused for the depth of a chain it does not touch, which would keep the member in the
+    group it was asked to leave.
     """
     storage = InMemoryStorage()
     try:
@@ -2699,11 +2743,11 @@ async def test_raw_sql_transitive_membership_drift_and_rebuild_depth_guard() -> 
         assert refused_read.success is False
         assert refused_read.errors[0].kind is ErrorKind.authority_budget
 
-        # A removal whose closure cannot be rebuilt past the chain is refused and leaves every row as it was.
-        before = await _membership_rows(storage)
+        # A removal has no depth to refuse: the member leaves the other group whatever stands above its own.
         removed = await storage.remove_member(group="group:other", member="carol", authority=SYSTEM)
-        assert removed.success is False and [error.kind for error in removed.errors] == [ErrorKind.authority_budget]
-        assert await _membership_rows(storage) == before
-        assert ("carol", "group:other") in before[0] and ("carol", "group:other") in before[1]
+        assert removed.success is True, removed.errors
+        direct, closed = await _membership_rows(storage)
+        assert ("carol", "group:other") not in direct and ("carol", "group:other") not in closed
+        assert ("carol", "group:leaf") in direct and ("carol", "group:leaf") in closed
     finally:
         await storage.close()

@@ -1735,9 +1735,10 @@ async def remove_member_rows(
 
     A removed row stamps *member*, as ``add_member`` does, and rebuilds
     ``vfs_principal_closure`` for *member* and its descendants inside the same
-    transaction so diamond paths stay intact. A closure that cannot be
-    recomputed, past the depth bound, refuses the removal, so the
-    transaction rolls back with the rows it deleted.
+    transaction so diamond paths stay intact. A removal is never refused
+    for depth: taking an edge out can lengthen the shortest road between
+    the groups that stay past the bound ``add_member`` holds, and a member
+    must still be able to leave.
     """
     if (refusal := membership_refusal("remove_member", group, member, authority)) is not None:
         return refused("remove_member", refusal)
@@ -1757,8 +1758,7 @@ async def remove_member_rows(
             data={"group_id": group, "principal_id": member},
         )
         return Grants(ops=("remove_member",), errors=[fact])
-    if (refusal := await _rebuild_member_closures(session, tables, profile, membership_budget, member)) is not None:
-        return refused("remove_member", refusal)
+    await _rebuild_member_closures(session, tables, profile, membership_budget, member)
     await stamp_principals(session, tables, [member], revision)
     change = RightsChange(
         verb="remove_member",
@@ -1832,22 +1832,16 @@ async def _rebuild_member_closures(
     profile: DialectProfile,
     budget: int,
     member: str,
-) -> ResultError | None:
-    """Recompute ``vfs_principal_closure`` for *member* and every descendant currently reaching it.
-
-    The refusal of the recomputation is returned, and the caller refuses the write with it.
-    """
+) -> None:
+    """Recompute ``vfs_principal_closure`` for *member* and every descendant currently reaching it."""
     closure = tables.principal_closure
     reaching = select(closure.c.member_id).where(closure.c.ancestor_id == member)
     cleared = delete(closure).where(or_(closure.c.member_id == member, closure.c.member_id.in_(reaching)))
     gone = await session.execute(cleared.returning(closure.c.member_id))
     affected = sorted({member, *map(str, gone.scalars())})
-    recomputed = await _closures(session, tables, profile, budget, affected)
-    if isinstance(recomputed, ResultError):
-        return recomputed
-    fresh_rows = [{"member_id": mid, "ancestor_id": anc} for mid, ancestors in recomputed.items() for anc in ancestors]
+    member_of, _ = await _climb(session, tables, profile, budget, affected, bound=None)
+    fresh_rows = [{"member_id": mid, "ancestor_id": anc} for mid in affected for anc in _reach(member_of, mid)]
     await _insert_closure_rows(session, tables, profile, budget, fresh_rows)
-    return None
 
 
 async def _opened_and_closures(
@@ -1990,6 +1984,27 @@ async def _closures(
     session: AsyncSession, tables: VFSTables, profile: DialectProfile, membership_budget: int, subjects: Sequence[str]
 ) -> dict[str, frozenset[str]] | ResultError:
     """Each subject's full group set: one chunked statement per nesting level, refused past the bound."""
+    member_of, whole = await _climb(session, tables, profile, membership_budget, subjects, bound=MAX_GROUP_DEPTH)
+    if not whole:
+        detail = f"group nesting deeper than {MAX_GROUP_DEPTH}; the membership rows break their bound"
+        return classified(ErrorKind.authority_budget, detail=detail)
+    return {sub: frozenset(_reach(member_of, sub)) for sub in subjects}
+
+
+async def _climb(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    subjects: Sequence[str],
+    *,
+    bound: int | None,
+) -> tuple[dict[str, set[str]], bool]:
+    """The direct groups of *subjects* and of every group above them, and whether *bound* let it end.
+
+    One chunked statement per nesting level. With no *bound* the climb
+    always ends: no group is read twice, so a cycle stops it too.
+    """
     member_of: dict[str, set[str]] = {}
     frontier, seen, depth = set(subjects), set(subjects), 0
     while frontier:
@@ -1997,13 +2012,12 @@ async def _closures(
         for principal, groups in found.items():
             member_of.setdefault(principal, set()).update(groups)
         reached = {group for principal in frontier for group in found.get(principal, ())} - seen
-        if reached and depth >= MAX_GROUP_DEPTH:
-            detail = f"group nesting deeper than {MAX_GROUP_DEPTH}; the membership rows break their bound"
-            return classified(ErrorKind.authority_budget, detail=detail)
+        if reached and bound is not None and depth >= bound:
+            return member_of, False
         depth += 1
         seen |= reached
         frontier = reached
-    return {sub: frozenset(_reach(member_of, sub)) for sub in subjects}
+    return member_of, True
 
 
 async def _groups_of(
