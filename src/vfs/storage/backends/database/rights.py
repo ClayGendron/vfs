@@ -216,7 +216,8 @@ _SPAN_ESTIMATE: Final = _SPAN_OVERHEAD + 64
 _FULL_PIECES: Final = Pieces((ROOT,), ((ROOT, "0"),))
 _MAX_RANK: Final = max(LEVEL_RANK.values())
 
-# Session flag set by authorized.fenced so gate posture reads can be watched and shared with labels_for.
+# The session.info key authorized.fenced marks an attempt with: a marked gate's posture reads are watched and
+# shared with labels_for, and an unmarked gate reads no opening revision.
 _FENCED_KEY: Final = "vfs_fenced"
 
 # Table.info keys for cached statement/alias objects released automatically with their VFSTables family.
