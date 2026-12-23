@@ -142,7 +142,9 @@ CHUNK_SLICE_ENTRIES: Final = 256
 # within a factor of four on both; past it an entry is a slice of one.
 CHUNK_SLICE_BYTES: Final = 1 << 20
 
-_SCAN_YIELD_ROWS: Final = 1_024
+# The build scan's rows carry whole bodies and a page is held at once, before the extract budget
+# meters it: a page is at most this many rows times the largest indexable body.
+_SCAN_YIELD_ROWS: Final = 256
 _POSTING_COLUMNS: Final = ("epoch", "gram_key", "postings", "encoding", "doc_count", "byte_size")
 
 

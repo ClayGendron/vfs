@@ -2012,6 +2012,28 @@ class TestRebuildLoopResponsiveness:
         await storage.close()
 
 
+class TestBuildScanPage:
+    async def test_every_page_of_bodies_is_bounded_at_the_largest_indexable_body(self, tmp_path) -> None:
+        """Guards: the gram build's scan page raised, so a page of the largest bodies is held several times over."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        pages: list[int] = []
+
+        @event.listens_for(storage._host.engine.sync_engine, "before_cursor_execute")
+        def record(conn, cursor, statement, parameters, context, executemany) -> None:
+            page = context.execution_options.get("yield_per")
+            if page is not None and "vfs_content" in statement:
+                pages.append(page)
+
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="alpha")])).success is True
+        assert (await storage.rebuild()).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/b.txt"), content="beta")])).success is True
+        assert (await storage.refresh()).success is True
+        await storage.close()
+        # One scan for the rebuild and one for the partial pass, each page at most 512 MiB of bodies.
+        assert len(pages) == 2
+        assert max(pages) * indexing.MAX_INDEXABLE_BYTES <= 512 * 1024 * 1024
+
+
 class TestSplitBatchBudget:
     async def test_sub_batched_splits_match_the_whole_batch_answer(self, tmp_path, monkeypatch) -> None:
         # A one-byte budget forces every split target into its own
