@@ -101,7 +101,7 @@ On SQLite the pass shares the file's one writer with your writes, so run a long 
 
 ## Step 7: Close the Root, and Close a Tool Before Giving It to Some Agents Alone
 
-**Close the root before any caller but the host uses the file system.** A new file system gives everyone `read_write` at `/`. On such an open root, any named caller may grant itself `read` or `read_write` at `/` or at `/mcp`. It may also set a posture of its own at any path but `/bin`, `/home` and the paths beneath them. A grant only adds, and the deepest posture decides, so closing the root later takes neither away. Close the root first, then open what should be open:
+**Close the root before any caller but the host uses the file system.** A new file system gives everyone `read_write` at `/`. On such an open root, any named caller may grant itself `read` or `read_write` at `/` or at `/mcp`. It may also set a posture of its own deeper in the tree, such as `read_write` at `/reports`, which opens that directory to everyone. A grant only adds, and the deepest posture decides, so closing the root later takes neither away. Close the root first, then open what should be open:
 
 ```python
 from vfs import Authority, SQLiteStorage, VirtualFileSystem
@@ -118,7 +118,7 @@ fs.set_posture("/bin", "read", authority=system)
 
 If the root was ever open to other callers, look for what they left. **On a database, run the query [Who granted a grant that stands today](../reference/rights-history.md#who-granted-a-grant-that-stands-today).** It lists every grant and every posture of a storage at once, at any path, and who made each. A row of `*`, everyone, is a posture, and a caller may have set it. A row made by `system` is the host's, made with `Authority.system()`, or VFS's own: no caller can take that name. The query shows the paths beneath `/mcp` as `/.vfs/mcp`, so the row `/.vfs/mcp/maps` is `/mcp/maps` in every call. Run it on the database of each mount as well. There a path starts at the mount, so the row `/x` of a mount at `/data` is `/data/x` in every call. Then clear what the host did not make, in this order:
 
-1. Set each such posture to `none`, with `fs.set_posture(path, "none", authority=system)`. `revoke` does not take a posture. Do this first, since a posture of `read_write` lets any caller grant again.
+1. Set each such posture to `none`, with `fs.set_posture(path, "none", authority=system)`. `revoke` does not take a posture. Do this first, since a posture of `read_write` lets any caller grant again. The posture stays there at `none`, so set it again if you open that path later.
 2. Revoke each such grant, with `fs.revoke(path, principal, authority=system)`.
 3. Run the query again, and repeat until it lists only what the host made.
 

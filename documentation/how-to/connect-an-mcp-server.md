@@ -31,7 +31,7 @@ await fs.set_posture("/mcp", "none", authority=system)
 
 If the root or `/mcp` was ever open to other callers, look for what they left before you connect a server. **On a database, run the query [Who granted a grant that stands today](../reference/rights-history.md#who-granted-a-grant-that-stands-today).** It lists every grant and every posture of a storage at once, at any path, and who made each. A row of `*`, everyone, is a posture. A row made by `system` is the host's, made with `Authority.system()`, or VFS's own: no caller can take that name. The query shows the paths beneath `/mcp` as `/.vfs/mcp`, so the row `/.vfs/mcp/maps` is `/mcp/maps` in every call. Then clear what the host did not make, in this order:
 
-1. Set each such posture to `none`, with `set_posture`. `revoke` does not take a posture. Do this first, since a posture of `read_write` lets any caller grant again.
+1. Set each such posture to `none`, with `set_posture`. `revoke` does not take a posture. Do this first, since a posture of `read_write` lets any caller grant again. The posture stays there at `none`, so set it again if you open that path later.
 2. Revoke each such grant.
 3. Run the query again, and repeat until it lists only what the host made.
 
