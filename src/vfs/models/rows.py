@@ -49,7 +49,8 @@ values on ``vfs_lex_docs`` in ``(entry.path, chunk_index)`` order, and
 every lexical epoch writes one row a file to ``vfs_lex_entry_ranges``
 keyed by its path, with its chunks' first and last number, so a
 partial caller's spans resolve to number intervals by index seeks;
-files moved since the base was built are recorded in ``vfs_lex_drift``.
+files moved, trashed or indexed again since the base was built are
+recorded in ``vfs_lex_drift``.
 """
 
 from __future__ import annotations

@@ -8,22 +8,22 @@ Every caller is scored under the statistics of the whole live index
 (:func:`lexical_stats`).
 
 During a full rebuild, chunks stream in ascending bytewise
-``(entry.path, chunk_index)`` order from ``vfs_chunks`` alone (driven by
-the entry-id slices the posting scan covered), receiving dense 1-based
-``lex_ordinal`` ids so every subtree path span maps to one contiguous
-ordinal interval. Each file's first and last number land in
-``vfs_lex_entry_ranges`` keyed by its path, so a partial caller's pieces
-resolve to intervals by index seeks, one a path and two a subtree, and
-the base posting blocks that overlap none of them are never fetched. Delta epochs keep
-insertion-order ``chunk_id`` postings until the next full rebuild folds
-them, and write the same range rows, which a search reads by file. A
-file whose base numbers no longer say where or what it is, moved,
-trashed, or indexed again by a delta, is recorded in ``vfs_lex_drift``
-under each path where that matters (:func:`record_stale`); a search
-reads the rows inside each of its hulls once, cuts their base numbers
-out of its intervals and adds the live numbers of the files it may
-read, so a file is reached where it now is, and its old numbers crowd
-no answer.
+``(entry.path, chunk_index)`` order, read joined to their entries by
+keyset pages of the path key and kept where the posting scan covered the
+entry, receiving dense 1-based ``lex_ordinal`` ids so every subtree path
+span maps to one contiguous ordinal interval. Each file's first and last
+number land in ``vfs_lex_entry_ranges`` keyed by its path, so a partial
+caller's pieces resolve to intervals by index seeks, one a path and two
+a subtree, and the base posting blocks that overlap none of them are
+never fetched. Delta epochs keep insertion-order ``chunk_id`` postings
+until the next full rebuild folds them, and write the same range rows,
+which a search reads by file. A file whose base numbers no longer say
+where or what it is, moved, trashed, or indexed again by a delta, is
+recorded in ``vfs_lex_drift`` under each path where that matters
+(:func:`record_stale`); a search reads the rows inside each of its hulls
+once, cuts their base numbers out of its intervals and adds the live
+numbers of the files it may read, so a file is reached where it now is,
+and its old numbers crowd no answer.
 
 The build's CPU — tokenizing each batch, fixing the statistics, and
 assembling every drained row — hops through the process's offload pool
@@ -199,8 +199,9 @@ class Reach(NamedTuple):
 
     ``base`` holds ``lex_ordinal`` ranges of the base epoch, ``deltas``
     chunk-id ranges of its published deltas. Together they hold every
-    number the caller may read, and perhaps some it may not: never a
-    stale number inside a span, which a search cuts out.
+    number the caller may read, and perhaps some it may not. The old
+    numbers of a file moved, trashed or indexed again are left out, but
+    a file whose new text holds no chunk keeps them until a rebuild.
     """
 
     base: tuple[tuple[int, int], ...]

@@ -267,7 +267,7 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_owner_id"] == ["owner_id", "path"]
 
     def test_the_schema_format_is_43(self) -> None:
-        # Adds path-ordered lex_ordinal, prefix-summed vfs_lex_entry_ranges, and vfs_lex_drift.
+        # Adds path-ordered lex_ordinal, vfs_lex_entry_ranges with a file's first and last number, and vfs_lex_drift.
         assert SCHEMA_FORMAT_VERSION == 43
 
     def test_the_grants_key_carries_the_level_on_postgres_alone(self, tables: VFSTables) -> None:
