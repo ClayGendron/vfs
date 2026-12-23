@@ -3827,7 +3827,9 @@ class AsyncVirtualFileSystem(Kernel):
         ``arguments=``, ``["--json", text]``, or ``["--json", "-"]`` reading UTF-8 JSON from
         ``stdin``. Arguments whose errors could take more than 256 MiB of memory to list are refused
         ``budget_exhausted`` (137) before they are checked: that is about 200,000 values in one list, fewer
-        under long keys or many levels, and any one text the input budget holds passes. Connected
+        under long keys or many levels, and any one text the input budget holds passes. A word for an
+        argument that takes a text or a JSON value is counted as JSON where it begins with ``[`` or ``{``,
+        so a long text that begins so is sent by ``--json`` or ``arguments=``. Connected
         ``stdin`` on a word call is bound to the host-named ``stdin=`` argument or the sole unset
         required argument whose type accepts input (text, base64, array, or object), or refused with
         status ``2`` when no argument is waiting. ``--help`` as the
