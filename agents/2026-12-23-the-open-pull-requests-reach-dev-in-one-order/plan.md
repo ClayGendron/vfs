@@ -4,6 +4,19 @@ A plan, written on 2026-12-23 against `dev` at `29591618`. It covers the eleven 
 
 The short version: merge in the order #136, #141, #137, #138, #139, #142, #143, #144, #147, #140. Close #146 without merging, since #142 holds it. Five faults and one wrong test count appear only when the two stacks meet, and git flags none of them. They are in [faults.md](faults.md), each with its patch.
 
+## What changed after the first three merges
+
+Later on 2026-12-23, #136, #141 and #137 were squashed into `dev`, which then stood at `87160619`. #138 and #139 were merged too, but each into the branch below it and not into `dev`, so `dev` did not hold them. The sections below this one describe the state before that and are kept as written; where they differ, this section holds.
+
+- **#148 carries #138 and #139 to `dev`.** Its branch is `perf/arch-2-recursive-cte-traverse` at `561f69f5`: #139's head, a plain merge of `dev` as it stood before #137's squash, and a `-s ours` join of that squash, which was checked to equal the merge of #137's head with that `dev`. Its difference from `dev` is the 173 files between #137's head and #139's.
+- **#142 holds #148's branch**, at `cddd2353`. The merge gave the 19 conflicts listed in [conflicts.md](conflicts.md) and took the files under [resolved/142/](resolved/142/), with the four fault patches of that merge.
+- **#143, #144 and #147 hold the branch below each**, at `2fe806a9`, `8d9e5f40` and `7bc9c418`. #143's merge gave the three conflicts listed and took [resolved/143/](resolved/143/).
+- **#140 holds #148's branch**, at `21a798c6`, with no conflict. Its merge with the tool stack, the renumbering and its two patches are still to do, after #147 lands.
+- **Every open pull request now has `dev` as its base**, so none can be merged into a branch that is no longer current. Until the ones below it are squashed, each shows their changes as well as its own.
+- **The top of the stack, with #140 added by [resolved/140/](resolved/140/), equals the trial tree** file for file.
+
+The order is #148, #142, #143, #144, #147, #140. After each squash, the next branch runs `git merge -s ours origin/dev` once `git diff --quiet <the squashed branch's head> origin/dev` succeeds, and is pushed before it is merged. Without that join GitHub reports conflicts, since a squash hides the history the next branch holds.
+
 ## The state of each pull request
 
 | Pull request | Branch | Head after the fixes | Verdict |
