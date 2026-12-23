@@ -4,9 +4,13 @@ Every verb resolves its authority here, inside its own transaction: the
 stamps of the subjects and the groups the cache knows them to be in (one
 chunked read) and the relabels in flight (one read of a table that is
 normally empty), then — only when the cache misses — the subjects' group
-closures (one chunked statement per nesting level), every grant row
-naming a subject or one of its groups, the root posture row, and the
-posture rows whose relabel is still in flight. A cached compile is good
+closures, every grant row naming a subject or one of its groups, the
+root posture row, and the posture rows whose relabel is still in flight.
+The closures are the subjects' rows of ``vfs_principal_closure``, which
+the membership verbs keep, read whole in one statement whatever the
+nesting; that statement also looks for a membership the closure lacks,
+and only then, or under a budget too tight for it, are the memberships
+walked, one chunked statement per nesting level. A cached compile is good
 while no write has stamped one of its ids and the same relabels stand:
 a grant retires its grantee's compile, a membership write its member's,
 and a posture change nobody's — the labels decide — except for the span
@@ -42,8 +46,11 @@ source, the pushdown is the three-seek join to the visible entries: the
 everyone leg through the ``(everyone_level, path)`` index, the caller's
 pieces as sorted path ranges in one bound value joined to the ``path``
 index, and the owner floor through ``owner_id``
-(:mod:`~vfs.storage.backends.database.ranges`). Elsewhere, and on the
-vector leg, it is a literal OR of the same terms — the everyone level,
+(:mod:`~vfs.storage.backends.database.ranges`). On Postgres one named
+caller of more than :data:`SENT_RANGES` open ranges is not sent them:
+the statement reads its grants itself, through the closure. Where no
+range source is declared, and on the vector leg, it is a literal OR of
+the same terms — the everyone level,
 ``path = p`` for an exact path, ``lo < path < hi`` for an open range,
 each bound through the path column's type so every engine compares
 bytewise; a fan too wide for a statement splits into clauses the way
@@ -517,9 +524,13 @@ async def resolve_authority(
 
     A held entry is revalidated by its own ids' stamps and the relabel
     marks in one statement, reading one consistent snapshot. On a miss
-    the subjects' closures are walked per member and never pooled: a
-    member's groups are that member's own, and the meet across members
-    runs after each member's union is finished. Only the rows naming the
+    each subject's groups are its rows of ``vfs_principal_closure``, read
+    in one statement whatever the nesting and never pooled: a member's
+    groups are that member's own, and the meet across members runs after
+    each member's union is finished. The rows are trusted, except that a
+    membership they lack sends the call to a walk over the memberships,
+    as a budget too tight for the one statement does. The walk alone holds
+    the depth bound and refuses past it. Only the rows naming the
     subjects and their groups are read — the everyone rows live on the
     entry rows — plus the root posture row, which the anonymous refusal
     judges, and the posture rows still being relabelled, which compile
