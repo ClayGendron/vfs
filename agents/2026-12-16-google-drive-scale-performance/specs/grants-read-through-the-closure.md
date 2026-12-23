@@ -82,7 +82,7 @@ The resolver, the resolved rights and the rights cache stay as the base has them
 
 ### What a rights change costs
 
-`grant`, `revoke`, `add_member` and `remove_member` write what the base writes: the grant or closure rows, the principals' stamps and the history row, in the caller's transaction. No task is queued and nothing is written per member of a group.
+`grant`, `revoke`, `add_member` and `remove_member` write what the base writes: the grant or closure rows, the principals' stamps and the history row, in the caller's transaction. No task is queued. A grant or a revoke writes nothing per member of a group. A membership change does where a group is nested: `add_member` writes one closure row for each pair of a principal at or beneath the member and a group at or above the one joined, and `remove_member` clears the same pairs and writes back those another path still supports. A person joining or leaving a group is one row for each group at or above it; a nested group joining or leaving is that many for the group and for every principal beneath it. No other closure row is written. `remove_member` still reads the memberships of everyone beneath the member and of every group above them, to tell which pairs survive.
 
 ### The schema, inside format 42
 
@@ -252,7 +252,7 @@ Decisions 11 and 12 were built in `568bdc2f` and removed in `62ffabd2`: on the b
 
 ## What is kept from the stored-rows change
 
-- `vfs_principal_closure`, its writers in `add_member` and `remove_member`, and the one delete that clears a removed member's rows.
+- `vfs_principal_closure`, its writers in `add_member` and `remove_member`, and the delete that clears the pairs a removed membership can have supported.
 - The cold resolution folded into 6 statements.
 - The pin of the visible-corpus aggregate to the documents' entry index on SQLite, and the fence that makes Postgres drive the entries from the caller's rows.
 - Every test of the stored-rows change that pins a verb's answer, re-aimed at the closure path.

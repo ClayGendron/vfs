@@ -1733,9 +1733,10 @@ async def remove_member_rows(
 ) -> Grants:
     """Remove *member*'s direct membership of *group* — the system actor only; a missing row is a warning.
 
-    A removed row stamps *member*, as ``add_member`` does, and rebuilds
-    ``vfs_principal_closure`` for *member* and its descendants inside the same
-    transaction so diamond paths stay intact. A removal is never refused
+    A removed row stamps *member*, as ``add_member`` does, and recomputes
+    in the same transaction the ``vfs_principal_closure`` pairs the row can
+    have supported: *member* and all beneath it, each with *group* and all
+    above it. Every other pair stands unwritten. A removal is never refused
     for depth: taking an edge out can lengthen the shortest road between
     the groups that stay past the bound ``add_member`` holds, and a member
     must still be able to leave.
@@ -1758,7 +1759,7 @@ async def remove_member_rows(
             data={"group_id": group, "principal_id": member},
         )
         return Grants(ops=("remove_member",), errors=[fact])
-    await _rebuild_member_closures(session, tables, profile, membership_budget, member)
+    await _recompute_closure_pairs(session, tables, profile, membership_budget, member=member, group=group)
     await stamp_principals(session, tables, [member], revision)
     change = RightsChange(
         verb="remove_member",
@@ -1826,22 +1827,39 @@ async def _insert_closure_rows(
         await session.execute(insert(closure), list(chunk))
 
 
-async def _rebuild_member_closures(
+async def _recompute_closure_pairs(
     session: AsyncSession,
     tables: VFSTables,
     profile: DialectProfile,
     budget: int,
+    *,
     member: str,
+    group: str,
 ) -> None:
-    """Recompute ``vfs_principal_closure`` for *member* and every descendant currently reaching it."""
+    """Recompute the ``vfs_principal_closure`` pairs a membership of *member* in *group* can support.
+
+    Those are *member* and all beneath it, each paired with *group* and all
+    above it. They are cleared, and a pair another road still supports is
+    written back. What stands above *group* is taken from the closure and
+    from the memberships both, so a pair only one of them knows is cleared
+    too. Neither side depends on the membership itself, so the call may
+    follow its delete.
+    """
     closure = tables.principal_closure
-    reaching = select(closure.c.member_id).where(closure.c.ancestor_id == member)
-    cleared = delete(closure).where(or_(closure.c.member_id == member, closure.c.member_id.in_(reaching)))
-    gone = await session.execute(cleared.returning(closure.c.member_id))
-    affected = sorted({member, *map(str, gone.scalars())})
-    member_of, _ = await _climb(session, tables, profile, budget, affected, bound=None)
-    fresh_rows = [{"member_id": mid, "ancestor_id": anc} for mid in affected for anc in _reach(member_of, mid)]
-    await _insert_closure_rows(session, tables, profile, budget, fresh_rows)
+    beneath = await session.execute(select(closure.c.member_id).where(closure.c.ancestor_id == member))
+    above = await session.execute(select(closure.c.ancestor_id).where(closure.c.member_id == group))
+    members = sorted({member, *map(str, beneath.scalars())})
+    member_of, _ = await _climb(session, tables, profile, budget, [*members, group], bound=None)
+    ancestors = {group, *map(str, above.scalars()), *_reach(member_of, group)}
+    # Both lists share one statement's budget; the ancestors take at most half of it.
+    for upper in chunked(sorted(ancestors), max(1, budget // 2)):
+        for lower in chunked(members, budget - len(upper)):
+            pairs = and_(
+                membership(closure.c.member_id, lower, profile), membership(closure.c.ancestor_id, upper, profile)
+            )
+            await session.execute(delete(closure).where(pairs))
+    kept = [{"member_id": mid, "ancestor_id": anc} for mid in members for anc in _reach(member_of, mid) & ancestors]
+    await _insert_closure_rows(session, tables, profile, budget, kept)
 
 
 async def _opened_and_closures(

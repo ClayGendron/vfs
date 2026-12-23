@@ -36,7 +36,7 @@ from tests.support.database_helpers import _fresh_url, _url, begin_as_writer
 from tests.support.grant_worlds import DIRECTORIES, LAYOUTS, PATHS, SUBJECT_SETS, Layout, random_world
 from tests.support.oracles import derived
 from tests.support.oracles.grants import GrantWorld, everyone_rank, set_rank
-from tests.support.server_schemas import DRIVER_LEGS, server_storage
+from tests.support.server_schemas import DRIVER_LEGS, ENGINE_LEGS, server_storage
 from tests.support.shared_builds import build_once, shared_directory
 from tests.support.statements import is_statistics_statement, recorded
 from tests.support.tokens import lawful_claims, sign, verifier
@@ -1622,6 +1622,20 @@ async def _engine_storage(engine: str, directory: pathlib.Path) -> AsyncGenerato
         await storage.close()
 
 
+@asynccontextmanager
+async def _memory_or_server(env_var: str | None) -> AsyncGenerator[DatabaseStorage]:
+    """A fresh storage on SQLite in memory, or on the server *env_var* names."""
+    if env_var is not None:
+        async with server_storage(env_var) as storage:
+            yield storage
+        return
+    storage = InMemoryStorage()
+    try:
+        yield storage
+    finally:
+        await storage.close()
+
+
 async def _hidden_world(storage: DatabaseStorage, deleted: int) -> None:
     """*deleted* deleted rows at ``/p``, then a file in ``/p``, ``/p/pub`` and ``/q``; ``/p`` alone is hidden."""
     tables = storage._host.tables
@@ -2015,6 +2029,114 @@ async def test_a_member_nested_past_the_depth_bound_by_removals_still_leaves_any
     assert await _membership_rows(storage) == (set(edges), _pairs_reached(edges))
 
 
+async def test_removing_a_nested_group_rewrites_only_the_pairs_its_edge_can_support(storage: InMemoryStorage) -> None:
+    """Guards a removal that deletes and reinserts every group of everyone beneath the removed edge.
+
+    Twenty members each hold ten groups the edge has nothing to do with. The rows deleted and inserted are
+    counted by the engine itself, so a pair removed and put back is counted twice.
+    """
+    members = [f"user{number}" for number in range(20)]
+    edges = [(member, f"group:other{number}") for member in members for number in range(10)]
+    edges += [(member, "group:team") for member in members]
+    edges += [("group:team", "group:left"), ("group:team", "group:right")]
+    edges += [("group:left", "group:top"), ("group:right", "group:top")]
+    for member, group in edges:
+        assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
+    engine = storage._host.engine
+    async with engine.begin() as connection:
+        await connection.exec_driver_sql("CREATE TABLE closure_writes (what TEXT)")
+        for what in ("DELETE", "INSERT"):
+            await connection.exec_driver_sql(
+                f"CREATE TRIGGER closure_{what} AFTER {what} ON vfs_principal_closure "
+                f"BEGIN INSERT INTO closure_writes VALUES ('{what}'); END"
+            )
+
+    async def written(member: str, group: str) -> tuple[int, int]:
+        """The closure rows one removal deletes and inserts, once the table is seen to be exact."""
+        assert (await storage.remove_member(group=group, member=member, authority=SYSTEM)).success is True
+        edges.remove((member, group))
+        assert await _membership_rows(storage) == (set(edges), _pairs_reached(edges))
+        async with engine.begin() as connection:
+            rows = [row.what for row in await connection.exec_driver_sql("SELECT what FROM closure_writes")]
+        async with engine.begin() as connection:
+            await connection.exec_driver_sql("DELETE FROM closure_writes")
+        return rows.count("DELETE"), rows.count("INSERT")
+
+    # Twenty-one principals stand beneath the edge, and two groups above it: the top survives by the other side.
+    assert await written("group:team", "group:left") == (42, 21)
+    # With one side left nothing survives, and nothing is written back.
+    assert await written("group:team", "group:right") == (42, 0)
+    # One person leaves one flat group: one row.
+    assert await written("user0", "group:other0") == (1, 0)
+
+
+@pytest.mark.parametrize(
+    ("env_var", "worlds", "budget"),
+    [
+        pytest.param(None, 8, None, id="sqlite"),
+        pytest.param(None, 3, 3, id="sqlite-tight-budget"),
+        *(pytest.param(*leg.values, 5, None, marks=leg.marks, id=leg.id) for leg in ENGINE_LEGS),
+    ],
+)
+async def test_the_closure_equals_a_recomputation_after_every_step_of_random_nestings(
+    env_var: str | None, worlds: int, budget: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards an add or a removal that leaves the closure short of a pair, or with one too many, on any nesting.
+
+    Each world draws seventy steps over twelve groups and two people: enough for diamonds and
+    refused cycles. The tight budget sends every membership list in chunks of three at most.
+    """
+    rng = random.Random(5)
+    # The first world's storage is every world's, so a step is also seen to leave the others as they were.
+    async with _memory_or_server(env_var) as storage:
+        assert (await storage.first_touch()).success is True
+        if budget is not None:
+            monkeypatch.setattr(type(storage._host), "membership_budget", property(lambda _host: budget))
+        edges: set[tuple[str, str]] = set()
+        removals = refusals = 0
+        for world in range(worlds):
+            groups = [f"group:w{world}g{number}" for number in range(12)]
+            principals = [f"ann{world}", f"bob{world}", *groups]
+            drawn: list[tuple[str, str]] = []
+            for step in range(70):
+                if not drawn or rng.random() < 0.7:
+                    edge = (rng.choice(principals), rng.choice(groups))
+                    added = await storage.add_member(group=edge[1], member=edge[0], authority=SYSTEM)
+                    refusals += not added.success
+                    if added.success and edge not in edges:
+                        drawn.append(edge)
+                        edges.add(edge)
+                else:
+                    edge = drawn.pop(rng.randrange(len(drawn)))
+                    left = await storage.remove_member(group=edge[1], member=edge[0], authority=SYSTEM)
+                    assert left.success is True and not left.errors, (world, step, edge, left.errors)
+                    edges.remove(edge)
+                    removals += 1
+                assert await _membership_rows(storage) == (edges, _pairs_reached(edges)), (world, step, edge)
+        assert removals > 10 * worlds and refusals > 5 * worlds
+
+
+async def test_a_removal_spends_no_more_binds_than_the_budget_on_a_closure_statement(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a removal whose closure statements grow with the people beneath it or the groups above it."""
+    edges = [(f"user{number}", "group:team") for number in range(30)]
+    edges += [("group:team", "group:up0"), *((f"group:up{n}", f"group:up{n + 1}") for n in range(6))]
+    for member, group in edges:
+        assert (await storage.add_member(group=group, member=member, authority=SYSTEM)).success is True
+    monkeypatch.setattr(type(storage._host), "membership_budget", property(lambda _host: 8))
+    records, detach = _capture_sql_and_binds(storage)
+    try:
+        assert (await storage.remove_member(group="group:up0", member="group:team", authority=SYSTEM)).success is True
+    finally:
+        detach()
+    # Seven groups stand above, a list of four and one of three, beside thirty-one members in fours and in fives.
+    assert _count_matching([sql for sql, _ in records], "DELETE FROM", "vfs_principal_closure") == 8 + 7
+    assert max(sql.count("?") for sql, _ in records if "vfs_principal_closure" in sql or "vfs_memberships" in sql) == 8
+    edges.remove(("group:team", "group:up0"))
+    assert await _membership_rows(storage) == (set(edges), _pairs_reached(edges))
+
+
 async def test_a_rights_change_adds_a_counted_number_of_statements(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2111,9 +2233,10 @@ async def test_a_rights_change_adds_a_counted_number_of_statements(
         assert _count_matching(sent, "DELETE FROM", "vfs_memberships") == 1
         assert _count_matching(sent, "INSERT INTO", "vfs_rights_history (") == 1
         assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 0
-        # The closure rows it rebuilds are found by the one delete that clears them.
+        # The closure is read for who stands beneath the member and what stands above the group, then cleared once.
+        assert _count_matching(sent, "SELECT", "vfs_principal_closure") == 2
         assert _count_matching(sent, "DELETE FROM", "vfs_principal_closure") == 1
-        assert _count_matching(sent, "SELECT", "vfs_principal_closure") == 0
+        assert _count_matching(sent, "INSERT INTO", "vfs_principal_closure") == 0
     finally:
         await storage.close()
 
@@ -2749,5 +2872,8 @@ async def test_a_chain_stored_past_the_depth_bound_refuses_the_read_and_never_a_
         direct, closed = await _membership_rows(storage)
         assert ("carol", "group:other") not in direct and ("carol", "group:other") not in closed
         assert ("carol", "group:leaf") in direct and ("carol", "group:leaf") in closed
+        # The chain is no pair the removal can touch, so the read is refused as before.
+        still_refused = await storage.read(path=Path("/shared/secret.txt"), authority=carol)
+        assert _kind(still_refused) == ErrorKind.authority_budget
     finally:
         await storage.close()
