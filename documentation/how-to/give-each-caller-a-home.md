@@ -70,6 +70,8 @@ for caller in (ann, ben, cat):
 
 Nobody holds a grant here. Where a row names a caller you did not grant, revoke it at the path the row gives: `fs.revoke(row.path_prefix, row.principal_id, authority=system)`. A grant deeper in a home, such as at `/home/ann/q3`, is listed only at its own path or beneath it. On a database, the query [Who granted a grant that stands today](../reference/rights-history.md#who-granted-a-grant-that-stands-today) lists every grant and posture of a storage at once, at any path.
 
+**A caller may also have left a file in another's home.** On an open root, a caller who granted itself `read_write` at `/home/ann` could create `/home/ann/diary.md`. That caller owns the file, so it reads what Ann writes there later, also after the grant is revoked. On a new file system there is no such file. If the root was ever open, look for files in a home that another caller owns, and remove each one, as Step 7 of [Take VFS to Production](take-vfs-to-production.md#step-7-close-the-root-and-close-a-tool-before-giving-it-to-some-agents-alone) shows.
+
 Ann has not written anything yet, and her home is not stored yet. A line of the shell still names it in `HOME`, so `~` and a bare `cd` reach it. `ls /` shows Ann `/home` beside the four directories VFS keeps at the root.
 
 ```python

@@ -33,11 +33,11 @@ If the root or `/mcp` was ever open to other callers, look for what they left be
 
 1. Set each such posture to `none`, with `set_posture`. `revoke` does not take a posture. Do this first, since a posture of `read_write` lets any caller grant again. The posture stays there at `none`, so set it again if you open that path later.
 2. Revoke each such grant.
-3. Run the query again, and repeat until it lists only what the host made.
+3. Run the query again, and repeat until it lists only what the host made. While a mount stands, no call reaches a row of the root's storage at or beneath the mount's path. [Take VFS to Production](take-vfs-to-production.md#step-7-close-the-root-and-close-a-tool-before-giving-it-to-some-agents-alone) shows how to clear one.
 
 A root in memory has no such query. Make a new file system, and close it before anyone calls.
 
-`grants` shows the grants and postures at one path and at the paths above it, and none beneath it. So this cell clears `/mcp` and `/`, and is no check of what lies deeper. This host has granted nothing yet, so it revokes every grant:
+`grants` shows the grants and postures at one path and at the paths above it, and none beneath it. So this cell clears `/mcp` and `/`, and is no check of what lies deeper. This host has granted nothing yet, and set its postures as the system, so it revokes every grant and resets every posture another caller set:
 
 ```python
 held = await fs.grants("/mcp", authority=system)

@@ -116,13 +116,27 @@ fs.set_posture("/bin", "read", authority=system)
 
 **Closing the root does not close a mount.** Each mount keeps its own access, and a new storage is open. Give it a posture as you mount it, `fs.add_mount(storage, "/data", posture="none", authority=system)`. That closes the mount's root, and it keeps the grants and the deeper postures the storage already holds.
 
+**Where the root was ever open, clear it before you add a mount.** A grant or a posture that a caller left at `/data` in the root's storage lets its holder remove the mount at `/data` or change its policy. While the mount stands, `grants`, `revoke` and `set_posture` at `/data` reach the mount's storage, so they cannot clear such a row. The query below, run on the root's database, still lists it. For a mount already there, call `fs.remove_mount("/data", authority=system)`, clear the rows at and beneath `/data`, and add the mount again. The files of a mounted database stay.
+
 If the root was ever open to other callers, look for what they left. **On a database, run the query [Who granted a grant that stands today](../reference/rights-history.md#who-granted-a-grant-that-stands-today).** It lists every grant and every posture of a storage at once, at any path, and who made each. A row of `*`, everyone, is a posture, and a caller may have set it. A row made by `system` is the host's, made with `Authority.system()`, or VFS's own: no caller can take that name. The query shows the paths beneath `/mcp` as `/.vfs/mcp`, so the row `/.vfs/mcp/maps` is `/mcp/maps` in every call. Run it on the database of each mount as well. There a path starts at the mount, so the row `/x` of a mount at `/data` is `/data/x` in every call. Then clear what the host did not make, in this order:
 
 1. Set each such posture to `none`, with `fs.set_posture(path, "none", authority=system)`. `revoke` does not take a posture. Do this first, since a posture of `read_write` lets any caller grant again. The posture stays there at `none`, so set it again if you open that path later.
 2. Revoke each such grant, with `fs.revoke(path, principal, authority=system)`.
 3. Run the query again, and repeat until it lists only what the host made.
 
-A root in memory has no such query. Make a new file system, and close it before anyone calls.
+**Then look for files a caller left.** A named caller owns each file it creates. It may read, overwrite and delete that file under any posture, and no grant row says so. A file the host overwrites, edits or moves keeps its owner, so a caller who made `/config/keys.md` while the root was open reads what the host writes there later. This query lists each owned file, and the ones in the trash, which their owner may restore:
+
+```sql
+SELECT path, owner_id, deleted_at IS NOT NULL AS in_trash
+  FROM vfs_entries
+ WHERE owner_id IS NOT NULL
+   AND kind = 'file'
+ ORDER BY path;
+```
+
+Where the host relies on such a path, delete the file as the system. Then remove its copy from the trash, `fs.destroy("/trash/config/keys.md", authority=system)`, and run the query again. Repeat this until the query no longer lists the file, since a path may have several copies in the trash. Then write the file again as the system. A file the system creates has no owner. Run the query on the database of each mount as well: the row `/x` of a mount at `/data` is `/data/x`, and `/trash/data/x` in the trash. Read a file a caller left before you keep it, above all a script or a skill.
+
+A root in memory has neither query. Make a new file system, and close it before anyone calls.
 
 `grants` shows the same rows from Python, for one path and the paths above it, and none beneath it. So this cell is a quick look at the root, `/bin` and `/mcp`, and no check of what lies deeper. `granted_by` names the caller who made the row:
 
@@ -180,7 +194,7 @@ Upgrade every process on a store before you run `rebuild`. A process older than 
 - **You kept the records with the files.** A database mounted beneath a memory root keeps only its files, and VFS warns once when that is the shape.
 - **You chose the engine for the load.** SQLite for a local application, Postgres for long batches and many writers.
 - **You scheduled the retention pass.** `destroy`, run once a day as the system actor beside `rebuild`, removes what has expired from the trash and the kernel's records including the call log, and nothing is removed until it runs.
-- **You closed the root before anyone else used it.** Where it was ever open, you ran the query that lists every grant and posture, set each posture the host did not make to `none`, and revoked each grant it did not make, because both outlive a posture set later at `/`.
+- **You closed the root before anyone else used it.** Where it was ever open, you ran the query that lists every grant and posture, set each posture the host did not make to `none`, and revoked each grant it did not make, because both outlive a posture set later at `/`. You cleared the root before you added a mount, and replaced each file a caller had made at a path the host relies on.
 - **You closed a tool before granting it.** A `"none"` posture at `/bin/<name>` keeps the tool from callers who were granted nothing, and leaves them the shell.
 - **You bounded and isolated connected MCP servers.** You closed `/mcp`, treated server descriptions as peer text, trusted connected servers with reply sizing, and kept the SDK's transport logger above `INFO`.
 - **You rebuild after an upgrade.** Until the rebuild publishes, a `grep` that reads the index may answer `unavailable`.
