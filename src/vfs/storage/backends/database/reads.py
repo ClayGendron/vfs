@@ -145,6 +145,10 @@ _ENTRY_ROW_DEFAULTS: Final[dict[str, Any]] = {
     name: field.default for name, field in EntryRow.model_fields.items() if field.default is not PydanticUndefined
 }
 
+# Binds the body-join guard may add to a point read; past it the join is unguarded, and a hidden
+# body is fetched and dropped here rather than kept in the database.
+_BODY_GUARD_BINDS: Final = 256
+
 
 # ---------------------------------------------------------------------------
 # Projection
@@ -1230,7 +1234,7 @@ def _read_body_guard(
         return None, 0
     owner_ids = sorted(arm.owner for arm in read_rights.owner_arms)
     binds = len(bodies) * (1 + len(covered) + len(owner_ids))
-    if binds > min(256, membership_budget // 4) or path_count + binds > membership_budget:
+    if binds > min(_BODY_GUARD_BINDS, membership_budget // 4) or path_count + binds > membership_budget:
         return None, 0
     return body_join_guard(entry, read_rights.need, covered, owner_ids, profile), binds
 

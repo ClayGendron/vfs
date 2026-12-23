@@ -262,7 +262,7 @@ def decode_summary(blob: bytes) -> BlockSummary:
 
 
 class LexicalBuilder(Protocol):
-    """The builder contract the engine implements (and the oracle mirrors).
+    """The builder contract the engine implements.
 
     ``add_docs`` takes ``(chunk_id, content)`` pairs in strictly increasing
     id order and returns each document's token count; ``finish`` fixes
@@ -273,6 +273,10 @@ class LexicalBuilder(Protocol):
     order; ``finish_under`` fixes the block maxima under another corpus's
     mean length and one idf per vocabulary term instead, refuses a list of
     another length, and answers the fed documents' own count and length.
+
+    ``next_df_rows`` and ``next_block_rows`` are the drains the build
+    calls: the two batch drains with the epoch leading each row, held
+    equal to them by a parity test. The oracle mirrors all but these two.
     """
 
     def add_docs(self, docs: list[tuple[int, str]]) -> list[int]: ...
@@ -285,7 +289,13 @@ class LexicalBuilder(Protocol):
 
     def next_df_batch(self, row_cap: int) -> list[tuple[str, int, float, float, bytes]] | None: ...
 
+    def next_df_rows(self, epoch: int, row_cap: int) -> list[tuple[int, str, int, float, float, bytes]] | None: ...
+
     def next_batch(self, row_cap: int) -> list[tuple[str, int, int, bytes, bytes, bytes]] | None: ...
+
+    def next_block_rows(
+        self, epoch: int, row_cap: int
+    ) -> list[tuple[int, str, int, int, bytes, bytes, bytes]] | None: ...
 
 
 def lexical_builder() -> LexicalBuilder:

@@ -1567,6 +1567,11 @@
     "statements": [
       "UPDATE",
       "SELECT",
+      "DELETE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
       "DELETE"
     ]
   },

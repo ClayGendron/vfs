@@ -1391,11 +1391,10 @@ async def _drained(
     session: AsyncSession, tables: VFSTables, epoch: int, executor: Executor, builder: LexicalBuilder
 ) -> None:
     """The finished builder's summary rows, then its block rows, written under *epoch* in row-bounded inserts."""
-    native: Any = builder
-    drain_df = partial(native.next_df_rows, epoch, _LEXICAL_INSERT_ROWS)
+    drain_df = partial(builder.next_df_rows, epoch, _LEXICAL_INSERT_ROWS)
     while (summaries := await call_offloaded(executor, drain_df)) is not None:
         await bulk_insert_tuples(session, tables.lex_df, _DF_COLUMNS, summaries)
-    drain_blocks = partial(native.next_block_rows, epoch, _LEXICAL_INSERT_ROWS)
+    drain_blocks = partial(builder.next_block_rows, epoch, _LEXICAL_INSERT_ROWS)
     while (blocks := await call_offloaded(executor, drain_blocks)) is not None:
         await bulk_insert_tuples(session, tables.lex_postings, _BLOCK_COLUMNS, blocks)
 

@@ -4,9 +4,13 @@ Every verb resolves its authority here, inside its own transaction: the
 stamps of the subjects and the groups the cache knows them to be in (one
 chunked read) and the relabels in flight (one read of a table that is
 normally empty), then — only when the cache misses — the subjects' group
-closures (one chunked statement per nesting level), every grant row
-naming a subject or one of its groups, the root posture row, and the
-posture rows whose relabel is still in flight. A cached compile is good
+closures, every grant row naming a subject or one of its groups, the
+root posture row, and the posture rows whose relabel is still in flight.
+The closures are the subjects' rows of ``vfs_principal_closure``, which
+the membership verbs keep, read whole in one statement whatever the
+nesting; that statement also looks for a membership the closure lacks,
+and only then, or under a budget too tight for it, are the memberships
+walked, one chunked statement per nesting level. A cached compile is good
 while no write has stamped one of its ids and the same relabels stand:
 a grant retires its grantee's compile, a membership write its member's,
 and a posture change nobody's — the labels decide — except for the span
@@ -42,8 +46,11 @@ source, the pushdown is the three-seek join to the visible entries: the
 everyone leg through the ``(everyone_level, path)`` index, the caller's
 pieces as sorted path ranges in one bound value joined to the ``path``
 index, and the owner floor through ``owner_id``
-(:mod:`~vfs.storage.backends.database.ranges`). Elsewhere, and on the
-vector leg, it is a literal OR of the same terms — the everyone level,
+(:mod:`~vfs.storage.backends.database.ranges`). On Postgres one named
+caller of more than :data:`SENT_RANGES` open ranges is not sent them:
+the statement reads its grants itself, through the closure. Where no
+range source is declared, and on the vector leg, it is a literal OR of
+the same terms — the everyone level,
 ``path = p`` for an exact path, ``lo < path < hi`` for an open range,
 each bound through the path column's type so every engine compares
 bytewise; a fan too wide for a statement splits into clauses the way
@@ -178,7 +185,7 @@ from vfs.storage.grants import (
 from vfs.storage.request_keys import plain
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from sqlalchemy import CTE, Column, ColumnElement, FromClause, Select, Subquery, Table
     from sqlalchemy.engine import CursorResult, RowMapping
@@ -222,6 +229,13 @@ the system actor needs no grant, and anonymous holds only the posture."""
 # Pieces per owner-arm unit: each is at most two binds and one OR level deep.
 _OWNER_PIECES_PER_UNIT: Final = 50
 
+# Pieces an owner's road check spells out as terms; past it they ride the range source, where the engine has one.
+_OWNER_PIECES_SPELLED: Final = 10
+
+# Unprobed grant roots a road check reads all at once; past it one root per candidate is read first,
+# and the rest only for a candidate whose root is a dangling grant.
+_ROOTS_PROBED_WHOLE: Final = 32
+
 # Subtree rows read per page when a subtree mutation must check each row.
 _SUBTREE_PAGE: Final = 1_000
 
@@ -239,7 +253,8 @@ _SPAN_ESTIMATE: Final = _SPAN_OVERHEAD + 64
 _FULL_PIECES: Final = Pieces((ROOT,), ((ROOT, "0"),))
 _MAX_RANK: Final = max(LEVEL_RANK.values())
 
-# Session flag set by authorized.fenced so gate posture reads can be watched and shared with labels_for.
+# The session.info key authorized.fenced marks an attempt with: a marked gate's posture reads are watched and
+# shared with labels_for, and an unmarked gate reads no opening revision.
 _FENCED_KEY: Final = "vfs_fenced"
 
 # Table.info keys for cached statement/alias objects released automatically with their VFSTables family.
@@ -517,9 +532,13 @@ async def resolve_authority(
 
     A held entry is revalidated by its own ids' stamps and the relabel
     marks in one statement, reading one consistent snapshot. On a miss
-    the subjects' closures are walked per member and never pooled: a
-    member's groups are that member's own, and the meet across members
-    runs after each member's union is finished. Only the rows naming the
+    each subject's groups are its rows of ``vfs_principal_closure``, read
+    in one statement whatever the nesting and never pooled: a member's
+    groups are that member's own, and the meet across members runs after
+    each member's union is finished. The rows are trusted, except that a
+    membership they lack sends the call to a walk over the memberships,
+    as a budget too tight for the one statement does. The walk alone holds
+    the depth bound and refuses past it. Only the rows naming the
     subjects and their groups are read — the everyone rows live on the
     entry rows — plus the root posture row, which the anonymous refusal
     judges, and the posture rows still being relabelled, which compile
@@ -1062,7 +1081,7 @@ class Visibility:
         entry, budget = self._tables.entry, self._membership_budget
         side: Literal["live", "newest_deleted"] = "newest_deleted" if trashed else "live"
         all_unprobed = {root for roots in pending.values() for root in roots}
-        if len(all_unprobed) <= 32:
+        if len(all_unprobed) <= _ROOTS_PROBED_WHOLE:
             probe: set[str] = all_unprobed
         else:
             probe = set()
@@ -1078,7 +1097,7 @@ class Visibility:
         for root in present:
             found.update(ancestor for ancestor in ancestors_and_self(root)[1:] if ancestor in candidates)
 
-        if len(all_unprobed) > 32:
+        if len(all_unprobed) > _ROOTS_PROBED_WHOLE:
             fallback = {
                 root
                 for candidate, roots in pending.items()
@@ -1680,8 +1699,8 @@ async def add_member_rows(
     if (refusal := membership_refusal("add_member", group, member, authority)) is not None:
         return refused("add_member", refusal)
     revision = await bump_revision(session, tables)
-    above = await _walk(session, tables, profile, membership_budget, group, upward=True)
-    below = await _walk(session, tables, profile, membership_budget, member, upward=False)
+    above = await _walk(session, tables, profile, membership_budget, [group], upward=True, bound=MAX_GROUP_DEPTH)
+    below = await _walk(session, tables, profile, membership_budget, [member], upward=False, bound=MAX_GROUP_DEPTH)
     if member == group or member in above.reached:
         detail = f"adding {member} to {group} would make the group nesting cyclic"
         return refused("add_member", classified(ErrorKind.authority_budget, detail=detail))
@@ -1733,11 +1752,16 @@ async def remove_member_rows(
 ) -> Grants:
     """Remove *member*'s direct membership of *group* — the system actor only; a missing row is a warning.
 
-    A removed row stamps *member*, as ``add_member`` does, and rebuilds
-    ``vfs_principal_closure`` for *member* and its descendants inside the same
-    transaction so diamond paths stay intact. A closure that cannot be
-    recomputed, past the depth bound, refuses the removal, so the
-    transaction rolls back with the rows it deleted.
+    A removed row stamps *member*, as ``add_member`` does, and recomputes
+    in the same transaction the ``vfs_principal_closure`` pairs the row can
+    have supported: *member* and all beneath it, each with *group* and all
+    above it. Every other pair stands unwritten. A row already missing is
+    answered with the warning, and those pairs are recomputed all the same:
+    reads trust the closure, so a pair the memberships no longer support
+    would keep the member the group's rights with no verb to end them.
+    A removal is never refused for depth: taking an edge out can lengthen
+    the shortest road between the groups that stay past the bound
+    ``add_member`` holds, and a member must still be able to leave.
     """
     if (refusal := membership_refusal("remove_member", group, member, authority)) is not None:
         return refused("remove_member", refusal)
@@ -1749,7 +1773,11 @@ async def remove_member_rows(
             delete(memberships).where(memberships.c.principal_id == member, memberships.c.group_id == group)
         ),
     )
+    cleared = await _recompute_closure_pairs(session, tables, profile, membership_budget, member=member, group=group)
     if removed.rowcount == 0:
+        # A compile made from a pair just cleared is retired by the stamp, as a removal's is.
+        if cleared:
+            await stamp_principals(session, tables, [member], revision)
         fact = classified(
             ErrorKind.not_found,
             severity=Severity.warning,
@@ -1757,8 +1785,6 @@ async def remove_member_rows(
             data={"group_id": group, "principal_id": member},
         )
         return Grants(ops=("remove_member",), errors=[fact])
-    if (refusal := await _rebuild_member_closures(session, tables, profile, membership_budget, member)) is not None:
-        return refused("remove_member", refusal)
     await stamp_principals(session, tables, [member], revision)
     change = RightsChange(
         verb="remove_member",
@@ -1826,28 +1852,46 @@ async def _insert_closure_rows(
         await session.execute(insert(closure), list(chunk))
 
 
-async def _rebuild_member_closures(
+async def _recompute_closure_pairs(
     session: AsyncSession,
     tables: VFSTables,
     profile: DialectProfile,
     budget: int,
+    *,
     member: str,
-) -> ResultError | None:
-    """Recompute ``vfs_principal_closure`` for *member* and every descendant currently reaching it.
+    group: str,
+) -> bool:
+    """Recompute the ``vfs_principal_closure`` pairs a membership of *member* in *group* can support.
 
-    The refusal of the recomputation is returned, and the caller refuses the write with it.
+    Those are *member* and all beneath it, each paired with *group* and all
+    above it. They are cleared, and a pair another road still supports is
+    written back. Who stands beneath *member* and what stands above *group*
+    are each taken from the closure and from the memberships both: a pair is
+    written for whoever the memberships reached at the time, so one that
+    only one of the two still knows is cleared too. Neither side depends on
+    the membership itself, so the call may follow its delete. The answer is
+    whether any pair stood to be cleared.
     """
     closure = tables.principal_closure
-    reaching = select(closure.c.member_id).where(closure.c.ancestor_id == member)
-    cleared = delete(closure).where(or_(closure.c.member_id == member, closure.c.member_id.in_(reaching)))
-    gone = await session.execute(cleared.returning(closure.c.member_id))
-    affected = sorted({member, *map(str, gone.scalars())})
-    recomputed = await _closures(session, tables, profile, budget, affected)
-    if isinstance(recomputed, ResultError):
-        return recomputed
-    fresh_rows = [{"member_id": mid, "ancestor_id": anc} for mid, ancestors in recomputed.items() for anc in ancestors]
-    await _insert_closure_rows(session, tables, profile, budget, fresh_rows)
-    return None
+    beneath = await session.execute(select(closure.c.member_id).where(closure.c.ancestor_id == member))
+    above = await session.execute(select(closure.c.ancestor_id).where(closure.c.member_id == group))
+    stored = {member, *map(str, beneath.scalars())}
+    below = await _walk(session, tables, profile, budget, stored, upward=False, bound=None)
+    members = sorted(stored | below.reached)
+    member_of, _ = await _climb(session, tables, profile, budget, [*members, group], bound=None)
+    ancestors = {group, *map(str, above.scalars()), *_reach(member_of, group)}
+    cleared = False
+    # Both lists share one statement's budget; the ancestors take at most half of it.
+    for upper in chunked(sorted(ancestors), max(1, budget // 2)):
+        for lower in chunked(members, budget - len(upper)):
+            pairs = and_(
+                membership(closure.c.member_id, lower, profile), membership(closure.c.ancestor_id, upper, profile)
+            )
+            gone = cast("CursorResult[Any]", await session.execute(delete(closure).where(pairs)))
+            cleared = cleared or gone.rowcount > 0
+    kept = [{"member_id": mid, "ancestor_id": anc} for mid in members for anc in _reach(member_of, mid) & ancestors]
+    await _insert_closure_rows(session, tables, profile, budget, kept)
+    return cleared
 
 
 async def _opened_and_closures(
@@ -1990,6 +2034,27 @@ async def _closures(
     session: AsyncSession, tables: VFSTables, profile: DialectProfile, membership_budget: int, subjects: Sequence[str]
 ) -> dict[str, frozenset[str]] | ResultError:
     """Each subject's full group set: one chunked statement per nesting level, refused past the bound."""
+    member_of, whole = await _climb(session, tables, profile, membership_budget, subjects, bound=MAX_GROUP_DEPTH)
+    if not whole:
+        detail = f"group nesting deeper than {MAX_GROUP_DEPTH}; the membership rows break their bound"
+        return classified(ErrorKind.authority_budget, detail=detail)
+    return {sub: frozenset(_reach(member_of, sub)) for sub in subjects}
+
+
+async def _climb(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    subjects: Sequence[str],
+    *,
+    bound: int | None,
+) -> tuple[dict[str, set[str]], bool]:
+    """The direct groups of *subjects* and of every group above them, and whether *bound* let it end.
+
+    One chunked statement per nesting level. With no *bound* the climb
+    always ends: no group is read twice, so a cycle stops it too.
+    """
     member_of: dict[str, set[str]] = {}
     frontier, seen, depth = set(subjects), set(subjects), 0
     while frontier:
@@ -1997,13 +2062,12 @@ async def _closures(
         for principal, groups in found.items():
             member_of.setdefault(principal, set()).update(groups)
         reached = {group for principal in frontier for group in found.get(principal, ())} - seen
-        if reached and depth >= MAX_GROUP_DEPTH:
-            detail = f"group nesting deeper than {MAX_GROUP_DEPTH}; the membership rows break their bound"
-            return classified(ErrorKind.authority_budget, detail=detail)
+        if reached and bound is not None and depth >= bound:
+            return member_of, False
         depth += 1
         seen |= reached
         frontier = reached
-    return {sub: frozenset(_reach(member_of, sub)) for sub in subjects}
+    return member_of, True
 
 
 async def _groups_of(
@@ -2155,7 +2219,7 @@ async def _owned_beneath(
     base = and_(row.c.owner_id == owner, tombstone_side(row, trashed=trashed))
     if found == _FULL_PIECES:
         return await _beneath(session, entry, profile, max(1, membership_budget - 3), row, [base], candidates)
-    if profile.range_source is not None and len(found.points) + len(found.opens) > 10:
+    if profile.range_source is not None and len(found.points) + len(found.opens) > _OWNER_PIECES_SPELLED:
         pred, pred_binds = in_pieces_counted(row.c.path, found, profile)
         test = and_(base, pred)
         return await _beneath(
@@ -2342,7 +2406,7 @@ async def _own_ids(
 
 
 class _Walk(NamedTuple):
-    """A bounded membership walk from one principal: what it reached and how deep it went."""
+    """A membership walk: the principals it reached beyond its starts, and how deep it went."""
 
     reached: set[str]
     depth: int
@@ -2353,11 +2417,17 @@ async def _walk(
     tables: VFSTables,
     profile: DialectProfile,
     membership_budget: int,
-    start: str,
+    starts: Collection[str],
     *,
     upward: bool,
+    bound: int | None,
 ) -> _Walk:
-    """Walk memberships up (the groups *start* is in) or down (the members *start* has), one level per statement."""
+    """Walk memberships up (the groups *starts* are in) or down (the members they have), one level per statement.
+
+    With a *bound* the walk stops one level past it, which is enough to
+    see it broken. With none it ends where the nesting does: no principal
+    is read twice, so a cycle stops it too.
+    """
     memberships = tables.memberships
     source, target = (
         (memberships.c.principal_id, memberships.c.group_id)
@@ -2365,15 +2435,17 @@ async def _walk(
         else (memberships.c.group_id, memberships.c.principal_id)
     )
     reached: set[str] = set()
-    frontier, depth = {start}, 0
-    while frontier and depth <= MAX_GROUP_DEPTH:
+    known = set(starts)
+    frontier, depth = set(starts), 0
+    while frontier and (bound is None or depth <= bound):
         nxt: set[str] = set()
         for chunk in chunked(sorted(frontier), membership_budget):
             nxt.update((await session.execute(select(target).where(membership(source, chunk, profile)))).scalars())
-        nxt -= reached | {start}
+        nxt -= known
         if not nxt:
             break
         depth += 1
         reached |= nxt
+        known |= nxt
         frontier = nxt
     return _Walk(reached, depth)

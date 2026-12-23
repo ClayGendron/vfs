@@ -2,8 +2,8 @@
 
 Nothing here ships. Each module is a readable, deliberately simple
 twin of one engine surface — the posting builder and codec, the
-tokenizer, lexical builder and BM25 scorer, the gram gate, the
-matcher — kept only where a parity test reads it. The oracles import
+tokenizer, lexical builder and BM25 scorer, the hashing embedder, the
+gram gate, the matcher — kept only where a parity test reads it. The oracles import
 the product's data model (``ScoreBlock``, ``fold_content`` …) but
 never ``vfs.native``: an oracle that dispatched to the engine would
 referee nothing. An oracle may instead compose the seam's own verbs,

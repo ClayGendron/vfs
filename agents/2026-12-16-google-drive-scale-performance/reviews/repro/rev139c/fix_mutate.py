@@ -1,6 +1,7 @@
-import os, shutil, subprocess, sys
-W = "/tmp/claude-0/s/369549116152/scratchpad/wt/pr139"
-M = "/tmp/claude-0/s/369549116152/scratchpad/agents/fix139w/mut"
+import os, shutil, subprocess, sys, tempfile
+from pathlib import Path
+W = str(Path(__file__).resolve().parents[5])  # the checkout this file sits in
+M = tempfile.mkdtemp(prefix="fix_mutate-")
 MUT = {
  "M6": ("    if arms == 1 or site.profile.range_source is None:\n        return 1\n", "    if arms == 1:\n        return 1\n", "generic_floor_sends"),
  "M11": ("    if types + len(near_ids) + len(far_ids) <= site.membership_budget:\n", "    if len(near_ids) + len(far_ids) <= site.membership_budget:\n", "induced_fetch_counts"),

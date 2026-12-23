@@ -101,6 +101,7 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import CursorResult
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from vfs.models.postings import PostingsBuilder
     from vfs.models.rows import VFSTables
     from vfs.storage.backends.database.dialects import DialectProfile
 
@@ -142,7 +143,9 @@ CHUNK_SLICE_ENTRIES: Final = 256
 # within a factor of four on both; past it an entry is a slice of one.
 CHUNK_SLICE_BYTES: Final = 1 << 20
 
-_SCAN_YIELD_ROWS: Final = 1_024
+# The build scan's rows carry whole bodies and a page is held at once, before the extract budget
+# meters it: a page is at most this many rows times the largest indexable body.
+_SCAN_YIELD_ROWS: Final = 256
 _POSTING_COLUMNS: Final = ("epoch", "gram_key", "postings", "encoding", "doc_count", "byte_size")
 
 
@@ -841,7 +844,7 @@ def _doc_size(doc: tuple[int, str]) -> int:
     return len(content)
 
 
-def _feed_docs(builder: Any, batch: list[tuple[int, str]]) -> None:
+def _feed_docs(builder: PostingsBuilder, batch: list[tuple[int, str]]) -> None:
     """Fold and feed one extract batch — the build's CPU, off the loop."""
     try:
         builder.add_raw_docs(batch)
@@ -899,8 +902,7 @@ async def _post_epoch(
     final = batcher.flush()
     if final is not None:
         await call_offloaded(executor, partial(_feed_docs, builder, final))
-    native: Any = builder
-    drain = partial(native.next_posting_rows, epoch, ENCODING_DELTA_VARINT, _POSTING_BATCH_BYTES)
+    drain = partial(builder.next_posting_rows, epoch, ENCODING_DELTA_VARINT, _POSTING_BATCH_BYTES)
     while (drained := await call_offloaded(executor, drain)) is not None:
         await bulk_insert_tuples(session, tables.posting_list, _POSTING_COLUMNS, drained)
     return covered

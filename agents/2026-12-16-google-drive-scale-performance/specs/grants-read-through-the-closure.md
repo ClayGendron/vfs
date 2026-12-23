@@ -55,7 +55,7 @@ A statement takes the closure path when all of these hold, and the bound path of
 - The caller's open ranges number more than `INLINE_OPENS` (8, the base's constant, which the base also applies to the open ranges alone). At or under it the base's statement is kept as it is: its bound values are under 300 bytes and it reads no extra block.
 - The caller's final rights are the rows restated by three small sets the resolver keeps as it builds them: `widened` (what a posture change in flight adds at this rung), `sealed` (the sealed `/tmp`) and `joined` (the session folder, added after the seal). The statement's law is `((in the rows OR in widened) AND NOT in sealed) OR in joined`, which is the resolver's own order of operations, and each set is bound as pieces beside the closure read. When any of the three holds more than 8 open ranges, or the joined set is not wholly inside the sealed one, the statement takes the bound path.
 - The caller owns by the plain rule: one owner arm, of the subject, over the root.
-- The closure rows the resolver read name the subject's principals. The resolver compares the stored closure with its own walk of the membership rows in the same snapshot, and a caller whose stored closure differs takes the bound path.
+- The closure rows the resolver read name the subject's principals. The statement that reads those rows also looks for a membership they lack, in the same snapshot: a direct membership of the subject, or a membership of one of its stored groups, whose pair is not in the closure. A caller with such a gap is resolved by a walk over the memberships and takes the bound path. The check does not look the other way. A closure row that no membership supports is not found, and it grants what its group holds; the closure is trusted there. Only a change made outside the membership verbs leaves such a row, and `remove_member` on the missing membership clears it. `remove_member` clears a pair where the closure or the memberships still connect the group left to the group above it: where SQL deleted both the membership and the closure pair of a nesting, leaving the lower group keeps the member's pair with the upper one, and `remove_member` on the member and the upper group clears it.
 
 A scope the caller's grants cover whole takes no rights term at all, as on the base.
 
@@ -82,7 +82,7 @@ The resolver, the resolved rights and the rights cache stay as the base has them
 
 ### What a rights change costs
 
-`grant`, `revoke`, `add_member` and `remove_member` write what the base writes: the grant or closure rows, the principals' stamps and the history row, in the caller's transaction. No task is queued and nothing is written per member of a group.
+`grant`, `revoke`, `add_member` and `remove_member` write what the base writes: the grant or closure rows, the principals' stamps and the history row, in the caller's transaction. No task is queued. A grant or a revoke writes nothing per member of a group. A membership change does where a group is nested: `add_member` writes one closure row for each pair of a principal at or beneath the member and a group at or above the one joined, and `remove_member` clears the same pairs and writes back those another path still supports. A person joining or leaving a group is one row for each group at or above it; a nested group joining or leaving is that many for the group and for every principal beneath it. No other closure row is written. `remove_member` still reads the memberships of everyone beneath the member and of every group above them, to tell which pairs survive.
 
 ### The schema, inside format 42
 
@@ -252,7 +252,7 @@ Decisions 11 and 12 were built in `568bdc2f` and removed in `62ffabd2`: on the b
 
 ## What is kept from the stored-rows change
 
-- `vfs_principal_closure`, its writers in `add_member` and `remove_member`, and the one delete that clears a removed member's rows.
+- `vfs_principal_closure`, its writers in `add_member` and `remove_member`, and the delete that clears the pairs a removed membership can have supported.
 - The cold resolution folded into 6 statements.
 - The pin of the visible-corpus aggregate to the documents' entry index on SQLite, and the fence that makes Postgres drive the entries from the caller's rows.
 - Every test of the stored-rows change that pins a verb's answer, re-aimed at the closure path.
