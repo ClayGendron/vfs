@@ -864,11 +864,14 @@ def _beside_spans_stmt(
 
     Each of the caller's own files lends its own interval, sought through
     the owner's index, so no file between two it owns lends a number. A
-    trashed file lends none, wherever it was numbered: no span holds its
-    numbers, so nothing else would cut them. The merge folds the files
-    whose numbers are adjacent into one run, so the rows received follow
-    the runs and the rows read the files. ``None`` when the caller holds
-    neither, so no statement is issued.
+    trashed file lends none, wherever it was numbered, and a file a later
+    delta indexed again lends that delta's numbers and none before them:
+    no span holds a file here, so nothing else would cut its stale ones.
+    Beside a delta the later rows are sought by the file, one seek a
+    range row. The merge folds the files whose numbers are adjacent into
+    one run, so the rows received follow the runs and the rows read the
+    files. ``None`` when the caller holds neither, so no statement is
+    issued.
 
     The cost is linear in the caller's own files outside its spans: each
     is read, and where hidden files interleave them in path order each is
@@ -887,8 +890,13 @@ def _beside_spans_stmt(
             grouped.setdefault(owned, []).append(owner)
     on_own = and_(ranges.c.entry_id == entry.c.entry_id, *_in_live(ranges.c.epoch, live, profile))
     kind = case((ranges.c.epoch == live[0], literal(_ADDED)), else_=literal(_DELTA))
+    newer = ranges.alias("own_newer")
+    again = (newer.c.entry_id == ranges.c.entry_id, newer.c.epoch > ranges.c.epoch)
+    superseded = select(literal(1)).where(*again, *_in_live(newer.c.epoch, live, profile)).correlate(ranges).exists()
     for owned, owners in grouped.items():
         conds: list[ColumnElement[bool]] = [one_of(entry.c.owner_id, owners, profile), entry.c.deleted_at.is_(None)]
+        if len(live) > 1:
+            conds.append(not_(superseded))
         if read is not None:
             conds.append(not_(in_restated_grants(entry.c.path, read, profile)[0]))
         elif span_pieces.points or span_pieces.opens:

@@ -3410,6 +3410,44 @@ async def test_a_callers_own_trashed_files_never_crowd_its_answer(
         assert len(found.rows) == 10 and all(path.startswith("/drop/a") for path in _paths(found)), _paths(found)
 
 
+@pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
+@pytest.mark.parametrize("indexed", ["rebuilt", "in_a_delta"])
+@pytest.mark.parametrize("posture", ["default", "none"])
+async def test_a_callers_own_overwritten_files_never_crowd_its_answer(
+    env_var: str | None, posture: str, indexed: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: the reach adding every number an owned file ever had in the live set, the ones an overwrite replaced too.
+
+    bob owns twelve weak matches in ``/drop`` and sixty strong ones in ``/drop/m``, numbered by the rebuild or by
+    a partial pass after it. He overwrites the strong ones with text that does not match, and a partial pass
+    posts it. He is answered ten rows and no truncation, in a store nobody configured and in one where he reads
+    only what he owns.
+    """
+    monkeypatch.setattr(search_module, "FUSION_K", _SMALL_WINDOW)
+    async with _engine_leg(env_var) as storage:
+        if posture == "none":
+            assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+            granted = await storage.grant(path=Path("/drop"), principal="bob", level="read_write", authority=SYSTEM)
+            assert granted.success is True, granted.errors
+        mine = [Entry(path=Path(f"/drop/a{n:02d}.txt"), content=_WEAK) for n in range(12)]
+        crowd = [Entry(path=Path(f"/drop/m/f{n:03d}.txt"), content=_STRONG) for n in range(_CROWD)]
+        assert (await storage.write(entries=mine, parents=True, authority=BOB)).success is True
+        if indexed == "in_a_delta":
+            assert (await storage.rebuild()).success is True
+        assert (await storage.write(entries=crowd, parents=True, authority=BOB)).success is True
+        if posture == "none":
+            assert (await storage.revoke(path=Path("/drop"), principal="bob", authority=SYSTEM)).success is True
+        assert (await (storage.rebuild() if indexed == "rebuilt" else storage.refresh())).success is True
+        replaced = [Entry(path=entry.path, content=f"bravo {n}\n") for n, entry in enumerate(crowd)]
+        overwritten = await storage.write(entries=replaced, authority=BOB)
+        assert overwritten.success is True, overwritten.errors
+        assert (await storage.refresh()).success is True
+        found = await storage.search(query="alpha", limit=10, authority=BOB)
+        assert found.success is True, found.errors
+        assert [e.data for e in found.errors if e.kind == ErrorKind.truncated] == []
+        assert len(found.rows) == 10 and all(path.startswith("/drop/a") for path in _paths(found)), _paths(found)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("env_var", [None, *ENGINE_LEGS])
 async def test_a_rename_inside_a_callers_folder_sends_its_reach_the_same_rows_however_many_files_moved(
