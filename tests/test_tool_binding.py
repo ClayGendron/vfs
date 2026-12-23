@@ -790,3 +790,37 @@ def test_part6_review_regressions() -> None:
     for bad in ("=", "====", "a", "aGk==", "aGl=", "aGl", "a-b+", "aGk\n", "aGké", "ab=c"):
         ref_b = bind_words(t_b64, ["--d", bad], stdin_connected=False)
         assert isinstance(ref_b, BindRefusal), bad
+
+
+def test_each_word_that_opens_an_object_or_an_array_is_handed_over_once_before_it_is_parsed() -> None:
+    """Mutant: hand over a scalar, a text or a word no type admits, or one word once for each member of an enum."""
+    schema = {
+        "properties": {
+            "text": {"type": "string"},
+            "whole": {"type": "object"},
+            "scalar": {"type": ["string", "integer"]},
+            "either": {"type": ["string", "array"]},
+            "pick": {"enum": ["[]", {"a": 1}, {"a": 2}, [3]]},
+            "rows": {"type": "array", "items": {"type": "array"}},
+        },
+    }
+    table = BindingTable.from_schema("t", schema)
+    seen: list[str] = []
+    words = ["--text=[1]", '--whole= {"k":1}', "--scalar=[2]", "--either=[5]", "--pick=[3]", "--rows=[4]", "--rows=[]"]
+    bound = bind_words(table, words, stdin_connected=False, before_parse=seen.append)
+    assert isinstance(bound, BoundWords)
+    assert bound.values == {
+        "text": "[1]",
+        "whole": {"k": 1},
+        "scalar": "[2]",
+        "either": [5],
+        "pick": [3],
+        "rows": [[4], []],
+    }
+    assert seen == [' {"k":1}', "[5]", "[3]", "[4]", "[]"]
+
+    seen.clear()
+    for word in ("7", "null", "not json"):
+        bind_words(table, ["--whole", word], stdin_connected=False, before_parse=seen.append)
+    assert isinstance(bind_words(table, ["--pick", "[]"], stdin_connected=False, before_parse=seen.append), BoundWords)
+    assert seen == []

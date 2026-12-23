@@ -357,6 +357,7 @@ async def answer_bin_takes_stdin(
         places=places,
         default_deadline_ms=default_deadline_ms,
         logger=_tools_log,
+        check_budget=TOOL_CHECK_BYTES,
     )
 
 

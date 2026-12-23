@@ -215,11 +215,8 @@ def json_text_is_over_check_budget(text: str, check_budget: int) -> bool:
     never too many, so text that passes is still weighed value by value once it is parsed.
     A string left open holds the rest of the text, which the parser refuses, so the time is linear in any text.
     """
-    fits = check_budget // (_VALUE_ERRORS_BYTES + _VALUE_COPY_BYTES)
-    if len(text) <= fits:
-        return False
-    marks = _JSON_STRING.sub("", text)
-    return max(marks.count(","), marks.count("[") + marks.count("{") - 1) > fits
+    fits = _values_that_fit(check_budget)
+    return len(text) > fits and _values_told(text) > fits
 
 
 async def words_take_stdin_checked(
@@ -232,18 +229,23 @@ async def words_take_stdin_checked(
     places: ToolPlaces | None,
     default_deadline_ms: int,
     logger: logging.Logger,
+    check_budget: int | None = None,
 ) -> bool:
-    """Check whether *words* consume connected ``stdin``, enforcing *input_budget* and offloading large inputs."""
+    """Check whether *words* consume connected ``stdin``, enforcing *input_budget* and offloading large inputs.
+
+    Words whose JSON passes a *check_budget* take none: the call that follows refuses them, unparsed here too.
+    """
     words_bytes = total_words_bytes(words)
     if words_bytes is None or words_bytes > input_budget:
         return False
-    if places is not None and (words_bytes >= offload_bytes or len(words) >= offload_values):
-        deadline = Deadline.after(default_deadline_ms / 1000.0)
-        try:
-            return await run_in_tool_thread(places, lambda: words_take_stdin(binding, words), deadline, logger=logger)
-        except TimeoutError:
-            return False
-    return words_take_stdin(binding, words)
+    asks = partial(words_take_stdin, binding, words, before_parse=_word_count(words_bytes, check_budget))
+    try:
+        if places is not None and (words_bytes >= offload_bytes or len(words) >= offload_values):
+            deadline = Deadline.after(default_deadline_ms / 1000.0)
+            return await run_in_tool_thread(places, asks, deadline, logger=logger)
+        return asks()
+    except (TimeoutError, _OverCheckBudgetError):
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -340,7 +342,8 @@ async def prepare_call_input(
 ) -> PreparedCallInput | Run:
     """Bind words, connected ``stdin``, and ``@path`` reads into :class:`PreparedCallInput` or a refusal ``Run``.
 
-    With a *check_budget*, connected JSON for one parameter is refused unparsed where its values alone pass it.
+    With a *check_budget*, JSON for one parameter, connected or in the words, is refused unparsed where its
+    values alone pass it. The words of one call share the budget.
     """
     if arguments is not None:
         if stdin is not None:
@@ -360,19 +363,18 @@ async def prepare_call_input(
         (lambda _exc: unsent_timeout_run(face)) if unsent_timeout else partial(timeout_run, table.tool_name, face)
     )
 
-    if not is_json_text_word and (words_bytes >= offload_bytes or len(words) >= offload_values):
-        deadline = deadline or Deadline.after(timeout_seconds)
-        try:
-            bound = await run_in_tool_thread(
-                places,
-                partial(bind_words, table, words, stdin_connected=stdin is not None),
-                deadline,
-                logger=logger,
-            )
-        except TimeoutError as exc:
-            return on_timeout(exc)
-    else:
-        bound = bind_words(table, words, stdin_connected=stdin is not None)
+    before_parse = _word_count(words_bytes, check_budget)
+    binds = partial(bind_words, table, words, stdin_connected=stdin is not None, before_parse=before_parse)
+    try:
+        if not is_json_text_word and (words_bytes >= offload_bytes or len(words) >= offload_values):
+            deadline = deadline or Deadline.after(timeout_seconds)
+            bound = await run_in_tool_thread(places, binds, deadline, logger=logger)
+        else:
+            bound = binds()
+    except TimeoutError as exc:
+        return on_timeout(exc)
+    except _OverCheckBudgetError as exc:
+        return check_budget_run(table.tool_name, face, exc.check_budget)
 
     if isinstance(bound, BindRefusal):
         return bind_refusal_run(face, bound)
@@ -477,6 +479,43 @@ class _WalkFrame(NamedTuple):
     entries: Iterator[tuple[Any, Any]]
     is_dict: bool
     keys_bytes: int
+
+
+class _OverCheckBudgetError(Exception):
+    """The words of one call hold too many JSON values for *check_budget*, raised before the last is parsed."""
+
+    def __init__(self, check_budget: int) -> None:
+        super().__init__(check_budget)
+        self.check_budget = check_budget
+
+
+def _values_that_fit(check_budget: int) -> int:
+    """Return how many of the lightest values *check_budget* admits."""
+    return check_budget // (_VALUE_ERRORS_BYTES + _VALUE_COPY_BYTES)
+
+
+def _values_told(text: str) -> int:
+    """Return how many values JSON *text* holds at the least, told from the marks outside its strings."""
+    marks = _JSON_STRING.sub("", text)
+    return max(marks.count(","), marks.count("[") + marks.count("{") - 1)
+
+
+def _word_count(words_bytes: int, check_budget: int | None) -> Callable[[str], None] | None:
+    """Return a count, shared by one call's words, of the values in each that is about to be parsed.
+
+    It raises :class:`_OverCheckBudgetError` at the word that passes *check_budget*. ``None`` counts nothing:
+    there is no budget, or *words_bytes*, the size of all the words, is too small to pass it.
+    """
+    if check_budget is None or words_bytes <= (left := _values_that_fit(check_budget)):
+        return None
+
+    def count(word: str) -> None:
+        nonlocal left
+        left -= _values_told(word)
+        if left < 0:
+            raise _OverCheckBudgetError(check_budget)
+
+    return count
 
 
 def _text_bytes(text: str) -> int:
