@@ -134,8 +134,8 @@ When that caller is the system actor, every call that passes no authority passes
 
 | Error | Meaning |
 |---|---|
-| Not found | The path does not exist, or the caller cannot see it. The error is the same in both cases. |
+| Not found | The path does not exist, or a named caller cannot see it. A caller with no name gets Unauthenticated at a path everyone holds `none` at. |
 | Permission denied | The caller's level at the path does not allow the call. |
 | Unauthenticated | The caller has no name, and what everyone holds does not allow the call. |
 
-A path the caller cannot see and a path that does not exist give the same answer: the same result, error, exit status and output. The number of statements a call sends to the database is not promised to be the same, so neither is the time the call takes. Today `search`, `edit`, `delete` and other verbs send a different number.
+Beneath a directory where a caller holds `none`, a path the caller cannot see and a path that does not exist give the same answer: the same result, error, exit status and output. A posture set on one path inside a directory the caller can use is different: the caller's level at that path is not its level at the names beside it, so a call such as `write` or `grants`, or `stat` by a caller with no name, can show that the path is set apart. To hide that something is there, close the directory that holds it. The number of statements a call sends to the database is not promised to be the same, so neither is the time the call takes. Today `search`, `edit`, `delete` and other verbs send a different number for a named caller.
