@@ -49,12 +49,19 @@ _ONE_FLIGHT = (
     "2026-12-18"
 )
 
-# Each bound sits about a tenth above the value measured at fb642216; the comment gives base, then head.
+_BOTH_ENDS = (
+    "PostgreSQL: the grants are read in the statement where the base was sent them (356 to 575 blocks, 147,951 to "
+    "2,874 bytes sent), and the fetch after a one-direction walk names both ends, which over a few near ids descends "
+    "the pair index once a pair (575 to 693); accepted on review, 2026-12-17 and 2026-12-18"
+)
+
+# Each bound sits about a tenth above the value measured at fb642216, or at the head its comment names; the
+# comment gives base, then head.
 ACCEPTED: tuple[Accepted, ...] = (
     Accepted("ladder_traverse_g10000_warm", "blocks", 415, _BLOCKS_FOR_BYTES),  # 25, 375
     Accepted("ladder_traverse_g10000_cold", "blocks", 615, _BLOCKS_FOR_BYTES),  # 313, 559
     Accepted("traverse_neighborhood_d2_gdrive_1000", "blocks", 785, _BLOCKS_FOR_BYTES),  # 492, 711
-    Accepted("traverse_outbound_d3_gdrive_1000", "blocks", 635, _BLOCKS_FOR_BYTES),  # 356, 575
+    Accepted("traverse_outbound_d3_gdrive_1000", "blocks", 765, _BOTH_ENDS),  # 356, 693 at 08047ac4
     Accepted("ladder_traverse_10000_vs_1000", "engine_work", 5.8, _RATIO),  # 1.00, 5.28
     Accepted("ladder_grep_10000_vs_1000", "engine_work", 2.5, _RATIO),  # 1.00, 2.28
     Accepted("ladder_search_lexical_10000_vs_1000", "engine_work", 9.1, _RATIO),  # 4.13, 8.27; SQLite 2.94, 6.51
