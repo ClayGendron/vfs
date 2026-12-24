@@ -1061,7 +1061,7 @@ def _format_field(name: str, value: Any) -> str:
 
 
 _RIGHT_ALIGN_FIELDS: frozenset[str] = frozenset(
-    {"size_bytes", "score", "count", "rank", "depth", "version"},
+    {"size_bytes", "score", "count", "rank", "depth", "version", "region_count"},
 )
 """Projection fields that render right-aligned in Markdown tables — numeric values."""
 
@@ -1351,7 +1351,8 @@ def _render_search(result: Rows[SearchHit], projection: tuple[str, ...]) -> Body
     ``regions``) each entry prints in rank order: a header line, the path
     then ``#N`` when ``rank`` is projected then ``score=0.8731`` when the
     scaled score is projected, as ``path  #1  score=0.8731``,
-    then per region a ``path:start-end`` locator and the preview as
+    then ``regions=5/12`` when the hit carries 5 of the 12 regions that
+    were ranked, then per region a ``path:start-end`` locator and the preview as
     quoted lines (``> …``) — quoted, never fenced, so the bold markers
     style. A region without a preview but with text shows the head of
     that text; one with neither shows the locator alone.
@@ -1370,6 +1371,8 @@ def _render_search(result: Rows[SearchHit], projection: tuple[str, ...]) -> Body
         header = f"{o.path}  #{orig_idx + 1}" if include_rank else str(o.path)
         if include_score:
             header = f"{header}  score={_format_field('score', o.score)}"
+        if include_regions and o.region_count is not None and o.region_count > len(o.regions):
+            header = f"{header}  regions={len(o.regions)}/{o.region_count}"
         lines_out = [header]
         for region in o.regions if include_regions else ():
             lines_out.append(f"{o.path}:{region.start}-{region.end}")

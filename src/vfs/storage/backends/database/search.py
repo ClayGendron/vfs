@@ -247,14 +247,18 @@ class _Hit(NamedTuple):
 
 
 class _Answered(NamedTuple):
-    """One entry of the answer: its score and the chunks it carries, best first, both as the hit shows them."""
+    """One entry of the answer: its score, the chunks it carries, best first, and the number that were ranked.
+
+    The scores are the ones the hit shows.
+    """
 
     score: float
     chunks: list[tuple[ChunkId, float]]
+    ranked: int
 
     def whole(self) -> _Answered:
         """The entry answering as one whole document, at its best chunk's score."""
-        return _Answered(self.score, [(-1, self.chunks[0][1])])
+        return _Answered(self.score, [(-1, self.chunks[0][1])], 1)
 
 
 class _Sources(NamedTuple):
@@ -521,7 +525,7 @@ async def search_rows(
     # An overlay body that did not come back was purged between the count and
     # the preview read: absent, as grep leaves a body that did not come back.
     answered = {eid: held for eid, held in answered.items() if eid not in overlay or eid in bodies}
-    mask = frozenset(fetched | {"score", "regions"})
+    mask = frozenset(fetched | {"score", "regions", "region_count"})
     projected = tuple(fetched - {"content"} - DERIVED_FIELDS)
     sources = _Sources(texts, bodies, terms)
     observed = [_observe(rows[eid], held, sources, projected, mask, mint) for eid, held in answered.items()]
@@ -1004,8 +1008,9 @@ def _answered(
     for entry_id, score in ordered:
         best = fused.entries[entry_id]
         ratio = score / best if best else 0.0
-        held = fused.chunks[entry_id][:per_entry]
-        shown.append(_Answered(score, [(chunk_id, round(raw * ratio, SCORE_DECIMALS)) for chunk_id, raw in held]))
+        ranked = fused.chunks[entry_id]
+        held = [(chunk_id, round(raw * ratio, SCORE_DECIMALS)) for chunk_id, raw in ranked[:per_entry]]
+        shown.append(_Answered(score, held, len(ranked)))
     kept = chunks_within([[raw for _, raw in entry.chunks] for entry in shown], total)
     return {
         entry_id: entry._replace(chunks=entry.chunks[:count])
@@ -1074,6 +1079,7 @@ def _observe(
         )
     values["score"] = held.score
     values["regions"] = tuple(regions)
+    values["region_count"] = held.ranked
     if "vid" in mask:
         values["vid"] = vid_of(mint, mapping)
     values["populated"] = mask

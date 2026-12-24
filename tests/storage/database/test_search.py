@@ -365,7 +365,7 @@ class TestRanking:
     async def test_columns_narrow_the_mask_and_identity_stays(self, tmp_path: Any) -> None:
         storage = await _indexed(tmp_path)
         [row] = (await storage.search(query="dispatches", limit=1, columns=frozenset({"path"}))).rows
-        assert row.populated == {"path", "kind", "version", "vid", "score", "regions"}
+        assert row.populated == {"path", "kind", "version", "vid", "score", "regions", "region_count"}
         assert row.size_bytes is None
         await storage.close()
 
@@ -727,6 +727,31 @@ class TestTheTotal:
         assert [row.regions for row in cut.rows] == [
             row.regions[:count] for row, count in zip(whole.rows, kept, strict=True)
         ]
+        await storage.close()
+
+    async def test_region_count_is_the_chunks_ranked_before_any_cut(self, tmp_path: Any) -> None:
+        """Guards: the count taken after the total's cut, or after the mount's own setting."""
+        files = {"/long.md": lantern_body(24_500), "/one.md": "a lantern\n"}
+        storage = await _indexed(tmp_path, files)
+        rows = (await storage.search(query="lantern", limit=2)).rows
+        assert {str(row.path): (len(row.regions), row.region_count) for row in rows} == {
+            "/long.md": (11, 12),
+            "/one.md": (1, 1),
+        }
+        assert all("region_count" in row.populated for row in rows)
+        storage.ranker = Ranker(aggregate=MaxP(chunks_per_entry=2))
+        [long] = [row for row in (await storage.search(query="lantern")).rows if str(row.path) == "/long.md"]
+        assert (len(long.regions), long.region_count) == (2, 12)
+        await storage.close()
+
+    async def test_an_entry_answered_whole_counts_one_region(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: a whole document shown as one region of the many chunks it no longer has."""
+        storage = await _indexed(tmp_path, {"/long.md": lantern_body(24_500)})
+        _text_reads(monkeypatch, lose="first")
+        [row] = (await storage.search(query="lantern")).rows
+        assert row.regions[0].content is None and (len(row.regions), row.region_count) == (1, 1)
         await storage.close()
 
     async def test_the_order_and_scores_of_files_do_not_depend_on_the_total(

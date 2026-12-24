@@ -84,7 +84,7 @@ def test_each_row_holds_its_own_facts_and_no_other() -> None:
     assert set(EntryRow.model_fields) == _ENTRY_FACTS
     assert set(Change.model_fields) == _ENTRY_FACTS | {"status"}
     assert set(GrepHit.model_fields) == _ENTRY_FACTS | {"lines", "count"}
-    assert set(SearchHit.model_fields) == _ENTRY_FACTS | {"score", "regions"}
+    assert set(SearchHit.model_fields) == _ENTRY_FACTS | {"score", "regions", "region_count"}
     assert set(Node.model_fields) == _ENTRY_FACTS | {"depth"}
     assert set(EdgeRow.model_fields) == _EDGE
     assert set(EdgeChange.model_fields) == _EDGE | {"status"}

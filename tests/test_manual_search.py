@@ -195,6 +195,7 @@ def test_a_region_is_the_manual_to_the_bound() -> None:
     assert (only.start, only.content, only.score) == (1, short, 0.5)
     assert (only.preview, only.preview_start, only.preview_end) == (preview.text, preview.start, preview.end)
     assert hit.score == 0.5
+    assert hit.region_count == 1 and "region_count" in hit.populated
     assert hit.content_hash is None
     assert (hit.source, hit.mime_type, hit.size_bytes, hit.executable) == ("text", "text/plain", len(short), True)
     narrowed = manual_hit(Path("/bin/mail"), facts, 0.5, terms, executable=True, columns=frozenset({"size_bytes"}))

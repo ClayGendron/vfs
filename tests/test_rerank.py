@@ -304,6 +304,13 @@ class TestMergeRanked:
         merged = await merge_ranked("lease", [(mount, answer)], limit=2, depth=6, rerankers=(BM25Rerank(),))
         assert merged.rows == list(answer.rows)
 
+    async def test_the_merge_carries_each_mounts_region_count(self) -> None:
+        """Guards: a mount's count replaced by the regions the merge was handed, or made up where it gave none."""
+        counted = _row("/x", 0.9, *("lease",) * 20).model_copy(update={"region_count": 40})
+        answers = [_answer("/a", [counted]), _answer("/b", [_row("/y", 0.5, "lease")])]
+        merged = await merge_ranked("lease", answers, limit=2, depth=6, rerankers=(BM25Rerank(),))
+        assert [(len(row.regions), row.region_count) for row in merged.rows] == [(11, 40), (1, None)]
+
     async def test_a_file_with_no_word_of_the_query_keeps_only_its_first_when_the_total_binds(self) -> None:
         answers = [
             _answer("/a", [_row("/x", 0.9, *(f"lease {'word ' * n}" for n in range(20)))]),
