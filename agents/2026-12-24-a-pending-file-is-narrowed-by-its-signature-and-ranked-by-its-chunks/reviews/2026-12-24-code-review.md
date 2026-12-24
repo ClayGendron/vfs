@@ -177,3 +177,22 @@ The change judged is `git diff 99600f43..c83d78ac -- src tests`, with the tree a
 ### Standing verdict
 
 Does not land yet: N1, which closes with no words for a text whose word is cut in two, and its test, or with a reason in the Disposition. Every High and Medium of the first round is closed. On `537286b8`.
+
+## Third round, 2026-12-24
+
+The change judged is `git show fca67ba8 -- src tests`, with the tree at `9ad51aa1`. Checks run: `tests/models/test_fresh.py` and `tests/storage/database/test_fresh.py` on SQLite and the Postgres 19 leg on asyncpg, 200 passed.
+
+- **N1: fixed.** EXECUTED: the minified `.json` and `.js` files whose only `zebracorn` crosses character 2,048 are found while pending, as is the same text named `.txt`. The four generated one-line files, which lost 25, 48, 32 and 6 terms, lose none.
+- The guard was attacked. None of the 29 characters `str.isspace` accepts joins two terms or changes the term on either side of it. Of 6,000 random texts, which mix those characters, long runs and awkward letters, 773 kept words, and the terms counted over their chunks equalled those of the whole text in every one. No chunk was empty, and bytes gave the same answer as the text they spell. No pending file found from its body is known to be lost from its words.
+- The guard refuses more than it must: about half of the refused random texts had no term cut. The cost is one body read, as before this work, and 4 of this repository's 13,644 files up to 256 KiB are refused.
+- **N2: fixed.** The constant's docstring says characters and about four milliseconds, and the spec says 60 ms, 166 ms and at most 12 ms; each agrees with the second round's measurements.
+- **L4: fixed.** The "Per lock" line gives the plain splitter's figures.
+- Search before and after a rebuild, on SQLite and on Postgres, 60 queries for each of two callers: equal in order and score for plain extensions, and the same files with `.md` and `.py` mixed in.
+
+### New finding
+
+- **N3, Low. A docstring is stale** (`src/vfs/models/fresh.py`, `fresh_values`). It says that each text that is valid UTF-8 has its words. Fix text: "With *words*, each text has its words too, counted over the plain splitter's chunks of it, unless it is not valid UTF-8 or the splitter cuts it inside a run."
+
+### Standing verdict
+
+Lands: no High or Medium stands, and N3 is a write-in that needs no round. On `9ad51aa1`.
