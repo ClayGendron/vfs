@@ -1356,6 +1356,16 @@ class TestPostgresBlobColumn:
         )
         assert (kind, storage) == ("bytea", "e")
 
+    async def test_a_signature_stays_on_its_rows_page(self) -> None:
+        # MAIN: a scan reads the bits of every pending file, and one moved out of the row is a page of its own.
+        kind, storage = await _blob_column(
+            "VFS_TEST_POSTGRES_URL",
+            "SELECT format_type(a.atttypid, a.atttypmod), a.attstorage::text FROM pg_attribute a "
+            "JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = :schema AND c.relname = 'vfs_fresh' AND a.attname = 'bits'",
+        )
+        assert (kind, storage) == ("bytea", "m")
+
 
 @pytest.mark.postgres
 class TestPostgresCallerOfManyGrants:

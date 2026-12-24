@@ -38,6 +38,10 @@ from tests.support.oracles.lexical import (
     select_blocks as oracle_select_blocks,
 )
 from tests.support.oracles.postings import PurePostingsBuilder, decode_postings
+from tests.support.oracles.signature import admits as oracle_admits
+from tests.support.oracles.signature import position as oracle_position
+from tests.support.oracles.signature import signature as oracle_signature
+from tests.support.oracles.signature import tested as oracle_tested
 from vfs import _native, native
 from vfs.models.code_grams import (
     distinct_gram_count,
@@ -208,6 +212,84 @@ class TestCandidateKernel:
         assert ids == rare[:25_000]
 
 
+SIGNED_BODIES: dict[str, bytes] = {
+    "empty": b"",
+    "one-byte": b"a",
+    "two-bytes": b"ab",
+    "two-bytes-once-normalized": b"a\r\n",
+    "one-trigram": b"abc",
+    "line-ends": b"a\r\nb\rc\n",
+    "nul-and-control": bytes(range(32)) * 4,
+    "japanese": "日本語のテキスト".encode() * 9,
+    "letters-that-fold": "300 K \u017ftra\u00dfe \u0130stanbul I\u0131\ufb01".encode(),
+    "not-utf-8": b"plain \xff\xfe\xc3( words \xe6\x97",
+    "one-run": b"a" * 5_000,
+    "past-the-cap": bytes(byte for n in range(24_000) for byte in (n >> 8, n & 0xFF, 0x80)),
+}
+
+
+class TestGramSignature:
+    """The signature kernel is its oracle, bit for bit, and refuses no body a plan's trigrams stand in."""
+
+    @pytest.mark.parametrize("name", sorted(SIGNED_BODIES))
+    def test_the_bits_of_a_body_are_the_oracles(self, name: str) -> None:
+        body = SIGNED_BODIES[name]
+        assert _native.gram_signatures([body]) == [oracle_signature(body)]
+
+    def test_a_batch_of_generated_bodies_is_signed_as_one_by_one(self) -> None:
+        rng = random.Random(907)
+        letters = "ab cdE\n\r\x00é☂İıK日"  # noqa: RUF001
+        bodies = ["".join(rng.choices(letters, k=rng.randrange(400))).encode() for _ in range(80)]
+        bodies += [rng.randbytes(rng.randrange(400)) for _ in range(40)]
+        assert _native.gram_signatures(bodies) == [oracle_signature(body) for body in bodies]
+
+    @pytest.mark.parametrize(
+        ("raw", "key", "hashes", "places"),
+        [
+            ("abc", 6_382_179, [2337689775, 1285117646, 232545517], {64: [278, 153, 27], 1024: [4458, 2451, 443]}),
+            ("ret", 7_497_076, [3368289905, 450005238, 1826687867], {64: [401, 53, 217], 1024: [6424, 858, 3484]}),
+            ("日", 15_112_101, [255212431, 2219218968, 4183225505], {64: [30, 264, 498], 1024: [486, 4232, 7978]}),
+        ],
+    )
+    def test_the_formats_worked_examples(self, raw: str, key: int, hashes: list[int], places: dict[int, list]) -> None:
+        assert pack_gram(*raw.encode()) == key
+        assert _native.signature_tests([[key]]) == [hashes]
+        assert {octets: [oracle_position(value, octets) for value in hashes] for octets in places} == places
+        (bits,) = _native.gram_signatures([raw.encode()])
+        assert len(bits) == 64
+        assert [at for at in range(512) if bits[at >> 3] >> (at & 7) & 1] == sorted(places[64])
+
+    def test_the_stored_bytes_of_abc(self) -> None:
+        (bits,) = _native.gram_signatures([b"abc"])
+        assert (len(bits), {at: byte for at, byte in enumerate(bits) if byte}) == (64, {3: 0x08, 19: 0x02, 34: 0x40})
+
+    def test_admission_is_the_oracles_and_never_refuses_a_held_trigram(self) -> None:
+        """Guards: a bit order, a size or a hash the reader takes otherwise than the maker."""
+        rng = random.Random(31)
+        words = ["alpha", "beta", "gamma", "delta", "日本語", "zebra", "return self", "x" * 9]
+        verdicts = set()
+        for _ in range(300):
+            body = " ".join(rng.choices(words, k=rng.randrange(1, 60))).encode()
+            (bits,) = _native.gram_signatures([body])
+            grams = [sorted(set(iter_byte_trigrams(word.encode()))) for word in words]
+            plan = rng.choices(grams, k=rng.randrange(1, 4))
+            admitted = _native.SignatureFilter(_native.signature_tests(plan)).admits(bits)
+            assert admitted == oracle_admits(bits, plan)
+            assert admitted or not any(set(branch) <= set(iter_byte_trigrams(body)) for branch in plan)
+            verdicts.add(admitted)
+        assert verdicts == {True, False}
+
+    def test_a_body_with_no_trigram_sets_no_bit(self) -> None:
+        assert _native.gram_signatures([b"", b"ab", b"a\r\n"]) == [bytes(64)] * 3
+
+    @pytest.mark.parametrize("held", [1, 16, 17, 100, 1000])
+    def test_a_branch_asks_for_sixteen_spread_trigrams_first_hashes_first(self, held: int) -> None:
+        (asked,) = _native.signature_tests([list(range(held * 7, 0, -7))])
+        each = [_native.signature_tests([[gram]])[0] for gram in oracle_tested(list(range(7, held * 7 + 1, 7)))]
+        assert len(each) == min(held, 16)
+        assert asked == [hashes[turn] for turn in range(3) for hashes in each]
+
+
 class TestBuilderContract:
     """Contract behaviors both engines must share, run against each."""
 
@@ -277,7 +359,7 @@ class TestSeamGate:
         """Guards: a binding surface added without bumping the seam. The version and the surface it names are
         pinned side by side, so a new surface is added to this list in the same change that bumps the version.
         """
-        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 25
+        assert _native.PROTOCOL_VERSION == EXPECTED_PROTOCOL == 26
         assert callable(_native.hash_embedding) and callable(_native.hash_embedding_batch)
         assert callable(_native.line_diff_stats) and callable(_native.line_diff_stats_batch)
         assert _native.DIFF_MAX_EDIT_DISTANCE == 4_096 and _native.DIFF_MAX_CHANGED_BYTES == 2 * 1024 * 1024
@@ -288,6 +370,8 @@ class TestSeamGate:
         assert callable(_native.shell_manual) and callable(_native.shell_version)
         assert callable(_native.shell_parse_options) and callable(_native.shell_parse_grep)
         assert callable(_native.shell_parse_find) and bool(_native.SHELL_GREP_LONG_NAMES)
+        assert callable(_native.gram_signatures) and callable(_native.signature_tests)
+        assert callable(_native.SignatureFilter)
         assert callable(_native.overlay_postings) and callable(_native.python_imports)
         assert callable(_native.ContentMatcher("abc", False).gram_plan)
         assert _native.GRAM_MAX_CLASS_MEMBERS == 8 and _native.GRAM_MAX_VARIANT_WIDTH == 64

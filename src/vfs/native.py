@@ -13,7 +13,7 @@ implementations live in ``tests/support/oracles`` as parity referees.
 Per-surface dispatch lives with each surface's **owner**, never here —
 this module imports nothing from the rest of vfs, so any module may
 import it without ordering hazards. ``vfs.models.code_grams`` owns the gram fold and the
-gram gate, ``vfs.models.postings`` the builder, ``vfs.models.lexical``
+gram gate, ``vfs.models.fresh`` the gram signature, ``vfs.models.postings`` the builder, ``vfs.models.lexical``
 the tokenizer, lexical builder and scorer, ``vfs.models.vector`` the
 cosine top-k, ``vfs.embedding.hashing`` the hash embedder, ``vfs.pattern_matching``
 the match law. Four surfaces are served directly here: chunk spans,
@@ -33,7 +33,7 @@ except ImportError as error:  # pragma: no cover - pinned by a subprocess test
     )
     raise ImportError(message) from error
 
-EXPECTED_PROTOCOL: Final = 25
+EXPECTED_PROTOCOL: Final = 26
 
 if _ext.PROTOCOL_VERSION != EXPECTED_PROTOCOL:  # pragma: no cover - pinned by a subprocess test
     message = (
