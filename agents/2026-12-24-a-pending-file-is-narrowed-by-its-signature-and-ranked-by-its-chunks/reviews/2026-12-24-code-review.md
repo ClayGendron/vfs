@@ -129,3 +129,51 @@ Awaits the answers.
 ## Verdict
 
 Does not land yet: H1, a 2 KB YAML write that aborts the process; H2, a split with no bound on time or memory that an edit runs inside SQLite's write transaction; M1, which closes with values keyed by the text itself; and M2, which closes with the four tests named. The signature half is sound on every probe but M1, and the ranks are exact. On `99600f43`.
+
+## Second round, 2026-12-24
+
+The change judged is `git diff 99600f43..c83d78ac -- src tests`, with the tree at `537286b8`. The probes of the first round were run again on that tree. Checks run: `tests/storage/database/test_fresh.py`, `test_search.py`, `test_closing.py`, `tests/models/test_fresh.py`, `tests/models/test_rows.py` and `tests/lint` with the Postgres 19 leg on asyncpg, 464 passed; `ruff check`, `ruff format --check` and `ty check` at zero.
+
+### The first round's findings
+
+- **H1: fixed on the write path.** EXECUTED: the write of `"- " * 1100` as `.yaml` returns and exits 0, where it exited 134. No write path imports a grammar: the only callers of the splitter's grammar route are `Chunk.split_batch` in the chunk pass and the notebook splitter it calls, the links kernel is called by the pass, and the imports kernel by no code that stores a text. A `refresh` over that file still exits 134, as it does on `dev`; that older defect stands in [a spec of its own](../../2026-12-24-a-pass-survives-a-file-its-grammar-cannot-parse/spec.md).
+- **H2: fixed.** EXECUTED: an edit of the 250 KB `.html` file takes 0.03 s, where it took 5.4 s, and the other writer waits 0.02 s, where it waited 5.3 s; the `.cs` file takes 0.02 s. Twenty-seven hostile shapes were tried at the three limits: the worst 1 MiB call takes 166 ms, all spaces, the worst 256 KiB body 42 ms, and the process stays at 109 MB.
+- **M1: fixed.** EXECUTED: the untouched copy is found by `grep` with the rows in place, for either file altered, and the answers equal those with the rows deleted.
+- **M2: fixed.** EXECUTED, each mutant now fails a test: derivation on the event loop, the rows in the order given, and values not made before the transaction for a rendering, for `accept_body` and for the tools write. The fourth decision, the extension in the key, no longer exists.
+- **L1: fixed.** Scoring on the event loop fails a test.
+- **L2: fixed.** The docstring says that a site makes its row from the very text it stores.
+- **L3: fixed.** A walk that deletes by key alone fails a test on Postgres.
+- **L4: open in part.** "As built" gives the new cost, but the "Per lock" line of Cost still reads "about 100 ms for Markdown", and no grammar is run.
+
+### The decision to run no grammar
+
+- Nothing reads the extension for words: no `words_ext` and no `ext` reaches `FreshText`, `derive`, `store_fresh` or `words_for_entries`.
+- The rank claim holds. EXECUTED on this repository's own files, code and Markdown, 960 to 1,080 indexed and 120 to 240 pending, 185 to 189 queries, three seeds: the first ten agree with the search after a refresh at 0.957, 0.950 and 0.969 from words, against 0.865, 0.847 and 0.910 from bodies; the first result is the same in 90%, 93% and 89%, against 79%, 78% and 86%.
+- A pending file that a refresh puts in the first ten ranks below its whole-body place in 50 of 1,012 cases, by 44 places at most and by four or fewer in most. In the other direction the mean fall is 1.3 to 2.8 places from words and 58 to 81 from bodies.
+- Where the pass also uses the plain splitter, 60 queries for each of two callers give the same order and score before and after a rebuild, on SQLite and on Postgres. With `.md` and `.py` files mixed in, the same files answer every query and the scores differ, as decided.
+
+### The hop below 16 KiB
+
+- The race is gone for a call under the threshold, which reaches its session with no hop. EXECUTED: a hop made to return 10 to 18 loop turns late stops `test_closing.py` passing when every write hops, and changes nothing with the threshold in place.
+- It stands for a call over the threshold, as a fact of any hop and not a fault: such a write is still refused `backend_unavailable`, in 60 of 60 runs at each of 17,000 and 100,000 characters. No test in reach depends on it: 1,844 tests of the closing, conformance, core, cancelled-start, races and descent files pass with every hop 0.15 s late.
+- An edit, an append and a copy inside a transaction follow the same rule, so a small one no longer hops while it holds the write lock. On SQLite that is shorter for the writers behind it.
+
+### New findings
+
+- **N1, Medium. A search misses a pending file when a cut falls inside its word** (`src/vfs/models/fresh.py:220`). The plain splitter cuts a run of over 2,048 characters with no space or newline at a fixed length, so a word there is counted as two halves and the whole word as none. EXECUTED: a minified `.json` file whose only `zebracorn` crosses character 2,048 answers `search` with nothing; with its words off the search finds it from the body, and after a refresh it is found again, since the grammar cuts at nodes. Measured on generated one-line files of 120 to 142 KB: 25 of 8,853, 48 of 8,000 and 32 of 7,226 distinct terms belong to no chunk, and none is lost by the pass. A file with spaces or lines loses none. It is not High because it needs such a file and a word that stands nowhere else in it, `grep` finds it, and the next pass mends it. But "As built" states the cost as rank alone, and the outcome wanted promises the same files. A `.txt` file loses the word after a pass as well, which is older. Fix: where a fixed-length cut falls between two characters of one term, make no words for the text, so `search` reads its body as it did; and add the probe as a test.
+- **N2, Low. Three figures are wrong.** `DERIVE_OFFLOAD_BYTES` counts characters and says "two at worst": 16,383 characters of a ligature and a space, 31 KB, take 4.2 ms on the loop. Fix text: "The characters of a call's texts from which ...; about a millisecond, and a few at worst." "As built" says two milliseconds likewise. It also says the plain splitter takes "under a millisecond on each of those files": the `.lua` file takes 12 ms and the `.html` file 11 ms.
+
+### Probed and clean
+
+- Greps with the rows in place against the rows deleted: 3,600 on SQLite, 480 on asyncpg and 360 on psycopg 3, after random operations; no difference.
+- Writers, copiers and deleters beside passes, 15 s on Postgres and 10 s on SQLite: no pass failed, and the answers were the same with the rows deleted.
+- Security: the boundary of H1 and H2 from a write is `rejected` now; a hostile text reaches only the plain splitter and the tokenizer, both bounded as measured.
+
+### Not checked
+
+- The Python 3.11 leg itself, the whole suite, `scripts/ci.sh`, `scripts/docs.sh check`, and Postgres 15 to 18.
+- The exact failure CI saw: the race was reproduced on Python 3.13 by a delayed hop, and not on 3.11.
+
+### Standing verdict
+
+Does not land yet: N1, which closes with no words for a text whose word is cut in two, and its test, or with a reason in the Disposition. Every High and Medium of the first round is closed. On `537286b8`.
