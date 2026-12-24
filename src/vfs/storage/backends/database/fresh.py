@@ -71,9 +71,10 @@ FRESH_WALK_ROWS: Final = 1_000
 """The rows one slice of a rebuild's walk judges, in a transaction of its own."""
 
 DERIVE_OFFLOAD_BYTES: Final = 16 * 1024
-"""The length of a call's texts from which making their values leaves the event loop. Measured at about 60
-microseconds a kilobyte of code, words included, a call under this holds the loop for about a millisecond, and for two
-at worst. A call of :data:`~vfs.offload.MEASURE_OFFLOAD_ITEMS` texts or more leaves it whatever their length."""
+"""The characters of a call's texts from which making their values leaves the event loop. Measured at about 60
+microseconds a kilobyte of code, words included, a call under this holds the loop for about a millisecond, and for
+about four on the worst text found. A call of :data:`~vfs.offload.MEASURE_OFFLOAD_ITEMS` texts or more leaves it
+whatever their length."""
 
 # The bytes of text one call of the engine is handed, so a batch's bodies are never encoded all at once.
 _DERIVE_BATCH_BYTES: Final = 8 * 1024 * 1024

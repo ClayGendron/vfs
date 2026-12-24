@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 from functools import cache, lru_cache
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from vfs.models.chunking import chunk_generation, split_with_line_ranges
@@ -218,9 +219,15 @@ def _with_words(texts: Sequence[FreshText], made: Sequence[FreshValues | None]) 
 
 
 def _chunk_texts(text: str | bytes) -> list[str] | None:
-    """The texts of the plain splitter's chunks, or ``None`` for bytes that are not UTF-8, which it cannot split."""
+    """The texts of the plain splitter's chunks, or ``None`` for a text whose words they would not hold.
+
+    That is bytes that are not UTF-8, which the splitter cannot read, and a text it cuts inside a run with no
+    space or line end, where it cuts at a fixed length: a term astride such a cut is in neither chunk's words.
+    """
     try:
         whole = text if isinstance(text, str) else text.decode()
     except UnicodeDecodeError:
         return None
-    return [piece for piece, _start, _end in split_with_line_ranges(whole)]
+    pieces = [piece for piece, _start, _end in split_with_line_ranges(whole)]
+    cut_in_a_run = any(not left[-1].isspace() and not right[0].isspace() for left, right in pairwise(pieces))
+    return None if cut_in_a_run else pieces

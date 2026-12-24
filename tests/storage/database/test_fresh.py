@@ -466,28 +466,31 @@ class TestWhichWritesCountWords:
         assert len(await _worded(storage)) == 2 * len(names) + 2
 
     @pytest.mark.parametrize(
-        ("name", "body"),
+        ("name", "body", "worded"),
         [
-            ("/a.yaml", "- " * 1_100),
-            ("/a.lua", "It is plain prose, which isn't code; nobody's grammar expects it.\n" * 3_900),
-            ("/a.cs", "a<" * 16_384),
-            ("/a.html", "<div>" * 50_000),
+            ("/a.yaml", "- " * 1_100, True),
+            ("/a.lua", "It is plain prose, which isn't code; nobody's grammar expects it.\n" * 3_900, True),
+            # One run with no space or line end: it is cut at a fixed length, so it is counted from its body.
+            ("/a.cs", "a<" * 16_384, False),
+            ("/a.html", "<div>" * 50_000, False),
         ],
         ids=["yaml", "lua", "cs", "html"],
     )
-    async def test_a_body_that_breaks_its_grammar_is_written_worded_and_found(
+    async def test_a_body_that_breaks_its_grammar_is_written_and_found(
         self,
         storage: DatabaseStorage,
         grammars: list[str],
         searched_bodies: list[list[str]],
         name: str,
         body: str,
+        worded: bool,
     ) -> None:
         """Guards: a small write that aborts the process, or runs for seconds, in the grammar its name picks."""
         text = f"{body}\nzebracorn\n"
         await _write(storage, {name: text})
-        assert grammars == [] and await _worded(storage) == {name: _counts(text)}
-        assert await _searched(storage, "zebracorn") == [name] and [len(ids) for ids in searched_bodies] == [1]
+        assert grammars == [] and await _worded(storage) == ({name: _counts(text)} if worded else {})
+        assert await _searched(storage, "zebracorn") == [name]
+        assert [len(ids) for ids in searched_bodies] == ([1] if worded else [1, 1])
 
     @pytest.mark.parametrize(
         ("files", "worded"),
@@ -885,6 +888,17 @@ class TestSearchCountsAPendingFileFromItsWords:
         assert await _worded(storage) == {}
         assert set(await _searched(storage, "zebracorn")) == set(calls)
         assert [len(ids) for ids in searched_bodies] == [1 + 101 + 5, 3]
+
+    async def test_a_word_a_fixed_cut_would_split_is_found_from_the_body(
+        self, storage: DatabaseStorage, searched_bodies: list[list[str]]
+    ) -> None:
+        """Guards: a pending file lost to `search` because its only match straddles a cut of a line with no space."""
+        # No space and no line end: the splitter cuts at 2,048 characters, which falls inside the one "zebracorn".
+        minified = ("ab," * 700)[:2_043] + ",zebracorn," + "cd," * 1_000
+        await _write(storage, {"/min.json": minified, "/plain.md": "plain words\n"})
+        assert set(await _worded(storage)) == {"/plain.md"}
+        assert await _searched(storage, "zebracorn") == ["/min.json"]
+        assert [len(ids) for ids in searched_bodies] == [1, 1]
 
     async def test_files_with_words_and_files_without_are_scored_once_each_on_one_scale(
         self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch

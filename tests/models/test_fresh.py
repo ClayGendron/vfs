@@ -89,6 +89,16 @@ class TestTheValuesOfAText:
     def test_bytes_give_the_values_of_the_text_they_spell(self) -> None:
         assert fresh_values([_text(LONG.encode())], words=True) == fresh_values([_text(LONG)], words=True)
 
+    @pytest.mark.parametrize("run", ["x" * 5_000, '{"k":"' + "zebracorn," * 600 + '"}'])
+    def test_a_text_the_splitter_cuts_inside_a_run_has_no_words(self, run: str) -> None:
+        """Guards: a term cut in two at a fixed length, which is then in neither chunk's words."""
+        (values,) = fresh_values([_text("alpha beta\n" + run)], words=True)
+        assert values is not None and any(values.bits) and values[2:] == (None, None, None)
+
+    def test_a_long_run_cut_at_its_spaces_keeps_its_words(self) -> None:
+        (values,) = fresh_values([_text("zebracorn\n" * 600 + "quaggaling " * 600)], words=True)
+        assert values is not None and values.words is not None
+
     def test_a_nul_a_plant_left_in_a_body_is_split_and_not_refused(self) -> None:
         """Guards: a copy that fails because the body beneath it was altered where no gate stands."""
         (values,) = fresh_values([_text("alpha\x00beta")], words=True)
