@@ -94,8 +94,7 @@ from sqlalchemy import LargeBinary, cast, select, text
 from vfs.batching import byte_chunked
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
 from vfs.models import SearchHit, SearchRegion
-from vfs.models.chunking import split_with_line_ranges
-from vfs.models.fresh import WordsRow, overlay_words
+from vfs.models.fresh import WordsRow, chunk_pieces, overlay_words
 from vfs.models.lexical import (
     BLOCK_SIZE,
     ScoreBlock,
@@ -961,7 +960,7 @@ def _pending_pieces(
         reached = not deadline.expired()
         completed = completed and reached
         named = reached and content_digest(body) == content_hash
-        held = split_with_line_ranges(texts[entry_id]) if named else []
+        held = chunk_pieces(texts[entry_id]) if named else []
         if max(places) >= len(held):
             uncut.append(entry_id)
             continue
@@ -1103,10 +1102,11 @@ def _answered(
 ) -> dict[EntryId, _Answered]:
     """The *ordered* entries with the chunks the answer carries of each: *per_entry* at most, *total* in all.
 
-    A chunk is shown on the scale of its entry's score. With both legs the
-    best chunk may show less than the entry, whose score can come from its
-    words in one chunk and its meaning in another. The cut is made on the
-    shown scores, before any text is read.
+    A chunk is shown on the scale of its entry's score. The best chunk may
+    show less than the entry: the entry's score can come from its words in
+    one chunk and its meaning in another, and signals and a fusion by rank
+    raise the entry alone. The cut is made on the shown scores, before any
+    text is read.
     """
     shown: list[_Answered] = []
     for entry_id, score in ordered:

@@ -185,6 +185,14 @@ def signature_filter(packed: str) -> Any:
     return extension().SignatureFilter([[int(value) for value in group.split(",")] for group in packed.split(";")])
 
 
+def chunk_pieces(text: str) -> list[tuple[str, int, int]]:
+    """The chunks a text's words are counted over, in place order: each one's text, first line and last line.
+
+    A chunk's place means something only under this split, which the words' tag names.
+    """
+    return split_with_line_ranges(text)
+
+
 def overlay_words(rows: Sequence[WordsRow], terms: Sequence[str], *, budget: float | None) -> OverlayPostings:
     """Count *terms* over files' stored words, each chunk a document.
 
@@ -229,6 +237,6 @@ def _chunk_texts(text: str | bytes) -> list[str] | None:
         whole = text if isinstance(text, str) else text.decode()
     except UnicodeDecodeError:
         return None
-    pieces = [piece for piece, _start, _end in split_with_line_ranges(whole)]
+    pieces = [piece for piece, _start, _end in chunk_pieces(whole)]
     cut_in_a_run = any(not left[-1].isspace() and not right[0].isspace() for left, right in pairwise(pieces))
     return None if cut_in_a_run else pieces

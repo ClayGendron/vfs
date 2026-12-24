@@ -481,14 +481,15 @@ class GrepLine(BaseModel):
 
 
 class SearchRegion(BaseModel):
-    """One ranked region of an entry ``search`` found: an indexed chunk, or the whole body.
+    """One ranked region of an entry ``search`` found: a chunk of it, or the whole body.
 
     Files are not indexed directly; chunks are. ``start`` and ``end`` are
     the region's 1-indexed line bounds and ``score`` is its own relevance
     on the scale of its entry's score; a ``null`` score from a wire reads
     as not-a-number. No region shows more than its entry. The best one
-    may show less, because an entry can earn its score by its words in
-    one chunk and by its meaning in another. ``content`` is a chunk's own
+    may show less: an entry can earn its score by its words in one chunk
+    and by its meaning in another, and a mount's signals and a fusion by
+    rank raise the entry and not its chunks. ``content`` is a chunk's own
     text, and is ``None`` for a region that is the whole body, since a
     file is not a chunk.
 

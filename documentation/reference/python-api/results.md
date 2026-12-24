@@ -97,7 +97,7 @@ A hit's `score` is how well the entry answers the query, and higher is better. I
 
 A hit carries every region of its file that ranks among the best of the whole answer. One answer holds at most six regions for each row asked for, and any file may hold most of them. Every file keeps its best region. The hit's `region_count` says how many of the file's regions were ranked, so it is higher than the number of `regions` when some were left out. Printed as text, such a hit ends its first line with both numbers, as in `regions=5/12`.
 
-A region's `score` is on the scale of its hit's score, and even the best region may show less than the hit. That is no error. An entry can earn its score by its words in one part and by its meaning in another, and no single region then has the whole of it.
+A region's `score` is on the scale of its hit's score, and even the best region may show less than the hit. That is no error. An entry can earn its score by its words in one part and by its meaning in another, and no single region then has the whole of it. A mount's signals and a fusion by rank also raise the entry and not its regions.
 
 The `Ranking` holds two fields of its own, and both describe the one search that made it.
 

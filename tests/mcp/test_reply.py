@@ -1253,6 +1253,20 @@ def test_a_search_reply_loses_regions_before_a_file(fits: list[int]) -> None:
     assert "limit" not in warning["message"]
     assert 1 < len(fits) <= 4 and fits == sorted(fits, reverse=True)
     assert sum(len(row.regions) for row in answer.rows) == 60
+    # The second fit's total is the first's by how far its text ran past the budget, not half of it.
+    assert fits[:2] == [60, 45]
+
+
+@pytest.mark.parametrize("payload_bytes", [8_338, 8_459, 8_488, 8_781, 8_888])
+def test_a_shortened_search_reply_reserves_room_for_its_count_of_regions(payload_bytes: int) -> None:
+    """Guards: a structured answer past its byte budget by the warning's count of the regions left out."""
+    answer = _ranked(40, 6, preview=20, content=200, count=6).model_copy(
+        update={"legs": {"lexical": "y" * 300}, "lexical_stats": {"n_docs": 3}}
+    )
+    reply = to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(payload_bytes=payload_bytes))
+    structured = _structured(reply)
+    assert _compact_size(structured) <= payload_bytes
+    assert any("regions" in warning["data"][_ELIDED] for warning in _elided(structured))
 
 
 def test_files_leave_from_the_end_only_when_one_region_each_does_not_fit() -> None:

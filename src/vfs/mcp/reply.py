@@ -564,7 +564,7 @@ def _shortened(answer: Rows[_R], fitted: FittedAnswer, text_budget: int, *, text
     if held <= least or (text_over and not text_frees):
         return None
     aim = held * text_budget // fitted.drawn if text_over else held // 2
-    cut = regions_within(answer.rows, max(least, min(aim, held - 1)))
+    cut = regions_within(answer.rows, max(least, aim))
     rows = [row if len(row.regions) == count else _counted(row, count) for row, count in zip(cut, counts, strict=True)]
     return answer.model_copy(update={"rows": rows})
 

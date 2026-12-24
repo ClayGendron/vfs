@@ -124,7 +124,7 @@ def splits(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
         seen.append((text, threading.get_ident()))
         return split_with_line_ranges(text)
 
-    monkeypatch.setattr(search_module, "split_with_line_ranges", spied)
+    monkeypatch.setattr(search_module, "chunk_pieces", spied)
     return seen
 
 
