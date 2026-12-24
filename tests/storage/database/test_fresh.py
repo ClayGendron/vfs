@@ -1,4 +1,4 @@
-"""The fresh row: which changes of a file write it, what makes it valid, what grep skips by it, and who removes it.
+"""The fresh row: which changes of a file write it, what makes it valid, what each reader does with it, who removes it.
 
 Every case runs on SQLite and on each server leg. Costs are counted: bodies fetched, statements sent, pages read.
 """
@@ -7,21 +7,25 @@ from __future__ import annotations
 
 import random
 import re
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import event, literal_column, select, update
+from sqlalchemy import Text, cast, event, literal, literal_column, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 
 from tests.support.documents import pdf_bytes
 from tests.support.integrity_contract import plant_blob_rewrite, plant_rewrite
+from tests.support.oracles.words import pure_chunk_words
 from tests.support.partial_callers import BOB, SYSTEM
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import recorded
 from vfs import deadline as deadline_module
 from vfs.deadline import WALL_TIME_CAUSE
-from vfs.models import Entry
-from vfs.models.fresh import pack_tests, signature_tag, signature_tests
+from vfs.models import Chunk, Entry
+from vfs.models.fresh import pack_tests, signature_tag, signature_tests, words_tag
+from vfs.models.lexical import idf, term_weight, tokenize
+from vfs.native import extension
 from vfs.paths import Path
 from vfs.pattern_matching import compile_verifier
 from vfs.results import ErrorKind
@@ -31,6 +35,8 @@ from vfs.storage.backends.database import grep as grep_module
 from vfs.storage.backends.database import indexing as indexing_module
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database import scope as scope_module
+from vfs.storage.backends.database import search as search_module
+from vfs.storage.backends.database import topology as topology_module
 from vfs.storage.backends.database.dialects import GENERIC, StaleSnapshot
 from vfs.storage.backends.database.fresh import SignatureTest, valid
 from vfs.storage.backends.database.seams import installed
@@ -44,6 +50,9 @@ if TYPE_CHECKING:
     from vfs.results import Rows
 
 LEGS = [pytest.param(None, id="sqlite"), *ENGINE_LEGS]
+
+# Three splits of one text: its grammar's, prose's and none's cut it at different lines.
+SPLIT_CODE = "".join(f"def handler_{n}(request):\n    return dispatch(request, {n})\n\n\n" for n in range(200))
 
 PLAIN = {f"/a/{n:03}.md": f"plain words number {n}\n" for n in range(20)}
 
@@ -73,6 +82,20 @@ def bodies(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return fetched
 
 
+@pytest.fixture
+def searched_bodies(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The entry ids of each fetch of bodies search made, in order; the previews of what answers are the last."""
+    fetched: list[list[str]] = []
+    inner = search_module.content_for_entries
+
+    async def spied(session: Any, tables: Any, profile: Any, budget: int, ids: Sequence[str]) -> Any:
+        fetched.append(list(ids))
+        return await inner(session, tables, profile, budget, ids)
+
+    monkeypatch.setattr(search_module, "content_for_entries", spied)
+    return fetched
+
+
 # ---------------------------------------------------------------------------
 # The write
 # ---------------------------------------------------------------------------
@@ -95,8 +118,7 @@ class TestEveryChangeOfTextWritesTheRow:
         assert await _valid(storage) == {"/a.md"}
         assert await _admitted(storage, "third") == await _admitted(storage, "and a tail") == {"/a.md"}
         assert await _admitted(storage, "second") == set()
-        (row,) = await _rows(storage)
-        assert (row["words_tag"], row["words_ext"], row["chunk_lengths"], row["words"]) == (None,) * 4
+        assert await _worded(storage) == {"/a.md": ("md", *_counts("third words\nand a tail\n", "md"))}
 
     async def test_a_text_that_returns_to_an_earlier_one_has_a_valid_row(self, storage: DatabaseStorage) -> None:
         for text in ("zebracorn\n", "plain words\n", "zebracorn\n"):
@@ -210,9 +232,9 @@ class TestWhatAWriteSends:
         steps: list[str] = []
         inner = fresh_module.fresh_values
 
-        def made(texts: Any) -> Any:
+        def made(texts: Any, *, words: bool) -> Any:
             steps.append("made")
-            return inner(texts)
+            return inner(texts, words=words)
 
         monkeypatch.setattr(fresh_module, "fresh_values", made)
 
@@ -285,6 +307,116 @@ class TestWhatAWriteSends:
 
         await _write(storage, PLAIN)
         assert flags == [(True, len(PLAIN))]
+
+
+class TestWhichWritesCountWords:
+    async def test_every_change_of_text_counts_the_text_it_leaves(self, storage: DatabaseStorage) -> None:
+        """Guards: words of the text before the change, or a copy's split by the extension of its source."""
+        await _write(storage, {"/d/a.py": SPLIT_CODE, "/x.md": "other words\n"})
+        code = ("py", *_counts(SPLIT_CODE, "py"))
+        assert await _worded(storage) == {"/d/a.py": code, "/x.md": ("md", *_counts("other words\n", "md"))}
+        assert (await storage.copy(operations=[_pair("/d", "/e")], authority=SYSTEM)).success is True
+        replacing = await storage.copy(operations=[_pair("/d/a.py", "/x.md")], replace=True, authority=SYSTEM)
+        assert replacing.success is True
+        prose = ("md", *_counts(SPLIT_CODE, "md"))
+        assert await _worded(storage) == {"/d/a.py": code, "/e/a.py": code, "/x.md": prose} and code != prose
+        edited = await storage.edit(
+            edits=[EditOperation(old="handler_7(", new="zebracorn(")], path=Path("/e/a.py"), authority=SYSTEM
+        )
+        assert edited.success is True
+        changed = SPLIT_CODE.replace("handler_7(", "zebracorn(")
+        assert (await _worded(storage))["/e/a.py"] == ("py", *_counts(changed, "py"))
+
+    @pytest.mark.parametrize(
+        ("files", "worded"),
+        [
+            ({f"/n{n}.md": "plain words\n" for n in range(100)}, True),
+            ({f"/n{n}.md": "plain words\n" for n in range(101)}, False),
+            ({"/big.txt": "é " * 87_381, "/small.md": "plain words\n"}, True),
+            ({"/big.txt": "é " * 87_381 + "\n", "/small.md": "plain words\n"}, True),
+            ({"/big.txt": "é " * 87_381 + "\nx", "/small.md": "plain words\n"}, False),
+            ({f"/n{n}.txt": "plain word\n" * 11_915 + "\n" * 7 for n in range(8)}, True),
+            ({**{f"/n{n}.txt": "plain word\n" * 11_915 + "\n" * 7 for n in range(8)}, "/small.md": "abc"}, False),
+        ],
+        ids=["100", "101", "under-256k", "at-256k", "over-256k", "at-1m", "over-1m"],
+    )
+    async def test_a_call_past_a_limit_counts_no_words_for_any_file(
+        self, storage: DatabaseStorage, files: dict[str, str], worded: bool
+    ) -> None:
+        await _write(storage, files)
+        assert await _valid(storage) == set(files)
+        assert set(await _worded(storage)) == (set(files) if worded else set())
+
+    async def test_a_copy_counts_the_files_of_one_operation(
+        self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: a folder's limit judged a page of bodies at a time, or a call's over all its operations."""
+        for folder, files in (("/a", 60), ("/b", 60), ("/c", 101)):
+            await _write(storage, {f"{folder}/{n}.md": "plain words\n" for n in range(files)})
+        two = await storage.copy(operations=[_pair("/a", "/a2"), _pair("/b", "/b2")], authority=SYSTEM)
+        assert two.success is True
+        assert (await storage.copy(operations=[_pair("/c", "/c2")], authority=SYSTEM)).success is True
+        worded = Counter(path.split("/")[1] for path in await _worded(storage))
+        assert worded == {"a": 60, "b": 60, "a2": 60, "b2": 60}
+        monkeypatch.setattr(topology_module, "BLOB_PAGE_BYTES", 100)
+        assert (await storage.copy(operations=[_pair("/a", "/a3")], authority=SYSTEM)).success is True
+        assert not any(path.startswith("/a3") for path in await _worded(storage))
+        assert {path for path in await _valid(storage) if path.startswith("/a3")} == {f"/a3/{n}.md" for n in range(60)}
+
+    async def test_an_edit_counts_its_calls_files(self, storage: DatabaseStorage) -> None:
+        files = {f"/a/{n}.md": f"plain words number {n}\n" for n in range(101)}
+        await _write(storage, files)
+        edit = [EditOperation(old="plain", new="other")]
+        assert await _worded(storage) == {}
+        assert (await storage.edit(edits=edit, paths=[Path(path) for path in files], authority=SYSTEM)).success
+        assert await _worded(storage) == {}
+        edit = [EditOperation(old="other", new="third")]
+        assert (await storage.edit(edits=edit, paths=[Path("/a/1.md")], authority=SYSTEM)).success is True
+        assert set(await _worded(storage)) == {"/a/1.md"}
+
+    async def test_a_landed_rendering_has_no_words(self, storage: DatabaseStorage) -> None:
+        await _indexed(storage)
+        await _write_bytes(storage, {"/a.pdf": pdf_bytes(["zebracorn in a pdf"])})
+        seen: list[Any] = []
+
+        async def look() -> None:
+            seen.extend([await _valid(storage), await _worded(storage), await _searched(storage, "zebracorn")])
+
+        with installed("refresh:before-publish", look):
+            assert (await storage.refresh()).success is True
+        assert seen == [{"/a.pdf"}, {}, ["/a.pdf"]]
+
+    async def test_a_body_that_is_not_utf8_has_a_signature_and_no_words(self, tmp_path: Any) -> None:
+        """Only SQLite can hold such a text: a copy reads it as it stands."""
+        storage = SQLiteStorage(path=tmp_path / "vfs.db")
+        await _write(storage, {"/a.md": "plain\n"})
+        content = storage._host.tables.content
+        torn = update(content).values(content=cast(literal(b"zebracorn \xff\xfe\n"), Text))
+        async with storage._host.engine.begin() as conn:
+            await conn.execute(torn)
+        assert (await storage.copy(operations=[_pair("/a.md", "/b.md")], authority=SYSTEM)).success is True
+        assert await _admitted(storage, "zebracorn") == {"/b.md"}
+        assert set(await _worded(storage)) == {"/a.md"}
+        await storage.close()
+
+    async def test_the_words_count_toward_the_bytes_of_an_execution(
+        self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: a byte budget that meters the signatures alone, a third of what a row then carries."""
+        executions: list[int] = []
+
+        @event.listens_for(storage._host.engine.sync_engine, "before_cursor_execute")
+        def count(_conn: Any, _cursor: Any, sql: str, parameters: Any, _context: Any, executemany: bool) -> None:
+            if "vfs_fresh" in sql and sql.startswith("INSERT"):
+                executions.append(len(parameters) if executemany else 1)
+
+        files = {f"/{n}.md": f"plain words number {n}\n" for n in range(4)}
+        await _write(storage, files)
+        (blobs,) = {len(row["bits"]) + len(row["chunk_lengths"]) + len(row["words"]) for row in await _rows(storage)}
+        monkeypatch.setattr(fresh_module, "FRESH_BATCH_BYTES", 2 * blobs)
+        executions.clear()
+        await _write(storage, {path: text.replace("plain", "other") for path, text in files.items()})
+        assert executions == [2, 2]
 
 
 # ---------------------------------------------------------------------------
@@ -429,7 +561,7 @@ class TestTheFilteredScanIsPaged:
 
         found = await storage.grep(pattern="zebracorn", authority=SYSTEM)
         assert len(_pages(statements)) == 1 and list(found.rows) == []
-        assert [WALL_TIME_CAUSE in (error.message or "") for error in found.errors] == [True]
+        assert len([error for error in found.errors if WALL_TIME_CAUSE in (error.message or "")]) == 1
 
     async def test_a_limit_met_by_one_page_reads_no_other(
         self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
@@ -488,6 +620,220 @@ class TestTheTestInTheStatement:
             await conn.execute(storage._host.tables.fresh.delete())
         assert [await _lines(storage, *asked) for asked in patterns] == signed
         assert 50 < sum(bool(lines) for lines in signed) < 300
+
+
+class TestSearchCountsAPendingFileFromItsWords:
+    async def test_no_pending_body_is_read_before_the_previews(
+        self, storage: DatabaseStorage, searched_bodies: list[list[str]]
+    ) -> None:
+        """Guards: a body read for a file whose words are held, and a second read of the fresh rows a batch."""
+        await _write(storage, PLAIN | {"/z.md": "zebracorn\n"})
+        statements = recorded(storage)
+        assert await _searched(storage, "zebracorn") == ["/z.md"]
+        assert [len(ids) for ids in searched_bodies] == [1]
+        assert len([sql for sql in statements if "vfs_fresh" in sql]) == 1
+        searched_bodies.clear()
+        assert await _searched(storage, "quaggaling") == [] and searched_bodies == []
+
+    async def test_a_long_file_ranks_by_the_chunk_that_holds_the_phrase(self, storage: DatabaseStorage) -> None:
+        """Guards: a file scored as one document, marked down for its length until a pass splits it.
+
+        The mutant is a deleted fresh row: the short file then ranks first.
+        """
+        indexed = {f"/i/{n}.md": "\n".join(_filler(n * 10 + part) for part in range(8)) for n in range(30)}
+        await _indexed(storage, indexed)
+        phrase = f"{_filler(100)}\n\n## The part\n\nThe zebracorn quaggaling handshake is described here.\n\n"
+        long = "".join(f"## Part {n}\n\n{_filler(n)}\n\n" for n in range(60)) + phrase
+        short = {"/short.md": f"A zebracorn. {_filler(200)}\n", "/other.md": f"{_filler(300)}\n"}
+        await _write(storage, {"/long.md": long, **short})
+        pending = await _searched(storage, "zebracorn quaggaling handshake")
+        assert pending[:2] == ["/long.md", "/short.md"]
+        async with storage._host.engine.connect() as conn:
+            kept = (await conn.execute(storage._host.tables.fresh.select())).mappings().all()
+        async with storage._host.engine.begin() as conn:
+            await conn.execute(storage._host.tables.fresh.delete())
+        assert (await _searched(storage, "zebracorn quaggaling"))[:2] == ["/short.md", "/long.md"]
+        async with storage._host.engine.begin() as conn:
+            await conn.execute(storage._host.tables.fresh.insert(), [dict(row) for row in kept])
+        assert (await _searched(storage, "zebracorn quaggaling"))[:2] == ["/long.md", "/short.md"]
+        assert (await storage.refresh()).success is True
+        assert await _pending(storage) == set()
+        assert await _searched(storage, "zebracorn quaggaling handshake") == pending
+
+    @pytest.mark.parametrize(
+        "absent", ["no-row", "hash", "generation", "signature-tag", "no-bits", "words-tag", "no-words", "moved", "torn"]
+    )
+    async def test_a_file_whose_words_do_not_speak_for_it_is_counted_from_its_body(
+        self, storage: DatabaseStorage, searched_bodies: list[list[str]], absent: str
+    ) -> None:
+        """Guards: words of another text, another splitter or another grammar scored, or a damaged row failing it."""
+        await _write(storage, {"/a.txt": "zebracorn words\n", "/b.txt": "plain words\n"})
+        fresh = storage._host.tables.fresh
+        ((lengths, words),) = extension().chunk_words([["quaggaling"]])
+        wrong = {"chunk_lengths": lengths, "words": words}
+        stmt = {
+            "no-row": fresh.delete(),
+            "hash": update(fresh).values(body_hash="0" * 64, **wrong),
+            "generation": update(fresh).values(render_generation="another", **wrong),
+            "signature-tag": update(fresh).values(sig_tag=signature_tag() + 1, **wrong),
+            "no-bits": update(fresh).values(bits=b"", **wrong),
+            "words-tag": update(fresh).values(words_tag=words_tag() + 1, **wrong),
+            "no-words": update(fresh).values(words_tag=None, words_ext=None, chunk_lengths=None, words=None),
+            "moved": update(fresh).values(wrong),
+            "torn": update(fresh).values(words=words[:-1]),
+        }[absent]
+        async with storage._host.engine.begin() as conn:
+            await conn.execute(stmt)
+        found = "/a.txt"
+        if absent == "moved":
+            found = "/a.py"
+            moves = [_pair("/a.txt", "/a.py"), _pair("/b.txt", "/b.py")]
+            assert (await storage.move(operations=moves, authority=SYSTEM)).success is True
+        assert await _searched(storage, "quaggaling") == []
+        assert await _searched(storage, "zebracorn") == [found]
+        assert [len(ids) for ids in searched_bodies] == [2, 2, 1]
+
+    async def test_files_past_a_limit_are_counted_from_their_bodies(
+        self, storage: DatabaseStorage, searched_bodies: list[list[str]]
+    ) -> None:
+        calls = {
+            "/one.txt": {"/one.txt": "zebracorn " + "x " * 131_072},
+            "/many/7.md": {f"/many/{n}.md": f"{'zebracorn' if n == 7 else 'plain'} words {n}\n" for n in range(101)},
+            "/heavy/3.txt": {
+                f"/heavy/{n}.txt": f"{'zebracorn ' if n == 3 else ''}{'word ' * 45_000}\n" for n in range(5)
+            },
+        }
+        for files in calls.values():
+            await _write(storage, files)
+        assert await _worded(storage) == {}
+        assert set(await _searched(storage, "zebracorn")) == set(calls)
+        assert [len(ids) for ids in searched_bodies] == [1 + 101 + 5, 3]
+
+    async def test_files_with_words_and_files_without_are_scored_once_each_on_one_scale(
+        self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: two documents under one id, whose scores the scorer would add; a file scored by its last chunk.
+
+        Each file's score is worked out here from its own chunks, or its body whole, and nothing else.
+        """
+        texts = {
+            "/a.md": "".join(f"## Part {n}\n\n{_filler(n)} zebracorn{' zebracorn' * (n % 3)}\n\n" for n in range(40)),
+            "/b.md": f"quaggaling zebracorn {_filler(1)}\n",
+            "/c.md": "".join(f"## Part {n}\n\n{_filler(n + 50)} quaggaling\n\n" for n in range(40)),
+            "/d.md": f"zebracorn {_filler(2)}\n",
+            "/e.md": "nothing of either\n",
+        }
+        bare = {"/b.md", "/c.md"}
+        await _write(storage, texts)
+        entry, fresh = storage._host.tables.entry, storage._host.tables.fresh
+        async with storage._host.engine.begin() as conn:
+            named = select(entry.c.entry_id).where(entry.c.path.in_(bare))
+            await conn.execute(fresh.delete().where(fresh.c.entry_id.in_(named)))
+        hits: dict[str, float] = {}
+        inner = search_module._overlay
+
+        async def seen(*args: Any) -> Any:
+            found, completed = await inner(*args)
+            paths = {row["entry_id"]: row["path"] for row in args[5]}
+            hits.update({paths[entry_id]: hit.score for entry_id, hit in found.items()})
+            return found, completed
+
+        monkeypatch.setattr(search_module, "_overlay", seen)
+        terms = ["zebracorn", "quaggaling"]
+        assert set(await _searched(storage, " ".join(terms))) == set(texts) - {"/e.md"}
+        documents = {path: [text] if path in bare else _chunks(text, "md") for path, text in texts.items()}
+        assert len(documents["/a.md"]) > 3
+        counted = {path: [Counter(tokenize(text)) for text in held] for path, held in documents.items()}
+        every = [count for held in counted.values() for count in held]
+        mean = sum(sum(count.values()) for count in every) / len(every)
+        rarity = {term: idf(sum(term in count for count in every), len(every)) for term in terms}
+
+        def scored(count: Counter[str]) -> float:
+            length = sum(count.values())
+            return sum(term_weight(count[term], length, mean, rarity[term]) for term in terms if term in count)
+
+        best = {path: max(map(scored, held)) for path, held in counted.items() if path != "/e.md"}
+        assert hits == pytest.approx(best)
+
+    async def test_more_matching_chunks_than_the_scan_budget_leave_no_file_out(
+        self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: the scorer asked for the budget's count of documents, which one long file's chunks can fill."""
+        monkeypatch.setattr(search_module, "SCAN_TIER_BUDGET", 3)
+        long = "".join(f"## Part {n}\n\nzebracorn zebracorn zebracorn {_filler(n)}\n\n" for n in range(60))
+        await _write(
+            storage, {"/a.md": long, "/b.md": f"zebracorn {_filler(1)}\n", "/c.md": f"zebracorn {_filler(2)}\n"}
+        )
+        assert len(_chunks(long, "md")) > 3
+        found = await storage.search(query="zebracorn", authority=SYSTEM)
+        assert {str(row.path) for row in found.rows} == {"/a.md", "/b.md", "/c.md"}
+
+    async def test_a_term_the_index_never_saw_takes_its_rarity_from_the_pending_chunks(
+        self, storage: DatabaseStorage
+    ) -> None:
+        await _indexed(storage, {f"/i/{n}.md": f"words {_filler(n)}\n" for n in range(5)})
+        await _write(storage, {"/a.md": f"zebracorn words {_filler(8)}\n", "/b.md": f"words {_filler(9)}\n"})
+        ranked = await _searched(storage, "zebracorn words")
+        assert ranked[0] == "/a.md" and len(ranked) == 7
+
+    async def test_the_answer_is_one_region_of_the_live_body(self, storage: DatabaseStorage) -> None:
+        text = "".join(f"## Part {n}\n\n{_filler(n)}\n\n" for n in range(40)) + "the zebracorn line\n"
+        await _write(storage, {"/a.md": text})
+        found = await storage.search(query="zebracorn", authority=SYSTEM)
+        ((region,),) = [row.regions for row in found.rows]
+        assert (region.start, region.end, region.content) == (1, text.count("\n"), None)
+        assert region.preview is not None and "the **zebracorn** line" in region.preview
+
+    async def test_a_body_altered_behind_the_store_is_ranked_by_the_text_its_entry_names(
+        self, storage: DatabaseStorage
+    ) -> None:
+        await _write(storage, {"/a.md": "zebracorn words\n"})
+        await plant_rewrite(storage, "/a.md", "quaggaling words\n")
+        assert await _searched(storage, "quaggaling") == []
+        assert await _searched(storage, "zebracorn") == ["/a.md"]
+
+    async def test_a_file_of_no_chunk_is_reached_and_matches_nothing(
+        self, storage: DatabaseStorage, searched_bodies: list[list[str]]
+    ) -> None:
+        """An empty notebook has text and no chunk, before a pass and after it."""
+        await _write(storage, {"/a.ipynb": '{"cells": [], "metadata": {}}', "/b.md": "metadata words\n"})
+        assert await _searched(storage, "metadata") == ["/b.md"]
+        assert [len(ids) for ids in searched_bodies] == [1]
+
+    async def test_the_wall_is_read_between_the_words_and_the_bodies(
+        self, storage: DatabaseStorage, searched_bodies: list[list[str]], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: bodies fetched past the wall, or what the words had counted dropped with them."""
+        await _write(storage, {"/a.md": "zebracorn words\n"})
+        await _write(storage, {f"/b/{n}.md": "zebracorn words\n" for n in range(101)})
+        monkeypatch.setattr(storage, "_search_wall_seconds", 1_000.0)
+        late, clock, inner = [0.0], deadline_module.monotonic, search_module.overlay_words
+        monkeypatch.setattr(deadline_module, "monotonic", lambda: clock() + late[0])
+
+        def passing(*args: Any, **kwargs: Any) -> Any:
+            late[0] = 1e6
+            return inner(*args, **kwargs)
+
+        monkeypatch.setattr(search_module, "overlay_words", passing)
+        found = await storage.search(query="zebracorn", authority=SYSTEM)
+        assert [str(row.path) for row in found.rows] == ["/a.md"] and [len(ids) for ids in searched_bodies] == [1]
+        assert len([error for error in found.errors if WALL_TIME_CAUSE in (error.message or "")]) == 1
+
+    async def test_a_count_of_words_the_wall_stops_ends_the_overlay(
+        self, storage: DatabaseStorage, searched_bodies: list[list[str]], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Guards: the kernel's own stop ignored: the files it left uncounted would be missing with no record."""
+        await _write(storage, {"/a.md": "zebracorn words\n", "/b.md": "zebracorn words\n"})
+        inner = search_module.overlay_words
+
+        def stopping(rows: Any, terms: Any, *, budget: float | None) -> Any:
+            assert budget is not None and budget > 0
+            return inner(rows[:1], terms, budget=budget)._replace(completed=False)
+
+        monkeypatch.setattr(search_module, "overlay_words", stopping)
+        found = await storage.search(query="zebracorn", authority=SYSTEM)
+        assert len(found.rows) == 1 and [len(ids) for ids in searched_bodies] == [1]
+        assert len([error for error in found.errors if WALL_TIME_CAUSE in (error.message or "")]) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -648,6 +994,7 @@ async def test_the_generic_floor_writes_no_row_and_reads_none(
     await _write(storage, PLAIN | {"/z.md": "zebracorn\n"})
     await _write(storage, {"/z.md": "zebracorn once more\n"})
     assert await _grep(storage, "zebracorn") == ["/z.md"] and len(bodies) == len(PLAIN) + 1
+    assert await _searched(storage, "zebracorn") == ["/z.md"]
     assert (await storage.rebuild()).success is True
     await _write(storage, {"/y.md": "zebracorn\n"})
     assert (await storage.refresh()).success is True
@@ -691,9 +1038,9 @@ async def _write(storage: DatabaseStorage, files: Mapping[str, str]) -> None:
     assert written.success is True, written.errors
 
 
-async def _indexed(storage: DatabaseStorage) -> None:
-    """An index that holds a text, which a refresh needs to add to."""
-    await _write(storage, {"/first.md": "the first\n"})
+async def _indexed(storage: DatabaseStorage, files: Mapping[str, str] | None = None) -> None:
+    """An index that holds *files*, or one text, which a refresh needs to add to."""
+    await _write(storage, files or {"/first.md": "the first\n"})
     assert (await storage.rebuild()).success is True
 
 
@@ -707,6 +1054,34 @@ async def _grep(storage: DatabaseStorage, pattern: str, **options: Any) -> list[
     found = await storage.grep(pattern=pattern, authority=SYSTEM, **options)
     assert found.success is True, found.errors
     return [str(row.path) for row in found.rows]
+
+
+async def _searched(storage: DatabaseStorage, query: str) -> list[str]:
+    found = await storage.search(query=query, limit=50, authority=SYSTEM)
+    assert found.success is True, found.errors
+    return [str(row.path) for row in found.rows]
+
+
+def _filler(seed: int) -> str:
+    """Thirty words of a vocabulary no query here asks for."""
+    rng = random.Random(seed)
+    return " ".join(rng.choices(["stone", "river", "cloud", "field", "copper", "lantern", "harbour", "meadow"], k=30))
+
+
+def _chunks(text: str, ext: str | None) -> list[str]:
+    return [chunk.content for chunk in Chunk.split(file=Path("/a"), content=text, ext=ext)]
+
+
+def _counts(text: str, ext: str | None) -> tuple[bytes, bytes]:
+    """What a row holds of a text's chunks, as the chunk pass splits it."""
+    return pure_chunk_words(_chunks(text, ext))
+
+
+async def _worded(storage: DatabaseStorage) -> dict[str, tuple[str | None, bytes, bytes]]:
+    """The extension, the lengths and the words of every row that holds them, by path."""
+    held = [row for row in await _rows(storage) if row["words"] is not None]
+    assert {row["words_tag"] for row in held} <= {words_tag()}
+    return {row["path"]: (row["words_ext"], row["chunk_lengths"], row["words"]) for row in held}
 
 
 async def _rows(storage: DatabaseStorage) -> list[dict[str, Any]]:

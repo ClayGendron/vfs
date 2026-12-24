@@ -1044,7 +1044,8 @@ async def _copy_bodies(
     the copy redrives whole rather than stamping a torn pair. Each cut
     ends with its texts' fresh rows, whose values are derived here
     because the texts are read here; *exts* is each copy's extension, by
-    its source's id.
+    its source's id. A copy of more than one page holds more bytes than
+    any call may have words counted for, so only a single page is judged.
     """
     entry, content, blobs = tables.entry, tables.content, tables.blobs
     bearing = [row for row in subtree if row["kind"] != "directory"]
@@ -1053,7 +1054,8 @@ async def _copy_bodies(
     content_col = raw_content(content.c.content, profile)
     text_lines: dict[str, int] = {}
     body_hashes: dict[str, str] = {}
-    for cut in byte_chunked(bearing, lambda row: cast("int", row["size_bytes"]), BLOB_PAGE_BYTES):
+    cuts = list(byte_chunked(bearing, lambda row: cast("int", row["size_bytes"]), BLOB_PAGE_BYTES))
+    for cut in cuts:
         texts: list[dict[str, object]] = []
         binaries: list[dict[str, object]] = []
         held: dict[str, FreshText | None] = {}
@@ -1098,7 +1100,8 @@ async def _copy_bodies(
         else:
             await bulk_insert(session, content, texts)
         await bulk_insert(session, blobs, binaries)
-        await store_fresh(session, tables, profile, membership_budget, held, minted=frozenset(held))
+        whole = len(cuts) == 1
+        await store_fresh(session, tables, profile, membership_budget, held, minted=frozenset(held), words=whole)
     return text_lines, body_hashes
 
 

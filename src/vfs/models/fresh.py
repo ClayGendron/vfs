@@ -4,14 +4,22 @@ A file awaiting the index has one fresh row, and this module owns what the row h
 filter over the text's distinct folded trigrams: it can say that a pattern cannot stand in the text, and it is never
 wrong when it says so. The engine makes the bits and puts the tests to them; this module names the format.
 
+Its **words** are each distinct term of the text with its count in each chunk, and each chunk's token count: what BM25
+needs to rank the file by its chunks, as the index will rank it, without the text.
+
     text = FreshText(content_digest(b"def main(): ..."), None, "py", "def main(): ...")
-    (values,) = fresh_values([text])
+    (values,) = fresh_values([text], words=words_fit([text]))
     tests = signature_tests(verifier.gram_plan())
     signature_filter(pack_tests(tests)).admits(values.bits)   # False: the pattern cannot stand in the text
+    overlay_words([WordsRow(1, values.chunk_lengths, values.words)], ["main"], budget=None)   # one posting a chunk
 
-A signature is a function of the text alone, so one made for a text is right wherever that text is held.
-:func:`signature_tag` names everything that moves a bit, so a signature another format made is told apart and read as
-absent. The row's word counts have their columns and are not made yet: they are ``None``.
+A signature is a function of the text alone, so one made for a text is right wherever that text is held. The words are
+a function of the text and its file's extension, because the splitter picks its grammar by the extension.
+:func:`signature_tag` and :func:`words_tag` name everything that moves a bit or a count, so a value another format
+made is told apart and read as absent.
+
+Splitting costs far more than signing, and a pass splits the file again, so words are made only for a call within three
+limits (:func:`words_fit`). A row with no words costs a search one body read and changes no answer but its rank.
 """
 
 from __future__ import annotations
@@ -20,7 +28,9 @@ import hashlib
 from functools import cache, lru_cache
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
+from vfs.models.chunking import chunk_generation, split_files
 from vfs.models.code_grams import GRAM_SIZE, gram_fold_digest
+from vfs.models.lexical import MAX_TERM_BYTES, MIN_TERM_CHARS, TOKENIZER_VERSION, OverlayPostings
 from vfs.native import extension
 
 if TYPE_CHECKING:
@@ -29,8 +39,23 @@ if TYPE_CHECKING:
 SIGNATURE_FORMAT: Final = "gram-signature-1"
 """The name of the signature's arithmetic: a change to how a trigram sets its bits is a new name."""
 
+WORDS_FORMAT: Final = "chunk-words-1"
+"""The name of the words' byte layout: a change to it is a new name."""
+
+WORDS_FILES: Final = 100
+"""The most files with text a call may hold for any of them to have its words counted."""
+
+WORDS_FILE_BYTES: Final = 256 * 1024
+"""The largest body, in UTF-8 bytes, a call may hold for any of its files to have its words counted."""
+
+WORDS_CALL_BYTES: Final = 1024 * 1024
+"""The most bytes a call's bodies may hold together: the other two limits allow a call of 25 MB."""
+
 # Hexadecimal digits a tag keeps: sixty bits, which every engine's signed 64-bit integer holds.
 _TAG_DIGITS: Final = 15
+
+# The bytes a varint goes on after: with them out, one byte is left of each value.
+_CONTINUED: Final = bytes(range(0x80, 0x100))
 
 SignatureTests = tuple[tuple[int, ...], ...]
 """The hashes a pattern asks a signature for: a signature admits it when every hash of one group is set."""
@@ -64,6 +89,26 @@ class FreshValues(NamedTuple):
     words: bytes | None = None
 
 
+class FileWords(NamedTuple):
+    """One file's stored words: the count of its chunks and each one's tokens, and its terms with their counts."""
+
+    chunk_lengths: bytes
+    words: bytes
+
+    @property
+    def chunks(self) -> int:
+        """How many chunks the lengths name, never more than their bytes whatever a damaged value says."""
+        return max(0, len(self.chunk_lengths.translate(None, _CONTINUED)) - 1)
+
+
+class WordsRow(NamedTuple):
+    """One file's words as a query counts them: chunk *n* of the file is document ``first + n``."""
+
+    first: int
+    chunk_lengths: bytes
+    words: bytes
+
+
 # ---------------------------------------------------------------------------
 # What a write makes
 # ---------------------------------------------------------------------------
@@ -78,15 +123,40 @@ def signature_tag() -> int:
         f"hashes={engine.SIGNATURE_HASHES};floor={engine.SIGNATURE_FLOOR_BITS};cap={engine.SIGNATURE_CAP_BITS};"
         f"step={engine.SIGNATURE_STEP_BITS}"
     )
-    return int(hashlib.sha256(facts.encode()).hexdigest()[:_TAG_DIGITS], 16)
+    return _tag(facts)
 
 
-def fresh_values(texts: Sequence[FreshText]) -> list[FreshValues | None]:
-    """Each text's fresh values, in order; ``None`` for a text with no trigram, which costs less to read than a row."""
+@cache
+def words_tag() -> int:
+    """Sixty bits of a digest that changes when the words' format, the tokenizer or the splitter does."""
+    return _tag(
+        f"{WORDS_FORMAT};tokenizer={TOKENIZER_VERSION};unicode={extension().LEXICAL_UNICODE_VERSION};"
+        f"term_bytes={MAX_TERM_BYTES};term_chars={MIN_TERM_CHARS};chunks={chunk_generation()}"
+    )
+
+
+def words_fit(texts: Sequence[FreshText]) -> bool:
+    """Whether a call that holds *texts* is small enough for their words to be counted: all of them or none.
+
+    A write is answered while its caller waits, so its files, its largest body and its bodies together each have a
+    limit.
+    """
+    if len(texts) > WORDS_FILES:
+        return False
+    sizes = [_utf8_size(item.text) for item in texts]
+    return max(sizes, default=0) <= WORDS_FILE_BYTES and sum(sizes) <= WORDS_CALL_BYTES
+
+
+def fresh_values(texts: Sequence[FreshText], *, words: bool) -> list[FreshValues | None]:
+    """Each text's fresh values, in order; ``None`` for a text with no trigram, which costs less to read than a row.
+
+    With *words*, each text that is valid UTF-8 has its words too, counted over the chunks a pass will make of it.
+    """
     tag = signature_tag()
     bodies = [item.text.encode() if isinstance(item.text, str) else item.text for item in texts]
     # A signature with no bit set is one of no trigram: a text that holds one sets three.
-    return [FreshValues(tag, bits) if any(bits) else None for bits in extension().gram_signatures(bodies)]
+    made = [FreshValues(tag, bits) if any(bits) else None for bits in extension().gram_signatures(bodies)]
+    return _with_words(texts, made) if words else made
 
 
 # ---------------------------------------------------------------------------
@@ -112,3 +182,50 @@ def pack_tests(tests: SignatureTests) -> str:
 def signature_filter(packed: str) -> Any:
     """The engine's filter for tests :func:`pack_tests` spelled; its ``admits(bits)`` judges one signature."""
     return extension().SignatureFilter([[int(value) for value in group.split(",")] for group in packed.split(";")])
+
+
+def overlay_words(rows: Sequence[WordsRow], terms: Sequence[str], *, budget: float | None) -> OverlayPostings:
+    """Count *terms* over files' stored words, each chunk a document.
+
+    The answer is the one :func:`~vfs.models.lexical.overlay_postings` gives for the chunks' own texts, with a file
+    counted whole or not at all before *budget* runs out. A row whose bytes break the format raises ``ValueError``.
+    """
+    return OverlayPostings(*extension().overlay_words(rows, list(terms), budget=budget))
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _tag(facts: str) -> int:
+    return int(hashlib.sha256(facts.encode()).hexdigest()[:_TAG_DIGITS], 16)
+
+
+def _utf8_size(text: str | bytes) -> int:
+    return len(text) if isinstance(text, bytes) or text.isascii() else len(text.encode())
+
+
+def _with_words(texts: Sequence[FreshText], made: Sequence[FreshValues | None]) -> list[FreshValues | None]:
+    """*made*, the values of *texts*, with the words of each text that has a row and can be split."""
+    out = list(made)
+    split = {at: _chunk_texts(texts[at]) for at, values in enumerate(made) if values is not None}
+    chunks = {at: held for at, held in split.items() if held is not None}
+    for at, held in zip(chunks, extension().chunk_words(list(chunks.values())), strict=True):
+        values, counted = made[at], FileWords(*held)
+        assert values is not None
+        out[at] = values._replace(words_tag=words_tag(), words_ext=texts[at].ext, **counted._asdict())
+    return out
+
+
+def _chunk_texts(item: FreshText) -> list[str] | None:
+    """The texts of the chunks a pass would make, or ``None`` for bytes that are not UTF-8, which it cannot split.
+
+    One file a call: over several the splitter runs in parallel, and a write in a forked child would never return.
+    """
+    try:
+        text = item.text if isinstance(item.text, str) else item.text.decode()
+    except UnicodeDecodeError:
+        return None
+    (pieces,) = split_files([(text, item.ext)])
+    return [piece for piece, _start, _end in pieces]

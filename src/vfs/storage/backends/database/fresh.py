@@ -7,9 +7,14 @@ Until a pass indexes the file, a reader judges it by that row in place of its bo
     await store_fresh(session, tables, profile, budget, {entry_id: text}, derived)   # with the text, in its own
 
 The row names the text it was made from, and :func:`valid` is the one rule that says it speaks for what an entry holds
-now. A row that is missing, or not valid, costs a body read and changes no answer, so a site that fails to write one
-is slow and never wrong. The one duty no comparison can stand in for is an entry left with no text at all: its hash may
-still be the text's, so every site that takes a text away removes the row with it.
+now. A row that is missing, or not valid, costs a body read and leaves no file out of an answer, so a site that fails to
+write one is slow and never wrong. The one duty no comparison can stand in for is an entry left with no text at all: its
+hash may still be the text's, so every site that takes a text away removes the row with it.
+
+A row also holds the text's words, its terms counted a chunk at a time, when the call that wrote it was small enough
+for its files to be split while the caller waits. ``search`` ranks a file by them and reads no body
+(:func:`words_for_entries`). They depend on the file's extension as well as its text, so a move that changes the
+extension leaves the signature standing and the words absent.
 
 The signature's test runs inside the statement that reads the pending rows. Postgres reads the bits with ``get_bit``;
 SQLite, which has no bit test, calls a function each connection registers. Either way the pattern's hashes stand in the
@@ -27,7 +32,17 @@ from sqlalchemy import Boolean, ColumnElement, and_, delete, func, literal_colum
 from sqlalchemy.ext.compiler import compiles
 
 from vfs.batching import byte_chunked
-from vfs.models.fresh import FreshText, fresh_values, pack_tests, signature_filter, signature_tag, signature_tests
+from vfs.models.fresh import (
+    FileWords,
+    FreshText,
+    fresh_values,
+    pack_tests,
+    signature_filter,
+    signature_tag,
+    signature_tests,
+    words_fit,
+    words_tag,
+)
 from vfs.offload import call_offloaded, offload_pool
 from vfs.storage.backends.database.dialects import chunked, upsert_constructor
 from vfs.storage.backends.database.membership import membership
@@ -36,6 +51,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from sqlalchemy import FromClause, Select
+    from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql import ColumnCollection
     from sqlalchemy.sql.compiler import SQLCompiler
@@ -72,16 +88,21 @@ Derived = dict[tuple[str, "str | None", "str | None"], "FreshValues | None"]
 # ---------------------------------------------------------------------------
 
 
-async def derive(profile: DialectProfile, texts: Sequence[FreshText]) -> Derived:
-    """The values of each of *texts*, made on the offload pool; nothing where the profile keeps no rows."""
+async def derive(profile: DialectProfile, texts: Sequence[FreshText], *, words: bool = True) -> Derived:
+    """The values of each of *texts*, made on the offload pool; nothing where the profile keeps no rows.
+
+    *texts* are all the texts of one call, which together decide whether any has its words counted. A caller that
+    holds a part of them, or whose texts are about to be indexed, passes *words* false.
+    """
     if not profile.bit_test or not texts:
         return {}
     distinct = list({text.key: text for text in texts}.values())
 
     def work() -> Derived:
         made: Derived = {}
+        counted = words and words_fit(texts)
         for batch in byte_chunked(distinct, lambda item: len(item.text), _DERIVE_BATCH_BYTES):
-            made.update(zip((item.key for item in batch), fresh_values(batch), strict=True))
+            made.update(zip((item.key for item in batch), fresh_values(batch, words=counted), strict=True))
         return made
 
     return await call_offloaded(offload_pool(), work)
@@ -106,10 +127,12 @@ async def store_fresh(
     derived: Derived | None = None,
     *,
     minted: frozenset[str] = frozenset(),
+    words: bool = True,
 ) -> None:
     """Bring the fresh row of each entry of *held* to the text it now holds, ``None`` where it holds no text.
 
-    Called in the transaction that stores the texts. A text *derived* does not cover is derived here, off the loop.
+    Called in the transaction that stores the texts. A text *derived* does not cover is derived here, off the loop,
+    under the rule for *words* that :func:`derive` states.
     One upsert of a single row, compiled once, is run by the driver over the rows in ``entry_id`` order, a bounded
     batch a call. An entry whose text gives no row, or that holds none, loses the row it had; one of *minted* never
     had one, so nothing is asked of the table for it.
@@ -117,7 +140,8 @@ async def store_fresh(
     if not profile.bit_test or not held:
         return
     known = {} if derived is None else derived
-    made = known | await derive(profile, [text for text in held.values() if text is not None and text.key not in known])
+    unmade = [text for text in held.values() if text is not None and text.key not in known]
+    made = known | await derive(profile, unmade, words=words)
     rows: list[dict[str, object]] = []
     gone: list[str] = []
     for entry_id in sorted(held):
@@ -140,7 +164,7 @@ async def store_fresh(
 
 
 # ---------------------------------------------------------------------------
-# Validity and the signature's test
+# Validity, the words and the signature's test
 # ---------------------------------------------------------------------------
 
 
@@ -162,11 +186,38 @@ def valid(fresh: ColumnCollection[str, Any], held: ColumnCollection[str, Any]) -
     A row with no bits at all is a damaged one, and speaks for nothing. *held* is the entries' columns, or those of
     any selection that carries ``entry_id``, ``content_hash`` and ``render_generation``.
     """
-    return and_(
-        names_text(fresh, held),
-        fresh.sig_tag == signature_tag(),
-        func.length(fresh.bits) > literal_column("0"),
-    )
+    return and_(names_text(fresh, held), _running(fresh))
+
+
+async def words_for_entries(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    held: Sequence[RowMapping],
+) -> dict[str, FileWords]:
+    """The words that speak for the text each of *held* names, by entry; an entry that has none is left out.
+
+    They do when the row is valid, their tag is the running one, and they were counted under the extension the entry
+    has now, two absent ones equal. *held* are entry rows already read, so the row that names each text is compared
+    here and no join is sent. It carries ``entry_id``, ``content_hash``, ``render_generation`` and ``ext``.
+    """
+    if not profile.bit_test:
+        return {}
+    fresh = tables.fresh
+    columns = [
+        fresh.c[name] for name in ("entry_id", "body_hash", "render_generation", "words_ext", "chunk_lengths", "words")
+    ]
+    named = {row["entry_id"]: (row["content_hash"], row["render_generation"], row["ext"]) for row in held}
+    found: dict[str, FileWords] = {}
+    for chunk in chunked(sorted(named), membership_budget):
+        stmt = select(*columns).where(
+            membership(fresh.c.entry_id, chunk, profile), _running(fresh.c), fresh.c.words_tag == words_tag()
+        )
+        for row in await session.execute(stmt):
+            if (row.body_hash, row.render_generation, row.words_ext) == named[row.entry_id]:
+                found[row.entry_id] = FileWords(row.chunk_lengths, row.words)
+    return found
 
 
 class SignatureTest(ColumnElement[bool]):
@@ -283,6 +334,11 @@ async def walk_fresh(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _running(fresh: ColumnCollection[str, Any]) -> ColumnElement[bool]:
+    """The row was made under the format that runs now, and holds bits."""
+    return and_(fresh.sig_tag == signature_tag(), func.length(fresh.bits) > literal_column("0"))
 
 
 def _blob_bytes(row: Mapping[str, object]) -> int:

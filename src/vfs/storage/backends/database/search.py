@@ -34,12 +34,18 @@ Freshness is grep's: ``encoded=True`` on a content row means the
 entry's terms are in the current lexical epoch (a directory, with
 nothing to index, is always ``encoded``); the ``NOT encoded`` rows the
 gates admit are the overlay — nominated in path order up to the scan
-tier's shared count, their live bodies fetched in byte batches under
-the call's wall and counted by the engine's overlay kernel (tokenized
-with the index's own rules, the query terms counted in place, no body
-kept past its batch), the postings encoded as blocks at query time and
-scored by the same engine with the epoch's statistics, so the two
-sides share one formula, one accumulation order and one scale. A pending
+tier's shared count and counted in byte batches under the call's wall.
+A pending file has a fresh row, and the row of a file written in a small
+enough call holds the file's words: its terms counted a chunk at a time,
+over the chunks the next pass will index
+(:func:`~vfs.storage.backends.database.fresh.words_for_entries`). Such a
+file is counted from them, a document a chunk, and none of its text is
+read; any other's live body is fetched and counted as one document
+(tokenized with the index's own rules, the query terms counted in place,
+no body kept past its batch). The postings are encoded as blocks at
+query time and scored by the same engine with the epoch's statistics, so
+the two sides share one formula, one accumulation order and one scale,
+and a file takes the score of its best chunk as an indexed one does. A pending
 binary the gates admit is counted on one retryable record, never scored. The
 previews of the overlay entries that answer come from one bounded read
 of those entries' live bodies after the order is settled. The generation
@@ -80,6 +86,7 @@ from sqlalchemy import LargeBinary, cast, select, text
 from vfs.batching import byte_chunked
 from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
 from vfs.models import SearchHit, SearchRegion
+from vfs.models.fresh import WordsRow, overlay_words
 from vfs.models.lexical import (
     BLOCK_SIZE,
     ScoreBlock,
@@ -99,6 +106,7 @@ from vfs.results.preview import select_preview
 from vfs.storage.backends.database.descent import reported_rows
 from vfs.storage.backends.database.dialects import StaleSnapshot, arm_budget, chunked
 from vfs.storage.backends.database.distance import cosine_distance, nearest
+from vfs.storage.backends.database.fresh import words_for_entries
 from vfs.storage.backends.database.indexing import current_generation, live_set, pointer_with_overlay
 from vfs.storage.backends.database.lexical import (
     ChunkId,
@@ -236,11 +244,17 @@ class _Sources(NamedTuple):
 
 class _OverlayCount(NamedTuple):
     """What the overlay's kernel batches counted: per query term, the ``(doc_id, tf, dl)`` postings
-    in arrival order; the bodies reached; their summed token count."""
+    in arrival order; the documents reached; their summed token count."""
 
     postings: list[list[tuple[int, int, int]]]
     reached: int
     total_dl: int
+
+    def plus(self, outcome: OverlayPostings) -> _OverlayCount:
+        """This count with *outcome*'s added; the postings are extended in place."""
+        for postings, found in zip(self.postings, outcome.postings, strict=True):
+            postings.extend(found)
+        return _OverlayCount(self.postings, self.reached + outcome.reached, self.total_dl + outcome.total_dl)
 
 
 # ---------------------------------------------------------------------------
@@ -436,7 +450,7 @@ async def search_rows(
             (*gated.gates.admissions, *channels.prefilter),
             gated.gates.wanted,
             everything=False,
-            fetched=fetched | {"render_status"},
+            fetched=fetched | {"render_status", "content_hash", "render_generation", "ext"},
             limit=SCAN_TIER_BUDGET,
             deadline=deadline,
             trashed=gated.trashed,
@@ -714,7 +728,7 @@ def _nearest(rows: Sequence[RowMapping], depth: int) -> list[RowMapping]:
 
 
 # ---------------------------------------------------------------------------
-# The overlay — live bodies as query-time blocks
+# The overlay — words or live bodies as query-time blocks
 # ---------------------------------------------------------------------------
 
 
@@ -729,54 +743,92 @@ async def _overlay(
     stats: TermStatistics,
     deadline: Deadline,
 ) -> tuple[dict[EntryId, _Hit], bool]:
-    """The admitted ``NOT encoded`` rows scored from their live text on the epoch's scale, and whether all were counted.
+    """The admitted ``NOT encoded`` rows scored on the epoch's scale, and whether all were counted.
 
-    The bodies are fetched and counted in ``CONTENT_BYTE_BUDGET`` batches
-    metered by stored size, sequentially, the deadline consulted before
-    each batch and cut again at worker start inside the kernel hop, so a
-    batch's bodies are the only ones resident and none outlives its
-    batch. A term the epoch never saw — a word first written since the
-    last rebuild, or every term of a never-indexed store — takes its idf
-    from the overlay itself (its document frequency there, over the
-    epoch's corpus size plus the bodies counted); with no epoch at all
-    the overlay is the corpus, mean length included. A wall reached
-    before or inside a batch stops there: the bodies counted so far are
-    scored, the rest are absent, and the flag says so. Hits only come
-    back; the preview of an overlay entry that answers is a second read
-    of its live body (:func:`_overlay_bodies`), so a write landing
+    The rows are taken in ``CONTENT_BYTE_BUDGET`` batches metered by
+    stored size, sequentially. A batch's words are read first and
+    counted, each chunk a document; then the bodies of the entries that
+    have none are fetched and counted, each a document whole. The
+    deadline is consulted before each of the two reads and cut again at
+    worker start inside each kernel hop, so what a batch read is all that
+    is resident and none of it outlives the batch. Words whose bytes are
+    damaged cost a body read: the batch is counted from its bodies.
+
+    The documents are numbered in the order they are counted, from 1
+    because the codec's first id is one past zero, and each names its
+    entry. An entry takes its best document's score. Every document that
+    matched is ranked, so one long file's chunks leave no other out.
+
+    A term the epoch never saw — a word first written since the last
+    rebuild, or every term of a never-indexed store — takes its idf from
+    the overlay itself (its document frequency there, over the epoch's
+    corpus size plus the documents counted); with no epoch at all the
+    overlay is the corpus, mean length included. A wall reached before or
+    inside a batch stops there: what was counted so far is scored, the
+    rest are absent, and the flag says so.
+
+    Hits only come back; the preview of an overlay entry that answers is
+    a read of its live body (:func:`_overlay_bodies`), so a write landing
     between the count and that read yields a preview from the newer body.
+    An entry with words is ranked by the text its row names, so a body
+    altered behind the store changes its preview and not its rank.
     """
     if not admitted:
         return {}, True
     counted = _OverlayCount([[] for _ in terms], 0, 0)
-    by_surrogate: dict[int, EntryId] = {}
+    owners: list[EntryId] = []
     completed = True
     for batch in byte_chunked(admitted, stored_size, CONTENT_BYTE_BUDGET):
         if deadline.expired():
             completed = False
             break
-        entry_ids = [mapping["entry_id"] for mapping in batch]
-        surrogate = await _surrogate_ids(session, tables, entry_ids, profile, membership_budget)
-        bodies = await content_for_entries(session, tables, profile, membership_budget, entry_ids)
-        present = [entry_id for entry_id in entry_ids if entry_id in bodies and entry_id in surrogate]
-        docs = [(surrogate[entry_id], _text(bodies[entry_id])) for entry_id in present]
-        by_surrogate.update((surrogate[entry_id], entry_id) for entry_id in present)
+        held = await words_for_entries(session, tables, profile, membership_budget, batch)
+        rows: list[WordsRow] = []
+        worded: list[EntryId] = []
+        for entry_id, words in held.items():
+            rows.append(WordsRow(len(owners) + len(worded) + 1, *words))
+            worded.extend([entry_id] * words.chunks)
+        outcome = await call_offloaded(executor, partial(_count_words, rows, terms, deadline)) if rows else None
+        if outcome is None:
+            held = {}
+        else:
+            owners.extend(worded)
+            counted = counted.plus(outcome)
+            if not outcome.completed:
+                completed = False
+                break
+        bare = [mapping["entry_id"] for mapping in batch if mapping["entry_id"] not in held]
+        if not bare:
+            continue
+        if deadline.expired():
+            completed = False
+            break
+        bodies = await content_for_entries(session, tables, profile, membership_budget, bare)
+        present = [entry_id for entry_id in bare if entry_id in bodies]
+        docs = [(at, _text(bodies[entry_id])) for at, entry_id in enumerate(present, len(owners) + 1)]
         outcome = await call_offloaded(executor, partial(_count_overlay, docs, terms, deadline))
-        for postings, found in zip(counted.postings, outcome.postings, strict=True):
-            postings.extend(found)
-        counted = _OverlayCount(
-            counted.postings, counted.reached + outcome.reached, counted.total_dl + outcome.total_dl
-        )
+        owners.extend(present)
+        counted = counted.plus(outcome)
         if not outcome.completed:
             completed = False
             break
     blocks, idfs, avg_dl = await call_offloaded(executor, partial(_overlay_blocks, counted, terms, stats))
-    ranked = score_blocks(blocks, idfs, avg_dl, SCAN_TIER_BUDGET)
-    return {by_surrogate[doc_id]: _Hit(score, [(-1, score)]) for doc_id, score in ranked}, completed
+    hits: dict[EntryId, _Hit] = {}
+    for doc_id, score in score_blocks(blocks, idfs, avg_dl, len(owners)):  # best first
+        hits.setdefault(owners[doc_id - 1], _Hit(score, [(-1, score)]))
+    return hits, completed
+
+
+def _count_words(rows: Sequence[WordsRow], terms: Sequence[str], deadline: Deadline) -> OverlayPostings | None:
+    """One batch's words through the engine's kernel, or ``None`` when a row's bytes are damaged."""
+    try:
+        return overlay_words(rows, terms, budget=deadline.remaining())
+    except ValueError:
+        return None
 
 
 def _count_overlay(docs: Sequence[tuple[int, str]], terms: Sequence[str], deadline: Deadline) -> OverlayPostings:
-    """One batch through the engine's kernel, the budget cut at worker start so queue time shortens it."""
+    """One batch's bodies through the engine's kernel, the budget cut at worker start so queue time shortens it."""
     return overlay_postings(docs, terms, budget=deadline.remaining())
 
 
@@ -828,33 +880,16 @@ def _text(body: Body) -> str:
     return body if isinstance(body, str) else body.decode("utf-8", "surrogatepass")
 
 
-async def _surrogate_ids(
-    session: AsyncSession,
-    tables: VFSTables,
-    entry_ids: Sequence[EntryId],
-    profile: DialectProfile,
-    membership_budget: int,
-) -> dict[EntryId, int]:
-    """``entry_id → surrogate id``: the overlay's doc ids, strictly ordered as the codec requires."""
-    entry = tables.entry
-    out: dict[EntryId, int] = {}
-    for chunk in chunked(list(entry_ids), membership_budget):
-        stmt = select(entry.c.entry_id, entry.c.id).where(membership(entry.c.entry_id, chunk, profile))
-        out.update({row.entry_id: row.id for row in await session.execute(stmt)})
-    return out
-
-
 def _overlay_blocks(
     counted: _OverlayCount, terms: Sequence[str], stats: TermStatistics
 ) -> tuple[list[ScoreBlock], list[float], float]:
     """Every query term's counted postings as blocks, with the idfs and mean
     length they score under — the offloaded CPU.
 
-    The postings arrive in path order across batches and the codec needs
-    increasing ids within a block, so each term's are sorted by doc id
-    once before paging. The statistics count the bodies the kernel
-    reached: a body a wall left uncounted is in neither ``n_docs`` nor
-    the mean length.
+    The codec needs increasing ids within a block, so each term's postings
+    are sorted by doc id once before paging. The statistics count the
+    documents the kernels reached: a document a wall left uncounted is in
+    neither ``n_docs`` nor the mean length.
     """
     n_docs = stats.n_docs + counted.reached
     avg_dl = stats.avg_dl if stats.n_docs else (counted.total_dl / counted.reached if counted.reached else 0.0)

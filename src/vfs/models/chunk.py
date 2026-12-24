@@ -19,13 +19,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, field_validator, model_validator
 
-from vfs.models.chunking import (
-    NOTEBOOK_EXTENSION,
-    grammar_for_extension,
-    split_code_batch,
-    split_notebook,
-    split_with_line_ranges,
-)
+from vfs.models.chunking import split_files
 from vfs.models.entry import ContentHash  # noqa: TC001 — Pydantic needs this at runtime for field resolution
 from vfs.models.vector import Vector  # noqa: TC001 — Pydantic needs this at runtime for field resolution
 from vfs.models.version import measure_text
@@ -98,22 +92,11 @@ class Chunk(BaseModel):
         parallel; notebooks and fallback extensions split per row.
         Results are index-aligned with the input.
         """
-        routed = [
-            (index, grammar)
-            for index, (_file, _content, ext) in enumerate(files)
-            if (grammar := grammar_for_extension(ext))
+        split = split_files([(content, ext) for _file, content, ext in files])
+        return [
+            [
+                cls(file=file, chunk_index=chunk_index, content=text, line_start=start, line_end=end)
+                for chunk_index, (text, start, end) in enumerate(pieces)
+            ]
+            for (file, _content, _ext), pieces in zip(files, split, strict=True)
         ]
-        code_pieces = split_code_batch([(files[index][1], grammar) for index, grammar in routed])
-        pieces_by_index = dict(zip((index for index, _grammar in routed), code_pieces, strict=True))
-        out: list[list[Chunk]] = []
-        for index, (file, content, ext) in enumerate(files):
-            pieces = pieces_by_index.get(index)
-            if pieces is None:
-                pieces = split_notebook(content) if ext == NOTEBOOK_EXTENSION else split_with_line_ranges(content)
-            out.append(
-                [
-                    cls(file=file, chunk_index=chunk_index, content=text, line_start=start, line_end=end)
-                    for chunk_index, (text, start, end) in enumerate(pieces)
-                ],
-            )
-        return out

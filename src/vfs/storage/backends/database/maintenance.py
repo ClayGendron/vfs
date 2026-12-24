@@ -511,7 +511,8 @@ async def _render_step(
             await seam(f"{verb}:before-render")
             work = partial(render_rows, cut, blobs, registry, limits, cached)
             rendered = await call_offloaded(offload_pool(), work)
-            derived = await derive(profile, [text for item in rendered if (text := fresh_text(item)) is not None])
+            texts = [text for item in rendered if (text := fresh_text(item)) is not None]
+            derived = await derive(profile, texts, words=False)
             await seam(f"{verb}:before-render-land")
             if lost.is_set():
                 return lease_lost_result(), report

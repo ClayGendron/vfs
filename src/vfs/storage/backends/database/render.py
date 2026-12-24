@@ -353,7 +353,8 @@ async def land_renderings(
     dropped and their renderings inserted in bytes-bounded pages; their
     chunk stamp is reset so the chunk pass splits the new text. Each
     rendering's fresh row lands with it, from *derived* where the stage
-    made it before the landing, and a row with no text loses its own.
+    made it before the landing, and a row with no text loses its own. It
+    holds no words: the pass that lands a text splits and indexes it next.
 
     Cost profile, honestly: a round trip per row, the shape the vector
     landing uses too; at 256 rows a page it is milliseconds beside the
@@ -408,7 +409,7 @@ async def land_renderings(
     for page in byte_chunked(texts, _text_row_size, BLOB_PAGE_BYTES):
         await bulk_insert(session, content, page)
     held = {item.entry_id: fresh_text(item) for item in landed}
-    await store_fresh(session, tables, profile, membership_budget, held, derived)
+    await store_fresh(session, tables, profile, membership_budget, held, derived, words=False)
     for item in landed:
         report.record(item)
     return Maintenance(ops=("rebuild",))

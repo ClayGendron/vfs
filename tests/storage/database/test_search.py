@@ -25,6 +25,7 @@ from sqlalchemy.dialects import sqlite
 from tests.support.database_helpers import AllowListSpy, _url, purge, writer_engine
 from tests.support.oracles.lexical import pure_overlay_postings, pure_score_blocks
 from tests.support.oracles.postings import decode_postings, decode_varints
+from tests.support.oracles.words import pure_overlay_words
 from tests.support.partial_callers import BOB, SYSTEM, partial_store
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import is_statistics_statement
@@ -72,14 +73,12 @@ if TYPE_CHECKING:
     from vfs.models import GrepHit
     from vfs.results import Ranking, Rows
 
-# The overlay's three SQL legs as SQLite spells them: the body fetch (the
-# preview fetch takes the same shape), the surrogate-id fetch and the
-# path-ordered nominee fetch.
 # A profile with no row constructors in IN, so the tail fetch takes its OR arms over SQLite's compiler.
 NO_TUPLES = replace(SQLITE, tuple_in=False)
 
+# The overlay's three reads as SQLite spells them; a preview fetch takes the body fetch's shape.
 _BODY_FETCH = re.compile(r"\bFROM vfs_content\b")
-_SURROGATE_FETCH = re.compile(r"^SELECT vfs_entries\.entry_id, vfs_entries\.id\s+FROM vfs_entries\b")
+_WORDS_FETCH = re.compile(r"\bFROM vfs_fresh\b")
 _NOMINEE_FETCH = re.compile(r"\bFROM vfs_entries\b.*\bORDER BY vfs_entries\.path\b", re.S)
 # The text read of the answer's chunks: the one statement of a lexical search that reads the chunk table.
 _CHUNK_FETCH = re.compile(r"\bFROM vfs_chunks\b")
@@ -192,11 +191,17 @@ def _recorded(storage: DatabaseStorage) -> Generator[list[str]]:
 
 
 def _overlay_legs(statements: Sequence[str]) -> tuple[int, int, int]:
-    """``(body fetches, surrogate fetches, nominee fetches)`` among *statements*; a preview fetch is a body fetch."""
+    """``(body fetches, words fetches, nominee fetches)`` among *statements*; a preview fetch is a body fetch."""
     bodies = sum(1 for sql in statements if _BODY_FETCH.search(sql))
-    surrogates = sum(1 for sql in statements if _SURROGATE_FETCH.search(sql))
+    words = sum(1 for sql in statements if _WORDS_FETCH.search(sql))
     nominees = sum(1 for sql in statements if _NOMINEE_FETCH.search(sql))
-    return bodies, surrogates, nominees
+    return bodies, words, nominees
+
+
+async def _without_words(storage: DatabaseStorage) -> None:
+    """Remove every fresh row, so each pending file is counted from its live body."""
+    async with storage._host.engine.begin() as conn:
+        await conn.execute(storage._host.tables.fresh.delete())
 
 
 async def _entry_ids(storage: DatabaseStorage, paths: Sequence[str]) -> set[Any]:
@@ -806,11 +811,12 @@ class TestOverlay:
         truncated = [e.data for e in grepped.errors if e.kind == ErrorKind.truncated]
         assert truncated == [{"scanned": 2, "index": 0, "budget": 2}]
 
+    @pytest.mark.parametrize("worded", [True, False], ids=["words", "bodies"])
     async def test_the_kernel_overlay_scores_as_the_oracle_does(
-        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, worded: bool
     ) -> None:
-        """Guards: the kernel counting a term, a length or a body differently from tokenize-and-count,
-        or the batched postings scoring differently from one pass over every body."""
+        """Guards: a kernel counting a term, a length or a document differently from tokenize-and-count,
+        or the batched postings scoring differently from one pass over every document."""
         indexed = {
             "/idx/a.txt": "tokens of the parser stream\n",
             "/idx/b.txt": "a lexer stream\n",
@@ -820,35 +826,51 @@ class TestOverlay:
         bodies = [f"{'tokens ' * (i % 4)}stream number {i} {'parser ' * (i % 3)}\n" for i in range(12)]
         dirty = [Entry(path=Path(f"/dirty/{i:02}.txt"), content=body) for i, body in enumerate(bodies)]
         assert (await storage.write(entries=dirty, parents=True)).success is True
+        if not worded:
+            await _without_words(storage)
         kernel = await storage.search(query="tokens parser stream", limit=20)
         assert kernel.success is True and len(kernel.rows) == 15
 
+        served: list[str] = []
+
         def counted(docs: Any, terms: Any, *, budget: float | None) -> OverlayPostings:
+            served.append("bodies")
             return pure_overlay_postings(docs, terms)
 
+        def read(rows: Any, terms: Any, *, budget: float | None) -> OverlayPostings:
+            served.append("words")
+            return pure_overlay_words(rows, terms)
+
         monkeypatch.setattr(search_module, "overlay_postings", counted)
+        monkeypatch.setattr(search_module, "overlay_words", read)
         monkeypatch.setattr(search_module, "score_blocks", pure_score_blocks)
         monkeypatch.setattr(lexical_module, "score_blocks", pure_score_blocks)
         oracle = await storage.search(query="tokens parser stream", limit=20)
         assert _ranked(kernel) == _ranked(oracle)
+        assert served == ["words" if worded else "bodies"]
         await storage.close()
 
     async def test_the_overlay_fetches_bodies_in_byte_batches(
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Guards: every admitted body fetched in one statement whatever the byte budget,
-        or a batch's surrogate ids fetched for the whole overlay at once."""
+        or a batch's words fetched for the whole overlay at once."""
         files = {f"/d/{i}.txt": f"tokens body number {i}\n" for i in range(5)}
         storage = await _fresh(tmp_path, files)
         with _recorded(storage) as whole:
             reference = await storage.search(query="tokens")
         assert len(reference.rows) == 5
-        # One nominee fetch, one surrogate fetch, one body fetch, plus the preview fetch.
-        assert _overlay_legs(whole) == (2, 1, 1)
+        # The files' words stand for their bodies: the one body fetch is the preview's.
+        assert _overlay_legs(whole) == (1, 1, 1)
+        await _without_words(storage)
+        with _recorded(storage) as bare:
+            assert _ranked(await storage.search(query="tokens")) == _ranked(reference)
+        # With no words there is a body fetch beside the preview's.
+        assert _overlay_legs(bare) == (2, 1, 1)
         monkeypatch.setattr(search_module, "CONTENT_BYTE_BUDGET", len(files["/d/0.txt"].encode()))
         with _recorded(storage) as batched:
             result = await storage.search(query="tokens")
-        # One body and one surrogate fetch per batch of one, plus the preview; the nominee fetch stays one.
+        # One body and one words fetch per batch of one, plus the preview; the nominee fetch stays one.
         assert _overlay_legs(batched) == (6, 5, 1)
         assert _ranked(result) == _ranked(reference)
         await storage.close()
@@ -857,7 +879,7 @@ class TestOverlay:
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Guards: the overlay keeping bodies past its batch, or the preview fetch reading
-        every scored body instead of the entries in the answer."""
+        every scored body instead of the entries in the answer. The files are counted from their bodies here."""
         files = {
             "/d/a.txt": "tokens tokens tokens\n",
             "/d/b.txt": "tokens tokens filler\n",
@@ -866,6 +888,7 @@ class TestOverlay:
             "/d/e.txt": "other words\n",
         }
         storage = await _fresh(tmp_path, files)
+        await _without_words(storage)
         returned: list[Any] = []
         real_overlay = search_module._overlay
 
@@ -899,6 +922,7 @@ class TestOverlay:
         """Guards: a preview fetch issued for an answer that holds no overlay entry."""
         storage = await _indexed(tmp_path)
         assert (await storage.write(entries=[Entry(path=Path("/fresh.txt"), content="nothing here\n")])).success
+        await _without_words(storage)
         fetched: list[list[Any]] = []
         real_fetch = search_module.content_for_entries
 
@@ -923,6 +947,7 @@ class TestOverlay:
             "/d/c.txt": "tokens filler filler\n",
         }
         storage = await _fresh(tmp_path, files)
+        await _without_words(storage)
         real_fetch = search_module.content_for_entries
         calls = {"n": 0}
 
@@ -1008,8 +1033,8 @@ class TestOverlay:
         await storage.close()
 
     def test_overlay_blocks_take_counted_postings_and_local_statistics(self) -> None:
-        """Guards: a block encoded in arrival order (path order) rather than doc-id order,
-        or the local statistics counted over anything but the bodies the kernel reached."""
+        """Guards: a block encoded in arrival order rather than doc-id order,
+        or the local statistics counted over anything but the documents the kernels reached."""
         assert search_module._text(b"alpha beta") == search_module._text("alpha beta") == "alpha beta"
         # Two bodies, "alpha beta" (id 1) and "beta beta gamma" (id 2), counted in reverse path order.
         counted = search_module._OverlayCount([[(2, 2, 3), (1, 1, 2)], []], 2, 5)
@@ -1181,6 +1206,7 @@ class TestBudgets:
             Entry(path=Path("/dirty/b.txt"), content="tokens later\n"),
         ]
         assert (await storage.write(entries=dirty, parents=True)).success is True
+        await _without_words(storage)
         real = search_module.overlay_postings
         budgets: list[float | None] = []
 
@@ -1209,6 +1235,7 @@ class TestBudgets:
         or the batches counted before the wall dropped from the answer."""
         files = {f"/d/{i}.txt": f"tokens body number {i}\n" for i in range(5)}
         storage = await _fresh(tmp_path, files, search_wall_seconds=WALL_TIME_BUDGET)
+        await _without_words(storage)
         monkeypatch.setattr(search_module, "CONTENT_BYTE_BUDGET", len(files["/d/0.txt"].encode()))
         real_kernel = search_module.overlay_postings
         now = {"seconds": 0.0}
@@ -1224,7 +1251,7 @@ class TestBudgets:
         assert result.success is True
         assert len(_walls(result)) == 1
         assert _paths(result) == ["/d/0.txt"]  # the first batch's body, the only one fetched
-        # The first batch's surrogate and body fetch, the preview fetch, the nominee fetch: no second batch ran.
+        # The first batch's words and body fetch, the preview fetch, the nominee fetch: no second batch ran.
         assert _overlay_legs(statements) == (2, 1, 1)
         await storage.close()
 
@@ -2028,8 +2055,9 @@ class TestUnrendered:
             counts[name] = (len(statements), _overlay_legs(statements)[2])
             reported[name] = len(_pending_records(result))
             await storage.close()
-        # Today's counts: nothing awaiting the index skips the scan tier; a dirty row runs one nominee fetch.
-        assert counts == {"clean": (9, 0), "text": (12, 1), "one": (12, 1), "many": (12, 1)}, counts
+        # Nothing awaiting the index skips the scan tier; a dirty row runs one nominee fetch. A text whose words
+        # are held sends no body fetch after its words fetch; a bytes file has neither and sends both.
+        assert counts == {"clean": (9, 0), "text": (11, 1), "one": (12, 1), "many": (12, 1)}, counts
         assert reported == {"clean": 0, "text": 0, "one": 1, "many": 1}, reported
 
     async def test_the_count_follows_the_scope_and_its_exclusions(self, tmp_path: Any) -> None:

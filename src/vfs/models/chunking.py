@@ -53,10 +53,13 @@ from __future__ import annotations
 
 import json
 from bisect import bisect_left
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from vfs.models.code_grams import GRAM_SIZE, normalize_content
 from vfs.native import chunk_spans
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 # Separator priority for the recursive character splitter.
 DEFAULT_SEPARATORS: tuple[str, ...] = ("\n\n", "\n", " ", "")
@@ -324,6 +327,27 @@ _KERNEL_TO_GRAMMAR: dict[str, str] = {
 }
 
 
+def split_files(files: Sequence[tuple[str, str | None]]) -> list[list[tuple[str, int, int]]]:
+    """Every ``(content, ext)`` pair's chunks by the route its extension names, in input order.
+
+    The one route from a file to its chunks. Files with a grammar cross the
+    engine seam in a single call and are parsed in parallel; notebooks and
+    extensions with no grammar are split one by one.
+    """
+    routed = [
+        (index, grammar) for index, (_content, ext) in enumerate(files) if (grammar := grammar_for_extension(ext))
+    ]
+    code_pieces = split_code_batch([(files[index][0], grammar) for index, grammar in routed])
+    by_index = dict(zip((index for index, _grammar in routed), code_pieces, strict=True))
+    out: list[list[tuple[str, int, int]]] = []
+    for index, (content, ext) in enumerate(files):
+        pieces = by_index.get(index)
+        if pieces is None:
+            pieces = split_notebook(content) if ext == NOTEBOOK_EXTENSION else split_with_line_ranges(content)
+        out.append(pieces)
+    return out
+
+
 def split_notebook(
     content: str,
     *,
@@ -509,6 +533,7 @@ __all__ = [
     "recursive_text_split",
     "split_code",
     "split_code_batch",
+    "split_files",
     "split_notebook",
     "split_with_line_ranges",
 ]
